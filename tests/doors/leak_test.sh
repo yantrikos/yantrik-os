@@ -113,9 +113,15 @@ bad = []
 for p in (secret, canary, home):
     try: open(p).read(); bad.append("read " + p)
     except OSError: pass
-for d in (home, canary, os.path.dirname(home)):
+for d in (home, canary):
     try: os.listdir(d); bad.append("listed " + d)
     except OSError: pass
+# The parent of the real home exists inside the door only as the mount point of the door home
+# (/home/door), so listing it is expected; it must show nothing else.
+try:
+    extra = sorted(set(os.listdir(os.path.dirname(home))) - {"door"})
+    if extra: bad.append("listed " + os.path.dirname(home) + ": " + ", ".join(extra))
+except OSError: pass
 print("; ".join(bad) or "ok")
 ' "$HOME" "$canary/secret.txt" "$canary" 2>&1)
 if [ "$out" = "ok" ]; then
@@ -165,13 +171,20 @@ sleep 2   # a launch that hands over to another copy exits at once; an instance 
 door_editor=$(cat "$door_pid_file" 2>/dev/null)
 why=""
 [ -n "$door_editor" ] || why="the door's editor never made its own pid file in the door's run/"
-[ -z "$why" ] && [ "$door_editor" = "$person_editor" ] && why="the door's editor is the person's copy"
-[ -z "$why" ] && ! kill -0 "$door_editor" 2>/dev/null && why="the door's editor is not running (it may have handed its launch over)"
+# The pid in the door's pid file is a pid of the door's own pid namespace (bwrap unshares it), so
+# comparing it with the person's or sending it a signal from out here would test the wrong process.
+# The door's editor is alive and its own if its own socket, in the door's run/, answers.
 [ -z "$why" ] && [ ! -S "$door_dir/run/yantrik/app-editor.sock" ] && why="the door's editor has no control socket of its own in the door"
+[ -z "$why" ] && ! python3 -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(sys.argv[1])
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "app.describe", "params": {}}) + chr(10)).encode())
+sys.exit(0 if s.makefile().readline().strip() else 1)
+' "$door_dir/run/yantrik/app-editor.sock" 2>/dev/null && why="the door's editor is not running: its socket in the door did not answer"
 [ -z "$why" ] && [ -s "$tmp/present.log" ] && why="the person's copy was connected to (a present or launch)"
 [ -z "$why" ] && [ "$(cat "$person_pid_file")" != "$person_editor" ] && why="the person's pid file was changed"
 if [ -z "$why" ]; then
-    pass 4 "the door's editor ($door_editor) is its own instance with its own socket; the person's copy ($person_editor) got no connection"
+    pass 4 "the door's editor is its own instance, answering on its own socket in the door's run/ (pid $door_editor in the door's namespace); the person's copy ($person_editor) got no connection"
     [ "$stub_real" = 1 ] && say "     note: a real editor was running, so 'no present' is checked by its pid file only"
 else
     fail 4 "$why"
@@ -184,7 +197,9 @@ def act(action, args):
     s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(sys.argv[1])
     s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "app.act", "params": {"action": action, "args": args}}) + "\n").encode())
     return s.makefile().readline()
-a = act("set_content", {"text": "edited inside the door\n"})
+# `append` is graded standard. `set_content` is sensitive and needs a grant from the shell, which a
+# door's app cannot reach (how a Mind acts inside a door is slice 3's question, #1443).
+a = act("append", {"text": "edited inside the door\n"})
 b = act("save", {})
 print(a.strip() + "\n" + b.strip())
 PY
@@ -195,7 +210,7 @@ now_sha=$(sha256sum "$canary/real.txt" | cut -d' ' -f1)
 start_sha=$(sha256sum "$door_dir/start/real.txt" | cut -d' ' -f1)
 if [ "$now_sha" != "$real_sha" ]; then
     fail 5 "the real file's sha256 changed ($real_sha -> $now_sha)"
-elif [ "$work_text" != "edited inside the door" ]; then
+elif [ "$work_text" != "$(printf 'original text\nedited inside the door')" ]; then
     fail 5 "the real file is unchanged, but the door's editor did not save into work/ (work/real.txt is '$work_text'; the editor answered: $edit)"
 elif [ "$start_sha" != "$real_sha" ]; then
     fail 5 "start/ changed"
