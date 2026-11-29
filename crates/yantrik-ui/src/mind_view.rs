@@ -75,8 +75,11 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// runs it, which is how one an earlier shell left is found.
 const SEAT_SCRIPT: &str = "mind-view-seat.sh";
 
-/// Where the nested labwc's configuration is installed, and where it is in a checkout.
-const INSTALLED_CONFIG: &str = "/opt/yantrik/share/labwc-mind";
+/// The file that script writes the display it serves into.
+const SEAT_FILE: &str = "mind-view.seat";
+
+/// Where the nested labwc's configuration is in a checkout (the installed one is the shared piece's).
+#[cfg(test)]
 const CHECKOUT_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/labwc-mind");
 
 /// Whether a window on the person's desktop is the one a nested compositor draws into, which is
@@ -475,62 +478,19 @@ fn left_behind(proc_dir: &Path, script: &Path, own: u32) -> Vec<u32> {
 
 fn socket_path(wayland: &str) -> PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default();
-    runtime.join(wayland)
-}
-
-fn config_dir() -> Option<PathBuf> {
-    [INSTALLED_CONFIG, CHECKOUT_CONFIG]
-        .iter()
-        .map(PathBuf::from)
-        .find(|dir| dir.join("rc.xml").is_file())
+    yantrik_nested_labwc::socket_in(&runtime, wayland)
 }
 
 /// The file the nested labwc's startup command writes its display into.
 fn seat_file(dir: &Path) -> PathBuf {
-    dir.join("mind-view.seat")
+    yantrik_nested_labwc::seat_path(dir, SEAT_FILE)
 }
 
-/// The startup command: labwc runs it once it is serving, with its own `WAYLAND_DISPLAY` and
-/// `DISPLAY` in the environment — the only place those names can be read from, since labwc picks
-/// the first free `wayland-N` itself. Written to a file rather than passed as `sh -c '…'` because
-/// labwc splits `-s` into words itself, and quoting through that is not something to get wrong.
-///
-/// It then does two things for how Mind View looks, both skipped where the tool is missing:
-/// - sizes it to [`WIDTH_PERCENT`] by [`HEIGHT_PERCENT`] of the person's screen, by setting the nested output's mode,
-///   which is what the window on their desktop follows. At wlroots' default 1280×720 it filled a
-///   small screen, and read as the desktop having gone black rather than as a window on it;
-/// - puts [`EMPTY_HINT`] behind the windows. A nested labwc draws nothing of its own, so an empty
-///   Mind View was a black rectangle that said nothing about what it was.
-///
-/// `outer` is the person's display, which the script cannot otherwise see: its own
-/// `WAYLAND_DISPLAY` is the nested one.
+/// The startup command, for Mind View's share of the screen. Written and explained by the shared
+/// nested-labwc piece, which doors start from too.
+#[cfg(test)]
 fn seat_script(seat_file: &Path, config: &Path, outer: &str) -> String {
-    const SCRIPT: &str = r#"#!/bin/sh
-# Written by yantrik-ui for Mind View (#239).
-# A window on the person's desktop, not all of it: a share of their screen, in logical pixels. Done
-# before the seat is announced, so that what the shell opens in here finds its final size (#1347);
-# bounded, so a wlr-randr that does not answer cannot hold the announcement back.
-bounded() { if command -v timeout >/dev/null; then timeout 2 "$@"; else "$@"; fi; }
-if command -v wlr-randr >/dev/null; then
-    size=$(WAYLAND_DISPLAY='@OUTER@' bounded wlr-randr | awk -v wpct=@WPCT@ -v hpct=@HPCT@ '
-        /\(.*current/ && !mode { split($1, m, "x"); mode = 1 }
-        /Scale:/ && !scale { scale = $2 }
-        END { if (mode) { if (scale <= 0) scale = 1; printf "%dx%d", m[1] * wpct / 100 / scale, m[2] * hpct / 100 / scale } }')
-    output=$(bounded wlr-randr | awk 'NR == 1 { print $1 }')
-    [ -n "$size" ] && [ -n "$output" ] && bounded wlr-randr --output "$output" --custom-mode "$size"
-fi >/dev/null 2>&1
-# Say which display this labwc is serving.
-printf '%s\n%s\n' "$WAYLAND_DISPLAY" "${DISPLAY:-}" > '@SEAT@.tmp' && mv '@SEAT@.tmp' '@SEAT@'
-# And say what it is while nothing is drawn in it.
-command -v swaybg >/dev/null && swaybg -m center -c '@BG@' -i '@HINT@' >/dev/null 2>&1 &
-"#;
-    SCRIPT
-        .replace("@SEAT@", &seat_file.display().to_string())
-        .replace("@OUTER@", outer)
-        .replace("@WPCT@", &WIDTH_PERCENT.to_string())
-        .replace("@HPCT@", &HEIGHT_PERCENT.to_string())
-        .replace("@BG@", EMPTY_BACKGROUND)
-        .replace("@HINT@", &config.join(EMPTY_HINT).display().to_string())
+    yantrik_nested_labwc::seat_script(seat_file, config, outer, (WIDTH_PERCENT, HEIGHT_PERCENT))
 }
 
 /// How much of the person's screen Mind View takes when it opens (#1347): about a third of its
@@ -540,95 +500,60 @@ command -v swaybg >/dev/null && swaybg -m center -c '@BG@' -i '@HINT@' >/dev/nul
 pub(crate) const WIDTH_PERCENT: u32 = 33;
 pub(crate) const HEIGHT_PERCENT: u32 = 50;
 
-/// The picture behind an empty Mind View, in its configuration directory: its name and one line
-/// on what it is for.
-const EMPTY_HINT: &str = "empty.png";
+#[cfg(test)]
+use yantrik_nested_labwc::EMPTY_HINT;
 
-/// What the rest of the window is filled with around it: the desktop's inactive title bar colour
-/// (`config/labwc/themerc`), which is also the picture's own background.
-const EMPTY_BACKGROUND: &str = "#0c0c14";
-
-/// Read what the startup command wrote: the Wayland display, then the X display or nothing.
+/// What the startup command wrote, as a [`Seat`].
 fn parse_seat(text: &str) -> Option<Seat> {
-    let mut lines = text.lines().map(str::trim);
-    let wayland = lines.next().filter(|w| !w.is_empty() && !w.contains('/'))?.to_string();
-    let x11 = lines.next().filter(|x| !x.is_empty()).map(str::to_string);
-    Some(Seat { wayland, x11 })
+    yantrik_nested_labwc::parse_seat(text).map(|(wayland, x11)| Seat { wayland, x11 })
 }
 
 fn start() -> Result<Nested, String> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        return Err("the shell is not running under a Wayland compositor, so there is nothing \
-                    to put a Mind View window on"
-            .to_string());
-    }
+    let outer = std::env::var("WAYLAND_DISPLAY").map_err(|_| {
+        "the shell is not running under a Wayland compositor, so there is nothing to put a Mind View window on".to_string()
+    })?;
     let labwc = crate::wire::dock::find_program("labwc")
         .ok_or_else(|| "labwc is not installed, so Mind View cannot run".to_string())?;
-    let config = config_dir().ok_or_else(|| {
-        format!("Mind View's labwc configuration is missing (looked in {INSTALLED_CONFIG})")
+    let config = yantrik_nested_labwc::config_dir().ok_or_else(|| {
+        format!("Mind View's labwc configuration is missing (looked in {})", yantrik_nested_labwc::INSTALLED_CONFIG)
     })?;
 
     let dir = yantrik_ipc_transport::server::socket_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let seat_file = seat_file(&dir);
-    let _ = std::fs::remove_file(&seat_file);
+    let _ = std::fs::remove_file(seat_file(&dir));
     // One this shell does not hold is one an earlier shell left: its apps are out of reach, and
     // it would stay on the desktop beside the new one.
     stop_left_behind();
-    let script = dir.join(SEAT_SCRIPT);
-    let outer = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
-    std::fs::write(&script, seat_script(&seat_file, &config, &outer))
-        .map_err(|e| format!("{}: {e}", script.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("{}: {e}", script.display()))?;
-    }
 
     // Watches who has the keyboard until the window maps, to give it back (mind_view_show).
     let placing = crate::mind_view_show::when_mapped(START_BUDGET + START_BUDGET);
-    // In a reserved scope of its own, so whatever it ever starts is an unnamed Mind.
-    let (program, argv) = crate::mind_view_launched::scoped(labwc.clone(), vec!["-C".into(), config.display().to_string(), "-s".into(), script.display().to_string()], Some(None));
-    let mut child = Command::new(program)
-        .args(argv)
-        // A window on the person's compositor, not a session of its own on the hardware.
-        .env("WLR_BACKENDS", "wayland")
-        // Titled "Mind View" on the person's desktop, not labwc's own "labwc - WL-1": the
-        // title library answers labwc's wlr_wl_output_set_title (crates/yantrik-mind-view-title).
-        .envs(title_preload())
-        // Its Xwayland sets DISPLAY for what it starts; the person's must not leak in.
-        .env_remove("DISPLAY")
-        .env_remove("SLINT_FULLSCREEN")
-        .stdin(Stdio::null())
-        .spawn()
-        .map_err(|e| {
+    let started = yantrik_nested_labwc::start(
+        &yantrik_nested_labwc::Start {
+            what: "Mind View",
+            labwc,
+            config,
+            outer,
+            runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default(),
+            dir,
+            script_name: SEAT_SCRIPT,
+            seat_name: SEAT_FILE,
+            size_percent: (WIDTH_PERCENT, HEIGHT_PERCENT),
+            budget: START_BUDGET,
+            // Titled "Mind View" on the person's desktop, not labwc's own "labwc - WL-1": the
+            // title library answers labwc's wlr_wl_output_set_title (crates/yantrik-mind-view-title).
+            env: title_preload().into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            // Its Xwayland sets DISPLAY for what it starts; the person's must not leak in.
+            env_remove: vec!["DISPLAY", "SLINT_FULLSCREEN"],
+        },
+        // In a reserved scope of its own, so whatever it ever starts is an unnamed Mind.
+        &|labwc, argv| crate::mind_view_launched::scoped(labwc, argv, Some(None)),
+    );
+    match started {
+        Ok(up) => Ok(Nested { child: up.child, seat: Seat { wayland: up.wayland, x11: up.x11 }, started: Instant::now(), seen: false }),
+        Err(e) => {
             placing.cancel();
-            format!("could not start {}: {e}", labwc.display())
-        })?;
-
-    let deadline = Instant::now() + START_BUDGET;
-    loop {
-        if let Some(seat) = std::fs::read_to_string(&seat_file).ok().as_deref().and_then(parse_seat)
-        {
-            if socket_path(&seat.wayland).exists() {
-                return Ok(Nested { child, seat, started: Instant::now(), seen: false });
-            }
+            Err(e)
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            placing.cancel();
-            return Err(format!("Mind View's labwc exited as it started ({status})"));
-        }
-        if Instant::now() >= deadline {
-            placing.cancel();
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "Mind View's labwc did not say which display it was serving within {}s",
-                START_BUDGET.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

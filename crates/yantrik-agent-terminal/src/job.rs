@@ -125,7 +125,7 @@ pub(crate) fn spawn(
             if let Some(why) = crate::sealed_disk::verdict(&s.workshop, &s.caps) {
                 return Err(format!("the command was not started: {why}."));
             }
-            Some(crate::seccomp::as_pipe().map_err(|e| format!("the command was not started: {e}"))?)
+            Some(yantrik_sandbox::seccomp::as_pipe().map_err(|e| format!("the command was not started: {e}"))?)
         }
         None => None,
     };
