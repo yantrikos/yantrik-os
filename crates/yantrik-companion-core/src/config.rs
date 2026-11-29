@@ -1655,6 +1655,11 @@ pub struct CompanionConfig {
     /// allows it on the shell's card (`background_research`); the per-instinct flags sit beneath it.
     #[serde(default)]
     pub background_research: bool,
+    /// The version of the card `background_research` was allowed on
+    /// (`background_research::OFFER_VERSION`). Absent (0) in a config from before #1439: that Allow
+    /// counts as off until the person allows the current card.
+    #[serde(default)]
+    pub background_research_offer: u32,
 }
 
 /// OAuth connector configuration for external services.
@@ -1789,6 +1794,7 @@ impl Default for CompanionConfig {
             chat: ChatConfig::default(),
             judge: JudgeConfig::default(),
             background_research: false,
+            background_research_offer: 0,
         }
     }
 }

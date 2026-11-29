@@ -17,6 +17,8 @@ use yantrik_ipc_contracts::mind_view::FOR_MIND_VAR;
 use super::browser_side::{self, CDP_HOST};
 
 mod duckduckgo;
+mod engines;
+mod headless;
 mod search;
 use duckduckgo::{duckduckgo_html_search, encode_query};
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
@@ -359,7 +361,7 @@ fn detect_captcha(title: &str, text: &str, elements: &str) -> Option<String> {
         return Some(
             "BOT PROTECTION: Hard block — this site rejected automated access.\n\
              Cannot solve this. Alternatives:\n\
-             1. Use http_fetch with a different search engine (DuckDuckGo, Bing)\n\
+             1. For a search, use web_search: it goes where the person's web search setting says\n\
              2. Try accessing via API instead of web scraping\n\
              3. Use a different URL or source".to_string()
         );
@@ -1145,6 +1147,11 @@ impl Tool for BrowserSearchTool {
             return "Error: query too long (max 500 chars)".to_string();
         }
 
+        // One web search setting (#1439): with the person's SearXNG on, it is the only provider.
+        if let Some(refusal) = search::sole_provider_refusal(&yantrik_web_search::load().target()) {
+            return refusal;
+        }
+
         // URL-encode the query
         let encoded = encode_query(query);
 
@@ -1172,8 +1179,7 @@ impl Tool for BrowserSearchTool {
             cleanup_after_data_extraction(&mut ws);
             return format!(
                 "Search for '{query}' hit bot protection:\n{captcha_msg}\n\n\
-                 STOP retrying Google — use http_fetch with DuckDuckGo instead:\n\
-                 http_fetch(url=\"https://html.duckduckgo.com/html/?q=YOUR+QUERY\")"
+                 STOP retrying Google here; use web_search, which goes where the person's web search setting says."
             );
         }
 
@@ -1228,51 +1234,6 @@ impl Tool for WebSearchTool {
 
         search::web_search(query)
     }
-}
-
-// ── SearXNG local search (primary, fast, no rate limits) ──
-
-/// Default SearXNG base URL. Override via SEARXNG_URL env var.
-fn searxng_base_url() -> String {
-    std::env::var("SEARXNG_URL").unwrap_or_else(|_| "http://localhost:8888".to_string())
-}
-
-/// Search via local SearXNG instance. Returns structured results as JSON API.
-fn searxng_search(query: &str) -> Result<String, String> {
-    let base = searxng_base_url();
-    let encoded = encode_query(query);
-
-    let url = format!("{}/search?q={}&format=json&pageno=1", base, encoded);
-
-    let resp = ureq::get(&url)
-        .set("Accept", "application/json")
-        .timeout(std::time::Duration::from_secs(10))
-        .call()
-        .map_err(|e| format!("SearXNG request failed: {}", yantrik_shown_address::without_sign_in(&e.to_string())))?;
-
-    let json: serde_json::Value = resp
-        .into_json()
-        .map_err(|e| format!("SearXNG JSON parse failed: {e}"))?;
-
-    let results = json
-        .get("results")
-        .and_then(|v| v.as_array())
-        .ok_or("No results array in SearXNG response")?;
-
-    if results.is_empty() {
-        return Err("SearXNG returned zero results".to_string());
-    }
-
-    let mut output = format!("Search results for: {query}\n\n");
-    for (i, r) in results.iter().take(10).enumerate() {
-        let title = r.get("title").and_then(|v| v.as_str()).unwrap_or("");
-        let url = r.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        let snippet = r.get("content").and_then(|v| v.as_str()).unwrap_or("");
-        output.push_str(&format!("{}. {}\n   {}\n   {}\n\n", i + 1, title, url, snippet));
-    }
-
-    tracing::info!(query = %query, count = results.len().min(10), "SearXNG search");
-    Ok(output)
 }
 
 // ── Shared: Interactive element scanning JS ──
