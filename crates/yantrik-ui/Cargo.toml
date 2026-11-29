@@ -33,6 +33,7 @@ thiserror = { workspace = true }
 yantrik-ipc-contracts = { workspace = true }
 yantrik-browser-ports = { workspace = true }
 yantrik-ipc-transport = { workspace = true }
+yantrik-nested-labwc = { workspace = true }
 # The shell publishes its own app.describe / app.act, like every app under apps/.
 yantrik-app-runtime = { workspace = true }
 yantrik-shell-core = { workspace = true }

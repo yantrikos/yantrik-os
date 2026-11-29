@@ -16,6 +16,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 libc = { workspace = true }
+# The bubblewrap denials and the syscall filter, shared with the doors.
+yantrik-sandbox = { workspace = true }
 # The same PTY and emulator the Terminal app uses, so a card and the Terminal draw a command the
 # same way.
 pty-process = "0.5"

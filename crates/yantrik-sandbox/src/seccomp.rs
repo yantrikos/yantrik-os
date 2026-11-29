@@ -44,8 +44,14 @@ const JSET: u16 = 0x45;
 const RET: u16 = 0x06;
 
 /// `CLONE_NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET | NEWTIME`.
-const CLONE_NEW_FLAGS: u32 =
-    0x0002_0000 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000 | 0x80;
+const CLONE_NEW_FLAGS: u32 = 0x0002_0000
+    | 0x0200_0000
+    | 0x0400_0000
+    | 0x0800_0000
+    | 0x1000_0000
+    | 0x2000_0000
+    | 0x4000_0000
+    | 0x80;
 
 /// Calls answered with an errno. The numbers are the libc crate's for the machine it is built for.
 fn denied() -> Vec<(u32, u32)> {
@@ -108,9 +114,11 @@ fn insn(code: u16, jt: u8, jf: u8, k: u32) -> [u8; 8] {
 }
 
 /// The compiled program: an array of `struct sock_filter`.
-pub(crate) fn program() -> Result<Vec<u8>, String> {
+pub fn program() -> Result<Vec<u8>, String> {
     #[cfg(not(target_endian = "little"))]
-    return Err("sealed mode has no syscall filter for a big-endian machine; nothing was run.".into());
+    return Err(
+        "sealed mode has no syscall filter for a big-endian machine; nothing was run.".into(),
+    );
     #[cfg(target_endian = "little")]
     {
         let arch = if cfg!(target_arch = "x86_64") {
@@ -118,7 +126,9 @@ pub(crate) fn program() -> Result<Vec<u8>, String> {
         } else if cfg!(target_arch = "aarch64") {
             AUDIT_ARCH_AARCH64
         } else {
-            return Err("sealed mode has no syscall filter for this architecture; nothing was run.".into());
+            return Err(
+                "sealed mode has no syscall filter for this architecture; nothing was run.".into(),
+            );
         };
         let errno = |e: u32| RET_ERRNO | e;
         let eperm = errno(libc::EPERM as u32);
@@ -162,11 +172,14 @@ pub(crate) fn program() -> Result<Vec<u8>, String> {
 
 /// The program on the read end of a pipe, for `bwrap --seccomp`. The writer is closed, so the
 /// reader sees the program and then the end.
-pub(crate) fn as_pipe() -> Result<OwnedFd, String> {
+pub fn as_pipe() -> Result<OwnedFd, String> {
     let bytes = program()?;
     let mut fds = [0 as RawFd; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(format!("no pipe for the syscall filter: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "no pipe for the syscall filter: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
     let wrote = unsafe { libc::write(write.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
@@ -185,7 +198,14 @@ mod tests {
     fn run(prog: &[u8], arch: u32, nr: u32, arg0: u32) -> u32 {
         let words: Vec<(u16, u8, u8, u32)> = prog
             .chunks(8)
-            .map(|c| (u16::from_le_bytes([c[0], c[1]]), c[2], c[3], u32::from_le_bytes([c[4], c[5], c[6], c[7]])))
+            .map(|c| {
+                (
+                    u16::from_le_bytes([c[0], c[1]]),
+                    c[2],
+                    c[3],
+                    u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                )
+            })
             .collect();
         let (mut a, mut pc) = (0u32, 0usize);
         loop {
@@ -238,8 +258,18 @@ mod tests {
         ] {
             assert_eq!(run(&prog, native(), nr as u32, 0), eperm, "{nr}");
         }
-        assert_eq!(run(&prog, native(), libc::SYS_clone3 as u32, 0), RET_ERRNO | libc::ENOSYS as u32);
-        for nr in [libc::SYS_read, libc::SYS_write, libc::SYS_openat, libc::SYS_execve, libc::SYS_mmap, libc::SYS_futex] {
+        assert_eq!(
+            run(&prog, native(), libc::SYS_clone3 as u32, 0),
+            RET_ERRNO | libc::ENOSYS as u32
+        );
+        for nr in [
+            libc::SYS_read,
+            libc::SYS_write,
+            libc::SYS_openat,
+            libc::SYS_execve,
+            libc::SYS_mmap,
+            libc::SYS_futex,
+        ] {
             assert_eq!(run(&prog, native(), nr as u32, 0), RET_ALLOW, "{nr}");
         }
     }
@@ -249,10 +279,31 @@ mod tests {
         let prog = program().unwrap();
         let clone = libc::SYS_clone as u32;
         // A thread and a plain fork pass.
-        assert_eq!(run(&prog, native(), clone, 0x0000_0100 | 0x0000_0200 | 0x0001_0000), RET_ALLOW);
+        assert_eq!(
+            run(
+                &prog,
+                native(),
+                clone,
+                0x0000_0100 | 0x0000_0200 | 0x0001_0000
+            ),
+            RET_ALLOW
+        );
         assert_eq!(run(&prog, native(), clone, 17), RET_ALLOW);
-        for flag in [0x1000_0000u32, 0x2000_0000, 0x4000_0000, 0x0002_0000, 0x0800_0000, 0x0400_0000, 0x0200_0000, 0x80] {
-            assert_eq!(run(&prog, native(), clone, 17 | flag), RET_ERRNO | libc::EPERM as u32, "{flag:#x}");
+        for flag in [
+            0x1000_0000u32,
+            0x2000_0000,
+            0x4000_0000,
+            0x0002_0000,
+            0x0800_0000,
+            0x0400_0000,
+            0x0200_0000,
+            0x80,
+        ] {
+            assert_eq!(
+                run(&prog, native(), clone, 17 | flag),
+                RET_ERRNO | libc::EPERM as u32,
+                "{flag:#x}"
+            );
         }
     }
 
@@ -260,21 +311,40 @@ mod tests {
     fn a_vsock_socket_is_refused_and_an_ordinary_one_is_not() {
         let prog = program().unwrap();
         let socket = libc::SYS_socket as u32;
-        assert_eq!(run(&prog, native(), socket, 40), RET_ERRNO | libc::EPERM as u32);
-        for domain in [libc::AF_UNIX as u32, libc::AF_INET as u32, libc::AF_INET6 as u32, libc::AF_NETLINK as u32] {
+        assert_eq!(
+            run(&prog, native(), socket, 40),
+            RET_ERRNO | libc::EPERM as u32
+        );
+        for domain in [
+            libc::AF_UNIX as u32,
+            libc::AF_INET as u32,
+            libc::AF_INET6 as u32,
+            libc::AF_NETLINK as u32,
+        ] {
             assert_eq!(run(&prog, native(), socket, domain), RET_ALLOW, "{domain}");
         }
         // A call after the block is still judged by its own number.
-        assert_eq!(run(&prog, native(), libc::SYS_mount as u32, 0), RET_ERRNO | libc::EPERM as u32);
+        assert_eq!(
+            run(&prog, native(), libc::SYS_mount as u32, 0),
+            RET_ERRNO | libc::EPERM as u32
+        );
     }
 
     #[test]
     fn another_abi_is_refused_whole() {
         let prog = program().unwrap();
         let eperm = RET_ERRNO | libc::EPERM as u32;
-        assert_eq!(run(&prog, 0x4000_0003, libc::SYS_read as u32, 0), eperm, "32-bit");
+        assert_eq!(
+            run(&prog, 0x4000_0003, libc::SYS_read as u32, 0),
+            eperm,
+            "32-bit"
+        );
         #[cfg(target_arch = "x86_64")]
-        assert_eq!(run(&prog, native(), 0x4000_0000 | libc::SYS_read as u32, 0), eperm, "x32");
+        assert_eq!(
+            run(&prog, native(), 0x4000_0000 | libc::SYS_read as u32, 0),
+            eperm,
+            "x32"
+        );
     }
 
     #[test]

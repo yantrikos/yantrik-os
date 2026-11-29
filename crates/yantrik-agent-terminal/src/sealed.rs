@@ -6,7 +6,7 @@
 //! `--unshare-all` (network, IPC, pids, user, hostname, cgroup), `--die-with-parent`,
 //! `--new-session` (no TIOCSTI into the person's terminals), `--clearenv`, `--disable-userns` (no
 //! further user namespaces; bubblewrap 0.8 or newer, and the ISO's Debian trixie ships 0.11) and a
-//! seccomp filter on fd 4 ([`crate::seccomp`]). The system is
+//! seccomp filter on fd 4 ([`yantrik_sandbox::seccomp`]). The system is
 //! mounted read-only, and only the named files of `/etc`; there is no `$HOME`, no `/run`, no
 //! session bus, no Wayland or X socket and no portal. The one writable path is the workshop, and
 //! `/tmp` is a fresh tmpfs. `HOME` inside is the workshop.
@@ -76,30 +76,6 @@ pub(crate) struct Spec {
     pub env: Vec<(String, String)>,
 }
 
-/// Directories of the system mounted read-only. A merged-usr `/bin` is a symlink, and is recreated
-/// as one.
-const SYSTEM_DIRS: [&str; 6] = ["usr", "bin", "sbin", "lib", "lib32", "lib64"];
-
-/// The parts of `/etc` a build needs (certificates, the loader, users, locale), and no more.
-const ETC_FILES: [&str; 13] = [
-    "ld.so.cache",
-    "ld.so.conf",
-    "ld.so.conf.d",
-    "alternatives",
-    "ssl",
-    "ca-certificates",
-    "passwd",
-    "group",
-    "nsswitch.conf",
-    "localtime",
-    "mime.types",
-    "os-release",
-    // Fontconfig's configuration, so Chromium (Remotion's renderer) finds the fonts under /usr/share.
-    "fonts",
-];
-
-const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-
 impl Sealed {
     pub fn new(workshop: PathBuf) -> Sealed {
         Sealed { workshop, caps: Caps::default() }
@@ -116,43 +92,12 @@ impl Sealed {
         let var = |name: &str, fallback: &str| {
             env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_else(|| fallback.to_string())
         };
-        // `--unshare-user` beside `--unshare-all` (which only tries it): `--disable-userns` needs a
-        // user namespace of ours, and a machine that cannot make one runs nothing. The filter is
-        // read from fd 4, which `job::spawn` hands over and closes everything else around.
-        let mut a: Vec<String> = [
-            "--unshare-all",
-            "--unshare-user",
-            "--disable-userns",
-            "--seccomp",
-            "4",
-            "--die-with-parent",
-            "--new-session",
-            "--clearenv",
-            "--cap-drop",
-            "ALL",
-        ]
-        .map(String::from)
-        .to_vec();
-        for dir in SYSTEM_DIRS {
-            let host = root.join(dir);
-            match std::fs::symlink_metadata(&host) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    let target = std::fs::read_link(&host).map_err(|e| format!("cannot read /{dir}: {e}"))?;
-                    a.extend(["--symlink".into(), path_str(&target)?.to_string(), format!("/{dir}")]);
-                }
-                Ok(_) => a.extend(["--ro-bind".into(), path_str(&host)?.to_string(), format!("/{dir}")]),
-                Err(_) => {}
-            }
-        }
-        for name in ETC_FILES {
-            let host = root.join("etc").join(name);
-            if std::fs::symlink_metadata(&host).is_ok() {
-                a.extend(["--ro-bind".into(), path_str(&host)?.to_string(), format!("/etc/{name}")]);
-            }
-        }
-        a.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"].map(String::from));
+        // Every denial, the read-only system, /proc, /dev and an empty /tmp are the shared base
+        // (`yantrik-sandbox`), so a sealed command and a door cannot drift apart. The syscall
+        // filter is read from fd 4, which `job::spawn` hands over and closes everything else around.
+        let mut a = yantrik_sandbox::base_args(root)?;
         a.extend(["--bind".into(), ws.to_string(), ws.to_string()]);
-        let path = format!("{ws}/.local/bin:{SYSTEM_PATH}");
+        let path = format!("{ws}/.local/bin:{}", yantrik_sandbox::SYSTEM_PATH);
         for (k, v) in [
             ("HOME", ws.to_string()),
             ("USER", var("USER", "mind")),
@@ -211,13 +156,7 @@ impl Sealed {
     }
 }
 
-fn path_str(p: &Path) -> Result<&str, String> {
-    p.to_str().filter(|s| !s.chars().any(char::is_control)).ok_or_else(|| format!("{} is not a plain path.", p.display()))
-}
-
-fn find_tool(name: &str) -> Option<String> {
-    ["/usr/bin", "/bin", "/usr/local/bin"].iter().map(|d| format!("{d}/{name}")).find(|p| Path::new(p).exists())
-}
+use yantrik_sandbox::{find_tool, path_str};
 
 #[cfg(test)]
 mod tests {
