@@ -1,7 +1,7 @@
 //! `set_web_search`: the one web search setting, as an agent asks for it (#1439).
 //!
-//! Graded `dangerous`: it decides where every web search the person's minds and tools make goes
-//! (their own SearXNG, which sees every query, or the OS's own browser), so it is asked about every
+//! Graded `dangerous`: it decides where every web search the companion makes goes (other minds
+//! and harnesses follow in #1439 slice B): their own SearXNG, which sees every query, or the OS's own browser. So it is asked about every
 //! time, in auto too, and never answered by an "Allow for this session" rule: a rule is per action
 //! and not per address. The card says where searches would go (`wire::web_search::explain_set`).
 //! `describe shell` shows the setting under `settings.web_search`, without the address.
@@ -16,7 +16,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     surface.action(
         Action::new(
             "set_web_search",
-            "Choose where web searches go: `off` sends every search the person's minds and tools make to the OS's own browser (DuckDuckGo, then Google); `searxng` sends them all to the person's own SearXNG at `url`, and to nothing else. The address is tested first and saved only if a test search finds results. Asks the person every time.",
+            "Choose where the companion's web searches go, in chat and in its work on its own (other minds and harnesses search their own way for now, #1439 slice B): `off` sends them to the OS's own browser (DuckDuckGo, then Google); `searxng` sends them to the person's own SearXNG at `url`, and to nothing else. The address is tested first and saved only if a test search finds results. Asks the person every time.",
         )
         .risk("dangerous")
         .explain(|args| {

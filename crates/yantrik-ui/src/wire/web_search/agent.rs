@@ -91,11 +91,11 @@ pub fn explain_set(service: &str, url: &str) -> String {
     };
     match service {
         "off" => format!(
-            "Turns the person's SearXNG off. Every web search the person's minds and tools make would then run in the OS's own browser, on DuckDuckGo and then Google, which see the search terms and the internet address, instead of {now}."
+            "Turns the person's SearXNG off. The companion's web searches, in chat and in its work on its own, would then run in the OS's own browser, on DuckDuckGo and then Google, which see the search terms and the internet address, instead of {now}. Other minds and harnesses search their own way for now."
         ),
         "searxng" => match yantrik_web_search::check(url) {
             Ok(u) => format!(
-                "Sends every web search the person's minds and tools make to {} and nowhere else, instead of {now}, after a test search there finds results. Whoever runs that address sees every query and chooses what comes back; if it does not answer, searches fail.",
+                "Sends the companion's web searches, in chat and in its work on its own, to {} and nowhere else, instead of {now}, after a test search there finds results. Whoever runs that address sees those queries and chooses what comes back; if it does not answer, those searches fail. Other minds and harnesses search their own way for now.",
                 u.url
             ),
             Err(why) => format!("This would not go ahead: {why}"),

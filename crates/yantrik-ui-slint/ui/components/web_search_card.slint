@@ -67,8 +67,8 @@ export component WebSearchCard inherits Rectangle {
                 Text { text: "Web search"; color: Theme.text-primary; font-size: 14px; font-weight: 600; }
                 Line {
                     text: WebSearchState.service == "searxng"
-                        ? "Every web search goes to your own SearXNG, and nowhere else. If it does not answer, the search fails."
-                        : "Web searches run in this desktop's own browser, on DuckDuckGo and then Google.";
+                        ? "The companion's web searches, in chat and in its work on its own, go to your own SearXNG and nowhere else. If it does not answer, the search fails. Other minds and harnesses search their own way for now."
+                        : "The companion's web searches run in this desktop's own browser, on DuckDuckGo and then Google. Other minds and harnesses search their own way for now.";
                 }
             }
             YSwitch {
@@ -134,7 +134,7 @@ export component WebSearchCard inherits Rectangle {
         if WebSearchState.details-open : VerticalLayout {
             spacing: 6px;
             Line {
-                text: "SearXNG is a private search service you run yourself, on this machine or another one on your network. It asks several search engines for you, keeps no history, and is not blocked the way one engine is when you search a lot. Your searches go to the address you enter and nowhere else, not even when it is down. Setting one up: https://docs.searxng.org";
+                text: "SearXNG is a private search service you run yourself, on this machine or another one on your network. It asks several search engines for you, keeps no history, and is not blocked the way one engine is when you search a lot. The companion's searches go to the address you enter and nowhere else, not even when it is down. Setting one up: https://docs.searxng.org";
             }
             Line {
                 text: "Plain http is accepted only to this machine or a private network address; anything else needs https. Test searches for \"yantrik\" and needs at least one result before you can save.";
