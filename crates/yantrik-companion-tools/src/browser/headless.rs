@@ -4,8 +4,13 @@
 //! and writes them on fd 4, and listens on no port (#1200), so no other process can speak to it.
 //! Its rules, each pinned by a test below:
 //!
-//! * **Its own profile**, [`profile_dir`], never the person's and never Mind View's, with nothing
-//!   carried in: wiped each time the browser starts.
+//! * **Its own profile**: a fresh temporary directory (mode 0700) made for each browser start,
+//!   never the person's and never Mind View's, with nothing carried in, and removed when the
+//!   browser stops or fails to start ([`Profile`]).
+//! * **Started through the browser door**, `browser_spawn::walled`, with the program taken from the
+//!   fixed list [`BROWSERS`] (absolute paths), never from the environment or a setting.
+//! * **The sandbox stays on.** There is no `--no-sandbox`: a Chromium that cannot start without it
+//!   makes the search an `Error:` that says so.
 //! * **It reads one results page and nothing else.** [`read_page`] navigates to a URL the caller
 //!   built, evaluates a read-only script and closes the tab. It clicks nothing, types nothing and
 //!   follows no result.
@@ -19,7 +24,9 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -33,13 +40,58 @@ const NICE: libc::c_int = 10;
 /// A DevTools message is never this long; a stream that says so is broken.
 const MOST_MESSAGE: usize = 8 * 1024 * 1024;
 
-/// The browser's own profile.
-pub(super) fn profile_dir() -> std::path::PathBuf {
-    yantrik_browser_ports::data_home().join("yantrik/search-browser")
+/// The browsers a search may start: absolute paths, in the order they are tried. Nothing from the
+/// environment or the settings is ever added to this list.
+pub(super) const BROWSERS: [&str; 6] = [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/brave-browser",
+    "/usr/bin/microsoft-edge",
+];
+
+/// The first installed browser of [`BROWSERS`].
+fn browser_binary() -> Result<&'static str, String> {
+    BROWSERS.into_iter().find(|p| Path::new(p).is_file()).ok_or_else(|| {
+        "Error: web search needs a Chromium-based browser (Chrome, Chromium, Brave or Edge) and none is installed.".to_string()
+    })
+}
+
+/// A browser's profile for one start: a fresh private directory, removed when this is dropped.
+pub(super) struct Profile(PathBuf);
+
+static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl Profile {
+    pub(super) fn create() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        for _ in 0..8 {
+            let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("yantrik-search-{}-{nanos}-{seq}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Error: cannot make the search browser's profile: {e}")),
+            }
+        }
+        Err("Error: cannot make the search browser's profile".into())
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// The switches of the search browser. No port, and its own profile.
-pub(super) fn args(profile: &std::path::Path) -> Vec<String> {
+pub(super) fn args(profile: &Path) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "--headless=new".into(),
         "--disable-gpu".into(),
@@ -64,6 +116,8 @@ struct Running {
     from: File,
     next_id: u64,
     last_used: Instant,
+    /// Dropped after the browser is gone (fields drop after `drop`), which removes the profile.
+    _profile: Profile,
 }
 
 impl Drop for Running {
@@ -87,20 +141,15 @@ fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
 }
 
 fn start() -> Result<Running, String> {
-    let binary = super::chrome_binary()?;
-    let profile = profile_dir();
-    // Nothing of an earlier run is kept: no cookie, no sign-in, no history.
-    let _ = std::fs::remove_dir_all(&profile);
-    std::fs::create_dir_all(&profile).map_err(|e| format!("cannot make the search browser's profile: {e}"))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700));
-    }
+    let binary = browser_binary()?;
+    // Nothing of an earlier run exists: this profile is new, and goes with this browser.
+    let profile = Profile::create()?;
     let (to_read, to_write) = pipe().map_err(|e| format!("no pipe for the search browser: {e}"))?;
     let (from_read, from_write) = pipe().map_err(|e| format!("no pipe for the search browser: {e}"))?;
     let (browser_in, browser_out) = (to_read.as_raw_fd(), from_write.as_raw_fd());
-    let mut command = Command::new(binary);
-    command.args(args(&profile)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let mut command = super::super::browser_spawn::walled(&home, binary, &args(profile.path()))?;
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     for var in super::PERSON_SESSION_VARS {
         command.env_remove(var);
     }
@@ -120,9 +169,16 @@ fn start() -> Result<Running, String> {
             Ok(())
         });
     }
-    let child = command.spawn().map_err(|e| format!("the search browser did not start: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("Error: the search browser did not start: {e}"))?;
     drop((to_read, from_write));
-    Ok(Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 1, last_used: Instant::now() })
+    // A Chromium that cannot make its sandbox exits at once. It is never started again without it.
+    std::thread::sleep(Duration::from_millis(300));
+    if let Ok(Some(status)) = child.try_wait() {
+        return Err(format!(
+            "Error: the search browser exited at start ({status}). It needs its sandbox, which this machine may not allow; the sandbox is never turned off for a search."
+        ));
+    }
+    Ok(Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 1, last_used: Instant::now(), _profile: profile })
 }
 
 /// Stops the browser after [`QUIET`] with nothing to do. One of these runs while a browser does.
@@ -262,19 +318,71 @@ fn read_in_tab(r: &mut Running, url: &str, script: &str, deadline: Instant) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn the_browser_has_a_pipe_a_profile_of_its_own_and_no_port() {
-        let profile = std::path::Path::new("/data/yantrik/search-browser");
-        let a = args(profile);
+        let profile = Profile::create().unwrap();
+        let a = args(profile.path());
         assert!(a.iter().any(|x| x == "--remote-debugging-pipe"));
         assert!(!a.iter().any(|x| x.contains("remote-debugging-port") || x.contains("remote-allow-origins")), "{a:?}");
-        assert!(a.contains(&format!("--user-data-dir={}", profile.display())));
+        assert!(a.contains(&format!("--user-data-dir={}", profile.path().display())));
         assert!(a.contains(&"--headless=new".to_string()));
         assert_eq!(a.iter().filter(|x| x.starts_with("--disable-features=")).count(), 1, "the quiet list, once");
-        let theirs = [yantrik_browser_ports::mind_view_profile(), yantrik_browser_ports::identities_root()];
-        assert!(theirs.iter().all(|p| !profile_dir().starts_with(p) && !p.starts_with(profile_dir())), "its profile is nobody else's");
-        assert!(profile_dir().ends_with("yantrik/search-browser"));
+    }
+
+    #[test]
+    fn the_sandbox_is_never_turned_off() {
+        let profile = Profile::create().unwrap();
+        assert!(!args(profile.path()).iter().any(|x| x.contains("no-sandbox") || x.contains("disable-setuid-sandbox")));
+        let src = include_str!("headless.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!src.contains("\"--no-sandbox") && !src.contains("--disable-setuid-sandbox\""));
+    }
+
+    #[test]
+    fn the_program_comes_from_a_fixed_list_of_absolute_paths() {
+        assert!(BROWSERS.iter().all(|p| p.starts_with('/') && !p.contains("..")));
+        if let Ok(found) = browser_binary() {
+            assert!(BROWSERS.contains(&found));
+        }
+        let src = include_str!("headless.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(!src.contains("Command::new("), "the browser starts through browser_spawn::walled only");
+        assert!(src.contains("browser_spawn::walled("));
+    }
+
+    #[test]
+    fn the_profile_is_private_fresh_nobodys_else_and_removed_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+        let one = Profile::create().unwrap();
+        let two = Profile::create().unwrap();
+        assert_ne!(one.path(), two.path(), "a fresh one per start");
+        let mode = std::fs::metadata(one.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let theirs = [
+            home.join(".config/chromium"),
+            home.join(".config/google-chrome"),
+            yantrik_browser_ports::mind_view_profile(),
+            yantrik_browser_ports::identities_root(),
+        ];
+        assert!(theirs.iter().all(|p| !one.path().starts_with(p) && !p.starts_with(one.path())), "its profile is nobody else's");
+        let gone = one.path().to_path_buf();
+        drop(one);
+        assert!(!gone.exists(), "removed when the browser stops");
+        assert!(two.path().exists());
+    }
+
+    #[test]
+    fn a_browser_that_is_dropped_takes_its_profile_with_it() {
+        let profile = Profile::create().unwrap();
+        let dir = profile.path().to_path_buf();
+        let (_r1, w1) = pipe().unwrap();
+        let (r2, _w2) = pipe().unwrap();
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let running = Running { child, to: File::from(w1), from: File::from(r2), next_id: 1, last_used: Instant::now(), _profile: profile };
+        assert!(dir.exists());
+        drop(running);
+        assert!(!dir.exists());
     }
 
     #[test]
@@ -315,7 +423,7 @@ mod tests {
         let (to_read, to_write) = pipe().unwrap();
         let (from_read, from_write) = pipe().unwrap();
         let child = Command::new("sleep").arg("30").spawn().unwrap();
-        let mut r = Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 7, last_used: Instant::now() };
+        let mut r = Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 7, last_used: Instant::now(), _profile: Profile::create().unwrap() };
         let mut feed = File::from(from_write);
         std::io::Write::write_all(
             &mut feed,
@@ -336,8 +444,9 @@ mod tests {
     #[test]
     fn a_missing_browser_is_an_error_and_not_a_hang() {
         // `start` needs a Chromium; where there is none it says so and keeps nothing.
-        if super::super::chrome_binary().is_err() {
-            assert!(start().is_err());
+        if browser_binary().is_err() {
+            let err = start().err().unwrap();
+            assert!(err.starts_with("Error:"), "{err}");
         }
     }
 }

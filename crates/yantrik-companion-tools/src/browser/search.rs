@@ -227,6 +227,6 @@ mod tests {
         assert!(browser.contains("search::web_search(query)"));
         let here = include_str!("search.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!here.contains("Command::new") && !here.contains("ensure_headless_browser"));
-        assert!(include_str!("headless.rs").contains("Command::new(binary)"));
+        assert!(include_str!("headless.rs").contains("browser_spawn::walled("));
     }
 }
