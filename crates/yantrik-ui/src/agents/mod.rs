@@ -408,6 +408,7 @@ mod tests {
     /// A chat reply links to its run only when the turn did work: talk stays with the chat.
     #[test]
     fn a_chat_reply_links_to_its_run_only_when_it_did_work() {
+        let _serial = crate::turn_now::serial();
         let mind = AgentId::new("chatlink", AgentId::MAIN);
         store().open_chat_turn(&mind, "thanks!");
         store().text(&mind, "Any time.");
@@ -420,6 +421,8 @@ mod tests {
             Provenance::Reported,
         );
         assert_eq!(feed::chat_run(&mind).as_deref(), Some("chatlink:main#2"), "work: its run");
+        // Leave no turn open in the process-global turn state for the tests after this one (#1453).
+        store().close_turn(&mind, true);
     }
 
     /// Another mind reading `describe` learns that an agent exists and how it stands — never what
@@ -495,6 +498,7 @@ mod tests {
     /// count and never the words, and makes any save taken before it stale.
     #[test]
     fn an_erasure_is_on_disk_when_it_returns_and_describe_says_how_many_places() {
+        let _serial = crate::turn_now::serial();
         use yantrik_harness::host::ShellErasure;
         use yantrik_harness::redact::{Needle, MARKER};
         let pi = AgentId::new("erasing", "c-e1");
