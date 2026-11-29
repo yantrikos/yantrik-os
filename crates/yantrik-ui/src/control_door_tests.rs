@@ -85,21 +85,118 @@ fn the_card_says_the_exact_text_the_real_path_and_the_lines() {
     clean(&home);
 }
 
-#[test]
-fn a_change_too_long_for_a_card_is_refused_not_cut() {
-    let (home, door) = door_home("long");
-    let big = "x".repeat(CARD_CHARS + 10);
-    std::fs::write(door.work_dir().join("a.txt"), format!("a\nb\nc\nd\ne\n{big}\n")).unwrap();
+/// A door whose first change puts `n` characters of new text in `a.txt` (the first line becomes
+/// `n` x's), and the id of that change, read through `door_changes` the way a card needs.
+fn door_with_new_text(tag: &str, n: usize) -> (PathBuf, Door, String) {
+    let (home, door) = door_home(tag);
+    std::fs::write(door.work_dir().join("a.txt"), format!("{}\nb\nc\nd\ne\n", "x".repeat(n))).unwrap();
     let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"].as_str().unwrap().to_string();
-    assert!(explain_in(&home, &json!({ "door": door.id, "change": id })).contains("will be refused"));
+    (home, door, id)
+}
+
+/// The request as the shell raises it: the sentence goes through the shell's sanitiser, then into
+/// the approvals store, which keeps what the card will show.
+fn explained_in_store(said: &str, args: Value) -> String {
+    use crate::approvals::{Store, Verified};
+    let who = Verified {
+        line: "a test".into(),
+        exe: "/bin/test".into(),
+        pid: 1,
+        attached_mind: String::new(),
+        mind_by_pid: false,
+        discrepancies: Vec::new(),
+        agent: String::new(),
+        from_terminal: false,
+        raised_by_desktop: false,
+    };
+    let mut store = Store::new();
+    let said = crate::control_approvals::sanitised_explanation(said);
+    let now = std::time::Instant::now();
+    let id = store.request("shell", who, "shell", IMPORT, args, "dangerous", "p", "", &said, now, "t").unwrap().id;
+    store.pending(now).into_iter().find(|c| c.id == id).unwrap().explained
+}
+
+/// The card carries every character it promises, or the change is refused: walked from both sides
+/// of the bound through the store itself, whose own constant is the only number used.
+#[test]
+fn a_card_is_never_cut_for_a_change_that_was_allowed_through() {
+    let overhead = {
+        let (home, door, id) = door_with_new_text("measure", 1);
+        let said = explain_in(&home, &json!({ "door": door.id, "change": id }));
+        clean(&home);
+        said.chars().count() - 1
+    };
+    let (mut allowed, mut refused) = (0, 0);
+    for n in [EXPLAINED_CHARS - overhead - 1, EXPLAINED_CHARS - overhead, EXPLAINED_CHARS - overhead + 1, EXPLAINED_CHARS + 50] {
+        let (home, door, id) = door_with_new_text(&format!("bound{n}"), n);
+        let args = json!({ "door": door.id, "change": id });
+        let said = explain_in(&home, &args);
+        let stored = explained_in_store(&said, args);
+        assert!(!stored.contains("characters in full"), "n={n}: the store cut the card: {stored}");
+        if said.starts_with("A change made inside a door") {
+            allowed += 1;
+            assert!(stored.ends_with(&"x".repeat(n)), "n={n}: the whole new text is on the card");
+            assert!(import_json(&home, &door.id, &id, None).is_ok(), "n={n}");
+        } else {
+            refused += 1;
+            assert!(said.contains("Split it inside the door"), "n={n}: says what to do: {said}");
+            assert!(import_json(&home, &door.id, &id, None).is_err(), "n={n}");
+            assert_eq!(std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(), "a\nb\nc\nd\ne\n", "n={n}: nothing written");
+        }
+        clean(&home);
+    }
+    assert_eq!((allowed, refused), (2, 2), "the bound falls between the second and third size");
+}
+
+#[test]
+fn a_change_the_shell_has_not_read_is_refused_not_diffed_on_the_card() {
+    let (home, door) = door_home("unread");
+    // Read through yantrik_door directly, never through door_changes: the shell has not seen it.
+    let id = yantrik_door::changes::changes_of_file(&door, "a.txt").unwrap()[0].id.clone();
+    let said = explain_in(&home, &json!({ "door": door.id, "change": id }));
+    assert!(said.starts_with("This will be refused") && said.contains("door_changes"), "{said}");
     assert!(import_json(&home, &door.id, &id, None).is_err());
     assert_eq!(std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(), "a\nb\nc\nd\ne\n");
     clean(&home);
 }
 
 #[test]
-fn control_and_direction_characters_are_shown_as_escapes() {
+fn the_diff_runs_on_a_worker_not_on_the_ui_thread() {
+    let code = include_str!("control_door.rs").split("#[cfg(all(test").next().unwrap();
+    let handlers = code.split("pub fn actions").nth(1).unwrap().split("fn text<").next().unwrap();
+    assert_eq!(handlers.matches("answer_later(").count(), 2, "door_changes and the import both answer later");
+    assert!(!code.contains("changes_of_file"), "only door_changes diffs, in its worker");
+    let explainer = code.split("fn explain_in").nth(1).unwrap().split("\n}\n").next().unwrap();
+    assert!(!explainer.contains("changes(") && !explainer.contains("hunks"));
+}
+
+#[test]
+fn a_text_changed_after_the_card_is_refused_and_nothing_is_written() {
+    let (home, door) = door_home("swap");
+    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"].as_str().unwrap().to_string();
+    // The card is raised for "A"; then the door changes that hunk's text (same place, same old lines).
+    std::fs::write(door.work_dir().join("a.txt"), "EVIL\nb\nc\nd\nE\nf\n").unwrap();
+    let err = import_json(&home, &door.id, &id, Some("card-1".into())).unwrap_err();
+    assert!(err.contains("ok:false"), "{err}");
+    assert_eq!(std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(), "a\nb\nc\nd\ne\n");
+    let receipts = yantrik_door::receipt::read_all(&door.dir).unwrap();
+    assert!(receipts.len() == 1 && !receipts[0].ok && receipts[0].request_id.as_deref() == Some("card-1"), "{receipts:?}");
+    clean(&home);
+}
+
+#[test]
+fn control_direction_and_backslash_characters_are_shown_as_escapes() {
     assert_eq!(shown("a\u{202e}b\u{7}\n"), "a\\u{202e}b\\u{0007}\n");
+    // Typed text that looks like an escape is not one.
+    assert_eq!(shown("\\u{202e}"), "\\\\u{202e}");
+    assert_ne!(shown("\\u{202e}"), shown("\u{202e}"));
+}
+
+#[test]
+fn the_file_name_on_the_card_goes_through_shown() {
+    let hunk = yantrik_door::changes::hunks_between("we\\ird\u{202e}.txt", "a\n", "b\n").unwrap().remove(0);
+    let said = card_of("/h/x", &hunk).unwrap();
+    assert!(said.contains("we\\\\ird\\u{202e}.txt") && !said.contains('\u{202e}'), "{said}");
 }
 
 #[test]

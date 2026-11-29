@@ -20,12 +20,41 @@ use crate::beneath::Base;
 use crate::freeze::{Door, MAX_FILE_BYTES};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use similar::{capture_diff_slices, Algorithm, DiffOp};
+use similar::{capture_diff_slices_deadline, Algorithm, DiffOp};
 use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// The sentence for a file that is not text.
 pub const NOT_TEXT: &str = "not a text file, cannot be split into changes";
+
+/// The sentence for a file the diff will not run on: too many lines, or too slow to split.
+pub const TOO_LARGE: &str = "too large to split into changes";
+
+/// The most lines either copy of a file may have for the diff to run. Well below what
+/// [`MAX_FILE_BYTES`] allows: the diff's cost grows with the square of the lines that differ, and
+/// whatever runs in the door writes `work/` as it likes.
+pub const MAX_DIFF_LINES: usize = 20_000;
+
+/// The longest the diff of one file may take. Past it the file is "too large to split".
+pub const DIFF_DEADLINE: Duration = Duration::from_secs(2);
+
+/// What bounds the diff of one file. The defaults are the two constants above; a test can tighten
+/// them to prove each bound without a huge file.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub lines: usize,
+    pub deadline: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            lines: MAX_DIFF_LINES,
+            deadline: DIFF_DEADLINE,
+        }
+    }
+}
 
 /// One change: lines of the start copy replaced by lines of the work copy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -60,6 +89,15 @@ impl Hunk {
             None => format!("This adds lines after line {} of {f}", self.old_at),
         }
     }
+
+    /// The sha256 of the exact new text, as hex: what a card showed is pinned by this.
+    pub fn new_sha256(&self) -> String {
+        let mut h = Sha256::new();
+        for line in &self.new_lines {
+            h.update(line.as_bytes());
+        }
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// What one file of the door has to say.
@@ -84,12 +122,8 @@ pub fn hunk_id(file: &str, index: usize, old_at: usize, old: &[String], new: &[S
             h.update(line.as_bytes());
         }
     }
-    let hex: String = h
-        .finalize()
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    // The whole digest: a shorter one could be searched for a second text with the same id.
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     format!("{file}#{index}#{hex}")
 }
 
@@ -98,16 +132,37 @@ pub fn lines_of(text: &str) -> Vec<String> {
     text.split_inclusive('\n').map(String::from).collect()
 }
 
-/// The hunks between two texts.
-pub fn hunks_between(file: &str, start: &str, work: &str) -> Vec<Hunk> {
+/// The hunks between two texts, or [`TOO_LARGE`] when either has more than [`MAX_DIFF_LINES`]
+/// lines or the diff does not finish within [`DIFF_DEADLINE`].
+pub fn hunks_between(file: &str, start: &str, work: &str) -> Result<Vec<Hunk>, String> {
+    hunks_within(file, start, work, Limits::default())
+}
+
+/// [`hunks_between`] under the given limits.
+pub fn hunks_within(
+    file: &str,
+    start: &str,
+    work: &str,
+    limits: Limits,
+) -> Result<Vec<Hunk>, String> {
     let (old, new) = (lines_of(start), lines_of(work));
+    if old.len() > limits.lines || new.len() > limits.lines {
+        return Err(TOO_LARGE.to_string());
+    }
     let (a, b): (Vec<&str>, Vec<&str>) = (
         old.iter().map(String::as_str).collect(),
         new.iter().map(String::as_str).collect(),
     );
     let mut groups: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> = Vec::new();
     let mut last_was_change = false;
-    for op in capture_diff_slices(Algorithm::Myers, &a, &b) {
+    let deadline = Instant::now() + limits.deadline;
+    let ops = capture_diff_slices_deadline(Algorithm::Myers, &a, &b, Some(deadline));
+    // Past the deadline the diff gives up and hands back a coarse answer, which is not one to
+    // build hunks (and so a card) from.
+    if Instant::now() >= deadline {
+        return Err(TOO_LARGE.to_string());
+    }
+    for op in ops {
         if matches!(op, DiffOp::Equal { .. }) {
             last_was_change = false;
             continue;
@@ -123,7 +178,7 @@ pub fn hunks_between(file: &str, start: &str, work: &str) -> Vec<Hunk> {
         }
         last_was_change = true;
     }
-    groups
+    Ok(groups
         .into_iter()
         .enumerate()
         .map(|(index, (o, n))| {
@@ -137,7 +192,7 @@ pub fn hunks_between(file: &str, start: &str, work: &str) -> Vec<Hunk> {
                 new_lines,
             }
         })
-        .collect()
+        .collect())
 }
 
 /// Read a file of the door whole, below `dir`, with no link on the way, as text.
@@ -184,7 +239,7 @@ pub fn changes(door: &Door) -> Vec<FileChanges> {
 pub fn changes_of_file(door: &Door, name: &str) -> Result<Vec<Hunk>, String> {
     let start = read_text(&door.start_dir(), name)?;
     let work = read_text(&door.work_dir(), name)?;
-    Ok(hunks_between(name, &start, &work))
+    hunks_between(name, &start, &work)
 }
 
 #[cfg(test)]

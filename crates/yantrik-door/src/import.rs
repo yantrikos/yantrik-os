@@ -8,7 +8,8 @@
 //! # The checks, in the order they are made (each is easy to find by its `// CHECK` comment)
 //!
 //! 1. the id names a file of this door and still matches a hunk of the door's work copy now (a
-//!    stale id is refused);
+//!    stale id is refused; the id holds the whole sha256 of the hunk's text), and, when a card
+//!    was shown, the hunk's new text hashes the same as the text the card carried;
 //! 2. the door's start copy still hashes to the manifest (it is the baseline everything below
 //!    stands on);
 //! 3. the real path is under `$HOME` and is opened the way `freeze.rs` opens files, by descriptor,
@@ -20,7 +21,9 @@
 //!    ([`crate::import_write`]) keeping the mode;
 //! 6. the real file is opened again and its sha256 must equal the result's. Only then is the
 //!    receipt written ([`crate::receipt`]), `ok: true` with the hash read back. A refusal at any
-//!    step writes a receipt with `ok: false` and the reason.
+//!    step writes a receipt with `ok: false` and the reason. Once the rename has landed the
+//!    receipt never says "nothing was written": if only the folder's sync failed, the re-read
+//!    still runs and the receipt is `ok` with a `warning` naming the sync error.
 //!
 //! Not done: no rollback if step 6 disagrees. Putting the old bytes back would overwrite whatever
 //! changed the file in that moment, which is worse than saying so; the receipt records both hashes.
@@ -28,9 +31,11 @@
 use crate::beneath::Base;
 use crate::changes::{changes_of_file, lines_of, read_bytes, Hunk};
 use crate::freeze::{Door, MAX_FILE_BYTES};
+use crate::import_write::{self, Replaced};
 use crate::receipt::{self, Receipt};
 use sha2::{Digest, Sha256};
 use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +47,25 @@ struct Trace {
     hunk: Option<Hunk>,
     before: String,
     after: String,
+    warning: Option<String>,
+}
+
+/// What a test can slip into an import: a function run between the write and the re-read, and the
+/// function that syncs the folder after the rename.
+pub struct Hooks<'a> {
+    pub after_write: &'a dyn Fn(),
+    pub sync_dir: &'a dyn Fn(&OwnedFd) -> std::io::Result<()>,
+}
+
+fn nothing() {}
+
+impl Default for Hooks<'_> {
+    fn default() -> Self {
+        Hooks {
+            after_write: &nothing,
+            sync_dir: &import_write::sync_folder,
+        }
+    }
 }
 
 pub fn sha_hex(bytes: &[u8]) -> String {
@@ -61,7 +85,27 @@ pub fn import_one(
     hunk_id: &str,
     request_id: Option<String>,
 ) -> Result<Receipt, String> {
-    import_with(door, home, hunk_id, request_id, &|| {})
+    import_hooked(door, home, hunk_id, request_id, None, &Hooks::default())
+}
+
+/// [`import_one`] for a change a card showed: `shown_sha` is the sha256 of the exact new text the
+/// card carried ([`Hunk::new_sha256`]). The change the door has now must hash the same, or
+/// nothing is written and the receipt says so.
+pub fn import_shown(
+    door: &Door,
+    home: &Path,
+    hunk_id: &str,
+    request_id: Option<String>,
+    shown_sha: &str,
+) -> Result<Receipt, String> {
+    import_hooked(
+        door,
+        home,
+        hunk_id,
+        request_id,
+        Some(shown_sha),
+        &Hooks::default(),
+    )
 }
 
 /// [`import_one`] with a function run between the write and the re-read, so a test can change
@@ -73,8 +117,24 @@ pub fn import_with(
     request_id: Option<String>,
     after_write: &dyn Fn(),
 ) -> Result<Receipt, String> {
+    let hooks = Hooks {
+        after_write,
+        ..Hooks::default()
+    };
+    import_hooked(door, home, hunk_id, request_id, None, &hooks)
+}
+
+/// The import itself, with the card's hash of the new text (if there was a card) and the hooks.
+pub fn import_hooked(
+    door: &Door,
+    home: &Path,
+    hunk_id: &str,
+    request_id: Option<String>,
+    shown_sha: Option<&str>,
+    hooks: &Hooks,
+) -> Result<Receipt, String> {
     let mut trace = Trace::default();
-    let outcome = attempt(door, home, hunk_id, &mut trace, after_write);
+    let outcome = attempt(door, home, hunk_id, shown_sha, &mut trace, hooks);
     // The receipt is made last, from what the re-read found, never before it.
     let receipt = Receipt {
         door: door.id.clone(),
@@ -97,6 +157,7 @@ pub fn import_with(
         request_id,
         ok: outcome.is_ok(),
         reason: outcome.err(),
+        warning: trace.warning,
     };
     receipt::append(&door.dir, &receipt)?;
     Ok(receipt)
@@ -106,8 +167,9 @@ fn attempt(
     door: &Door,
     home: &Path,
     hunk_id: &str,
+    shown_sha: Option<&str>,
     t: &mut Trace,
-    after_write: &dyn Fn(),
+    hooks: &Hooks,
 ) -> Result<(), String> {
     // CHECK 1: the id is a file of this door and a hunk the work copy has now.
     // The file name may hold a `#`, so the id is cut from the right: hash, index, then the name.
@@ -128,6 +190,13 @@ fn attempt(
         .find(|h| h.id == hunk_id)
         .ok_or("stale change: the door's copy has changed since this change was shown; ask for the changes again")?;
     t.hunk = Some(hunk.clone());
+    // The text the person read on the card is the text that lands: the id already holds the whole
+    // digest of it, and this says so a second way, from what the card recorded.
+    if shown_sha.is_some_and(|s| s != hunk.new_sha256()) {
+        return Err(
+            "the change's new text is not the text the card showed; nothing was written".into(),
+        );
+    }
 
     // CHECK 2: the start copy is what the manifest says.
     let start = read_bytes(&door.start_dir(), name)?;
@@ -195,9 +264,22 @@ fn attempt(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("the real path has no file name")?;
-    crate::import_write::replace(&dir, file_name, &real, &result, meta.mode() & 0o7777)
-        .map_err(|e| format!("{shown}: {e}; nothing was written"))?;
-    after_write();
+    let replaced = import_write::replace(
+        &dir,
+        file_name,
+        &real,
+        &result,
+        meta.mode() & 0o7777,
+        hooks.sync_dir,
+    )
+    .map_err(|e| format!("{shown}: {e}; nothing was written"))?;
+    // The rename has landed. From here the receipt never says "nothing was written".
+    if let Replaced::NotSynced(e) = replaced {
+        t.warning = Some(format!(
+            "{shown} was replaced, but its folder could not be synced afterwards ({e}); the new file may not survive a power cut"
+        ));
+    }
+    (hooks.after_write)();
 
     // CHECK 6: read the real file again, by the same safe route, and compare.
     let again = base.open_file(&rel).map_err(linked)?;

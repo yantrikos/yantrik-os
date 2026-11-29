@@ -13,9 +13,38 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+/// How a replace ended, once it did not fail outright.
+#[derive(Debug)]
+pub enum Replaced {
+    /// Renamed over the real file and the folder synced.
+    Durable,
+    /// Renamed over the real file, but the folder could not be synced afterwards: the new file is
+    /// in place and may not survive a power cut. The write happened; it must not be reported as
+    /// "nothing was written".
+    NotSynced(io::Error),
+}
+
+/// Sync the folder, so the rename is durable.
+pub fn sync_folder(dir: &OwnedFd) -> io::Result<()> {
+    // SAFETY: a valid descriptor.
+    if unsafe { libc::fsync(dir.as_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Replace `name` in the folder `dir` with `bytes`, keeping `mode`. `was` is the file as it was
-/// read: the name must still lead to it. Nothing is left behind on failure.
-pub fn replace(dir: &OwnedFd, name: &str, was: &File, bytes: &[u8], mode: u32) -> io::Result<()> {
+/// read: the name must still lead to it. `Err` means the real file was not touched, and nothing
+/// is left behind; once the rename has landed the answer is `Ok`, with [`Replaced::NotSynced`]
+/// if the folder's sync (`sync_dir`) failed.
+pub fn replace(
+    dir: &OwnedFd,
+    name: &str,
+    was: &File,
+    bytes: &[u8],
+    mode: u32,
+    sync_dir: &dyn Fn(&OwnedFd) -> io::Result<()>,
+) -> io::Result<Replaced> {
     let target = CString::new(name).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     let (tmp_name, tmp) = create_temp(dir, name)?;
     let tmp_c = CString::new(tmp_name).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
@@ -46,14 +75,14 @@ pub fn replace(dir: &OwnedFd, name: &str, was: &File, bytes: &[u8], mode: u32) -
     if done.is_err() {
         // SAFETY: a NUL-terminated name in the open folder; a failure to remove is not worse.
         unsafe { libc::unlinkat(dir.as_raw_fd(), tmp_c.as_ptr(), 0) };
-        return done;
+        return done.map(|()| Replaced::Durable);
     }
-    // The rename is only durable once the folder is: sync it.
-    // SAFETY: a valid descriptor.
-    if unsafe { libc::fsync(dir.as_raw_fd()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    // The rename is only durable once the folder is: sync it. A failure here is not "nothing was
+    // written": the rename has landed.
+    Ok(match sync_dir(dir) {
+        Ok(()) => Replaced::Durable,
+        Err(e) => Replaced::NotSynced(e),
+    })
 }
 
 /// A new file in `dir`, mode 0600, never an existing one and never through a link.

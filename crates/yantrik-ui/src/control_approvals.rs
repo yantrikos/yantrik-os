@@ -990,7 +990,7 @@ fn explained_in(address: &str, action: &str, args: &serde_json::Value) -> String
 /// collapsed to single spaces, because the block's place in the card's height arithmetic is
 /// one wrapped paragraph and never the app's own layout. The length bound is the store's
 /// (`EXPLAINED_CHARS`, applied in `Store::request`), so the cut names the true length once.
-fn sanitised_explanation(raw: &str) -> String {
+pub(crate) fn sanitised_explanation(raw: &str) -> String {
     // Unicode's format characters (general category Cf), none of which draws anything — the bidi
     // controls among them change how the rest of a line reads, and the other invisibles hide
     // words — from the one shared list (`approvals::is_format_char`; review of #639).

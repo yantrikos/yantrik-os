@@ -33,6 +33,11 @@ pub struct Receipt {
     pub ok: bool,
     /// Why it failed; `None` when `ok`.
     pub reason: Option<String>,
+    /// Something the import did that the person should know although it went through: the
+    /// real file was replaced and read back right, but the folder could not be synced after the
+    /// rename, so the new file may not survive a power cut. `None` when there is nothing to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// Append one line. Called only once the outcome is known: after the re-read for a success, and

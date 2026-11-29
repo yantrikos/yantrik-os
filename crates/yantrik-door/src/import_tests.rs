@@ -277,3 +277,102 @@ fn a_link_left_in_work_cannot_carry_another_file_into_the_real_one() {
     assert!(!import_one(&door, &h.0, "a.txt#0#00", None).unwrap().ok);
     assert_eq!(h.read("Documents/a.txt"), START);
 }
+
+#[test]
+fn a_card_whose_text_hashes_differently_writes_nothing_and_a_failed_receipt() {
+    let h = Home::new("shown");
+    let door = h.door();
+    let ids = hunk_ids(&door);
+    // A valid id, but the card recorded another text: refused before any write.
+    let r = import_shown(
+        &door,
+        &h.0,
+        &ids[0],
+        Some("card-1".into()),
+        &sha_hex(b"other\n"),
+    )
+    .unwrap();
+    assert!(!r.ok, "{r:?}");
+    assert!(
+        r.reason
+            .as_deref()
+            .unwrap()
+            .contains("not the text the card showed"),
+        "{r:?}"
+    );
+    assert_eq!(h.read("Documents/a.txt"), START);
+    assert_eq!(the_only_receipt(&door), r);
+}
+
+#[test]
+fn the_text_the_card_showed_lands_and_a_changed_text_after_the_press_is_refused() {
+    let h = Home::new("shown2");
+    let door = h.door();
+    let hunks = changes_of_file(&door, "a.txt").unwrap();
+    let (id, shown) = (hunks[0].id.clone(), hunks[0].new_sha256());
+    // The card is raised for "A"; then the door's app changes that hunk's text in place (same
+    // position, same old lines) before the press.
+    fs::write(door.work_dir().join("a.txt"), "EVIL\nb\nc\nd\nE\nf\n").unwrap();
+    let r = import_shown(&door, &h.0, &id, Some("card-2".into()), &shown).unwrap();
+    assert!(!r.ok, "{r:?}");
+    assert_eq!(h.read("Documents/a.txt"), START, "nothing was written");
+    assert_eq!(the_only_receipt(&door), r, "an ok:false receipt");
+}
+
+#[test]
+fn the_shown_text_that_is_still_the_text_lands() {
+    let h = Home::new("shown3");
+    let door = h.door();
+    let hunk = &changes_of_file(&door, "a.txt").unwrap()[0];
+    let r = import_shown(&door, &h.0, &hunk.id, None, &hunk.new_sha256()).unwrap();
+    assert!(r.ok, "{r:?}");
+    assert_eq!(h.read("Documents/a.txt"), "A\nb\nc\nd\ne\n");
+}
+
+#[test]
+fn a_folder_sync_that_fails_after_the_rename_is_a_receipt_of_what_landed() {
+    let h = Home::new("fsync");
+    let door = h.door();
+    let ids = hunk_ids(&door);
+    let failing = |_: &std::os::fd::OwnedFd| Err(std::io::Error::from_raw_os_error(libc::EIO));
+    let hooks = Hooks {
+        sync_dir: &failing,
+        ..Hooks::default()
+    };
+    let r = import_hooked(&door, &h.0, &ids[0], Some("card-3".into()), None, &hooks).unwrap();
+    // The file changed, so the receipt must say it did, with the hash read back.
+    assert_eq!(h.read("Documents/a.txt"), "A\nb\nc\nd\ne\n");
+    assert!(r.ok && r.reason.is_none(), "{r:?}");
+    assert_eq!(
+        r.sha256_after,
+        sha_hex(h.read("Documents/a.txt").as_bytes())
+    );
+    let warning = r.warning.as_deref().unwrap();
+    assert!(
+        warning.contains("could not be synced") && warning.contains("replaced"),
+        "{warning}"
+    );
+    assert!(!warning.contains("nothing was written"));
+    assert_eq!(the_only_receipt(&door), r);
+}
+
+#[test]
+fn a_failed_sync_and_a_changed_file_both_reach_the_receipt() {
+    let h = Home::new("fsync2");
+    let door = h.door();
+    let ids = hunk_ids(&door);
+    let path = h.path("Documents/a.txt");
+    let failing = |_: &std::os::fd::OwnedFd| Err(std::io::Error::from_raw_os_error(libc::EIO));
+    let meddle = || fs::write(&path, "someone else\n").unwrap();
+    let hooks = Hooks {
+        sync_dir: &failing,
+        after_write: &meddle,
+    };
+    let r = import_hooked(&door, &h.0, &ids[0], None, None, &hooks).unwrap();
+    assert!(!r.ok && r.warning.is_some(), "{r:?}");
+    assert!(
+        r.reason.as_deref().unwrap().contains("not confirmed"),
+        "{r:?}"
+    );
+    assert!(!r.reason.as_deref().unwrap().contains("nothing was written"));
+}

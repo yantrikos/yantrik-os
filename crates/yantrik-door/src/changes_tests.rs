@@ -1,5 +1,10 @@
 use super::*;
 
+/// The hunks of two texts, which these tests all expect to be small enough to split.
+fn hunks_between(file: &str, start: &str, work: &str) -> Vec<Hunk> {
+    super::hunks_between(file, start, work).unwrap()
+}
+
 fn texts(h: &Hunk) -> (String, String) {
     (h.old_lines.concat(), h.new_lines.concat())
 }
@@ -86,5 +91,88 @@ fn a_link_left_in_the_work_folder_is_not_followed() {
     std::fs::write(d.join("secret"), "the person's secret\n").unwrap();
     std::os::unix::fs::symlink(d.join("secret"), d.join("f.txt")).unwrap();
     assert!(read_text(&d, "f.txt").is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_id_holds_the_whole_digest_of_the_text() {
+    let h = hunks_between("a.txt", "x\n", "y\n");
+    let hash = h[0].id.rsplit('#').next().unwrap();
+    assert_eq!(
+        hash.len(),
+        64,
+        "a full sha256 in hex, not a cut of it: {hash}"
+    );
+    assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(
+        h[0].new_sha256(),
+        super::Sha256::digest(b"y\n")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+}
+
+fn many_lines(n: usize, tag: &str) -> String {
+    (0..n).map(|i| format!("{tag} {i}\n")).collect()
+}
+
+#[test]
+fn a_file_over_the_line_cap_is_too_large_to_split() {
+    let big = many_lines(MAX_DIFF_LINES + 1, "x");
+    let err = super::hunks_between("big", &big, "x 0\n").unwrap_err();
+    assert_eq!(err, TOO_LARGE);
+    let err = super::hunks_between("big", "x 0\n", &big).unwrap_err();
+    assert_eq!(err, TOO_LARGE, "either copy counts");
+    // At the cap, with one changed line, it still splits.
+    let edge = many_lines(MAX_DIFF_LINES, "x");
+    let h = super::hunks_between("edge", &edge, &edge.replacen("x 5\n", "y\n", 1)).unwrap();
+    assert_eq!(h.len(), 1);
+}
+
+#[test]
+fn a_diff_that_runs_past_its_deadline_is_too_large_not_a_wrong_answer() {
+    // Two copies that differ on every line: the worst case for the diff. A deadline of nothing
+    // is past before the diff can finish.
+    let (a, b) = (many_lines(15_000, "old"), many_lines(15_000, "new"));
+    let limits = Limits {
+        lines: MAX_DIFF_LINES,
+        deadline: std::time::Duration::ZERO,
+    };
+    assert_eq!(hunks_within("f", &a, &b, limits).unwrap_err(), TOO_LARGE);
+    // The same pair under the real limits is bounded too: it answers (either way) within the
+    // deadline plus slack, and never hands back hunks built from a cut-short diff.
+    let started = Instant::now();
+    let said = super::hunks_between("f", &a, &b);
+    assert!(
+        started.elapsed() < DIFF_DEADLINE + std::time::Duration::from_secs(10),
+        "bounded"
+    );
+    if let Ok(h) = said {
+        assert_eq!(h.len(), 1, "one replace of everything");
+    }
+}
+
+#[test]
+fn a_door_file_too_large_to_split_says_so_through_changes_of_file() {
+    use crate::freeze::Door;
+    let d = scratch("toolarge");
+    let home = std::fs::canonicalize(&d).unwrap();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/a.txt"), "a\n").unwrap();
+    let door = Door::open_in(
+        &Door::root_for(&home),
+        &home,
+        &[home.join("Documents/a.txt")],
+    )
+    .unwrap();
+    std::fs::write(
+        door.work_dir().join("a.txt"),
+        many_lines(MAX_DIFF_LINES + 1, "x"),
+    )
+    .unwrap();
+    assert_eq!(changes_of_file(&door, "a.txt").unwrap_err(), TOO_LARGE);
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(door.start_dir(), std::fs::Permissions::from_mode(0o700));
     let _ = std::fs::remove_dir_all(&d);
 }

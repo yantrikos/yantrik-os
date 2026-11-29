@@ -132,7 +132,7 @@ const TARGET_CHARS: usize = 160;
 /// [`Store::request`]), so the RECORD is bounded too, not only the card drawn from it. The card
 /// wraps it; the block is hidden entirely when the app says nothing, so today's card stays
 /// today's card.
-const EXPLAINED_CHARS: usize = 600;
+pub(crate) const EXPLAINED_CHARS: usize = 600;
 
 /// How much of the action's own description the card shows before it stops.
 ///
