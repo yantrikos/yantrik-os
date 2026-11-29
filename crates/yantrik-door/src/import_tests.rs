@@ -376,3 +376,46 @@ fn a_failed_sync_and_a_changed_file_both_reach_the_receipt() {
     );
     assert!(!r.reason.as_deref().unwrap().contains("nothing was written"));
 }
+
+#[test]
+fn an_error_reading_back_after_the_rename_never_says_nothing_was_written() {
+    let h = Home::new("readback");
+    let door = h.door();
+    let ids = hunk_ids(&door);
+    let path = h.path("Documents/a.txt");
+    let failing = |_: &std::os::fd::OwnedFd| Err(std::io::Error::from_raw_os_error(libc::EIO));
+    // After the write, the file is swapped for a link: the re-read refuses it.
+    let swap = || {
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", &path).unwrap();
+    };
+    let hooks = Hooks {
+        sync_dir: &failing,
+        after_write: &swap,
+    };
+    let r = import_hooked(&door, &h.0, &ids[0], None, None, &hooks).unwrap();
+    let why = r.reason.as_deref().unwrap();
+    assert!(!r.ok, "{r:?}");
+    assert!(
+        why.contains("was replaced") && why.contains("could not be read back"),
+        "{why}"
+    );
+    assert!(!why.contains("nothing was written"), "{why}");
+    assert!(r.warning.is_some(), "the sync warning is kept: {r:?}");
+    assert_eq!(the_only_receipt(&door), r);
+}
+
+#[test]
+fn a_refused_press_writes_a_failed_receipt_and_touches_nothing() {
+    let h = Home::new("refuse");
+    let door = h.door();
+    let ids = hunk_ids(&door);
+    let r = refuse(&door, &ids[0], Some("card-9".into()), "no card showed it").unwrap();
+    assert!(
+        !r.ok && r.reason.as_deref() == Some("no card showed it"),
+        "{r:?}"
+    );
+    assert_eq!(r.request_id.as_deref(), Some("card-9"));
+    assert_eq!(h.read("Documents/a.txt"), "a\nb\nc\nd\ne\n");
+    assert_eq!(the_only_receipt(&door), r);
+}

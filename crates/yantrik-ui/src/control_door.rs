@@ -14,7 +14,7 @@
 //! would let the person allow what they did not read. So the whole sentence (preamble, path, line
 //! range and new text) is measured against that very constant, and a change whose sentence would
 //! be cut is refused: the card says so, the handler refuses on a press, and the way out is to
-//! split the change inside the door. Control, direction and backslash characters are shown as
+//! split the change inside the door. Control, direction and backslash characters, line breaks, tabs and indentation are shown as
 //! escapes so the text on the card cannot hide what it is.
 //!
 //! # Nothing is diffed on the UI thread
@@ -53,6 +53,38 @@ struct Seen {
 }
 
 static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
+
+/// A card that showed one change whole: the door, the change and the sha256 of the new text it
+/// carried. Made only when `explain` returns a card that shows the text; a press is allowed only
+/// for an entry here, and spends it.
+struct Shown {
+    door: String,
+    change: String,
+    new_sha256: String,
+}
+
+static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
+
+fn record_shown(door: &str, change: &str, new_sha256: &str) {
+    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|s| !(s.door == door && s.change == change));
+    all.push(Shown {
+        door: door.into(),
+        change: change.into(),
+        new_sha256: new_sha256.into(),
+    });
+    let over = all.len().saturating_sub(SEEN_MAX);
+    all.drain(..over);
+}
+
+/// Spends the card's entry: a second press, or one whose entry was evicted, finds none.
+fn take_shown(door: &str, change: &str) -> Option<String> {
+    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let at = all
+        .iter()
+        .position(|s| s.door == door && s.change == change)?;
+    Some(all.remove(at).new_sha256)
+}
 
 fn remember(seen: Seen) {
     let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -100,7 +132,10 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                 .map_err(|_| "the shell has no worker free to answer this; ask again".to_string())
         })
         .action(import_spec(), |args| {
-            let (door, change) = (text(args, "door").to_string(), text(args, "change").to_string());
+            let (door, change) = (
+                text(args, "door").to_string(),
+                text(args, "change").to_string(),
+            );
             // Read here, on the dispatch's thread: the answer is made on a worker that has no dispatch.
             let card = yantrik_app_runtime::grant_id::granted_request_id();
             let home = home()?;
@@ -111,7 +146,10 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
 }
 
 fn text<'a>(args: &'a Value, key: &str) -> &'a str {
-    args.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default()
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
 }
 
 fn home() -> Result<PathBuf, String> {
@@ -162,14 +200,23 @@ fn hunk_json(h: &Hunk) -> Value {
 
 fn import_json(home: &Path, id: &str, change: &str, card: Option<String>) -> Result<Value, String> {
     let door = door_in(home, id)?;
-    // Whole or not at all: what the person read on the card is all of what lands. A change whose
-    // card would have been cut is refused here too, whatever was pressed.
-    let known = seen(&door.id, change)?;
-    known.card?;
-    let receipt = import::import_shown(&door, home, change, card, &known.new_sha256)?;
+    // Only a card that showed this change whole can be pressed into a write. What the card said
+    // when it was raised decides, not what is known now: a card that said "will be refused", one
+    // raised before `door_changes` ran, or one whose entry is gone, refuses, and says so on a
+    // receipt.
+    let Some(shown_sha) = take_shown(&door.id, change) else {
+        let why = "no card showed this change whole, so nothing was written: ask for door_changes, then raise the card again";
+        import::refuse(&door, change, card, why)?;
+        return Err(format!(
+            "{why}. A receipt with ok:false was written to the door's receipts.jsonl."
+        ));
+    };
+    let receipt = import::import_shown(&door, home, change, card, &shown_sha)?;
     match receipt.reason.clone() {
         None => Ok(json!({ "receipt": receipt })),
-        Some(why) => Err(format!("{why}. A receipt with ok:false was written to the door's receipts.jsonl.")),
+        Some(why) => Err(format!(
+            "{why}. A receipt with ok:false was written to the door's receipts.jsonl."
+        )),
     }
 }
 
@@ -181,21 +228,33 @@ fn too_long(h: &Hunk) -> String {
     )
 }
 
-/// Text as a card shows it: control and direction characters as `\u{..}` and the backslash as
-/// `\\`, so nothing is hidden and an escape on the card can only be one the card made.
+/// Text as a card shows it, so that nothing is hidden and the person's reading is the file's:
+/// control and direction characters as `\u{..}`, the backslash as `\\`, a newline as `\n`, a tab
+/// as `\t`, and every space at the start of a line or in a run of two or more as `\u{0020}` (the
+/// shell flattens whitespace on a card, so these would otherwise be lost). An escape on the card
+/// can only be one the card made.
 fn shown(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            let odd = (c.is_control() && !matches!(c, '\n' | '\t')) || crate::approvals::is_format_char(c);
-            if odd {
-                format!("\\u{{{:04x}}}", c as u32)
-            } else if c == '\\' {
-                "\\\\".to_string()
-            } else {
-                c.to_string()
+    let cs: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in cs.iter().enumerate() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\\' => out.push_str("\\\\"),
+            ' ' if i == 0
+                || cs[i - 1] == '\n'
+                || cs[i - 1] == ' '
+                || cs.get(i + 1) == Some(&' ') =>
+            {
+                out.push_str("\\u{0020}")
             }
-        })
-        .collect()
+            c if c.is_control() || crate::approvals::is_format_char(c) => {
+                out.push_str(&format!("\\u{{{:04x}}}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn real_path_of(door: &Door, file: &str) -> String {
@@ -213,7 +272,11 @@ fn real_path_of(door: &Door, file: &str) -> String {
 /// so a sentence that fits here before that fits there.
 fn card_of(real: &str, hunk: &Hunk) -> Result<String, String> {
     let new = shown(&hunk.new_lines.concat());
-    let new = if new.is_empty() { "(nothing: the lines are removed)".to_string() } else { new };
+    let new = if new.is_empty() {
+        "(nothing: the lines are removed)".to_string()
+    } else {
+        new
+    };
     let said = format!(
         "A change made inside a door will be written into your real file `{real}`. {}. The new text is exactly:\n{new}",
         shown(&hunk.where_it_lands())
@@ -227,7 +290,9 @@ fn card_of(real: &str, hunk: &Hunk) -> Result<String, String> {
 /// The card: where it lands, the real path, and the exact new text. Read from what `door_changes`
 /// found on a worker; it diffs nothing itself.
 fn explain(args: &Value) -> String {
-    let Ok(home) = home() else { return "This will be refused: there is no home to read the door from.".into() };
+    let Ok(home) = home() else {
+        return "This will be refused: there is no home to read the door from.".into();
+    };
     explain_in(&home, args)
 }
 
@@ -237,7 +302,13 @@ fn explain_in(home: &Path, args: &Value) -> String {
         Err(why) => return format!("This will be refused: {why}."),
     };
     match seen(&door.id, text(args, "change")) {
-        Ok(s) => s.card.unwrap_or_else(|why| why),
+        Ok(s) => match s.card {
+            Ok(said) => {
+                record_shown(&door.id, &s.change, &s.new_sha256);
+                said
+            }
+            Err(why) => why,
+        },
         Err(why) => format!("This will be refused: {why}."),
     }
 }

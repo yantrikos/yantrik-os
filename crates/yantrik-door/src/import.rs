@@ -163,6 +163,41 @@ pub fn import_hooked(
     Ok(receipt)
 }
 
+/// A press that must not write: the receipt is `ok:false` with `why`, and nothing is touched.
+/// For the shell, when the card pressed is not one that showed this change whole.
+pub fn refuse(
+    door: &Door,
+    hunk_id: &str,
+    request_id: Option<String>,
+    why: &str,
+) -> Result<Receipt, String> {
+    let file = hunk_id.rsplitn(3, '#').nth(2).unwrap_or_default();
+    let real_path = door
+        .manifest
+        .files
+        .iter()
+        .find(|e| e.name == file)
+        .map(|e| e.real_path.display().to_string())
+        .unwrap_or_default();
+    let receipt = Receipt {
+        door: door.id.clone(),
+        file: file.to_string(),
+        real_path,
+        hunk: hunk_id.to_string(),
+        old_lines: Vec::new(),
+        new_lines: Vec::new(),
+        sha256_before: String::new(),
+        sha256_after: String::new(),
+        time: receipt::now(),
+        request_id,
+        ok: false,
+        reason: Some(why.to_string()),
+        warning: None,
+    };
+    receipt::append(&door.dir, &receipt)?;
+    Ok(receipt)
+}
+
 fn attempt(
     door: &Door,
     home: &Path,
@@ -281,13 +316,17 @@ fn attempt(
     }
     (hooks.after_write)();
 
-    // CHECK 6: read the real file again, by the same safe route, and compare.
-    let again = base.open_file(&rel).map_err(linked)?;
+    // CHECK 6: read the real file again, by the same safe route, and compare. The rename has
+    // landed, so no error here may say "nothing was written".
+    let unread = |why: String| {
+        format!("{shown} was replaced, but could not be read back to confirm it ({why})")
+    };
+    let again = base.open_file(&rel).map_err(|e| unread(e.to_string()))?;
     let mut back = Vec::new();
     again
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut back)
-        .map_err(|e| format!("{shown}: {e}"))?;
+        .map_err(|e| unread(e.to_string()))?;
     t.after = sha_hex(&back);
     if t.after != expected {
         return Err(format!(

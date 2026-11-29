@@ -3,7 +3,12 @@ use yantrik_ipc_transport::always_asked::always_asked;
 use yantrik_ipc_transport::gate::{always_asks, decide, Authority, Mode};
 
 fn authority(mode: &str) -> Authority {
-    Authority { ceiling: "dangerous".into(), mode: Mode::named(mode), granted: false, asks_above: None }
+    Authority {
+        ceiling: "dangerous".into(),
+        mode: Mode::named(mode),
+        granted: false,
+        asks_above: None,
+    }
 }
 
 /// A home with a door on `Documents/a.txt` whose work copy has two changes.
@@ -16,7 +21,12 @@ fn door_home(tag: &str) -> (PathBuf, Door) {
     })
     .unwrap();
     std::fs::write(home.join("Documents/a.txt"), "a\nb\nc\nd\ne\n").unwrap();
-    let door = Door::open_in(&Door::root_for(&home), &home, &[home.join("Documents/a.txt")]).unwrap();
+    let door = Door::open_in(
+        &Door::root_for(&home),
+        &home,
+        &[home.join("Documents/a.txt")],
+    )
+    .unwrap();
     std::fs::write(door.work_dir().join("a.txt"), "A\nb\nc\nd\nE\nf\n").unwrap();
     (home, door)
 }
@@ -25,7 +35,10 @@ fn clean(home: &Path) {
     use std::os::unix::fs::PermissionsExt;
     if let Ok(rd) = std::fs::read_dir(Door::root_for(home)) {
         for e in rd.flatten() {
-            let _ = std::fs::set_permissions(e.path().join("start"), std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(
+                e.path().join("start"),
+                std::fs::Permissions::from_mode(0o700),
+            );
         }
     }
     let _ = std::fs::remove_dir_all(home);
@@ -37,25 +50,66 @@ fn the_import_asks_every_time_and_no_rule_answers_it() {
     let s = import_spec();
     assert!(always_asked("shell", IMPORT) && always_asks(&s.description));
     for mode in ["ask", "auto", "bypass"] {
-        let said = decide(&authority(mode), "shell", IMPORT, "dangerous", &s.description);
-        assert!(said.unwrap_err().starts_with("GRANT:"), "{mode} ran it unasked");
+        let said = decide(
+            &authority(mode),
+            "shell",
+            IMPORT,
+            "dangerous",
+            &s.description,
+        );
+        assert!(
+            said.unwrap_err().starts_with("GRANT:"),
+            "{mode} ran it unasked"
+        );
     }
     let mut ruled = authority("ask");
-    ruled.mode.session_rules.push(("shell".into(), IMPORT.into()));
-    ruled.mode.standing_rules.push(("shell".into(), IMPORT.into()));
-    assert!(decide(&ruled, "shell", IMPORT, "dangerous", &s.description).is_err(), "a rule does not cover it");
-    let granted = Authority { granted: true, ..authority("bypass") };
-    assert!(decide(&granted, "shell", IMPORT, "dangerous", &s.description).is_ok(), "the person's Allow runs it");
+    ruled
+        .mode
+        .session_rules
+        .push(("shell".into(), IMPORT.into()));
+    ruled
+        .mode
+        .standing_rules
+        .push(("shell".into(), IMPORT.into()));
+    assert!(
+        decide(&ruled, "shell", IMPORT, "dangerous", &s.description).is_err(),
+        "a rule does not cover it"
+    );
+    let granted = Authority {
+        granted: true,
+        ..authority("bypass")
+    };
+    assert!(
+        decide(&granted, "shell", IMPORT, "dangerous", &s.description).is_ok(),
+        "the person's Allow runs it"
+    );
     let plain = changes_spec();
     assert!(!always_asked("shell", CHANGES) && !always_asks(&plain.description));
-    assert!(decide(&authority("ask"), "shell", CHANGES, "standard", &plain.description).is_ok());
+    assert!(decide(
+        &authority("ask"),
+        "shell",
+        CHANGES,
+        "standard",
+        &plain.description
+    )
+    .is_ok());
 }
 
 #[test]
 fn the_grades_are_declared_in_the_source() {
-    let code = include_str!("control_door.rs").split("#[cfg(all(test").next().unwrap();
-    assert!(code.contains(".risk(\"dangerous\")") && code.contains(".always_asks()") && code.contains(".explain(explain)"));
-    assert!(!code.contains("Door::open"), "no action opens a door; that is #1447");
+    let code = include_str!("control_door.rs")
+        .split("#[cfg(all(test")
+        .next()
+        .unwrap();
+    assert!(
+        code.contains(".risk(\"dangerous\")")
+            && code.contains(".always_asks()")
+            && code.contains(".explain(explain)")
+    );
+    assert!(
+        !code.contains("Door::open"),
+        "no action opens a door; that is #1447"
+    );
 }
 
 #[test]
@@ -64,7 +118,10 @@ fn door_changes_gives_the_files_and_the_exact_text() {
     let v = changes_json(&home, &door.id).unwrap();
     let c = &v["files"][0]["changes"];
     assert_eq!(c.as_array().unwrap().len(), 2);
-    assert_eq!((c[0]["old"].as_str(), c[0]["new"].as_str()), (Some("a\n"), Some("A\n")));
+    assert_eq!(
+        (c[0]["old"].as_str(), c[0]["new"].as_str()),
+        (Some("a\n"), Some("A\n"))
+    );
     assert_eq!(c[1]["lines"].as_str(), Some("5-5"));
     assert_eq!(c[1]["new"].as_str(), Some("E\nf\n"));
     assert!(changes_json(&home, "../x").is_err() && changes_json(&home, &"0".repeat(32)).is_err());
@@ -74,13 +131,25 @@ fn door_changes_gives_the_files_and_the_exact_text() {
 #[test]
 fn the_card_says_the_exact_text_the_real_path_and_the_lines() {
     let (home, door) = door_home("card");
-    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][1]["change"].as_str().unwrap().to_string();
+    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][1]["change"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let said = explain_in(&home, &json!({ "door": door.id, "change": id }));
-    assert!(said.contains(&home.join("Documents/a.txt").display().to_string()), "{said}");
+    assert!(
+        said.contains(&home.join("Documents/a.txt").display().to_string()),
+        "{said}"
+    );
     assert!(said.contains("This replaces lines 5-5 of a.txt"), "{said}");
-    assert!(said.ends_with("exactly:\nE\nf\n"), "{said}");
-    assert!(crate::approvals::shown_whole("dangerous", &said), "the card shows it whole");
-    let stale = explain_in(&home, &json!({ "door": door.id, "change": "a.txt#0#0000000000000000" }));
+    assert!(said.ends_with("exactly:\nE\\nf\\n"), "{said}");
+    assert!(
+        crate::approvals::shown_whole("dangerous", &said),
+        "the card shows it whole"
+    );
+    let stale = explain_in(
+        &home,
+        &json!({ "door": door.id, "change": "a.txt#0#0000000000000000" }),
+    );
     assert!(stale.starts_with("This will be refused"), "{stale}");
     clean(&home);
 }
@@ -89,8 +158,15 @@ fn the_card_says_the_exact_text_the_real_path_and_the_lines() {
 /// `n` x's), and the id of that change, read through `door_changes` the way a card needs.
 fn door_with_new_text(tag: &str, n: usize) -> (PathBuf, Door, String) {
     let (home, door) = door_home(tag);
-    std::fs::write(door.work_dir().join("a.txt"), format!("{}\nb\nc\nd\ne\n", "x".repeat(n))).unwrap();
-    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"].as_str().unwrap().to_string();
+    std::fs::write(
+        door.work_dir().join("a.txt"),
+        format!("{}\nb\nc\nd\ne\n", "x".repeat(n)),
+    )
+    .unwrap();
+    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"]
+        .as_str()
+        .unwrap()
+        .to_string();
     (home, door, id)
 }
 
@@ -112,8 +188,28 @@ fn explained_in_store(said: &str, args: Value) -> String {
     let mut store = Store::new();
     let said = crate::control_approvals::sanitised_explanation(said);
     let now = std::time::Instant::now();
-    let id = store.request("shell", who, "shell", IMPORT, args, "dangerous", "p", "", &said, now, "t").unwrap().id;
-    store.pending(now).into_iter().find(|c| c.id == id).unwrap().explained
+    let id = store
+        .request(
+            "shell",
+            who,
+            "shell",
+            IMPORT,
+            args,
+            "dangerous",
+            "p",
+            "",
+            &said,
+            now,
+            "t",
+        )
+        .unwrap()
+        .id;
+    store
+        .pending(now)
+        .into_iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .explained
 }
 
 /// The card carries every character it promises, or the change is refused: walked from both sides
@@ -127,66 +223,130 @@ fn a_card_is_never_cut_for_a_change_that_was_allowed_through() {
         said.chars().count() - 1
     };
     let (mut allowed, mut refused) = (0, 0);
-    for n in [EXPLAINED_CHARS - overhead - 1, EXPLAINED_CHARS - overhead, EXPLAINED_CHARS - overhead + 1, EXPLAINED_CHARS + 50] {
+    for n in [
+        EXPLAINED_CHARS - overhead - 1,
+        EXPLAINED_CHARS - overhead,
+        EXPLAINED_CHARS - overhead + 1,
+        EXPLAINED_CHARS + 50,
+    ] {
         let (home, door, id) = door_with_new_text(&format!("bound{n}"), n);
         let args = json!({ "door": door.id, "change": id });
         let said = explain_in(&home, &args);
         let stored = explained_in_store(&said, args);
-        assert!(!stored.contains("characters in full"), "n={n}: the store cut the card: {stored}");
+        assert!(
+            !stored.contains("characters in full"),
+            "n={n}: the store cut the card: {stored}"
+        );
         if said.starts_with("A change made inside a door") {
             allowed += 1;
-            assert!(stored.ends_with(&"x".repeat(n)), "n={n}: the whole new text is on the card");
+            assert!(
+                stored.ends_with(&"x".repeat(n)),
+                "n={n}: the whole new text is on the card"
+            );
             assert!(import_json(&home, &door.id, &id, None).is_ok(), "n={n}");
         } else {
             refused += 1;
-            assert!(said.contains("Split it inside the door"), "n={n}: says what to do: {said}");
+            assert!(
+                said.contains("Split it inside the door"),
+                "n={n}: says what to do: {said}"
+            );
             assert!(import_json(&home, &door.id, &id, None).is_err(), "n={n}");
-            assert_eq!(std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(), "a\nb\nc\nd\ne\n", "n={n}: nothing written");
+            assert_eq!(
+                std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
+                "a\nb\nc\nd\ne\n",
+                "n={n}: nothing written"
+            );
         }
         clean(&home);
     }
-    assert_eq!((allowed, refused), (2, 2), "the bound falls between the second and third size");
+    assert_eq!(
+        (allowed, refused),
+        (2, 2),
+        "the bound falls between the second and third size"
+    );
 }
 
 #[test]
 fn a_change_the_shell_has_not_read_is_refused_not_diffed_on_the_card() {
     let (home, door) = door_home("unread");
     // Read through yantrik_door directly, never through door_changes: the shell has not seen it.
-    let id = yantrik_door::changes::changes_of_file(&door, "a.txt").unwrap()[0].id.clone();
+    let id = yantrik_door::changes::changes_of_file(&door, "a.txt").unwrap()[0]
+        .id
+        .clone();
     let said = explain_in(&home, &json!({ "door": door.id, "change": id }));
-    assert!(said.starts_with("This will be refused") && said.contains("door_changes"), "{said}");
+    assert!(
+        said.starts_with("This will be refused") && said.contains("door_changes"),
+        "{said}"
+    );
     assert!(import_json(&home, &door.id, &id, None).is_err());
-    assert_eq!(std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(), "a\nb\nc\nd\ne\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
+        "a\nb\nc\nd\ne\n"
+    );
     clean(&home);
 }
 
 #[test]
 fn the_diff_runs_on_a_worker_not_on_the_ui_thread() {
-    let code = include_str!("control_door.rs").split("#[cfg(all(test").next().unwrap();
-    let handlers = code.split("pub fn actions").nth(1).unwrap().split("fn text<").next().unwrap();
-    assert_eq!(handlers.matches("answer_later(").count(), 2, "door_changes and the import both answer later");
-    assert!(!code.contains("changes_of_file"), "only door_changes diffs, in its worker");
-    let explainer = code.split("fn explain_in").nth(1).unwrap().split("\n}\n").next().unwrap();
+    let code = include_str!("control_door.rs")
+        .split("#[cfg(all(test")
+        .next()
+        .unwrap();
+    let handlers = code
+        .split("pub fn actions")
+        .nth(1)
+        .unwrap()
+        .split("fn text<")
+        .next()
+        .unwrap();
+    assert_eq!(
+        handlers.matches("answer_later(").count(),
+        2,
+        "door_changes and the import both answer later"
+    );
+    assert!(
+        !code.contains("changes_of_file"),
+        "only door_changes diffs, in its worker"
+    );
+    let explainer = code
+        .split("fn explain_in")
+        .nth(1)
+        .unwrap()
+        .split("\n}\n")
+        .next()
+        .unwrap();
     assert!(!explainer.contains("changes(") && !explainer.contains("hunks"));
 }
 
 #[test]
 fn a_text_changed_after_the_card_is_refused_and_nothing_is_written() {
     let (home, door) = door_home("swap");
-    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"].as_str().unwrap().to_string();
+    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    explain_in(&home, &json!({ "door": door.id, "change": id }));
     // The card is raised for "A"; then the door changes that hunk's text (same place, same old lines).
     std::fs::write(door.work_dir().join("a.txt"), "EVIL\nb\nc\nd\nE\nf\n").unwrap();
     let err = import_json(&home, &door.id, &id, Some("card-1".into())).unwrap_err();
     assert!(err.contains("ok:false"), "{err}");
-    assert_eq!(std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(), "a\nb\nc\nd\ne\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
+        "a\nb\nc\nd\ne\n"
+    );
     let receipts = yantrik_door::receipt::read_all(&door.dir).unwrap();
-    assert!(receipts.len() == 1 && !receipts[0].ok && receipts[0].request_id.as_deref() == Some("card-1"), "{receipts:?}");
+    assert!(
+        receipts.len() == 1
+            && !receipts[0].ok
+            && receipts[0].request_id.as_deref() == Some("card-1"),
+        "{receipts:?}"
+    );
     clean(&home);
 }
 
 #[test]
 fn control_direction_and_backslash_characters_are_shown_as_escapes() {
-    assert_eq!(shown("a\u{202e}b\u{7}\n"), "a\\u{202e}b\\u{0007}\n");
+    assert_eq!(shown("a\u{202e}b\u{7}\n"), "a\\u{202e}b\\u{0007}\\n");
     // Typed text that looks like an escape is not one.
     assert_eq!(shown("\\u{202e}"), "\\\\u{202e}");
     assert_ne!(shown("\\u{202e}"), shown("\u{202e}"));
@@ -194,20 +354,97 @@ fn control_direction_and_backslash_characters_are_shown_as_escapes() {
 
 #[test]
 fn the_file_name_on_the_card_goes_through_shown() {
-    let hunk = yantrik_door::changes::hunks_between("we\\ird\u{202e}.txt", "a\n", "b\n").unwrap().remove(0);
+    let hunk = yantrik_door::changes::hunks_between("we\\ird\u{202e}.txt", "a\n", "b\n")
+        .unwrap()
+        .remove(0);
     let said = card_of("/h/x", &hunk).unwrap();
-    assert!(said.contains("we\\\\ird\\u{202e}.txt") && !said.contains('\u{202e}'), "{said}");
+    assert!(
+        said.contains("we\\\\ird\\u{202e}.txt") && !said.contains('\u{202e}'),
+        "{said}"
+    );
 }
 
 #[test]
 fn the_import_lands_one_change_and_answers_with_the_receipt() {
     let (home, door) = door_home("run");
-    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][1]["change"].as_str().unwrap().to_string();
+    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][1]["change"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    explain_in(&home, &json!({ "door": door.id, "change": id }));
     let v = import_json(&home, &door.id, &id, Some("card-1".into())).unwrap();
     assert_eq!(v["receipt"]["ok"], true);
     assert_eq!(v["receipt"]["request_id"], "card-1");
-    assert_eq!(std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(), "a\nb\nc\nd\nE\nf\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
+        "a\nb\nc\nd\nE\nf\n"
+    );
     // The same change again is stale or a conflict, never a second write.
     assert!(import_json(&home, &door.id, &id, None).is_err());
     clean(&home);
+}
+
+/// A card raised before `door_changes` has run says it will be refused; `door_changes` then
+/// finds the change; the press still writes nothing, and the receipt is `ok:false`.
+#[test]
+fn a_card_that_said_it_would_be_refused_cannot_be_pressed_into_a_write() {
+    let (home, door) = door_home("late");
+    let id = yantrik_door::changes::changes_of_file(&door, "a.txt").unwrap()[0]
+        .id
+        .clone();
+    let args = json!({ "door": door.id, "change": id });
+    assert!(explain_in(&home, &args).starts_with("This will be refused"));
+    changes_json(&home, &door.id).unwrap();
+    let err = import_json(&home, &door.id, &id, Some("card-7".into())).unwrap_err();
+    assert!(err.contains("ok:false"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
+        "a\nb\nc\nd\ne\n"
+    );
+    let receipts = yantrik_door::receipt::read_all(&door.dir).unwrap();
+    assert!(
+        receipts.len() == 1
+            && !receipts[0].ok
+            && receipts[0].request_id.as_deref() == Some("card-7"),
+        "{receipts:?}"
+    );
+    clean(&home);
+}
+
+/// `door_changes`, then the card, then the press: the change lands, and the card is spent.
+#[test]
+fn door_changes_then_a_card_then_a_press_lands_the_change_once() {
+    let (home, door) = door_home("happy");
+    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    explain_in(&home, &json!({ "door": door.id, "change": id }));
+    let v = import_json(&home, &door.id, &id, Some("card-8".into())).unwrap();
+    assert_eq!(v["receipt"]["ok"], true);
+    assert_eq!(
+        std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
+        "A\nb\nc\nd\ne\n"
+    );
+    // Spent: a second press has no card.
+    assert!(import_json(&home, &door.id, &id, None)
+        .unwrap_err()
+        .contains("no card showed"));
+    clean(&home);
+}
+
+/// The line break and the four spaces of the new text are on the stored card.
+#[test]
+fn the_card_shows_line_breaks_and_indentation() {
+    let hunk = yantrik_door::changes::hunks_between("a.txt", "a\n", "# x\n    rm y\n")
+        .unwrap()
+        .remove(0);
+    let said = card_of("/h/a.txt", &hunk).unwrap();
+    let stored = explained_in_store(&said, json!({}));
+    assert!(
+        stored.ends_with("# x\\n\\u{0020}\\u{0020}\\u{0020}\\u{0020}rm y\\n"),
+        "{stored}"
+    );
+    assert_eq!(shown("a b  c \td"), "a b\\u{0020}\\u{0020}c \\td");
+    assert_eq!(shown(" x\n y"), "\\u{0020}x\\n\\u{0020}y");
 }
