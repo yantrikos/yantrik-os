@@ -170,11 +170,8 @@ fn door_with_new_text(tag: &str, n: usize) -> (PathBuf, Door, String) {
     (home, door, id)
 }
 
-/// The request as the shell raises it: the sentence goes through the shell's sanitiser, then into
-/// the approvals store, which keeps what the card will show.
-fn explained_in_store(said: &str, args: Value) -> String {
-    use crate::approvals::{Store, Verified};
-    let who = Verified {
+fn verified() -> crate::approvals::Verified {
+    crate::approvals::Verified {
         line: "a test".into(),
         exe: "/bin/test".into(),
         pid: 1,
@@ -184,14 +181,18 @@ fn explained_in_store(said: &str, args: Value) -> String {
         agent: String::new(),
         from_terminal: false,
         raised_by_desktop: false,
-    };
-    let mut store = Store::new();
+    }
+}
+
+/// The request as the shell raises it: the sentence goes through the shell's sanitiser, then into
+/// the approvals store, which keeps what the card will show. Answers the request's id and
+/// whether it is a new card.
+fn raise(store: &mut crate::approvals::Store, said: &str, args: Value) -> (String, bool) {
     let said = crate::control_approvals::sanitised_explanation(said);
-    let now = std::time::Instant::now();
-    let id = store
+    let r = store
         .request(
             "shell",
-            who,
+            verified(),
             "shell",
             IMPORT,
             args,
@@ -199,17 +200,37 @@ fn explained_in_store(said: &str, args: Value) -> String {
             "p",
             "",
             &said,
-            now,
+            std::time::Instant::now(),
             "t",
         )
+        .unwrap();
+    (r.id, r.fresh)
+}
+
+fn explained_in_store(said: &str, args: Value) -> String {
+    let mut store = crate::approvals::Store::new();
+    let (id, _) = raise(&mut store, said, args);
+    store.stored(&id).unwrap().explained
+}
+
+/// A press on request `card` of a store: what the dispatch does after the person's Allow.
+fn press(
+    home: &Path,
+    door: &Door,
+    change: &str,
+    store: &crate::approvals::Store,
+    card: &str,
+) -> Result<Value, String> {
+    import_json_with(home, &door.id, change, Some(card.into()), &|c| {
+        store.stored(c)
+    })
+}
+
+fn change_id(home: &Path, door: &Door, n: usize) -> String {
+    changes_json(home, &door.id).unwrap()["files"][0]["changes"][n]["change"]
+        .as_str()
         .unwrap()
-        .id;
-    store
-        .pending(now)
-        .into_iter()
-        .find(|c| c.id == id)
-        .unwrap()
-        .explained
+        .to_string()
 }
 
 /// The card carries every character it promises, or the change is refused: walked from both sides
@@ -232,7 +253,9 @@ fn a_card_is_never_cut_for_a_change_that_was_allowed_through() {
         let (home, door, id) = door_with_new_text(&format!("bound{n}"), n);
         let args = json!({ "door": door.id, "change": id });
         let said = explain_in(&home, &args);
-        let stored = explained_in_store(&said, args);
+        let mut store = crate::approvals::Store::new();
+        let (cid, _) = raise(&mut store, &said, args);
+        let stored = store.stored(&cid).unwrap().explained;
         assert!(
             !stored.contains("characters in full"),
             "n={n}: the store cut the card: {stored}"
@@ -243,14 +266,14 @@ fn a_card_is_never_cut_for_a_change_that_was_allowed_through() {
                 stored.ends_with(&"x".repeat(n)),
                 "n={n}: the whole new text is on the card"
             );
-            assert!(import_json(&home, &door.id, &id, None).is_ok(), "n={n}");
+            assert!(press(&home, &door, &id, &store, &cid).is_ok(), "n={n}");
         } else {
             refused += 1;
             assert!(
                 said.contains("Split it inside the door"),
                 "n={n}: says what to do: {said}"
             );
-            assert!(import_json(&home, &door.id, &id, None).is_err(), "n={n}");
+            assert!(press(&home, &door, &id, &store, &cid).is_err(), "n={n}");
             assert_eq!(
                 std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
                 "a\nb\nc\nd\ne\n",
@@ -325,10 +348,12 @@ fn a_text_changed_after_the_card_is_refused_and_nothing_is_written() {
         .as_str()
         .unwrap()
         .to_string();
-    explain_in(&home, &json!({ "door": door.id, "change": id }));
+    let args = json!({ "door": door.id, "change": id });
+    let mut store = crate::approvals::Store::new();
+    let (cid, _) = raise(&mut store, &explain_in(&home, &args), args);
     // The card is raised for "A"; then the door changes that hunk's text (same place, same old lines).
     std::fs::write(door.work_dir().join("a.txt"), "EVIL\nb\nc\nd\nE\nf\n").unwrap();
-    let err = import_json(&home, &door.id, &id, Some("card-1".into())).unwrap_err();
+    let err = press(&home, &door, &id, &store, &cid).unwrap_err();
     assert!(err.contains("ok:false"), "{err}");
     assert_eq!(
         std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
@@ -338,7 +363,7 @@ fn a_text_changed_after_the_card_is_refused_and_nothing_is_written() {
     assert!(
         receipts.len() == 1
             && !receipts[0].ok
-            && receipts[0].request_id.as_deref() == Some("card-1"),
+            && receipts[0].request_id.as_deref() == Some(cid.as_str()),
         "{receipts:?}"
     );
     clean(&home);
@@ -367,14 +392,13 @@ fn the_file_name_on_the_card_goes_through_shown() {
 #[test]
 fn the_import_lands_one_change_and_answers_with_the_receipt() {
     let (home, door) = door_home("run");
-    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][1]["change"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    explain_in(&home, &json!({ "door": door.id, "change": id }));
-    let v = import_json(&home, &door.id, &id, Some("card-1".into())).unwrap();
+    let id = change_id(&home, &door, 1);
+    let args = json!({ "door": door.id, "change": id });
+    let mut store = crate::approvals::Store::new();
+    let (cid, _) = raise(&mut store, &explain_in(&home, &args), args);
+    let v = press(&home, &door, &id, &store, &cid).unwrap();
     assert_eq!(v["receipt"]["ok"], true);
-    assert_eq!(v["receipt"]["request_id"], "card-1");
+    assert_eq!(v["receipt"]["request_id"], cid.as_str());
     assert_eq!(
         std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
         "a\nb\nc\nd\nE\nf\n"
@@ -384,8 +408,9 @@ fn the_import_lands_one_change_and_answers_with_the_receipt() {
     clean(&home);
 }
 
-/// A card raised before `door_changes` has run says it will be refused; `door_changes` then
-/// finds the change; the press still writes nothing, and the receipt is `ok:false`.
+/// A card raised before `door_changes` has run says it will be refused. `door_changes` then finds
+/// the change and the same request is asked again, which the store answers with the old card. The
+/// press on that card writes nothing and the receipt is `ok:false`.
 #[test]
 fn a_card_that_said_it_would_be_refused_cannot_be_pressed_into_a_write() {
     let (home, door) = door_home("late");
@@ -393,9 +418,16 @@ fn a_card_that_said_it_would_be_refused_cannot_be_pressed_into_a_write() {
         .id
         .clone();
     let args = json!({ "door": door.id, "change": id });
-    assert!(explain_in(&home, &args).starts_with("This will be refused"));
+    let mut store = crate::approvals::Store::new();
+    let said = explain_in(&home, &args);
+    assert!(said.starts_with("This will be refused"));
+    let (cid, fresh) = raise(&mut store, &said, args.clone());
+    assert!(fresh);
     changes_json(&home, &door.id).unwrap();
-    let err = import_json(&home, &door.id, &id, Some("card-7".into())).unwrap_err();
+    // The retry: the explainer now says the change whole, but the store keeps the old card.
+    let (again, fresh) = raise(&mut store, &explain_in(&home, &args), args);
+    assert!(!fresh && again == cid, "deduplicated to the old card");
+    let err = press(&home, &door, &id, &store, &cid).unwrap_err();
     assert!(err.contains("ok:false"), "{err}");
     assert_eq!(
         std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
@@ -405,31 +437,57 @@ fn a_card_that_said_it_would_be_refused_cannot_be_pressed_into_a_write() {
     assert!(
         receipts.len() == 1
             && !receipts[0].ok
-            && receipts[0].request_id.as_deref() == Some("card-7"),
+            && receipts[0].request_id.as_deref() == Some(cid.as_str()),
         "{receipts:?}"
     );
     clean(&home);
 }
 
-/// `door_changes`, then the card, then the press: the change lands, and the card is spent.
+/// `app.explain` calls `explain` for anyone on the socket; it must change nothing, so no press
+/// follows from it, with no card, a card that is not in the store, or a card for other arguments.
+#[test]
+fn app_explain_alone_never_makes_a_press_succeed() {
+    let (home, door) = door_home("explain-only");
+    let id = change_id(&home, &door, 0);
+    let args = json!({ "door": door.id, "change": id });
+    for _ in 0..3 {
+        assert!(explain_in(&home, &args).starts_with("A change made"));
+    }
+    let store = crate::approvals::Store::new();
+    assert!(import_json_with(&home, &door.id, &id, None, &|c| store.stored(c)).is_err());
+    assert!(press(&home, &door, &id, &store, "appr-99").is_err());
+    // A card for another change is not this change's card.
+    let other = change_id(&home, &door, 1);
+    let other_args = json!({ "door": door.id, "change": other });
+    let mut store = crate::approvals::Store::new();
+    let (cid, _) = raise(&mut store, &explain_in(&home, &other_args), other_args);
+    assert!(press(&home, &door, &id, &store, &cid).is_err());
+    assert_eq!(
+        std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
+        "a\nb\nc\nd\ne\n"
+    );
+    clean(&home);
+}
+
+/// `door_changes`, then the card, then the press: the change lands, and a second press on the
+/// same request is refused.
 #[test]
 fn door_changes_then_a_card_then_a_press_lands_the_change_once() {
     let (home, door) = door_home("happy");
-    let id = changes_json(&home, &door.id).unwrap()["files"][0]["changes"][0]["change"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    explain_in(&home, &json!({ "door": door.id, "change": id }));
-    let v = import_json(&home, &door.id, &id, Some("card-8".into())).unwrap();
+    let id = change_id(&home, &door, 0);
+    let args = json!({ "door": door.id, "change": id });
+    let mut store = crate::approvals::Store::new();
+    let (cid, _) = raise(&mut store, &explain_in(&home, &args), args);
+    let v = press(&home, &door, &id, &store, &cid).unwrap();
     assert_eq!(v["receipt"]["ok"], true);
     assert_eq!(
         std::fs::read_to_string(home.join("Documents/a.txt")).unwrap(),
         "A\nb\nc\nd\ne\n"
     );
-    // Spent: a second press has no card.
-    assert!(import_json(&home, &door.id, &id, None)
+    // Spent: a second press of the same request writes nothing.
+    assert!(press(&home, &door, &id, &store, &cid)
         .unwrap_err()
-        .contains("no card showed"));
+        .contains("already been used"));
     clean(&home);
 }
 
@@ -447,4 +505,28 @@ fn the_card_shows_line_breaks_and_indentation() {
     );
     assert_eq!(shown("a b  c \td"), "a b\\u{0020}\\u{0020}c \\td");
     assert_eq!(shown(" x\n y"), "\\u{0020}x\\n\\u{0020}y");
+}
+
+/// Other whitespace is shown as an escape, so a line break that is not `\n` is not lost on the card.
+#[test]
+fn other_whitespace_is_shown_as_an_escape() {
+    let hunk = yantrik_door::changes::hunks_between("a.txt", "a\n", "// x\u{2028}y()\n")
+        .unwrap()
+        .remove(0);
+    let stored = explained_in_store(&card_of("/h/a.txt", &hunk).unwrap(), json!({}));
+    assert!(stored.contains("// x\\u{2028}y()"), "{stored}");
+    assert_eq!(shown("a\u{a0}b\u{3000}c"), "a\\u{00a0}b\\u{3000}c");
+}
+
+/// A space that ends the text, or sits just before a line break, is shown too.
+#[test]
+fn a_trailing_space_is_shown() {
+    assert_eq!(shown("x "), "x\\u{0020}");
+    assert_eq!(shown("x \ny"), "x\\u{0020}\\ny");
+    assert_eq!(shown("x y"), "x y");
+    let hunk = yantrik_door::changes::hunks_between("a.txt", "a\n", "x ")
+        .unwrap()
+        .remove(0);
+    let stored = explained_in_store(&card_of("/h/a.txt", &hunk).unwrap(), json!({}));
+    assert!(stored.ends_with("exactly: x\\u{0020}"), "{stored}");
 }

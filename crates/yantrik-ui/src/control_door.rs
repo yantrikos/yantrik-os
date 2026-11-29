@@ -22,8 +22,10 @@
 //! A door app writes `work/` as it likes, so the diff is run only on a worker, by `door_changes`
 //! (through `answer_later`), which leaves what it found in [`SEEN`]. The card's `explain` and the
 //! import read that; a change `door_changes` has not shown is refused with "ask door_changes
-//! first". What a card showed is recorded there with the sha256 of its new text, and the import
-//! refuses if the change it finds after the press hashes differently.
+//! first". A press is bound to the card that was stored and pressed, not to a call of `explain`
+//! (which changes nothing): the import reads that request's stored sentence from the approvals
+//! store and writes only if it is exactly the card this change gets now, then checks the sha256 of
+//! the new text again after the press.
 //!
 //! The importer itself is `yantrik_door::import`; this file only asks and answers. The receipt
 //! names the card by the request id the dispatch spent (`grant_id`).
@@ -54,36 +56,19 @@ struct Seen {
 
 static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
-/// A card that showed one change whole: the door, the change and the sha256 of the new text it
-/// carried. Made only when `explain` returns a card that shows the text; a press is allowed only
-/// for an entry here, and spends it.
-struct Shown {
-    door: String,
-    change: String,
-    new_sha256: String,
-}
+/// Request ids whose press has been spent on an import, bounded, oldest dropped. A grant is one
+/// use already (`approvals::consume`); this keeps the handler itself to one write per card.
+static SPENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
-
-fn record_shown(door: &str, change: &str, new_sha256: &str) {
-    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-    all.retain(|s| !(s.door == door && s.change == change));
-    all.push(Shown {
-        door: door.into(),
-        change: change.into(),
-        new_sha256: new_sha256.into(),
-    });
+fn spend(card: &str) -> bool {
+    let mut all = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    if all.iter().any(|c| c == card) {
+        return false;
+    }
+    all.push(card.to_string());
     let over = all.len().saturating_sub(SEEN_MAX);
     all.drain(..over);
-}
-
-/// Spends the card's entry: a second press, or one whose entry was evicted, finds none.
-fn take_shown(door: &str, change: &str) -> Option<String> {
-    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let at = all
-        .iter()
-        .position(|s| s.door == door && s.change == change)?;
-    Some(all.remove(at).new_sha256)
+    true
 }
 
 fn remember(seen: Seen) {
@@ -199,17 +184,64 @@ fn hunk_json(h: &Hunk) -> Value {
 }
 
 fn import_json(home: &Path, id: &str, change: &str, card: Option<String>) -> Result<Value, String> {
+    import_json_with(home, id, change, card, &|c| crate::approvals::stored::of(c))
+}
+
+/// Why a press may not write, or the sha256 of the new text the pressed card carried.
+///
+/// A press writes only when the card that was stored and pressed (`card`, the request the grant
+/// spent) is for this action and these arguments, and its stored sentence is exactly the one this
+/// change's card says now, after the store's own sanitising and cut. A card that said "will be
+/// refused", one raised before `door_changes` ran and kept by a repeat of the request, or one for
+/// other text, differs and refuses. Asking `explain` changes nothing here.
+fn pressed_card_shows(
+    card: &Option<String>,
+    door: &Door,
+    change: &str,
+    stored: &dyn Fn(&str) -> Option<crate::approvals::stored::Stored>,
+) -> Result<String, String> {
+    let id = card.as_deref().ok_or("the press carries no request id")?;
+    let held = stored(id).ok_or("the request the press names is not in the store")?;
+    let arg = |k: &str| held.args.get(k).and_then(Value::as_str).map(str::trim);
+    if held.app != "shell"
+        || held.action != IMPORT
+        || arg("door") != Some(door.id.as_str())
+        || arg("change") != Some(change)
+    {
+        return Err("the request the press names is for another action or other arguments".into());
+    }
+    let seen = seen(&door.id, change)?;
+    let said = seen
+        .card
+        .map_err(|_| "the change is too long for a card to show whole")?;
+    if held.explained != crate::approvals::stored::as_stored(&said) {
+        return Err("the card that was pressed did not carry this change's text".into());
+    }
+    if !spend(&format!("{}/{id}", door.id)) {
+        return Err("this card has already been used for an import".into());
+    }
+    Ok(seen.new_sha256)
+}
+
+fn import_json_with(
+    home: &Path,
+    id: &str,
+    change: &str,
+    card: Option<String>,
+    stored: &dyn Fn(&str) -> Option<crate::approvals::stored::Stored>,
+) -> Result<Value, String> {
     let door = door_in(home, id)?;
-    // Only a card that showed this change whole can be pressed into a write. What the card said
-    // when it was raised decides, not what is known now: a card that said "will be refused", one
-    // raised before `door_changes` ran, or one whose entry is gone, refuses, and says so on a
-    // receipt.
-    let Some(shown_sha) = take_shown(&door.id, change) else {
-        let why = "no card showed this change whole, so nothing was written: ask for door_changes, then raise the card again";
-        import::refuse(&door, change, card, why)?;
-        return Err(format!(
-            "{why}. A receipt with ok:false was written to the door's receipts.jsonl."
-        ));
+    let shown_sha = match pressed_card_shows(&card, &door, change, stored) {
+        Ok(sha) => sha,
+        Err(why) => {
+            let why = format!(
+                "{why}, so nothing was written: ask for door_changes, then raise the card again"
+            );
+            import::refuse(&door, change, card, &why)?;
+            return Err(format!(
+                "{why}. A receipt with ok:false was written to the door's receipts.jsonl."
+            ));
+        }
     };
     let receipt = import::import_shown(&door, home, change, card, &shown_sha)?;
     match receipt.reason.clone() {
@@ -230,7 +262,7 @@ fn too_long(h: &Hunk) -> String {
 
 /// Text as a card shows it, so that nothing is hidden and the person's reading is the file's:
 /// control and direction characters as `\u{..}`, the backslash as `\\`, a newline as `\n`, a tab
-/// as `\t`, and every space at the start of a line or in a run of two or more as `\u{0020}` (the
+/// as `\t`, every other whitespace character (U+2028, no-break and wide spaces, ...) as `\u{..}`, and every space at the start or end of the text or of a line, or in a run of two or more, as `\u{0020}` (the
 /// shell flattens whitespace on a card, so these would otherwise be lost). An escape on the card
 /// can only be one the card made.
 fn shown(s: &str) -> String {
@@ -242,13 +274,16 @@ fn shown(s: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\\' => out.push_str("\\\\"),
             ' ' if i == 0
+                || i + 1 == cs.len()
                 || cs[i - 1] == '\n'
                 || cs[i - 1] == ' '
-                || cs.get(i + 1) == Some(&' ') =>
+                || cs[i + 1] == ' '
+                || cs[i + 1] == '\n' =>
             {
                 out.push_str("\\u{0020}")
             }
-            c if c.is_control() || crate::approvals::is_format_char(c) => {
+            ' ' => out.push(' '),
+            c if c.is_control() || c.is_whitespace() || crate::approvals::is_format_char(c) => {
                 out.push_str(&format!("\\u{{{:04x}}}", c as u32))
             }
             c => out.push(c),
@@ -303,10 +338,7 @@ fn explain_in(home: &Path, args: &Value) -> String {
     };
     match seen(&door.id, text(args, "change")) {
         Ok(s) => match s.card {
-            Ok(said) => {
-                record_shown(&door.id, &s.change, &s.new_sha256);
-                said
-            }
+            Ok(said) => said,
             Err(why) => why,
         },
         Err(why) => format!("This will be refused: {why}."),
