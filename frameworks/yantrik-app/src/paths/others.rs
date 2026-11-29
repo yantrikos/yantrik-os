@@ -96,6 +96,7 @@ pub const ENTRIES: &[Entry] = &[
     other(Config, "deps-staging", "companion-tools coder (a 0700 folder where each install is staged before it is moved into deps; no view or sandbox shows it)"),
     other(Config, "browser", "companion-tools browser profile (S)"),
     other(Config, "memory.db", "memory database, protected by ipc-contracts home_paths"),
+    other(Config, "web_search.yaml", "the one web search setting: shell writes it, companion-tools reads it on every search (#1439)"),
     // config: an app's own settings from before the framework, its to bring across.
     apps(Config, "weather.json", "Weather, before its own directory", "weather"),
     apps(Config, "music.json", "Music, before the framework", "music"),
