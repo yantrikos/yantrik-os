@@ -196,10 +196,10 @@ mod tests {
     #[test]
     fn the_setting_alone_picks_the_route_and_nobody_asking_changes_nothing() {
         use yantrik_web_search::{Service, WebSearch};
-        let on = WebSearch { service: Service::Searxng, searxng_url: "http://127.0.0.1:8888".into(), saved_at: String::new() };
+        let on = WebSearch { service: Service::Searxng, searxng_url: "http://127.0.0.1:8888".into(), saved_at: String::new(), unreadable: None };
         assert!(matches!(route(on.target()), Route::Searxng(_)));
         assert_eq!(route(WebSearch::default().target()), Route::Browser);
-        let bad = WebSearch { service: Service::Searxng, searxng_url: "http://search.example.com".into(), saved_at: String::new() };
+        let bad = WebSearch { service: Service::Searxng, searxng_url: "http://search.example.com".into(), saved_at: String::new(), unreadable: None };
         assert!(matches!(route(bad.target()), Route::Refused(_)));
         let src = include_str!("search.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!src.contains("person_started"), "who asked is not what picks the route");
@@ -213,6 +213,28 @@ mod tests {
         let (out, hit) = go(Route::Refused("a name".into()), [Ok(DDG_PAGE), Ok(DDG_PAGE)], "plain");
         assert!(out.starts_with("Error: the saved SearXNG address cannot be used"), "{out}");
         assert!(!hit.searxng.get() && hit.browser.borrow().is_empty() && !hit.plain.get());
+    }
+
+    #[test]
+    fn a_setting_file_that_cannot_be_read_reaches_no_engine_by_either_tool() {
+        let dir = std::env::temp_dir().join(format!("yws-unreadable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("web_search.yaml");
+        std::fs::write(&junk, "service: [searxng\n  : :").unwrap();
+        let folder = dir.join("as_folder.yaml");
+        std::fs::create_dir_all(&folder).unwrap();
+        for path in [junk, folder] {
+            let target = yantrik_web_search::load_from(&path).target();
+            // web_search: an error, nothing reached.
+            let route = route(target.clone());
+            assert!(matches!(route, Route::Refused(_)), "{route:?}");
+            let (out, hit) = go(route, [Ok(DDG_PAGE), Ok(DDG_PAGE)], "plain");
+            assert!(out.starts_with("Error:"), "{out}");
+            assert!(!hit.searxng.get() && hit.browser.borrow().is_empty() && !hit.plain.get());
+            // browser_search: refused before it connects to anything.
+            assert!(sole_provider_refusal(&target).is_some_and(|m| m.starts_with("Error:")));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

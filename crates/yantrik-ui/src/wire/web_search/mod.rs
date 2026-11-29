@@ -52,6 +52,7 @@ pub fn apply(chosen: Service, url: Option<String>) -> Result<WebSearch, String> 
         // Off keeps the last SearXNG address, so switching it on again does not mean typing it.
         searxng_url: url.unwrap_or(saved.searxng_url),
         saved_at: chrono::Local::now().to_rfc3339(),
+        unreadable: None,
     };
     yantrik_web_search::save(&web_search)?;
     tracing::info!(service = chosen.as_str(), "Web search setting saved");
@@ -196,7 +197,7 @@ mod tests {
     use super::*;
 
     fn saved(service: Service, url: &str) -> WebSearch {
-        WebSearch { service, searxng_url: url.into(), saved_at: String::new() }
+        WebSearch { service, searxng_url: url.into(), saved_at: String::new(), unreadable: None }
     }
 
     #[test]

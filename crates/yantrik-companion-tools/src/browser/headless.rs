@@ -183,15 +183,35 @@ const GROUP_GONE_WITHIN: Duration = Duration::from_secs(2);
 /// the profile only after this returns. The browser is its own group leader (`process_group(0)`).
 fn end_group(child: &mut Child) {
     let group = child.id() as libc::pid_t;
-    // SAFETY: a signal to the group this process made.
-    unsafe { libc::kill(-group, libc::SIGKILL) };
+    // The group is signalled only while its leader is still unreaped: an unreaped leader (running
+    // or a zombie) keeps the pgid ours, so the number cannot have gone to anyone else. If the
+    // leader was already reaped (`try_wait` saw it exit), the number may be reused and the group
+    // is not signalled. What that leaves running: any member that outlived the leader. With `bwrap`
+    // the leader is the namespace's init, whose end takes every member with it; without it
+    // Chromium's helpers exit when their pipe to it closes. Acceptable, and the alternative is a
+    // SIGKILL that could land on a stranger's group.
+    if leader_unreaped(group) {
+        // SAFETY: a signal to the group this process made, whose leader has not been reaped.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
     let _ = child.kill();
     let _ = child.wait();
+    // Only signal 0 (an existence check, harmless to anyone) is sent from here on.
     let until = Instant::now() + GROUP_GONE_WITHIN;
     // SAFETY: signal 0 only asks whether any member is left.
     while unsafe { libc::kill(-group, 0) } == 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Whether `pid` is still our unreaped child, running or a zombie: `waitid(.., WNOWAIT)` looks
+/// without reaping, and answers `ECHILD` once the child has been reaped.
+fn leader_unreaped(pid: libc::pid_t) -> bool {
+    // SAFETY: an all-zero siginfo is a valid value to pass; waitid fills it in.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is valid for writes; WNOHANG|WNOWAIT leaves the child as it is.
+    let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+    r == 0
 }
 
 /// The one browser, and the lock that makes searches one at a time.
@@ -252,7 +272,9 @@ fn start() -> Result<Running, String> {
             Ok(())
         });
     }
-    let mut child = command.spawn().map_err(|e| format!("Error: the search browser did not start: {e}"))?;
+    // Forked on the spawner thread, which lives as long as the process: `--die-with-parent` fires
+    // when the *thread* that forked the browser exits, and this may be a short-lived worker thread.
+    let mut child = yantrik_ipc_contracts::home_paths::spawner::spawn(command).map_err(|e| format!("Error: the search browser did not start: {e}"))?;
     drop((to_read, from_write));
     // A Chromium that cannot make its sandbox exits at once. It is never started again without it.
     std::thread::sleep(Duration::from_millis(300));
@@ -469,6 +491,9 @@ mod tests {
         let src = include_str!("headless.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!src.contains("Command::new("), "the browser starts through browser_spawn::walled only");
         assert!(src.contains("browser_spawn::walled_dying_with_parent("));
+        // Forked on the long-lived spawner thread, never on the calling one (`--die-with-parent`).
+        assert!(src.contains("home_paths::spawner::spawn(command)"));
+        assert!(!src.contains("command.spawn()"), "a direct spawn would tie the browser to a worker thread");
         assert!(!src.contains("browser_spawn::walled("), "the person's browser's door is not this one");
     }
 
@@ -597,7 +622,7 @@ mod tests {
         command.spawn().unwrap().stdout.take().unwrap().read_to_string(&mut out).unwrap();
         let open: Vec<&str> = out.split_whitespace().collect();
         assert!(!open.contains(&loose.to_string().as_str()), "fd {loose} reached the child: {open:?}");
-        assert!(open.contains(&"3") || open.contains(&"4") || !open.is_empty(), "{open:?}");
+        assert!(open.contains(&"3") && open.contains(&"4"), "{open:?}");
         // SAFETY: closes the descriptor made above.
         unsafe { libc::close(loose) };
         let src = include_str!("headless.rs").split("#[cfg(test)]").next().unwrap();
@@ -626,6 +651,20 @@ mod tests {
         assert!(src.contains("end_group(&mut self.child);"));
         assert!(src.find("keep: Vec<String>,").unwrap() < src.find("_profile: Profile,").unwrap(), "the profile is dropped last");
         assert!(src.contains(".process_group(0)") && src.contains("walled_dying_with_parent"));
+    }
+
+    #[test]
+    fn an_already_reaped_leader_is_not_signalled_as_a_group() {
+        let mut gone = Command::new("true").process_group(0).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let pid = gone.id() as libc::pid_t;
+        assert!(leader_unreaped(pid), "a finished but unreaped child still holds its number");
+        assert!(gone.try_wait().unwrap().is_some());
+        assert!(!leader_unreaped(pid), "once reaped it is not ours to signal");
+        end_group(&mut gone); // must not signal the group, and must not hang
+        let mut live = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        assert!(leader_unreaped(live.id() as libc::pid_t));
+        end_group(&mut live);
     }
 
     #[test]
