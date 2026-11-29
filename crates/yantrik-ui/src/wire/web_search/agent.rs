@@ -189,7 +189,7 @@ mod tests {
     fn a_second_address_is_asked_about_whatever_was_allowed_before() {
         let (grade, purpose) = (grade(), purpose());
         assert_eq!(grade, "dangerous", "{}", declaration());
-        assert!(purpose.starts_with("Choose where web searches go"), "{purpose}");
+        assert!(purpose.starts_with("Choose where the companion's web searches go"), "{purpose}");
         assert!(declaration().contains(".explain("), "the card says where searches would go");
         assert!(!approvals::may_offer_session_rule(grade, &purpose), "the card offers no session rule");
 
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn the_card_names_the_address_and_what_the_model_reads_does_not() {
         let card = explain_set("searxng", "http://192.168.4.42:8888/");
-        assert!(card.contains("http://192.168.4.42:8888 and nowhere else") && card.contains("sees every query"), "{card}");
+        assert!(card.contains("http://192.168.4.42:8888 and nowhere else") && card.contains("sees those queries"), "{card}");
         assert!(explain_set("searxng", "http://search.example.com").starts_with("This would not go ahead"));
         assert!(explain_set("off", "").contains("DuckDuckGo and then Google"));
         assert!(explain_set("google", "").starts_with("This would not go ahead"));

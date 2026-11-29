@@ -144,6 +144,7 @@ mod tests {
             ("control_taint_scope.rs", include_str!("control_taint_scope.rs")),
             ("control_theme.rs", include_str!("control_theme.rs")),
             ("control_update.rs", include_str!("control_update.rs")),
+            ("control_web_search.rs", include_str!("control_web_search.rs")),
             ("control_wifi_reconnect.rs", include_str!("control_wifi_reconnect.rs")),
             ("control_window_titles.rs", include_str!("control_window_titles.rs")),
             ("control_window_titles_tests.rs", include_str!("control_window_titles_tests.rs")),
