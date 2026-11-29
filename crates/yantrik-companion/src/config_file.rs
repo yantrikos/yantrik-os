@@ -33,9 +33,16 @@ pub fn write_judge_section(path: &Path, judge: &JudgeConfig) -> std::io::Result<
 
 /// Set the top-level `background_research:` line of the YAML file at `path`, on the same terms as
 /// [`write_judge_section`]. **Only the shell's Allow card calls this** (`control_research.rs`).
+///
+/// An Allow is kept with the version of the card it answered (`background_research_offer:`),
+/// written first, so a write that stops half way leaves research off. Turning it off leaves the
+/// version as it was.
 pub fn write_background_research(path: &Path, on: bool) -> std::io::Result<()> {
-    rewrite(path, "background_research", &format!("background_research: {on}
-"), |c| c.background_research == on, "background research could not be placed in the config without changing something else")
+    if on {
+        let version = yantrik_companion_core::background_research::OFFER_VERSION;
+        rewrite(path, "background_research_offer", &format!("background_research_offer: {version}\n"), |c| c.background_research_offer == version, "the background research offer could not be placed in the config without changing something else")?;
+    }
+    rewrite(path, "background_research", &format!("background_research: {on}\n"), |c| c.background_research == on, "background research could not be placed in the config without changing something else")
 }
 
 /// Replace the `key` section of the file with `section`, if the result still loads as a
@@ -169,13 +176,14 @@ user_name: \"Ada\"
         std::fs::write(&path, &disk).unwrap();
         write_background_research(&path, true).unwrap();
         let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(after, disk.replace("background_research: false", "background_research: true"));
-        assert!(serde_yaml::from_str::<CompanionConfig>(&after).unwrap().background_research);
+        let version = yantrik_companion_core::background_research::OFFER_VERSION;
+        assert_eq!(after, format!("{}background_research_offer: {version}\n", disk.replace("background_research: false", "background_research: true")));
+        let parsed = serde_yaml::from_str::<CompanionConfig>(&after).unwrap();
+        assert!(parsed.background_research && parsed.background_research_offer == version, "an Allow is kept with its card's version");
         // Absent: appended, and the rest is as it was.
         std::fs::write(&path, DISK).unwrap();
         write_background_research(&path, true).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{DISK}background_research: true
-"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{DISK}background_research_offer: {version}\nbackground_research: true\n"));
         let _ = std::fs::remove_dir_all(d);
     }
 

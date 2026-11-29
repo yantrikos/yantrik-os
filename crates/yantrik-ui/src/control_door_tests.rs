@@ -237,20 +237,19 @@ fn change_id(home: &Path, door: &Door, n: usize) -> String {
 /// of the bound through the store itself, whose own constant is the only number used.
 #[test]
 fn a_card_is_never_cut_for_a_change_that_was_allowed_through() {
-    let overhead = {
-        let (home, door, id) = door_with_new_text("measure", 1);
+    // The card's fixed part holds the real path, which holds the test's tag: so each size is
+    // measured with a tag of the same length as the one it is run with, and the bound is derived
+    // from `EXPLAINED_CHARS` and that real escaped length, never from fixed numbers.
+    let overhead_for = |i: usize| {
+        let (home, door, id) = door_with_new_text(&format!("m{i}"), 1);
         let said = explain_in(&home, &json!({ "door": door.id, "change": id }));
         clean(&home);
         said.chars().count() - 1
     };
     let (mut allowed, mut refused) = (0, 0);
-    for n in [
-        EXPLAINED_CHARS - overhead - 1,
-        EXPLAINED_CHARS - overhead,
-        EXPLAINED_CHARS - overhead + 1,
-        EXPLAINED_CHARS + 50,
-    ] {
-        let (home, door, id) = door_with_new_text(&format!("bound{n}"), n);
+    for (i, delta) in [-1_i64, 0, 1, 50].into_iter().enumerate() {
+        let n = (EXPLAINED_CHARS as i64 - overhead_for(i) as i64 + delta) as usize;
+        let (home, door, id) = door_with_new_text(&format!("b{i}"), n);
         let args = json!({ "door": door.id, "change": id });
         let said = explain_in(&home, &args);
         let mut store = crate::approvals::Store::new();
@@ -529,4 +528,35 @@ fn a_trailing_space_is_shown() {
         .remove(0);
     let stored = explained_in_store(&card_of("/h/a.txt", &hunk).unwrap(), json!({}));
     assert!(stored.ends_with("exactly: x\\u{0020}"), "{stored}");
+}
+
+/// Invisible characters that are not whitespace and not `Cf` are shown as escapes too, through
+/// the store, which keeps them.
+#[test]
+fn invisible_characters_are_shown_as_escapes() {
+    let hunk =
+        yantrik_door::changes::hunks_between("a.txt", "a\n", "a\u{3164}b\u{fe0f}c\u{e0101}\n")
+            .unwrap()
+            .remove(0);
+    let stored = explained_in_store(&card_of("/h/a.txt", &hunk).unwrap(), json!({}));
+    for e in ["\\u{3164}", "\\u{fe0f}", "\\u{e0101}"] {
+        assert!(stored.contains(e), "{e} in {stored}");
+    }
+    assert!(
+        !stored
+            .chars()
+            .any(|c| matches!(c, '\u{3164}' | '\u{fe0f}' | '\u{e0101}')),
+        "{stored}"
+    );
+    assert_eq!(shown("a\u{2800}b\u{34f}"), "a\\u{2800}b\\u{034f}");
+}
+
+/// A base character keeps one combining mark; the rest of a stack is shown as escapes.
+#[test]
+fn a_stack_of_combining_marks_keeps_one_per_base() {
+    let stack = format!("e{}", "\u{301}".repeat(30));
+    let out = shown(&stack);
+    assert_eq!(out.chars().filter(|&c| c == '\u{301}').count(), 1, "{out}");
+    assert_eq!(out.matches("\\u{0301}").count(), 29, "{out}");
+    assert_eq!(shown("e\u{301}e\u{301}"), "e\u{301}e\u{301}");
 }

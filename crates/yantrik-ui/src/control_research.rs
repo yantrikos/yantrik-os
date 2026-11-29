@@ -218,7 +218,11 @@ mod tests {
         let answer = allow().unwrap();
         assert_eq!(answer["saved"], true);
         assert_eq!(status(), "Background research: on");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "user_name: \"Ada\"\nbackground_research: true\n");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("user_name: \"Ada\"\nbackground_research: true\nbackground_research_offer: {}\n", background_research::OFFER_VERSION),
+            "the Allow is kept with the version of the card it answered"
+        );
         // A file that cannot be written: on for now, and the answer says it was not saved.
         background_research::init(false, Some(dir.join("missing/config.yaml")));
         let answer = allow().unwrap();

@@ -97,7 +97,7 @@ fn changes_spec() -> Action {
 fn import_spec() -> Action {
     Action::new(
         IMPORT,
-        "Bring ONE change from a door into the real file, after the person presses Allow on a card that shows the exact new text, the real file's path and the lines it replaces. The real file is replaced only if it is unchanged since the door opened and the change is still the door's current one; otherwise nothing is written. Answers with the receipt. Dangerous: it changes the person's own file, so it asks every time",
+        "Bring ONE change from a door into the real file, after the person presses Allow on a card that shows the exact new text, the real file's path and the lines it replaces. The real file is replaced only if it is unchanged since the door opened and the change is still the door's current one; otherwise nothing is written. Answers with the receipt. Dangerous: it changes the person's own file, so it asks every time. Under full bypass there is no card, so every import is refused, with an ok:false receipt",
     )
     .risk("dangerous")
     // Asked on a card in every mode but full bypass, and no rule answers it.
@@ -262,7 +262,7 @@ fn too_long(h: &Hunk) -> String {
 
 /// Text as a card shows it, so that nothing is hidden and the person's reading is the file's:
 /// control and direction characters as `\u{..}`, the backslash as `\\`, a newline as `\n`, a tab
-/// as `\t`, every other whitespace character (U+2028, no-break and wide spaces, ...) as `\u{..}`, and every space at the start or end of the text or of a line, or in a run of two or more, as `\u{0020}` (the
+/// as `\t`, every other whitespace character (U+2028, no-break and wide spaces, ...) as `\u{..}`, every invisible character (all of `Default_Ignorable_Code_Point`: fillers, variation selectors, the combining grapheme joiner, tags, and U+2800) as `\u{..}`, a combining mark that follows another as `\u{..}` (a base keeps one), and every space at the start or end of the text or of a line, or in a run of two or more, as `\u{0020}` (the
 /// shell flattens whitespace on a card, so these would otherwise be lost). An escape on the card
 /// can only be one the card made.
 fn shown(s: &str) -> String {
@@ -283,7 +283,12 @@ fn shown(s: &str) -> String {
                 out.push_str("\\u{0020}")
             }
             ' ' => out.push(' '),
-            c if c.is_control() || c.is_whitespace() || crate::approvals::is_format_char(c) => {
+            c if c.is_control()
+                || c.is_whitespace()
+                || crate::invisible::is_invisible(c)
+                // A base keeps one combining mark; a mark that follows another is escaped.
+                || (i > 0 && crate::invisible::is_combining_mark(c) && crate::invisible::is_combining_mark(cs[i - 1])) =>
+            {
                 out.push_str(&format!("\\u{{{:04x}}}", c as u32))
             }
             c => out.push(c),
