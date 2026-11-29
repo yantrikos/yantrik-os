@@ -452,6 +452,17 @@ pub fn outside_command_with(home: &Path, cwd: &Path, reach: &[PathBuf], env: &[(
 /// drive it, and without this view the browser it drives could read every workshop (`file://`) as
 /// the person.
 pub fn browser_command(home: &Path, program: &str, args: &[String]) -> Result<(String, Vec<String>), String> {
+    browser_command_with(home, program, args, false)
+}
+
+/// [`browser_command`] for a browser that has no window of the person's: the headless one a web
+/// search reads a results page with. It ends with the shell that started it (`--die-with-parent`),
+/// which the person's Browser and Mind View's must not.
+pub fn browser_command_dying_with_parent(home: &Path, program: &str, args: &[String]) -> Result<(String, Vec<String>), String> {
+    browser_command_with(home, program, args, true)
+}
+
+fn browser_command_with(home: &Path, program: &str, args: &[String], die_with_parent: bool) -> Result<(String, Vec<String>), String> {
     let hidden = existing_dirs(&[base(home)]);
     let holds_any = std::fs::read_dir(root(home)).is_ok_and(|mut d| d.next().is_some());
     let Some(bwrap) = find_bwrap() else {
@@ -460,7 +471,7 @@ pub fn browser_command(home: &Path, program: &str, args: &[String]) -> Result<(S
             false => Ok((program.to_string(), args.to_vec())),
         };
     };
-    Ok(assemble(bwrap, args_with(&hidden, &[], &[], false), program, args))
+    Ok(assemble(bwrap, args_with(&hidden, &[], &[], die_with_parent), program, args))
 }
 
 fn existing_dirs(places: &[PathBuf]) -> Vec<PathBuf> {

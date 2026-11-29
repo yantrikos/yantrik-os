@@ -60,6 +60,27 @@ pub const OFFER: &str = "Allow this desktop's companion to search the web on its
     Nothing is searched in the background until you allow it, and what was sent cannot be undone. You can turn \
     it off again in Settings, under Minds.";
 
+/// The version of [`OFFER`]. An Allow is kept with the version of the card it answered
+/// (`background_research_offer` in the config); a `background_research: true` kept with any other
+/// version, or none (every config from before #1439), is an Allow of an older card and counts as
+/// **off** until the person says Allow again on this one, because this card names a destination
+/// (Google, through a browser) that the older one did not.
+pub const OFFER_VERSION: u32 = 2;
+
+/// The card before #1439, which is what a config with no `background_research_offer` was allowed
+/// on. It never named Google, and its Allow never covered it.
+pub const OFFER_BEFORE_1439: &str = "Allow this desktop's companion to search the web on its own, from now on, while you are \
+    not asking: it would send search terms drawn from your interests and your place (news, deals, local events) \
+    to your own SearXNG when you run one, and otherwise to DuckDuckGo, which sees them and your internet address. \
+    Nothing is searched in the background until you allow it, and what was sent cannot be undone. You can turn \
+    it off again in Settings, under Minds.";
+
+/// Is the config's `background_research` an Allow of the card as it reads now. The shell passes
+/// this, not the bare flag, to [`init`].
+pub fn consent_is_current(allowed: bool, offer_version: u32) -> bool {
+    allowed && offer_version == OFFER_VERSION
+}
+
 /// Set the switch from the config at start, remember which file it came from, and read whether the
 /// person said No before.
 pub fn init(on: bool, config_path: Option<PathBuf>) {
@@ -299,6 +320,35 @@ mod tests {
         assert!(!marker.exists());
         clear_marker(&marker).unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_allow_of_an_older_card_is_off_until_the_person_allows_the_new_one() {
+        // A config from before #1439: allowed, and no version.
+        let old: crate::config::CompanionConfig = serde_yaml::from_str("background_research: true\n").unwrap();
+        assert!(old.background_research && old.background_research_offer == 0);
+        assert!(!consent_is_current(old.background_research, old.background_research_offer), "no version: an older card's Allow");
+        assert!(!consent_is_current(true, OFFER_VERSION - 1));
+        assert!(!consent_is_current(true, OFFER_VERSION + 1), "a version this build does not know is not read as its own");
+        assert!(!consent_is_current(false, OFFER_VERSION));
+        assert!(consent_is_current(true, OFFER_VERSION), "an Allow of this card holds");
+        // What the shell starts with, then: off. Unattended research does not run (the registry
+        // refuses it, `reach::permits`), so nothing reaches Google or anything else, and the
+        // instincts that search are held back and the card is raised again.
+        let on = consent_is_current(old.background_research, old.background_research_offer);
+        assert!(!crate::reach::permits(crate::reach::Reach::Web, false, on));
+        let (kept, held) = gate(vec![urge("search", true), urge("look", false)], on);
+        assert_eq!((kept.len(), held.len()), (1, 1));
+        assert!(crate::reach::permits(crate::reach::Reach::Web, true, on), "a turn the person starts still searches");
+    }
+
+    #[test]
+    fn the_old_card_never_covered_google_and_the_new_one_has_a_new_version() {
+        assert!(!OFFER_BEFORE_1439.contains("Google"), "nothing in the background went to Google on the old card");
+        assert!(!OFFER_BEFORE_1439.contains("browser"));
+        assert!(OFFER.contains("Google"));
+        assert_ne!(OFFER, OFFER_BEFORE_1439);
+        const { assert!(OFFER_VERSION >= 2, "version 1 is the old card; a config without a version is 0") };
     }
 
     #[test]

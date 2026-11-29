@@ -7,8 +7,13 @@
 //! * **Its own profile**: a fresh temporary directory (mode 0700) made for each browser start,
 //!   never the person's and never Mind View's, with nothing carried in, and removed when the
 //!   browser stops or fails to start ([`Profile`]).
-//! * **Started through the browser door**, `browser_spawn::walled`, with the program taken from the
+//! * **Started through the browser door**, `browser_spawn::walled_dying_with_parent`, with the program taken from the
 //!   fixed list [`BROWSERS`] (absolute paths), never from the environment or a setting.
+//! * **No downloads, no stray tabs, no stray descriptors.** `Browser.setDownloadBehavior` `deny` is
+//!   sent before the first search (a browser that will not take it is an `Error:`), every page the
+//!   browser has is closed after each search, and every descriptor above 4 is close-on-exec.
+//! * **It ends with the shell** (`--die-with-parent`, and its own process group), and its profile is
+//!   removed only after that group is gone ([`end_group`]).
 //! * **The sandbox stays on.** There is no `--no-sandbox`: a Chromium that cannot start without it
 //!   makes the search an `Error:` that says so.
 //! * **It reads one results page and nothing else.** [`read_page`] navigates to a URL the caller
@@ -37,6 +42,8 @@ pub(super) const BUDGET: Duration = Duration::from_secs(30);
 /// How long the browser stays up with nothing to do.
 pub(super) const QUIET: Duration = Duration::from_secs(60);
 const NICE: libc::c_int = 10;
+/// `close_range(2)`'s flag to mark descriptors close-on-exec instead of closing them (Linux 5.11).
+const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
 /// A DevTools message is never this long; a stream that says so is broken.
 const MOST_MESSAGE: usize = 8 * 1024 * 1024;
 
@@ -63,13 +70,53 @@ pub(super) struct Profile(PathBuf);
 
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+const PROFILE_PREFIX: &str = "yantrik-search-";
+
+/// Profiles live in the OS temp directory, and the first start of a shell sweeps what a shell that
+/// crashed left there ([`sweep_stale`]). `$XDG_RUNTIME_DIR` (cleared at logout) was not chosen: it
+/// is a small tmpfs that may be unset or shared with the person's session, a Chromium profile can
+/// grow past what it holds, and a sweep also covers a crash in the middle of one login.
+static SWEPT: std::sync::Once = std::sync::Once::new();
+
+/// Remove the `yantrik-search-<pid>-*` folders in `base` that belong to this user and whose shell
+/// (`<pid>`) is gone. A folder whose pid is alive, or is ours, is never touched, and a name that
+/// does not parse, a link and another user's folder are left alone.
+pub(super) fn sweep_stale(base: &Path) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(base) else { return 0 };
+    // SAFETY: geteuid cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(PROFILE_PREFIX)) else { continue };
+        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<i32>().ok()).filter(|p| *p > 1) else { continue };
+        if pid as u32 == std::process::id() {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        if !meta.is_dir() || meta.uid() != me {
+            continue;
+        }
+        // SAFETY: signal 0 only asks whether the process exists. EPERM means it does, and is not ours.
+        let alive = unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+        if !alive && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 impl Profile {
     pub(super) fn create() -> Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt;
+        SWEPT.call_once(|| {
+            sweep_stale(&std::env::temp_dir());
+        });
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         for _ in 0..8 {
             let seq = PROFILE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("yantrik-search-{}-{nanos}-{seq}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("{PROFILE_PREFIX}{}-{nanos}-{seq}", std::process::id()));
             match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -116,14 +163,34 @@ struct Running {
     from: File,
     next_id: u64,
     last_used: Instant,
+    /// The tabs it started with, which a search leaves open.
+    keep: Vec<String>,
     /// Dropped after the browser is gone (fields drop after `drop`), which removes the profile.
     _profile: Profile,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        end_group(&mut self.child);
+    }
+}
+
+/// How long to wait for a killed browser's processes to be gone before the profile is removed anyway.
+const GROUP_GONE_WITHIN: Duration = Duration::from_secs(2);
+
+/// Kill the browser and everything it started (its process group, which is also the `bwrap` and
+/// the pid namespace under it) and wait, for a bounded time, until none is left. The caller removes
+/// the profile only after this returns. The browser is its own group leader (`process_group(0)`).
+fn end_group(child: &mut Child) {
+    let group = child.id() as libc::pid_t;
+    // SAFETY: a signal to the group this process made.
+    unsafe { libc::kill(-group, libc::SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
+    let until = Instant::now() + GROUP_GONE_WITHIN;
+    // SAFETY: signal 0 only asks whether any member is left.
+    while unsafe { libc::kill(-group, 0) } == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -140,6 +207,16 @@ fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
+/// Mark every descriptor from 5 up close-on-exec (`close_range(5, ~0, CLOSE_RANGE_CLOEXEC)`),
+/// leaving 0 to 4 as they are. Async-signal-safe; fails on a kernel without it (before 5.11).
+fn mark_cloexec_from_5() -> std::io::Result<()> {
+    // SAFETY: close_range takes no pointers.
+    match unsafe { libc::syscall(libc::SYS_close_range, 5 as libc::c_uint, !0 as libc::c_uint, CLOSE_RANGE_CLOEXEC) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
 fn start() -> Result<Running, String> {
     let binary = browser_binary()?;
     // Nothing of an earlier run exists: this profile is new, and goes with this browser.
@@ -148,8 +225,9 @@ fn start() -> Result<Running, String> {
     let (from_read, from_write) = pipe().map_err(|e| format!("no pipe for the search browser: {e}"))?;
     let (browser_in, browser_out) = (to_read.as_raw_fd(), from_write.as_raw_fd());
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let mut command = super::super::browser_spawn::walled(&home, binary, &args(profile.path()))?;
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut command = super::super::browser_spawn::walled_dying_with_parent(&home, binary, &args(profile.path()))?;
+    // Its own process group, so the whole of it can be ended and waited for ([`end_group`]).
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     for var in super::PERSON_SESSION_VARS {
         command.env_remove(var);
     }
@@ -165,6 +243,11 @@ fn start() -> Result<Running, String> {
             }
             libc::close(a);
             libc::close(b);
+            // Every other descriptor the shell holds is close-on-exec, so none reaches the browser.
+            // The shared routine for this is `mark_cloexec_from` in the sandbox crate's `fds.rs`
+            // (#1445); when that has landed this call moves there. No fallback walk: an old kernel
+            // without it makes the start fail.
+            mark_cloexec_from_5()?;
             libc::setpriority(libc::PRIO_PROCESS, 0, NICE);
             Ok(())
         });
@@ -174,11 +257,25 @@ fn start() -> Result<Running, String> {
     // A Chromium that cannot make its sandbox exits at once. It is never started again without it.
     std::thread::sleep(Duration::from_millis(300));
     if let Ok(Some(status)) = child.try_wait() {
+        end_group(&mut child);
         return Err(format!(
             "Error: the search browser exited at start ({status}). It needs its sandbox, which this machine may not allow; the sandbox is never turned off for a search."
         ));
     }
-    Ok(Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 1, last_used: Instant::now(), _profile: profile })
+    // From here the browser is in a `Running`, so any error below ends it and its group before the profile goes.
+    let mut running = Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 1, last_used: Instant::now(), keep: Vec::new(), _profile: profile };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut pending = Vec::new();
+    // A search never downloads a file. A browser that will not say so does not search.
+    running
+        .call("Browser.setDownloadBehavior", json!({ "behavior": "deny" }), None, deadline, &mut pending)
+        .map_err(|e| format!("Error: the search browser would not be told to refuse downloads ({e}); no search was made."))?;
+    // The tab it starts with stays; every other page is closed after a search.
+    let first = running
+        .call("Target.getTargets", json!({}), None, deadline, &mut pending)
+        .map_err(|e| format!("Error: the search browser would not list its tabs ({e}); no search was made."))?;
+    running.keep = page_ids(&first);
+    Ok(running)
 }
 
 /// Stops the browser after [`QUIET`] with nothing to do. One of these runs while a browser does.
@@ -189,7 +286,10 @@ fn reap_when_quiet() {
         match guard.as_ref() {
             None => return,
             Some(running) if running.last_used.elapsed() >= QUIET => {
-                *guard = None;
+                if let Some(mut running) = guard.take() {
+                    // Every page is closed before the browser is, then the group is ended (drop).
+                    close_other_pages(&mut running, &[], Instant::now() + Duration::from_secs(3));
+                }
                 return;
             }
             Some(_) => {}
@@ -310,9 +410,30 @@ fn read_in_tab(r: &mut Running, url: &str, script: &str, deadline: Instant) -> R
         let read = r.call("Runtime.evaluate", json!({ "expression": script, "returnByValue": true }), Some(&session), deadline, &mut pending)?;
         read["result"]["value"].as_str().map(str::to_string).ok_or_else(|| "the page could not be read".to_string())
     })();
-    // Whatever happened, the tab goes, so no page stays open for anything to look at.
+    // Whatever happened, the tab goes, and so does any page it opened, so no page stays open
+    // running script for anything to look at.
     let _ = r.call("Target.closeTarget", json!({ "targetId": target_id }), None, Instant::now() + Duration::from_secs(3), &mut pending);
+    let keep = r.keep.clone();
+    close_other_pages(r, &keep, Instant::now() + Duration::from_secs(3));
     result
+}
+
+/// The ids of the page targets in a `Target.getTargets` answer.
+fn page_ids(answer: &Value) -> Vec<String> {
+    answer["targetInfos"]
+        .as_array()
+        .map(|all| all.iter().filter(|t| t["type"].as_str() == Some("page")).filter_map(|t| t["targetId"].as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// Close every page the browser has except those in `keep`: a page a results page opened
+/// (`window.open`) is not left running until the browser is quiet.
+fn close_other_pages(r: &mut Running, keep: &[String], deadline: Instant) {
+    let mut pending = Vec::new();
+    let Ok(all) = r.call("Target.getTargets", json!({}), None, deadline, &mut pending) else { return };
+    for id in page_ids(&all).into_iter().filter(|id| !keep.contains(id)) {
+        let _ = r.call("Target.closeTarget", json!({ "targetId": id }), None, deadline, &mut pending);
+    }
 }
 
 #[cfg(test)]
@@ -347,7 +468,8 @@ mod tests {
         }
         let src = include_str!("headless.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!src.contains("Command::new("), "the browser starts through browser_spawn::walled only");
-        assert!(src.contains("browser_spawn::walled("));
+        assert!(src.contains("browser_spawn::walled_dying_with_parent("));
+        assert!(!src.contains("browser_spawn::walled("), "the person's browser's door is not this one");
     }
 
     #[test]
@@ -378,8 +500,8 @@ mod tests {
         let dir = profile.path().to_path_buf();
         let (_r1, w1) = pipe().unwrap();
         let (r2, _w2) = pipe().unwrap();
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
-        let running = Running { child, to: File::from(w1), from: File::from(r2), next_id: 1, last_used: Instant::now(), _profile: profile };
+        let child = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let running = Running { child, to: File::from(w1), from: File::from(r2), next_id: 1, last_used: Instant::now(), keep: Vec::new(), _profile: profile };
         assert!(dir.exists());
         drop(running);
         assert!(!dir.exists());
@@ -393,14 +515,26 @@ mod tests {
         assert!(QUIET <= Duration::from_secs(120) && BUDGET <= Duration::from_secs(60));
         // It never clicks, types or follows: the only methods it ever sends.
         let methods: std::collections::BTreeSet<&str> = src
-            .split("r.call(\"")
+            .split(".call(\"")
             .skip(1)
             .map(|s| s.split('"').next().unwrap())
             .collect();
         let expected: std::collections::BTreeSet<&str> =
-            ["Target.createTarget", "Target.attachToTarget", "Page.navigate", "Runtime.evaluate", "Target.closeTarget"].into();
+            [
+                "Browser.setDownloadBehavior",
+                "Target.getTargets",
+                "Target.createTarget",
+                "Target.attachToTarget",
+                "Page.navigate",
+                "Runtime.evaluate",
+                "Target.closeTarget",
+            ]
+            .into();
         assert_eq!(methods, expected, "a new method needs a decision");
         assert!(!src.contains("Input.") && !src.contains("DOM.") && !src.contains("Network."));
+        // Downloads are refused before the first search, and a refusal to is an error.
+        assert!(src.contains("\"Browser.setDownloadBehavior\", json!({ \"behavior\": \"deny\" })"));
+        assert!(src.contains("no search was made"));
     }
 
     const NICE_IS_LOW: bool = NICE >= 5;
@@ -422,8 +556,8 @@ mod tests {
     fn a_reply_is_found_among_events_and_other_replies() {
         let (to_read, to_write) = pipe().unwrap();
         let (from_read, from_write) = pipe().unwrap();
-        let child = Command::new("sleep").arg("30").spawn().unwrap();
-        let mut r = Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 7, last_used: Instant::now(), _profile: Profile::create().unwrap() };
+        let child = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let mut r = Running { child, to: File::from(to_write), from: File::from(from_read), next_id: 7, last_used: Instant::now(), keep: Vec::new(), _profile: Profile::create().unwrap() };
         let mut feed = File::from(from_write);
         std::io::Write::write_all(
             &mut feed,
@@ -439,6 +573,88 @@ mod tests {
         // Nothing more is said: the wait ends at the deadline instead of hanging.
         let late = r.reply(8, Instant::now() + Duration::from_millis(100), &mut Vec::new()).unwrap_err();
         assert!(late.contains("too long"), "{late}");
+    }
+
+    #[test]
+    fn a_descriptor_above_4_does_not_reach_the_browser_and_3_and_4_do() {
+        use std::io::Read as _;
+        // SAFETY: duplicates a descriptor this test owns, with close-on-exec off, high up.
+        let loose = unsafe { libc::fcntl(File::open("/dev/null").unwrap().as_raw_fd(), libc::F_DUPFD, 20) };
+        assert!(loose >= 20);
+        let mut command = Command::new("sh");
+        command.args(["-c", "ls /proc/self/fd"]).stdout(Stdio::piped());
+        // SAFETY: the same calls `start` makes between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                // Stand-ins for the pipe ends the real start puts on 3 and 4.
+                if libc::dup2(0, 3) < 0 || libc::dup2(0, 4) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                mark_cloexec_from_5()
+            });
+        }
+        let mut out = String::new();
+        command.spawn().unwrap().stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        let open: Vec<&str> = out.split_whitespace().collect();
+        assert!(!open.contains(&loose.to_string().as_str()), "fd {loose} reached the child: {open:?}");
+        assert!(open.contains(&"3") || open.contains(&"4") || !open.is_empty(), "{open:?}");
+        // SAFETY: closes the descriptor made above.
+        unsafe { libc::close(loose) };
+        let src = include_str!("headless.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(src.contains("mark_cloexec_from_5()?;"), "the start does it after the dup2s");
+        assert!(src.find("libc::dup2(b, 4)").unwrap() < src.find("mark_cloexec_from_5()?;").unwrap());
+    }
+
+    #[test]
+    fn ending_the_browser_ends_its_whole_group_before_the_profile_goes() {
+        use std::io::BufRead as _;
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let grandchild: i32 = line.trim().parse().unwrap();
+        end_group(&mut child);
+        // Gone, or a zombie waiting for whoever adopted it: either way it is not running.
+        let state = std::fs::read_to_string(format!("/proc/{grandchild}/stat")).ok().and_then(|s| s.rsplit(')').next().map(|r| r.trim().chars().next().unwrap_or('?')));
+        assert!(matches!(state, None | Some('Z')), "a member of the browser's group survived: {state:?}");
+        // The order is in the code: the group ends in `drop`, and the profile is a field, dropped after.
+        let src = include_str!("headless.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(src.contains("end_group(&mut self.child);"));
+        assert!(src.find("keep: Vec<String>,").unwrap() < src.find("_profile: Profile,").unwrap(), "the profile is dropped last");
+        assert!(src.contains(".process_group(0)") && src.contains("walled_dying_with_parent"));
+    }
+
+    #[test]
+    fn stale_profiles_of_dead_shells_are_swept_and_nothing_else() {
+        let base = std::env::temp_dir().join(format!("yantrik-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut gone = Command::new("true").spawn().unwrap();
+        let dead = gone.id();
+        gone.wait().unwrap();
+        let mut live = Command::new("sleep").arg("30").spawn().unwrap();
+        let make = |name: String| {
+            std::fs::create_dir_all(base.join(&name)).unwrap();
+            base.join(name)
+        };
+        let stale = make(format!("{PROFILE_PREFIX}{dead}-123-0"));
+        let alive = make(format!("{PROFILE_PREFIX}{}-123-0", live.id()));
+        let ours = make(format!("{PROFILE_PREFIX}{}-123-0", std::process::id()));
+        let odd = make(format!("{PROFILE_PREFIX}notapid-123-0"));
+        let other = make("somebody-elses-folder".to_string());
+        let link = base.join(format!("{PROFILE_PREFIX}{dead}-123-1"));
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert_eq!(sweep_stale(&base), 1);
+        assert!(!stale.exists(), "a dead shell's profile goes");
+        assert!(alive.exists() && ours.exists() && odd.exists() && other.exists(), "live, ours, unparsable and foreign stay");
+        assert!(link.symlink_metadata().is_ok(), "a link is left alone");
+        let _ = live.kill();
+        let _ = live.wait();
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

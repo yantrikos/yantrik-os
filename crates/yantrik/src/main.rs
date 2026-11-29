@@ -110,7 +110,7 @@ fn load_config(path: Option<PathBuf>) -> CompanionConfig {
             CompanionConfig::default()
         }
     };
-    yantrik_companion::background_research::init(config.background_research, path);
+    yantrik_companion::background_research::init(yantrik_companion::background_research::consent_is_current(config.background_research, config.background_research_offer), path);
     // Propagate OAuth credentials from config to env vars (if not already set)
     if let Some(ref id) = config.connectors.google_client_id {
         if std::env::var("GOOGLE_CLIENT_ID").is_err() {

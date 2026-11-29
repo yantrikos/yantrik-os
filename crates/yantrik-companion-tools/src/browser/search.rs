@@ -38,6 +38,18 @@ pub(super) fn route(target: Target) -> Route {
     }
 }
 
+/// With SearXNG on (a good address or a bad one), it is the only provider: a tool that would send a
+/// query to a search engine itself, in the person's own browser, is refused, naming the setting.
+pub(super) fn sole_provider_refusal(target: &Target) -> Option<String> {
+    match target {
+        Target::Browser => None,
+        Target::Searxng(_) | Target::Invalid { .. } => Some(
+            "Error: the web search setting is on SearXNG, which is the only place searches go, so this tool does not search. Use web_search; nothing was sent."
+                .to_string(),
+        ),
+    }
+}
+
 /// The tool's search, by the setting as saved now.
 pub(super) fn web_search(query: &str) -> String {
     run(
@@ -155,6 +167,26 @@ mod tests {
             },
         );
         (out, reached)
+    }
+
+    #[test]
+    fn with_searxng_on_the_browser_search_tool_is_refused_and_names_the_setting() {
+        let good = Target::Searxng(yantrik_web_search::check("http://127.0.0.1:8888").unwrap());
+        let bad = Target::Invalid { why: "edited by hand".into() };
+        for target in [good, bad] {
+            let said = sole_provider_refusal(&target).expect("on means sole provider");
+            assert!(said.starts_with("Error:") && said.contains("SearXNG") && said.contains("setting"), "{said}");
+            assert!(!said.contains("duckduckgo") && !said.contains("google"), "no fallback suggested: {said}");
+        }
+        assert_eq!(sole_provider_refusal(&Target::Browser), None, "off leaves the tool as it was");
+        // The tool asks before it connects to anything, and no bot-check text sends a model to DuckDuckGo.
+        let src = include_str!("../browser.rs");
+        let tool = src.split("impl Tool for BrowserSearchTool").nth(1).unwrap().split("pub struct WebSearchTool").next().unwrap();
+        let ask = tool.find("sole_provider_refusal").expect("browser_search asks the setting");
+        assert!(ask < tool.find("connect_first_tab").unwrap() && ask < tool.find("www.google.com").unwrap());
+        let production = src.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("http_fetch(url=") && !production.contains("http_fetch with DuckDuckGo"));
+        assert!(!production.contains("search engine (DuckDuckGo, Bing)"));
     }
 
     fn searxng() -> Route {

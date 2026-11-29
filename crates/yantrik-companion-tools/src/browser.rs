@@ -361,7 +361,7 @@ fn detect_captcha(title: &str, text: &str, elements: &str) -> Option<String> {
         return Some(
             "BOT PROTECTION: Hard block — this site rejected automated access.\n\
              Cannot solve this. Alternatives:\n\
-             1. Use http_fetch with a different search engine (DuckDuckGo, Bing)\n\
+             1. For a search, use web_search: it goes where the person's web search setting says\n\
              2. Try accessing via API instead of web scraping\n\
              3. Use a different URL or source".to_string()
         );
@@ -1147,6 +1147,11 @@ impl Tool for BrowserSearchTool {
             return "Error: query too long (max 500 chars)".to_string();
         }
 
+        // One web search setting (#1439): with the person's SearXNG on, it is the only provider.
+        if let Some(refusal) = search::sole_provider_refusal(&yantrik_web_search::load().target()) {
+            return refusal;
+        }
+
         // URL-encode the query
         let encoded = encode_query(query);
 
@@ -1174,8 +1179,7 @@ impl Tool for BrowserSearchTool {
             cleanup_after_data_extraction(&mut ws);
             return format!(
                 "Search for '{query}' hit bot protection:\n{captcha_msg}\n\n\
-                 STOP retrying Google — use http_fetch with DuckDuckGo instead:\n\
-                 http_fetch(url=\"https://html.duckduckgo.com/html/?q=YOUR+QUERY\")"
+                 STOP retrying Google here; use web_search, which goes where the person's web search setting says."
             );
         }
 
