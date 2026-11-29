@@ -78,7 +78,7 @@ pub fn describe() -> serde_json::Value {
         "valid": !matches!(ws.target(), Target::Invalid { .. }),
         "searches_go_to": if ws.service == Service::Searxng { "the person's SearXNG, and nowhere else" } else { "the OS's own browser: DuckDuckGo, then Google" },
         "saved_at": ws.saved_at,
-        "change_with": "set_web_search (dangerous: the person is asked every time, since every search would go to the new address)",
+        "change_with": "set_web_search (dangerous: the person is asked every time, since every search the companion makes would go to the new address)",
     })
 }
 

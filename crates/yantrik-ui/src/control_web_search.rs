@@ -1,8 +1,8 @@
 //! `set_web_search`: the one web search setting, as an agent asks for it (#1439).
 //!
 //! Graded `dangerous`: it decides where every web search the companion makes goes (other minds
-//! and harnesses follow in #1439 slice B): their own SearXNG, which sees every query, or the OS's own browser. So it is asked about every
-//! time, in auto too, and never answered by an "Allow for this session" rule: a rule is per action
+//! and harnesses follow in #1439 slice B): their own SearXNG, which sees every query, or the OS's
+//! own browser. So it is asked about every time, in auto too, and never answered by an "Allow for this session" rule: a rule is per action
 //! and not per address. The card says where searches would go (`wire::web_search::explain_set`).
 //! `describe shell` shows the setting under `settings.web_search`, without the address.
 
