@@ -158,10 +158,22 @@ mod tests {
     }
 
     /// A pipe whose ends are NOT close-on-exec: what a descriptor leaked by a library looks like.
+    ///
+    /// Both ends are moved to numbers of 10 and up. `pipe` hands out the lowest free numbers, and
+    /// whether 3 and 4 are free depends on what the other test threads hold at that moment (#1451).
+    /// On 3 or 4 the pipe is not a stray at all: fd 4 is where the filter is put, and fd 3 is the
+    /// one the child's `ls` opens for its own directory listing, so the test's "the stray is gone"
+    /// check failed for reasons that had nothing to do with the code under test.
     fn leaky_pipe() -> (RawFd, RawFd) {
         let mut fds = [0; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        (fds[0], fds[1])
+        let high = fds.map(|fd| {
+            let moved = unsafe { libc::fcntl(fd, libc::F_DUPFD, 10) };
+            assert!(moved >= 10);
+            unsafe { libc::close(fd) };
+            moved
+        });
+        (high[0], high[1])
     }
 
     #[test]
