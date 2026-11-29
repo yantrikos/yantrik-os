@@ -421,6 +421,9 @@ for h in "$ROOT/share/root-helpers/"*; do grep -qE "^[0-9a-f]{64} [ *]root-helpe
 mkdir -p "$ROOT/share/labwc-mind"
 cp "$PROJECT_ROOT/config/labwc-mind/rc.xml" "$ROOT/share/labwc-mind/rc.xml"
 cp "$PROJECT_ROOT/config/labwc-mind/empty.png" "$ROOT/share/labwc-mind/empty.png"
+# A door's own labwc (#1444): not Mind View's, and with nothing in it that runs a program.
+mkdir -p "$ROOT/share/labwc-door"
+cp "$PROJECT_ROOT/config/labwc-door/rc.xml" "$PROJECT_ROOT/config/labwc-door/menu.xml" "$PROJECT_ROOT/config/labwc-door/empty.png" "$ROOT/share/labwc-door/"
 
 # The models yantrik-ocr reads a display's text with (#257), in share/ocr where it looks. Fetched
 # once into a cache and pinned by hash: a model is code the shell runs on the person's screen, and

@@ -6,9 +6,8 @@
 //! writable folder, the environment, a socket), after [`base_args`].
 
 pub mod bwrap;
+pub mod fds;
 pub mod seccomp;
 
-pub use bwrap::{
-    base_args, find_tool, find_tool_in, handing_over_filter, path_str, FILTER_FD, SYSTEM_PATH,
-    TOOL_DIRS,
-};
+pub use bwrap::{base_args, find_tool, find_tool_in, path_str, SYSTEM_PATH, TOOL_DIRS};
+pub use fds::{hand_over_fds, mark_cloexec_from, sealing_descriptors, FILTER_FD, REPORT_FD};

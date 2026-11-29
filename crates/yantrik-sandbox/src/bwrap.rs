@@ -9,12 +9,7 @@
 //! there is no `$HOME`, no `/run`, no session bus, no Wayland or X socket and no portal. `/tmp`
 //! is a fresh tmpfs. The caller names the few things it adds back.
 
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-
-/// The descriptor bubblewrap reads its syscall filter from (`--seccomp 4`).
-pub const FILTER_FD: i32 = 4;
 
 /// Directories of the system mounted read-only. A merged-usr `/bin` is a symlink, and is
 /// recreated as one.
@@ -120,27 +115,6 @@ pub fn find_tool_in(dirs: &[&str], name: &str) -> Option<String> {
     dirs.iter()
         .map(|d| format!("{d}/{name}"))
         .find(|p| Path::new(p).exists())
-}
-
-/// Make `command` start with `filter` as its fd 4, where `--seccomp 4` reads it. Runs between
-/// fork and exec, so it only calls `dup2` and `fcntl`.
-pub fn handing_over_filter(command: &mut std::process::Command, filter: &OwnedFd) {
-    let fd = filter.as_raw_fd();
-    // SAFETY: only async-signal-safe calls (dup2, fcntl) between fork and exec.
-    unsafe {
-        command.pre_exec(move || {
-            if fd == FILTER_FD {
-                // Already in place, and close-on-exec: clear that, or bwrap would not have it.
-                let flags = libc::fcntl(fd, libc::F_GETFD);
-                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            } else if libc::dup2(fd, FILTER_FD) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@
 //! | a second compositor or display | only the door's one nested socket is bound ([`seal`]) |
 //! | `bwrap` missing | [`launch::open`] refuses before any copy is made or process started |
 
+pub mod beneath;
 pub mod freeze;
 pub mod launch;
 pub mod manifest;

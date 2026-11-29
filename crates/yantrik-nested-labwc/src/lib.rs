@@ -125,6 +125,16 @@ command -v swaybg >/dev/null && swaybg -m center -c '@BG@' -i '@HINT@' >/dev/nul
         .replace("@HINT@", &config.join(EMPTY_HINT).display().to_string())
 }
 
+/// `value` as something that can sit between single quotes in the startup script.
+fn check_quotable(what: &str, value: &str) -> Result<(), String> {
+    if value.chars().any(|c| c == '\'' || c.is_control()) {
+        return Err(format!(
+            "{what} ({value:?}) has a quote or a control character in it, which the startup script cannot hold safely."
+        ));
+    }
+    Ok(())
+}
+
 /// Read what the startup command wrote: the Wayland display, then the X display or nothing.
 pub fn parse_seat(text: &str) -> Option<(String, Option<String>)> {
     let mut lines = text.lines().map(str::trim);
@@ -142,6 +152,18 @@ pub fn start(
     s: &Start,
     wrap: &dyn Fn(PathBuf, Vec<String>) -> (PathBuf, Vec<String>),
 ) -> Result<Running, String> {
+    // The startup script quotes these with `'` (L2, #1444): a quote or a control character in one
+    // would end the quoting, so none is accepted.
+    for (what, value) in [
+        (
+            "the seat file",
+            seat_path(&s.dir, s.seat_name).display().to_string(),
+        ),
+        ("the configuration folder", s.config.display().to_string()),
+        ("the outer display", s.outer.clone()),
+    ] {
+        check_quotable(what, &value)?;
+    }
     std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
     let seat_file = seat_path(&s.dir, s.seat_name);
     let _ = std::fs::remove_file(&seat_file);
@@ -230,6 +252,14 @@ mod tests {
         assert_eq!(parse_seat("\n:2\n"), None);
         // A display is a name in the runtime directory, never a path out of it.
         assert_eq!(parse_seat("../wayland-0\n"), None);
+    }
+
+    #[test]
+    fn a_quote_or_a_control_character_cannot_reach_the_script() {
+        assert!(check_quotable("x", "/run/user/1000/wayland-0").is_ok());
+        assert!(check_quotable("x", "/home/o'brien/.local").is_err());
+        assert!(check_quotable("x", "/home/a\nb").is_err());
+        assert!(check_quotable("x", "wayland-0\u{7}").is_err());
     }
 
     #[test]

@@ -15,11 +15,15 @@
 
 use crate::freeze::Door;
 use crate::seal::{self, INNER_BIN, INNER_HOME};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use yantrik_sandbox::{find_tool_in, handing_over_filter, seccomp};
+use yantrik_sandbox::{find_tool_in, sealing_descriptors, seccomp, TOOL_DIRS};
 
+/// Where the door's labwc configuration is installed, and in a checkout.
+pub const INSTALLED_CONFIG: &str = "/opt/yantrik/share/labwc-door";
+const CHECKOUT_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/labwc-door");
 /// The name of the seat file the compositor's startup script writes, and the script itself.
 const SEAT_FILE: &str = "door.seat";
 const SEAT_SCRIPT: &str = "door-seat.sh";
@@ -158,8 +162,7 @@ fn start_compositor(door: &Door) -> Result<(Child, String), String> {
         Path::new(&rt).join(display).display().to_string()
     };
     let labwc = find_labwc().ok_or("labwc is not installed, so a door has nowhere to draw.")?;
-    let config =
-        yantrik_nested_labwc::config_dir().ok_or("the nested labwc's configuration is missing.")?;
+    let config = door_config_dir().ok_or("the door's labwc configuration is missing.")?;
     let seat = door.seat_dir();
     let up = yantrik_nested_labwc::start(
         &yantrik_nested_labwc::Start {
@@ -185,16 +188,37 @@ fn start_compositor(door: &Door) -> Result<(Child, String), String> {
     Ok((up.child, up.wayland))
 }
 
+/// The door's own labwc configuration (`config/labwc-door`), never Mind View's: the installed one,
+/// or the checkout's in a development tree.
+pub fn door_config_dir() -> Option<PathBuf> {
+    [INSTALLED_CONFIG, CHECKOUT_CONFIG]
+        .iter()
+        .map(PathBuf::from)
+        .find(|dir| dir.join("rc.xml").is_file() && dir.join("menu.xml").is_file())
+}
+
 fn find_labwc() -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = vec![PathBuf::from("/opt/yantrik/bin")];
+    find_in(&program_dirs(), "labwc")
+}
+
+/// Where a program is looked for (#1444 L3): next to this program, the install, and the places a
+/// system installs tools ([`TOOL_DIRS`]). Never the person's `PATH`, which can hold folders they
+/// can write (`~/.local/bin`): labwc runs as them, outside the sandbox.
+fn program_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
     dirs.extend(
-        std::env::var_os("PATH")
-            .iter()
-            .flat_map(std::env::split_paths),
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(Path::to_path_buf)),
     );
-    dirs.into_iter()
-        .map(|d| d.join("labwc"))
-        .find(|p| p.is_file())
+    dirs.push(PathBuf::from("/opt/yantrik/bin"));
+    dirs.extend(TOOL_DIRS.iter().map(PathBuf::from));
+    dirs
+}
+
+/// The first file called `name` in `dirs`.
+fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
 /// The nested display's name, as a running door's compositor reported it.
@@ -207,23 +231,10 @@ pub fn wayland_of(door: &Door) -> Result<String, String> {
         .ok_or_else(|| format!("{} does not name a display", file.display()))
 }
 
-/// Where an app's program is: next to this program, then the install, then the `PATH`.
+/// Where an app's program is: next to this program, then the install, then the system's tool
+/// folders. Never the `PATH`.
 pub fn find_program(binary: &str) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    dirs.extend(
-        std::env::current_exe()
-            .ok()
-            .and_then(|e| e.parent().map(Path::to_path_buf)),
-    );
-    dirs.push(PathBuf::from("/opt/yantrik/bin"));
-    dirs.extend(
-        std::env::var_os("PATH")
-            .iter()
-            .flat_map(std::env::split_paths),
-    );
-    dirs.into_iter()
-        .map(|d| d.join(binary))
-        .find(|p| p.is_file())
+    find_in(&program_dirs(), binary)
 }
 
 fn share_dir() -> Option<PathBuf> {
@@ -255,7 +266,8 @@ pub fn spawn_sealed(
     let mut command = Command::new(bwrap);
     // bwrap itself gets an empty environment too: the sandbox's own is built by --setenv.
     command.args(args).env_clear().stdin(Stdio::null());
-    handing_over_filter(&mut command, &filter);
+    // fd 4 is the filter; every other descriptor this process holds closes at exec (#1444 H1).
+    sealing_descriptors(&mut command, filter.as_raw_fd());
     io(&mut command);
     // `filter` closes here, once the child holds its own copy as fd 4.
     command
@@ -289,4 +301,51 @@ fn spawn_app(
             c.stdout(log).stderr(err);
         },
     )
+}
+
+#[cfg(test)]
+#[path = "config_tests.rs"]
+mod config_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_are_never_looked_for_on_the_path() {
+        let dirs = program_dirs();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let on_path: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        for d in &dirs {
+            let allowed = d == Path::new("/opt/yantrik/bin")
+                || TOOL_DIRS.iter().any(|t| d == Path::new(t))
+                || std::env::current_exe().is_ok_and(|e| e.parent() == Some(d.as_path()));
+            assert!(allowed, "{d:?} is not an install folder");
+        }
+        // A person's folder on PATH is found only if it is also one of the install folders.
+        let dir = std::env::temp_dir().join(format!("door-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("labwc-planted"), "").unwrap();
+        assert!(find_in(&dirs, "labwc-planted").is_none());
+        assert!(!dirs.iter().any(|d| d == &dir));
+        let _ = (on_path, std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn the_first_folder_with_the_name_wins() {
+        let a = std::env::temp_dir().join(format!("door-find-a-{}", std::process::id()));
+        let b = std::env::temp_dir().join(format!("door-find-b-{}", std::process::id()));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("tool"), "").unwrap();
+        }
+        assert_eq!(
+            find_in(&[a.clone(), b.clone()], "tool"),
+            Some(a.join("tool"))
+        );
+        assert_eq!(find_in(std::slice::from_ref(&b), "missing"), None);
+        for d in [a, b] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
 }

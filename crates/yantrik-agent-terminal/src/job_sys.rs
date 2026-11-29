@@ -39,50 +39,15 @@ pub(crate) fn fork(
 }
 
 /// In the child, between fork and exec: put the directory pipe on fd 3, open across exec, then
-/// (`seccomp`) the filter on fd 4, and mark every other descriptor the child inherited close-on-exec.
+/// (`seccomp`) the filter on fd 4, and mark every other descriptor the child inherited
+/// close-on-exec, except the places a view is bound from (`held`).
 ///
-/// Why close the rest (#1124, M3): `--unshare-net` does nothing about a socket that is already
-/// open. A descriptor in the shell without `O_CLOEXEC` (a Wayland or X connection, a D-Bus
-/// socket, an inotify fd from a C library) would otherwise reach a sealed command at
-/// `/proc/self/fd/N`, and with it the display, the bus or the network. Only async-signal-safe
-/// calls (fcntl, dup2, close, syscall).
+/// The routine is `yantrik_sandbox::hand_over_fds`, shared with a door's apps (#1444, H1); why
+/// the rest are closed (#1124, M3) is written there. Only async-signal-safe calls.
 fn hand_over_fds(pwd: RawFd, seccomp: Option<RawFd>, held: &Held) -> std::io::Result<()> {
-    unsafe {
-        // A source that sits on a slot we are about to fill is moved out of the way first.
-        let (mut pwd, mut seccomp) = (pwd, seccomp);
-        if let Some(s) = seccomp {
-            if s == 3 || s == 4 {
-                let moved = libc::fcntl(s, libc::F_DUPFD, 5);
-                if moved < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                seccomp = Some(moved);
-            }
-        }
-        if pwd == 4 {
-            let moved = libc::fcntl(pwd, libc::F_DUPFD, 5);
-            if moved < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            pwd = moved;
-        }
-        if pwd == 3 {
-            let flags = libc::fcntl(3, libc::F_GETFD);
-            if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        } else if libc::dup2(pwd, 3) < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if let Some(s) = seccomp {
-            if libc::dup2(s, 4) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-        // The places a view is bound from stay open (`bwrap` binds them); every other one goes.
-        held.seal(if seccomp.is_some() { 5 } else { 4 })?;
-    }
-    Ok(())
+    // SAFETY: called from `pre_exec` only, as `hand_over_fds` requires; `Held::seal` is
+    // async-signal-safe too.
+    unsafe { yantrik_sandbox::hand_over_fds(Some(pwd), seccomp, |from| held.seal(from)) }
 }
 
 pub(crate) fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {

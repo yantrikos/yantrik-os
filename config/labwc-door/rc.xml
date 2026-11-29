@@ -1,0 +1,164 @@
+<?xml version="1.0"?>
+<!--
+  A door's own labwc (#1444, M2 of the round-2 review): the compositor every app in a door is a
+  client of. It runs as the person, outside the sandbox, so what it can be talked into running is
+  the door's boundary. Run by yantrik-door as `labwc -C <this folder> -s <seat script>` with
+  WLR_BACKENDS=wayland (crates/yantrik-nested-labwc).
+
+  This is NOT config/labwc-mind: Mind View's has a Mind desk bar and may rely on input injection.
+  What this one is:
+
+  - Nothing can run a program. There is no `Execute` or `StartTerminal` action in this folder: not
+    in a keybinding, not in a mouse binding, not in menu.xml, not in a window rule, and no
+    <autostart>. labwc's own stock keybinds (Super+Return starts a terminal) and its stock mouse
+    bindings (the stock root menu has a terminal and an Exit) are loaded only when the sections
+    that replace them are absent; both are present here and say only what a window needs. A test
+    in crates/yantrik-door (config_tests.rs) reads these files and fails if an Execute appears.
+  - Two keybindings, as in Mind View, and the same reason: the person's compositor sees every key
+    first.
+  - Windows fill the door: it is a view onto a few files, not a desktop to arrange.
+
+  What this file cannot do, and the door's leak test (check 8) says plainly: restrict which
+  Wayland protocols a client may bind. labwc 0.8.3 (packaging/labwc) offers its virtual keyboard,
+  virtual pointer, screencopy, foreign-toplevel, input-method and data-control globals to every
+  client that did not connect through a security context. There is no rc.xml option for it.
+  See the report on PR #1445 for the patch.
+-->
+<labwc_config>
+  <theme>
+    <name>Yantrik</name>
+    <cornerRadius>10</cornerRadius>
+    <dropShadows>no</dropShadows>
+    <font place="ActiveWindow">
+      <name>Barlow</name>
+      <size>10</size>
+      <weight>medium</weight>
+    </font>
+    <font place="InactiveWindow">
+      <name>Barlow</name>
+      <size>10</size>
+    </font>
+    <font place="MenuItem">
+      <name>Barlow</name>
+      <size>10</size>
+    </font>
+  </theme>
+
+  <focus>
+    <followMouse>no</followMouse>
+  </focus>
+
+  <windowRules>
+    <windowRule identifier="*">
+      <action name="Maximize" />
+    </windowRule>
+  </windowRules>
+
+  <keyboard>
+    <keybind key="A-Tab">
+      <action name="NextWindow" />
+    </keybind>
+    <keybind key="A-F4">
+      <action name="Close" />
+    </keybind>
+  </keyboard>
+
+  <!--
+    Every mouse binding there is, written out: a click focuses, the title bar moves and resizes
+    and closes a window, and nothing opens a menu on the bare background (no `Root` context: no
+    root menu, no window list). The client menu (menu.xml) is the window's own and has no
+    Execute. The names are labwc 0.8.3's contexts and mouse events.
+  -->
+  <mouse>
+    <context name="Frame">
+      <mousebind button="Left" action="Press">
+        <action name="Focus" />
+        <action name="Raise" />
+      </mousebind>
+    </context>
+    <context name="Client">
+      <mousebind button="Left" action="Press">
+        <action name="Focus" />
+        <action name="Raise" />
+      </mousebind>
+    </context>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Press">
+        <action name="Focus" />
+        <action name="Raise" />
+      </mousebind>
+      <mousebind button="Left" action="Drag">
+        <action name="Move" />
+      </mousebind>
+      <mousebind button="Left" action="DoubleClick">
+        <action name="ToggleMaximize" />
+      </mousebind>
+      <mousebind button="Right" action="Click">
+        <action name="ShowMenu" menu="client-menu" />
+      </mousebind>
+    </context>
+    <context name="Title">
+      <mousebind button="Left" action="Drag">
+        <action name="Move" />
+      </mousebind>
+      <mousebind button="Left" action="DoubleClick">
+        <action name="ToggleMaximize" />
+      </mousebind>
+    </context>
+    <context name="Close">
+      <mousebind button="Left" action="Click">
+        <action name="Close" />
+      </mousebind>
+    </context>
+    <context name="Maximize">
+      <mousebind button="Left" action="Click">
+        <action name="ToggleMaximize" />
+      </mousebind>
+    </context>
+    <context name="Iconify">
+      <mousebind button="Left" action="Click">
+        <action name="Iconify" />
+      </mousebind>
+    </context>
+    <context name="TLCorner">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="TRCorner">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="BLCorner">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="BRCorner">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="Top">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="Bottom">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="Left">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+    <context name="Right">
+      <mousebind button="Left" action="Drag">
+        <action name="Resize" />
+      </mousebind>
+    </context>
+  </mouse>
+</labwc_config>

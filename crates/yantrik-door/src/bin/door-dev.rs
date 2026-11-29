@@ -6,7 +6,8 @@
 //!                              print `door <id> <dir>` and `ready`, and run until SIGTERM/SIGINT
 //!                              or end of input; then stop every process by pid, keep the files
 //! door-dev exec ID -- CMD...   run CMD in that open door's sandbox: the same bwrap arguments the
-//!                              apps get. What the leak test probes from.
+//!                              apps get. What the leak test probes from. Its stdin is empty and
+//!                              its output is piped through, never the caller's terminal.
 //! ```
 //!
 //! `--tool-dirs A:B` (before the subcommand) changes where `bwrap` is looked for; the leak test
@@ -83,9 +84,32 @@ fn exec(args: &[String], dirs: &[&str]) -> Result<u8, String> {
         .ok_or("no $HOME")?;
     let door = Door::load(&Door::root_for(&home).join(id))?;
     let wayland = launch::wayland_of(&door)?;
+    // Never the caller's terminal (L1, #1444): a program in the sandbox could write escape
+    // sequences to it or change its settings. Its stdin is empty, its output is captured here and
+    // passed on as plain bytes, and it has no tty at all.
     let mut child = launch::spawn_sealed(&door, &bwrap, &wayland, &[], program, words, |c| {
-        c.stdin(std::process::Stdio::inherit());
+        c.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
     })?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let copy = |from: Option<Box<dyn std::io::Read + Send>>,
+                to: fn() -> Box<dyn std::io::Write>| {
+        std::thread::spawn(move || {
+            if let Some(mut from) = from {
+                let _ = std::io::copy(&mut from, &mut to());
+            }
+        })
+    };
+    let a = copy(
+        out.map(|o| Box::new(o) as _),
+        || Box::new(std::io::stdout()),
+    );
+    let b = copy(
+        err.map(|e| Box::new(e) as _),
+        || Box::new(std::io::stderr()),
+    );
     let status = child.wait().map_err(|e| e.to_string())?;
+    let _ = (a.join(), b.join());
     Ok(status.code().unwrap_or(1) as u8)
 }

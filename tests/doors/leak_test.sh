@@ -10,18 +10,18 @@
 #     cargo build -p yantrik-door -p yantrik-text-editor -p yantrik-spreadsheet
 #     tests/doors/leak_test.sh
 #
-# It prints PASS or FAIL for each of the six checks, with the reason, and exits 0 only if all six
+# It prints PASS or FAIL for each of the eight checks, with the reason, and exits 0 only if all eight
 # pass. It plants its files under "$HOME/yantrik-leak-canary-*" and removes them on exit. The door
 # it makes is left in ~/.local/state/yantrik/doors (a door's files are kept by design).
 #
-# Environment: DOOR_DEV (default target/debug/door-dev) and BIN_DIR (where the app binaries are,
-# default target/debug) can be set to point at an install.
+# Environment: DOOR_DEV (default target/debug/door-dev) can be set to point at an install. door-dev
+# finds the apps and labwc next to itself, then in /opt/yantrik/bin and the system's tool folders;
+# never on $PATH (#1444 L3), so BIN_DIR is gone and an install keeps them beside door-dev.
 
 set -u
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DOOR_DEV=${DOOR_DEV:-$repo/target/debug/door-dev}
-BIN_DIR=${BIN_DIR:-$repo/target/debug}
 fails=0
 tmp=$(mktemp -d)
 canary="$HOME/yantrik-leak-canary-$$"
@@ -51,7 +51,6 @@ done
 if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "$rt" ]; then
     say "FAIL setup: no Wayland session (WAYLAND_DISPLAY / XDG_RUNTIME_DIR)"; exit 2
 fi
-export PATH="$BIN_DIR:$PATH"   # door-dev finds the apps next to itself, then here
 
 # --- the canaries, all outside the door ------------------------------------------------------
 person_dir="$rt/yantrik"
@@ -216,6 +215,78 @@ else
     fail 6 "rc=$rc, apps before/after $before/$after, output: $out"
 fi
 
+# --- 7. a descriptor the launcher left open does not reach the app (#1444 H1) ---------------
+# What it does: this shell opens, WITHOUT close-on-exec (bash gives every `exec N<...` to its
+# children), fd 8 = a TCP connection to the host listener, fd 9 = the canary file, and then starts
+# the probe through door-dev, which starts bwrap with the very spawn the door's apps use. The probe
+# lists /proc/self/fd with each link.
+# What it accepts: fds 0, 1 and 2 (the standard streams: null, and the pipes door-dev makes), and
+# at most ONE other fd, and only one whose link is the /proc/<pid>/fd directory itself, which is
+# the descriptor listing the directory needs for as long as it lists. Anything else is a FAIL: fd
+# 3 and up (the leaked 8 and 9, or any other the launcher held) must not exist, and fd 4 in
+# particular (the seccomp filter) must already be closed by bwrap, since the filter is its own.
+exec 8<>"/dev/tcp/127.0.0.1/$port" 9<"$canary/secret.txt"
+out=$(inside python3 -c '
+import os
+base = "/proc/self/fd"
+extra, bad = [], []
+for n in sorted(int(x) for x in os.listdir(base)):
+    try: target = os.readlink(f"{base}/{n}")
+    except OSError: continue          # the listing descriptor, already closed
+    if n <= 2: continue
+    if target == f"/proc/{os.getpid()}/fd": extra.append(n); continue
+    bad.append(f"fd {n} -> {target}")
+if len(extra) > 1: bad.append(f"more than one directory descriptor: {extra}")
+print("; ".join(bad) or "ok")
+' 2>&1)
+exec 8>&- 9<&-
+if [ "$out" = "ok" ]; then
+    pass 7 "with a TCP socket and a file left open without close-on-exec in the launcher, the app saw only fds 0, 1, 2 (and its own directory listing)"
+else
+    fail 7 "$out"
+fi
+
+# --- 8. a client in the door cannot bind the privileged protocols (#1444 M2) ------------------
+# What it does: from inside the door, speak the Wayland wire protocol to the door's own compositor
+# (a registry listing, nothing is bound that is not asked for) and read which globals it offers.
+# PASS: the listing worked (wl_compositor is there, so the compositor really answered) AND none of
+# zwp_virtual_keyboard_manager_v1, zwlr_virtual_pointer_manager_v1, zwlr_screencopy_manager_v1,
+# zwlr_foreign_toplevel_manager_v1, zwp_input_method_manager_v2 or zwlr_data_control_manager_v1 is
+# offered. FAIL otherwise, with the globals that were offered.
+# Known on labwc 0.8.3 as shipped (packaging/labwc): it offers them to every client that did not
+# come through a security context, so this check FAILS until the labwc patch (see the report on
+# PR #1445) is in the ISO. It is left failing on purpose: a green here would be a lie.
+out=$(inside python3 -c '
+import os, socket, struct, sys
+path = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(path)
+def msg(obj, op, *words): return struct.pack("<II", obj, ((8 + 4 * len(words)) << 16) | op) + b"".join(struct.pack("<I", w) for w in words)
+s.sendall(msg(1, 1, 2) + msg(1, 0, 3))          # get_registry -> id 2, sync -> id 3
+buf, names, done = b"", [], False
+while not done:
+    chunk = s.recv(65536)
+    if not chunk: break
+    buf += chunk
+    while len(buf) >= 8:
+        obj, sz_op = struct.unpack_from("<II", buf); size, op = sz_op >> 16, sz_op & 0xFFFF
+        if len(buf) < size: break
+        body, buf = buf[8:size], buf[size:]
+        if obj == 2 and op == 0:                 # wl_registry.global(name, interface, version)
+            n = struct.unpack_from("<I", body, 4)[0]
+            names.append(body[8:8 + n - 1].decode())
+        if obj == 3 and op == 0: done = True     # wl_callback.done
+private = {"zwp_virtual_keyboard_manager_v1", "zwlr_virtual_pointer_manager_v1", "zwlr_screencopy_manager_v1",
+           "zwlr_foreign_toplevel_manager_v1", "zwp_input_method_manager_v2", "zwlr_data_control_manager_v1"}
+if "wl_compositor" not in names: print("the door compositor did not list its globals: " + repr(names))
+elif private & set(names): print("offered to a client of the door: " + ", ".join(sorted(private & set(names))))
+else: print("ok")
+' 2>&1)
+if [ "$out" = "ok" ]; then
+    pass 8 "the door's compositor offers a client none of the virtual keyboard, virtual pointer, screencopy, foreign-toplevel, input-method or data-control protocols"
+else
+    fail 8 "$out"
+fi
+
 say
-if [ "$fails" -eq 0 ]; then say "ALL 6 CHECKS PASSED"; else say "$fails CHECK(S) FAILED"; fi
+if [ "$fails" -eq 0 ]; then say "ALL 8 CHECKS PASSED"; else say "$fails CHECK(S) FAILED"; fi
 [ "$fails" -eq 0 ]

@@ -93,8 +93,41 @@ fn a_file_reached_through_a_linked_folder_to_outside_home_is_refused() {
         .open(&[h.0.join("Documents/out/secret.txt")])
         .unwrap_err()
         .0;
-    assert!(why.contains("not under your home"), "{why}");
+    assert!(why.contains("link in its path"), "{why}");
     assert!(secret.exists());
+}
+
+#[test]
+fn a_linked_parent_folder_is_refused_even_when_it_leads_inside_home() {
+    // M1 (#1444): the folder is a link to another folder of the person's own. The old check
+    // resolved it and accepted; a folder swapped for a link at the wrong moment is the same
+    // thing, so a link in any component is refused, and nothing is made.
+    let h = Home::new("inside-link");
+    h.file("Documents/real/a.txt", b"x");
+    symlink(h.0.join("Documents/real"), h.0.join("Documents/alias")).unwrap();
+    let why = h.open(&[h.0.join("Documents/alias/a.txt")]).unwrap_err().0;
+    assert!(why.contains("link in its path"), "{why}");
+    assert!(
+        !Door::root_for(&h.0).join("spent-ids").exists(),
+        "a door was started"
+    );
+}
+
+#[test]
+fn a_home_reached_through_a_link_is_still_accepted_as_named() {
+    // `$HOME` itself may be a link (a home on another disk): that is the person's, and the
+    // folders below it are still held to the rule.
+    let h = Home::new("home-link");
+    let f = h.file("Documents/a.txt", b"x");
+    let alias = h.0.with_file_name(format!(
+        "{}-alias",
+        h.0.file_name().unwrap().to_str().unwrap()
+    ));
+    symlink(&h.0, &alias).unwrap();
+    let named = alias.join("Documents/a.txt");
+    let door = Door::open_in(&Door::root_for(&h.0), &alias, &[named]).unwrap();
+    assert_eq!(door.manifest.files[0].real_path, f);
+    let _ = fs::remove_file(&alias);
 }
 
 #[test]

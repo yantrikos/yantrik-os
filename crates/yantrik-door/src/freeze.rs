@@ -12,12 +12,22 @@
 //! # Why so strict about what is copied
 //!
 //! A door is only separate if the copy step cannot be talked into reading something it should
-//! not. So a symlink is refused (it could point anywhere), a directory is refused, a file outside
-//! `$HOME` is refused (a door is for the person's own work, not the system's), and the size and
-//! count are bounded (a door is a small room). The file is opened once with `O_NOFOLLOW` and
-//! every check is made on that open descriptor, so a file swapped for a link between the check
-//! and the copy is still not followed.
+//! not. So a link is refused anywhere in the path (it could point anywhere), a directory is
+//! refused, a file outside `$HOME` is refused (a door is for the person's own work, not the
+//! system's), and the size and count are bounded (a door is a small room).
+//!
+//! What is guaranteed, and by what (#1444 M1): the file is opened **once**, by the kernel, below
+//! an open descriptor of `$HOME` with no link in any component, no `..` and no way out
+//! ([`crate::beneath`]: `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+//! RESOLVE_NO_MAGICLINKS`, or a walk of `openat(O_NOFOLLOW)` where the kernel has none). There is
+//! no check on a path followed by an open of another resolution of it: a folder swapped for a link
+//! at any moment makes the open fail, or opens the file it was. The recorded real path is read
+//! from the open descriptor, not from the name given. Every other check is made on that
+//! descriptor. Not guaranteed: that `$HOME` itself is not moved or mounted over while a door is
+//! being made, and the checks of the names themselves (a plain name, no hidden file) are on the
+//! text given.
 
+use crate::beneath::{self, Base};
 use crate::manifest::{Entry, Manifest};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -105,12 +115,14 @@ impl Door {
                 files.len()
             ));
         }
+        let given_home = home;
         let home =
             fs::canonicalize(home).map_err(|e| Refusal(format!("{}: {e}", home.display())))?;
+        let base = Base::open(&home).map_err(|e| Refusal(format!("{}: {e}", home.display())))?;
         // Every refusal is made before anything is written: a door that is refused leaves nothing.
         let mut sources = Vec::new();
         for path in files {
-            sources.push(Source::check(path, &home)?);
+            sources.push(Source::check(path, &home, given_home, &base)?);
         }
         let mut names: Vec<&str> = sources.iter().map(|s| s.name.as_str()).collect();
         names.sort_unstable();
@@ -148,12 +160,13 @@ struct Source {
 }
 
 impl Source {
-    fn check(path: &Path, home: &Path) -> Result<Source, Refusal> {
+    fn check(path: &Path, home: &Path, given_home: &Path, base: &Base) -> Result<Source, Refusal> {
         let shown = path.display();
         if !path.is_absolute() {
             return refuse(format!("{shown} is not a full path."));
         }
-        // The link check on the path as named, then again on the open descriptor (O_NOFOLLOW).
+        // The messages for the ordinary mistakes, read from the path as named. They decide
+        // nothing: the open below is what keeps a link out, whatever these saw.
         match fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_symlink() => {
                 return refuse(format!(
@@ -170,23 +183,34 @@ impl Source {
             Some(n) if !n.chars().any(char::is_control) && !n.starts_with('.') => n.to_string(),
             _ => return refuse(format!("{shown} has no plain name a door can keep (no hidden files, no control characters).")),
         };
-        // Folders resolved, so a link in the path to somewhere else is seen for what it is.
-        let parent = path
-            .parent()
-            .ok_or_else(|| Refusal(format!("{shown} has no folder.")))?;
-        let real_parent =
-            fs::canonicalize(parent).map_err(|e| Refusal(format!("{}: {e}", parent.display())))?;
-        if !real_parent.starts_with(home) {
+        // The path below the home, by the names as given: the person's home may itself be reached
+        // through a link (`home` is the resolved one, `given_home` as named), a folder below it
+        // may not.
+        let rel = path
+            .strip_prefix(home)
+            .or_else(|_| path.strip_prefix(given_home))
+            .map_err(|_| {
+                Refusal(format!(
+                    "{shown} is not under your home folder; a door takes only your own files."
+                ))
+            })?;
+        let file = base.open_file(rel).map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP | libc::ENOTDIR) => Refusal(format!(
+                "{shown} has a link in its path; a door takes a file by its own folders, not through a link."
+            )),
+            Some(libc::EXDEV) => Refusal(format!(
+                "{shown} is not under your home folder; a door takes only your own files."
+            )),
+            _ => Refusal(format!("{shown}: {e}")),
+        })?;
+        // Where the descriptor really is, as the kernel says: what the manifest records.
+        let real_path =
+            beneath::real_path_of(&file).map_err(|e| Refusal(format!("{shown}: {e}")))?;
+        if !real_path.starts_with(home) {
             return refuse(format!(
                 "{shown} is not under your home folder; a door takes only your own files."
             ));
         }
-        let real_path = real_parent.join(&name);
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&real_path)
-            .map_err(|e| Refusal(format!("{shown}: {e}")))?;
         let meta = file
             .metadata()
             .map_err(|e| Refusal(format!("{shown}: {e}")))?;
