@@ -73,9 +73,42 @@ impl Base {
     }
 
     fn openat2(&self, rel: &Path) -> io::Result<File> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        self.openat2_flags(rel, flags).map(File::from)
+    }
+
+    /// A folder below the base, opened for reading with no link on the way (#1448: the import
+    /// writes its temporary file and renames it by this descriptor, so the folder it works in is
+    /// the one that was checked). `rel` may be empty: the base itself. `try_openat2` is as for
+    /// [`Base::open_file_with`].
+    pub fn open_dir(&self, rel: &Path, try_openat2: bool) -> io::Result<OwnedFd> {
+        let dir = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        if rel.as_os_str().is_empty() {
+            return openat(self.0.as_raw_fd(), &cstring(".".as_ref())?, dir)
+                // SAFETY: just opened, ours alone.
+                .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        }
+        let names = plain_names(rel)?;
+        if try_openat2 {
+            match self.openat2_flags(rel, dir) {
+                Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {}
+                other => return other,
+            }
+        }
+        let mut here: Option<OwnedFd> = None;
+        for name in &names {
+            let at = here.as_ref().map_or(self.0.as_raw_fd(), |f| f.as_raw_fd());
+            let fd = openat(at, name, dir)?;
+            // SAFETY: just opened, ours alone.
+            here = Some(unsafe { OwnedFd::from_raw_fd(fd) });
+        }
+        here.ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))
+    }
+
+    fn openat2_flags(&self, rel: &Path, flags: libc::c_int) -> io::Result<OwnedFd> {
         let c = cstring(rel.as_os_str())?;
         let how = OpenHow {
-            flags: (libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) as u64,
+            flags: flags as u64,
             mode: 0,
             resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
         };
@@ -93,7 +126,7 @@ impl Base {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: just opened, ours alone.
-        Ok(unsafe { File::from_raw_fd(fd as RawFd) })
+        Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
     }
 
     fn walk(&self, names: &[std::ffi::CString]) -> io::Result<File> {

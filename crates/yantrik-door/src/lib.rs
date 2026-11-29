@@ -6,7 +6,8 @@
 //! directory and the door's own display, and nothing else. The person's files are never opened by
 //! an app, and nothing an app does reaches the person's session. This is slice 1 of the Doors
 //! epic (#1443, #1444): the frozen start, the sealed apps, and the leak test that proves the
-//! separation. The importer, the card and the shell's door window are later slices.
+//! separation. Slice 2 (#1448) is the one way out: [`changes`] splits a work copy into hunks,
+//! [`import`] brings one home, [`receipt`] records it. The shell's door window is a later slice.
 //!
 //! # The leak paths, and where each is closed
 //!
@@ -20,9 +21,13 @@
 //! | `bwrap` missing | [`launch::open`] refuses before any copy is made or process started |
 
 pub mod beneath;
+pub mod changes;
 pub mod freeze;
+pub mod import;
+mod import_write;
 pub mod launch;
 pub mod manifest;
+pub mod receipt;
 pub mod seal;
 
 pub use freeze::{Door, Refusal};

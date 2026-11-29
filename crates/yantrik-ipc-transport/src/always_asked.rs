@@ -30,7 +30,7 @@
 
 /// `(app, action)`: the shell's own actions that ask in every mode. A shell test keeps the four
 /// questions here equal to `control_questions::QUESTIONS`.
-pub const ALWAYS_ASKED: [(&str, &str); 10] = [
+pub const ALWAYS_ASKED: [(&str, &str); 11] = [
     ("shell", "allow_location_lookup"),
     ("shell", "allow_background_research"),
     ("shell", "report_problem"),
@@ -46,6 +46,8 @@ pub const ALWAYS_ASKED: [(&str, &str); 10] = [
     // Prepare for me lets the OS search the web and send calendar notes and agenda titles to the
     // person's model account on its own (#1416): turning it on is the person's call, on a card.
     ("shell", "set_prepare_for_me"),
+    // One change from a door becomes the person's real file (#1448): only a card they pressed counts.
+    ("shell", "import_from_door"),
     // Mail leaves the machine and cannot be recalled (#164): the card shows the whole mail.
     ("shell", "send_mail"),
 ];

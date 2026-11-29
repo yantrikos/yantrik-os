@@ -711,7 +711,7 @@ impl ControlRpc {
                     args,
                     agent_token,
                     expect_revision,
-                    ..
+                    grant,
                 } = call;
                 // What the guard and the reply may say of the app: the private view while the
                 // person is private, for the person's own calls too; and the action's own answer
@@ -723,7 +723,7 @@ impl ControlRpc {
                     let _agent = AgentTokenScope::enter(agent_token);
                     // So a handler can tell the act a person just allowed from any other: see
                     // `call_was_granted`.
-                    let _granted = GrantedScope::enter(authority.granted);
+                    let (_granted, _card) = (GrantedScope::enter(authority.granted), crate::grant_id::Scope::enter(grant.filter(|_| authority.granted)));
                     // The reach, on the grade this surface publishes now — the one `act` decides on.
                     reg.within_reach(reach.as_ref(), &action, &args)
                         .and_then(|()| {

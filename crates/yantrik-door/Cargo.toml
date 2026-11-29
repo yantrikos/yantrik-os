@@ -8,6 +8,7 @@ description = "A door: a frozen start on copies of a few files, a nested composi
 yantrik-sandbox = { workspace = true }
 yantrik-nested-labwc = { workspace = true }
 sha2 = { workspace = true }
+similar = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 libc = { workspace = true }
