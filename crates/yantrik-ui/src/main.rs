@@ -48,6 +48,7 @@ mod ambient;
 mod app_context;
 mod approvals;
 mod invisible;
+mod invisible_tables;
 mod approval_wording;
 mod approval_answer;
 mod audit_store;

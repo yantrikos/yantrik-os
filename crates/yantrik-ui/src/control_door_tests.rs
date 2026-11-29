@@ -262,7 +262,7 @@ fn a_card_is_never_cut_for_a_change_that_was_allowed_through() {
         if said.starts_with("A change made inside a door") {
             allowed += 1;
             assert!(
-                stored.ends_with(&"x".repeat(n)),
+                stored.ends_with(&format!("{}\\n", shown(&"x".repeat(n)))),
                 "n={n}: the whole new text is on the card"
             );
             assert!(press(&home, &door, &id, &store, &cid).is_ok(), "n={n}");
@@ -559,4 +559,22 @@ fn a_stack_of_combining_marks_keeps_one_per_base() {
     assert_eq!(out.chars().filter(|&c| c == '\u{301}').count(), 1, "{out}");
     assert_eq!(out.matches("\\u{0301}").count(), 29, "{out}");
     assert_eq!(shown("e\u{301}e\u{301}"), "e\u{301}e\u{301}");
+}
+
+/// A stack that alternates marks of different blocks is cut too: a mark that follows any mark is
+/// escaped, whatever block either is in (review of #1449).
+#[test]
+fn alternating_marks_of_two_blocks_keep_one_per_base() {
+    let stack: String = std::iter::once('e')
+        .chain((0..30).flat_map(|_| ['\u{301}', '\u{f71}']))
+        .collect();
+    let out = shown(&stack);
+    assert_eq!(out.matches("\\u{").count(), 59, "{out}");
+    assert_eq!(
+        out.chars()
+            .filter(|c| matches!(c, '\u{301}' | '\u{f71}'))
+            .count(),
+        1,
+        "{out}"
+    );
 }

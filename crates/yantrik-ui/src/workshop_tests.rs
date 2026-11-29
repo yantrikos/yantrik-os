@@ -259,3 +259,14 @@ fn a_folder_that_is_already_there_must_be_the_persons_and_private() {
     }
     assert!(check_folder(h.path(), &format!("{at}/hermes/open"), true).is_ok());
 }
+
+/// An emoji with a variation selector is an ordinary folder name (phones sync names like this);
+/// only the narrow `Cf` set is refused, and U+200B still is.
+#[test]
+fn a_folder_named_with_an_emoji_and_a_variation_selector_is_accepted() {
+    let h = home();
+    let at = root_str(&h);
+    assert!(check_folder(h.path(), &format!("{at}/hermes/\u{2764}\u{fe0f} notes"), true).is_ok());
+    assert!(check_folder(h.path(), &format!("{at}/hermes/a\u{200b}b"), true).is_err());
+    assert!(plain_name("name", "\u{2764}\u{fe0f} notes").is_ok());
+}

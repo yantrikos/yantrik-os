@@ -478,8 +478,8 @@ const IMITATED: [&str; 7] = [
     "what it does ·",
 ];
 
-/// Characters drawn as nothing, or that reorder what is around them: the shared list is
-/// `invisible::is_invisible` (all of `Default_Ignorable_Code_Point` and the rest of `Cf`).
+/// Characters a sanitiser drops (drawn as nothing, or reordering what is around them): the shared list is
+/// `invisible::is_invisible` (`Cf`, `Default_Ignorable_Code_Point` and U+2800). Callers that refuse a name use the narrow `invisible::is_format_char` (`Cf` only).
 /// The per-call sentence's sanitiser and the card's escapes read it too (reviews of #639, #1449).
 pub(crate) fn is_format_char(c: char) -> bool {
     crate::invisible::is_invisible(c)
