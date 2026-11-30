@@ -109,6 +109,8 @@ mod tests {
             ("control_agents.rs", include_str!("control_agents.rs")),
             ("control_approvals.rs", include_str!("control_approvals.rs")),
             ("control_approvals_test_state.rs", include_str!("control_approvals_test_state.rs")),
+            ("control_ask_window.rs", include_str!("control_ask_window.rs")),
+            ("control_ask_window_tests.rs", include_str!("control_ask_window_tests.rs")),
             ("control_bench.rs", include_str!("control_bench.rs")),
             ("control_capture.rs", include_str!("control_capture.rs")),
             ("control_chat.rs", include_str!("control_chat.rs")),

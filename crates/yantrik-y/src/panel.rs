@@ -1,0 +1,280 @@
+//! One layer-shell surface drawn by one Slint window onto `wl_shm`, with Slint's software
+//! renderer. The seed, the grey line and the bubble are each a `Panel`.
+//!
+//! A frame is a fresh buffer of the surface's size, drawn whole and attached, and the buffer it
+//! replaces is destroyed: these surfaces are small and change a few times in all, so there is no
+//! pool of buffers to keep and no partial repaint to get wrong.
+
+use std::rc::Rc;
+
+use slint::platform::software_renderer::{
+    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel,
+};
+use slint::platform::{Platform, WindowAdapter};
+use smithay_client_toolkit::{
+    compositor::CompositorState,
+    shell::{
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerSurface},
+        WaylandSurface,
+    },
+    shm::{raw::RawPool, Shm},
+};
+use wayland_client::{
+    protocol::{wl_buffer, wl_output, wl_shm},
+    QueueHandle,
+};
+
+use crate::App;
+
+/// One pixel as the compositor takes it: wl_shm ARGB8888, little-endian (B, G, R, A),
+/// premultiplied, so Slint paints straight into the shared buffer.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Bgra {
+    b: u8,
+    g: u8,
+    r: u8,
+    a: u8,
+}
+
+impl TargetPixel for Bgra {
+    fn blend(&mut self, c: PremultipliedRgbaColor) {
+        let k = (u8::MAX - c.alpha) as u16;
+        self.r = (self.r as u16 * k / 255) as u8 + c.red;
+        self.g = (self.g as u16 * k / 255) as u8 + c.green;
+        self.b = (self.b as u16 * k / 255) as u8 + c.blue;
+        self.a = (self.a as u16 + c.alpha as u16 - (self.a as u16 * c.alpha as u16) / 255) as u8;
+    }
+    fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        Bgra { b, g, r, a: 255 }
+    }
+    fn background() -> Self {
+        Bgra::default()
+    }
+}
+
+/// Hands Slint the windows made up front, in order: the platform has no windowing system of its
+/// own, so there is nothing for Slint to open, find or load.
+pub struct Windows(pub std::cell::RefCell<std::collections::VecDeque<Rc<MinimalSoftwareWindow>>>);
+
+impl Platform for Windows {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        let w = self
+            .0
+            .borrow_mut()
+            .pop_front()
+            .ok_or_else(|| slint::PlatformError::Other("no more windows were made".into()))?;
+        Ok(w)
+    }
+}
+
+/// The largest surface drawn, each side: a configure past it is the compositor's mistake.
+pub const MOST: u32 = 4096;
+
+pub struct Panel {
+    pub layer: LayerSurface,
+    pub window: Rc<MinimalSoftwareWindow>,
+    /// The size the compositor configured, once it has.
+    pub size: Option<(u32, u32)>,
+    shown: Option<wl_buffer::WlBuffer>,
+    namespace: &'static str,
+    layer_name: &'static str,
+}
+
+/// Where a panel goes and how it behaves.
+pub struct Placement {
+    pub namespace: &'static str,
+    pub layer: Layer,
+    pub anchor: Anchor,
+    /// top, right, bottom, left
+    pub margin: (i32, i32, i32, i32),
+    pub size: (u32, u32),
+    pub keyboard: KeyboardInteractivity,
+    /// The exclusive zone: 0 keeps clear of other surfaces' zones, -1 ignores them.
+    pub zone: i32,
+    /// Whether the pointer reaches it. A surface that takes no input leaves it to the window below.
+    pub takes_pointer: bool,
+}
+
+fn layer_name(l: Layer) -> &'static str {
+    match l {
+        Layer::Background => "background",
+        Layer::Bottom => "bottom",
+        Layer::Top => "top",
+        Layer::Overlay => "overlay",
+        _ => "other",
+    }
+}
+
+/// The seed: the very bottom-right corner. On the overlay layer, because the shell's desktop is
+/// kept always on top and labwc draws that above the top layer; exclusive zone -1 so it ignores
+/// other surfaces' zones and sits flush with the edge.
+pub fn seed_placement(size: u32) -> Placement {
+    Placement {
+        namespace: "yantrik-y-seed",
+        layer: Layer::Overlay,
+        anchor: Anchor::BOTTOM | Anchor::RIGHT,
+        margin: (0, 0, 0, 0),
+        size: (size, size),
+        keyboard: KeyboardInteractivity::None,
+        zone: -1,
+        takes_pointer: true,
+    }
+}
+
+/// The grey line, above the seed. Overlay for the same reason as the seed.
+pub fn line_placement(size: (u32, u32), seed: u32) -> Placement {
+    Placement {
+        namespace: "yantrik-y-line",
+        layer: Layer::Overlay,
+        anchor: Anchor::BOTTOM | Anchor::RIGHT,
+        margin: (0, 12, seed as i32 + 8, 0),
+        size,
+        keyboard: KeyboardInteractivity::None,
+        zone: 0,
+        takes_pointer: false,
+    }
+}
+
+/// The bubble. It opens only over a non-private window, never the shell, so the top layer does.
+pub fn bubble_placement(margin: (i32, i32, i32, i32), size: (u32, u32)) -> Placement {
+    Placement {
+        namespace: "yantrik-y-bubble",
+        layer: Layer::Top,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin,
+        size,
+        // On demand, never exclusive: the person pressed the key to type here, but clicking
+        // another window takes the keys back to it, and Escape puts the bubble away.
+        keyboard: KeyboardInteractivity::OnDemand,
+        zone: 0,
+        takes_pointer: true,
+    }
+}
+
+impl Panel {
+    pub fn new(
+        compositor: &CompositorState,
+        layer_shell: &LayerShell,
+        qh: &QueueHandle<App>,
+        window: Rc<MinimalSoftwareWindow>,
+        output: Option<&wl_output::WlOutput>,
+        p: &Placement,
+    ) -> Panel {
+        let surface = compositor.create_surface(qh);
+        let layer =
+            layer_shell.create_layer_surface(qh, surface, p.layer, Some(p.namespace), output);
+        layer.set_anchor(p.anchor);
+        layer.set_size(p.size.0, p.size.1);
+        // Never makes room. 0 also keeps clear of other surfaces' zones; -1 (the seed) sits at
+        // the very corner whatever else has claimed.
+        layer.set_exclusive_zone(p.zone);
+        layer.set_margin(p.margin.0, p.margin.1, p.margin.2, p.margin.3);
+        layer.set_keyboard_interactivity(p.keyboard);
+        if !p.takes_pointer {
+            let none = compositor.wl_compositor().create_region(qh, ());
+            layer.wl_surface().set_input_region(Some(&none));
+            none.destroy();
+        }
+        layer.commit();
+        Panel {
+            layer,
+            window,
+            size: None,
+            shown: None,
+            namespace: p.namespace,
+            layer_name: layer_name(p.layer),
+        }
+    }
+
+    /// Draw the window as it is now and put it on the surface.
+    pub fn draw(&mut self, shm: &Shm, qh: &QueueHandle<App>) {
+        let Some((w, h)) = self
+            .size
+            .filter(|(w, h)| *w > 0 && *h > 0 && *w <= MOST && *h <= MOST)
+        else {
+            return;
+        };
+        let Some(len) = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            return;
+        };
+        let Ok(mut pool) = RawPool::new(len, shm) else {
+            return;
+        };
+        let buffer = pool.create_buffer(
+            0,
+            w as i32,
+            h as i32,
+            (w * 4) as i32,
+            wl_shm::Format::Argb8888,
+            (),
+            qh,
+        );
+        {
+            let bytes = pool.mmap();
+            if bytes.len() < len {
+                buffer.destroy();
+                return;
+            }
+            // Safety: Bgra is four u8s with alignment 1, and the mapping holds at least `len`
+            // bytes, which is w * h of them (checked above).
+            let pixels: &mut [Bgra] = unsafe {
+                std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<Bgra>(), len / 4)
+            };
+            self.window.set_size(slint::PhysicalSize::new(w, h));
+            self.window.request_redraw();
+            slint::platform::update_timers_and_animations();
+            self.window.draw_if_needed(|renderer| {
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+                renderer.render(pixels, w as usize);
+            });
+        }
+        if self.shown.is_none() {
+            crate::info(format_args!(
+                "panel {} configured and drawn: layer {} {w}x{h}",
+                self.namespace, self.layer_name
+            ));
+        }
+        let surface = self.layer.wl_surface();
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w as i32, h as i32);
+        surface.commit();
+        if let Some(old) = self.shown.replace(buffer) {
+            old.destroy();
+        }
+    }
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if let Some(b) = self.shown.take() {
+            b.destroy();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_and_line_are_on_the_overlay_and_the_seed_ignores_zones() {
+        let seed = seed_placement(64);
+        assert_eq!(seed.layer, Layer::Overlay);
+        assert_eq!(seed.zone, -1);
+        assert_eq!(seed.margin, (0, 0, 0, 0));
+        let line = line_placement((200, 40), 64);
+        assert_eq!(line.layer, Layer::Overlay);
+        assert_eq!(line.zone, 0);
+    }
+
+    #[test]
+    fn the_bubble_stays_on_top() {
+        let b = bubble_placement((1, 2, 3, 4), (300, 200));
+        assert_eq!(b.layer, Layer::Top);
+        assert_eq!(b.zone, 0);
+    }
+}
