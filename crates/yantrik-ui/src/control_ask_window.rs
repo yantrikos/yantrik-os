@@ -158,7 +158,11 @@ fn read_plain_file(path: &Path, uid: u32) -> Result<Vec<u8>, String> {
 }
 
 struct Turn {
+    /// The model's words: set only when the turn ends `Ok`, never while it streams.
     text: String,
+    /// What has streamed so far. Not shown: the worker says whether a model served the turn only
+    /// after the last token, so until then these words may be the offline responder's.
+    pending: String,
     done: bool,
     note: String,
     at: Instant,
@@ -185,14 +189,14 @@ fn begin(id: &str) {
             let Some(oldest) = turns.iter().min_by_key(|(_, t)| t.at).map(|(k, _)| k.clone()) else { break };
             turns.remove(&oldest);
         }
-        turns.insert(id.to_string(), Turn { text: String::new(), done: false, note: String::new(), at: Instant::now() });
+        turns.insert(id.to_string(), Turn { text: String::new(), pending: String::new(), done: false, note: String::new(), at: Instant::now() });
     });
 }
 
 fn progress(id: &str, text: &str) {
     with_turns(|t| {
         if let Some(turn) = t.get_mut(id) {
-            turn.text = text.to_string();
+            turn.pending = text.to_string();
         }
     });
 }
@@ -201,6 +205,7 @@ fn finish(id: &str, result: Result<String, AskError>) {
     with_turns(|t| {
         let Some(turn) = t.get_mut(id) else { return };
         turn.done = true;
+        turn.pending.clear();
         turn.at = Instant::now();
         match result {
             Ok(text) => turn.text = text,

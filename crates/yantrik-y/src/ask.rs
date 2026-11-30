@@ -61,8 +61,10 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let generation = ask.generation;
         let stale = || current.load(Ordering::SeqCst) != generation;
-        let written = match ask
-            .picture
+        // Once written, the raw pixels are not needed: take them out and drop them at once.
+        let mut ask = ask;
+        let picture = ask.picture.take();
+        let written = match picture
             .as_ref()
             .map(|p| shell::write_picture(&ask.dir, p))
             .transpose()
@@ -73,6 +75,7 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
                 return;
             }
         };
+        drop(picture);
         let path = written.as_ref().map(|(p, _)| p.clone());
         let turn = match shell::ask(
             &ask.question,

@@ -123,7 +123,8 @@ fn turns_are_read_as_they_grow_and_bounded() {
     let id = new_id();
     begin(&id);
     progress(&id, "Hel");
-    assert_eq!(reading(&id).unwrap(), serde_json::json!({ "text": "Hel", "done": false, "note": "" }));
+    // Mid-stream nothing is the answer yet: it may be the offline responder's reply.
+    assert_eq!(reading(&id).unwrap(), serde_json::json!({ "text": "", "done": false, "note": "" }));
     finish(&id, Ok("Hello".into()));
     assert_eq!(reading(&id).unwrap()["done"], true);
     finish(&id, Err(AskError::NoModel));
@@ -161,8 +162,13 @@ fn an_error_never_leaves_text_as_the_answer() {
     assert_eq!(r["text"], "");
     assert_eq!(r["done"], true);
     assert_eq!(r["note"], "No mind is set up to answer yet.");
+    // Polled mid-stream, a turn that will end NoModel has no text either.
+    begin("t-mid");
+    progress("t-mid", "Sorry, I'm offline right now.");
+    assert_eq!(reading("t-mid").unwrap()["text"], "");
     begin("t-ok");
     progress("t-ok", "part");
+    assert_eq!(reading("t-ok").unwrap()["text"], "");
     finish("t-ok", Ok("whole".into()));
     assert_eq!(reading("t-ok").unwrap()["text"], "whole");
 }

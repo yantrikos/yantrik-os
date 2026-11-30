@@ -21,7 +21,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{PointerEventButton, WindowEvent};
@@ -35,7 +35,7 @@ use smithay_client_toolkit::{
         calloop::{
             channel,
             timer::{TimeoutAction, Timer},
-            EventLoop, LoopHandle,
+            EventLoop, LoopHandle, RegistrationToken,
         },
         calloop_wayland_source::WaylandSource,
     },
@@ -188,8 +188,10 @@ struct App {
     line: Option<Panel>,
     line_gen: u64,
     bubble: Option<Bubble>,
-    /// Counts the bubble's input; an idle timer with an older count is stale.
-    idle: u64,
+    /// When the bubble last had input; the one idle timer reads it.
+    last_input: Instant,
+    /// The bubble's one idle timer, while a bubble is open.
+    idle_timer: Option<RegistrationToken>,
     windows: [Rc<MinimalSoftwareWindow>; 3],
     /// Kept alive: its window is the seed's.
     _seed_view: SeedView,
@@ -280,7 +282,8 @@ fn main() {
         line_view,
         bubble_view,
         events,
-        idle: 0,
+        last_input: Instant::now(),
+        idle_timer: None,
         wanted: Arc::new(AtomicU64::new(0)),
         tx,
         runtime,

@@ -10,6 +10,13 @@ const NO_SHELL: &str = "I couldn't reach the desktop to ask.";
 /// The note under a bubble that has not been asked yet.
 const FIRST_NOTE: &str = "Ask, or pick one.";
 
+/// What is left of the idle time since `last`, or `None` when the bubble has been idle for [`IDLE_FOR`].
+fn idle_left(last: Instant, now: Instant) -> Option<Duration> {
+    IDLE_FOR
+        .checked_sub(now.saturating_duration_since(last))
+        .filter(|left| !left.is_zero())
+}
+
 impl App {
     /// An event from the compositor's locator.
     pub(crate) fn on_locator(&mut self, event: zl::Event) {
@@ -206,26 +213,47 @@ impl App {
             chips,
         });
         self.refresh_bubble();
-        self.touch();
+        self.arm_idle();
     }
 
-    /// The bubble was used: start its idle clock over. After [`IDLE_FOR`] of nothing it closes.
+    /// The bubble was used: note when. Only the time is kept, so input adds no event source; the one
+    /// idle timer, armed when the bubble opened, reads it when it fires.
     fn touch(&mut self) {
-        self.idle = self.idle.wrapping_add(1);
-        let seen = self.idle;
-        let _ = self
+        self.last_input = Instant::now();
+    }
+
+    /// Arm the bubble's one idle timer. It closes the bubble once [`IDLE_FOR`] has passed with no
+    /// input, and otherwise sleeps for what is left.
+    fn arm_idle(&mut self) {
+        self.last_input = Instant::now();
+        self.disarm_idle();
+        self.idle_timer = self
             .loop_handle
-            .insert_source(Timer::from_duration(IDLE_FOR), move |_, _, app| {
-                if app.idle == seen && app.bubble.is_some() {
-                    app.close_bubble();
+            .insert_source(Timer::from_duration(IDLE_FOR), |_, _, app| {
+                match idle_left(app.last_input, Instant::now()) {
+                    Some(left) if app.bubble.is_some() => TimeoutAction::ToDuration(left),
+                    other => {
+                        // Idle, or no bubble any more: the timer ends here.
+                        app.idle_timer = None;
+                        if other.is_none() && app.bubble.is_some() {
+                            app.close_bubble();
+                        }
+                        TimeoutAction::Drop
+                    }
                 }
-                TimeoutAction::Drop
-            });
+            })
+            .ok();
+    }
+
+    fn disarm_idle(&mut self) {
+        if let Some(token) = self.idle_timer.take() {
+            self.loop_handle.remove(token);
+        }
     }
 
     /// Put the bubble away: whatever it was waiting for is stale, and the picture leaves memory.
     pub(crate) fn close_bubble(&mut self) {
-        self.idle = self.idle.wrapping_add(1);
+        self.disarm_idle();
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = None;
     }
@@ -435,6 +463,44 @@ fn read_picture(fd: std::os::fd::OwnedFd, width: u32, height: u32, stride: u32) 
 mod tests {
     use super::*;
     use std::io::{Seek, Write};
+
+    #[test]
+    fn idle_runs_out_after_idle_for_without_input() {
+        let t0 = Instant::now();
+        assert_eq!(idle_left(t0, t0), Some(IDLE_FOR));
+        assert_eq!(
+            idle_left(t0, t0 + Duration::from_secs(60)),
+            Some(IDLE_FOR - Duration::from_secs(60))
+        );
+        assert_eq!(idle_left(t0, t0 + IDLE_FOR), None);
+        // Input moves `last` forward, and the time left starts over.
+        let later = t0 + Duration::from_secs(170);
+        assert_eq!(
+            idle_left(later, t0 + IDLE_FOR),
+            Some(Duration::from_secs(170))
+        );
+    }
+
+    /// Input only records a time: any number of `touch()` calls adds no event source, and the one
+    /// timer is armed (and removed) in the open and close paths alone.
+    #[test]
+    fn touching_adds_no_event_source() {
+        let src = include_str!("app.rs");
+        let body = |name: &str| {
+            let at = src.find(name).unwrap();
+            let rest = &src[at..];
+            let end = rest.find("\n    }\n").unwrap();
+            rest[..end].to_string()
+        };
+        assert!(!body("fn touch(").contains("insert_source"));
+        assert!(body("fn open_bubble(").contains("arm_idle()"));
+        assert!(body("fn close_bubble(").contains("disarm_idle()"));
+        assert_eq!(
+            src.matches(concat!("Timer::from_duration(", "IDLE_FOR)"))
+                .count(),
+            1
+        );
+    }
 
     /// No surface of this program takes the keyboard exclusively (the bubble is on demand, the
     /// seed and the line take none): a grab would send what the person types in their own windows
