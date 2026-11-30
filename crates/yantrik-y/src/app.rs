@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// An output, where it is in the layout, and how large.
-type OutputAt = (wl_output::WlOutput, (i32, i32), (u32, u32));
-
 /// The line an unreachable shell is told in.
 const NO_SHELL: &str = "I couldn't reach the desktop to ask.";
 /// The note under a bubble that has not been asked yet.
@@ -17,11 +14,19 @@ fn idle_left(last: Instant, now: Instant) -> Option<Duration> {
         .filter(|left| !left.is_zero())
 }
 
+/// The least an output of unknown size can be: far enough to hold the window and a bubble.
+fn extent_of(w: &Located, origin: (i32, i32)) -> (u32, u32) {
+    let right = (w.x - origin.0).max(0) as u32 + w.width;
+    let bottom = (w.y - origin.1).max(0) as u32 + w.height;
+    (right.max(BUBBLE.0), bottom.max(BUBBLE.1))
+}
+
 impl App {
     /// An event from the compositor's locator.
     pub(crate) fn on_locator(&mut self, event: zl::Event) {
         let steps = match event {
             zl::Event::Armed => {
+                info(format_args!("locate: armed (Super+Y)"));
                 // A new press closes whatever the last one opened.
                 self.close_bubble();
                 self.line = None;
@@ -70,13 +75,28 @@ impl App {
                     height,
                     private,
                 };
-                debug(format_args!(
-                    "window {id} {}x{} private={private}",
-                    located.width, located.height
+                info(format_args!(
+                    "locate: window {id} app={} {}x{} private={}{}",
+                    if located.app.is_empty() {
+                        "(none)"
+                    } else {
+                        &located.app
+                    },
+                    located.width,
+                    located.height,
+                    private || located.app.is_empty(),
+                    if located.app.is_empty() {
+                        " (no app id)"
+                    } else {
+                        ""
+                    }
                 ));
                 self.flow.window(serial, located)
             }
-            zl::Event::None { serial, .. } => self.flow.none(serial),
+            zl::Event::None { serial, reason } => {
+                info(format_args!("locate: none, reason {reason:?}"));
+                self.flow.none(serial)
+            }
             zl::Event::Picture {
                 id,
                 fd,
@@ -84,14 +104,25 @@ impl App {
                 height,
                 stride,
             } => match read_picture(fd, width, height, stride) {
-                Some(p) => self.flow.picture(id, p),
-                None => self.flow.capture_failed(id, CaptureFailure::Other),
+                Some(p) => {
+                    info(format_args!(
+                        "locate: picture received for window {id} {width}x{height}"
+                    ));
+                    self.flow.picture(id, p)
+                }
+                None => {
+                    info(format_args!("locate: picture for window {id} unreadable"));
+                    self.flow.capture_failed(id, CaptureFailure::Other)
+                }
             },
             zl::Event::CaptureFailed { id, reason } => {
                 let code = match reason {
                     WEnum::Value(r) => r as u32,
                     WEnum::Unknown(u) => u,
                 };
+                info(format_args!(
+                    "locate: capture failed for window {id}, code {code}"
+                ));
                 self.flow
                     .capture_failed(id, CaptureFailure::from_code(code))
             }
@@ -102,36 +133,23 @@ impl App {
     pub(crate) fn run(&mut self, steps: Vec<Step>) {
         for step in steps {
             match step {
-                Step::AskFocused(serial) => self.locator.focused(serial),
+                Step::AskFocused(serial) => {
+                    info(format_args!("locate: asked which window is focused"));
+                    self.locator.focused(serial)
+                }
                 Step::Capture(id) => {
+                    info(format_args!("locate: capture asked for window {id}"));
                     let (w, h) = flow::picture_ask();
                     self.locator.capture(id, w, h);
                 }
-                Step::Refuse(line) | Step::Nothing(line) => self.open_line(line),
+                Step::Refuse(line) | Step::Nothing(line) => {
+                    info(format_args!("locate: line shown: {line}"));
+                    self.open_line(line)
+                }
                 Step::Bubble(located, picture) => self.open_bubble(located, picture),
             }
         }
         let _ = self.conn.flush();
-    }
-
-    /// The first output the point is on, else the first there is.
-    fn output_at(&self, x: i32, y: i32) -> Option<OutputAt> {
-        let mut first = None;
-        for o in self.outputs.outputs() {
-            let Some(info) = self.outputs.info(&o) else {
-                continue;
-            };
-            let pos = info.logical_position.unwrap_or((0, 0));
-            let size = info
-                .logical_size
-                .map(|(w, h)| (w.max(0) as u32, h.max(0) as u32))
-                .unwrap_or((1920, 1080));
-            if x >= pos.0 && y >= pos.1 && x < pos.0 + size.0 as i32 && y < pos.1 + size.1 as i32 {
-                return Some((o, pos, size));
-            }
-            first.get_or_insert((o, pos, size));
-        }
-        first
     }
 
     /// The grey line, bottom-right above the seed, for three seconds.
@@ -171,8 +189,10 @@ impl App {
             located.x + located.width as i32 / 2,
             located.y + located.height as i32 / 2,
         ) {
-            Some((o, p, s)) => (Some(o), p, s),
-            None => (None, (0, 0), (1920, 1080)),
+            Some(((o, p, s), true)) => (Some(o), p, s),
+            // No size was given: the window's own extent is the least the output can be.
+            Some(((o, p, _), false)) => (Some(o), p, extent_of(&located, p)),
+            None => (None, (0, 0), extent_of(&located, (0, 0))),
         };
         // Output-relative, as a layer surface's margins are.
         let rel = flow::Located {
@@ -181,6 +201,10 @@ impl App {
             ..located.clone()
         };
         let (x, y) = flow::bubble_origin(&rel, BUBBLE, size);
+        info(format_args!(
+            "bubble: window {} at {},{} {}x{} on an output of {}x{} -> {x},{y}",
+            located.id, rel.x, rel.y, located.width, located.height, size.0, size.1
+        ));
         let kind = flow::kind_of(&located.app, &located.title);
         let chips = flow::suggestions(kind);
         let panel = Panel::new(

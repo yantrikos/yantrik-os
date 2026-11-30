@@ -70,6 +70,7 @@ mod ask;
 mod flow;
 mod handlers;
 mod locator;
+mod output;
 mod panel;
 mod shell;
 
@@ -123,23 +124,55 @@ fn scrub_environment() {
 const FONT_CONFIG: &str =
     "<?xml version=\"1.0\"?>\n<fontconfig>\n<cachedir>/nonexistent</cachedir>\n</fontconfig>\n";
 
-/// Give fontconfig that configuration, as a memory file of this process: nothing is written to disk
-/// and nothing is read from `HOME`, `XDG_*` or `/etc/fonts`. Called once, before Slint starts.
+/// Give fontconfig that configuration as a 0600 file of ours in `XDG_RUNTIME_DIR` (a memory file
+/// does not work: fontconfig resolves `/proc/self/fd/N` to `/memfd:...`, which it cannot open).
+/// Nothing is read from `HOME`, `XDG_CONFIG_HOME` or the like: the environment was cut already.
+/// Called once, before Slint starts; logs one line when the file cannot be made or read back.
 fn own_font_config() {
     use std::io::Write;
-    use std::os::fd::FromRawFd;
-    // Safety: memfd_create with a name we own, close-on-exec; the descriptor is ours.
-    let fd = unsafe { libc::memfd_create(c"yantrik-y-fonts".as_ptr(), libc::MFD_CLOEXEC) };
-    if fd < 0 {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) else {
+        info(format_args!(
+            "fontconfig: no runtime directory, its default configuration may load"
+        ));
         return;
+    };
+    let path = dir.join("yantrik-y-fonts.conf");
+    let _ = std::fs::remove_file(&path);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .and_then(|mut f| f.write_all(FONT_CONFIG.as_bytes()));
+    // Read back the way fontconfig will, by path: that is the check that it can be opened.
+    if written.is_ok() && std::fs::read_to_string(&path).is_ok_and(|t| t == FONT_CONFIG) {
+        // Safety: single-threaded at this point.
+        unsafe { std::env::set_var("FONTCONFIG_FILE", &path) };
+        FONT_FILE.set(path).ok();
+        info(format_args!("fontconfig: own configuration in place"));
+    } else {
+        info(format_args!(
+            "fontconfig: could not write its configuration, the default may load"
+        ));
     }
-    // Safety: `fd` is a fresh descriptor nothing else holds.
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-    if file.write_all(FONT_CONFIG.as_bytes()).is_ok() {
-        // Safety: single-threaded at this point. The file stays open for the life of the process.
-        unsafe { std::env::set_var("FONTCONFIG_FILE", format!("/proc/self/fd/{fd}")) };
-        std::mem::forget(file);
+}
+
+/// The font configuration file, to remove at exit.
+static FONT_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Remove the font configuration file at exit (a start that finds an old one replaces it).
+fn drop_font_config() {
+    if let Some(p) = FONT_FILE.get() {
+        let _ = std::fs::remove_file(p);
     }
+}
+
+/// One line for the OS log (labwc keeps this program's stderr there). Never a title, a question or
+/// an answer: ids, sizes and decisions only.
+fn info(what: std::fmt::Arguments) {
+    eprintln!("yantrik-y: {what}");
 }
 
 fn debug(what: std::fmt::Arguments) {
@@ -288,7 +321,8 @@ fn main() {
         tx,
         runtime,
     };
-    // The seed rests in the bottom-right corner from the start.
+    // The seed rests in the bottom-right corner from the start. On the top layer: the shell's
+    // desktop is an ordinary full-screen window, which covers the bottom layer.
     app.seed = Some(Panel::new(
         &app.compositor,
         &app.layer_shell,
@@ -297,7 +331,7 @@ fn main() {
         None,
         &Placement {
             namespace: "yantrik-y-seed",
-            layer: Layer::Bottom,
+            layer: Layer::Top,
             anchor: Anchor::BOTTOM | Anchor::RIGHT,
             margin: (0, 0, 0, 0),
             size: (SEED, SEED),
@@ -314,6 +348,7 @@ fn main() {
             .is_err()
         {
             // labwc went away: so do we. It launches a new one when it needs one.
+            drop_font_config();
             std::process::exit(0);
         }
     }

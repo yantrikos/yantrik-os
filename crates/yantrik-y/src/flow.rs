@@ -48,6 +48,7 @@ pub struct Picture {
 
 /// The words of the refusal, one place.
 pub const PRIVATE_LINE: &str = "That one's private, even from me.";
+pub const NOTHING_LINE: &str = "Nothing to look at here.";
 pub const PRIVATE_MODE_LINE: &str = "Private mode is on, so I'm not looking at anything.";
 
 #[derive(Debug, Default)]
@@ -85,7 +86,8 @@ impl Flow {
         if !matches!(self.phase, Phase::Asked(s) if s == serial) {
             return vec![];
         }
-        if w.private {
+        // The desktop shell has no app id: a window that cannot say what it is is held back too.
+        if w.private || w.app.is_empty() {
             // Named, never titled, never pictured: the compositor would refuse the capture, and
             // this does not ask.
             self.phase = Phase::Idle;
@@ -102,7 +104,7 @@ impl Flow {
             return vec![];
         }
         self.phase = Phase::Idle;
-        vec![Step::Nothing("There's no window in front to look at.")]
+        vec![Step::Nothing(NOTHING_LINE)]
     }
 
     /// The picture arrived.
@@ -411,5 +413,39 @@ mod tests {
         let mut high = win(1, false);
         high.y = -40;
         assert_eq!(bubble_origin(&high, (360, 340), (1920, 1080)).1, 0);
+    }
+
+    #[test]
+    fn the_bubble_stays_on_a_1280_wide_output_at_either_edge_and_full_width() {
+        let out = (1280, 720);
+        let at = |x: i32, width: u32| {
+            let mut w = win(1, false);
+            w.x = x;
+            w.width = width;
+            bubble_origin(&w, (360, 340), out)
+        };
+        // Right edge: the overhang does not fit, so the bubble moves left to be whole.
+        let (x, _) = at(760, 520);
+        assert_eq!(x, 1280 - 360);
+        // Left edge: the overhang fits and is kept.
+        assert_eq!(at(0, 400).0, 400 - OVERHANG);
+        // Full width: still whole, against the right side.
+        let (x, y) = at(0, 1280);
+        assert_eq!((x, y), (1280 - 360, 80));
+        for left in [0, 400, 760] {
+            let (x, y) = at(left, 1280 - left as u32);
+            assert!(x >= 0 && x + 360 <= 1280 && y >= 0 && y + 340 <= 720);
+        }
+    }
+
+    #[test]
+    fn no_app_id_is_held_back_and_nothing_has_its_own_line() {
+        let mut f = Flow::default();
+        f.armed(false);
+        let mut shell = win(1, false);
+        shell.app = String::new();
+        assert_eq!(f.window(1, shell), vec![Step::Refuse(PRIVATE_LINE)]);
+        f.armed(false);
+        assert_eq!(f.none(2), vec![Step::Nothing(NOTHING_LINE)]);
     }
 }
