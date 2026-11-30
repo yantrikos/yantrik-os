@@ -122,6 +122,26 @@ pub fn handle(state: &Mutex<State>, request: &Value, root: bool) -> Value {
     }
 }
 
+/// How long a refused caller has to send its request, and then to hang up: the answer is sent only
+/// after its request line is read (#1462), else the close can beat its send and it never reads why.
+const REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Tell a caller that is not admitted no, after its request line (read as an admitted caller's is,
+/// within `MOST_LINE`, here also within `REFUSAL_WAIT`), then half-close and wait for it to hang up.
+async fn refuse<R, W>(read: R, mut write: W)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let mut lines = BufReader::new(read.take(MOST_LINE as u64 * 64)).lines();
+    let _ = tokio::time::timeout(REFUSAL_WAIT, lines.next_line()).await;
+    let said = b"{\"ok\":false,\"error\":\"this socket answers the desktop's owner and root only\"}\n";
+    if write.write_all(said).await.is_ok() && write.shutdown().await.is_ok() {
+        let _ = tokio::time::timeout(REFUSAL_WAIT, async { while let Ok(Some(_)) = lines.next_line().await {} }).await;
+    }
+}
+
 /// Serve the control socket until the process ends.
 #[cfg(unix)]
 pub async fn serve(listener: tokio::net::UnixListener, state: Arc<Mutex<State>>, owner: Option<u32>) {
@@ -133,7 +153,7 @@ pub async fn serve(listener: tokio::net::UnixListener, state: Arc<Mutex<State>>,
         tokio::spawn(async move {
             let (read, mut write) = stream.into_split();
             if !uid.is_some_and(|u| admitted(u, owner)) {
-                let _ = write.write_all(b"{\"ok\":false,\"error\":\"this socket answers the desktop's owner and root only\"}\n").await;
+                refuse(read, write).await;
                 return;
             }
             let mut lines = BufReader::new(read.take(MOST_LINE as u64 * 64)).lines();
@@ -169,6 +189,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Mutex::new(State::load(&d))
+    }
+
+    #[tokio::test]
+    async fn a_refusal_waits_for_a_request_that_is_late_and_is_still_read() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (r, w) = server.into_split();
+        let refusing = tokio::spawn(refuse(r, w));
+        let (mut cr, mut cw) = client.into_split();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut early = [0u8; 1];
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), cr.read(&mut early)).await;
+        assert!(early.is_err(), "the refusal was sent before the request was read");
+        cw.write_all(b"{\"op\":\"status\"}\n").await.unwrap();
+        let mut told = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), cr.read_to_string(&mut told)).await.unwrap().unwrap();
+        assert!(told.contains("owner and root only"), "{told}");
+        drop(cw);
+        refusing.await.unwrap();
     }
 
     #[test]

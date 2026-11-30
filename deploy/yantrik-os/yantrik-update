@@ -3886,12 +3886,12 @@ else:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(10)
         s.connect(sys.argv[1])
-        s.sendall((json.dumps({"op": "seed", "rules": rules}) + "\n").encode())
+        try:
+            s.sendall((json.dumps({"op": "seed", "rules": rules}) + "\n").encode())
+        except OSError:  # answered and closed first (#1462): its answer is still there to read
+            pass
         buf = b""
-        while not buf.endswith(b"\n") and len(buf) < 1048576:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
+        while not buf.endswith(b"\n") and len(buf) < 1048576 and (chunk := s.recv(65536)):
             buf += chunk
         answer = json.loads(buf.decode("utf-8", "replace") or "{}")
     except (OSError, ValueError) as e:
