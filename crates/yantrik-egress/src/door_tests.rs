@@ -419,3 +419,23 @@ fn a_connection_from_an_address_the_read_did_not_know_is_judged_again() {
     let late = proxy::after_connect(&p, "1.1.1.1", 443, false, Place::Internet, &before, at("1.1.1.1:443"), new).unwrap_err();
     assert_eq!((late.code, late.outcome), (503, Outcome::Refused), "{late:?}");
 }
+
+/// A refusal the caller is still sending its body under: the answer is read, not lost to a close
+/// that came before the body did (#1462).
+#[tokio::test]
+async fn a_refusal_waits_for_a_request_that_is_late_and_is_still_read() {
+    let d = start("late-body", Policy { mode: Mode::Audit, rules: vec![] }).await;
+    d.state.lock().unwrap().private = true;
+    for door in [d.endpoint, d.public] {
+        let mut s = TcpStream::connect(door).await.unwrap();
+        let head = "POST http://1.1.1.1:9/x HTTP/1.1\r\nHost: 1.1.1.1:9\r\nContent-Length: 600000\r\n\r\n";
+        s.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The proxy has decided by now; the body comes late, and the answer must still be readable.
+        s.write_all(&vec![b'x'; 600_000]).await.unwrap();
+        let mut got = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut got)).await;
+        assert!(matches!(read, Ok(Ok(_))), "{read:?}");
+        assert!(String::from_utf8_lossy(&got).starts_with("HTTP/1.1 403"), "{:?}", String::from_utf8_lossy(&got));
+    }
+}
