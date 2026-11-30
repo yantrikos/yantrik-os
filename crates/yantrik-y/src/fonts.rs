@@ -11,6 +11,9 @@ use std::path::Path;
 
 use crate::info;
 
+/// The font directory the shipped configuration names (`<dir>` in the release script).
+pub const FONT_DIR: &str = "/opt/yantrik/share/fonts";
+
 /// Where the release script (`deploy/yantrik-os/build-release.sh`) installs the configuration.
 pub const CONFIG_FILE: &str = "/opt/yantrik/share/yantrik-y/fonts.conf";
 
@@ -41,10 +44,17 @@ pub fn trusted(file: &Path, owner: u32) -> Result<(), String> {
     crate::shell::check_owned_file(file, owner)
 }
 
+/// Whether the shipped font directory and every directory above it is root-owned and closed.
+pub fn trusted_fonts(dir: &Path, owner: u32) -> Result<(), String> {
+    crate::shell::check_dirs_above(dir, owner, Path::new("/"))
+}
+
 /// Give fontconfig the shipped configuration, then check it matches a font. Called once, before
 /// Slint starts and while there is one thread. Logs what it did; never panics.
 pub fn prepare() {
-    match trusted(Path::new(CONFIG_FILE), 0) {
+    match trusted(Path::new(CONFIG_FILE), 0)
+        .and_then(|()| trusted_fonts(Path::new(FONT_DIR), 0).map_err(|e| format!("fonts: {e}")))
+    {
         Ok(()) => {
             // Safety: single-threaded at this point.
             unsafe { std::env::set_var("FONTCONFIG_FILE", CONFIG_FILE) };
@@ -136,20 +146,50 @@ mod tests {
         std::fs::write(&file, "<fontconfig/>").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         let me = unsafe { libc::geteuid() };
+        // Checked up to the test's own directory: /tmp above it is sticky and not ours.
+        let below = crate::shell::check_owned_file_below;
         assert!(
-            trusted(&file, me).is_ok(),
+            below(&file, me, &dir).is_ok(),
             "owned and closed passes for its owner"
         );
-        assert!(trusted(&file, me + 1).is_err(), "not the owner's: refused");
+        assert!(
+            below(&file, me + 1, &dir).is_err(),
+            "not the owner's: refused"
+        );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(trusted(&file, me).is_err(), "writable by others: refused");
+        assert!(
+            below(&file, me, &dir).is_err(),
+            "writable by others: refused"
+        );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
         assert!(
-            trusted(&file, me).is_err(),
+            below(&file, me, &dir).is_err(),
             "its directory writable by group: refused"
         );
         assert!(trusted(Path::new("relative/fonts.conf"), me).is_err());
+        // A group-writable grandparent (two above the file) is refused too.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let top = dir.join("top");
+        let mid = top.join("mid");
+        std::fs::create_dir_all(&mid).unwrap();
+        for d in [&top, &mid] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let deep = mid.join("fonts.conf");
+        std::fs::write(&deep, "<fontconfig/>").unwrap();
+        std::fs::set_permissions(&deep, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(below(&deep, me, &dir).is_ok(), "closed all the way up");
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            below(&deep, me, &dir).is_err(),
+            "grandparent writable by group: refused"
+        );
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(crate::shell::check_dirs_above(&mid, me, &dir).is_ok());
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(crate::shell::check_dirs_above(&mid, me, &dir).is_err());
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

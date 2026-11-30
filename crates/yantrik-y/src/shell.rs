@@ -42,9 +42,15 @@ fn check_dir(dir: &Path, uid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// A file (not a link) owned by `uid` and not writable by group or others, in a directory that is
-/// too. The same rule as [`check_dir`], for a file the bundle ships (`uid` 0).
+/// A file (not a link) owned by `uid` and not writable by group or others, with every directory
+/// above it, up to `/`, a real directory (not a link) of `uid` closed the same way. The same rule
+/// as [`check_dir`], for a file the bundle ships (`uid` 0).
 pub fn check_owned_file(file: &Path, uid: u32) -> Result<(), String> {
+    check_owned_file_below(file, uid, Path::new("/"))
+}
+
+/// [`check_owned_file`], with the directories checked from the file's own up to `top` (included).
+pub fn check_owned_file_below(file: &Path, uid: u32, top: &Path) -> Result<(), String> {
     if !file.is_absolute() {
         return Err("not an absolute path".into());
     }
@@ -52,10 +58,24 @@ pub fn check_owned_file(file: &Path, uid: u32) -> Result<(), String> {
     if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
         return Err("not a closed file of the owner".into());
     }
-    let dir = file.parent().ok_or("no directory")?;
-    let dm = std::fs::symlink_metadata(dir).map_err(|e| format!("directory ({e})"))?;
-    if !dm.is_dir() || dm.uid() != uid || dm.mode() & 0o022 != 0 {
-        return Err("its directory is not closed to others".into());
+    check_dirs_above(file.parent().ok_or("no directory")?, uid, top)
+}
+
+/// `dir` and every directory above it up to `top` (included): each a real directory (not a link),
+/// owned by `uid`, not writable by group or others.
+pub fn check_dirs_above(dir: &Path, uid: u32, top: &Path) -> Result<(), String> {
+    if !dir.is_absolute() {
+        return Err("not an absolute path".into());
+    }
+    for d in dir.ancestors() {
+        let dm =
+            std::fs::symlink_metadata(d).map_err(|e| format!("directory {} ({e})", d.display()))?;
+        if !dm.is_dir() || dm.uid() != uid || dm.mode() & 0o022 != 0 {
+            return Err(format!("directory {} is not closed to others", d.display()));
+        }
+        if d == top {
+            return Ok(());
+        }
     }
     Ok(())
 }

@@ -186,11 +186,17 @@ struct App {
 }
 
 fn main() {
-    // Not dumpable: another process of the same user cannot read this one's memory (it holds
-    // screen pictures) or open its descriptors through /proc, and it leaves no core behind.
-    // SAFETY: prctl with PR_SET_DUMPABLE takes plain integers and touches no memory of ours.
-    unsafe {
-        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    // No core file: a crash must not leave screen pictures on disk. Deliberately not
+    // prctl(PR_SET_DUMPABLE, 0): a non-dumpable process's /proc/<pid>/exe is not readable by the
+    // shell, so `owner::is_the_installed_helper` could not identify this helper and every ask
+    // would be refused.
+    let no_core = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: setrlimit reads one initialized struct and touches no memory of ours.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &no_core) } != 0 {
+        info(format_args!("could not turn core files off"));
     }
     scrub_environment();
     fonts::prepare();
@@ -296,5 +302,20 @@ fn main() {
             // labwc went away: so do we. It launches a new one when it needs one.
             std::process::exit(0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_helper_is_not_made_non_dumpable() {
+        // Non-dumpable hides /proc/<pid>/exe from the shell's caller check.
+        let src = include_str!("main.rs");
+        let call = ["PR_SET", "DUMPABLE"].join("_");
+        let setting = src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .any(|l| l.contains(&call));
+        assert!(!setting, "main.rs must not call prctl with {call}");
     }
 }

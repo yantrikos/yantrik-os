@@ -309,6 +309,16 @@ mod tests {
     }
 
     #[test]
+    fn the_desk_strip_is_the_themes() {
+        let theme = include_str!("../../yantrik-design-tokens/slint/theme.slint");
+        assert!(
+            theme.contains("dock-desk-strip: 12px;"),
+            "the theme no longer says dock-desk-strip: 12px"
+        );
+        assert_eq!(DESK_STRIP, 12);
+    }
+
+    #[test]
     fn the_bubble_stays_on_top() {
         let b = bubble_placement((1, 2, 3, 4), (300, 200));
         assert_eq!(b.layer, Layer::Top);
