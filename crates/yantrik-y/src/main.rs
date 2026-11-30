@@ -90,6 +90,8 @@ const BUBBLE: (u32, u32) = (360, 340);
 const LINE: (u32, u32) = (300, 44);
 /// The grey line stays this long.
 const LINE_FOR: Duration = Duration::from_secs(3);
+/// A bubble nobody has typed in, clicked or pressed a key for is put away, picture and all.
+const IDLE_FOR: Duration = Duration::from_secs(180);
 /// A press that is not answered by the compositor in this long is dropped.
 const ANSWER_WITHIN: Duration = Duration::from_millis(2_500);
 /// The most a picture's side may be: the protocol's own upper bound.
@@ -101,6 +103,11 @@ fn keeps(name: &str) -> bool {
 }
 
 /// Cut the environment to [`KEEP`]. Called first thing, while there is only one thread.
+///
+/// This runs after the dynamic loader has already read `LD_*`, so it is not what keeps those out:
+/// that is safe only because labwc launches the locator with a short environment of its own
+/// (#1460), which carries none of them. The cut is the second line, for everything the program
+/// reads later (fontconfig, themes, plugins).
 fn scrub_environment() {
     let names: Vec<_> = std::env::vars_os().map(|(k, _)| k).collect();
     for name in names {
@@ -121,8 +128,8 @@ const FONT_CONFIG: &str =
 fn own_font_config() {
     use std::io::Write;
     use std::os::fd::FromRawFd;
-    // Safety: memfd_create with a name we own and no flags; the descriptor is ours.
-    let fd = unsafe { libc::memfd_create(c"yantrik-y-fonts".as_ptr(), 0) };
+    // Safety: memfd_create with a name we own, close-on-exec; the descriptor is ours.
+    let fd = unsafe { libc::memfd_create(c"yantrik-y-fonts".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return;
     }
@@ -181,6 +188,8 @@ struct App {
     line: Option<Panel>,
     line_gen: u64,
     bubble: Option<Bubble>,
+    /// Counts the bubble's input; an idle timer with an older count is stale.
+    idle: u64,
     windows: [Rc<MinimalSoftwareWindow>; 3],
     /// Kept alive: its window is the seed's.
     _seed_view: SeedView,
@@ -271,6 +280,7 @@ fn main() {
         line_view,
         bubble_view,
         events,
+        idle: 0,
         wanted: Arc::new(AtomicU64::new(0)),
         tx,
         runtime,

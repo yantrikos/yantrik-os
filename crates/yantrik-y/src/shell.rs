@@ -66,14 +66,27 @@ pub fn to_rgba(p: &Picture) -> Option<Vec<u8>> {
 }
 
 /// The picture as a PNG file in `dir`: created new (never over anything, never through a link),
-/// mode 0600. Returns its path.
-pub fn write_picture(dir: &Path, p: &Picture) -> Result<PathBuf, String> {
+/// mode 0600. Returns its path and the sha256 (hex) of the bytes written, which the ask carries so
+/// the shell can tell this file from one swapped in by name.
+pub fn write_picture(dir: &Path, p: &Picture) -> Result<(PathBuf, String), String> {
     let rgba = to_rgba(p).ok_or("the picture is not the size it says")?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     let path = dir.join(format!("{PREFIX}{}-{nanos}.png", std::process::id()));
+    // Encoded in memory first, so the hash is of exactly the bytes the file holds.
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, p.width, p.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        encoder
+            .write_header()
+            .and_then(|mut w| w.write_image_data(&rgba))
+            .map_err(|e| format!("the picture could not be encoded ({e})"))?;
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -81,21 +94,20 @@ pub fn write_picture(dir: &Path, p: &Picture) -> Result<PathBuf, String> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&path)
         .map_err(|e| format!("the picture's file could not be made ({e})"))?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(&mut file), p.width, p.height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    let written = encoder
-        .write_header()
-        .and_then(|mut w| w.write_image_data(&rgba));
-    if let Err(e) = written
-        .map_err(|e| e.to_string())
-        .and_then(|_| file.flush().map_err(|e| e.to_string()))
-    {
+    if let Err(e) = file.write_all(&png_bytes).and_then(|_| file.flush()) {
         let _ = std::fs::remove_file(&path);
         return Err(format!("the picture could not be written ({e})"));
     }
-    Ok(path)
+    Ok((path, digest(&png_bytes)))
+}
+
+/// The sha256 of `bytes`, as lowercase hex.
+pub fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Remove a picture file this program made. Only one of ours, in the runtime directory.
@@ -155,13 +167,14 @@ pub fn ask_args(
     question: &str,
     app: &str,
     title: &str,
-    picture: Option<&Path>,
+    picture: Option<(&Path, &str)>,
 ) -> serde_json::Value {
     serde_json::json!({
         "question": clip(question, MOST_QUESTION),
         "app": clip(app, 200),
         "title": clip(title, MOST_TITLE),
-        "picture": picture.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "picture": picture.map(|(p, _)| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "picture_sha256": picture.map(|(_, h)| h.to_string()).unwrap_or_default(),
     })
 }
 
@@ -181,7 +194,7 @@ pub fn ask(
     question: &str,
     app: &str,
     title: &str,
-    picture: Option<&Path>,
+    picture: Option<(&Path, &str)>,
 ) -> Result<String, String> {
     let reply = act("ask_about_window", ask_args(question, app, title, picture))?;
     let r = reply.get("result").unwrap_or(&reply);
@@ -237,12 +250,14 @@ mod tests {
     fn the_file_is_new_private_and_a_png() {
         let dir = std::env::temp_dir().join(format!("yantrik-y-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = write_picture(&dir, &pic(3, 2, [10, 20, 30, 255])).unwrap();
+        let (path, sha) = write_picture(&dir, &pic(3, 2, [10, 20, 30, 255])).unwrap();
         let meta = std::fs::symlink_metadata(&path).unwrap();
         assert!(meta.is_file());
         assert_eq!(meta.mode() & 0o777, 0o600);
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[1..4], b"PNG");
+        assert_eq!(sha, digest(&bytes), "the hash is of the file's bytes");
+        assert_eq!(sha.len(), 64);
         remove_picture(&path);
         assert!(!path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -306,12 +321,14 @@ mod tests {
             &"q".repeat(900),
             "app",
             &"t".repeat(900),
-            Some(Path::new("/run/user/1/yantrik-y-1.png")),
+            Some((Path::new("/run/user/1/yantrik-y-1.png"), "ab12")),
         );
         assert_eq!(args["question"].as_str().unwrap().len(), MOST_QUESTION);
         assert_eq!(args["title"].as_str().unwrap().len(), MOST_TITLE);
         assert_eq!(args["picture"], "/run/user/1/yantrik-y-1.png");
+        assert_eq!(args["picture_sha256"], "ab12");
         assert_eq!(ask_args("q", "a", "t", None)["picture"], "");
+        assert_eq!(ask_args("q", "a", "t", None)["picture_sha256"], "");
     }
 
     #[test]

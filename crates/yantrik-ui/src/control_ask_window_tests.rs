@@ -151,3 +151,46 @@ fn no_action_here_looks_at_a_window() {
     assert!(read.contains("reading("));
     assert_eq!(code.matches("Action::new(").count(), 2, "two actions, no more");
 }
+
+#[test]
+fn an_error_never_leaves_text_as_the_answer() {
+    begin("t-err");
+    progress("t-err", "Sorry, I'm offline right now.");
+    finish("t-err", Err(AskError::NoModel));
+    let r = reading("t-err").unwrap();
+    assert_eq!(r["text"], "");
+    assert_eq!(r["done"], true);
+    assert_eq!(r["note"], "No mind is set up to answer yet.");
+    begin("t-ok");
+    progress("t-ok", "part");
+    finish("t-ok", Ok("whole".into()));
+    assert_eq!(reading("t-ok").unwrap()["text"], "whole");
+}
+
+#[test]
+fn a_picture_swapped_by_name_is_refused_and_removed() {
+    let dir = scratch("swap");
+    let written = png();
+    let sha = digest(&written);
+    // The locator hashed `written`; another process put different bytes under the name.
+    let mut other = png();
+    other.push(1);
+    let path = put(&dir, "yantrik-y-5-5.png", &other, 0o600);
+    let bytes = take_picture(&path, &dir, own_uid()).unwrap();
+    assert!(!path.exists(), "removed either way");
+    assert!(bound(&bytes, &sha).is_err());
+    assert!(bound(&written, &sha).is_ok());
+    assert!(bound(&written, "").is_err(), "no hash, no picture");
+    assert!(bound(&written, "abc").is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_audit_names_the_helper_as_a_reporter_not_the_person() {
+    let src = include_str!("control_ask_window.rs");
+    let code = &src[..src.find("#[cfg(test)]").unwrap()];
+    assert!(code.contains("yantrik-y (reports Super+Y)"));
+    assert!(!code.contains("\"the person (Super+Y)\""));
+    let ask = &code[code.find("fn ask(").unwrap()..];
+    assert!(ask.find("bound(").unwrap() < ask.find("audit(&app").unwrap(), "hash checked before the audit");
+}

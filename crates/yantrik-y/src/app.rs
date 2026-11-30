@@ -188,8 +188,9 @@ impl App {
                 anchor: Anchor::TOP | Anchor::LEFT,
                 margin: (y, 0, 0, x),
                 size: BUBBLE,
-                // The person pressed the key to type here, and Escape puts it away.
-                keyboard: KeyboardInteractivity::Exclusive,
+                // On demand, never exclusive: the person pressed the key to type here, but clicking
+                // another window takes the keys back to it, and Escape puts the bubble away.
+                keyboard: KeyboardInteractivity::OnDemand,
                 takes_pointer: true,
             },
         );
@@ -205,10 +206,26 @@ impl App {
             chips,
         });
         self.refresh_bubble();
+        self.touch();
+    }
+
+    /// The bubble was used: start its idle clock over. After [`IDLE_FOR`] of nothing it closes.
+    fn touch(&mut self) {
+        self.idle = self.idle.wrapping_add(1);
+        let seen = self.idle;
+        let _ = self
+            .loop_handle
+            .insert_source(Timer::from_duration(IDLE_FOR), move |_, _, app| {
+                if app.idle == seen && app.bubble.is_some() {
+                    app.close_bubble();
+                }
+                TimeoutAction::Drop
+            });
     }
 
     /// Put the bubble away: whatever it was waiting for is stale, and the picture leaves memory.
     pub(crate) fn close_bubble(&mut self) {
+        self.idle = self.idle.wrapping_add(1);
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = None;
     }
@@ -246,6 +263,15 @@ impl App {
             self.refresh_bubble();
             return;
         };
+        // Private mode may have turned on since the press: no ask, and the picture goes.
+        if let Err(why) = ask::allowed(yantrik_ipc_transport::privacy::is_private()) {
+            self.close_bubble();
+            self.open_line(why);
+            return;
+        }
+        let Some(b) = self.bubble.as_mut() else {
+            return;
+        };
         let generation = self.wanted.fetch_add(1, Ordering::SeqCst) + 1;
         b.typed.clear();
         b.answer.clear();
@@ -264,6 +290,7 @@ impl App {
             self.tx.clone(),
         );
         self.refresh_bubble();
+        self.touch();
     }
 
     pub(crate) fn on_msg(&mut self, msg: ask::Msg) {
@@ -313,6 +340,10 @@ impl App {
     }
 
     pub(crate) fn key(&mut self, event: &KeyEvent) {
+        if self.bubble.is_none() {
+            return;
+        }
+        self.touch();
         let Some(b) = self.bubble.as_mut() else {
             return;
         };
@@ -341,11 +372,15 @@ impl App {
     pub(crate) fn pointer_event(&mut self, event: &PointerEvent) {
         // Linux's BTN_LEFT: the only button that presses anything here.
         const LEFT: u32 = 0x110;
-        let Some(b) = self
+        if !self
             .bubble
             .as_ref()
-            .filter(|b| *b.panel.layer.wl_surface() == event.surface)
-        else {
+            .is_some_and(|b| *b.panel.layer.wl_surface() == event.surface)
+        {
+            return;
+        }
+        self.touch();
+        let Some(b) = self.bubble.as_ref() else {
             return;
         };
         let position =
@@ -400,6 +435,26 @@ fn read_picture(fd: std::os::fd::OwnedFd, width: u32, height: u32, stride: u32) 
 mod tests {
     use super::*;
     use std::io::{Seek, Write};
+
+    /// No surface of this program takes the keyboard exclusively (the bubble is on demand, the
+    /// seed and the line take none): a grab would send what the person types in their own windows
+    /// to the bubble.
+    #[test]
+    fn nothing_here_takes_the_keyboard_exclusively() {
+        let needle = concat!("Exclu", "sive");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "rs") {
+                seen += 1;
+                let text = std::fs::read_to_string(e.path()).unwrap();
+                assert!(!text.contains(needle), "{:?}", e.path());
+            }
+        }
+        assert!(seen >= 7, "the whole source directory was read");
+        let src = include_str!("app.rs");
+        assert!(src.contains("KeyboardInteractivity::OnDemand"));
+    }
     use std::os::fd::OwnedFd;
 
     fn file_with(len: usize) -> OwnedFd {

@@ -36,6 +36,16 @@ pub fn type_into(line: &mut String, text: &str) {
     }
 }
 
+/// Whether an ask may start now. Private mode ends it: nothing about a window is sent while the
+/// person has paused the Mind.
+pub fn allowed(private: bool) -> Result<(), &'static str> {
+    if private {
+        Err("Private mode is on, so I won't look at this window.")
+    } else {
+        Ok(())
+    }
+}
+
 /// Everything one ask needs, owned by its worker.
 pub struct Ask {
     pub generation: u64,
@@ -51,7 +61,7 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
     std::thread::spawn(move || {
         let generation = ask.generation;
         let stale = || current.load(Ordering::SeqCst) != generation;
-        let path = match ask
+        let written = match ask
             .picture
             .as_ref()
             .map(|p| shell::write_picture(&ask.dir, p))
@@ -63,7 +73,13 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
                 return;
             }
         };
-        let turn = match shell::ask(&ask.question, &ask.app, &ask.title, path.as_deref()) {
+        let path = written.as_ref().map(|(p, _)| p.clone());
+        let turn = match shell::ask(
+            &ask.question,
+            &ask.app,
+            &ask.title,
+            written.as_ref().map(|(p, h)| (p.as_path(), h.as_str())),
+        ) {
             Ok(turn) => turn,
             Err(why) => {
                 // The shell never took it, so the file is ours to remove.
@@ -103,6 +119,24 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_mode_stops_an_ask() {
+        assert!(allowed(false).is_ok());
+        assert!(allowed(true).is_err());
+        // submit() asks the question before it starts any worker, and closes the bubble on no.
+        let src = include_str!("app.rs");
+        let submit = &src[src.find("pub(crate) fn submit(").unwrap()..];
+        let (gate, start) = (
+            submit.find("ask::allowed(").unwrap(),
+            submit.find("ask::start(").unwrap(),
+        );
+        assert!(
+            gate < start,
+            "Private mode is read before the worker starts"
+        );
+        assert!(submit[gate..start].contains("close_bubble()"));
+    }
 
     #[test]
     fn typing_keeps_printable_text_within_the_limit() {

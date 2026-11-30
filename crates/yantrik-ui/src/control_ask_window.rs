@@ -111,6 +111,15 @@ fn caller_ok() -> Result<(), String> {
     only_the_locator(yantrik_app_runtime::control::caller().map(Into::into))
 }
 
+/// The picture is the one `yantrik-y` hashed when it wrote the file: not a file swapped in by name
+/// since. A missing or different hash refuses the ask.
+pub(crate) fn bound(bytes: &[u8], claimed: &str) -> Result<(), String> {
+    if !claimed.eq_ignore_ascii_case(&digest(bytes)) || claimed.len() != 64 {
+        return Err("the picture is not the one the locator wrote (its hash differs)".into());
+    }
+    Ok(())
+}
+
 /// The picture at `path`, read whole and removed. `dir` is the person's runtime directory and
 /// `uid` the account that must own the file. Anything else is refused, and the file removed if it
 /// is one of `yantrik-y`'s.
@@ -195,9 +204,15 @@ fn finish(id: &str, result: Result<String, AskError>) {
         turn.at = Instant::now();
         match result {
             Ok(text) => turn.text = text,
-            Err(AskError::NoModel) => turn.note = "No mind is set up to answer yet.".into(),
-            Err(AskError::Unreachable(why)) => turn.note = why,
-            Err(AskError::Failed(why)) => turn.note = why,
+            // Whatever streamed before a failure is not a model's answer (the offline responder's
+            // canned reply, a failure sentence): only the reason is shown, as the note.
+            Err(err) => {
+                turn.text.clear();
+                turn.note = match err {
+                    AskError::NoModel => "No mind is set up to answer yet.".into(),
+                    AskError::Unreachable(why) | AskError::Failed(why) => why,
+                };
+            }
         }
     });
 }
@@ -240,11 +255,11 @@ fn audit(app: &str, title: &str, question_chars: usize, picture: Option<&[u8]>, 
         Some(_) => "a picture of one window was taken on the person's Super+Y and held in memory for this turn only",
         None => "the person asked about one window on Super+Y; no picture was taken",
     };
-    let (_, written) = crate::mind_mode::record_checked("capture", "the person (Super+Y)", &who, "shell", ASK, &args, "sensitive", outcome);
+    let (_, written) = crate::mind_mode::record_checked("capture", "yantrik-y (reports Super+Y)", &who, "shell", ASK, &args, "sensitive", outcome);
     written
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -261,7 +276,14 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
     }
     let (app, title) = (plain(args["app"].as_str().unwrap_or(""), MOST_APP), plain(args["title"].as_str().unwrap_or(""), MOST_TITLE));
     let given = args["picture"].as_str().unwrap_or("").trim();
-    let picture = if given.is_empty() { None } else { Some(take_picture(Path::new(given), &runtime_dir()?, own_uid())?) };
+    let picture = if given.is_empty() {
+        None
+    } else {
+        // `take_picture` removes the file whatever happens; a hash that differs refuses the ask.
+        let bytes = take_picture(Path::new(given), &runtime_dir()?, own_uid())?;
+        bound(&bytes, args["picture_sha256"].as_str().unwrap_or("").trim())?;
+        Some(bytes)
+    };
     let route = route(picture.is_some());
     let pid = yantrik_app_runtime::control::caller().map(|c| c.pid).unwrap_or(0);
     audit(&app, &title, question.chars().count(), picture.as_deref(), route, pid).map_err(|e| format!("nothing was looked at: {e}"))?;
@@ -290,6 +312,7 @@ pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurfa
             .arg(Param::text("question").describe("What the person asked"))
             .arg(Param::text("app").optional().describe("The window's app id"))
             .arg(Param::text("title").optional().describe("The window's title"))
+            .arg(Param::text("picture_sha256").optional().describe("The sha256 (hex) of the picture file's bytes, which the shell checks"))
             .arg(Param::text("picture").optional().describe("A picture file yantrik-y wrote in the runtime directory; removed once read"))
             .defers(),
             move |args| ask(&handle, args),
