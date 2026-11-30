@@ -10,14 +10,17 @@ Description: Tell one trusted client which window the person points at, and show
  absolute path, with no arguments, to a program that is root's alone in a
  folder that is too (re-checked at every launch). The command and the list are
  taken once, when labwc starts. The client runs with a short list of
- environment variables, not labwc's whole environment, and its connection is
- not offered the virtual input, input method, foreign toplevel, screencopy,
- dmabuf export, data control or session lock protocols.
+ environment variables, not labwc's whole environment, and its own connection
+ is offered only wl_compositor, wl_shm, wl_seat, wl_output,
+ zwlr_layer_shell_v1, wp_viewporter and the locator (an allow list: a protocol
+ labwc gains later is closed to it). A window with no app id is private.
  .
  The person's gesture is checked here: `at` is answered with a window only
  while a pointer button pressed on the client's own surface is held at the
  cursor (the drag that began on its mark), and `focused` only within 2 s
- after the new YantrikLocate action (Super+Y), once. A picture, rendered
+ after the new YantrikLocate action (Super+Y), once, and that action counts
+ only when it ran from a keybind on a physical keyboard (not a menu, mousebind,
+ window rule or virtual keyboard: refused and logged). A picture, rendered
  offscreen from that window's own scene subtree (scene-capture.c) into a
  sealed memory file, needs a fresh answer: only the window the most recent
  answer named, within 2 s, once, and for an `at` answer only after the button
@@ -35,7 +38,7 @@ Description: Tell one trusted client which window the person points at, and show
  Built for Yantrik OS's Y Anywhere (design/y-anywhere-2026-11-22.md).
 Author: Yantrik OS <dev@yantrikos.com>
 Forwarded: not-yet
-Last-Update: 2026-11-23
+Last-Update: 2026-11-30
 ---
 --- labwc-0.8.3.orig/include/config/rcxml.h
 +++ labwc-0.8.3/include/config/rcxml.h
@@ -93,7 +96,7 @@ Last-Update: 2026-11-23
  	bool tearing_hint;
 --- labwc-0.8.3.orig/include/window-locator.h
 +++ labwc-0.8.3/include/window-locator.h
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,43 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_WINDOW_LOCATOR_H
 +#define LABWC_WINDOW_LOCATOR_H
@@ -114,7 +117,16 @@ Last-Update: 2026-11-23
 +void window_locator_init(struct server *server);
 +void window_locator_finish(struct server *server);
 +
-+/* action.c: YantrikLocate (Super+Y) ran: `focused` may be answered for a moment, once */
++/*
++ * keyboard.c brackets every keybind's actions with these. The locate key counts only when the
++ * keybind was matched on a keyboard that is not virtual (`physical`): from a menu, a mousebind,
++ * a window rule or a virtual keyboard, window_locator_arm refuses and logs.
++ */
++void window_locator_key_begin(bool physical);
++void window_locator_key_end(void);
++
++/* action.c: YantrikLocate (Super+Y) ran: `focused` may be answered for a moment, once. Only
++ * from a keybind on a physical keyboard (above); otherwise refused and logged. */
 +void window_locator_arm(struct server *server);
 +
 +/*
@@ -140,7 +152,7 @@ Last-Update: 2026-11-23
  server_protos_src = []
 --- labwc-0.8.3.orig/protocols/yantrik-window-locator-unstable-v1.xml
 +++ labwc-0.8.3/protocols/yantrik-window-locator-unstable-v1.xml
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,210 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="yantrik_window_locator_unstable_v1">
 +  <copyright>
@@ -177,9 +189,12 @@ Last-Update: 2026-11-23
 +    The compositor offers this global only to the client it launched itself
 +    as the locator, and starts that client only when its own configuration
 +    and the client's program are the system's (root's) alone. That client's
-+    connection is not offered the compositor's input-faking, window-list,
-+    screen-capture, clipboard or session-lock protocols, so what it learns
-+    about windows comes through this protocol's rules. It checks the
++    own connection is offered only the few globals it needs to draw its own
++    surfaces (compositor, shared memory, seat, output, layer shell, window
++    base, viewporter) and this one. Anything else the compositor offers,
++    now or in a later version (input-faking, window-list, screen-capture,
++    clipboard, session-lock), is closed to it, so what it learns about
++    windows comes through this protocol's rules. It checks the
 +    person's gesture itself. It sends nothing unasked: every event answers a
 +    request, or (armed) the person's locate key, so the client never learns
 +    about a window the person did not point at. Nothing is answered while
@@ -188,7 +203,10 @@ Last-Update: 2026-11-23
 +    The gesture checks hold the launched client to the person's action. They
 +    are not a boundary against other programs running as the person, which
 +    can synthesize input through the compositor's virtual keyboard and
-+    pointer.
++    pointer. The locate key is the exception it enforces: YantrikLocate
++    arms only when it ran from a keybind matched on a keyboard that is not
++    virtual. From a menu, a mousebind, a window rule or a virtual keyboard
++    it is refused and logged, and nothing is sent.
 +
 +    Warning! The protocol described in this file is experimental and
 +    backward incompatible changes may be made.
@@ -336,7 +354,9 @@ Last-Update: 2026-11-23
 +    <event name="armed">
 +      <description summary="the person pressed the locate key">
 +        The person ran the compositor's locate action (YantrikLocate, bound
-+        to a key such as Super+Y). A focused request is answered with the
++        to a key such as Super+Y) from a keybind on a physical keyboard.
++        The action from anywhere else (a menu, a mousebind, a window rule, a
++        virtual keyboard) is refused and logged, and sends nothing. A focused request is answered with the
 +        active window within the next two seconds, once. Not sent while the
 +        session is locked.
 +      </description>
@@ -431,6 +451,54 @@ Last-Update: 2026-11-23
  	zfree(rc.font_activewindow.name);
  	zfree(rc.font_inactivewindow.name);
  	zfree(rc.font_menuheader.name);
+--- labwc-0.8.3.orig/src/input/keyboard.c	2026-11-30 08:22:22.286078281 +0000
++++ labwc-0.8.3/src/input/keyboard.c	2026-11-30 08:22:22.293756714 +0000
+@@ -17,6 +17,7 @@
+ #include "osd.h"
+ #include "regions.h"
+ #include "view.h"
++#include "window-locator.h"
+ #include "workspaces.h"
+ 
+ enum lab_key_handled {
+@@ -41,6 +42,8 @@
+ static bool should_cancel_cycling_on_next_key_release;
+ 
+ static struct keybind *cur_keybind;
++/* Whether cur_keybind was matched on a physical (not virtual) keyboard */
++static bool cur_keybind_physical;
+ 
+ /* Called on --reconfigure to prevent segfault when handling release keybinds */
+ void
+@@ -514,7 +517,10 @@
+ 				cur_keybind = NULL;
+ 				return true;
+ 			}
++			/* a release on another keyboard than the press does not make it physical */
++			window_locator_key_begin(cur_keybind_physical && !keyboard->is_virtual);
+ 			actions_run(NULL, server, &cur_keybind->actions, NULL);
++			window_locator_key_end();
+ 			return true;
+ 		} else {
+ 			return handle_key_release(server, event->keycode);
+@@ -549,6 +555,7 @@
+ 	 * Handle compositor keybinds
+ 	 */
+ 	cur_keybind = match_keybinding(server, &keyinfo, keyboard->is_virtual);
++	cur_keybind_physical = !keyboard->is_virtual;
+ 	if (cur_keybind && (!locked || cur_keybind->allow_when_locked)) {
+ 		/*
+ 		 * Update key-state before action_run() because the action
+@@ -557,7 +564,9 @@
+ 		 */
+ 		key_state_store_pressed_key_as_bound(event->keycode);
+ 		if (!cur_keybind->on_release) {
++			window_locator_key_begin(!keyboard->is_virtual);
+ 			actions_run(NULL, server, &cur_keybind->actions, NULL);
++			window_locator_key_end();
+ 		}
+ 		return true;
+ 	}
 --- labwc-0.8.3.orig/src/launch-client.c
 +++ labwc-0.8.3/src/launch-client.c
 @@ -24,28 +24,49 @@
@@ -559,9 +627,9 @@ Last-Update: 2026-11-23
  #if HAVE_XWAYLAND
  	xwayland_server_finish(server);
  #endif
---- labwc-0.8.3.orig/src/window-locator.c
-+++ labwc-0.8.3/src/window-locator.c
-@@ -0,0 +1,792 @@
+--- labwc-0.8.3.orig/src/window-locator.c	1970-01-01 00:00:00.000000000 +0000
++++ labwc-0.8.3/src/window-locator.c	2026-11-30 08:22:22.292627484 +0000
+@@ -0,0 +1,834 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The window locator (zyantrik_window_locator_v1): which window is at a point, which has
@@ -575,7 +643,9 @@ Last-Update: 2026-11-23
 + * (scene-capture.c), never what overlaps it. On top of those:
 + *
 + *  - the person's gesture is checked here, not left to the client: `focused` is answered only
-+ *    within ARM_MS after the YantrikLocate action ran (Super+Y), once; `at` only while a
++ *    within ARM_MS after the YantrikLocate action ran from a keybind on a physical keyboard
++ *    (Super+Y; a menu, mousebind, window rule or virtual keyboard is refused and logged),
++ *    once; `at` only while a
 + *    pointer button pressed on the client's own surface is held and the point is within
 + *    NEAR_CURSOR_PX of the cursor (the drag that began on the Y);
 + *  - every event answers a request or the person's YantrikLocate, so the client never learns
@@ -584,14 +654,17 @@ Last-Update: 2026-11-23
 + *    CAPTURE_AFTER_LOCATE_MS of it, once per answer, and, for an `at` answer, only after the
 + *    button is released (the drop), so it inherits the gesture;
 + *  - windows whose app id is on <yantrik private=""> are named without their title and
-+ *    never pictured, and the locator does not start without that list;
++ *    never pictured, and the locator does not start without that list; a window with no app
++ *    id at all (the shell's own window declares none) is private too, because nothing on the
++ *    list can name it;
 + *  - the locator starts only when every rc.xml labwc read was root's and writable by no one
 + *    else (checked on the file as it was opened, in rcxml_read), and the command is one
 + *    absolute path to a program that is root's alone, re-checked at every launch; it runs
 + *    with a short list of environment variables, not labwc's whole environment;
-+ *  - the locator's own connection is not offered labwc's input-faking, window-list, capture,
-+ *    clipboard or lock protocols, so it cannot fake a gesture or learn about windows another
-+ *    way;
++ *  - the locator's own connection is offered only the globals on an allow list (see
++ *    window_locator_global_allowed), not everything but a deny list: a protocol labwc gains
++ *    later (capture, input, window list) is closed to it until someone adds it there with a
++ *    written reason, so it cannot fake a gesture or learn about windows another way;
 + *  - at most LOCATES_PER_SECOND answers and CAPTURES_PER_SECOND pictures a second.
 + *
 + * What this does not do: labwc offers virtual pointer and keyboard (and screencopy) to every
@@ -854,7 +927,9 @@ Last-Update: 2026-11-23
 +{
 +	const char *app_id = view_get_string_prop(view, "app_id");
 +	if (!app_id || !*app_id) {
-+		return false;
++		/* Fail closed: a window that names no app can match no entry, and the shell's own
++		 * window, which takes the sign-in, vault and approval secrets, is one */
++		return true;
 +	}
 +	for (gchar **p = l->private_app_ids; *p; p++) {
 +		if (**p && !strcmp(*p, app_id)) {
@@ -1306,11 +1381,38 @@ Last-Update: 2026-11-23
 +	free(l);
 +}
 +
++/* True only for the length of a keybind's actions that was matched on a physical keyboard */
++static bool key_from_physical_keyboard;
++
++void
++window_locator_key_begin(bool physical)
++{
++	key_from_physical_keyboard = physical;
++}
++
++void
++window_locator_key_end(void)
++{
++	key_from_physical_keyboard = false;
++}
++
 +void
 +window_locator_arm(struct server *server)
 +{
 +	struct window_locator *l = server->window_locator;
 +	if (!l || locked(l)) {
++		return;
++	}
++	if (!key_from_physical_keyboard) {
++		/* a menu, a mousebind, a window rule or a virtual keyboard: not the person's keypress.
++		 * Logged at most once a second, so a held virtual key cannot flood the log. */
++		static uint64_t last_refusal_ms;
++		uint64_t t = now_ms();
++		if (last_refusal_ms == 0 || t - last_refusal_ms >= 1000) {
++			last_refusal_ms = t;
++			wlr_log(WLR_ERROR, "window locator: YantrikLocate refused: it did not come from a "
++				"keybind on a physical keyboard");
++		}
 +		return;
 +	}
 +	l->armed = true;
@@ -1333,24 +1435,32 @@ Last-Update: 2026-11-23
 +	}
 +	if (l->client && client == l->client) {
 +		/*
-+		 * The locator's own connection gets none of the protocols that would let it fake a
-+		 * gesture (virtual input, input method), list or raise windows (foreign toplevel),
-+		 * take pictures another way (screencopy, dmabuf export), read the clipboard (data
-+		 * control) or lock the session: what it learns comes through the locator's rules.
++		 * The locator's own connection is offered only these, and nothing labwc offers now
++		 * or gains later: virtual input, input method, foreign toplevel, screencopy, dmabuf
++		 * export, data control, session lock, output power and the rest stay closed, so what
++		 * it learns about windows comes through the locator's rules. To add a global, write
++		 * the reason here and in the README, and have it reviewed as a capture capability.
++		 *
++		 *  - wl_compositor, wl_shm: its own surfaces, drawn into shared memory (no GPU, no
++		 *    dmabuf);
++		 *  - wl_seat: keyboard (Escape, the question) and pointer (the bubble's buttons) for
++		 *    its own surfaces only. A seat gives a client no input aimed at another client;
++		 *  - wl_output: where its surfaces go and at what scale;
++		 *  - zwlr_layer_shell_v1: the seed and the bubble are layer surfaces;
++		 *  - wp_viewporter: so a bubble drawn at one size can be shown at another. Slint's
++		 *    software renderer in yantrik-switcher uses it.
 +		 */
-+		static const char *const withheld[] = {
-+			"zwlr_virtual_pointer_manager_v1", "zwp_virtual_keyboard_manager_v1",
-+			"zwp_input_method_manager_v2", "zwlr_foreign_toplevel_manager_v1",
-+			"ext_foreign_toplevel_list_v1", "zwlr_screencopy_manager_v1",
-+			"zwlr_export_dmabuf_manager_v1", "zwlr_data_control_manager_v1",
-+			"ext_session_lock_manager_v1",
++		static const char *const allowed[] = {
++			"wl_compositor", "wl_shm", "wl_seat", "wl_output", "zwlr_layer_shell_v1",
++			"wp_viewporter",
 +		};
 +		const char *name = wl_global_get_interface(global)->name;
-+		for (size_t i = 0; i < sizeof(withheld) / sizeof(withheld[0]); i++) {
-+			if (!strcmp(name, withheld[i])) {
-+				return false;
++		for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
++			if (!strcmp(name, allowed[i])) {
++				return true;
 +			}
 +		}
++		return false;
 +	}
 +	return true;
 +}
