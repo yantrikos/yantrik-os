@@ -51,6 +51,7 @@ L4  crates/yantrik-ui
 L4  crates/yantrik-ui-slint
 L4  crates/yantrik-lock
 L4  crates/yantrik-switcher
+L4  crates/yantrik-y
 # L5 Minds: the built-in companion and what only it uses.
 L5  crates/yantrik-companion
 L5  crates/yantrik-companion-core

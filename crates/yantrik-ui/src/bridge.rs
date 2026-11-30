@@ -429,6 +429,17 @@ impl CompanionHandle {
     /// turn that panicked comes back as [`AskError::Failed`] carrying the failure text, for
     /// the same reason: `Ok` from here is always a model's words.
     pub fn ask(&self, prompt: String, timeout: std::time::Duration) -> Result<String, AskError> {
+        self.ask_streaming(prompt, timeout, |_| {})
+    }
+
+    /// [`ask`](Self::ask), telling `progress` the answer so far each time it grows or is replaced.
+    /// The same turn and the same rules: `Ok` is always a model's words.
+    pub fn ask_streaming(
+        &self,
+        prompt: String,
+        timeout: std::time::Duration,
+        mut progress: impl FnMut(&str),
+    ) -> Result<String, AskError> {
         let (token_tx, token_rx) = crossbeam_channel::unbounded();
         // The worker sends whether a model produced the turn just before the end-of-turn
         // sentinel, so by the time the stream above is over this signal has arrived.
@@ -463,6 +474,7 @@ impl CompanionHandle {
                     } else {
                         answer.push_str(&token);
                     }
+                    progress(&answer);
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                     return Err(AskError::Failed("companion timed out".to_string()))

@@ -47,6 +47,7 @@ members = [
     "crates/yantrik-lock",
     # Alt+Tab drawn as a stack in time; labwc owns the session (#867, packaging/labwc).
     "crates/yantrik-switcher",
+    "crates/yantrik-y",
     "crates/yantrik-mind-view-title",
     # The one way out for the mind account: a CONNECT proxy by the person's policy.
     "crates/yantrik-address-place",
