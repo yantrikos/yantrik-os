@@ -186,6 +186,12 @@ struct App {
 }
 
 fn main() {
+    // Not dumpable: another process of the same user cannot read this one's memory (it holds
+    // screen pictures) or open its descriptors through /proc, and it leaves no core behind.
+    // SAFETY: prctl with PR_SET_DUMPABLE takes plain integers and touches no memory of ours.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
     scrub_environment();
     fonts::prepare();
     let windows: [Rc<MinimalSoftwareWindow>; 3] =
@@ -288,7 +294,6 @@ fn main() {
             .is_err()
         {
             // labwc went away: so do we. It launches a new one when it needs one.
-            fonts::drop_config();
             std::process::exit(0);
         }
     }

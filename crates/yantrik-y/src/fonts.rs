@@ -1,52 +1,18 @@
-//! The fonts: a fontconfig configuration of ours, and a check that it finds something.
+//! The fonts: a fontconfig configuration the release ships, and a check that it finds something.
 //!
-//! fontconfig reads nothing of the person's: no `HOME`, no user configuration, no `<include>`.
-//! It is told the system's font directory (root-owned) and the directory of the faces the OS
-//! bundles, and keeps its cache in `XDG_RUNTIME_DIR`. fontique (under Slint) unwraps when
-//! fontconfig matches nothing, so before Slint starts [`prepare`] asks it the same question, and a
-//! configuration that matches nothing is dropped for fontconfig's own default; nothing here panics.
+//! fontconfig reads nothing of the person's: no `HOME`, no user configuration, no `<include>`, and
+//! no file or cache directory of theirs. [`prepare`] points `FONTCONFIG_FILE` at the root-owned
+//! file the release bundle carries, and only after checking it is root-owned and closed to group
+//! and others (and so is its directory). fontique (under Slint) unwraps when fontconfig matches
+//! nothing, so before Slint starts [`prepare`] asks it the same question, and a configuration that
+//! matches nothing is dropped for fontconfig's own default; nothing here panics.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::info;
 
-/// The system's fonts: root-owned, never under `HOME`.
-const SYSTEM_FONTS: &str = "/usr/share/fonts";
-
-/// The configuration file's name in `XDG_RUNTIME_DIR`.
-const FILE_NAME: &str = "yantrik-y-fonts.conf";
-
-/// The configuration file, to remove at exit.
-static FONT_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// The bundle's own faces: `share/fonts` next to the `bin` this program runs from
-/// (`/opt/yantrik/share/fonts`), when it exists.
-fn bundled_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.parent()?.join("share/fonts");
-    dir.is_dir().then_some(dir)
-}
-
-fn escape(p: &Path) -> String {
-    p.to_string_lossy()
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-/// The configuration text: font directories and a cache under `runtime`. No `<include>`.
-pub fn config_text(system: &Path, bundled: Option<&Path>, runtime: &Path) -> String {
-    let mut text = String::from("<?xml version=\"1.0\"?>\n<fontconfig>\n");
-    text.push_str(&format!("<dir>{}</dir>\n", escape(system)));
-    if let Some(b) = bundled {
-        text.push_str(&format!("<dir>{}</dir>\n", escape(b)));
-    }
-    text.push_str(&format!(
-        "<cachedir>{}</cachedir>\n</fontconfig>\n",
-        escape(&runtime.join("yantrik-y-fontcache"))
-    ));
-    text
-}
+/// Where the release script (`deploy/yantrik-os/build-release.sh`) installs the configuration.
+pub const CONFIG_FILE: &str = "/opt/yantrik/share/yantrik-y/fonts.conf";
 
 /// Whether fontique, reading the configuration now in the environment, finds a default face.
 /// A panic inside it (it unwraps when nothing matches) counts as "no".
@@ -69,49 +35,32 @@ pub fn default_matches() -> bool {
     found
 }
 
-/// Write `text` as a 0600 file of ours at `path` and read it back, by path, the way fontconfig will.
-fn write_private(path: &Path, text: &str) -> bool {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let _ = std::fs::remove_file(path);
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .and_then(|mut f| f.write_all(text.as_bytes()));
-    written.is_ok() && std::fs::read_to_string(path).is_ok_and(|t| t == text)
+/// Whether `file` may be handed to fontconfig: root-owned, not writable by group or others, in a
+/// directory that is the same. `owner` is 0 outside tests.
+pub fn trusted(file: &Path, owner: u32) -> Result<(), String> {
+    crate::shell::check_owned_file(file, owner)
 }
 
-/// Give fontconfig its configuration, then check it matches a font. Called once, before Slint
-/// starts and while there is one thread. Logs what it did; never panics.
+/// Give fontconfig the shipped configuration, then check it matches a font. Called once, before
+/// Slint starts and while there is one thread. Logs what it did; never panics.
 pub fn prepare() {
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
-        info(format_args!(
-            "fontconfig: no runtime directory, its default configuration may load"
-        ));
-        return;
-    };
-    let path = runtime.join(FILE_NAME);
-    let text = config_text(Path::new(SYSTEM_FONTS), bundled_dir().as_deref(), &runtime);
-    if write_private(&path, &text) {
-        // Safety: single-threaded at this point.
-        unsafe { std::env::set_var("FONTCONFIG_FILE", &path) };
-        FONT_FILE.set(path.clone()).ok();
-        if default_matches() {
-            info(format_args!("fontconfig: own configuration in place"));
-            return;
+    match trusted(Path::new(CONFIG_FILE), 0) {
+        Ok(()) => {
+            // Safety: single-threaded at this point.
+            unsafe { std::env::set_var("FONTCONFIG_FILE", CONFIG_FILE) };
+            if default_matches() {
+                info(format_args!("fontconfig: shipped configuration in place"));
+                return;
+            }
+            info(format_args!(
+                "fontconfig: shipped configuration matches no font, using its default"
+            ));
+            // Safety: as above.
+            unsafe { std::env::remove_var("FONTCONFIG_FILE") };
         }
-        info(format_args!(
-            "fontconfig: own configuration matches no font, using its default"
-        ));
-        // Safety: as above.
-        unsafe { std::env::remove_var("FONTCONFIG_FILE") };
-    } else {
-        info(format_args!(
-            "fontconfig: could not write its configuration, the default may load"
-        ));
+        Err(why) => info(format_args!(
+            "fontconfig: shipped configuration refused ({why}), using its default"
+        )),
     }
     if !default_matches() {
         info(format_args!(
@@ -120,35 +69,88 @@ pub fn prepare() {
     }
 }
 
-/// Remove the configuration file at exit (a start that finds an old one replaces it).
-pub fn drop_config() {
-    if let Some(p) = FONT_FILE.get() {
-        let _ = std::fs::remove_file(p);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn config_names_a_system_dir_and_a_cache_in_the_runtime_dir() {
-        let t = config_text(
-            Path::new("/usr/share/fonts"),
-            Some(Path::new("/opt/yantrik/share/fonts")),
-            Path::new("/run/user/1000"),
-        );
+    fn the_configuration_path_is_not_the_persons() {
+        assert!(Path::new(CONFIG_FILE).starts_with("/opt/yantrik/"));
+        for var in ["XDG_RUNTIME_DIR", "HOME"] {
+            if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty() && v != "/") {
+                assert!(!Path::new(CONFIG_FILE).starts_with(&v), "under {var}");
+            }
+        }
+        assert!(!CONFIG_FILE.contains("/run/user") && !CONFIG_FILE.contains("/home"));
+    }
+
+    /// The text the release script writes, read from the script itself.
+    fn shipped_text() -> String {
+        let script = include_str!("../../../deploy/yantrik-os/build-release.sh");
+        let start = script
+            .find("<fontconfig>")
+            .expect("the script writes a fontconfig");
+        let end = script[start..].find("</fontconfig>").unwrap() + start + "</fontconfig>".len();
+        script[start..end].to_string()
+    }
+
+    #[test]
+    fn the_shipped_configuration_names_root_owned_places_only() {
+        let t = shipped_text();
         assert!(t.contains("<dir>/usr/share/fonts</dir>"), "{t}");
         assert!(t.contains("<dir>/opt/yantrik/share/fonts</dir>"), "{t}");
         assert!(
-            t.contains("<cachedir>/run/user/1000/yantrik-y-fontcache</cachedir>"),
+            t.contains("<cachedir>/var/cache/fontconfig</cachedir>"),
             "{t}"
         );
-        assert!(!t.contains("<include") && !t.contains("/home") && !t.contains(".cache"));
-        // Every <dir> is outside HOME.
-        for line in t.lines().filter(|l| l.starts_with("<dir>")) {
-            assert!(!line.contains("/home/") && !line.contains("~"), "{line}");
+        assert!(!t.contains("<include"), "{t}");
+        for line in t
+            .lines()
+            .filter(|l| l.contains("<dir>") || l.contains("<cachedir>"))
+        {
+            assert!(
+                !line.contains("/run/user")
+                    && !line.contains("/home")
+                    && !line.contains("~")
+                    && !line.contains("XDG")
+                    && !line.contains("$"),
+                "{line}"
+            );
         }
+        // No cache under the runtime directory, whatever it is.
+        if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| v.len() > 1) {
+            let rt = rt.to_string_lossy().into_owned();
+            for line in t.lines().filter(|l| l.contains("<cachedir>")) {
+                assert!(!line.contains(&rt), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_root_owned_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("yantrik-y-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.join("fonts.conf");
+        std::fs::write(&file, "<fontconfig/>").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let me = unsafe { libc::geteuid() };
+        assert!(
+            trusted(&file, me).is_ok(),
+            "owned and closed passes for its owner"
+        );
+        assert!(trusted(&file, me + 1).is_err(), "not the owner's: refused");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(trusted(&file, me).is_err(), "writable by others: refused");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(
+            trusted(&file, me).is_err(),
+            "its directory writable by group: refused"
+        );
+        assert!(trusted(Path::new("relative/fonts.conf"), me).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

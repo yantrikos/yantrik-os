@@ -106,15 +106,23 @@ fn layer_name(l: Layer) -> &'static str {
     }
 }
 
+/// The width of the dock's Show-desktop strip (`desk` in `grounded_dock.slint`), which is
+/// `Theme.dock-desk-strip` in `yantrik-design-tokens/slint/theme.slint`. A Rust copy: the tokens
+/// are Slint-only. The seed must not cover it.
+pub const DESK_STRIP: i32 = 12;
+
 /// The seed: the very bottom-right corner. On the overlay layer, because the shell's desktop is
 /// kept always on top and labwc draws that above the top layer; exclusive zone -1 so it ignores
 /// other surfaces' zones and sits flush with the edge.
+///
+/// Its right margin is the dock's Show-desktop strip, so the seed sits just left of it and that
+/// corner stays clickable.
 pub fn seed_placement(size: u32) -> Placement {
     Placement {
         namespace: "yantrik-y-seed",
         layer: Layer::Overlay,
         anchor: Anchor::BOTTOM | Anchor::RIGHT,
-        margin: (0, 0, 0, 0),
+        margin: (0, DESK_STRIP, 0, 0),
         size: (size, size),
         keyboard: KeyboardInteractivity::None,
         zone: -1,
@@ -122,13 +130,17 @@ pub fn seed_placement(size: u32) -> Placement {
     }
 }
 
-/// The grey line, above the seed. Overlay for the same reason as the seed.
+/// How far the grey line is from the bottom edge.
+pub const LINE_BOTTOM: i32 = 10;
+
+/// The grey line, left of the seed and inside the bottom dock band (64 px), below the floor of the
+/// approval cards. Overlay for the same reason as the seed.
 pub fn line_placement(size: (u32, u32), seed: u32) -> Placement {
     Placement {
         namespace: "yantrik-y-line",
         layer: Layer::Overlay,
         anchor: Anchor::BOTTOM | Anchor::RIGHT,
-        margin: (0, 12, seed as i32 + 8, 0),
+        margin: (0, DESK_STRIP + seed as i32 + 8, LINE_BOTTOM, 0),
         size,
         keyboard: KeyboardInteractivity::None,
         zone: 0,
@@ -265,10 +277,35 @@ mod tests {
         let seed = seed_placement(64);
         assert_eq!(seed.layer, Layer::Overlay);
         assert_eq!(seed.zone, -1);
-        assert_eq!(seed.margin, (0, 0, 0, 0));
+        assert_eq!(
+            seed.margin,
+            (0, DESK_STRIP, 0, 0),
+            "just left of Show desktop"
+        );
         let line = line_placement((200, 40), 64);
         assert_eq!(line.layer, Layer::Overlay);
         assert_eq!(line.zone, 0);
+    }
+
+    #[test]
+    fn the_line_sits_in_the_bottom_band_left_of_the_seed() {
+        let (seed_size, line_size, h, w) = (64i32, (300u32, 44u32), 768i32, 1280i32);
+        let seed = seed_placement(seed_size as u32);
+        let line = line_placement(line_size, seed_size as u32);
+        let top_edge = h - line.margin.2 - line_size.1 as i32;
+        assert!(
+            top_edge >= h - 64,
+            "line top {top_edge} is above the bottom 64 px"
+        );
+        assert!(line.margin.2 >= 0);
+        // Right edge of the line is left of the seed's left edge; both fit on a 1280 output.
+        let seed_left = w - seed.margin.1 - seed_size;
+        let line_right = w - line.margin.1;
+        assert!(line_right <= seed_left, "{line_right} vs {seed_left}");
+        assert!(line_right - line_size.0 as i32 >= 0);
+        // The seed leaves the Show-desktop strip free, and is still flush with the bottom.
+        assert_eq!(seed.margin.1, DESK_STRIP);
+        assert_eq!(seed.margin.2, 0);
     }
 
     #[test]

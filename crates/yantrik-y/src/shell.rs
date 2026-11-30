@@ -42,6 +42,24 @@ fn check_dir(dir: &Path, uid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// A file (not a link) owned by `uid` and not writable by group or others, in a directory that is
+/// too. The same rule as [`check_dir`], for a file the bundle ships (`uid` 0).
+pub fn check_owned_file(file: &Path, uid: u32) -> Result<(), String> {
+    if !file.is_absolute() {
+        return Err("not an absolute path".into());
+    }
+    let meta = std::fs::symlink_metadata(file).map_err(|e| format!("cannot be read ({e})"))?;
+    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        return Err("not a closed file of the owner".into());
+    }
+    let dir = file.parent().ok_or("no directory")?;
+    let dm = std::fs::symlink_metadata(dir).map_err(|e| format!("directory ({e})"))?;
+    if !dm.is_dir() || dm.uid() != uid || dm.mode() & 0o022 != 0 {
+        return Err("its directory is not closed to others".into());
+    }
+    Ok(())
+}
+
 /// Premultiplied ARGB8888 (B, G, R, A in memory) as straight RGBA, row by row.
 pub fn to_rgba(p: &Picture) -> Option<Vec<u8>> {
     let (w, h, stride) = (p.width as usize, p.height as usize, p.stride as usize);
