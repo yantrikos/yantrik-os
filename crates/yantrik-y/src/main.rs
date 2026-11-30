@@ -68,6 +68,7 @@ slint::include_modules!();
 mod app;
 mod ask;
 mod flow;
+mod fonts;
 mod handlers;
 mod locator;
 mod output;
@@ -116,56 +117,6 @@ fn scrub_environment() {
             // Safety: single-threaded at this point; nothing else reads the environment yet.
             unsafe { std::env::remove_var(&name) };
         }
-    }
-}
-
-/// What fontconfig is told to read: no directories, no cache. The faces are bundled in the theme
-/// and handed to Slint from memory, so no font is looked for anywhere, the person's folder included.
-const FONT_CONFIG: &str =
-    "<?xml version=\"1.0\"?>\n<fontconfig>\n<cachedir>/nonexistent</cachedir>\n</fontconfig>\n";
-
-/// Give fontconfig that configuration as a 0600 file of ours in `XDG_RUNTIME_DIR` (a memory file
-/// does not work: fontconfig resolves `/proc/self/fd/N` to `/memfd:...`, which it cannot open).
-/// Nothing is read from `HOME`, `XDG_CONFIG_HOME` or the like: the environment was cut already.
-/// Called once, before Slint starts; logs one line when the file cannot be made or read back.
-fn own_font_config() {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) else {
-        info(format_args!(
-            "fontconfig: no runtime directory, its default configuration may load"
-        ));
-        return;
-    };
-    let path = dir.join("yantrik-y-fonts.conf");
-    let _ = std::fs::remove_file(&path);
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&path)
-        .and_then(|mut f| f.write_all(FONT_CONFIG.as_bytes()));
-    // Read back the way fontconfig will, by path: that is the check that it can be opened.
-    if written.is_ok() && std::fs::read_to_string(&path).is_ok_and(|t| t == FONT_CONFIG) {
-        // Safety: single-threaded at this point.
-        unsafe { std::env::set_var("FONTCONFIG_FILE", &path) };
-        FONT_FILE.set(path).ok();
-        info(format_args!("fontconfig: own configuration in place"));
-    } else {
-        info(format_args!(
-            "fontconfig: could not write its configuration, the default may load"
-        ));
-    }
-}
-
-/// The font configuration file, to remove at exit.
-static FONT_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-/// Remove the font configuration file at exit (a start that finds an old one replaces it).
-fn drop_font_config() {
-    if let Some(p) = FONT_FILE.get() {
-        let _ = std::fs::remove_file(p);
     }
 }
 
@@ -239,7 +190,7 @@ struct App {
 
 fn main() {
     scrub_environment();
-    own_font_config();
+    fonts::prepare();
     let windows: [Rc<MinimalSoftwareWindow>; 3] =
         std::array::from_fn(|_| MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
     slint::platform::set_platform(Box::new(panel::Windows(RefCell::new(
@@ -348,7 +299,7 @@ fn main() {
             .is_err()
         {
             // labwc went away: so do we. It launches a new one when it needs one.
-            drop_font_config();
+            fonts::drop_config();
             std::process::exit(0);
         }
     }

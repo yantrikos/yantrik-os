@@ -12225,6 +12225,7 @@ name = "yantrik-y"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "fontique",
  "libc",
  "png",
  "serde_json",

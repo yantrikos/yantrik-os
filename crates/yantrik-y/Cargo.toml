@@ -17,6 +17,8 @@ smithay-client-toolkit = { version = "0.20", default-features = false, features 
 wayland-client = "0.31"
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
+# Asked, before Slint starts, whether fontconfig matches a font (the version Slint already uses).
+fontique = "0.10"
 bitflags = "2"
 libc = "0.2"
 # The picture as a PNG file for the shell, and the shell's own socket and rules.
