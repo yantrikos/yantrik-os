@@ -343,7 +343,7 @@ else:
                             "sys.exit(contracts.probe(%r, %r))" % (tmp, c.SOCKET, c.DB)],
                            user=other.pw_uid, group=other.pw_gid, capture_output=True, text=True, timeout=30, cwd="/")
     check("the Mind's account cannot accept, report, or open the store: every try refused",
-          probe.returncode == 0 and probe.stdout.count("refused") == 3 and "ACCEPTED" not in probe.stdout
+          probe.returncode == 0 and all(f"{t} refused" in probe.stdout for t in ("accept", "report", "store")) and "ACCEPTED" not in probe.stdout
           and "REPORTED" not in probe.stdout and "OPENED" not in probe.stdout,
           probe.stdout + probe.stderr)
     after = sqlite3.connect(c.DB)
@@ -415,6 +415,32 @@ else:
     time.sleep(0.3)
     check("with every person's worker held, the next person is told busy at once; workers come back",
           busy[0] == 1 and "busy" in busy[2] and busy_secs < 2 and run_cli("list")[0] == 0, repr((busy, busy_secs)))
+
+    # A refusal waits for a request that is late, and the late caller still reads it (#1462): the
+    # service answered and closed before the request came, the send hit EPIPE, the answer was lost.
+    hold = []
+    for _ in range(c.WORKERS["person"]):
+        hold.append(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        hold[-1].connect(c.SOCKET)
+    time.sleep(0.3)
+    late = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    late.settimeout(5)
+    late.connect(c.SOCKET)
+    time.sleep(1)
+    late.sendall(json.dumps({"op": "list"}).encode())
+    late.shutdown(socket.SHUT_WR)
+    told = b""
+    try:
+        while chunk := late.recv(4096):
+            told += chunk
+    except OSError as why:
+        told = repr(why).encode()
+    late.close()
+    for h in hold:
+        h.close()
+    time.sleep(0.3)
+    check("a refusal waits for a request that is late, and the late caller still reads it",
+          b"busy" in told and run_cli("list")[0] == 0, repr(told))
 
     # The forging path of the review of #857, for real: a Director, as the Mind's account in the
     # Director's unit, starts a `yos` without -I under the Mind's HOME, where the Mind left a .pth.
