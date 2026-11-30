@@ -66,6 +66,8 @@ mod hold_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
 mod resend_tests;
 #[cfg(test)]
 mod toolcall_tests;
