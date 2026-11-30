@@ -11,14 +11,16 @@ Description: Tell one trusted client which window the person points at, and show
  folder that is too (re-checked at every launch). The command and the list are
  taken once, when labwc starts. The client runs with a short list of
  environment variables, not labwc's whole environment, and its own connection
- is offered only wl_compositor, wl_shm, wl_seat, wl_output, xdg_wm_base,
+ is offered only wl_compositor, wl_shm, wl_seat, wl_output,
  zwlr_layer_shell_v1, wp_viewporter and the locator (an allow list: a protocol
  labwc gains later is closed to it). A window with no app id is private.
  .
  The person's gesture is checked here: `at` is answered with a window only
  while a pointer button pressed on the client's own surface is held at the
  cursor (the drag that began on its mark), and `focused` only within 2 s
- after the new YantrikLocate action (Super+Y), once. A picture, rendered
+ after the new YantrikLocate action (Super+Y), once, and that action counts
+ only when it ran from a keybind on a physical keyboard (not a menu, mousebind,
+ window rule or virtual keyboard: refused and logged). A picture, rendered
  offscreen from that window's own scene subtree (scene-capture.c) into a
  sealed memory file, needs a fresh answer: only the window the most recent
  answer named, within 2 s, once, and for an `at` answer only after the button
@@ -94,7 +96,7 @@ Last-Update: 2026-11-30
  	bool tearing_hint;
 --- labwc-0.8.3.orig/include/window-locator.h
 +++ labwc-0.8.3/include/window-locator.h
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,43 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_WINDOW_LOCATOR_H
 +#define LABWC_WINDOW_LOCATOR_H
@@ -115,7 +117,16 @@ Last-Update: 2026-11-30
 +void window_locator_init(struct server *server);
 +void window_locator_finish(struct server *server);
 +
-+/* action.c: YantrikLocate (Super+Y) ran: `focused` may be answered for a moment, once */
++/*
++ * keyboard.c brackets every keybind's actions with these. The locate key counts only when the
++ * keybind was matched on a keyboard that is not virtual (`physical`): from a menu, a mousebind,
++ * a window rule or a virtual keyboard, window_locator_arm refuses and logs.
++ */
++void window_locator_key_begin(bool physical);
++void window_locator_key_end(void);
++
++/* action.c: YantrikLocate (Super+Y) ran: `focused` may be answered for a moment, once. Only
++ * from a keybind on a physical keyboard (above); otherwise refused and logged. */
 +void window_locator_arm(struct server *server);
 +
 +/*
@@ -141,7 +152,7 @@ Last-Update: 2026-11-30
  server_protos_src = []
 --- labwc-0.8.3.orig/protocols/yantrik-window-locator-unstable-v1.xml
 +++ labwc-0.8.3/protocols/yantrik-window-locator-unstable-v1.xml
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,210 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="yantrik_window_locator_unstable_v1">
 +  <copyright>
@@ -192,7 +203,10 @@ Last-Update: 2026-11-30
 +    The gesture checks hold the launched client to the person's action. They
 +    are not a boundary against other programs running as the person, which
 +    can synthesize input through the compositor's virtual keyboard and
-+    pointer.
++    pointer. The locate key is the exception it enforces: YantrikLocate
++    arms only when it ran from a keybind matched on a keyboard that is not
++    virtual. From a menu, a mousebind, a window rule or a virtual keyboard
++    it is refused and logged, and nothing is sent.
 +
 +    Warning! The protocol described in this file is experimental and
 +    backward incompatible changes may be made.
@@ -340,7 +354,9 @@ Last-Update: 2026-11-30
 +    <event name="armed">
 +      <description summary="the person pressed the locate key">
 +        The person ran the compositor's locate action (YantrikLocate, bound
-+        to a key such as Super+Y). A focused request is answered with the
++        to a key such as Super+Y) from a keybind on a physical keyboard.
++        The action from anywhere else (a menu, a mousebind, a window rule, a
++        virtual keyboard) is refused and logged, and sends nothing. A focused request is answered with the
 +        active window within the next two seconds, once. Not sent while the
 +        session is locked.
 +      </description>
@@ -565,7 +581,7 @@ Last-Update: 2026-11-30
  #endif
 --- labwc-0.8.3.orig/src/window-locator.c
 +++ labwc-0.8.3/src/window-locator.c
-@@ -0,0 +1,807 @@
+@@ -0,0 +1,828 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The window locator (zyantrik_window_locator_v1): which window is at a point, which has
@@ -579,7 +595,9 @@ Last-Update: 2026-11-30
 + * (scene-capture.c), never what overlaps it. On top of those:
 + *
 + *  - the person's gesture is checked here, not left to the client: `focused` is answered only
-+ *    within ARM_MS after the YantrikLocate action ran (Super+Y), once; `at` only while a
++ *    within ARM_MS after the YantrikLocate action ran from a keybind on a physical keyboard
++ *    (Super+Y; a menu, mousebind, window rule or virtual keyboard is refused and logged),
++ *    once; `at` only while a
 + *    pointer button pressed on the client's own surface is held and the point is within
 + *    NEAR_CURSOR_PX of the cursor (the drag that began on the Y);
 + *  - every event answers a request or the person's YantrikLocate, so the client never learns
@@ -1315,11 +1333,32 @@ Last-Update: 2026-11-30
 +	free(l);
 +}
 +
++/* True only for the length of a keybind's actions that was matched on a physical keyboard */
++static bool key_from_physical_keyboard;
++
++void
++window_locator_key_begin(bool physical)
++{
++	key_from_physical_keyboard = physical;
++}
++
++void
++window_locator_key_end(void)
++{
++	key_from_physical_keyboard = false;
++}
++
 +void
 +window_locator_arm(struct server *server)
 +{
 +	struct window_locator *l = server->window_locator;
 +	if (!l || locked(l)) {
++		return;
++	}
++	if (!key_from_physical_keyboard) {
++		/* a menu, a mousebind, a window rule or a virtual keyboard: not the person's keypress */
++		wlr_log(WLR_ERROR, "window locator: YantrikLocate refused: it did not come from a "
++			"keybind on a physical keyboard");
 +		return;
 +	}
 +	l->armed = true;
@@ -1354,14 +1393,12 @@ Last-Update: 2026-11-30
 +		 *    its own surfaces only. A seat gives a client no input aimed at another client;
 +		 *  - wl_output: where its surfaces go and at what scale;
 +		 *  - zwlr_layer_shell_v1: the seed and the bubble are layer surfaces;
-+		 *  - xdg_wm_base: the one standard way to be a window, so a client built on it
-+		 *    still starts. It lists nothing and captures nothing;
-+		 *  - wp_viewporter: so a bubble drawn at one size can be shown at another. Slint's
++				 *  - wp_viewporter: so a bubble drawn at one size can be shown at another. Slint's
 +		 *    software renderer in yantrik-switcher uses it.
 +		 */
 +		static const char *const allowed[] = {
 +			"wl_compositor", "wl_shm", "wl_seat", "wl_output", "zwlr_layer_shell_v1",
-+			"xdg_wm_base", "wp_viewporter",
++			"wp_viewporter",
 +		};
 +		const char *name = wl_global_get_interface(global)->name;
 +		for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
@@ -1373,3 +1410,33 @@ Last-Update: 2026-11-30
 +	}
 +	return true;
 +}
+--- labwc-0.8.3.orig/src/input/keyboard.c
++++ labwc-0.8.3/src/input/keyboard.c
+@@ -17,6 +17,7 @@
+ #include "osd.h"
+ #include "regions.h"
+ #include "view.h"
++#include "window-locator.h"
+ #include "workspaces.h"
+ 
+ enum lab_key_handled {
+@@ -514,7 +515,9 @@
+ 				cur_keybind = NULL;
+ 				return true;
+ 			}
++			window_locator_key_begin(!keyboard->is_virtual);
+ 			actions_run(NULL, server, &cur_keybind->actions, NULL);
++			window_locator_key_end();
+ 			return true;
+ 		} else {
+ 			return handle_key_release(server, event->keycode);
+@@ -557,7 +560,9 @@
+ 		 */
+ 		key_state_store_pressed_key_as_bound(event->keycode);
+ 		if (!cur_keybind->on_release) {
++			window_locator_key_begin(!keyboard->is_virtual);
+ 			actions_run(NULL, server, &cur_keybind->actions, NULL);
++			window_locator_key_end();
+ 		}
+ 		return true;
+ 	}

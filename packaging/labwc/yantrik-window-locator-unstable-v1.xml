@@ -48,7 +48,10 @@
     The gesture checks hold the launched client to the person's action. They
     are not a boundary against other programs running as the person, which
     can synthesize input through the compositor's virtual keyboard and
-    pointer.
+    pointer. The locate key is the exception it enforces: YantrikLocate
+    arms only when it ran from a keybind matched on a keyboard that is not
+    virtual. From a menu, a mousebind, a window rule or a virtual keyboard
+    it is refused and logged, and nothing is sent.
 
     Warning! The protocol described in this file is experimental and
     backward incompatible changes may be made.
@@ -196,7 +199,9 @@
     <event name="armed">
       <description summary="the person pressed the locate key">
         The person ran the compositor's locate action (YantrikLocate, bound
-        to a key such as Super+Y). A focused request is answered with the
+        to a key such as Super+Y) from a keybind on a physical keyboard.
+        The action from anywhere else (a menu, a mousebind, a window rule, a
+        virtual keyboard) is refused and logged, and sends nothing. A focused request is answered with the
         active window within the next two seconds, once. Not sent while the
         session is locked.
       </description>

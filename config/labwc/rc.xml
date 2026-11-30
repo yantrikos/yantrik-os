@@ -87,12 +87,34 @@
       lxpolkit                    the polkit agent that asks for the password (config/labwc/autostart:36,
                                   deploy/yantrik-os/cloud-init/user-data.yaml:121).
       polkit-gnome-authentication-agent-1, polkit-mate-authentication-agent-1,
-      gcr-prompter, pinentry, pinentry-gtk-2, pinentry-gtk, pinentry-gnome3, pinentry-qt,
-      pinentry-qt4, pinentry-curses, ssh-askpass, x11-ssh-askpass, lxqt-openssh-askpass
+      gcr-prompter, org.gnome.keyring.SystemPrompter, org.gnome.keyring.PrivatePrompter,
+      pinentry, pinentry-gtk-2, pinentry-gtk, pinentry-gnome3, pinentry-qt, pinentry-qt4,
+      x11-ssh-askpass, lxqt-openssh-askpass
                                   the other polkit, gpg and ssh prompts a package the person installs can
                                   bring. Not shipped by this OS today; listed so none shows up unlisted.
+                                  A GTK app on Wayland reports its GApplication id when it has one:
+                                  gcr-prompter (which also draws pinentry-gnome3's prompt) uses
+                                  org.gnome.keyring.SystemPrompter and org.gnome.keyring.PrivatePrompter
+                                  (gcr's prompter service names), so both forms are listed; the
+                                  XWayland form is the WM_CLASS instance. Not yet confirmed on the VM:
+                                  note the real ids of lxpolkit and any prompt kept there (labwc logs
+                                  the app id on a refused capture). Left out: pinentry-curses and
+                                  terminal ssh-askpass, which draw in a terminal and have no window of
+                                  their own: the terminal that shows them is a window of its own
+                                  that this list does not cover (not a secret-taking app of this OS).
+      yantrik-email               the standalone Email app, a framework app (framework_apps.rs; its app id
+                                  is set by boot::name_windows, frameworks/yantrik-app/src/runner.rs). It
+                                  wraps the shared EmailClient, which shows EmailAccountSetup with the
+                                  account password field (email_account_setup.slint:404, email.slint:263).
+      labwc                       Mind View's window (the "Mind View" rule below, identifier="labwc": the
+                                  nested compositor's app id). It composites a Mind's whole nested session,
+                                  which can include sign-in or Wi-Fi prompts the outer list cannot see
+                                  inside, so the whole window is private (decided, #1460 review). The
+                                  doors' nested compositors report the same id.
+      A test (crates/yantrik-ipc-contracts framework_apps.rs, private_list_tests) fails when a framework
+      app marked `takes_secret` is missing here.
   -->
-  <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 pinentry-curses ssh-askpass x11-ssh-askpass lxqt-openssh-askpass" />
+  <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager yantrik-email labwc lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter org.gnome.keyring.SystemPrompter org.gnome.keyring.PrivatePrompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 x11-ssh-askpass lxqt-openssh-askpass" />
 
   <!--
     Keep the shell's own furniture visible.
@@ -294,9 +316,13 @@
         <command>/opt/yantrik/bin/yos act shell lock</command>
       </action>
     </keybind>
-    <!-- Not `yos`: the compositor's own action, so only the person's keypress can start it. It tells yantrik-y
-         the key was pressed and lets it look at the window in front, once, within 2 s. A Mind calling the
-         control surface cannot produce that (#849, #1459). A stock labwc does nothing with it. -->
+    <!-- Not `yos`: the compositor's own action. It tells yantrik-y the key was pressed and lets it look
+         at the window in front, once, within 2 s. The patched labwc runs it only when it came from a keybind
+         matched on a keyboard that is not virtual; from a menu, a mousebind, a window rule or a virtual
+         keyboard it is refused and logged. So a Mind calling the control surface (`yos`) cannot produce it
+         (#849, #1459). It is not a boundary against code running as the person: a virtual keyboard is refused here, but
+         the person's own code has screencopy already (#414, #476). A stock labwc does nothing
+         with it. -->
     <!-- @help group="Shell" text="Ask Y about the window in front" -->
     <keybind key="W-y">
       <action name="YantrikLocate" />
