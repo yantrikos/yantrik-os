@@ -53,6 +53,8 @@ pub struct Ask {
     pub app: String,
     pub title: String,
     pub picture: Option<Picture>,
+    /// How it was asked; the shell writes it in its audit line.
+    pub gesture: crate::flow::Gesture,
     pub dir: PathBuf,
 }
 
@@ -82,6 +84,7 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
             &ask.app,
             &ask.title,
             written.as_ref().map(|(p, h)| (p.as_path(), h.as_str())),
+            ask.gesture,
         ) {
             Ok(turn) => turn,
             Err(why) => {

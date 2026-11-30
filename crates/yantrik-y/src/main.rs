@@ -6,6 +6,10 @@
 //! Nothing on the control surface can press that key: this program offers no way to look at a
 //! window except the person's own keypress, and a Mind calling the shell cannot make one.
 //!
+//! The Y can also be dragged onto a window (phase 3, `drag.rs`, `gesture.rs`): the seed is pressed,
+//! a transparent overlay of ours is up for as long as the button is held, and the drop takes the
+//! same path as the key.
+//!
 //! What it draws are three small surfaces of its own, never inside another program's window:
 //! the seed (the Y at rest in the bottom-right corner), one grey line, and the bubble anchored to
 //! the window it is about. It never calls a model: the question and the picture go to the shell
@@ -64,17 +68,23 @@ slint::include_modules!();
 
 mod app;
 mod ask;
+mod drag;
 mod flow;
 mod fonts;
+mod gesture;
 mod handlers;
 mod locator;
+mod markdown;
+mod motion;
 mod output;
 mod panel;
+mod picture;
 mod shell;
 
 use flow::{CaptureFailure, Flow, Located, Picture, Step};
 use locator::zyantrik_window_locator_v1::{self as zl, ZyantrikWindowLocatorV1};
 use panel::Panel;
+use picture::read_picture;
 
 /// The environment this program keeps. Everything else is removed before anything is loaded.
 const KEEP: &[&str] = &[
@@ -142,6 +152,8 @@ struct Bubble {
     located: Located,
     /// In memory for this bubble only: written to a file when a question goes, never kept on disk.
     picture: Option<Picture>,
+    /// How the person asked.
+    gesture: flow::Gesture,
     typed: String,
     answer: String,
     note: String,
@@ -173,7 +185,19 @@ struct App {
     last_input: Instant,
     /// The bubble's one idle timer, while a bubble is open.
     idle_timer: Option<RegistrationToken>,
-    windows: [Rc<MinimalSoftwareWindow>; 3],
+    /// The drag: its overlay while the button is held, and what it has asked.
+    drag: drag::Held<Panel>,
+    drag_gen: u64,
+    drag_cursor: (i32, i32),
+    geo: gesture::DragGeo,
+    /// The output the seed is on, once the compositor has said.
+    seed_output: Option<wl_output::WlOutput>,
+    landing: Option<gesture::Landing>,
+    land_gen: u64,
+    /// The seed, the line, the bubble, the drag's overlay and the landing.
+    windows: [Rc<MinimalSoftwareWindow>; 5],
+    drag_view: DragView,
+    land_view: LandView,
     /// Kept alive: its window is the seed's.
     _seed_view: SeedView,
     line_view: NoticeView,
@@ -200,7 +224,7 @@ fn main() {
     }
     scrub_environment();
     fonts::prepare();
-    let windows: [Rc<MinimalSoftwareWindow>; 3] =
+    let windows: [Rc<MinimalSoftwareWindow>; 5] =
         std::array::from_fn(|_| MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
     slint::platform::set_platform(Box::new(panel::Windows(RefCell::new(
         windows.iter().cloned().collect(),
@@ -210,7 +234,15 @@ fn main() {
     let seed_view = SeedView::new().expect("the seed");
     let line_view = NoticeView::new().expect("the line");
     let bubble_view = BubbleView::new().expect("the bubble");
-    for shown in [seed_view.show(), line_view.show(), bubble_view.show()] {
+    let drag_view = DragView::new().expect("the drag's overlay");
+    let land_view = LandView::new().expect("the landing");
+    for shown in [
+        seed_view.show(),
+        line_view.show(),
+        bubble_view.show(),
+        drag_view.show(),
+        land_view.show(),
+    ] {
         shown.ok();
     }
 
@@ -270,7 +302,16 @@ fn main() {
         line: None,
         line_gen: 0,
         bubble: None,
+        drag: drag::Held::default(),
+        drag_gen: 0,
+        drag_cursor: (0, 0),
+        geo: Default::default(),
+        seed_output: None,
+        landing: None,
+        land_gen: 0,
         windows: windows.clone(),
+        drag_view,
+        land_view,
         _seed_view: seed_view,
         line_view,
         bubble_view,

@@ -134,7 +134,9 @@ pub fn seed_placement(size: u32) -> Placement {
 pub const LINE_BOTTOM: i32 = 10;
 
 /// The grey line, left of the seed and inside the bottom dock band (64 px), below the floor of the
-/// approval cards. Overlay for the same reason as the seed.
+/// approval cards. Overlay for the same reason as the seed. The zone is -1, like the seed's: with
+/// 0 the dock's own zone pushes the line up by the dock's height, and its margins would no longer
+/// count from the screen's edge.
 pub fn line_placement(size: (u32, u32), seed: u32) -> Placement {
     Placement {
         namespace: "yantrik-y-line",
@@ -143,7 +145,39 @@ pub fn line_placement(size: (u32, u32), seed: u32) -> Placement {
         margin: (0, DESK_STRIP + seed as i32 + 8, LINE_BOTTOM, 0),
         size,
         keyboard: KeyboardInteractivity::None,
-        zone: 0,
+        zone: -1,
+        takes_pointer: false,
+    }
+}
+
+/// The drag's overlay: the whole output, transparent, on the overlay layer so it is over everything
+/// the person drags across. It never takes the keyboard (an approval card keeps it), ignores other
+/// surfaces' zones (-1: it covers the dock too), and exists only while the button is held.
+pub fn drag_placement() -> Placement {
+    Placement {
+        namespace: "yantrik-y-drag",
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+        margin: (0, 0, 0, 0),
+        size: (0, 0),
+        keyboard: KeyboardInteractivity::None,
+        zone: -1,
+        takes_pointer: true,
+    }
+}
+
+/// The landing: a small surface that carries the Y to where it lands, for 420 ms. It takes no
+/// pointer and no keyboard, so nothing under it is covered, and it is gone when it has landed.
+/// `top` and `left` are output-relative (the surface is anchored to the top-left, zone -1).
+pub fn landing_placement(top: i32, left: i32) -> Placement {
+    Placement {
+        namespace: "yantrik-y-land",
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin: (top, 0, 0, left),
+        size: (crate::motion::LAND, crate::motion::LAND),
+        keyboard: KeyboardInteractivity::None,
+        zone: -1,
         takes_pointer: false,
     }
 }
@@ -197,6 +231,11 @@ impl Panel {
             namespace: p.namespace,
             layer_name: layer_name(p.layer),
         }
+    }
+
+    /// Move a surface anchored top-left to `top`, `left` (output-relative); the next draw commits it.
+    pub fn move_to(&self, top: i32, left: i32) {
+        self.layer.set_margin(top, 0, 0, left);
     }
 
     /// Draw the window as it is now and put it on the surface.
@@ -284,8 +323,60 @@ mod tests {
         );
         let line = line_placement((200, 40), 64);
         assert_eq!(line.layer, Layer::Overlay);
-        assert_eq!(line.zone, 0);
+        assert_eq!(line.zone, -1, "the dock's zone must not push the line up");
     }
+
+    /// Where a bottom-anchored surface's top edge ends up on an output `h` tall when another
+    /// surface (the dock) claims `dock` pixels at the bottom. A zone of 0 or more keeps clear of
+    /// other surfaces' zones (the compositor shrinks its area); -1 ignores them and counts its
+    /// margins from the screen's edge.
+    fn top_edge(h: i32, p: &Placement, dock: i32) -> i32 {
+        let floor = if p.zone >= 0 { h - dock } else { h };
+        floor - p.margin.2 - p.size.1 as i32
+    }
+
+    #[test]
+    fn the_line_is_inside_the_bottom_band_whatever_the_dock_claims() {
+        let (h, dock) = (768, 64);
+        let line = line_placement(LINE_SIZE, 64);
+        let top = top_edge(h, &line, dock);
+        assert_eq!(top, h - LINE_BOTTOM - LINE_SIZE.1 as i32);
+        assert!(
+            top >= h - 64,
+            "line top {top} is above the bottom 64 px band"
+        );
+        // The mistake this guards against: with zone 0 the dock pushes it up by its own height
+        // (the 541 machine test saw H-118).
+        let mut pushed = line_placement(LINE_SIZE, 64);
+        pushed.zone = 0;
+        assert_eq!(top_edge(h, &pushed, dock), h - 118);
+        // The seed, flush with the bottom, is where its margin says whatever the dock claims.
+        let seed = seed_placement(64);
+        assert_eq!(top_edge(h, &seed, dock), h - 64);
+        // Both surfaces ignore zones, so neither is placed by anything but its own margins.
+        assert!(line.zone < 0 && seed.zone < 0);
+    }
+
+    #[test]
+    fn the_drag_overlay_covers_the_output_and_takes_no_keyboard() {
+        let d = drag_placement();
+        assert_eq!(d.layer, Layer::Overlay);
+        assert_eq!(d.zone, -1);
+        assert_eq!(d.keyboard, KeyboardInteractivity::None);
+        assert_eq!(d.anchor, Anchor::all());
+        assert_eq!(d.size, (0, 0), "stretched to the output");
+        assert_eq!(d.margin, (0, 0, 0, 0));
+        assert!(d.takes_pointer);
+        let l = landing_placement(10, 20);
+        assert!(
+            !l.takes_pointer,
+            "the landing never covers what is under it"
+        );
+        assert_eq!(l.keyboard, KeyboardInteractivity::None);
+        assert_eq!(l.margin, (10, 0, 0, 20));
+    }
+
+    const LINE_SIZE: (u32, u32) = (300, 44);
 
     #[test]
     fn the_line_sits_in_the_bottom_band_left_of_the_seed() {

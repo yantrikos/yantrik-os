@@ -200,3 +200,15 @@ fn the_audit_names_the_helper_as_a_reporter_not_the_person() {
     let ask = &code[code.find("fn ask(").unwrap()..];
     assert!(ask.find("bound(").unwrap() < ask.find("audit(&app").unwrap(), "hash checked before the audit");
 }
+
+#[test]
+fn the_audit_line_says_drag_for_a_drop_and_the_key_for_anything_else() {
+    assert_eq!(gesture_of("drag"), "drag");
+    assert_eq!(gesture_of("Super+Y"), "Super+Y");
+    // The helper is a reporter: a word it made up is not written into the audit line.
+    for other in ["", "tap", "DRAG", "drag; rm"] {
+        assert_eq!(gesture_of(other), "Super+Y", "{other:?}");
+    }
+    let code = include_str!("control_ask_window.rs");
+    assert!(code.contains("\"gesture\": gesture,"), "the audit line carries the gesture");
+}
