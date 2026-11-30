@@ -113,7 +113,8 @@ fn scrub_environment() {
 
 /// What fontconfig is told to read: no directories, no cache. The faces are bundled in the theme
 /// and handed to Slint from memory, so no font is looked for anywhere, the person's folder included.
-const FONT_CONFIG: &str = "<?xml version=\"1.0\"?>\n<fontconfig>\n<cachedir>/nonexistent</cachedir>\n</fontconfig>\n";
+const FONT_CONFIG: &str =
+    "<?xml version=\"1.0\"?>\n<fontconfig>\n<cachedir>/nonexistent</cachedir>\n</fontconfig>\n";
 
 /// Give fontconfig that configuration, as a memory file of this process: nothing is written to disk
 /// and nothing is read from `HOME`, `XDG_*` or `/etc/fonts`. Called once, before Slint starts.
