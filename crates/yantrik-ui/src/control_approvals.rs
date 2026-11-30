@@ -1805,7 +1805,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let args: Vec<slint::SharedString> = others.iter().map(draw).collect();
     let command = cmd_at.map(|i| draw(&card.args[i])).unwrap_or_default();
     let target = approval_wording::visible(&card.target);
-    let explained = approval_wording::visible(&card.explained);
+    let explained = approval_wording::visible_sentence(&card.explained);
     let summary = approval_wording::visible(&card.summary);
     crate::ApprovalRequest {
         // What the machine established, first, and the name the caller gave itself, under it
