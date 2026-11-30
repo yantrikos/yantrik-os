@@ -326,7 +326,7 @@ jobs:
         run: bash deploy/yantrik-os/yantrik-update-verify-selftest.sh
 
       - name: The update server's publish path
-        run: python3 deploy/yantrik-os/server/publish_selftest.py
+        run: python3 deploy/yantrik-os/server/publish_selftest.py && python3 deploy/yantrik-os/server/report_selftest.py
 
       # `yos` is what every one of those MCP tools actually runs, and it had a whole command
       # that could not work: perception is registered "on demand" and nothing anywhere supplied
