@@ -296,7 +296,6 @@ pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurfa
         )
         .action(
             Action::new(READ, "Y Anywhere: the answer to an ask_about_window turn so far. Answers only the installed yantrik-y")
-                .risk("safe")
                 .arg(Param::text("turn").describe("The turn ask_about_window began")),
             |args| {
                 caller_ok()?;
