@@ -321,7 +321,8 @@
          matched on a keyboard that is not virtual; from a menu, a mousebind, a window rule or a virtual
          keyboard it is refused and logged. So a Mind calling the control surface (`yos`) cannot produce it
          (#849, #1459). It is not a boundary against code running as the person: a virtual keyboard is refused here, but
-         the person's own code has screencopy already (#414, #476). A stock labwc does nothing
+         a uinput device would count as physical (on this OS /dev/uinput is root-only, mode 0600, so the desktop
+         user, though in the `input` group, cannot make one), and the person's own code has screencopy already (#414, #476). A stock labwc does nothing
          with it. -->
     <!-- @help group="Shell" text="Ask Y about the window in front" -->
     <keybind key="W-y">

@@ -19,7 +19,7 @@ BINARY="$(apt-cache policy labwc | sed -n 's/^ *Candidate: //p')"
 # Raised by one whenever debian-patches/ changes, so a machine with the last build installs the
 # new one (the updater installs a version it does not have). It still sorts below any later
 # Debian build: 0.8.3-1yantrik4 < 0.8.3-1+deb13u1.
-REVISION=5
+REVISION=6
 # Our patches, in the order debian-patches/series gives (the locator builds on the switcher's
 # shared launch and capture code). Every .patch there must be listed exactly once, so a patch is
 # never left out of a build, or applied twice, without failing it.
@@ -66,7 +66,9 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '  * Locator (1yantrik4): its own connection is offered only an allow list of globals,\n'
   printf '    and a window with no app id counts as private (yantrikos/yantrik-os#1459).\n'
   printf '  * Locator (1yantrik5): YantrikLocate counts only from a keybind on a physical\n'
-  printf '    keyboard; xdg_wm_base is no longer offered to the locator client.\n\n'
+  printf '    keyboard; xdg_wm_base is no longer offered to the locator client.\n'
+  printf '  * Locator (1yantrik6): a keybind released on another keyboard keeps the physical\n'
+  printf '    flag of the keyboard that pressed it; refusals are logged at most once a second.\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"
   cat debian/changelog
 } > debian/changelog.new
