@@ -12,7 +12,7 @@ Debian's labwc 0.8.3-1 with two patches:
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (14 files, ~1,300 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik5_amd64.deb` (`REVISION` in the script; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik7_amd64.deb` (`REVISION` in the script, now 7; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
@@ -41,14 +41,14 @@ Both were moved out of the first patch unchanged when the locator came; every ot
 - Its own connection is offered only an allow list (`window_locator_global_allowed`), not everything but a deny list, so a protocol labwc gains later is closed to it until someone adds it with a written reason. The list, each with its reason in the code: `wl_compositor`, `wl_shm` (its own surfaces, in shared memory), `wl_seat` (keys and pointer for its own surfaces), `wl_output`, `zwlr_layer_shell_v1` (the seed and the bubble), `wp_viewporter` (what `yantrik-switcher` uses), and the locator. Not offered, among others: `xdg_wm_base` (no part of the design needs it; it would let the client map ordinary windows), virtual pointer or keyboard, input method, foreign toplevel (either), screencopy, dmabuf export, data control, session lock, `wl_data_device_manager`, `wp_fractional_scale_manager_v1`, `wp_cursor_shape_manager_v1`: it cannot fake a gesture, list or raise windows, or take a picture another way.
 - A window with **no app id** is private (fail closed): nothing on the list can name it. The shell's own window (title "Yantrik OS") declares none, and it carries the sign-in, vault and approval secrets.
 - The person's gesture is checked here, not left to the client:
-  - `at(x, y)` is answered with a window only while a pointer button is held that was pressed on one of the client's own surfaces (the drag begun on the Y; a button held in another app does not count) and the point is within 8 px of the cursor;
+  - `at(x, y)` is answered with a window only while a pointer button is held that was pressed on one of the client's own surfaces (the drag begun on the Y; a button held in another app does not count), the press came from a physical pointer, and the point is within 8 px of the cursor. Every pointer made through `zwlr_virtual_pointer_v1` is marked `input->is_virtual` (`new_virtual_pointer`, `seat.c`), `cursor_button` tells the locator whether the pressing device was physical (`window_locator_press_begin/end`), and `cursor_process_button_press` records it (`window_locator_press_note`: the first button down starts the drag; a later virtual press makes the whole drag not physical). A touch or tablet press counts as physical: labwc turns it into the same pointer press (`cursor_emulate_button`, the tablet tip handler) and makes no virtual touch or tablet device. A drag begun with a virtual pointer is answered `none` (`no_gesture`) and logged at most once a second (`window locator: at refused: the drag did not begin on a physical pointer`);
   - `focused()` only within 2 s after the `YantrikLocate` action ran (bound to Super+Y), once; the action also sends the client `armed`. The action counts only when it ran from a keybind matched on a keyboard that is not virtual (`keyboard->is_virtual`, via `window_locator_key_begin/end` around `actions_run` in `keyboard.c`); from a menu, a mousebind, a window rule or a virtual keyboard it is refused and nothing is sent (the refusal is logged at most once a second). A keybind released on another keyboard counts only if it was also matched on a physical one (`cur_keybind_physical`). A uinput device would count as physical; on this OS `/dev/uinput` is root-only (0600), so the desktop user cannot make one;
   - otherwise the answer is `none` (`no_gesture`).
 - `at` names the topmost window drawn at the point (decorations and popups count) on the workspace the person is on. The client's own surfaces are looked through, so its drag overlay does not hide the window under it. Anything else drawn on top there (another client's panel, dock, popup or overlay, even one that lets clicks through; a menu; the lock screen) answers `none`.
 - `capture(id, max_w, max_h)`: a picture of the window (16..2048 a side, never larger than the window), only of the window the most recent answer named, within 2 s, once per answer, and for an `at` answer only after the button is released (the drop; `still_dragging` before), so it inherits the gesture. Every picture, and every refused picture of a private window, is logged by labwc (app id with control characters replaced, size, no title), at the level it writes by default.
 - A window whose app id is on `private` is named with an empty title and the `private` flag, and never pictured.
 - At most 120 answers and 2 pictures in each one-second window. Nothing is answered while the session is locked, and `YantrikLocate` does nothing then.
-- What it is not: labwc offers virtual pointer and keyboard (and screencopy) to every other client outside a security context, so another program running as the person can still synthesize both gestures for the locator. The gesture rule holds the launched client to the person's action; it is not a boundary against code running as the person (#414, #476). And all of it assumes labwc itself was started from root's files (`yantrik-session` with `-C /etc/yantrik/labwc`): a labwc started from the person's own profile runs whatever that profile says.
+- What it is not: both gestures are enforced against labwc's virtual keyboard and pointer, but labwc still offers screencopy to every other client outside a security context, and anything below labwc (a uinput device, root-only here) is physical to it. The gesture rule holds the launched client to the person's action; it is not a boundary against code running as the person (#414, #476). And all of it assumes labwc itself was started from root's files (`yantrik-session` with `-C /etc/yantrik/labwc`): a labwc started from the person's own profile runs whatever that profile says.
 
 ## Tested
 
@@ -102,6 +102,16 @@ Two `foot` windows, A (red) mostly under B (blue). These ran before the gesture 
 - The launched locator is offered none of the nine withheld protocols, and cannot move the pointer; a client started by hand is offered all nine.
 - A second client's virtual pointer presses on the locator's overlay and holds: `at` names the window, `capture` is refused (`still_dragging`); after the release, the same answer gives the picture. A press begun on a window: `no_gesture`.
 - A refused picture of the private window is in labwc's log (`refused a picture of private window 1 (app_id probe-p)`), as is each picture.
+
+### Locator, 1yantrik7: the drag must come from a physical pointer (#1466)
+
+Not run on a machine yet: wlroots 0.18 was not reachable where this was written, so labwc was not compiled there (CI's `build-deb.sh` builds it). The patch applies to labwc 0.8.3 after the switcher patch with no fuzz. How to check on a VM (nested labwc, or QEMU with a real pointer):
+
+- virtual press: start the probe, then `move X Y`, `press`, `at X Y` (X Y on the window): the probe logs `none no_gesture`, and labwc's log has one `at refused: the drag did not begin on a physical pointer` line (not more than one a second); `release`;
+- physical press: `overlay on`, press the real pointer on the overlay and hold it over a window, then `at X Y`: the probe logs the window; after the release, `no_gesture`;
+- mixed: hold a virtual `press` first, then click the real pointer on the overlay while still holding: still `no_gesture`.
+
+Rounds 2 to 4 above used `press` on the virtual pointer to hold the button; with this revision that gives `no_gesture`, so those `at` checks need the real pointer.
 
 ## Not done yet
 
