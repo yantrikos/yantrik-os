@@ -18,8 +18,8 @@ BINARY="$(apt-cache policy labwc | sed -n 's/^ *Candidate: //p')"
 [ -n "$BINARY" ] && [ "$BINARY" != "(none)" ] || { echo "no labwc in this system's apt sources" >&2; exit 1; }
 # Raised by one whenever debian-patches/ changes, so a machine with the last build installs the
 # new one (the updater installs a version it does not have). It still sorts below any later
-# Debian build: 0.8.3-1yantrik3 < 0.8.3-1+deb13u1.
-REVISION=3
+# Debian build: 0.8.3-1yantrik4 < 0.8.3-1+deb13u1.
+REVISION=4
 # Our patches, in the order debian-patches/series gives (the locator builds on the switcher's
 # shared launch and capture code). Every .patch there must be listed exactly once, so a patch is
 # never left out of a build, or applied twice, without failing it.
@@ -62,7 +62,9 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '    for Yantrik OS Alt+Tab (yantrikos/yantrik-os#872).\n'
   printf '  * Add a window locator (zyantrik_window_locator_v1) for Yantrik OS Y Anywhere:\n'
   printf '    which window is at a point or focused, and a picture of it, for one\n'
-  printf '    launched client.\n\n'
+  printf '    launched client.\n'
+  printf '  * Locator (1yantrik4): its own connection is offered only an allow list of globals,\n'
+  printf '    and a window with no app id counts as private (yantrikos/yantrik-os#1459).\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"
   cat debian/changelog
 } > debian/changelog.new

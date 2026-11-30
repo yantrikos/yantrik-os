@@ -12,7 +12,7 @@ Debian's labwc 0.8.3-1 with two patches:
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (13 files, ~1,300 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik3_amd64.deb` (`REVISION` in the script; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik4_amd64.deb` (`REVISION` in the script; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
@@ -38,7 +38,8 @@ Both were moved out of the first patch unchanged when the locator came; every ot
   - the command is one absolute path, with no arguments, to a program that is root's alone in a folder that is root's alone (links followed: the real file and folder are checked), and it is checked again at every launch;
   - `private` names at least one app id (fail closed: a locator with no private list does not start).
 - The client is started with a short list of variables (`HOME`, `USER`, `LOGNAME`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `DBUS_SESSION_BUS_ADDRESS`, a fixed `PATH`), not labwc's whole environment, which can come from files the person writes.
-- Its connection is not offered virtual pointer or keyboard, input method, foreign toplevel (either), screencopy, dmabuf export, data control or session lock: it cannot fake a gesture, list or raise windows, or take a picture another way.
+- Its own connection is offered only an allow list (`window_locator_global_allowed`), not everything but a deny list, so a protocol labwc gains later is closed to it until someone adds it with a written reason. The list, each with its reason in the code: `wl_compositor`, `wl_shm` (its own surfaces, in shared memory), `wl_seat` (keys and pointer for its own surfaces), `wl_output`, `zwlr_layer_shell_v1` (the seed and the bubble), `xdg_wm_base` (the standard window base; lists and captures nothing), `wp_viewporter` (what `yantrik-switcher` uses), and the locator. Not offered, among others: virtual pointer or keyboard, input method, foreign toplevel (either), screencopy, dmabuf export, data control, session lock, `wl_data_device_manager`, `wp_fractional_scale_manager_v1`, `wp_cursor_shape_manager_v1`: it cannot fake a gesture, list or raise windows, or take a picture another way.
+- A window with **no app id** is private (fail closed): nothing on the list can name it. The shell's own window (title "Yantrik OS") declares none, and it carries the sign-in, vault and approval secrets.
 - The person's gesture is checked here, not left to the client:
   - `at(x, y)` is answered with a window only while a pointer button is held that was pressed on one of the client's own surfaces (the drag begun on the Y; a button held in another app does not count) and the point is within 8 px of the cursor;
   - `focused()` only within 2 s after the `YantrikLocate` action ran (bound to Super+Y), once; the action also sends the client `armed`;
@@ -104,6 +105,7 @@ Two `foot` windows, A (red) mostly under B (blue). These ran before the gesture 
 
 ## Not done yet
 
-- The locator's client (`yantrik-y`) and, in `config/labwc/rc.xml`, `<yantrik locator="..." private="...">` and `W-y` → `YantrikLocate`: Y Anywhere phase 2. Until then nothing sets `<yantrik locator="">`, so the locator is never started. The `private` list then has to carry the OS's own secret-taking windows (the polkit agent, pinentry, vault unlock, sign-in), and the client has to refuse to locate or capture while private mode is on.
+- The locator's client, `yantrik-y` (Y Anywhere phase 2b, #1459). `config/labwc/rc.xml` now carries `<yantrik locator="/opt/yantrik/bin/yantrik-y" private="...">` (the list, each entry with its source, is the comment above it) and `W-y` → `YantrikLocate`; until `yantrik-y` is installed there, labwc logs that it cannot start the locator and goes on. The client has to refuse to locate or capture while private mode is on.
+- Round 5 (the allow list, the empty-app-id rule, rc.xml) has not been run on a machine: the patch was applied to labwc 0.8.3 and the tree checked, but wlroots 0.18 was not reachable where it was written, so labwc was not compiled there (CI's `build-deb.sh` does it).
 - A machine check of Alt+Tab's hold-and-release commit on a real session (the nested runs could only cancel).
 - Upstreaming: a generic version of the switcher hook is to be proposed to labwc (decided 18 Oct, #849).

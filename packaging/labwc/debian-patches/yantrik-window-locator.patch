@@ -10,9 +10,10 @@ Description: Tell one trusted client which window the person points at, and show
  absolute path, with no arguments, to a program that is root's alone in a
  folder that is too (re-checked at every launch). The command and the list are
  taken once, when labwc starts. The client runs with a short list of
- environment variables, not labwc's whole environment, and its connection is
- not offered the virtual input, input method, foreign toplevel, screencopy,
- dmabuf export, data control or session lock protocols.
+ environment variables, not labwc's whole environment, and its own connection
+ is offered only wl_compositor, wl_shm, wl_seat, wl_output, xdg_wm_base,
+ zwlr_layer_shell_v1, wp_viewporter and the locator (an allow list: a protocol
+ labwc gains later is closed to it). A window with no app id is private.
  .
  The person's gesture is checked here: `at` is answered with a window only
  while a pointer button pressed on the client's own surface is held at the
@@ -35,7 +36,7 @@ Description: Tell one trusted client which window the person points at, and show
  Built for Yantrik OS's Y Anywhere (design/y-anywhere-2026-11-22.md).
 Author: Yantrik OS <dev@yantrikos.com>
 Forwarded: not-yet
-Last-Update: 2026-11-23
+Last-Update: 2026-11-30
 ---
 --- labwc-0.8.3.orig/include/config/rcxml.h
 +++ labwc-0.8.3/include/config/rcxml.h
@@ -140,7 +141,7 @@ Last-Update: 2026-11-23
  server_protos_src = []
 --- labwc-0.8.3.orig/protocols/yantrik-window-locator-unstable-v1.xml
 +++ labwc-0.8.3/protocols/yantrik-window-locator-unstable-v1.xml
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,205 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="yantrik_window_locator_unstable_v1">
 +  <copyright>
@@ -177,9 +178,12 @@ Last-Update: 2026-11-23
 +    The compositor offers this global only to the client it launched itself
 +    as the locator, and starts that client only when its own configuration
 +    and the client's program are the system's (root's) alone. That client's
-+    connection is not offered the compositor's input-faking, window-list,
-+    screen-capture, clipboard or session-lock protocols, so what it learns
-+    about windows comes through this protocol's rules. It checks the
++    own connection is offered only the few globals it needs to draw its own
++    surfaces (compositor, shared memory, seat, output, layer shell, window
++    base, viewporter) and this one. Anything else the compositor offers,
++    now or in a later version (input-faking, window-list, screen-capture,
++    clipboard, session-lock), is closed to it, so what it learns about
++    windows comes through this protocol's rules. It checks the
 +    person's gesture itself. It sends nothing unasked: every event answers a
 +    request, or (armed) the person's locate key, so the client never learns
 +    about a window the person did not point at. Nothing is answered while
@@ -561,7 +565,7 @@ Last-Update: 2026-11-23
  #endif
 --- labwc-0.8.3.orig/src/window-locator.c
 +++ labwc-0.8.3/src/window-locator.c
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,807 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The window locator (zyantrik_window_locator_v1): which window is at a point, which has
@@ -584,14 +588,17 @@ Last-Update: 2026-11-23
 + *    CAPTURE_AFTER_LOCATE_MS of it, once per answer, and, for an `at` answer, only after the
 + *    button is released (the drop), so it inherits the gesture;
 + *  - windows whose app id is on <yantrik private=""> are named without their title and
-+ *    never pictured, and the locator does not start without that list;
++ *    never pictured, and the locator does not start without that list; a window with no app
++ *    id at all (the shell's own window declares none) is private too, because nothing on the
++ *    list can name it;
 + *  - the locator starts only when every rc.xml labwc read was root's and writable by no one
 + *    else (checked on the file as it was opened, in rcxml_read), and the command is one
 + *    absolute path to a program that is root's alone, re-checked at every launch; it runs
 + *    with a short list of environment variables, not labwc's whole environment;
-+ *  - the locator's own connection is not offered labwc's input-faking, window-list, capture,
-+ *    clipboard or lock protocols, so it cannot fake a gesture or learn about windows another
-+ *    way;
++ *  - the locator's own connection is offered only the globals on an allow list (see
++ *    window_locator_global_allowed), not everything but a deny list: a protocol labwc gains
++ *    later (capture, input, window list) is closed to it until someone adds it there with a
++ *    written reason, so it cannot fake a gesture or learn about windows another way;
 + *  - at most LOCATES_PER_SECOND answers and CAPTURES_PER_SECOND pictures a second.
 + *
 + * What this does not do: labwc offers virtual pointer and keyboard (and screencopy) to every
@@ -854,7 +861,9 @@ Last-Update: 2026-11-23
 +{
 +	const char *app_id = view_get_string_prop(view, "app_id");
 +	if (!app_id || !*app_id) {
-+		return false;
++		/* Fail closed: a window that names no app can match no entry, and the shell's own
++		 * window, which takes the sign-in, vault and approval secrets, is one */
++		return true;
 +	}
 +	for (gchar **p = l->private_app_ids; *p; p++) {
 +		if (**p && !strcmp(*p, app_id)) {
@@ -1333,24 +1342,34 @@ Last-Update: 2026-11-23
 +	}
 +	if (l->client && client == l->client) {
 +		/*
-+		 * The locator's own connection gets none of the protocols that would let it fake a
-+		 * gesture (virtual input, input method), list or raise windows (foreign toplevel),
-+		 * take pictures another way (screencopy, dmabuf export), read the clipboard (data
-+		 * control) or lock the session: what it learns comes through the locator's rules.
++		 * The locator's own connection is offered only these, and nothing labwc offers now
++		 * or gains later: virtual input, input method, foreign toplevel, screencopy, dmabuf
++		 * export, data control, session lock, output power and the rest stay closed, so what
++		 * it learns about windows comes through the locator's rules. To add a global, write
++		 * the reason here and in the README, and have it reviewed as a capture capability.
++		 *
++		 *  - wl_compositor, wl_shm: its own surfaces, drawn into shared memory (no GPU, no
++		 *    dmabuf);
++		 *  - wl_seat: keyboard (Escape, the question) and pointer (the bubble's buttons) for
++		 *    its own surfaces only. A seat gives a client no input aimed at another client;
++		 *  - wl_output: where its surfaces go and at what scale;
++		 *  - zwlr_layer_shell_v1: the seed and the bubble are layer surfaces;
++		 *  - xdg_wm_base: the one standard way to be a window, so a client built on it
++		 *    still starts. It lists nothing and captures nothing;
++		 *  - wp_viewporter: so a bubble drawn at one size can be shown at another. Slint's
++		 *    software renderer in yantrik-switcher uses it.
 +		 */
-+		static const char *const withheld[] = {
-+			"zwlr_virtual_pointer_manager_v1", "zwp_virtual_keyboard_manager_v1",
-+			"zwp_input_method_manager_v2", "zwlr_foreign_toplevel_manager_v1",
-+			"ext_foreign_toplevel_list_v1", "zwlr_screencopy_manager_v1",
-+			"zwlr_export_dmabuf_manager_v1", "zwlr_data_control_manager_v1",
-+			"ext_session_lock_manager_v1",
++		static const char *const allowed[] = {
++			"wl_compositor", "wl_shm", "wl_seat", "wl_output", "zwlr_layer_shell_v1",
++			"xdg_wm_base", "wp_viewporter",
 +		};
 +		const char *name = wl_global_get_interface(global)->name;
-+		for (size_t i = 0; i < sizeof(withheld) / sizeof(withheld[0]); i++) {
-+			if (!strcmp(name, withheld[i])) {
-+				return false;
++		for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
++			if (!strcmp(name, allowed[i])) {
++				return true;
 +			}
 +		}
++		return false;
 +	}
 +	return true;
 +}

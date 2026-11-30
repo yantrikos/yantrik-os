@@ -63,6 +63,38 @@
   </windowSwitcher>
 
   <!--
+    Y Anywhere (design/y-anywhere-2026-11-22.md, #1375, #1459): Super+Y asks the Y about the window in
+    front. With Yantrik's labwc build (packaging/labwc), labwc launches yantrik-y itself on a socket
+    of its own and offers it the window locator and a short list of globals, nothing else. It starts
+    only when this file, the program and their folders are root's alone, and only with a private
+    list. A stock labwc ignores the element, so this file is the same for both.
+
+    private: the app ids whose windows are named without a title and never pictured. A window with
+    NO app id is private too (the patch's rule), so the shell's own window needs no entry to be
+    covered, though it has one for the log's sake. Every window of this OS that takes a secret:
+      yantrik-ui                  the shell: sign-in (login.slint:252), the PIN/password lock fallback
+                                  (lock.slint:94), the vault passphrase prompt (intent_lens.slint:1061),
+                                  Settings (settings.slint:2540), first-run and onboarding passwords
+                                  (onboarding_first_run.slint:255, onboarding.slint:1164, onboard_kit.slint:117),
+                                  the mail account password (email_account_setup.slint:404) and the
+                                  approval cards (ApprovalRequest, app.slint). It declares no app id
+                                  (its title is "Yantrik OS"), which the empty-id rule covers.
+      yantrik-lock                the session lock (crates/yantrik-lock). A lock surface is not a window
+                                  the locator can name, and nothing is answered while locked; listed so a
+                                  change to either still finds it private.
+      yantrik-network-manager     the Wi-Fi password dialog (apps/network-manager/ui/network_manager.slint:1370).
+      yantrik-snippet-manager     keeps secrets (apps/snippet-manager/src/store, tests/secrets.rs).
+      lxpolkit                    the polkit agent that asks for the password (config/labwc/autostart:36,
+                                  deploy/yantrik-os/cloud-init/user-data.yaml:121).
+      polkit-gnome-authentication-agent-1, polkit-mate-authentication-agent-1,
+      gcr-prompter, pinentry, pinentry-gtk-2, pinentry-gtk, pinentry-gnome3, pinentry-qt,
+      pinentry-qt4, pinentry-curses, ssh-askpass, x11-ssh-askpass, lxqt-openssh-askpass
+                                  the other polkit, gpg and ssh prompts a package the person installs can
+                                  bring. Not shipped by this OS today; listed so none shows up unlisted.
+  -->
+  <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 pinentry-curses ssh-askpass x11-ssh-askpass lxqt-openssh-askpass" />
+
+  <!--
     Keep the shell's own furniture visible.
 
     The status bar and the dock are drawn by yantrik-ui, which is one ordinary fullscreen window
@@ -261,6 +293,13 @@
       <action name="Execute">
         <command>/opt/yantrik/bin/yos act shell lock</command>
       </action>
+    </keybind>
+    <!-- Not `yos`: the compositor's own action, so only the person's keypress can start it. It tells yantrik-y
+         the key was pressed and lets it look at the window in front, once, within 2 s. A Mind calling the
+         control surface cannot produce that (#849, #1459). A stock labwc does nothing with it. -->
+    <!-- @help group="Shell" text="Ask Y about the window in front" -->
+    <keybind key="W-y">
+      <action name="YantrikLocate" />
     </keybind>
     <!-- @help group="Shell" text="Open Files" -->
     <keybind key="W-e">
