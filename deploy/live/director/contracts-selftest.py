@@ -343,7 +343,8 @@ else:
                             "sys.exit(contracts.probe(%r, %r))" % (tmp, c.SOCKET, c.DB)],
                            user=other.pw_uid, group=other.pw_gid, capture_output=True, text=True, timeout=30, cwd="/")
     check("the Mind's account cannot accept, report, or open the store: every try refused",
-          probe.returncode == 0 and all(f"{t} refused" in probe.stdout for t in ("accept", "report", "store")) and "ACCEPTED" not in probe.stdout
+          probe.returncode == 0 and "accept refused: refused: neither a person" in probe.stdout
+          and "report refused: refused: neither a person" in probe.stdout and "store refused" in probe.stdout and "ACCEPTED" not in probe.stdout
           and "REPORTED" not in probe.stdout and "OPENED" not in probe.stdout,
           probe.stdout + probe.stderr)
     after = sqlite3.connect(c.DB)
@@ -441,6 +442,46 @@ else:
     time.sleep(0.3)
     check("a refusal waits for a request that is late, and the late caller still reads it",
           b"busy" in told and run_cli("list")[0] == 0, repr(told))
+
+    # A refused caller that keeps sending is cut off within the bound, not waited on for ever, and
+    # the people past their workers are told busy again once they are.
+    hold = []
+    for _ in range(c.WORKERS["person"]):
+        hold.append(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        hold[-1].connect(c.SOCKET)
+    time.sleep(0.3)
+    cut = []
+
+    def keep_sending():
+        t1 = time.monotonic()
+        k = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        k.connect(c.SOCKET)
+        try:
+            while time.monotonic() - t1 < c.REQUEST_SECS + 5:
+                k.sendall(b"x" * 512)
+                time.sleep(0.02)
+        except OSError:
+            cut.append(time.monotonic() - t1)
+        k.close()
+
+    senders = [threading.Thread(target=keep_sending) for _ in range(c.REFUSERS)]
+    for t in senders:
+        t.start()
+    for t in senders:
+        t.join()
+    for h in hold:
+        h.close()
+    hold = [socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) for _ in range(c.WORKERS["person"])]
+    for h in hold:
+        h.connect(c.SOCKET)
+    time.sleep(0.3)
+    busy = run_cli("list")
+    for h in hold:
+        h.close()
+    time.sleep(0.3)
+    check("refused callers that keep sending are cut off within the bound, and busy is answered again",
+          len(cut) == c.REFUSERS and max(cut) < c.REQUEST_SECS + 2 and busy[0] == 1 and "busy" in busy[2]
+          and run_cli("list")[0] == 0, repr((cut, busy)))
 
     # The forging path of the review of #857, for real: a Director, as the Mind's account in the
     # Director's unit, starts a `yos` without -I under the Mind's HOME, where the Mind left a .pth.

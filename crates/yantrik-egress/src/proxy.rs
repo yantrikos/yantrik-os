@@ -107,9 +107,9 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore
             continue;
         };
         let proxy = proxy.clone();
+        let refusing = refusing.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(why) = one(&proxy, &mut stream, peer).await {
+            if let Err(why) = one(&proxy, &mut stream, peer, permit, &refusing).await {
                 tracing::debug!(door = proxy.door.name(), %peer, why, "connection ended");
             }
         });
@@ -200,14 +200,20 @@ impl Proxy {
     }
 }
 
-async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<(), &'static str> {
+async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: tokio::sync::OwnedSemaphorePermit, refusing: &Semaphore) -> Result<(), &'static str> {
     // 1. Who, before anything is read: a caller that is not the mind is told so and nothing more.
+    // Its `open` place is given back first and its answer read out under `refusing` alone, so
+    // another account holding refused connections open cannot crowd out the mind's (#1462).
     let local = stream.local_addr().unwrap_or(proxy.local);
     let uid = tokio::task::spawn_blocking(move || crate::peer::uid_of(peer, local)).await.ok().flatten();
     if uid != Some(proxy.serve_uid) {
-        refuse(stream, 403, "this proxy serves the mind account only").await;
+        drop(permit);
+        if let Ok(_turn) = refusing.try_acquire() {
+            refuse(stream, 403, "this proxy serves the mind account only").await;
+        }
         return Err("not the mind");
     }
+    let _permit = permit;
 
     // 2. The head.
     let mut buf = Vec::with_capacity(2048);

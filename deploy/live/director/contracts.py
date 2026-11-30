@@ -604,6 +604,21 @@ def read_all(conn, limit, deadline):
     return b"".join(chunks)
 
 
+def hang_up(conn, deadline):
+    """Read and drop what a refused caller still sends until it hangs up, `deadline` passes or
+    REQUEST_MAX_BYTES have come: a caller that keeps sending is cut off, not waited on."""
+    seen = 0
+    while seen <= REQUEST_MAX_BYTES:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        conn.settimeout(left)
+        chunk = conn.recv(4096)
+        if not chunk:
+            return
+        seen += len(chunk)
+
+
 def answer(conn, actor, pid, db, lock, slots, refusal=None):
     """One request, read, handled and answered by its deadline, on a worker of its own. A refused
     caller (`refusal`) is answered only after its request is read, else our close can beat its
@@ -612,15 +627,17 @@ def answer(conn, actor, pid, db, lock, slots, refusal=None):
         with conn:
             deadline = time.monotonic() + REQUEST_SECS
             raw = read_all(conn, REQUEST_MAX_BYTES, deadline)
-            with lock:
-                reply = {"ok": False, "error": refusal} if refusal else handle(db, actor, raw, peer_pid=pid)
+            if refusal:
+                reply = {"ok": False, "error": refusal}
+            else:
+                with lock:
+                    reply = handle(db, actor, raw, peer_pid=pid)
             # A send's timeout is its whole duration (Python 3.5 and later).
             conn.settimeout(max(0.5, deadline - time.monotonic()))
             conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
             if refusal:
                 conn.shutdown(socket.SHUT_WR)
-                while conn.recv(4096):
-                    conn.settimeout(max(0.01, deadline - time.monotonic()))
+                hang_up(conn, deadline)
     except (OSError, ValueError) as why:
         print(f"request dropped: {why}"[:200], flush=True)
     finally:

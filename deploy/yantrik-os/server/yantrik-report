@@ -186,6 +186,9 @@ def file_report(record, note):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "yantrik-report/1"
+    # A body shorter than its Content-Length is waited for this long, not for ever (the bounded
+    # read is bounded in time too).
+    timeout = 10
 
     def log_message(self, fmt, *args):  # the default logs the address; we log our own lines
         pass

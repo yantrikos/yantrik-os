@@ -439,3 +439,37 @@ async fn a_refusal_waits_for_a_request_that_is_late_and_is_still_read() {
         assert!(String::from_utf8_lossy(&got).starts_with("HTTP/1.1 403"), "{:?}", String::from_utf8_lossy(&got));
     }
 }
+
+/// Another account that holds its refused connections open takes no place the mind needs: the
+/// `open` places are given back before the refusal is read out, and past the refusal limit such a
+/// caller is just closed (#1462).
+#[tokio::test]
+async fn refused_callers_holding_on_do_not_crowd_out_the_mind() {
+    const OPEN: usize = 4;
+    let dir = std::env::temp_dir().join(format!("yantrik-egress-doors-crowd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = Arc::new(Mutex::new(State::load(&dir)));
+    // SAFETY: getuid cannot fail.
+    let me = unsafe { libc::getuid() };
+    let open = Arc::new(tokio::sync::Semaphore::new(OPEN));
+    let net = Arc::new(crate::local::Watch::new(home, crate::local::Watch::FRESH));
+    let mut at = Vec::new();
+    // One door that serves nobody this test is, one that serves it; both share `open`.
+    for serve_uid in [me.wrapping_add(1), me] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        at.push(local);
+        let door = Proxy { state: state.clone(), serve_uid, local, door: Door::Endpoint, net: net.clone(), world: World { names } };
+        tokio::spawn(proxy::serve(listener, Arc::new(door), open.clone()));
+    }
+    // More refused callers than there are refusal places, each saying nothing and not hanging up.
+    let mut held = Vec::new();
+    for _ in 0..proxy::MOST_OPEN + 20 {
+        held.push(TcpStream::connect(at[0]).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(open.available_permits(), OPEN, "refused callers hold no open place");
+    assert_eq!(status(at[1], &connect("nonexistent.invalid:443")).await, 502, "the mind is served, not told the proxy is full");
+    drop(held);
+}
