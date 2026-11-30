@@ -201,6 +201,7 @@ async fn run() -> Result<(), String> {
 
     // Both doors are bound before either serves: a proxy with one door is not started.
     let open = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_OPEN));
+    let refusing = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_REFUSING));
     let net = Arc::new(local::Watch::new(local::addresses, local::Watch::FRESH));
     let mut doors = Vec::new();
     for (addr, door) in [(listen, door::Door::Endpoint), (public_listen, door::Door::Public)] {
@@ -209,7 +210,7 @@ async fn run() -> Result<(), String> {
         doors.push((listener, Arc::new(proxy::Proxy { state: state.clone(), serve_uid, local, door, net: net.clone(), world: proxy::World::REAL })));
     }
     let (public, endpoint) = (doors.pop().ok_or("no public door")?, doors.pop().ok_or("no endpoint door")?);
-    tokio::join!(proxy::serve(endpoint.0, endpoint.1, open.clone()), proxy::serve(public.0, public.1, open));
+    tokio::join!(proxy::serve(endpoint.0, endpoint.1, open.clone(), refusing.clone()), proxy::serve(public.0, public.1, open, refusing));
     Ok(())
 }
 

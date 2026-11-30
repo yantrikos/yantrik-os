@@ -176,8 +176,8 @@ impl Gateway {
         let req = match read {
             Ok(r) => r,
             Err((status, why)) => {
-                let _ = write_json(&mut stream, status, &error_body("bad_request", why));
-                return;
+                let told = write_json(&mut stream, status, &error_body("bad_request", why));
+                return http::hang_up(&mut stream, told.is_ok());
             }
         };
         let _ = stream.set_read_timeout(None);

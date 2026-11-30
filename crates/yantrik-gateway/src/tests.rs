@@ -77,7 +77,7 @@ impl Accounts for Fake {
 
 /// Records what it was sent and answers with `answer`.
 #[derive(Default)]
-struct Echo {
+pub(crate) struct Echo {
     sent: Mutex<Vec<(String, Option<String>, Value)>>,
     answer: Mutex<(u16, String, String)>,
 }
@@ -90,7 +90,7 @@ impl Upstream for Echo {
     }
 }
 
-fn gateway(private_mode: bool) -> (Arc<Gateway>, Arc<Echo>, String, String) {
+pub(crate) fn gateway(private_mode: bool) -> (Arc<Gateway>, Arc<Echo>, String, String) {
     gateway_with(Fake { private_mode, cloud: Sharing::Off, lane: None })
 }
 
@@ -735,7 +735,7 @@ fn a_400_that_names_no_refused_parameter_reaches_the_caller_whole_and_keeps_temp
 
 /// Answers 400 naming the first key it does not know, as OpenAI-compatible servers do, and the
 /// temperature refusal to a body that carries it.
-struct EchoesUnknownKeys(Mutex<usize>);
+pub(crate) struct EchoesUnknownKeys(Mutex<usize>);
 
 impl Upstream for EchoesUnknownKeys {
     fn chat(&self, _base_url: &str, _key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {

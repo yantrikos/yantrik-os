@@ -326,7 +326,7 @@ jobs:
         run: bash deploy/yantrik-os/yantrik-update-verify-selftest.sh
 
       - name: The update server's publish path
-        run: python3 deploy/yantrik-os/server/publish_selftest.py
+        run: python3 deploy/yantrik-os/server/publish_selftest.py && python3 deploy/yantrik-os/server/report_selftest.py
 
       # `yos` is what every one of those MCP tools actually runs, and it had a whole command
       # that could not work: perception is registered "on demand" and nothing anywhere supplied
@@ -349,7 +349,7 @@ jobs:
       # Director or the Mind's account can send accepts one, and revisions and events are never
       # rewritten. Run as root here, it also tries the real service as another account.
       - name: The live Director's contracts are accepted only by a person
-        run: sudo python3 deploy/live/director/contracts-selftest.py
+        run: sudo python3 deploy/live/director/contracts-selftest.py && sudo python3 deploy/live/director/contracts-selftest-refusals.py
 
       # First boot left git with no identity, so `git commit` from a mind, an editor or a
       # harness died with "Please tell me who you are" (#680). This runs the session's

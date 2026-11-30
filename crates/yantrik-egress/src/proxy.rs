@@ -47,6 +47,11 @@ const CONNECT_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15
 pub const IDLE: Duration = Duration::from_secs(600);
 /// The most connections at once.
 pub const MOST_OPEN: usize = 256;
+/// The most refusals being read out at once, for both doors together. The descriptor budget of the
+/// process (`LimitNOFILE=4096` in its unit): up to [`MOST_OPEN`] connections of the mind, each with an
+/// upstream (512), plus 64 refusals here and 32 on the control socket, plus listeners and files, is
+/// well under it; so no account's refused connections can run the process out of descriptors.
+pub const MOST_REFUSING: usize = 64;
 /// What a refusal added to by [`crate::local::Net::assumed`] says opens the destination: a `lan`
 /// rule, which only the endpoint door ever consults, so this is said on that door alone — on the
 /// public one it would send the person to a rule that can never help.
@@ -82,8 +87,9 @@ impl World {
     pub const REAL: World = World { names: system_names };
 }
 
-/// Serve one listener. `open` is shared by both doors: [`MOST_OPEN`] is for the proxy as a whole.
-pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore>) {
+/// Serve one listener. `open` and `refusing` are shared by both doors: [`MOST_OPEN`] and
+/// [`MOST_REFUSING`] are for the proxy as a whole.
+pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore>, refusing: Arc<Semaphore>) {
     loop {
         let (mut stream, peer) = match listener.accept().await {
             Ok(c) => c,
@@ -95,17 +101,48 @@ pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore
             }
         };
         let Ok(permit) = open.clone().try_acquire_owned() else {
-            let _ = reply(&mut stream, 503, "the proxy is at its limit of open connections; try again").await;
+            // Past the limit, a refusal is still read out, on a short-lived task of its own (itself
+            // limited: past that, the connection is just closed).
+            if let Ok(turn) = refusing.clone().try_acquire_owned() {
+                tokio::spawn(async move {
+                    let _turn = turn;
+                    refuse(&mut stream, 503, "the proxy is at its limit of open connections; try again").await;
+                });
+            }
             continue;
         };
         let proxy = proxy.clone();
+        let refusing = refusing.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(why) = one(&proxy, &mut stream, peer).await {
+            if let Err(why) = one(&proxy, &mut stream, peer, permit, &refusing).await {
                 tracing::debug!(door = proxy.door.name(), %peer, why, "connection ended");
             }
         });
     }
+}
+
+/// How long a refused caller has to read the answer and hang up, and how much it may still send
+/// meanwhile: a refusal sent and closed on at once can beat what the caller is still sending (EPIPE,
+/// or a reset that throws the answer away) (#1462).
+const HANG_UP_WAIT: Duration = Duration::from_secs(3);
+const HANG_UP_MOST: usize = 1 << 20;
+
+/// Refuse with `code`, then half-close and read what the caller still sends until it hangs up
+/// (within [`HANG_UP_WAIT`] and [`HANG_UP_MOST`]), so the close never overtakes the answer.
+async fn refuse(stream: &mut TcpStream, code: u16, why: &str) {
+    if reply(stream, code, why).await.is_err() || stream.shutdown().await.is_err() {
+        return;
+    }
+    let _ = tokio::time::timeout(HANG_UP_WAIT, async {
+        let (mut sink, mut seen) = ([0u8; 4096], 0);
+        while let Ok(n @ 1..) = stream.read(&mut sink).await {
+            seen += n;
+            if seen > HANG_UP_MOST {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 async fn reply(stream: &mut TcpStream, code: u16, why: &str) -> std::io::Result<()> {
@@ -168,14 +205,20 @@ impl Proxy {
     }
 }
 
-async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<(), &'static str> {
+async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr, permit: tokio::sync::OwnedSemaphorePermit, refusing: &Semaphore) -> Result<(), &'static str> {
     // 1. Who, before anything is read: a caller that is not the mind is told so and nothing more.
+    // Its `open` place is given back first and its answer read out under `refusing` alone, so
+    // another account holding refused connections open cannot crowd out the mind's (#1462).
     let local = stream.local_addr().unwrap_or(proxy.local);
     let uid = tokio::task::spawn_blocking(move || crate::peer::uid_of(peer, local)).await.ok().flatten();
     if uid != Some(proxy.serve_uid) {
-        let _ = reply(stream, 403, "this proxy serves the mind account only").await;
+        drop(permit);
+        if let Ok(_turn) = refusing.try_acquire() {
+            refuse(stream, 403, "this proxy serves the mind account only").await;
+        }
         return Err("not the mind");
     }
+    let _permit = permit;
 
     // 2. The head.
     let mut buf = Vec::with_capacity(2048);
@@ -201,14 +244,14 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<
     let head_len = match head_len {
         Ok(n) => n,
         Err(why) => {
-            let _ = reply(stream, 400, why).await;
+            refuse(stream, 400, why).await;
             return Err(why);
         }
     };
     let target = match request::parse(&buf[..head_len]) {
         Ok(t) => t,
         Err(request::Bad(why)) => {
-            let _ = reply(stream, 400, why).await;
+            refuse(stream, 400, why).await;
             return Err(why);
         }
     };
@@ -246,7 +289,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<
     if let Some((Verdict::Refuse(why), outcome)) = early {
         tracing::info!(door = proxy.door.name(), host, port, why, "refused");
         proxy.record(&host, port, outcome, false, http, &why);
-        let _ = reply(stream, 403, &why).await;
+        refuse(stream, 403, &why).await;
         return Err("refused before resolving");
     }
 
@@ -264,7 +307,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<
         let why = format!("{host} did not resolve");
         tracing::info!(door = proxy.door.name(), host, port, why, "refused");
         proxy.record(&host, port, Outcome::Never, false, http, &why);
-        let _ = reply(stream, 502, &why).await;
+        refuse(stream, 502, &why).await;
         return Err("did not resolve");
     }
     // The network as it is now, after the lookup: no older than a second, or the last one read.
@@ -276,7 +319,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<
         let why = "this machine's network could not be read, so where this leads cannot be told; try again";
         tracing::warn!(door = proxy.door.name(), host, port, why, "refused");
         proxy.record(&host, port, Outcome::Refused, false, http, why);
-        let _ = reply(stream, 503, why).await;
+        refuse(stream, 503, why).await;
         return Err("no network");
     };
     let (place, usable) = classify(&addrs, Some(&net));
@@ -301,7 +344,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<
         let outcome = Outcome::of(&verdict, place, private);
         proxy.record(&host, port, outcome, place == Place::Lan, http, why);
         tracing::info!(door = proxy.door.name(), host, port, ?outcome, why, "decided");
-        let _ = reply(stream, 403, why).await;
+        refuse(stream, 403, why).await;
         return Err("refused");
     }
 
@@ -317,7 +360,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<
     let Some((mut upstream, to)) = upstream else {
         proxy.record(&host, port, outcome, place == Place::Lan, http, "");
         tracing::info!(door = proxy.door.name(), host, port, ?outcome, "decided");
-        let _ = reply(stream, 502, &format!("{host}:{port} did not answer")).await;
+        refuse(stream, 502, &format!("{host}:{port} did not answer")).await;
         return Err("upstream did not answer");
     };
     let from = upstream.local_addr().map(|a| a.ip()).ok();
@@ -325,7 +368,7 @@ async fn one(proxy: &Proxy, stream: &mut TcpStream, peer: SocketAddr) -> Result<
         drop(upstream);
         proxy.record(&host, port, late.outcome, late.place == Place::Lan, http, &late.why);
         tracing::warn!(door = proxy.door.name(), host, port, outcome = ?late.outcome, why = late.why, "refused once connected");
-        let _ = reply(stream, late.code, &late.why).await;
+        refuse(stream, late.code, &late.why).await;
         return Err("refused once connected");
     }
     proxy.record(&host, port, outcome, place == Place::Lan, http, "");

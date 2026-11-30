@@ -30,7 +30,7 @@ Who may write what is the point, so it is held by accounts, not by code paths:
         #857). The key is given once a run, only while the caller is the one process in the unit
         (before it has started anything), and lives only in the memory of a Director that has
         made itself non-dumpable: no other process of the account can read it (DIRECTOR_RUNS);
-      * anyone else, the Mind's commands included, is refused before a byte is read.
+      * anyone else, the Mind's commands included, is refused, once the request is read (#1462).
   - `director-contracts` is the person's command (root's, 0700), a client of that socket.
 
 Stdlib only, like the Director. `contracts.py serve` runs the service, `contracts.py cli ...` is
@@ -56,25 +56,22 @@ DB = os.path.join(STORE_DIR, "contracts.db")
 SOCKET = "/run/yantrik-contracts/contracts.sock"
 # The account the Director and the Mind's commands both run as (director.py MIND_ACCOUNT).
 MIND_ACCOUNT = "yantrik"
-# The Director's unit. Only systemd starts a process there, but being in it does not make one the
-# Director: what the Director starts there reads the Mind's files (`register` says what does).
+# The Director's unit: being in it does not make a process the Director (`register` says what does).
 DIRECTOR_CGROUP = "/system.slice/yantrik-live-director.service"
-# The same unit in the cgroup filesystem: its directory's inode number is the cgroup's id, which
-# the kernel never hands out twice (64-bit kernfs ids), so it names one run of the unit, and
-# cgroup.procs lists who is in it.
+# The same unit in the cgroup filesystem: its directory's inode number is the cgroup's id (never
+# handed out twice), so it names one run of the unit; cgroup.procs lists who is in it.
 DIRECTOR_UNIT_DIR = "/sys/fs/cgroup" + DIRECTOR_CGROUP
-# Root in one of the live services' own units (the showcase publisher runs as root) is not a
-# person deciding.
+# Root in a live service's own unit (the showcase publisher runs as root) is not a person deciding.
 LIVE_UNITS = re.compile(r"/system\.slice/yantrik-live-[^/]*\.service(/|\Z)")
 REQUEST_MAX_BYTES = 64 << 10
 REPLY_MAX_BYTES = 4 << 20
-# One request, from the first byte to the last of the reply. Per recv a slow writer could hold a
-# worker for days (review of #857); this is the whole request's deadline.
+# One request, first byte to last of the reply: per recv a slow writer could hold a worker for days (#857).
 REQUEST_SECS = 5
-# Requests answered at once, by who asks. One slow caller holds one worker for at most
-# REQUEST_SECS; past this many, a caller is told the service is busy rather than queued. Persons
+# Requests answered at once, by who asks; past this many, a caller is told busy, not queued. Persons
 # have workers of their own, so nothing in the Director's unit can keep a person from deciding.
 WORKERS = {"person": 2, "director unit": 3}
+# Refused callers are read first, within the same bounds, on this many threads; past it, closed.
+REFUSERS = 8
 # The longest text field an event carries (a prompt, the Mind's reply, check output).
 TEXT_MAX = 4000
 NAME_MAX = 200
@@ -85,9 +82,8 @@ FILES_MAX = 50
 # Events one contract keeps; a mission is at most 40 turns, and the Director sends at most
 # director.CALLS_PER_TURN commands a turn.
 EVENTS_MAX = 5000
-# A `show` sends the current revision's terms and the last SHOW_EVENTS events whole (with the
-# evidence summary worked out over all of them), so its reply fits REPLY_MAX_BYTES at any
-# EVENTS_MAX (checked below).
+# A `show` sends the current terms and the last SHOW_EVENTS events whole (the evidence summary is
+# over all of them), so its reply fits REPLY_MAX_BYTES at any EVENTS_MAX (checked below).
 SHOW_EVENTS = 60
 KEY = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -99,8 +95,7 @@ HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 MISSION = re.compile(r"(polish:)?[a-z0-9][a-z0-9-]{0,63}\Z")
 CONTRACT_ID = re.compile(r"c-[0-9]{1,9}\Z")
 
-# Controls (but newline and tab), bidi overrides and isolates, zero-width characters and lone
-# surrogates: what an outside party could use to fake a line or hide text on root's terminal.
+# Controls (but newline, tab), bidi, zero-width characters, lone surrogates: could fake a line on root's terminal.
 UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 # Credentials in what is stored: a command the Mind ran can carry a key (`curl -H "Authorization:
 # Bearer ..."`, `https://user:pw@host/?api-key=...`), and the store keeps it until a person
@@ -609,17 +604,40 @@ def read_all(conn, limit, deadline):
     return b"".join(chunks)
 
 
-def answer(conn, actor, pid, db, lock, slots):
-    """One request, read, handled and answered by its deadline, on a worker of its own."""
+def hang_up(conn, deadline):
+    """Read and drop what a refused caller still sends until it hangs up, `deadline` passes or
+    REQUEST_MAX_BYTES have come: a caller that keeps sending is cut off, not waited on."""
+    seen = 0
+    while seen <= REQUEST_MAX_BYTES:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        conn.settimeout(left)
+        chunk = conn.recv(4096)
+        if not chunk:
+            return
+        seen += len(chunk)
+
+
+def answer(conn, actor, pid, db, lock, slots, refusal=None):
+    """One request, read, handled and answered by its deadline, on a worker of its own. A refused
+    caller (`refusal`) is answered only after its request is read, else our close can beat its
+    send (EPIPE) and it never reads the answer (#1462); it is then left to hang up first."""
     try:
         with conn:
             deadline = time.monotonic() + REQUEST_SECS
             raw = read_all(conn, REQUEST_MAX_BYTES, deadline)
-            with lock:
-                reply = handle(db, actor, raw, peer_pid=pid)
+            if refusal:
+                reply = {"ok": False, "error": refusal}
+            else:
+                with lock:
+                    reply = handle(db, actor, raw, peer_pid=pid)
             # A send's timeout is its whole duration (Python 3.5 and later).
             conn.settimeout(max(0.5, deadline - time.monotonic()))
             conn.sendall(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
+            if refusal:
+                conn.shutdown(socket.SHUT_WR)
+                hang_up(conn, deadline)
     except (OSError, ValueError) as why:
         print(f"request dropped: {why}"[:200], flush=True)
     finally:
@@ -629,17 +647,16 @@ def answer(conn, actor, pid, db, lock, slots):
 def serve():
     """yantrik-live-contracts.service, as yantrik-contracts: the store's only writer. One request
     a connection, up to WORKERS at once, each by its deadline, one write at a time. A caller that
-    is neither a person nor the Director's unit is closed before anything is read from it, and a
-    slow one holds only its own worker, for REQUEST_SECS at most."""
+    is no person or Director, or past its workers, is read, then refused (REFUSERS); a slow one
+    holds only its own worker, for REQUEST_SECS at most."""
     os.umask(0o077)
     db = connect(threads=True)
     lock = threading.Lock()
     pools = {actor: threading.BoundedSemaphore(n) for actor, n in WORKERS.items()}
+    refusers = threading.BoundedSemaphore(REFUSERS)
     mind_uid = pwd.getpwnam(MIND_ACCOUNT).pw_uid
-    try:
+    if os.path.lexists(SOCKET):
         os.unlink(SOCKET)
-    except FileNotFoundError:
-        pass
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(SOCKET)
     # Anyone may connect; who may ask what is the peer check, not the file mode.
@@ -649,20 +666,18 @@ def serve():
         conn, _ = srv.accept()
         try:
             actor, pid = peer_actor(conn, mind_uid)
-            refusal = None if actor else "refused: neither a person (root) nor the Director"
-            slots = pools.get(actor)
-            if not refusal and not slots.acquire(blocking=False):
-                refusal = "busy: try again in a few seconds"
-            if refusal is None:
-                try:
-                    threading.Thread(target=answer, args=(conn, actor, pid, db, lock, slots), daemon=True).start()
+            slots, refusal = pools.get(actor), None
+            if slots is None or not slots.acquire(blocking=False):
+                slots = refusers
+                refusal = "busy: try again in a few seconds" if actor else "refused: neither a person (root) nor the Director"
+                if not slots.acquire(blocking=False):
+                    conn.close()
                     continue
-                except RuntimeError:
-                    slots.release()
-                    refusal = "busy: try again in a few seconds"
-            with conn:
-                conn.settimeout(1)
-                conn.sendall(json.dumps({"ok": False, "error": refusal}).encode() + b"\n")
+            try:
+                threading.Thread(target=answer, args=(conn, actor, pid, db, lock, slots, refusal), daemon=True).start()
+            except RuntimeError:
+                slots.release()
+                conn.close()
         except (OSError, ValueError) as why:
             conn.close()
             print(f"request dropped: {why}"[:200], flush=True)
@@ -674,8 +689,11 @@ def call(request, path=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(30)
         s.connect(path or SOCKET)
-        s.sendall(json.dumps(request).encode())
-        s.shutdown(socket.SHUT_WR)
+        try:
+            s.sendall(json.dumps(request).encode())
+            s.shutdown(socket.SHUT_WR)
+        except (BrokenPipeError, ConnectionResetError):  # answered and closed first: read the answer
+            pass
         raw = read_all(s, REPLY_MAX_BYTES, time.monotonic() + 30)
     return json.loads(raw.decode("utf-8"))
 
@@ -809,8 +827,7 @@ def cli(argv, path=None):
     try:
         reply = call(req, path)
     except ConnectionResetError:
-        # The service answers a caller past its workers with "busy" and closes without reading the
-        # request, which the kernel turns into a reset here.
+        # A service that is restarting, or past its refusers, closes without answering.
         print("the contracts service is busy (or restarting): try again in a few seconds", file=sys.stderr)
         return 1
     except (OSError, ValueError) as why:
