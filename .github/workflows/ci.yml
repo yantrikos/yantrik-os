@@ -188,7 +188,9 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
         with:
           command: check
-          arguments: --workspace advisories
+          # `arguments` go before the subcommand; the advisories filter belongs after `check`.
+          arguments: --workspace
+          command-arguments: advisories
 
       - name: cargo-deny
         continue-on-error: true
