@@ -175,12 +175,21 @@ pub fn for_describe() -> serde_json::Value {
     serde_json::json!({ "open_turns": open, "paused": paused_names() })
 }
 
+/// One lock for every test, in any module, that opens, ends or reads the process-global turn state
+/// (`OPEN`, `LAST_END`, `PERSONS`): cargo runs tests on parallel threads and `hold_at` sees all of it (#1453).
+#[cfg(test)]
+pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_turn_that_never_ends_is_closed_by_the_next_begin_after_the_limit() {
+        let _serial = serial();
         let t0 = Instant::now();
         begin_at("turn-now-a:1", "turn-now-h1", t0);
         assert!(shared().is_open_for("turn-now-h1"));
@@ -193,6 +202,7 @@ mod tests {
 
     #[test]
     fn an_open_turn_holds_the_idle_lock_and_the_count_restarts_at_its_end() {
+        let _serial = serial();
         let t0 = Instant::now();
         begin_at("turn-now-i:1", "turn-now-hi", t0);
         let held = hold_at(t0 + Duration::from_secs(400));
@@ -209,6 +219,7 @@ mod tests {
 
     #[test]
     fn the_hold_never_outlasts_max_open() {
+        let _serial = serial();
         let t0 = Instant::now();
         begin_at("turn-now-m:1", "turn-now-hm", t0);
         assert_eq!(hold_at(t0 + MAX_OPEN - Duration::from_secs(1)), Hold::Open);
@@ -221,6 +232,7 @@ mod tests {
 
     #[test]
     fn the_companions_person_turn_holds_the_idle_lock_until_it_ends() {
+        let _serial = serial();
         let t0 = Instant::now();
         let id = persons_begin_at(t0);
         assert_eq!(hold_at(t0 + Duration::from_secs(400)), Hold::Open);
@@ -230,6 +242,7 @@ mod tests {
 
     #[test]
     fn the_tick_ends_a_hold_at_max_open_with_no_new_turn() {
+        let _serial = serial();
         let t0 = Instant::now();
         let id = persons_begin_at(t0);
         begin_at("turn-now-x:1", "turn-now-hx", t0);
@@ -244,6 +257,7 @@ mod tests {
 
     #[test]
     fn describe_names_open_harnesses_and_paused_work_and_nothing_else() {
+        let _serial = serial();
         begin("turn-now-d:1", "turn-now-hd");
         let d = for_describe();
         assert!(d["open_turns"].as_array().unwrap().iter().any(|t| t["harness"] == "turn-now-hd" && t["turns"] == 1), "{d}");

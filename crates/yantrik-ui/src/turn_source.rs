@@ -154,6 +154,7 @@ mod tests {
 
     #[test]
     fn the_persons_turn_is_recorded_for_its_length_only_and_by_the_shell() {
+        let _serial = crate::turn_now::serial();
         assert!(!a_persons_turn_is_running());
         let outer = the_persons_turn_begins(false);
         assert!(a_persons_turn_is_running());
@@ -171,6 +172,7 @@ mod tests {
 
     #[test]
     fn a_local_persons_turn_holds_the_idle_lock_and_a_remote_one_does_not() {
+        let _serial = crate::turn_now::serial();
         let local = the_persons_turn_begins(false);
         let remote = the_persons_turn_begins(true);
         let id = local.1.expect("a turn asked at the desk registers with turn_now");
