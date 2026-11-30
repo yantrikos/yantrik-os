@@ -85,9 +85,11 @@ PY
 }
 sock="$door_dir/run/yantrik/app-editor.sock"
 for _ in $(seq 1 100); do [ -S "$sock" ] && break; sleep 0.2; done
-# Two changes in a.txt: the editor's own tab is on the file it was given; the work copies are the
-# files the editor saves, so the test shapes each change as the person would: by appending.
-act "$sock" append '{"text": "a6 added inside\n"}' > "$tmp/e1"; act "$sock" save '{}' >> "$tmp/e1"
+# Two changes in a.txt: the editor opens both files as tabs with the last one in front, so a.txt
+# (tab 0) is brought to the front first. The work copies are the files the editor saves, so the
+# test shapes each change as the person would: by appending.
+act "$sock" select_tab '{"index": 0}' > "$tmp/e1"
+act "$sock" append '{"text": "a6 added inside\n"}' >> "$tmp/e1"; act "$sock" save '{}' >> "$tmp/e1"
 sleep 1
 # The second change in a.txt is made on the work copy through the door's sandbox, the way an app
 # of the door would (`door-dev exec`), because the editor has no line-replace action.
@@ -128,7 +130,7 @@ changes=$("$YOS" act shell door_changes door="$door_id" 2>&1)
 hunk=$(printf '%s' "$changes" | python3 -c '
 import json, sys
 text = sys.stdin.read()
-try: v = json.loads(text[text.index("{"):])
+try: v = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
 except Exception: sys.exit(1)
 v = v.get("result", v)
 for f in v["files"]:
@@ -179,7 +181,7 @@ sha_hand=$(sha256sum "$dir/a.txt" | cut -d' ' -f1)
 other=$("$YOS" act shell door_changes door="$door_id" 2>&1 | python3 -c '
 import json, sys
 text = sys.stdin.read()
-v = json.loads(text[text.index("{"):]); v = v.get("result", v)
+v = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]; v = v.get("result", v)
 for f in v["files"]:
     if f["file"] == "a.txt" and f["changes"]: print(f["changes"][0]["change"]); break
 ')
