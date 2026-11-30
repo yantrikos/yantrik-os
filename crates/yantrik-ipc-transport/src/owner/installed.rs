@@ -87,6 +87,62 @@ pub fn is_the_installed_program(peer: Option<PeerCred>, name: &str) -> Result<()
     }
 }
 
+/// Whether `exe` is the helper `name` where the desktop keeps its programs: directly in
+/// [`super::INSTALL_DIR`], or beside this program in a directory it may trust (`own_dir`). Not
+/// the shell's own list ([`super::DESKTOP_BINARIES`]): a helper is not the desktop, and must
+/// never be given the name `Yantrik` on a notification.
+fn installed_helper(exe: &str, name: &str, own_dir: Option<&Path>) -> bool {
+    let bare = exe.strip_suffix(" (deleted)").unwrap_or(exe);
+    let path = Path::new(bare);
+    is_program(exe, name)
+        && path.is_absolute()
+        && path.parent().is_some_and(|dir| dir == Path::new(super::INSTALL_DIR) || own_dir == Some(dir))
+}
+
+/// The check on a call only the installed helper `name` (for example `yantrik-y`) may make: the
+/// caller runs as this user, and the kernel says its program is `name` *where the desktop keeps
+/// its programs*. A copy in `/tmp` or the person's folder, a script and a renamed interpreter
+/// all fail. Same-user limit as [`is_the_installed_program`]. `Err` is a sentence for the
+/// refusal, without anything the caller sent.
+pub fn is_the_installed_helper(peer: Option<PeerCred>, name: &str) -> Result<(), String> {
+    let Some(peer) = peer else {
+        return Err(format!("the kernel would not say which process is calling, and this answers {name} only"));
+    };
+    if !same_user(Some(peer)) {
+        return Err(format!("this answers {name} only, and the caller does not run as this user"));
+    }
+    match exe_of(peer.pid) {
+        Some(exe) if installed_helper(&exe, name, trusted_own_dir().as_deref()) => Ok(()),
+        Some(_) => Err(format!("this answers {name} only, and the caller (pid {}) is another program", peer.pid)),
+        None => Err(format!("this answers {name} only, and the caller (pid {}) could not be identified", peer.pid)),
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn a_helper_is_judged_by_where_it_is_and_what_it_is_called() {
+        assert!(installed_helper("/opt/yantrik/bin/yantrik-y", "yantrik-y", None));
+        assert!(installed_helper("/opt/yantrik/bin/yantrik-y (deleted)", "yantrik-y", None));
+        assert!(!installed_helper("/home/p/yantrik-y", "yantrik-y", None), "a copy in the person's folder");
+        assert!(!installed_helper("/tmp/yantrik-y", "yantrik-y", None));
+        assert!(!installed_helper("/opt/yantrik/bin/python3", "yantrik-y", None), "the right place, the wrong program");
+        assert!(!installed_helper("/opt/yantrik/bin/yantrik-y/x", "yantrik-y", None));
+        assert!(installed_helper("/srv/build/yantrik-y", "yantrik-y", Some(Path::new("/srv/build"))), "beside a trusted program");
+        assert!(!installed_helper("yantrik-y", "yantrik-y", None), "relative");
+    }
+
+    #[test]
+    fn no_peer_and_a_foreign_peer_are_refused() {
+        assert!(is_the_installed_helper(None, "yantrik-y").unwrap_err().contains("would not say"));
+        // This test binary is not it.
+        let me = PeerCred { pid: std::process::id() as i32, uid: super::super::own_euid(), gid: 0, the_mind: false };
+        assert!(is_the_installed_helper(Some(me), "yantrik-y").unwrap_err().contains("another program"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

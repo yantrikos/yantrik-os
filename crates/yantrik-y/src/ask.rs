@@ -1,0 +1,152 @@
+//! The bubble's ask: the typed line, and the worker that talks to the shell.
+//!
+//! The shell is slow to answer (a model turn), so the calls run on a worker thread that sends what
+//! it reads back to the event loop. A worker belongs to one ask (`generation`); once the bubble
+//! asks again or is closed its generation is stale, and it stops and says nothing more.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use smithay_client_toolkit::reexports::calloop::channel::Sender;
+
+use crate::flow::Picture;
+use crate::shell::{self, Reading};
+
+/// The most characters typed into the bubble.
+pub const MOST_TYPED: usize = 300;
+/// How often the answer is read while it is coming.
+pub const EVERY: Duration = Duration::from_millis(150);
+/// The longest a turn is waited for.
+pub const PATIENCE: Duration = Duration::from_secs(180);
+
+/// What a worker tells the event loop.
+pub enum Msg {
+    Reading(u64, Reading),
+    Failed(u64, String),
+}
+
+/// Add typed text to `line`: printable characters only, up to [`MOST_TYPED`].
+pub fn type_into(line: &mut String, text: &str) {
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if line.chars().count() < MOST_TYPED {
+            line.push(c);
+        }
+    }
+}
+
+/// Whether an ask may start now. Private mode ends it: nothing about a window is sent while the
+/// person has paused the Mind.
+pub fn allowed(private: bool) -> Result<(), &'static str> {
+    if private {
+        Err("Private mode is on, so I won't look at this window.")
+    } else {
+        Ok(())
+    }
+}
+
+/// Everything one ask needs, owned by its worker.
+pub struct Ask {
+    pub generation: u64,
+    pub question: String,
+    pub app: String,
+    pub title: String,
+    pub picture: Option<Picture>,
+    pub dir: PathBuf,
+}
+
+/// Run an ask on a thread of its own. `current` holds the generation that is wanted now.
+pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
+    std::thread::spawn(move || {
+        let generation = ask.generation;
+        let stale = || current.load(Ordering::SeqCst) != generation;
+        // Once written, the raw pixels are not needed: take them out and drop them at once.
+        let mut ask = ask;
+        let picture = ask.picture.take();
+        let written = match picture
+            .as_ref()
+            .map(|p| shell::write_picture(&ask.dir, p))
+            .transpose()
+        {
+            Ok(path) => path,
+            Err(why) => {
+                let _ = tx.send(Msg::Failed(generation, why));
+                return;
+            }
+        };
+        drop(picture);
+        let path = written.as_ref().map(|(p, _)| p.clone());
+        let turn = match shell::ask(
+            &ask.question,
+            &ask.app,
+            &ask.title,
+            written.as_ref().map(|(p, h)| (p.as_path(), h.as_str())),
+        ) {
+            Ok(turn) => turn,
+            Err(why) => {
+                // The shell never took it, so the file is ours to remove.
+                if let Some(p) = &path {
+                    shell::remove_picture(p);
+                }
+                let _ = tx.send(Msg::Failed(generation, why));
+                return;
+            }
+        };
+        let started = Instant::now();
+        loop {
+            std::thread::sleep(EVERY);
+            if stale() {
+                return;
+            }
+            if started.elapsed() > PATIENCE {
+                let _ = tx.send(Msg::Failed(generation, "That took too long.".into()));
+                return;
+            }
+            match shell::read(&turn) {
+                Ok(reading) => {
+                    let done = reading.done;
+                    if tx.send(Msg::Reading(generation, reading)).is_err() || done {
+                        return;
+                    }
+                }
+                Err(why) => {
+                    let _ = tx.send(Msg::Failed(generation, why));
+                    return;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_mode_stops_an_ask() {
+        assert!(allowed(false).is_ok());
+        assert!(allowed(true).is_err());
+        // submit() asks the question before it starts any worker, and closes the bubble on no.
+        let src = include_str!("app.rs");
+        let submit = &src[src.find("pub(crate) fn submit(").unwrap()..];
+        let (gate, start) = (
+            submit.find("ask::allowed(").unwrap(),
+            submit.find("ask::start(").unwrap(),
+        );
+        assert!(
+            gate < start,
+            "Private mode is read before the worker starts"
+        );
+        assert!(submit[gate..start].contains("close_bubble()"));
+    }
+
+    #[test]
+    fn typing_keeps_printable_text_within_the_limit() {
+        let mut line = String::new();
+        type_into(&mut line, "why\u{1b}\n this?");
+        assert_eq!(line, "why this?");
+        type_into(&mut line, &"x".repeat(1000));
+        assert_eq!(line.chars().count(), MOST_TYPED);
+    }
+}

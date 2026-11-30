@@ -2308,6 +2308,8 @@ pub fn publish(
     // The chat in one read, for a client that is not the Lens: the Yantrik terminal. See
     // `control_chat`.
     let surface = crate::control_chat::actions(surface, ui);
+    // Y Anywhere (#1459): ask_about_window and its read, answered to the installed yantrik-y only. See `control_ask_window`.
+    let surface = crate::control_ask_window::actions(surface, ctx.bridge.handle());
     // Which of the person's conversations a bridge is in (taint_scope, taint_mark; read and add
     // only: the person's + begins a scope, see `control_taint_scope`), and, beside them, the
     // untainted read of the approvals-off test flag (`control_approvals_test_state`).

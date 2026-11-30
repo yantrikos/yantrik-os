@@ -337,6 +337,21 @@ cp "$PROJECT_ROOT/config/labwc/themerc" "$ROOT/share/labwc/themerc"
 # comes to have no visible way to close a window.
 cp "$PROJECT_ROOT/config/labwc/"*.png "$ROOT/share/labwc/" 2>/dev/null \
   || fail "no titlebar button icons in config/labwc — run scripts/render-window-buttons.py"
+# The font configuration of yantrik-y (Y Anywhere, #1459). Static and root-owned: yantrik-y points
+# FONTCONFIG_FILE at it only if it and its directory are root-owned and closed to group and others
+# (crates/yantrik-y/src/fonts.rs). Root-owned directories only, a root-owned cache, no <include>:
+# nothing of the person's is read, and the cache is read, never written, as the person.
+mkdir -p "$ROOT/share/yantrik-y"
+cat > "$ROOT/share/yantrik-y/fonts.conf" <<'FONTS_EOF'
+<?xml version="1.0"?>
+<fontconfig>
+<dir>/usr/share/fonts</dir>
+<dir>/opt/yantrik/share/fonts</dir>
+<cachedir>/var/cache/fontconfig</cachedir>
+</fontconfig>
+FONTS_EOF
+chmod 0644 "$ROOT/share/yantrik-y/fonts.conf"
+echo "   + share/yantrik-y/fonts.conf"
 # What starts with the desktop: the polkit agent, and the note saying why no notification
 # daemon is started beside it — the notifications service holds that bus name.
 cp "$PROJECT_ROOT/config/labwc/autostart" "$ROOT/share/labwc/autostart"
