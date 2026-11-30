@@ -173,8 +173,8 @@ jobs:
           fi
 
   # What the workspace may depend on (deny.toml): advisories, licences, duplicate versions and
-  # sources. It reports and does not enforce yet, as clippy did when it landed: the first runs
-  # list what is there, and the job becomes blocking once that list is worked down.
+  # sources. Advisories block (first step); the full check reports and does not enforce yet,
+  # and becomes blocking once the bans and licences lists are worked down.
   dependencies:
     name: dependencies
     runs-on: ubuntu-24.04
@@ -182,6 +182,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # Blocking: a known RustSec advisory fails CI. Same pinned action as the step below.
+      - name: cargo-deny advisories
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
+        with:
+          command: check
+          # `arguments` go before the subcommand; the advisories filter belongs after `check`.
+          arguments: --workspace
+          command-arguments: advisories
 
       - name: cargo-deny
         continue-on-error: true
