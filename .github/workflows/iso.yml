@@ -7,15 +7,18 @@ name: ISO
 # sequence — build, package, assemble, boot it and make it answer for itself, publish — run by
 # something that does not get tired, with a key that can only publish.
 #
-#   06:00 UTC, daily        -> built and boot-tested, NEVER published (only if main moved)
+#   06:00 UTC, daily        -> nightly, published when main's CI passed at that commit (only if main moved)
 #   tag  v*-beta*           -> beta
 #   tag  v* (anything else) -> stable
-#   push to an iso/** branch-> nightly: how a commit that passed the 7-task gate is published
-#
-# The public nightly is what real installs update from, so it carries only a commit that passed
-# the gate on the test machine (Pranab, 5 Oct 2026: "build only, never publish"). The daily run
-# still builds and boots main, so breakage shows the morning it lands; it just publishes nothing.
+#   push to an iso/** branch-> nightly: a chosen commit, published
 #   run by hand             -> the channel you pick, publishing optional
+#
+# The nightly is progressive: it carries main unless there is a security issue or a crash
+# (Pranab, 27 Oct 2026), and the daily run publishes it (30 Nov 2026: "make the scheduled run
+# publish"). Until then only a run started by hand published, and on a day nobody started one
+# the public nightly stood still (29-30 Nov). The daily run publishes only a commit whose CI
+# run on main succeeded, and only after the image has booted and answered (the iso job's
+# order). A red, running or missing CI run is built and booted but not published, as before.
 #
 # It used to build on every push to main. A merged pull request is not a release: fifteen of
 # them in one night meant fifteen hours of runner, each build cancelling the one before it, and
@@ -74,6 +77,9 @@ jobs:
   decide:
     name: is there anything to build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read   # main's CI result at this commit decides whether the daily build publishes
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
       publish: ${{ steps.plan.outputs.publish }}
@@ -83,15 +89,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # `git describe` names the build; a shallow clone has no tags to describe from
+          persist-credentials: false   # this job reads the server's latest.json; the token is GH_TOKEN's alone
 
       - name: Which channel, and whether to publish
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only: the CI run's result for this commit
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             channel="${{ inputs.channel }}"; publish="${{ inputs.publish }}"
           elif [ "${{ github.event_name }}" = "schedule" ]; then
-            # Built and booted, never published: main has not passed the gate (see the top).
+            # Published only when main's CI run at this exact commit succeeded (see the top).
             channel=nightly; publish=false
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push"
+            last='[.workflow_runs[] | select(.status == "completed")] | sort_by(.created_at) | last | .conclusion // "none"'
+            ci="$(gh api "$runs" -q "$last" 2>/dev/null || echo unknown)"
+            if [ "$ci" = success ]; then
+              publish=true
+            else
+              echo "::notice::main's CI at $GITHUB_SHA is '$ci': built and booted, not published"
+            fi
           elif [[ "$GITHUB_REF" == refs/tags/v*-beta* ]]; then
             channel=beta; publish=true
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
