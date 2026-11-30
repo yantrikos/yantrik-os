@@ -353,3 +353,7 @@ fn explain_in(home: &Path, args: &Value) -> String {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "control_door_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "control_door_card_tests.rs"]
+mod card_tests;

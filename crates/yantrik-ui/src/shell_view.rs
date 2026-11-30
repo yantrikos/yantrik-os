@@ -135,6 +135,7 @@ mod tests {
             ("control_overlays.rs", include_str!("control_overlays.rs")),
             ("control_prepare.rs", include_str!("control_prepare.rs")),
             ("control_door.rs", include_str!("control_door.rs")),
+            ("control_door_card_tests.rs", include_str!("control_door_card_tests.rs")),
             ("control_door_tests.rs", include_str!("control_door_tests.rs")),
             ("control_power.rs", include_str!("control_power.rs")),
             ("control_prove.rs", include_str!("control_prove.rs")),

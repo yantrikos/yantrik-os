@@ -123,6 +123,25 @@ pub fn visible(text: &str) -> String {
     out
 }
 
+/// The app's one sentence about a call (`Card::explained`), drawn once. It reaches the card after
+/// `sanitised_explanation` has dropped every control and format character and flattened every
+/// newline, so the only thing [`visible`] still does to it is double each backslash, and a
+/// sentence that already spells its escapes (the door card's `shown`: `\n` for a newline, `\\` for
+/// a backslash) is then drawn with twice as many (#1455). Here a backslash is drawn as it is;
+/// control, bidi and format characters are still escaped, as defence for any sentence that did
+/// not come through the sanitiser. No newline can be in it, so a typed `\n` cannot pass for one.
+pub fn visible_sentence(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c == '\\' {
+                "\\".to_string()
+            } else {
+                visible(&c.to_string())
+            }
+        })
+        .collect()
+}
+
 /// A value the companion quoted: one JSON string, drawn with its backslashes as they are, since
 /// the JSON escaping is the one escaping it carries (#1313, L4). Doubled as well, `"Hello\"; to: \"x"`
 /// was drawn `"Hello\\"; to: \\"x"`, which reads as a closed string and a second field. Control,
