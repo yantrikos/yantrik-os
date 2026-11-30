@@ -47,6 +47,11 @@ const CONNECT_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15
 pub const IDLE: Duration = Duration::from_secs(600);
 /// The most connections at once.
 pub const MOST_OPEN: usize = 256;
+/// The most refusals being read out at once, for both doors together. The descriptor budget of the
+/// process (`LimitNOFILE=4096` in its unit): up to [`MOST_OPEN`] connections of the mind, each with an
+/// upstream (512), plus 64 refusals here and 32 on the control socket, plus listeners and files, is
+/// well under it; so no account's refused connections can run the process out of descriptors.
+pub const MOST_REFUSING: usize = 64;
 /// What a refusal added to by [`crate::local::Net::assumed`] says opens the destination: a `lan`
 /// rule, which only the endpoint door ever consults, so this is said on that door alone — on the
 /// public one it would send the person to a rule that can never help.
@@ -82,9 +87,9 @@ impl World {
     pub const REAL: World = World { names: system_names };
 }
 
-/// Serve one listener. `open` is shared by both doors: [`MOST_OPEN`] is for the proxy as a whole.
-pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore>) {
-    let refusing = Arc::new(Semaphore::new(MOST_OPEN));
+/// Serve one listener. `open` and `refusing` are shared by both doors: [`MOST_OPEN`] and
+/// [`MOST_REFUSING`] are for the proxy as a whole.
+pub async fn serve(listener: TcpListener, proxy: Arc<Proxy>, open: Arc<Semaphore>, refusing: Arc<Semaphore>) {
     loop {
         let (mut stream, peer) = match listener.accept().await {
             Ok(c) => c,

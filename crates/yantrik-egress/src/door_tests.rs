@@ -68,13 +68,14 @@ async fn start_on(name: &str, policy: Policy, net: fn() -> Option<Net>) -> Doors
     // SAFETY: getuid cannot fail.
     let serve_uid = unsafe { libc::getuid() };
     let open = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_OPEN));
+    let refusing = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_REFUSING));
     let net = Arc::new(crate::local::Watch::new(net, crate::local::Watch::FRESH));
     let mut at = Vec::new();
     for door in [Door::Endpoint, Door::Public] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local = listener.local_addr().unwrap();
         at.push(local);
-        tokio::spawn(proxy::serve(listener, Arc::new(Proxy { state: state.clone(), serve_uid, local, door, net: net.clone(), world: World { names } }), open.clone()));
+        tokio::spawn(proxy::serve(listener, Arc::new(Proxy { state: state.clone(), serve_uid, local, door, net: net.clone(), world: World { names } }), open.clone(), refusing.clone()));
     }
     Doors { endpoint: at[0], public: at[1], state }
 }
@@ -453,6 +454,7 @@ async fn refused_callers_holding_on_do_not_crowd_out_the_mind() {
     // SAFETY: getuid cannot fail.
     let me = unsafe { libc::getuid() };
     let open = Arc::new(tokio::sync::Semaphore::new(OPEN));
+    let refusing = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_REFUSING));
     let net = Arc::new(crate::local::Watch::new(home, crate::local::Watch::FRESH));
     let mut at = Vec::new();
     // One door that serves nobody this test is, one that serves it; both share `open`.
@@ -461,15 +463,52 @@ async fn refused_callers_holding_on_do_not_crowd_out_the_mind() {
         let local = listener.local_addr().unwrap();
         at.push(local);
         let door = Proxy { state: state.clone(), serve_uid, local, door: Door::Endpoint, net: net.clone(), world: World { names } };
-        tokio::spawn(proxy::serve(listener, Arc::new(door), open.clone()));
+        tokio::spawn(proxy::serve(listener, Arc::new(door), open.clone(), refusing.clone()));
     }
     // More refused callers than there are refusal places, each saying nothing and not hanging up.
     let mut held = Vec::new();
-    for _ in 0..proxy::MOST_OPEN + 20 {
+    for _ in 0..proxy::MOST_REFUSING + 20 {
         held.push(TcpStream::connect(at[0]).await.unwrap());
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(open.available_permits(), OPEN, "refused callers hold no open place");
     assert_eq!(status(at[1], &connect("nonexistent.invalid:443")).await, 502, "the mind is served, not told the proxy is full");
+    drop(held);
+}
+
+/// With the one `refusing` pool taken by refused callers on both doors, the mind is still served
+/// from `open`, and a refused caller past the pool is closed unanswered.
+#[tokio::test]
+async fn the_mind_is_served_with_the_shared_refusing_pool_full() {
+    let dir = std::env::temp_dir().join(format!("yantrik-egress-doors-full-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = Arc::new(Mutex::new(State::load(&dir)));
+    // SAFETY: getuid cannot fail.
+    let me = unsafe { libc::getuid() };
+    let open = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_OPEN));
+    let refusing = Arc::new(tokio::sync::Semaphore::new(proxy::MOST_REFUSING));
+    let net = Arc::new(crate::local::Watch::new(home, crate::local::Watch::FRESH));
+    let mut at = Vec::new();
+    for serve_uid in [me.wrapping_add(1), me.wrapping_add(1), me] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = listener.local_addr().unwrap();
+        at.push(local);
+        let door = Proxy { state: state.clone(), serve_uid, local, door: Door::Endpoint, net: net.clone(), world: World { names } };
+        tokio::spawn(proxy::serve(listener, Arc::new(door), open.clone(), refusing.clone()));
+    }
+    // Refused callers, spread over the two doors that serve nobody, that fill the shared pool.
+    let mut held = Vec::new();
+    for i in 0..proxy::MOST_REFUSING {
+        held.push(TcpStream::connect(at[i % 2]).await.unwrap());
+    }
+    for _ in 0..50 {
+        if refusing.available_permits() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(refusing.available_permits(), 0, "the shared pool is full");
+    assert_eq!(status(at[2], &connect("nonexistent.invalid:443")).await, 502, "the mind is served from open");
     drop(held);
 }
