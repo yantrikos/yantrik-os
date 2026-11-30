@@ -16,6 +16,7 @@ ALWAYS_ASKED = (
     ("shell", "change_item"),
     ("shell", "agent_run_reach"),
     ("shell", "set_prepare_for_me"),
+    ("shell", "import_from_door"),
     ("shell", "send_mail"),
 )
 # The names the browser surface answers to.

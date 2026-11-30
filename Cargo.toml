@@ -150,6 +150,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Hashing
 sha2 = "0.10"
 
+# Line diffs (the doors importer splits a work copy into changes, #1448)
+similar = "2"
+
 # Time / IDs
 chrono = { version = "0.4", features = ["serde"] }
 uuid7 = "1"

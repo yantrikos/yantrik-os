@@ -47,6 +47,8 @@ mod agents;
 mod ambient;
 mod app_context;
 mod approvals;
+mod invisible;
+mod invisible_tables;
 mod approval_wording;
 mod approval_answer;
 mod audit_store;
@@ -91,6 +93,7 @@ mod control_installer_target;
 mod control_levels;
 mod control_levels_actions;
 mod control_prepare;
+mod control_door;
 mod control_theme;
 /// The desktop's icons on the control surface: desktop_place, desktop_archive (#1030).
 mod control_bench;
