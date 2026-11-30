@@ -77,6 +77,8 @@ pub struct Panel {
     /// The size the compositor configured, once it has.
     pub size: Option<(u32, u32)>,
     shown: Option<wl_buffer::WlBuffer>,
+    namespace: &'static str,
+    layer_name: &'static str,
 }
 
 /// Where a panel goes and how it behaves.
@@ -88,8 +90,66 @@ pub struct Placement {
     pub margin: (i32, i32, i32, i32),
     pub size: (u32, u32),
     pub keyboard: KeyboardInteractivity,
+    /// The exclusive zone: 0 keeps clear of other surfaces' zones, -1 ignores them.
+    pub zone: i32,
     /// Whether the pointer reaches it. A surface that takes no input leaves it to the window below.
     pub takes_pointer: bool,
+}
+
+fn layer_name(l: Layer) -> &'static str {
+    match l {
+        Layer::Background => "background",
+        Layer::Bottom => "bottom",
+        Layer::Top => "top",
+        Layer::Overlay => "overlay",
+        _ => "other",
+    }
+}
+
+/// The seed: the very bottom-right corner. On the overlay layer, because the shell's desktop is
+/// kept always on top and labwc draws that above the top layer; exclusive zone -1 so it ignores
+/// other surfaces' zones and sits flush with the edge.
+pub fn seed_placement(size: u32) -> Placement {
+    Placement {
+        namespace: "yantrik-y-seed",
+        layer: Layer::Overlay,
+        anchor: Anchor::BOTTOM | Anchor::RIGHT,
+        margin: (0, 0, 0, 0),
+        size: (size, size),
+        keyboard: KeyboardInteractivity::None,
+        zone: -1,
+        takes_pointer: true,
+    }
+}
+
+/// The grey line, above the seed. Overlay for the same reason as the seed.
+pub fn line_placement(size: (u32, u32), seed: u32) -> Placement {
+    Placement {
+        namespace: "yantrik-y-line",
+        layer: Layer::Overlay,
+        anchor: Anchor::BOTTOM | Anchor::RIGHT,
+        margin: (0, 12, seed as i32 + 8, 0),
+        size,
+        keyboard: KeyboardInteractivity::None,
+        zone: 0,
+        takes_pointer: false,
+    }
+}
+
+/// The bubble. It opens only over a non-private window, never the shell, so the top layer does.
+pub fn bubble_placement(margin: (i32, i32, i32, i32), size: (u32, u32)) -> Placement {
+    Placement {
+        namespace: "yantrik-y-bubble",
+        layer: Layer::Top,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        margin,
+        size,
+        // On demand, never exclusive: the person pressed the key to type here, but clicking
+        // another window takes the keys back to it, and Escape puts the bubble away.
+        keyboard: KeyboardInteractivity::OnDemand,
+        zone: 0,
+        takes_pointer: true,
+    }
 }
 
 impl Panel {
@@ -106,8 +166,9 @@ impl Panel {
             layer_shell.create_layer_surface(qh, surface, p.layer, Some(p.namespace), output);
         layer.set_anchor(p.anchor);
         layer.set_size(p.size.0, p.size.1);
-        // Never makes room: the seed sits over the dock's strip, the bubble over the window.
-        layer.set_exclusive_zone(0);
+        // Never makes room. 0 also keeps clear of other surfaces' zones; -1 (the seed) sits at
+        // the very corner whatever else has claimed.
+        layer.set_exclusive_zone(p.zone);
         layer.set_margin(p.margin.0, p.margin.1, p.margin.2, p.margin.3);
         layer.set_keyboard_interactivity(p.keyboard);
         if !p.takes_pointer {
@@ -121,6 +182,8 @@ impl Panel {
             window,
             size: None,
             shown: None,
+            namespace: p.namespace,
+            layer_name: layer_name(p.layer),
         }
     }
 
@@ -169,6 +232,12 @@ impl Panel {
                 renderer.render(pixels, w as usize);
             });
         }
+        if self.shown.is_none() {
+            crate::info(format_args!(
+                "panel {} configured and drawn: layer {} {w}x{h}",
+                self.namespace, self.layer_name
+            ));
+        }
         let surface = self.layer.wl_surface();
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w as i32, h as i32);
@@ -184,5 +253,28 @@ impl Drop for Panel {
         if let Some(b) = self.shown.take() {
             b.destroy();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_and_line_are_on_the_overlay_and_the_seed_ignores_zones() {
+        let seed = seed_placement(64);
+        assert_eq!(seed.layer, Layer::Overlay);
+        assert_eq!(seed.zone, -1);
+        assert_eq!(seed.margin, (0, 0, 0, 0));
+        let line = line_placement((200, 40), 64);
+        assert_eq!(line.layer, Layer::Overlay);
+        assert_eq!(line.zone, 0);
+    }
+
+    #[test]
+    fn the_bubble_stays_on_top() {
+        let b = bubble_placement((1, 2, 3, 4), (300, 200));
+        assert_eq!(b.layer, Layer::Top);
+        assert_eq!(b.zone, 0);
     }
 }

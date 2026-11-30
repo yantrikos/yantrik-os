@@ -161,15 +161,7 @@ impl App {
             &self.qh,
             self.windows[1].clone(),
             None,
-            &Placement {
-                namespace: "yantrik-y-line",
-                layer: Layer::Top,
-                anchor: Anchor::BOTTOM | Anchor::RIGHT,
-                margin: (0, 12, SEED as i32 + 8, 0),
-                size: LINE,
-                keyboard: KeyboardInteractivity::None,
-                takes_pointer: false,
-            },
+            &panel::line_placement(LINE, SEED),
         );
         self.line = Some(panel);
         self.line_gen += 1;
@@ -213,17 +205,7 @@ impl App {
             &self.qh,
             self.windows[2].clone(),
             output.as_ref(),
-            &Placement {
-                namespace: "yantrik-y-bubble",
-                layer: Layer::Top,
-                anchor: Anchor::TOP | Anchor::LEFT,
-                margin: (y, 0, 0, x),
-                size: BUBBLE,
-                // On demand, never exclusive: the person pressed the key to type here, but clicking
-                // another window takes the keys back to it, and Escape puts the bubble away.
-                keyboard: KeyboardInteractivity::OnDemand,
-                takes_pointer: true,
-            },
+            &panel::bubble_placement((y, 0, 0, x), BUBBLE),
         );
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = Some(Bubble {

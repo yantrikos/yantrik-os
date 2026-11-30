@@ -49,10 +49,7 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
     },
     shell::{
-        wlr_layer::{
-            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
-            LayerSurfaceConfigure,
-        },
+        wlr_layer::{LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         WaylandSurface,
     },
     shm::{Shm, ShmHandler},
@@ -77,7 +74,7 @@ mod shell;
 
 use flow::{CaptureFailure, Flow, Located, Picture, Step};
 use locator::zyantrik_window_locator_v1::{self as zl, ZyantrikWindowLocatorV1};
-use panel::{Panel, Placement};
+use panel::Panel;
 
 /// The environment this program keeps. Everything else is removed before anything is loaded.
 const KEEP: &[&str] = &[
@@ -272,23 +269,15 @@ fn main() {
         tx,
         runtime,
     };
-    // The seed rests in the bottom-right corner from the start. On the top layer: the shell's
-    // desktop is an ordinary full-screen window, which covers the bottom layer.
+    // The seed rests in the bottom-right corner from the start. On the overlay layer: the shell's
+    // desktop is kept always on top, which labwc draws above the top layer.
     app.seed = Some(Panel::new(
         &app.compositor,
         &app.layer_shell,
         &qh,
         windows[0].clone(),
         None,
-        &Placement {
-            namespace: "yantrik-y-seed",
-            layer: Layer::Top,
-            anchor: Anchor::BOTTOM | Anchor::RIGHT,
-            margin: (0, 0, 0, 0),
-            size: (SEED, SEED),
-            keyboard: KeyboardInteractivity::None,
-            takes_pointer: true,
-        },
+        &panel::seed_placement(SEED),
     ));
     WaylandSource::new(conn, queue)
         .insert(event_loop.handle())
