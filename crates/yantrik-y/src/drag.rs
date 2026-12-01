@@ -8,6 +8,7 @@
 //! Nothing here asks for a picture: the picture is asked for after the release, by the same
 //! `Flow::dropped` -> `Capture` -> `Bubble` path Super+Y takes ([`crate::flow`]).
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::flow::Located;
@@ -18,6 +19,14 @@ pub const AT_EVERY: Duration = Duration::from_micros(16_667);
 pub const SERIAL_BIT: u32 = 0x8000_0000;
 /// A release is settled once the requests already sent are answered, or after this long.
 pub const SETTLE_WITHIN: Duration = Duration::from_millis(500);
+/// A held drag that hears no pointer event for this long is over (`Why::Error`): a hard ceiling,
+/// so a lost release can never leave the overlay up.
+pub const HELD_CEILING: Duration = Duration::from_secs(5);
+/// A serial is `SERIAL_BIT`, then the drag's generation (7 bits), then a counter (24 bits).
+const GEN_SHIFT: u32 = 24;
+const COUNTER_MASK: u32 = (1 << GEN_SHIFT) - 1;
+/// The generation the next drag takes, so one drag's answers are not taken for another's.
+static NEXT_GEN: AtomicU32 = AtomicU32::new(1);
 
 /// The words over a private window (the same ones the grey line says).
 pub const PRIVATE_LABEL: &str = crate::flow::PRIVATE_LINE;
@@ -81,10 +90,17 @@ pub struct Drag {
     pub cursor: (i32, i32),
     sent: Option<(i32, i32)>,
     last_at: Option<Instant>,
-    serial: u32,
-    outstanding: u32,
+    /// This drag's generation, already in place in the serial's upper bits.
+    generation: u32,
+    /// The counter of the last `at` sent, and the highest answered; equal means all are in.
+    counter: u32,
+    answered: u32,
     pub hover: Hover,
     released: Option<Instant>,
+    /// Where the button came up: what the drop is judged on.
+    release_at: Option<(i32, i32)>,
+    /// When the pointer last said anything.
+    last_event: Option<Instant>,
 }
 
 impl Drag {
@@ -93,11 +109,25 @@ impl Drag {
             cursor,
             sent: None,
             last_at: None,
-            serial: 0,
-            outstanding: 0,
+            generation: (NEXT_GEN.fetch_add(1, Ordering::Relaxed) & 0x7f) << GEN_SHIFT,
+            counter: 0,
+            answered: 0,
             hover: Hover::Nothing,
             released: None,
+            release_at: None,
+            last_event: Some(Instant::now()),
         }
+    }
+
+    /// The pointer said something (motion, a button, anything): the ceiling starts again.
+    pub fn touch(&mut self, now: Instant) {
+        self.last_event = Some(now);
+    }
+
+    fn owns(&self, serial: u32) -> bool {
+        serial & SERIAL_BIT != 0
+            && serial & !SERIAL_BIT & !COUNTER_MASK == self.generation
+            && (1..=self.counter).contains(&(serial & COUNTER_MASK))
     }
 
     /// The cursor moved. Returns the `at` request that is due, if any.
@@ -119,20 +149,36 @@ impl Drag {
         {
             return None;
         }
-        self.serial = self.serial.wrapping_add(1) & !SERIAL_BIT;
+        self.counter = (self.counter + 1) & COUNTER_MASK;
+        if self.counter == 0 {
+            // Sixteen million requests in one drag: no more.
+            self.counter = COUNTER_MASK;
+            return None;
+        }
         self.sent = Some(self.cursor);
         self.last_at = Some(now);
-        self.outstanding += 1;
         Some(AtCall {
-            serial: self.serial | SERIAL_BIT,
+            serial: SERIAL_BIT | self.generation | self.counter,
             x: self.cursor.0,
             y: self.cursor.1,
         })
     }
 
-    /// The compositor named a window.
-    pub fn window(&mut self, w: Located) {
-        self.outstanding = self.outstanding.saturating_sub(1);
+    /// Whether an answer is to be taken: it answers a request this drag sent, and is not older
+    /// than one already taken. Takes it into account.
+    fn accept(&mut self, serial: u32) -> bool {
+        if !self.owns(serial) || serial & COUNTER_MASK <= self.answered {
+            return false;
+        }
+        self.answered = serial & COUNTER_MASK;
+        true
+    }
+
+    /// The compositor named a window. Ignored if this drag did not ask.
+    pub fn window(&mut self, serial: u32, w: Located) {
+        if !self.accept(serial) {
+            return;
+        }
         // The desktop shell has no app id: a window that cannot say what it is is held back too.
         self.hover = if w.private || w.app.is_empty() {
             Hover::Private
@@ -142,27 +188,40 @@ impl Drag {
     }
 
     /// The compositor named nothing. `locked`: because the session is locked.
-    pub fn none(&mut self, locked: bool) -> Option<Why> {
-        self.outstanding = self.outstanding.saturating_sub(1);
+    pub fn none(&mut self, serial: u32, locked: bool) -> Option<Why> {
+        if !self.accept(serial) {
+            return None;
+        }
         self.hover = Hover::Nothing;
         locked.then_some(Why::Locked)
     }
 
     fn outcome(&self) -> Outcome {
         match &self.hover {
-            Hover::Window(w) => Outcome::Drop(w.clone()),
+            // The window the halo last showed, and only if the button came up on it.
+            Hover::Window(w) if self.release_at.is_some_and(|p| inside(w, p)) => {
+                Outcome::Drop(w.clone())
+            }
+            Hover::Window(_) => Outcome::Wallpaper,
             Hover::Private => Outcome::Private,
             Hover::Nothing => Outcome::Wallpaper,
         }
     }
 
-    /// Whether a released drag is still waiting for its last answers.
+    /// Whether a released drag is still waiting for the answer to the last request it sent.
     pub fn settled(&self, now: Instant) -> bool {
-        self.outstanding == 0
+        self.answered == self.counter
             || self
                 .released
                 .is_some_and(|t| now.saturating_duration_since(t) >= SETTLE_WITHIN)
     }
+}
+
+/// Whether a point is inside a window's rectangle.
+fn inside(w: &Located, (x, y): (i32, i32)) -> bool {
+    let (x, y) = (i64::from(x), i64::from(y));
+    let (wx, wy) = (i64::from(w.x), i64::from(w.y));
+    x >= wx && y >= wy && x < wx + i64::from(w.width) && y < wy + i64::from(w.height)
 }
 
 /// The overlay and the drag it belongs to. `S` is the surface; whatever it is, it is dropped on
@@ -220,6 +279,7 @@ impl<S> Held<S> {
         self.overlay = None;
         let d = self.drag.as_mut()?;
         d.released = Some(now);
+        d.release_at = Some(d.cursor);
         self.settle(now)
     }
 
@@ -234,6 +294,15 @@ impl<S> Held<S> {
         Some(out)
     }
 
+    /// Whether a held drag has heard nothing from the pointer for [`HELD_CEILING`].
+    pub fn stuck(&self, now: Instant) -> bool {
+        self.overlay.is_some()
+            && self.drag.as_ref().is_some_and(|d| {
+                d.last_event
+                    .is_some_and(|t| now.saturating_duration_since(t) >= HELD_CEILING)
+            })
+    }
+
     /// Esc, an error, a lock: the overlay and the drag are gone, whatever state they were in.
     pub fn end(&mut self, why: Why) -> Outcome {
         self.overlay = None;
@@ -243,203 +312,5 @@ impl<S> Held<S> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    fn win(id: u32, app: &str, private: bool) -> Located {
-        Located {
-            id,
-            app: app.into(),
-            title: "Notes".into(),
-            x: 100,
-            y: 50,
-            width: 400,
-            height: 300,
-            private,
-        }
-    }
-
-    /// An overlay that counts how many are alive.
-    struct Guard(Rc<Cell<i32>>);
-    impl Guard {
-        fn new(alive: &Rc<Cell<i32>>) -> Guard {
-            alive.set(alive.get() + 1);
-            Guard(alive.clone())
-        }
-    }
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() - 1);
-        }
-    }
-
-    fn held(alive: &Rc<Cell<i32>>) -> Held<Guard> {
-        let mut h = Held::default();
-        h.begin(Guard::new(alive), Drag::new((10, 10)));
-        assert_eq!(alive.get(), 1, "the overlay is up while the button is held");
-        assert!(h.holding());
-        h
-    }
-
-    #[test]
-    fn at_is_asked_at_most_sixty_times_a_second() {
-        let t0 = Instant::now();
-        let mut d = Drag::new((0, 0));
-        let mut asked = 0;
-        // A pointer that reports every millisecond for two seconds, always somewhere new.
-        for ms in 0..2000u64 {
-            let now = t0 + Duration::from_millis(ms);
-            if d.moved((ms as i32, 5), now).is_some() {
-                asked += 1;
-            }
-        }
-        assert!(asked <= 120, "{asked} in two seconds");
-        assert!(asked >= 100, "{asked}: it still follows");
-        // Two moves inside one interval: one request; the timer's poll sends the rest after it.
-        let mut d = Drag::new((0, 0));
-        assert!(d.moved((1, 1), t0).is_some());
-        assert!(d.moved((2, 2), t0 + Duration::from_millis(5)).is_none());
-        assert!(d.poll(t0 + Duration::from_millis(10)).is_none());
-        let call = d.poll(t0 + AT_EVERY).expect("the last position is sent");
-        assert_eq!((call.x, call.y), (2, 2));
-        assert!(
-            d.poll(t0 + AT_EVERY * 3).is_none(),
-            "nothing new, nothing asked"
-        );
-    }
-
-    #[test]
-    fn at_serials_cannot_be_taken_for_focused_ones() {
-        let t0 = Instant::now();
-        let mut d = Drag::new((0, 0));
-        let a = d.moved((1, 1), t0).unwrap();
-        let b = d.moved((2, 2), t0 + AT_EVERY).unwrap();
-        assert!(a.serial & SERIAL_BIT != 0 && b.serial & SERIAL_BIT != 0);
-        assert_ne!(a.serial, b.serial);
-    }
-
-    #[test]
-    fn the_label_names_the_window_and_never_a_private_ones() {
-        assert_eq!(Hover::Nothing.label(), None);
-        assert_eq!(
-            Hover::Private.label().as_deref(),
-            Some("That one's private, even from me.")
-        );
-        let l = Hover::Window(win(1, "org.yantrik.Notes", false))
-            .label()
-            .unwrap();
-        assert_eq!(l, "Ask about Notes");
-        // A private window's flag wins over its name, and an app that has no id is private too.
-        let mut d = Drag::new((0, 0));
-        d.window(win(2, "vault", true));
-        assert_eq!(d.hover, Hover::Private);
-        d.window(win(3, "", false));
-        assert_eq!(d.hover, Hover::Private);
-    }
-
-    #[test]
-    fn a_drop_over_a_window_ends_the_overlay_and_names_the_window() {
-        let alive = Rc::new(Cell::new(0));
-        let mut h = held(&alive);
-        let t0 = Instant::now();
-        let call = h.drag_mut().unwrap().moved((200, 100), t0).unwrap();
-        assert_eq!(call.x, 200);
-        h.drag_mut().unwrap().window(win(7, "notes", false));
-        let out = h.release(t0 + Duration::from_millis(30)).unwrap();
-        assert_eq!(out, Outcome::Drop(win(7, "notes", false)));
-        assert_eq!(alive.get(), 0, "the overlay is gone on release");
-        assert!(!h.alive());
-    }
-
-    #[test]
-    fn a_drop_on_the_wallpaper_or_a_private_window_is_not_a_drop() {
-        for (hover, want) in [
-            (None, Outcome::Wallpaper),
-            (Some(win(1, "vault", true)), Outcome::Private),
-        ] {
-            let alive = Rc::new(Cell::new(0));
-            let mut h = held(&alive);
-            let t0 = Instant::now();
-            h.drag_mut().unwrap().moved((20, 20), t0).unwrap();
-            match hover {
-                Some(w) => h.drag_mut().unwrap().window(w),
-                None => {
-                    h.drag_mut().unwrap().none(false);
-                }
-            }
-            assert_eq!(h.release(t0).unwrap(), want);
-            assert_eq!(alive.get(), 0);
-        }
-        // Released before anything was asked: nothing is under the Y.
-        let alive = Rc::new(Cell::new(0));
-        let mut h = held(&alive);
-        assert_eq!(h.release(Instant::now()).unwrap(), Outcome::Wallpaper);
-        assert_eq!(alive.get(), 0);
-    }
-
-    #[test]
-    fn the_last_answer_decides_and_a_release_waits_for_the_ones_in_flight() {
-        let alive = Rc::new(Cell::new(0));
-        let mut h = held(&alive);
-        let t0 = Instant::now();
-        h.drag_mut().unwrap().moved((20, 20), t0).unwrap();
-        h.drag_mut().unwrap().window(win(1, "a", false));
-        h.drag_mut()
-            .unwrap()
-            .moved((300, 20), t0 + AT_EVERY)
-            .unwrap();
-        // The button comes up with one request unanswered: the overlay goes, the outcome waits.
-        assert_eq!(h.release(t0 + AT_EVERY), None);
-        assert_eq!(alive.get(), 0, "the overlay does not wait for anything");
-        assert!(h.alive() && !h.holding());
-        assert!(
-            h.drag_mut().unwrap().poll(t0 + AT_EVERY * 5).is_none(),
-            "no `at` after the release"
-        );
-        h.drag_mut().unwrap().window(win(2, "b", false));
-        assert_eq!(
-            h.settle(t0 + AT_EVERY * 2),
-            Some(Outcome::Drop(win(2, "b", false)))
-        );
-        assert!(!h.alive());
-        // An answer that never comes does not hold the drop for ever.
-        let mut h = held(&alive);
-        h.drag_mut().unwrap().moved((1, 1), t0).unwrap();
-        assert_eq!(h.release(t0), None);
-        assert_eq!(h.settle(t0 + Duration::from_millis(100)), None);
-        assert_eq!(h.settle(t0 + SETTLE_WITHIN), Some(Outcome::Wallpaper));
-        assert_eq!(alive.get(), 0);
-    }
-
-    #[test]
-    fn cancel_error_and_lock_each_destroy_the_overlay() {
-        for why in [Why::Cancelled, Why::Error, Why::Locked] {
-            let alive = Rc::new(Cell::new(0));
-            let mut h = held(&alive);
-            h.drag_mut().unwrap().moved((5, 5), Instant::now()).unwrap();
-            assert_eq!(h.end(why), Outcome::Cancel(why));
-            assert_eq!(alive.get(), 0, "{why:?}");
-            assert!(!h.alive() && !h.holding());
-        }
-        // A lock the compositor reports mid-drag ends it through `none`.
-        let alive = Rc::new(Cell::new(0));
-        let mut h = held(&alive);
-        let why = h.drag_mut().unwrap().none(true);
-        assert_eq!(why, Some(Why::Locked));
-        h.end(why.unwrap());
-        assert_eq!(alive.get(), 0);
-        // And a drag ended twice (an Esc after a release) is harmless.
-        h.end(Why::Cancelled);
-        assert_eq!(alive.get(), 0);
-    }
-
-    #[test]
-    fn dropping_the_holder_drops_the_overlay() {
-        let alive = Rc::new(Cell::new(0));
-        let h = held(&alive);
-        drop(h);
-        assert_eq!(alive.get(), 0);
-    }
-}
+#[path = "drag_tests.rs"]
+mod tests;

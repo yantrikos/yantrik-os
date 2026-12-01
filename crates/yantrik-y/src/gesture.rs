@@ -7,6 +7,7 @@ use super::*;
 use crate::drag::{Drag, Hover, Outcome, Why, AT_EVERY, SERIAL_BIT, WALLPAPER_LINE};
 use crate::flow::{PRIVATE_LINE, PRIVATE_MODE_LINE};
 use crate::motion;
+use smithay_client_toolkit::seat::pointer::PointerEventKind as Kind;
 
 /// Linux's BTN_LEFT and BTN_RIGHT.
 const LEFT: u32 = 0x110;
@@ -22,6 +23,31 @@ pub fn seed_origin(output: (i32, i32), size: (u32, u32)) -> (i32, i32) {
         output.0 + size.0 as i32 - panel::DESK_STRIP - SEED as i32,
         output.1 + size.1 as i32 - SEED as i32,
     )
+}
+
+/// What a pointer event on the seed means to the drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Act {
+    Begin,
+    Cancel,
+    Error,
+    Move,
+    Release,
+    Ignore,
+}
+
+/// The one rule for seed events. Only the first left press begins; while held, a right press
+/// cancels, any other press and a `Leave` of the grab surface end it as an error.
+pub(crate) fn act(kind: &Kind, holding: bool, alive: bool) -> Act {
+    match kind {
+        Kind::Press { button: LEFT, .. } if !alive => Act::Begin,
+        Kind::Press { button: RIGHT, .. } if holding => Act::Cancel,
+        Kind::Press { .. } if holding => Act::Error,
+        Kind::Leave { .. } if holding => Act::Error,
+        Kind::Motion { .. } | Kind::Enter { .. } if holding => Act::Move,
+        Kind::Release { button: LEFT, .. } if holding => Act::Release,
+        _ => Act::Ignore,
+    }
 }
 
 /// The Y landing: a small surface of ours that carries it for [`motion::ARC`], then is dropped.
@@ -61,48 +87,43 @@ impl App {
         }
     }
 
-    /// A pointer event on the seed or the overlay. `true` when it was ours.
+    /// A pointer event on the seed. `true` when it was ours. The overlay takes no pointer (its input
+    /// region is empty), so while the button is held everything arrives on the seed through its
+    /// implicit grab, in the seed's own coordinates, outside it too.
     pub(crate) fn drag_pointer(&mut self, event: &PointerEvent) -> bool {
         let on_seed = self
             .seed
             .as_ref()
             .is_some_and(|p| *p.layer.wl_surface() == event.surface);
-        let on_overlay = self
-            .drag
-            .overlay()
-            .is_some_and(|p| *p.layer.wl_surface() == event.surface);
-        if !on_seed && !on_overlay {
+        if !on_seed {
             return false;
         }
-        // The seed keeps the pointer while the button that was pressed on it is held, so its events
-        // come in its own coordinates, outside it too; the overlay's are the output's.
-        let base = if on_overlay {
-            self.geo.output
-        } else {
-            self.geo.seed
-        };
         let at = (
-            base.0 + event.position.0.round() as i32,
-            base.1 + event.position.1.round() as i32,
+            self.geo.seed.0 + event.position.0.round() as i32,
+            self.geo.seed.1 + event.position.1.round() as i32,
         );
-        match event.kind {
-            PointerEventKind::Press { button: LEFT, .. } if on_seed && !self.drag.alive() => {
-                self.begin_drag();
+        let holding = self.drag.holding();
+        if holding {
+            if let Some(d) = self.drag.drag_mut() {
+                d.touch(Instant::now());
             }
-            PointerEventKind::Press { button: RIGHT, .. } if self.drag.holding() => {
+        }
+        match act(&event.kind, holding, self.drag.alive()) {
+            Act::Begin => self.begin_drag(),
+            Act::Cancel => {
                 info(format_args!("drag: cancelled"));
                 self.end_drag(Why::Cancelled);
             }
-            PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. }
-                if self.drag.holding() =>
-            {
-                self.drag_to(at);
+            Act::Error => {
+                info(format_args!("drag: ended, the pointer was lost"));
+                self.end_drag(Why::Error);
             }
-            PointerEventKind::Release { button: LEFT, .. } if self.drag.holding() => {
+            Act::Move => self.drag_to(at),
+            Act::Release => {
                 self.drag_to(at);
                 self.release_drag();
             }
-            _ => {}
+            Act::Ignore => {}
         }
         true
     }
@@ -171,7 +192,10 @@ impl App {
     /// The timer: the last position is asked about; a released drag waits for its answers.
     fn drag_tick(&mut self) {
         let now = Instant::now();
-        if self.drag.holding() {
+        if self.drag.stuck(now) {
+            info(format_args!("drag: ended, no pointer events"));
+            self.end_drag(Why::Error);
+        } else if self.drag.holding() {
             self.ask_at(now);
         } else if let Some(out) = self.drag.settle(now) {
             self.finish(out);
@@ -209,10 +233,10 @@ impl App {
         };
         let why = match hover {
             Some(w) => {
-                d.window(w);
+                d.window(serial, w);
                 None
             }
-            None => d.none(locked),
+            None => d.none(serial, locked),
         };
         if let Some(why) = why {
             info(format_args!("drag: ended, the session is locked"));
@@ -391,6 +415,41 @@ mod tests {
         );
         let p = panel::seed_placement(SEED);
         assert_eq!((p.margin.1, p.margin.2), (panel::DESK_STRIP, 0));
+    }
+
+    fn press(button: u32) -> Kind {
+        Kind::Press {
+            time: 0,
+            button,
+            serial: 0,
+        }
+    }
+
+    #[test]
+    fn leave_or_a_stray_press_while_held_ends_the_drag() {
+        assert_eq!(act(&Kind::Leave { serial: 0 }, true, true), Act::Error);
+        assert_eq!(act(&Kind::Leave { serial: 0 }, false, false), Act::Ignore);
+        assert_eq!(act(&press(RIGHT), true, true), Act::Cancel);
+        // A second left press, or the middle button, while held.
+        assert_eq!(act(&press(LEFT), true, true), Act::Error);
+        assert_eq!(act(&press(0x112), true, true), Act::Error);
+        assert_eq!(act(&press(LEFT), false, false), Act::Begin);
+        // A released drag waiting for answers is not begun over.
+        assert_eq!(act(&press(LEFT), false, true), Act::Ignore);
+        assert_eq!(act(&press(0x112), false, false), Act::Ignore);
+    }
+
+    /// Only the seed's events reach `act`; the overlay's input region is empty, and an event from
+    /// any other surface is not ours and starts nothing.
+    #[test]
+    fn a_press_on_the_overlay_never_starts_or_keeps_a_drag() {
+        let p = panel::drag_placement();
+        assert!(!p.takes_pointer, "the overlay only draws");
+        let src = include_str!("gesture.rs");
+        let at = src.find("pub(crate) fn drag_pointer(").unwrap();
+        let body = &src[at..at + src[at..].find("\n    }\n").unwrap()];
+        assert!(body.contains("if !on_seed {\n            return false;"));
+        assert!(!body.contains("on_overlay"));
     }
 
     /// The overlay is made in one place (the press) and dropped by the one holder, on every path:
