@@ -1,0 +1,83 @@
+// ComposerField — the words a person writes to a mind in: the part of the chat composer that the
+// Lens and the Y bubble share (#1481).
+//
+// A wrapping, multi-line TextInput with its own caret, selection and placeholder. Enter sends and
+// Shift+Enter breaks the line (a multi-line TextInput never fires `accepted`, so the key handler is
+// the whole of it); Escape is the owner's to act on. The field is as tall as its owner makes it:
+// when the words need more room than that, it scrolls, and the caret is kept in view. The owner
+// reads `content-height` to grow the box up to a limit of its own.
+//
+// Only the words live here. The send button, the picker and the destination line are the shell's
+// (`ChatComposer`); the Y bubble has none of them.
+import { Theme } from "theme.slint";
+
+export component ComposerField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder: "";
+    in property <string> label: "";
+    in property <color> text-color: Theme.chat-text;
+    in property <color> placeholder-color: Theme.chat-text-2;
+    in property <length> font-size: Theme.fs-title-2;
+    // Whether the cursor is in the field.
+    out property <bool> has-focus: input.has-focus;
+    out property <bool> has-text: input.text != "";
+    // The room the words need at this width, whatever room the field was given.
+    out property <length> content-height: input.preferred-height;
+
+    callback send(string);
+    callback escape();
+
+    public function focus-input() { input.focus(); }
+    // Words into the field, nothing sent: the cursor goes to the end for the person to finish them.
+    public function fill(words: string) {
+        input.text = words;
+        input.focus();
+        input.set-selection-offsets(words.character-count, words.character-count);
+    }
+    public function clear() { input.text = ""; }
+
+    forward-focus: input;
+    clip: true;
+
+    Flickable {
+        viewport-width: self.width;
+        viewport-height: max(input.preferred-height, root.height);
+        interactive: false;
+
+        input := TextInput {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: max(self.preferred-height, root.height);
+            color: root.text-color;
+            font-size: root.font-size;
+            wrap: word-wrap;
+            single-line: false;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.escape();
+                    return accept;
+                }
+                if (event.text == Key.Return && !event.modifiers.shift) {
+                    if (self.text != "") {
+                        root.send(self.text);
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+
+    if input.text == "" : Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        text: root.placeholder;
+        color: root.placeholder-color;
+        font-size: root.font-size;
+        overflow: elide;
+    }
+}

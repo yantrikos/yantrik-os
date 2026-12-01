@@ -117,7 +117,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
-        self.key(&event);
+        self.key(&event, keys::Phase::Press);
     }
     fn repeat_key(
         &mut self,
@@ -127,9 +127,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
-        if event.keysym == Keysym::BackSpace {
-            self.key(&event);
-        }
+        self.key(&event, keys::Phase::Repeat);
     }
     fn release_key(
         &mut self,
@@ -137,8 +135,9 @@ impl KeyboardHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        self.key(&event, keys::Phase::Release);
     }
     fn update_modifiers(
         &mut self,
@@ -146,10 +145,15 @@ impl KeyboardHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: Modifiers,
+        modifiers: Modifiers,
         _: RawModifiers,
         _: u32,
     ) {
+        self.mods = keys::Mods {
+            ctrl: modifiers.ctrl,
+            alt: modifiers.alt,
+            shift: modifiers.shift,
+        };
     }
     fn update_repeat_info(
         &mut self,

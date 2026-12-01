@@ -4,6 +4,7 @@
 // Gold is the Y's and only the Y's: the pin and the seed's mark. The chips and the answer use the
 // system's own colours.
 import { Theme } from "theme.slint";
+import { ComposerField } from "../../yantrik-ui-kit/slint/composer_field.slint";
 
 // The seed: the Y at rest in the bottom-right corner, 64 px square and flush on the bottom edge.
 export component SeedView inherits Window {
@@ -150,21 +151,34 @@ export component NoticeView inherits Window {
 export component BubbleView inherits Window {
     in property <string> scope;
     in property <[string]> suggestions;
-    in property <string> typed;
     in property <string> answer;
     in property <string> note;
     in property <bool> busy;
     callback suggestion(int);
-    callback submit();
+    // The words in the box, when Enter was pressed.
+    callback submit(string);
     callback close();
+    // The box empties once the question has gone.
+    public function clear-input() { composer.clear(); }
+    public function focus-input() { composer.focus-input(); }
+    // The box grows to about four lines, and scrolls after that.
+    out property <length> composer-line: 20px;
+    // What the box holds, how tall it is, and how far the answer scrolls (the tests read them).
+    out property <string> draft: composer.text;
+    out property <length> box-height: box.height;
+    out property <length> answer-reach: max(0px, answer-text.preferred-height - answer-flick.height);
+    out property <bool> typing: composer.has-focus;
+    out property <length> answer-room: answer-flick.height;
     width: 360px;
     height: 340px;
     background: transparent;
     default-font-family: Theme.font-ui;
+    init => { composer.focus-input(); }
 
     Rectangle {
         x: 10px;
         width: parent.width - 10px;
+        height: parent.height;
         border-radius: 16px;
         background: Theme.bg-surface;
         border-width: 1px;
@@ -176,12 +190,16 @@ export component BubbleView inherits Window {
             spacing: 10px;
 
             HorizontalLayout {
+                height: 32px;
                 spacing: 8px;
                 Text {
                     text: root.scope;
                     color: Theme.text-secondary;
                     font-size: 12px;
+                    // Two lines, then cut: the person is told what is looked at, in full.
+                    wrap: word-wrap;
                     overflow: elide;
+                    height: 32px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
@@ -204,6 +222,8 @@ export component BubbleView inherits Window {
             }
 
             HorizontalLayout {
+                // As tall as its chips; the answer takes what is left.
+                height: 26px;
                 spacing: 6px;
                 alignment: start;
                 for s[i] in root.suggestions: Rectangle {
@@ -224,34 +244,42 @@ export component BubbleView inherits Window {
                 }
             }
 
-            Rectangle {
+            // The answer scrolls; its start stays in view while it arrives.
+            answer-flick := Flickable {
                 vertical-stretch: 1;
-                Text {
+                min-height: 40px;
+                viewport-width: self.width;
+                viewport-height: answer-text.preferred-height;
+                answer-text := Text {
+                    x: 0;
+                    y: 0;
                     width: parent.width;
-                    height: parent.height;
                     text: root.answer != "" ? root.answer : root.busy ? "…" : root.note;
                     color: root.answer != "" ? Theme.text-primary : Theme.text-dim;
                     font-size: 14px;
                     wrap: word-wrap;
-                    overflow: elide;
                     vertical-alignment: top;
                 }
             }
 
-            Rectangle {
-                height: 36px;
+            box := Rectangle {
+                height: min(max(composer.content-height, 20px), 4 * root.composer-line) + 16px;
                 border-radius: 10px;
                 background: Theme.bg-input;
                 border-width: 1px;
-                border-color: Theme.glass-border;
-                Text {
+                border-color: composer.has-focus ? Theme.accent : Theme.glass-border;
+                composer := ComposerField {
                     x: 12px;
+                    y: 8px;
                     width: parent.width - 24px;
-                    text: root.typed != "" ? root.typed + "|" : "Ask about this window…";
-                    color: root.typed != "" ? Theme.text-primary : Theme.text-dim;
+                    height: parent.height - 16px;
+                    text-color: Theme.text-primary;
+                    placeholder-color: Theme.text-dim;
                     font-size: 14px;
-                    overflow: elide;
-                    vertical-alignment: center;
+                    placeholder: "Ask about this window…";
+                    label: "Ask about this window";
+                    send(words) => { root.submit(words); }
+                    escape => { root.close(); }
                 }
             }
         }
