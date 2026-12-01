@@ -426,7 +426,15 @@ mod tests {
     #[test]
     fn the_walk_to_the_top_goes_above_the_files_parent() {
         use std::os::unix::fs::PermissionsExt;
-        assert!(check_dirs_above(Path::new("/usr/share"), 0, Path::new("/")).is_ok());
+        // The walk agrees with the facts about the system's own directories, whatever the image.
+        let closed = |d: &Path| {
+            std::fs::symlink_metadata(d)
+                .map(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+                .unwrap_or(false)
+        };
+        let share = Path::new("/usr/share");
+        let expect = share.ancestors().all(closed);
+        assert_eq!(check_dirs_above(share, 0, Path::new("/")).is_ok(), expect);
         let dir = std::env::temp_dir().join(format!("yantrik-y-walk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
