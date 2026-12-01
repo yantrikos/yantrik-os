@@ -16,7 +16,11 @@
 //   press / release   hold / let go of the left button (virtual pointer)
 //
 // The locator answers `at` only while a button is held at the cursor, and `focused` only
-// after an armed event (the YantrikLocate action); both are logged.
+// after an armed event (the YantrikLocate action); both are logged. A button held through
+// this probe's own virtual pointer is NOT a physical press: `at` then answers none/no_gesture
+// and labwc logs "window locator: at refused: the drag was not wholly physical".
+// To see `at` answered, press the real pointer (QEMU's, or the host's under a nested labwc)
+// on the probe's overlay instead of using `press`.
 //
 // Started by hand (not by labwc) it logs that the global was not offered.
 #define _GNU_SOURCE
