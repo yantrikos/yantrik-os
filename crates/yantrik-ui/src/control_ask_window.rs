@@ -239,7 +239,7 @@ fn own_uid() -> u32 {
 }
 
 /// The audit line for a capture: written before the turn, and the turn does not start without it.
-fn audit(app: &str, title: &str, question_chars: usize, picture: Option<&[u8]>, route: Route, pid: i32) -> Result<(), String> {
+fn audit(app: &str, title: &str, gesture: &str, question_chars: usize, picture: Option<&[u8]>, route: Route, pid: i32) -> Result<(), String> {
     use crate::approvals::Verified;
     let who = Verified {
         line: "yantrik-y, the installed window locator".into(),
@@ -250,23 +250,29 @@ fn audit(app: &str, title: &str, question_chars: usize, picture: Option<&[u8]>, 
     let args = serde_json::json!({
         "app": app,
         "title": title,
-        "gesture": "Super+Y",
+        "gesture": gesture,
         "picture_bytes": picture.map(|p| p.len()),
         "picture_sha256": picture.map(digest),
         "route": format!("{route:?}"),
         "question_chars": question_chars,
     });
     let outcome = match picture {
-        Some(_) => "a picture of one window was taken on the person's Super+Y and held in memory for this turn only",
-        None => "the person asked about one window on Super+Y; no picture was taken",
+        Some(_) => format!("a picture of one window was taken on the person's {gesture} and held in memory for this turn only"),
+        None => format!("the person asked about one window on {gesture}; no picture was taken"),
     };
-    let (_, written) = crate::mind_mode::record_checked("capture", "yantrik-y (reports Super+Y)", &who, "shell", ASK, &args, "sensitive", outcome);
+    let (_, written) = crate::mind_mode::record_checked("capture", &format!("yantrik-y (reports {gesture})"), &who, "shell", ASK, &args, "sensitive", &outcome);
     written
 }
 
 pub(crate) fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// How the person asked, as the audit line says it: the key, or the drag of the Y onto the window.
+/// Only these two exist; anything else is the key, which is what the compositor gates.
+fn gesture_of(given: &str) -> &'static str {
+    if given == "drag" { "drag" } else { "Super+Y" }
 }
 
 /// `ask_about_window`: judge the caller, take the picture, write the audit line, start the turn.
@@ -291,7 +297,8 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
     };
     let route = route(picture.is_some());
     let pid = yantrik_app_runtime::control::caller().map(|c| c.pid).unwrap_or(0);
-    audit(&app, &title, question.chars().count(), picture.as_deref(), route, pid).map_err(|e| format!("nothing was looked at: {e}"))?;
+    let gesture = gesture_of(args["gesture"].as_str().unwrap_or(""));
+    audit(&app, &title, gesture, question.chars().count(), picture.as_deref(), route, pid).map_err(|e| format!("nothing was looked at: {e}"))?;
     // Held for this turn only; no route here reads it (see the module's note).
     drop(picture);
     let id = new_id();
@@ -315,6 +322,7 @@ pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurfa
                  a picture of a window itself",
             )
             .arg(Param::text("question").describe("What the person asked"))
+            .arg(Param::text("gesture").optional().describe("How it was asked: `drag` (the Y was dropped on the window) or the key; written in the audit line"))
             .arg(Param::text("app").optional().describe("The window's app id"))
             .arg(Param::text("title").optional().describe("The window's title"))
             .arg(Param::text("picture_sha256").optional().describe("The sha256 (hex) of the picture file's bytes, which the shell checks"))

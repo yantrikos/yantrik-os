@@ -44,9 +44,17 @@ pub fn trusted(file: &Path, owner: u32) -> Result<(), String> {
     crate::shell::check_owned_file(file, owner)
 }
 
-/// Whether the shipped font directory and every directory above it is root-owned and closed.
+/// Whether the shipped font directory and every directory above it is root-owned and closed, and
+/// each font file in it is a regular file (not a link, not a directory) of the same owner that
+/// group and others cannot write.
 pub fn trusted_fonts(dir: &Path, owner: u32) -> Result<(), String> {
-    crate::shell::check_dirs_above(dir, owner, Path::new("/"))
+    trusted_fonts_below(dir, owner, Path::new("/"))
+}
+
+/// [`trusted_fonts`], with the directories checked up to `top` (included).
+pub fn trusted_fonts_below(dir: &Path, owner: u32, top: &Path) -> Result<(), String> {
+    crate::shell::check_dirs_above(dir, owner, top)?;
+    crate::shell::check_entries(dir, owner)
 }
 
 /// Give fontconfig the shipped configuration, then check it matches a font. Called once, before
@@ -208,6 +216,53 @@ mod tests {
         // Returns, whatever it finds (an empty configuration matches nothing, which fontique unwraps on).
         let _ = default_matches();
         unsafe { std::env::remove_var("FONTCONFIG_FILE") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("yantrik-y-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    /// Each entry of the font directory is checked, not only the directory.
+    #[test]
+    fn each_font_file_must_be_a_closed_regular_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let me = unsafe { libc::geteuid() };
+        let dir = scratch("fonts");
+        let font = dir.join("a.ttf");
+        std::fs::write(&font, b"font").unwrap();
+        std::fs::set_permissions(&font, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            trusted_fonts_below(&dir, me, &dir).is_ok(),
+            "a closed file passes"
+        );
+        assert!(
+            trusted_fonts_below(&dir, me + 1, &dir).is_err(),
+            "not the owner's"
+        );
+        // Writable by group, or by others.
+        for mode in [0o664, 0o646] {
+            std::fs::set_permissions(&font, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(trusted_fonts_below(&dir, me, &dir).is_err(), "{mode:o}");
+        }
+        std::fs::set_permissions(&font, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // A link among them, to a file that is itself fine.
+        let link = dir.join("b.ttf");
+        std::os::unix::fs::symlink(&font, &link).unwrap();
+        assert!(trusted_fonts_below(&dir, me, &dir).is_err(), "a link");
+        std::fs::remove_file(&link).unwrap();
+        // A directory among them.
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(trusted_fonts_below(&dir, me, &dir).is_err(), "a directory");
+        std::fs::remove_dir(&sub).unwrap();
+        assert!(trusted_fonts_below(&dir, me, &dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

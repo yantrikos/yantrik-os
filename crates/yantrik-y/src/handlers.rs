@@ -28,6 +28,21 @@ impl LayerShellHandler for App {
             self.line = None;
         }
         if self
+            .drag
+            .overlay()
+            .is_some_and(|p| p.layer.wl_surface() == layer.wl_surface())
+        {
+            // The compositor took the overlay away: the drag is over.
+            self.end_drag(drag::Why::Error);
+        }
+        if self
+            .landing
+            .as_ref()
+            .is_some_and(|l| l.panel.layer.wl_surface() == layer.wl_surface())
+        {
+            self.landing = None;
+        }
+        if self
             .bubble
             .as_ref()
             .is_some_and(|b| b.panel.layer.wl_surface() == layer.wl_surface())
@@ -59,6 +74,16 @@ impl LayerShellHandler for App {
         } else if let Some(b) = self.bubble.as_mut().filter(|b| same(&b.panel)) {
             b.panel.size = Some(size(BUBBLE));
             self.refresh_bubble();
+        } else if let Some(p) = self.drag.overlay_mut().filter(|p| same(p)) {
+            // Stretched to the output: a size is the compositor's, and none is not drawn.
+            p.size = match configure.new_size {
+                (w, h) if w > 0 && h > 0 && w <= panel::MOST && h <= panel::MOST => Some((w, h)),
+                _ => None,
+            };
+            self.draw_drag();
+        } else if let Some(l) = self.landing.as_mut().filter(|l| same(&l.panel)) {
+            l.panel.size = Some((motion::LAND, motion::LAND));
+            l.panel.draw(shm, qh);
         }
     }
 }
@@ -157,6 +182,7 @@ impl PointerHandler for App {
         }
         self.drain_ui();
         self.refresh_bubble();
+        self.draw_drag();
     }
 }
 
@@ -196,6 +222,10 @@ impl SeatHandler for App {
             if let Some(p) = self.pointer.take() {
                 p.release();
             }
+            // No pointer, no drag: the overlay must not outlive the button it was up for.
+            if self.drag.holding() {
+                self.end_drag(drag::Why::Error);
+            }
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -223,9 +253,17 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        // Where the seed is, for the drag's coordinates.
+        if self
+            .seed
+            .as_ref()
+            .is_some_and(|p| p.layer.wl_surface() == surface)
+        {
+            self.seed_output = Some(output.clone());
+        }
     }
     fn surface_leave(
         &mut self,
