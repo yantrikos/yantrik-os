@@ -20,8 +20,13 @@ pub const SERIAL_BIT: u32 = 0x8000_0000;
 /// A release is settled once the requests already sent are answered, or after this long.
 pub const SETTLE_WITHIN: Duration = Duration::from_millis(500);
 /// A held drag that hears no pointer event for this long is over (`Why::Error`): a hard ceiling,
-/// so a lost release can never leave the overlay up.
-pub const HELD_CEILING: Duration = Duration::from_secs(5);
+/// so a lost release can never leave the overlay up. Long enough to pause over the label.
+pub const HELD_CEILING: Duration = Duration::from_secs(15);
+/// Said when the ceiling ends a drag, so the reset is not silent.
+pub const LOST_HOLD_LINE: &str = "Lost hold of that one. Try again?";
+/// A drop counts only if the release is this close (px) to the point the answer was for: the
+/// compositor's own `NEAR_CURSOR_PX`.
+pub const NEAR_CURSOR_PX: i64 = 8;
 /// A serial is `SERIAL_BIT`, then the drag's generation (7 bits), then a counter (24 bits).
 const GEN_SHIFT: u32 = 24;
 const COUNTER_MASK: u32 = (1 << GEN_SHIFT) - 1;
@@ -95,6 +100,10 @@ pub struct Drag {
     /// The counter of the last `at` sent, and the highest answered; equal means all are in.
     counter: u32,
     answered: u32,
+    /// The point each unanswered serial's counter was sent for.
+    asked: Vec<(u32, (i32, i32))>,
+    /// The point the accepted answer was for.
+    answered_at: Option<(i32, i32)>,
     pub hover: Hover,
     released: Option<Instant>,
     /// Where the button came up: what the drop is judged on.
@@ -112,6 +121,8 @@ impl Drag {
             generation: (NEXT_GEN.fetch_add(1, Ordering::Relaxed) & 0x7f) << GEN_SHIFT,
             counter: 0,
             answered: 0,
+            asked: Vec::new(),
+            answered_at: None,
             hover: Hover::Nothing,
             released: None,
             release_at: None,
@@ -156,6 +167,7 @@ impl Drag {
             return None;
         }
         self.sent = Some(self.cursor);
+        self.asked.push((self.counter, self.cursor));
         self.last_at = Some(now);
         Some(AtCall {
             serial: SERIAL_BIT | self.generation | self.counter,
@@ -170,7 +182,12 @@ impl Drag {
         if !self.owns(serial) || serial & COUNTER_MASK <= self.answered {
             return false;
         }
-        self.answered = serial & COUNTER_MASK;
+        let counter = serial & COUNTER_MASK;
+        self.answered = counter;
+        if let Some(i) = self.asked.iter().position(|(c, _)| *c == counter) {
+            self.answered_at = Some(self.asked[i].1);
+        }
+        self.asked.retain(|(c, _)| *c > counter);
         true
     }
 
@@ -198,8 +215,13 @@ impl Drag {
 
     fn outcome(&self) -> Outcome {
         match &self.hover {
-            // The window the halo last showed, and only if the button came up on it.
-            Hover::Window(w) if self.release_at.is_some_and(|p| inside(w, p)) => {
+            // The window the halo last showed, and only if the button came up on it, near the
+            // point the compositor answered for (a window may have moved since).
+            Hover::Window(w)
+                if self.release_at.is_some_and(|p| {
+                    inside(w, p) && self.answered_at.is_some_and(|a| near(a, p))
+                }) =>
+            {
                 Outcome::Drop(w.clone())
             }
             Hover::Window(_) => Outcome::Wallpaper,
@@ -215,6 +237,12 @@ impl Drag {
                 .released
                 .is_some_and(|t| now.saturating_duration_since(t) >= SETTLE_WITHIN)
     }
+}
+
+/// Whether two points are within [`NEAR_CURSOR_PX`] of each other.
+fn near((ax, ay): (i32, i32), (bx, by): (i32, i32)) -> bool {
+    let (dx, dy) = (i64::from(ax) - i64::from(bx), i64::from(ay) - i64::from(by));
+    dx * dx + dy * dy <= NEAR_CURSOR_PX * NEAR_CURSOR_PX
 }
 
 /// Whether a point is inside a window's rectangle.

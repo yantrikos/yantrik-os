@@ -210,7 +210,7 @@ fn a_release_just_outside_the_last_answered_window_is_the_wallpaper() {
         let alive = Rc::new(Cell::new(0));
         let mut h = held(&alive);
         let t0 = Instant::now();
-        let c = h.drag_mut().unwrap().moved((300, 200), t0).unwrap();
+        let c = h.drag_mut().unwrap().moved((495, 345), t0).unwrap();
         h.drag_mut()
             .unwrap()
             .window(c.serial, win(7, "notes", false));
@@ -220,6 +220,29 @@ fn a_release_just_outside_the_last_answered_window_is_the_wallpaper() {
             .unwrap()
             .moved(at, t0 + Duration::from_millis(5))
             .is_none());
+        let out = h.release(t0 + Duration::from_millis(6)).unwrap();
+        let want = if want_drop {
+            Outcome::Drop(win(7, "notes", false))
+        } else {
+            Outcome::Wallpaper
+        };
+        assert_eq!(out, want, "{at:?}");
+    }
+}
+
+#[test]
+fn a_release_inside_the_window_but_far_from_the_answered_point_is_the_wallpaper() {
+    let t0 = Instant::now();
+    let alive = Rc::new(Cell::new(0));
+    for (at, want_drop) in [((300, 208), true), ((300, 209), false), ((400, 200), false)] {
+        let mut h = held(&alive);
+        let c = h.drag_mut().unwrap().moved((300, 200), t0).unwrap();
+        h.drag_mut()
+            .unwrap()
+            .window(c.serial, win(7, "notes", false));
+        h.drag_mut()
+            .unwrap()
+            .moved(at, t0 + Duration::from_millis(5));
         let out = h.release(t0 + Duration::from_millis(6)).unwrap();
         let want = if want_drop {
             Outcome::Drop(win(7, "notes", false))

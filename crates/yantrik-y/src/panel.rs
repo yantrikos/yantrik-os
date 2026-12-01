@@ -151,8 +151,8 @@ pub fn line_placement(size: (u32, u32), seed: u32) -> Placement {
 }
 
 /// The drag's overlay: the whole output, transparent, on the overlay layer so it is over everything
-/// the person drags across. It never takes the keyboard or the pointer (an empty input region: it only
-/// draws, and a card under it stays clickable whatever state the drag is in) (an approval card keeps it), ignores other
+/// the person drags across. It never takes the keyboard (an approval card keeps it) or the pointer (an empty input region: it only
+/// draws, and a card under it stays clickable whatever state the drag is in), ignores other
 /// surfaces' zones (-1: it covers the dock too), and exists only while the button is held.
 pub fn drag_placement() -> Placement {
     Placement {

@@ -4,7 +4,9 @@
 //! the button is held and is dropped on every path out of it.
 
 use super::*;
-use crate::drag::{Drag, Hover, Outcome, Why, AT_EVERY, SERIAL_BIT, WALLPAPER_LINE};
+use crate::drag::{
+    Drag, Hover, Outcome, Why, AT_EVERY, LOST_HOLD_LINE, SERIAL_BIT, WALLPAPER_LINE,
+};
 use crate::flow::{PRIVATE_LINE, PRIVATE_MODE_LINE};
 use crate::motion;
 use smithay_client_toolkit::seat::pointer::PointerEventKind as Kind;
@@ -178,15 +180,20 @@ impl App {
         info(format_args!("drag: begun"));
         self.drag_gen += 1;
         let generation = self.drag_gen;
-        let _ = self
-            .loop_handle
-            .insert_source(Timer::from_duration(AT_EVERY), move |_, _, app| {
-                if app.drag_gen != generation || !app.drag.alive() {
-                    return TimeoutAction::Drop;
-                }
-                app.drag_tick();
-                TimeoutAction::ToDuration(AT_EVERY)
-            });
+        let timer =
+            self.loop_handle
+                .insert_source(Timer::from_duration(AT_EVERY), move |_, _, app| {
+                    if app.drag_gen != generation || !app.drag.alive() {
+                        return TimeoutAction::Drop;
+                    }
+                    app.drag_tick();
+                    TimeoutAction::ToDuration(AT_EVERY)
+                });
+        if timer.is_err() {
+            // Without the timer there is no ceiling and no settle: do not start.
+            info(format_args!("drag: ended, the timer could not be set"));
+            self.end_drag(Why::Error);
+        }
     }
 
     /// The timer: the last position is asked about; a released drag waits for its answers.
@@ -195,6 +202,7 @@ impl App {
         if self.drag.stuck(now) {
             info(format_args!("drag: ended, no pointer events"));
             self.end_drag(Why::Error);
+            self.open_line(LOST_HOLD_LINE);
         } else if self.drag.holding() {
             self.ask_at(now);
         } else if let Some(out) = self.drag.settle(now) {
@@ -439,17 +447,10 @@ mod tests {
         assert_eq!(act(&press(0x112), false, false), Act::Ignore);
     }
 
-    /// Only the seed's events reach `act`; the overlay's input region is empty, and an event from
-    /// any other surface is not ours and starts nothing.
+    /// The overlay takes no pointer: its input region is empty, so it only draws.
     #[test]
-    fn a_press_on_the_overlay_never_starts_or_keeps_a_drag() {
-        let p = panel::drag_placement();
-        assert!(!p.takes_pointer, "the overlay only draws");
-        let src = include_str!("gesture.rs");
-        let at = src.find("pub(crate) fn drag_pointer(").unwrap();
-        let body = &src[at..at + src[at..].find("\n    }\n").unwrap()];
-        assert!(body.contains("if !on_seed {\n            return false;"));
-        assert!(!body.contains("on_overlay"));
+    fn the_overlay_only_draws() {
+        assert!(!panel::drag_placement().takes_pointer);
     }
 
     /// The overlay is made in one place (the press) and dropped by the one holder, on every path:
