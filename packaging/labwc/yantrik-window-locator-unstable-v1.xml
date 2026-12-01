@@ -51,11 +51,17 @@
     YantrikLocate arms only when it ran from a keybind matched on a
     keyboard that is not virtual. From a menu, a mousebind, a window rule or
     a virtual keyboard it is refused and logged, and nothing is sent. The
-    drag: an at request is answered with a window only when the button press
-    that began the drag came from a physical pointer, not one made through
-    the virtual-pointer manager (a touch or tablet press counts, as the
-    compositor treats it as a pointer press); otherwise it is answered none
-    with no_gesture, and the refusal is logged. The checks are not a boundary
+    drag: an at request is answered with a window only when every button
+    press of the drag and every pointer motion or cursor warp during it came
+    from a physical pointer, not one made through the virtual-pointer manager (one virtual
+    press or motion makes the whole drag not physical; a touch or tablet
+    press or motion counts, as the compositor treats it as pointer input);
+    otherwise it is answered none with no_gesture, and the refusal is
+    logged. at names what is under the cursor at that moment: a client can
+    still change what is there without moving the cursor (by mapping or
+    raising its own window, or by locking or confining the pointer as the
+    active view); the person sees the result, but the compositor does not
+    refuse it. The checks are not a boundary
     against code that can reach input below the compositor, or the screen
     through another protocol.
 
@@ -83,7 +89,7 @@
       was pressed on one of this client's own surfaces, and x, y are within 8
       pixels of the cursor: the person dragging from the client's mark. A
       button held in another client (selecting text, moving a window) does
-      not count, nor does one pressed on a virtual pointer. focused is
+      not count, nor does a drag with a press or a motion from a virtual pointer. focused is
       answered with a window only within two seconds after an armed event,
       and once per armed. Otherwise the answer is none with reason
       no_gesture.
@@ -207,8 +213,8 @@
         The person ran the compositor's locate action (YantrikLocate, bound
         to a key such as Super+Y) from a keybind on a physical keyboard.
         The action from anywhere else (a menu, a mousebind, a window rule, a
-        virtual keyboard) is refused and logged, and sends nothing. A focused request is answered with the
-        active window within the next two seconds, once. Not sent while the
+        virtual keyboard) is refused and logged, and sends nothing. A focused
+        request is answered with the active window within the next two seconds, once. Not sent while the
         session is locked.
       </description>
     </event>

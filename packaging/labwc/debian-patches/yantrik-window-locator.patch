@@ -18,9 +18,10 @@ Description: Tell one trusted client which window the person points at, and show
  The person's gesture is checked here: `at` is answered with a window only
  while a pointer button pressed on the client's own surface is held at the
  cursor (the drag that began on its mark) and every press of the drag and
- every pointer motion during it came from a physical pointer (not one made
- through the virtual-pointer manager: one virtual press or motion makes the
- whole drag not physical; refused and logged), and `focused` only within 2 s
+ every pointer motion or cursor warp during it came from a physical pointer
+ (not one made through the virtual-pointer manager: one virtual press or
+ motion makes the whole drag not physical, and so does a cursor warp or a
+ pointer removed during it; refused and logged), and `focused` only within 2 s
  after the new YantrikLocate action (Super+Y), once, and that action counts
  only when it ran from a keybind on a physical keyboard (not a menu, mousebind,
  window rule or virtual keyboard: refused and logged). A picture, rendered
@@ -38,7 +39,11 @@ Description: Tell one trusted client which window the person points at, and show
  pointer); this holds the launched client to the person's action, and is not a
  boundary against programs running as the person that reach input or the
  screen another way (yantrikos/yantrik-os#414, #476). It also assumes labwc
- itself was started from root's files (yantrik-session).
+ itself was started from root's files (yantrik-session). `at` names what is
+ under the cursor at that moment: a client can still change what is there
+ without moving the cursor (mapping or raising its own window, or locking or
+ confining the pointer as the active view); the person sees the result, but
+ labwc does not refuse it.
  Built for Yantrik OS's Y Anywhere (design/y-anywhere-2026-11-22.md).
 Author: Yantrik OS <dev@yantrikos.com>
 Forwarded: not-yet
@@ -110,7 +115,7 @@ Last-Update: 2026-11-30
  	bool tearing_hint;
 --- labwc-0.8.3.orig/include/window-locator.h
 +++ labwc-0.8.3/include/window-locator.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,79 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_WINDOW_LOCATOR_H
 +#define LABWC_WINDOW_LOCATOR_H
@@ -120,6 +125,7 @@ Last-Update: 2026-11-30
 +
 +struct wlr_input_device;
 +struct wlr_pointer;
++struct wlr_surface;
 +
 +struct seat;
 +struct server;
@@ -154,9 +160,9 @@ Last-Update: 2026-11-30
 + */
 +void window_locator_press_begin(const struct wlr_input_device *device, bool physical);
 +void window_locator_press_end(void);
-+/* cursor_process_button_press(): count the button as held, and remember whether the press
-+ * that begins a drag is physical */
-+void window_locator_press_note(uint32_t button);
++/* cursor_process_button_press(): count the button as held, remember whether the press
++ * that begins a drag is physical, and the surface it went down on (may be NULL) */
++void window_locator_press_note(uint32_t button, struct wlr_surface *surface);
 +/* cursor_button() and cursor_emulate_button(), on every release: the button is no longer held.
 + * `device` is the pointer that released it, NULL for a touch or tablet release */
 +void window_locator_release_note(const struct wlr_input_device *device, uint32_t button);
@@ -167,6 +173,12 @@ Last-Update: 2026-11-30
 + * tablet motion (cursor_emulate_move, the tablet motion handler) does not come through here:
 + * it is physical. */
 +void window_locator_motion_note(struct wlr_pointer *pointer);
++/* Just before labwc itself moves the cursor with no device (a warp: a pointer constraint's
++ * hint, WarpCursor, FocusOutput, clamping to the layout): a drag in progress is no longer
++ * wholly physical */
++void window_locator_cursor_jumped(void);
++/* Whether any button is held (the one count the gate and capture read) */
++bool window_locator_drag_held(void);
 +
 +/* action.c: YantrikLocate (Super+Y) ran: `focused` may be answered for a moment, once. Only
 + * from a keybind on a physical keyboard (above); otherwise refused and logged. */
@@ -195,7 +207,7 @@ Last-Update: 2026-11-30
  server_protos_src = []
 --- labwc-0.8.3.orig/protocols/yantrik-window-locator-unstable-v1.xml
 +++ labwc-0.8.3/protocols/yantrik-window-locator-unstable-v1.xml
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,222 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="yantrik_window_locator_unstable_v1">
 +  <copyright>
@@ -250,12 +262,16 @@ Last-Update: 2026-11-30
 +    keyboard that is not virtual. From a menu, a mousebind, a window rule or
 +    a virtual keyboard it is refused and logged, and nothing is sent. The
 +    drag: an at request is answered with a window only when every button
-+    press of the drag and every pointer motion during it came from a physical
-+    pointer, not one made through the virtual-pointer manager (one virtual
++    press of the drag and every pointer motion or cursor warp during it came
++    from a physical pointer, not one made through the virtual-pointer manager (one virtual
 +    press or motion makes the whole drag not physical; a touch or tablet
 +    press or motion counts, as the compositor treats it as pointer input);
 +    otherwise it is answered none with no_gesture, and the refusal is
-+    logged. The checks are not a boundary
++    logged. at names what is under the cursor at that moment: a client can
++    still change what is there without moving the cursor (by mapping or
++    raising its own window, or by locking or confining the pointer as the
++    active view); the person sees the result, but the compositor does not
++    refuse it. The checks are not a boundary
 +    against code that can reach input below the compositor, or the screen
 +    through another protocol.
 +
@@ -440,7 +456,15 @@ Last-Update: 2026-11-30
  	NULL
  };
  
-@@ -1337,6 +1340,10 @@
+@@ -851,6 +854,7 @@
+ 			target_area.y + target_area.height + offset_y;
+ 	}
+ 
++	window_locator_cursor_jumped();
+ 	wlr_cursor_warp(output->server->seat.cursor, NULL, goto_x, goto_y);
+ 	cursor_update_focus(output->server);
+ }
+@@ -1337,6 +1341,10 @@
  				warp_cursor(view, output, to, x, y);
  			}
  			break;
@@ -502,6 +526,32 @@ Last-Update: 2026-11-30
  	zfree(rc.font_activewindow.name);
  	zfree(rc.font_inactivewindow.name);
  	zfree(rc.font_menuheader.name);
+--- labwc-0.8.3.orig/src/desktop.c
++++ labwc-0.8.3/src/desktop.c
+@@ -10,6 +10,7 @@
+ #include "osd.h"
+ #include "ssd.h"
+ #include "view.h"
++#include "window-locator.h"
+ #include "window-rules.h"
+ #include "workspaces.h"
+ #include "xwayland.h"
+@@ -166,6 +167,7 @@
+ 		if (wlr_output_layout_intersects(layout,
+ 				output->wlr_output, &view->current)) {
+ 			desktop_focus_view(view, /*raise*/ false);
++			window_locator_cursor_jumped();
+ 			wlr_cursor_warp(view->server->seat.cursor, NULL,
+ 				view->current.x + view->current.width / 2,
+ 				view->current.y + view->current.height / 2);
+@@ -177,6 +179,7 @@
+ 	struct wlr_box layout_box;
+ 	wlr_output_layout_get_box(output->server->output_layout,
+ 		output->wlr_output, &layout_box);
++	window_locator_cursor_jumped();
+ 	wlr_cursor_warp(output->server->seat.cursor, NULL,
+ 		layout_box.x + output->usable_area.x + output->usable_area.width / 2,
+ 		layout_box.y + output->usable_area.y + output->usable_area.height / 2);
 --- labwc-0.8.3.orig/src/input/cursor.c
 +++ labwc-0.8.3/src/input/cursor.c
 @@ -29,6 +29,7 @@
@@ -512,7 +562,15 @@ Last-Update: 2026-11-30
  #include "xwayland.h"
  
  #define LAB_CURSOR_SHAPE_V1_VERSION 1
-@@ -817,6 +818,8 @@
+@@ -684,6 +685,7 @@
+ 			& WLR_POINTER_CONSTRAINT_V1_STATE_CURSOR_HINT) {
+ 		double sx = constraint->current.cursor_hint.x;
+ 		double sy = constraint->current.cursor_hint.y;
++		window_locator_cursor_jumped();
+ 		wlr_cursor_warp(seat->cursor, NULL,
+ 			seat->server->active_view->current.x + sx,
+ 			seat->server->active_view->current.y + sy);
+@@ -817,6 +819,8 @@
  	if (cursor_locked(seat, pointer)) {
  		return;
  	}
@@ -521,17 +579,17 @@ Last-Update: 2026-11-30
  	apply_constraint(seat, pointer, &dx, &dy);
  
  	/*
-@@ -1019,6 +1022,9 @@
+@@ -1019,6 +1023,9 @@
  	/* Used on next button release to check if it can close menu or select menu item */
  	press_msec = time_msec;
  
 +	/* Yantrik OS: whether this press (the first of a drag) came from a physical pointer */
-+	window_locator_press_note(button);
++	window_locator_press_note(button, ctx.surface);
 +
  	if (ctx.view || ctx.surface) {
  		/* Store cursor context for later action processing */
  		seat_set_pressed(seat, &ctx);
-@@ -1173,15 +1179,23 @@
+@@ -1173,15 +1180,23 @@
  
  	bool notify;
  	switch (event->state) {
@@ -556,7 +614,7 @@ Last-Update: 2026-11-30
  		notify = cursor_process_button_release(seat, event->button,
  			event->time_msec);
  		if (notify) {
-@@ -1243,6 +1257,7 @@
+@@ -1243,6 +1258,7 @@
  		}
  		break;
  	case WL_POINTER_BUTTON_STATE_RELEASED:
@@ -612,6 +670,24 @@ Last-Update: 2026-11-30
  		}
  		return true;
  	}
+--- labwc-0.8.3.orig/src/input/tablet.c
++++ labwc-0.8.3/src/input/tablet.c
+@@ -16,6 +16,7 @@
+ #include "input/tablet-tool.h"
+ #include "input/tablet-pad.h"
+ #include "labwc.h"
++#include "window-locator.h"
+ #include "idle.h"
+ #include "action.h"
+ 
+@@ -504,6 +505,7 @@
+ 				wlr_tablet_tool_v2_start_implicit_grab(tool->tool_v2);
+ 			}
+ 		} else if (ev->state == WLR_TABLET_TOOL_TIP_UP) {
++			window_locator_release_note(NULL, BTN_LEFT);
+ 			bool notify = cursor_process_button_release(tool->seat, BTN_LEFT,
+ 				ev->time_msec);
+ 			if (notify) {
 --- labwc-0.8.3.orig/src/launch-client.c
 +++ labwc-0.8.3/src/launch-client.c
 @@ -24,28 +24,49 @@
@@ -704,6 +780,24 @@ Last-Update: 2026-11-30
    'action.c',
    'buffer.c',
    'debug.c',
+--- labwc-0.8.3.orig/src/output.c
++++ labwc-0.8.3/src/output.c
+@@ -31,6 +31,7 @@
+ #include "protocols/ext-workspace.h"
+ #include "regions.h"
+ #include "view.h"
++#include "window-locator.h"
+ #include "xwayland.h"
+ 
+ bool
+@@ -583,6 +584,7 @@
+ 	 * align with the seat cursor. Re-set the cursor image so that
+ 	 * the cursor isn't invisible on new outputs.
+ 	 */
++	window_locator_cursor_jumped();
+ 	wlr_cursor_move(server->seat.cursor, NULL, 0, 0);
+ 	cursor_update_image(&server->seat);
+ }
 --- labwc-0.8.3.orig/src/seat.c
 +++ labwc-0.8.3/src/seat.c
 @@ -17,6 +17,7 @@
@@ -770,7 +864,7 @@ Last-Update: 2026-11-30
  #endif
 --- labwc-0.8.3.orig/src/window-locator.c
 +++ labwc-0.8.3/src/window-locator.c
-@@ -0,0 +1,969 @@
+@@ -0,0 +1,1038 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The window locator (zyantrik_window_locator_v1): which window is at a point, which has
@@ -787,7 +881,8 @@ Last-Update: 2026-11-30
 + *    within ARM_MS after the YantrikLocate action ran from a keybind on a physical keyboard
 + *    (Super+Y; a menu, mousebind, window rule or virtual keyboard is refused and logged),
 + *    once; `at` only while a pointer button pressed on the client's own surface is held,
-+ *    every press of the drag and every pointer motion during it came from a physical pointer
++ *    every press of the drag and every pointer motion or cursor warp during it came from a
++ *    physical pointer
 + *    (not one made through the virtual-pointer manager: one virtual press or motion makes
 + *    the whole drag not physical), and the point is within NEAR_CURSOR_PX of the cursor (the
 + *    drag that began on the Y);
@@ -814,10 +909,15 @@ Last-Update: 2026-11-30
 + * other client outside a security context. Both gestures are enforced against that virtual
 + * input (the key: keyboard->is_virtual; the drag, its presses and its motion:
 + * input->is_virtual on every pointer made through the virtual-pointer manager), so a program
-+ * running as the person cannot fake either through labwc. It still can through anything below labwc (a uinput device, which
-+ * this OS keeps root-only, or another compositor's input path), and it can read the screen
++ * running as the person cannot fake either through labwc. It still can through anything
++ * below labwc (a uinput device, which this OS keeps root-only, or another compositor's input
++ * path), and it can read the screen
 + * through screencopy: the gesture rule holds the launched client to the person's action; it
-+ * is not a boundary against code running as the person (yantrikos/yantrik-os#414, #476). And
++ * is not a boundary against code running as the person (yantrikos/yantrik-os#414, #476).
++ * `at` names what is under the cursor at that moment: a client can still change what is
++ * there without moving the cursor (mapping or raising its own window, or locking or
++ * confining the pointer as the active view); the person sees the result, labwc does not
++ * refuse it. And
 + * all of this assumes labwc itself was started from root's files (yantrik-session): a labwc
 + * started from the person's own profile runs whatever that profile says.
 + */
@@ -894,7 +994,8 @@ Last-Update: 2026-11-30
 +}
 +
 +/*
-+ * Whether the press that began the current drag, and every motion during it, came from a
++ * Whether the press that began the current drag, and every motion or cursor warp during it,
++ * came from a
 + * physical pointer. Set by window_locator_press_note() on each button press and cleared by
 + * window_locator_motion_note() on virtual motion; a press from a virtual pointer
 + * (zwlr_virtual_pointer_v1, which any client of the person's can use) is bracketed by
@@ -918,12 +1019,39 @@ Last-Update: 2026-11-30
 +	uint32_t button;
 +};
 +static struct wl_list held_buttons = { &held_buttons, &held_buttons };
++static int held_count;
++#define HELD_BUTTONS_MAX 32
++
++/* The surface the first button of the drag went down on, cleared when the last is released */
++static struct wlr_surface *drag_origin;
++static struct wl_listener drag_origin_destroy;
++
++static void
++drag_origin_clear(void)
++{
++	if (drag_origin) {
++		wl_list_remove(&drag_origin_destroy.link);
++		drag_origin = NULL;
++	}
++}
++
++static void
++handle_drag_origin_destroy(struct wl_listener *listener, void *data)
++{
++	drag_origin = NULL;
++	wl_list_remove(&drag_origin_destroy.link);
++	drag_physical = false;
++}
 +
 +static void
 +held_remove(struct held_button *h)
 +{
 +	wl_list_remove(&h->link);
 +	free(h);
++	held_count--;
++	if (wl_list_empty(&held_buttons)) {
++		drag_origin_clear();
++	}
 +}
 +
 +void
@@ -941,12 +1069,20 @@ Last-Update: 2026-11-30
 +}
 +
 +void
-+window_locator_press_note(uint32_t button)
++window_locator_press_note(uint32_t button, struct wlr_surface *surface)
 +{
 +	/* The first button down starts the drag; a later one joins it, and one virtual press
 +	 * anywhere in it makes the whole drag not physical (a physical click cannot launder it) */
 +	bool first = wl_list_empty(&held_buttons);
 +	drag_physical = (first || drag_physical) && !press_virtual;
++	if (first) {
++		drag_origin_clear();
++		if (surface) {
++			drag_origin = surface;
++			drag_origin_destroy.notify = handle_drag_origin_destroy;
++			wl_signal_add(&surface->events.destroy, &drag_origin_destroy);
++		}
++	}
 +
 +	struct held_button *h;
 +	wl_list_for_each(h, &held_buttons, link) {
@@ -954,12 +1090,18 @@ Last-Update: 2026-11-30
 +			return;
 +		}
 +	}
++	if (held_count >= HELD_BUTTONS_MAX) {
++		/* more buttons than any hand holds: not the person's drag, and not tracked */
++		drag_physical = false;
++		return;
++	}
 +	h = calloc(1, sizeof(*h));
 +	if (!h) {
 +		/* cannot count it: not the person's drag */
 +		drag_physical = false;
 +		return;
 +	}
++	held_count++;
 +	h->device = press_device;
 +	h->button = button;
 +	wl_list_insert(held_buttons.prev, &h->link);
@@ -991,11 +1133,32 @@ Last-Update: 2026-11-30
 +window_locator_device_gone(const struct wlr_input_device *device)
 +{
 +	struct held_button *h, *tmp;
++	bool removed = false;
 +	wl_list_for_each_safe(h, tmp, &held_buttons, link) {
 +		if (h->device == device) {
 +			held_remove(h);
++			removed = true;
 +		}
 +	}
++	if (removed) {
++		/* a drag whose device left is not the person's */
++		drag_physical = false;
++	}
++}
++
++void
++window_locator_cursor_jumped(void)
++{
++	/* The cursor was moved by labwc itself (a warp), not by a device */
++	if (!wl_list_empty(&held_buttons)) {
++		drag_physical = false;
++	}
++}
++
++bool
++window_locator_drag_held(void)
++{
++	return !wl_list_empty(&held_buttons);
 +}
 +
 +void
@@ -1414,8 +1577,8 @@ Last-Update: 2026-11-30
 +pointer_gesture_at(struct window_locator *l, int32_t x, int32_t y)
 +{
 +	struct seat *seat = &l->server->seat;
-+	struct wlr_surface *pressed = seat->pressed.surface;
-+	if (seat->seat->pointer_state.button_count == 0 || !pressed || !pressed->resource
++	struct wlr_surface *pressed = drag_origin;
++	if (!window_locator_drag_held() || !pressed || !pressed->resource
 +			|| wl_resource_get_client(pressed->resource) != l->client) {
 +		return false;
 +	}
@@ -1437,14 +1600,14 @@ Last-Update: 2026-11-30
 +		return;
 +	}
 +	if (!drag_physical) {
-+		/* the drag began with a virtual pointer: not the person's hand. Logged at most once
++		/* the drag was not wholly physical: not the person's hand. Logged at most once
 +		 * a second, so a held virtual button cannot flood the log. */
 +		static uint64_t last_refusal_ms;
 +		uint64_t t = now_ms();
 +		if (last_refusal_ms == 0 || t - last_refusal_ms >= 1000) {
 +			last_refusal_ms = t;
-+			wlr_log(WLR_ERROR, "window locator: at refused: the drag did not begin on a "
-+				"physical pointer");
++			wlr_log(WLR_ERROR, "window locator: at refused: the drag was not wholly "
++				"physical");
 +		}
 +		answer(l, serial, NULL, ZYANTRIK_WINDOW_LOCATOR_V1_NONE_REASON_NO_GESTURE);
 +		return;
@@ -1498,7 +1661,7 @@ Last-Update: 2026-11-30
 +		capture_failed(l, id, ZYANTRIK_WINDOW_LOCATOR_V1_CAPTURE_FAILURE_NOT_LOCATED);
 +		return;
 +	}
-+	if (l->located_by_drag && l->server->seat.seat->pointer_state.button_count > 0) {
++	if (l->located_by_drag && window_locator_drag_held()) {
 +		capture_failed(l, id, ZYANTRIK_WINDOW_LOCATOR_V1_CAPTURE_FAILURE_STILL_DRAGGING);
 +		return;
 +	}
