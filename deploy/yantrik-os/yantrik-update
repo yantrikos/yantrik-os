@@ -937,6 +937,8 @@ done by accident — to do it on purpose: yantrik-update apply --allow-downgrade
     fi
     warn "downgrading on purpose: ${local_ver:-unknown} → ${remote_ver:-unknown}"
   fi
+  # The flag reaches the package reconcile only for a build that really is older (#1476).
+  [ "$order" = older ] || allow_downgrade=0
 
   ensure_writable_tree
   mkdir -p "$UPDATES_DIR"
@@ -1805,8 +1807,7 @@ cmd_rollback() {
   [ -n "$backup" ] && [ -d "$backup" ] || fail "no backup to roll back to"
   say "Rolling back to $backup"
   local labwc_was; labwc_was="$(labwc_installed_version)"
-  restore_backup "$backup"
-  rollback_labwc "$labwc_was"
+  restore_backup "$backup" && rollback_labwc "$labwc_was" "$backup"
   restart_and_verify "$backup"
   # The restored build's keys into the person's home (#854); a note that no update moves Hermes unasked.
   refresh_session_chrome || true
@@ -5663,135 +5664,8 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   is "apply runs the package reconcile as something that cannot fail it" "3" \
     "$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH" | grep -cE '(yantrik-update" reconcile|reconcile_packages) \|\| true$')"
 
-  # 8a. Packages this OS patches (share/debs/, #872): only the file this build shipped, installed
-  #     through apt when dpkg does not have it installed at this version; never held, never put
-  #     over a newer Debian build; a half-installed package is not counted installed.
-  local dd; dd="$(mktemp -d)"
-  mkdir -p "$dd/share/debs" "$dd/bin" "$dd/st"
-  local deb="$dd/share/debs/labwc_0.8.3-1yantrik1_amd64.deb"
-  printf 'a deb' > "$deb"
-  (cd "$dd/share" && sha256sum debs/labwc_0.8.3-1yantrik1_amd64.deb) > "$dd/bin/yantrik-root-files.sha256"
-  chmod 0755 "$dd" "$dd/bin" "$dd/share" "$dd/share/debs"; chmod 0644 "$deb"
-  cat > "$dd/dpkg-deb" <<STUB
-#!/bin/sh
-case "\$3" in Package) printf '%s' "\${DEB_PKG:-labwc}" ;; Version) printf '%s' "\${DEB_VER:-0.8.3-1yantrik1}" ;; esac
-STUB
-  cat > "$dd/dpkg-query" <<STUB
-#!/bin/sh
-cat "$dd/st/state" 2>/dev/null
-STUB
-  # dpkg's own version order where there is a dpkg; sort -V is close enough elsewhere.
-  cat > "$dd/dpkg" <<'STUB'
-#!/bin/sh
-[ "$1" = --compare-versions ] && [ "$3" = gt ] || exit 2
-if command -v dpkg >/dev/null 2>&1; then exec dpkg "$@"; fi
-[ "$2" != "$4" ] && [ "$(printf '%s\n%s\n' "$2" "$4" | sort -V | tail -1)" = "$2" ]
-STUB
-  cat > "$dd/apt-get" <<STUB
-#!/bin/sh
-printf 'apt-get %s\n' "\$*" >> "$dd/st/calls"
-case "\$*" in
-  *--download-only*)
-    [ -z "\${APT_DL_FAIL:-}" ] || { echo "E: Unable to correct problems, you have held broken packages."; exit 100; }
-    exit 0 ;;
-esac
-if [ -n "\${APT_DEP_FAIL:-}" ]; then
-  printf 'unpacked %s' "\${DEB_VER:-0.8.3-1yantrik1}" > "$dd/st/state"
-  echo "E: Sub-process /usr/bin/dpkg returned an error code (1)"; exit 100
-fi
-if [ -n "\${APT_LIES:-}" ]; then printf 'half-configured %s' "\${DEB_VER:-0.8.3-1yantrik1}" > "$dd/st/state"; exit 0; fi
-printf 'installed %s' "\${DEB_VER:-0.8.3-1yantrik1}" > "$dd/st/state"
-STUB
-  chmod +x "$dd/dpkg-deb" "$dd/dpkg-query" "$dd/dpkg" "$dd/apt-get"
-  debs_with() { # debs_with [VAR=value...]
-    ( export YANTRIK_SELFTEST=1 YANTRIK_DPKG_DEB="$dd/dpkg-deb" YANTRIK_DPKG_QUERY="$dd/dpkg-query" \
-             YANTRIK_DPKG="$dd/dpkg" YANTRIK_APT="$dd/apt-get" \
-             YANTRIK_APT_LOCKS="$dd/st/lock" YANTRIK_APT_LOCK_WAIT=2
-      # shellcheck disable=SC2163  # VAR=value pairs, exported as given
-      [ "$#" = 0 ] || export "$@"
-      PREFIX="$dd" SHARE_DIR="$dd/share" BIN_DIR="$dd/bin" ROOT_FILES="$dd/bin/yantrik-root-files.sha256" \
-        ROOT_UID="$(id -u)"
-      ${DEBS_FN:-reconcile_pinned_debs} ${DEBS_ARG:-}; printf '[exit %s]' "$?" ) 2>&1
-  }
-  calls() { cat "$dd/st/calls" 2>/dev/null; }
-  ran() { [ -e "$dd/st/calls" ] && echo present || echo absent; }
-  out="$(debs_with)"
-  t "a patched package the machine lacks is installed (#872)" "labwc: not installed → 0.8.3-1yantrik1" "$out"
-  t "through apt, its dependencies fetched first" "apt-get install --download-only" "$(calls)"
-  t "from the shipped file, never removing anything" "--no-remove" "$(calls)"
-  t "and the file is what apt installs" "$deb" "$(calls | sed -n 2p)"
-  t "and the run succeeds" "[exit 0]" "$out"
-  is "and nothing is held: a Debian security fix can replace it" "0" "$(calls | grep -c 'hold\|apt-mark' || true)"
-  rm -f "$dd/st/calls"
-  out="$(debs_with)"
-  t "a second run finds it installed" "labwc 0.8.3-1yantrik1 is installed" "$out"
-  is "and runs no apt" "absent" "$(ran)"
-  printf 'installed 0.8.3-1' > "$dd/st/state"
-  out="$(debs_with)"
-  t "the Debian build it was made from is replaced by this build's" "labwc: 0.8.3-1 → 0.8.3-1yantrik1" "$out"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1+deb13u1' > "$dd/st/state"
-  out="$(debs_with)"
-  t "a newer Debian build (a security fix) is kept, never downgraded" "labwc 0.8.3-1+deb13u1 from Debian is newer than this build's 0.8.3-1yantrik1" "$out"
-  is "so apt is not run" "absent" "$(ran)"
-  t "and that is no failure" "[exit 0]" "$out"
-  # #1476: a lower version only when the apply is an allowed downgrade; only the package labwc.
-  out="$(debs_with YANTRIK_ALLOW_DOWNGRADE=1)"
-  t "an allowed downgrade installs the bundle's older labwc, logged old → new" "labwc: 0.8.3-1+deb13u1 → 0.8.3-1yantrik1" "$out"
-  t "and apt is told it may downgrade" "--allow-downgrades" "$(calls)"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1' > "$dd/st/state"
-  out="$(debs_with DEB_PKG=coreutils)"
-  t "a deb of another package is refused, whatever it is called" "is the package 'coreutils', not labwc; not installed" "$out"
-  is "and apt never ran" "absent" "$(ran)"
-  mv "$dd/share/debs/labwc_0.8.3-1yantrik1_amd64.deb" "$dd/held.deb"
-  out="$(debs_with)"
-  is "a bundle with no labwc deb leaves labwc alone" "absent" "$(ran)"
-  t "and says no more than nothing, as a success" "[exit 0]" "$out"
-  mv "$dd/held.deb" "$dd/share/debs/labwc_0.8.3-1yantrik1_amd64.deb"
-  rm -f "$dd/st/calls"
-  out="$(debs_with DEBS_FN=rollback_labwc DEBS_ARG=0.8.3-1)"
-  t "a rollback to a build that shipped a labwc installs it (an allowed downgrade)" "$deb" "$(calls)"
-  mv "$dd/share/debs" "$dd/share/debs.off"
-  out="$(debs_with DEBS_FN=rollback_labwc DEBS_ARG=0.8.3-1yantrik7)"
-  t "and to one that shipped none says labwc is left as it is" "the previous build carries no labwc; labwc stays at 0.8.3-1yantrik7" "$out"
-  mv "$dd/share/debs.off" "$dd/share/debs"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1' > "$dd/st/state"
-  out="$(debs_with APT_DEP_FAIL=1)"
-  t "an install apt cannot finish is said, and the run fails for the caller to ignore" "failed: labwc 0.8.3-1yantrik1 — Sub-process /usr/bin/dpkg returned an error code (1)" "$out"
-  t "with a failure exit" "[exit 1]" "$out"
-  rm -f "$dd/st/calls"
-  out="$(debs_with)"
-  t "a half-installed package is not counted installed, and is tried again" "labwc: 0.8.3-1yantrik1, unpacked → 0.8.3-1yantrik1" "$out"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1' > "$dd/st/state"
-  out="$(debs_with APT_DL_FAIL=1)"
-  t "dependencies the mirror cannot give are said" "failed: labwc 0.8.3-1yantrik1 — Unable to correct problems" "$out"
-  is "and nothing is unpacked: only the download ran, and dpkg still has Debian's" "1 installed 0.8.3-1" \
-    "$(calls | wc -l | tr -d ' ') $(cat "$dd/st/state")"
-  rm -f "$dd/st/calls"
-  out="$(debs_with APT_LIES=1)"
-  t "apt saying done is not taken for it: dpkg must have it installed" "apt finished but dpkg has half-configured 0.8.3-1yantrik1" "$out"
-  t "and that fails the run" "[exit 1]" "$out"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1' > "$dd/st/state"
-  printf ' tampered' >> "$deb"
-  out="$(debs_with)"
-  t "a file that is not what the build shipped is not installed" "is not what this build shipped" "$out"
-  is "and apt is never run" "absent" "$(ran)"
-  printf 'a deb' > "$deb"
-  out="$(debs_with DEB_PKG=--force-all)"
-  t "a package name that would be an option is refused" "does not name a plain package and version" "$out"
-  out="$(debs_with 'DEB_VER=1.0;reboot')"
-  t "and so is a version that is not one" "does not name a plain package and version" "$out"
-  is "neither reached apt" "absent" "$(ran)"
-  chmod g+w "$dd/share/debs"
-  out="$(debs_with)"
-  t "a share/debs others may write to is not trusted" "is not root's alone to write" "$out"
-  is "and nothing ran" "absent" "$(ran)"
-  chmod g-w "$dd/share/debs"
-  mv "$deb" "$dd/real.deb"; ln -s "$dd/real.deb" "$deb"
-  out="$(debs_with)"
-  t "a link in share/debs is not followed" "is not root's alone to write, or is not what this build shipped" "$out"
-  is "and nothing ran either" "absent" "$(ran)"
-  rm -rf "$dd"
-  unset -f calls ran
+  # 8a. Packages this OS patches (share/debs/, #872, #1476): the selftest is in yantrik-update-labwc.
+  selftest_labwc
   # Every reconcile runs it, after the packages it may depend on.
   is "the reconcile command installs the patched packages after the package list" "reconcile_packages reconcile_pinned_debs" \
     "$(sed -n '/^cmd_reconcile()/,/^}/p' "$SELF_PATH" | grep -oE '^\s+reconcile_(packages|pinned_debs)\b' | tr -d ' ' | paste -sd' ' -)"
@@ -7741,7 +7615,7 @@ usage() {
 LABWC_LIB="$(dirname "$SELF_PATH")/yantrik-update-labwc"
 # shellcheck source=deploy/yantrik-os/yantrik-update-labwc
 # shellcheck disable=SC1090
-if [ -r "$LABWC_LIB" ]; then . "$LABWC_LIB"; else
+if [ -r "$LABWC_LIB" ] && { ! tree_is_roots || [ "$(stat -c %u "$LABWC_LIB" 2>/dev/null)" = 0 ]; }; then . "$LABWC_LIB"; else
   reconcile_pinned_debs() { warn "yantrik-update-labwc is missing; labwc was not updated (sudo yantrik-update apply --force)"; return 1; }
   labwc_installed_version() { :; }
   rollback_labwc() { :; }
