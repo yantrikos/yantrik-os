@@ -195,7 +195,7 @@ fn a_picture_swapped_by_name_is_refused_and_removed() {
 fn the_audit_names_the_helper_as_a_reporter_not_the_person() {
     let src = include_str!("control_ask_window.rs");
     let code = &src[..src.find("#[cfg(test)]").unwrap()];
-    assert!(code.contains("yantrik-y (reports Super+Y)"));
+    assert!(code.contains("yantrik-y (reports {gesture})"));
     assert!(!code.contains("\"the person (Super+Y)\""));
     let ask = &code[code.find("fn ask(").unwrap()..];
     assert!(ask.find("bound(").unwrap() < ask.find("audit(&app").unwrap(), "hash checked before the audit");
