@@ -173,7 +173,7 @@ impl App {
         let (line, size) = match panel::line_size_for(line) {
             Some(size) => (line.to_string(), size),
             None => {
-                let cut: String = line.chars().take(100).collect();
+                let cut: String = line.chars().take(56).collect();
                 let size = panel::line_size_for(&cut).unwrap_or(LINE);
                 (cut, size)
             }

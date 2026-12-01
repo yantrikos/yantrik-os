@@ -133,8 +133,8 @@ pub fn seed_placement(size: u32) -> Placement {
 /// How far the grey line is from the bottom edge.
 pub const LINE_BOTTOM: i32 = 10;
 
-/// The widest the line panel grows, and the room its text keeps on both sides.
-pub const LINE_MOST_W: u32 = 460;
+/// The widest the line panel grows (the room between the dock and the seed), and the room its text keeps on both sides.
+pub const LINE_MOST_W: u32 = 300;
 const LINE_PAD: u32 = 14;
 /// The width one character of the 14 px interface face is given: wide, so a line is never clipped.
 const LINE_CHAR_W: u32 = 8;
@@ -422,7 +422,7 @@ mod tests {
         let seed = 64u32;
         for l in lines {
             let (w, h) = line_size_for(l).unwrap_or_else(|| panic!("no room for {l:?}"));
-            assert!(w <= LINE_MOST_W, "{l:?}");
+            assert!(w <= 300 && w <= LINE_MOST_W, "{l:?} is over the 300 px cap");
             assert!(
                 w >= l.chars().count() as u32 * LINE_CHAR_W / 2 + 2 * LINE_PAD,
                 "{l:?}"
@@ -433,11 +433,13 @@ mod tests {
             assert!(w as i32 + p.margin.1 <= 1024, "{l:?}");
         }
         // The wallpaper line is the one that was clipped at 300 wide.
-        assert!(line_size_for(crate::drag::WALLPAPER_LINE).unwrap().0 > 300);
+        let wall = line_size_for(crate::drag::WALLPAPER_LINE).unwrap();
+        assert_eq!(wall.0, 300, "the wallpaper line wraps at the 300 px cap");
+        assert!(wall.1 >= 2 * LINE_ROW_H);
         // Past one row it wraps to two and grows; past two it is refused.
         let two = "word ".repeat(80);
-        assert_eq!(line_size_for(&two[..80]).map(|s| s.0), Some(LINE_MOST_W));
-        assert!(line_size_for(&two[..80]).unwrap().1 >= 2 * LINE_ROW_H);
+        assert_eq!(line_size_for(&two[..55]).map(|s| s.0), Some(LINE_MOST_W));
+        assert!(line_size_for(&two[..55]).unwrap().1 >= 2 * LINE_ROW_H);
         assert_eq!(line_size_for(&two), None);
     }
 
