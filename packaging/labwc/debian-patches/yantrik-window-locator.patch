@@ -917,7 +917,7 @@ Last-Update: 2026-11-30
 +	const struct wlr_input_device *device;
 +	uint32_t button;
 +};
-+static struct wl_list held_buttons = WL_LIST_INIT(&held_buttons);
++static struct wl_list held_buttons = { &held_buttons, &held_buttons };
 +
 +static void
 +held_remove(struct held_button *h)
