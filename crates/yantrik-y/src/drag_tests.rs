@@ -410,9 +410,9 @@ fn a_stale_or_foreign_not_physical_answer_changes_nothing() {
 }
 
 #[test]
-fn the_remote_desktop_line_says_what_the_issue_decided() {
+fn the_refusal_line_says_what_fable_decided() {
     assert_eq!(
         NOT_PHYSICAL_LINE,
-        "I can't look over remote desktop yet. I only follow this computer's own mouse and keyboard, so nothing else can point for you."
+        "I only follow this computer's own mouse and keyboard."
     );
 }

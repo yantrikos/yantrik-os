@@ -41,7 +41,7 @@ pub const WALLPAPER_LINE: &str = "That's the wallpaper. Lovely, but it has no qu
 /// The line when the compositor says the gesture was not the computer's own mouse or keyboard
 /// (a remote desktop, or a program faking input). One line for both: labwc cannot tell them
 /// apart, and the second sentence is true either way.
-pub const NOT_PHYSICAL_LINE: &str = "I can't look over remote desktop yet. I only follow this computer's own mouse and keyboard, so nothing else can point for you.";
+pub const NOT_PHYSICAL_LINE: &str = "I only follow this computer's own mouse and keyboard.";
 
 /// What is under the Y.
 #[derive(Clone, Debug, PartialEq, Eq)]
