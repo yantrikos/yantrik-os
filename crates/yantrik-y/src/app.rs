@@ -49,6 +49,18 @@ impl App {
                 );
                 steps
             }
+            zl::Event::Refused { reason } => {
+                // Version 2: Super+Y was refused. It names no window; say so in one line.
+                info(format_args!("locate: refused, reason {reason:?}"));
+                if !matches!(reason, WEnum::Value(zl::RefusalReason::VirtualKeyboard)) {
+                    return;
+                }
+                self.line_gen += 1;
+                self.landing = None;
+                self.open_line(drag::NOT_PHYSICAL_LINE);
+                let _ = self.conn.flush();
+                return;
+            }
             zl::Event::Window {
                 serial,
                 id,
@@ -94,7 +106,7 @@ impl App {
                 ));
                 if serial & drag::SERIAL_BIT != 0 {
                     // The answer to an `at` of the drag, not to a press of the key.
-                    self.drag_answer(serial, Some(located), false);
+                    self.drag_answer(serial, Some(located), drag::NoneKind::Other);
                     self.draw_drag();
                     return;
                 }
@@ -103,8 +115,12 @@ impl App {
             zl::Event::None { serial, reason } => {
                 info(format_args!("locate: none, reason {reason:?}"));
                 if serial & drag::SERIAL_BIT != 0 {
-                    let locked = matches!(reason, WEnum::Value(zl::NoneReason::Locked));
-                    self.drag_answer(serial, None, locked);
+                    let kind = match reason {
+                        WEnum::Value(zl::NoneReason::Locked) => drag::NoneKind::Locked,
+                        WEnum::Value(zl::NoneReason::NotPhysical) => drag::NoneKind::NotPhysical,
+                        _ => drag::NoneKind::Other,
+                    };
+                    self.drag_answer(serial, None, kind);
                     self.draw_drag();
                     return;
                 }

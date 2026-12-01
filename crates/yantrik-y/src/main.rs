@@ -256,7 +256,7 @@ fn main() {
         std::process::exit(1)
     };
     let qh = queue.handle();
-    let Ok(locator) = globals.bind::<ZyantrikWindowLocatorV1, _, _>(&qh, 1..=1, ()) else {
+    let Ok(locator) = globals.bind::<ZyantrikWindowLocatorV1, _, _>(&qh, 1..=2, ()) else {
         // Not launched by labwc as its locator (or an unpatched labwc): nothing to do.
         eprintln!("yantrik-y: labwc does not offer the window locator to this client");
         std::process::exit(0);

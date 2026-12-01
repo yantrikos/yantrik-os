@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::drag::{
-    Drag, Hover, Outcome, Why, AT_EVERY, LOST_HOLD_LINE, SERIAL_BIT, WALLPAPER_LINE,
+    Drag, Hover, NoneKind, Outcome, Why, AT_EVERY, LOST_HOLD_LINE, NOT_PHYSICAL_LINE, SERIAL_BIT,
+    WALLPAPER_LINE,
 };
 use crate::flow::{PRIVATE_LINE, PRIVATE_MODE_LINE};
 use crate::motion;
@@ -263,7 +264,7 @@ impl App {
     }
 
     /// The compositor's answer to an `at`.
-    pub(crate) fn drag_answer(&mut self, serial: u32, hover: Option<Located>, locked: bool) {
+    pub(crate) fn drag_answer(&mut self, serial: u32, hover: Option<Located>, none: NoneKind) {
         debug_assert!(serial & SERIAL_BIT != 0);
         let Some(d) = self.drag.drag_mut() else {
             return;
@@ -273,10 +274,14 @@ impl App {
                 d.window(serial, w);
                 None
             }
-            None => d.none(serial, locked),
+            None => match none {
+                NoneKind::NotPhysical => d.not_physical(serial),
+                NoneKind::Locked => d.none(serial, true),
+                NoneKind::Other => d.none(serial, false),
+            },
         };
         if let Some(why) = why {
-            info(format_args!("drag: ended, the session is locked"));
+            info(format_args!("drag: ended ({why:?})"));
             self.end_drag(why);
             return;
         }
@@ -324,6 +329,16 @@ impl App {
             Outcome::Wallpaper => {
                 info(format_args!("drag: dropped on nothing"));
                 self.land(from, seed_centre, false, Some(WALLPAPER_LINE));
+            }
+            Outcome::NotPhysical => {
+                info(format_args!(
+                    "drag: refused, not this computer's own pointer"
+                ));
+                self.land(from, seed_centre, false, Some(NOT_PHYSICAL_LINE));
+            }
+            Outcome::Cancel(Why::NotPhysical) => {
+                info(format_args!("drag: ended, not this computer's own pointer"));
+                self.land(from, seed_centre, false, Some(NOT_PHYSICAL_LINE));
             }
             Outcome::Cancel(why) => {
                 info(format_args!("drag: ended ({why:?})"));

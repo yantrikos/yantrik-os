@@ -348,3 +348,71 @@ fn an_answer_for_a_point_outside_the_named_window_shows_no_halo() {
     d.window(c.serial, win(7, "notes", true));
     assert_eq!(d.hover, Hover::Nothing);
 }
+
+#[test]
+fn a_not_physical_answer_ends_a_held_drag_and_never_names_a_window() {
+    let alive = Rc::new(Cell::new(0));
+    let mut h = held(&alive);
+    let t0 = Instant::now();
+    let c = h.drag_mut().unwrap().moved((200, 100), t0).unwrap();
+    let why = h.drag_mut().unwrap().not_physical(c.serial);
+    assert_eq!(why, Some(Why::NotPhysical));
+    assert_eq!(h.end(why.unwrap()), Outcome::Cancel(Why::NotPhysical));
+    assert_eq!(alive.get(), 0);
+    assert!(!h.alive());
+}
+
+#[test]
+fn a_drop_after_a_not_physical_answer_is_that_line_not_the_wallpaper_or_a_window() {
+    let alive = Rc::new(Cell::new(0));
+    let mut h = held(&alive);
+    let t0 = Instant::now();
+    let c1 = h.drag_mut().unwrap().moved((200, 100), t0).unwrap();
+    h.drag_mut()
+        .unwrap()
+        .window(c1.serial, win(7, "notes", false));
+    let c2 = h
+        .drag_mut()
+        .unwrap()
+        .moved((210, 100), t0 + AT_EVERY)
+        .unwrap();
+    // Released with the refusal still in flight: the drop waits for it, then says why.
+    assert_eq!(h.release(t0 + AT_EVERY), None);
+    assert_eq!(h.drag_mut().unwrap().not_physical(c2.serial), None);
+    assert_eq!(h.settle(t0 + AT_EVERY), Some(Outcome::NotPhysical));
+    assert_eq!(alive.get(), 0);
+    // Even a window answered after the refusal (a later serial) is not a drop.
+    let mut h = held(&alive);
+    let c1 = h.drag_mut().unwrap().moved((200, 100), t0).unwrap();
+    h.drag_mut().unwrap().not_physical(c1.serial);
+    h.drag_mut()
+        .unwrap()
+        .window(c1.serial, win(7, "notes", false));
+    assert_eq!(h.release(t0), Some(Outcome::NotPhysical));
+}
+
+#[test]
+fn a_stale_or_foreign_not_physical_answer_changes_nothing() {
+    let alive = Rc::new(Cell::new(0));
+    let mut h = held(&alive);
+    let t0 = Instant::now();
+    let c = h.drag_mut().unwrap().moved((200, 100), t0).unwrap();
+    assert_eq!(
+        h.drag_mut().unwrap().not_physical(c.serial | 0x40_0000),
+        None
+    );
+    assert_eq!(
+        h.drag_mut().unwrap().not_physical(c.serial ^ 0x0100_0000),
+        None
+    );
+    h.drag_mut().unwrap().none(c.serial, false);
+    assert_eq!(h.release(t0), Some(Outcome::Wallpaper));
+}
+
+#[test]
+fn the_remote_desktop_line_says_what_the_issue_decided() {
+    assert_eq!(
+        NOT_PHYSICAL_LINE,
+        "I can't look over remote desktop yet. I only follow this computer's own mouse and keyboard, so nothing else can point for you."
+    );
+}

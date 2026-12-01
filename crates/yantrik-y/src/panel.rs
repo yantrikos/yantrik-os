@@ -135,6 +135,9 @@ pub const LINE_BOTTOM: i32 = 10;
 
 /// The widest the line panel grows (the room between the dock and the seed), and the room its text keeps on both sides.
 pub const LINE_MOST_W: u32 = 300;
+/// The widest it grows for a line that would not fit in two rows at [`LINE_MOST_W`] (the line
+/// about remote desktop). Still left of the seed on the narrowest output the Y runs on (1024).
+pub const LINE_WIDEST_W: u32 = 600;
 const LINE_PAD: u32 = 14;
 /// The width one character of the 14 px interface face is given: wide, so a line is never clipped.
 const LINE_CHAR_W: u32 = 8;
@@ -144,17 +147,20 @@ const LINE_ROW_H: u32 = 20;
 const LINE_ROOM: u32 = 14;
 
 /// The line panel's size for its text: as wide as the text needs, up to [`LINE_MOST_W`]; longer
-/// text wraps to two rows and the panel grows to hold them. `None` when it needs more than two.
+/// text wraps to two rows and the panel grows to hold them, to [`LINE_WIDEST_W`] if it must.
+/// `None` when it needs more than two.
 pub fn line_size_for(text: &str) -> Option<(u32, u32)> {
     let chars = text.chars().count() as u32;
     let one = chars * LINE_CHAR_W + 2 * LINE_PAD;
     if one <= LINE_MOST_W {
         return Some((one.max(120), LINE_ROW_H + LINE_ROOM + 10));
     }
-    let per_row = (LINE_MOST_W - 2 * LINE_PAD) / LINE_CHAR_W;
     // Words wrap, so a row is a little short of full: ask for a row's worth of slack.
-    let rows = (chars + per_row / 8).div_ceil(per_row);
-    (rows <= 2).then_some((LINE_MOST_W, 2 * LINE_ROW_H + LINE_ROOM))
+    [LINE_MOST_W, LINE_WIDEST_W].into_iter().find_map(|width| {
+        let per_row = (width - 2 * LINE_PAD) / LINE_CHAR_W;
+        let rows = (chars + per_row / 8).div_ceil(per_row);
+        (rows <= 2).then_some((width, 2 * LINE_ROW_H + LINE_ROOM))
+    })
 }
 
 /// The grey line, left of the seed and inside the bottom dock band (64 px), below the floor of the
@@ -414,6 +420,7 @@ mod tests {
             crate::flow::NOTHING_LINE,
             crate::drag::WALLPAPER_LINE,
             crate::drag::LOST_HOLD_LINE,
+            crate::drag::NOT_PHYSICAL_LINE,
             "Let go of the Y first, then I'll look.",
             "Private mode is on, so I won't look at this window.",
             "The compositor didn't answer.",
@@ -422,7 +429,12 @@ mod tests {
         let seed = 64u32;
         for l in lines {
             let (w, h) = line_size_for(l).unwrap_or_else(|| panic!("no room for {l:?}"));
-            assert!(w <= 300 && w <= LINE_MOST_W, "{l:?} is over the 300 px cap");
+            let cap = if l == crate::drag::NOT_PHYSICAL_LINE {
+                LINE_WIDEST_W
+            } else {
+                LINE_MOST_W
+            };
+            assert!(w <= cap, "{l:?} is over the {cap} px cap");
             assert!(
                 w >= l.chars().count() as u32 * LINE_CHAR_W / 2 + 2 * LINE_PAD,
                 "{l:?}"
@@ -436,6 +448,10 @@ mod tests {
         let wall = line_size_for(crate::drag::WALLPAPER_LINE).unwrap();
         assert_eq!(wall.0, 300, "the wallpaper line wraps at the 300 px cap");
         assert!(wall.1 >= 2 * LINE_ROW_H);
+        // The remote desktop line is two full rows, in the widest the panel grows.
+        let remote = line_size_for(crate::drag::NOT_PHYSICAL_LINE).unwrap();
+        assert_eq!(remote, (LINE_WIDEST_W, 2 * LINE_ROW_H + LINE_ROOM));
+        assert_eq!(remote.1 as i32 + LINE_BOTTOM, 64, "two rows fill the band");
         // Past one row it wraps to two and grows; past two it is refused.
         let two = "word ".repeat(80);
         assert_eq!(line_size_for(&two[..55]).map(|s| s.0), Some(LINE_MOST_W));

@@ -38,6 +38,11 @@ pub const PRIVATE_LABEL: &str = crate::flow::PRIVATE_LINE;
 /// The line for a drop on the wallpaper (design/y-anywhere-2026-11-22.md, "Drag").
 pub const WALLPAPER_LINE: &str = "That's the wallpaper. Lovely, but it has no questions.";
 
+/// The line when the compositor says the gesture was not the computer's own mouse or keyboard
+/// (a remote desktop, or a program faking input). One line for both: labwc cannot tell them
+/// apart, and the second sentence is true either way.
+pub const NOT_PHYSICAL_LINE: &str = "I can't look over remote desktop yet. I only follow this computer's own mouse and keyboard, so nothing else can point for you.";
+
 /// What is under the Y.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hover {
@@ -66,6 +71,8 @@ pub enum Why {
     Error,
     /// The session was locked.
     Locked,
+    /// The compositor said the drag was not made by this computer's own pointer.
+    NotPhysical,
 }
 
 /// How a drag ended.
@@ -77,7 +84,19 @@ pub enum Outcome {
     Private,
     /// Released over the wallpaper, or over nothing.
     Wallpaper,
+    /// The compositor refused the drag as not physical: not the wallpaper, whatever is under it.
+    NotPhysical,
     Cancel(Why),
+}
+
+/// What kind of `none` answered an `at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoneKind {
+    /// Any reason that has no line of its own.
+    Other,
+    Locked,
+    /// Version 2: the drag was not wholly this computer's own pointer.
+    NotPhysical,
 }
 
 /// An `at` request to send.
@@ -105,6 +124,9 @@ pub struct Drag {
     /// The point the accepted answer was for.
     answered_at: Option<(i32, i32)>,
     pub hover: Hover,
+    /// The compositor answered `not_physical` to one of this drag's requests. Final: a drop
+    /// after it is never a drop on a window, and says why, not the wallpaper line.
+    refused: bool,
     released: Option<Instant>,
     /// Where the button came up: what the drop is judged on.
     release_at: Option<(i32, i32)>,
@@ -124,6 +146,7 @@ impl Drag {
             asked: Vec::new(),
             answered_at: None,
             hover: Hover::Nothing,
+            refused: false,
             released: None,
             release_at: None,
             last_event: Some(Instant::now()),
@@ -220,7 +243,21 @@ impl Drag {
         locked.then_some(Why::Locked)
     }
 
+    /// The compositor answered `not_physical`. Ends a held drag at once; a released one gives
+    /// [`Outcome::NotPhysical`] when it settles.
+    pub fn not_physical(&mut self, serial: u32) -> Option<Why> {
+        if !self.accept(serial) {
+            return None;
+        }
+        self.hover = Hover::Nothing;
+        self.refused = true;
+        self.released.is_none().then_some(Why::NotPhysical)
+    }
+
     fn outcome(&self) -> Outcome {
+        if self.refused {
+            return Outcome::NotPhysical;
+        }
         match &self.hover {
             // The window the halo last showed, and only if the button came up on it, near the
             // point the compositor answered for (a window may have moved since).
