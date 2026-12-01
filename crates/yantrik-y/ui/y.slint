@@ -134,6 +134,9 @@ export component NoticeView inherits Window {
         border-color: Theme.glass-border;
         Text {
             text: root.line;
+            x: 14px;
+            width: parent.width - 28px;
+            wrap: word-wrap;
             color: Theme.text-dim;
             font-size: 14px;
             horizontal-alignment: center;

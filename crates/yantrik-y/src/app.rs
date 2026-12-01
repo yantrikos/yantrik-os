@@ -169,14 +169,23 @@ impl App {
 
     /// The grey line, bottom-right above the seed, for three seconds.
     pub(crate) fn open_line(&mut self, line: &str) {
-        self.line_view.set_line(line.into());
+        // Sized to its text; one that would not fit in two rows is cut to what does.
+        let (line, size) = match panel::line_size_for(line) {
+            Some(size) => (line.to_string(), size),
+            None => {
+                let cut: String = line.chars().take(100).collect();
+                let size = panel::line_size_for(&cut).unwrap_or(LINE);
+                (cut, size)
+            }
+        };
+        self.line_view.set_line(line.as_str().into());
         let panel = Panel::new(
             &self.compositor,
             &self.layer_shell,
             &self.qh,
             self.windows[1].clone(),
             None,
-            &panel::line_placement(LINE, SEED),
+            &panel::line_placement(size, SEED),
         );
         self.line = Some(panel);
         self.line_gen += 1;

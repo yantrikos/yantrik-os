@@ -196,6 +196,13 @@ impl Drag {
         if !self.accept(serial) {
             return;
         }
+        // The compositor's hit area for a window includes an invisible margin (shadow, resize
+        // border). An answer whose rectangle does not hold the point it was for names nothing:
+        // the same rule the drop uses, so the halo, the label and the drop agree.
+        if self.answered_at.is_some_and(|p| !inside(&w, p)) {
+            self.hover = Hover::Nothing;
+            return;
+        }
         // The desktop shell has no app id: a window that cannot say what it is is held back too.
         self.hover = if w.private || w.app.is_empty() {
             Hover::Private

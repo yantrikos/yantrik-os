@@ -189,6 +189,8 @@ struct App {
     drag: drag::Held<Panel>,
     drag_gen: u64,
     drag_cursor: (i32, i32),
+    /// When the seed lost the pointer during a held drag.
+    drag_left: Option<Instant>,
     geo: gesture::DragGeo,
     /// The output the seed is on, once the compositor has said.
     seed_output: Option<wl_output::WlOutput>,
@@ -305,6 +307,7 @@ fn main() {
         drag: drag::Held::default(),
         drag_gen: 0,
         drag_cursor: (0, 0),
+        drag_left: None,
         geo: Default::default(),
         seed_output: None,
         landing: None,

@@ -133,6 +133,30 @@ pub fn seed_placement(size: u32) -> Placement {
 /// How far the grey line is from the bottom edge.
 pub const LINE_BOTTOM: i32 = 10;
 
+/// The widest the line panel grows, and the room its text keeps on both sides.
+pub const LINE_MOST_W: u32 = 460;
+const LINE_PAD: u32 = 14;
+/// The width one character of the 14 px interface face is given: wide, so a line is never clipped.
+const LINE_CHAR_W: u32 = 8;
+/// One text row's height, and the room above and below the rows. Two rows fill the bottom band
+/// (64 px, less [`LINE_BOTTOM`]).
+const LINE_ROW_H: u32 = 20;
+const LINE_ROOM: u32 = 14;
+
+/// The line panel's size for its text: as wide as the text needs, up to [`LINE_MOST_W`]; longer
+/// text wraps to two rows and the panel grows to hold them. `None` when it needs more than two.
+pub fn line_size_for(text: &str) -> Option<(u32, u32)> {
+    let chars = text.chars().count() as u32;
+    let one = chars * LINE_CHAR_W + 2 * LINE_PAD;
+    if one <= LINE_MOST_W {
+        return Some((one.max(120), LINE_ROW_H + LINE_ROOM + 10));
+    }
+    let per_row = (LINE_MOST_W - 2 * LINE_PAD) / LINE_CHAR_W;
+    // Words wrap, so a row is a little short of full: ask for a row's worth of slack.
+    let rows = (chars + per_row / 8).div_ceil(per_row);
+    (rows <= 2).then_some((LINE_MOST_W, 2 * LINE_ROW_H + LINE_ROOM))
+}
+
 /// The grey line, left of the seed and inside the bottom dock band (64 px), below the floor of the
 /// approval cards. Overlay for the same reason as the seed. The zone is -1, like the seed's: with
 /// 0 the dock's own zone pushes the line up by the dock's height, and its margins would no longer
@@ -381,6 +405,41 @@ mod tests {
     }
 
     const LINE_SIZE: (u32, u32) = (300, 44);
+
+    #[test]
+    fn the_longest_line_fits_in_the_band_left_of_the_seed() {
+        let lines = [
+            crate::flow::PRIVATE_LINE,
+            crate::flow::PRIVATE_MODE_LINE,
+            crate::flow::NOTHING_LINE,
+            crate::drag::WALLPAPER_LINE,
+            crate::drag::LOST_HOLD_LINE,
+            "Let go of the Y first, then I'll look.",
+            "Private mode is on, so I won't look at this window.",
+            "The compositor didn't answer.",
+            "I couldn't tell where the screen is.",
+        ];
+        let seed = 64u32;
+        for l in lines {
+            let (w, h) = line_size_for(l).unwrap_or_else(|| panic!("no room for {l:?}"));
+            assert!(w <= LINE_MOST_W, "{l:?}");
+            assert!(
+                w >= l.chars().count() as u32 * LINE_CHAR_W / 2 + 2 * LINE_PAD,
+                "{l:?}"
+            );
+            let p = line_placement((w, h), seed);
+            assert!(h as i32 + p.margin.2 <= 64, "{l:?} is over the 64 px band");
+            // Left of the seed, on the narrowest output the Y runs on.
+            assert!(w as i32 + p.margin.1 <= 1024, "{l:?}");
+        }
+        // The wallpaper line is the one that was clipped at 300 wide.
+        assert!(line_size_for(crate::drag::WALLPAPER_LINE).unwrap().0 > 300);
+        // Past one row it wraps to two and grows; past two it is refused.
+        let two = "word ".repeat(80);
+        assert_eq!(line_size_for(&two[..80]).map(|s| s.0), Some(LINE_MOST_W));
+        assert!(line_size_for(&two[..80]).unwrap().1 >= 2 * LINE_ROW_H);
+        assert_eq!(line_size_for(&two), None);
+    }
 
     #[test]
     fn the_line_sits_in_the_bottom_band_left_of_the_seed() {

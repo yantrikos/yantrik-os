@@ -70,8 +70,8 @@ fn at_is_asked_at_most_sixty_times_a_second() {
 fn at_serials_cannot_be_taken_for_focused_ones() {
     let t0 = Instant::now();
     let mut d = Drag::new((0, 0));
-    let a = d.moved((1, 1), t0).unwrap();
-    let b = d.moved((2, 2), t0 + AT_EVERY).unwrap();
+    let a = d.moved((101, 51), t0).unwrap();
+    let b = d.moved((102, 52), t0 + AT_EVERY).unwrap();
     assert!(a.serial & SERIAL_BIT != 0 && b.serial & SERIAL_BIT != 0);
     assert_ne!(a.serial, b.serial);
 }
@@ -89,10 +89,10 @@ fn the_label_names_the_window_and_never_a_private_ones() {
     assert_eq!(l, "Ask about Notes");
     // A private window's flag wins over its name, and an app that has no id is private too.
     let mut d = Drag::new((0, 0));
-    let a = d.moved((1, 1), Instant::now()).unwrap();
+    let a = d.moved((101, 51), Instant::now()).unwrap();
     d.window(a.serial, win(2, "vault", true));
     assert_eq!(d.hover, Hover::Private);
-    let b = d.moved((2, 2), Instant::now() + AT_EVERY).unwrap();
+    let b = d.moved((102, 52), Instant::now() + AT_EVERY).unwrap();
     d.window(b.serial, win(3, "", false));
     assert_eq!(d.hover, Hover::Private);
 }
@@ -282,8 +282,8 @@ fn an_answer_from_an_earlier_drag_neither_settles_nor_sets_the_hover() {
 fn settling_waits_for_the_answer_to_the_last_request_not_a_count() {
     let t0 = Instant::now();
     let mut d = Drag::new((0, 0));
-    let a = d.moved((1, 1), t0).unwrap();
-    let b = d.moved((2, 2), t0 + AT_EVERY).unwrap();
+    let a = d.moved((101, 51), t0).unwrap();
+    let b = d.moved((102, 52), t0 + AT_EVERY).unwrap();
     d.window(a.serial, win(1, "a", false));
     assert!(!d.settled(t0), "the last one is not in");
     d.window(b.serial, win(2, "b", false));
@@ -319,4 +319,32 @@ fn dropping_the_holder_drops_the_overlay() {
     let h = held(&alive);
     drop(h);
     assert_eq!(alive.get(), 0);
+}
+
+#[test]
+fn an_answer_for_a_point_outside_the_named_window_shows_no_halo() {
+    // The window is x 100..500, y 50..350; labwc names it for points in its invisible margin.
+    for (at, halo) in [
+        ((60, 200), false),
+        ((99, 200), false),
+        ((300, 351), false),
+        ((100, 50), true),
+        ((300, 200), true),
+    ] {
+        let mut d = Drag::new((10, 10));
+        let c = d.moved(at, Instant::now()).unwrap();
+        d.window(c.serial, win(7, "notes", false));
+        let want = if halo {
+            Hover::Window(win(7, "notes", false))
+        } else {
+            Hover::Nothing
+        };
+        assert_eq!(d.hover, want, "{at:?}");
+        assert_eq!(d.hover.label().is_some(), halo, "{at:?}");
+    }
+    // A private window named from outside its rectangle is not shown as private either.
+    let mut d = Drag::new((10, 10));
+    let c = d.moved((60, 200), Instant::now()).unwrap();
+    d.window(c.serial, win(7, "notes", true));
+    assert_eq!(d.hover, Hover::Nothing);
 }

@@ -15,6 +15,9 @@ use smithay_client_toolkit::seat::pointer::PointerEventKind as Kind;
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
 
+/// How long a `Leave` of the seed waits for the pointer to be heard from before it is an error.
+const LEAVE_GRACE: Duration = Duration::from_millis(250);
+
 /// Said when the output's size is not known: where the seed is cannot be worked out, so no drag.
 const NO_PLACE: &str = "I couldn't tell where the screen is.";
 
@@ -33,19 +36,23 @@ pub(crate) enum Act {
     Begin,
     Cancel,
     Error,
+    /// The seed lost the pointer: ended shortly after, unless the pointer is heard from again.
+    Left,
     Move,
     Release,
     Ignore,
 }
 
 /// The one rule for seed events. Only the first left press begins; while held, a right press
-/// cancels, any other press and a `Leave` of the grab surface end it as an error.
+/// cancels, any other press ends it as an error, and a `Leave` of the grab surface starts a
+/// short grace ([`LEAVE_GRACE`]): a right press may follow on whatever surface is now under the
+/// cursor, and it cancels wherever the cursor is.
 pub(crate) fn act(kind: &Kind, holding: bool, alive: bool) -> Act {
     match kind {
         Kind::Press { button: LEFT, .. } if !alive => Act::Begin,
         Kind::Press { button: RIGHT, .. } if holding => Act::Cancel,
         Kind::Press { .. } if holding => Act::Error,
-        Kind::Leave { .. } if holding => Act::Error,
+        Kind::Leave { .. } if holding => Act::Left,
         Kind::Motion { .. } | Kind::Enter { .. } if holding => Act::Move,
         Kind::Release { button: LEFT, .. } if holding => Act::Release,
         _ => Act::Ignore,
@@ -93,6 +100,12 @@ impl App {
     /// region is empty), so while the button is held everything arrives on the seed through its
     /// implicit grab, in the seed's own coordinates, outside it too.
     pub(crate) fn drag_pointer(&mut self, event: &PointerEvent) -> bool {
+        // A right press cancels wherever the cursor is, on any surface of ours.
+        if self.drag.holding() && matches!(event.kind, Kind::Press { button: RIGHT, .. }) {
+            info(format_args!("drag: cancelled"));
+            self.end_drag(Why::Cancelled);
+            return true;
+        }
         let on_seed = self
             .seed
             .as_ref()
@@ -110,7 +123,15 @@ impl App {
                 d.touch(Instant::now());
             }
         }
-        match act(&event.kind, holding, self.drag.alive()) {
+        let act = act(&event.kind, holding, self.drag.alive());
+        if matches!(act, Act::Move | Act::Release) {
+            self.drag_left = None;
+        }
+        match act {
+            Act::Left => {
+                info(format_args!("drag: the seed lost the pointer"));
+                self.drag_left.get_or_insert_with(Instant::now);
+            }
             Act::Begin => self.begin_drag(),
             Act::Cancel => {
                 info(format_args!("drag: cancelled"));
@@ -176,6 +197,7 @@ impl App {
             self.geo.seed.1 + SEED as i32 / 2,
         );
         self.drag_cursor = start;
+        self.drag_left = None;
         self.drag.begin(overlay, Drag::new(start));
         info(format_args!("drag: begun"));
         self.drag_gen += 1;
@@ -199,7 +221,14 @@ impl App {
     /// The timer: the last position is asked about; a released drag waits for its answers.
     fn drag_tick(&mut self) {
         let now = Instant::now();
-        if self.drag.stuck(now) {
+        if self.drag.holding()
+            && self
+                .drag_left
+                .is_some_and(|t| now.duration_since(t) >= LEAVE_GRACE)
+        {
+            info(format_args!("drag: ended, the pointer was lost"));
+            self.end_drag(Why::Error);
+        } else if self.drag.stuck(now) {
             info(format_args!("drag: ended, no pointer events"));
             self.end_drag(Why::Error);
             self.open_line(LOST_HOLD_LINE);
@@ -435,7 +464,7 @@ mod tests {
 
     #[test]
     fn leave_or_a_stray_press_while_held_ends_the_drag() {
-        assert_eq!(act(&Kind::Leave { serial: 0 }, true, true), Act::Error);
+        assert_eq!(act(&Kind::Leave { serial: 0 }, true, true), Act::Left);
         assert_eq!(act(&Kind::Leave { serial: 0 }, false, false), Act::Ignore);
         assert_eq!(act(&press(RIGHT), true, true), Act::Cancel);
         // A second left press, or the middle button, while held.
