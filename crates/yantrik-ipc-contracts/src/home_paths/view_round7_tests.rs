@@ -81,7 +81,7 @@ fn the_real_view_binds_the_held_place_and_leaves_the_command_no_descriptor_of_it
     // again before the loop looks at it: a leaked descriptor stays open for the command's whole life, so it
     // is never gone), or something else. The project runner's bash listed a `3` that the count alone could
     // not name; this names it.
-    let cmd = "cat ../.ssh/canary-1265; echo; for f in /proc/$$/fd/*; do n=${f##*/}; if [ $n -le 2 ]; then echo $n:std; elif [ ! -e $f ]; then echo $n:gone; elif [ $f -ef ../.ssh ]; then echo $n:held; elif [ $f -ef /proc/$$/fd ]; then echo $n:listing; else echo $n:other=$(readlink $f | tr -c '[:graph:]' _); fi; done | tr '\\n' ' '";
+    let cmd = "cat ../.ssh/canary-1265; echo; for f in /proc/$$/fd/*; do n=${f##*/}; if [ $n -le 2 ]; then echo $n:std; elif [ ! -e $f ]; then echo $n:gone; elif [ $f -ef ../.ssh ]; then echo $n:held; elif [ $f -ef /proc/$$/fd ]; then echo $n:listing; else echo $n:other=$(stat -L -c %F $f 2>/dev/null | tr -c '[:graph:]' _)^$(readlink $f | tr -c '[:graph:]' _); fi; done | tr '\\n' ' '";
     let (program, args, held) = super::super::workshops::outside_command(&home, &cwd, &[home.join(".ssh")], "/bin/bash", &["-c".into(), cmd.into()]).unwrap();
     let Some(out) = run_sealed(program, args, held, &cwd) else { return super::super::workshops::skip_live_test("the program did not start") };
     if String::from_utf8_lossy(&out.stderr).contains("bwrap:") {
@@ -93,8 +93,38 @@ fn the_real_view_binds_the_held_place_and_leaves_the_command_no_descriptor_of_it
     assert_eq!(seen.iter().filter(|(_, k)| *k == "std").map(|(n, _)| *n).collect::<Vec<_>>(), [0, 1, 2], "the command has its standard three: {text}");
     assert!(!seen.iter().any(|(_, k)| *k == "held"), "the command holds a descriptor of the held place: {text}");
     // Nothing the code opened reaches the command: above the standard three there is at most the shell's own listing.
-    assert!(seen.iter().all(|(_, k)| matches!(*k, "std" | "listing" | "gone")), "a descriptor of something else reached the command: {text}");
+    // A descriptor with no path (a pipe, a socket, an anonymous inode, a memfd: the runner's or bash's own)
+    // is not a leak; one that points at a path the code opened is. The held place was `-ef` checked above.
+    assert!(seen.iter().all(|(_, k)| matches!(*k, "std" | "listing" | "gone") || k.strip_prefix("other=").is_some_and(|o| !points_at_a_path(o.split_once('^').map_or("", |(_, l)| l)))), "a descriptor of something else reached the command: {text}");
     let _ = std::fs::remove_dir_all(top);
+}
+
+/// True if a descriptor's link names a path the code opened. An empty link, `pipe:[n]`, `socket:[n]`,
+/// `anon_inode:..` and a memfd (`/memfd:name (deleted)`) name none: they are the runner's own.
+fn points_at_a_path(link: &str) -> bool {
+    link.starts_with('/') && !link.starts_with("/memfd:")
+}
+
+#[test]
+fn the_classifier_tells_anonymous_descriptors_from_a_path() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let link = |fd: i32| std::fs::read_link(format!("/proc/self/fd/{fd}")).map(|p| p.to_string_lossy().into_owned()).unwrap();
+    let mut p = [0; 2];
+    assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
+    let (r, w) = unsafe { (std::fs::File::from_raw_fd(p[0]), std::fs::File::from_raw_fd(p[1])) };
+    assert!(!points_at_a_path(&link(r.as_raw_fd())), "pipe");
+    let mut sv = [0; 2];
+    assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) }, 0);
+    let (a, b) = unsafe { (std::fs::File::from_raw_fd(sv[0]), std::fs::File::from_raw_fd(sv[1])) };
+    assert!(!points_at_a_path(&link(a.as_raw_fd())), "socket");
+    let m = unsafe { libc::memfd_create(c"x".as_ptr(), 0) };
+    assert!(m >= 0);
+    let m = unsafe { std::fs::File::from_raw_fd(m) };
+    assert!(!points_at_a_path(&link(m.as_raw_fd())), "memfd");
+    assert!(!points_at_a_path(""), "empty link");
+    let file = std::fs::File::open("/proc/self/exe").unwrap();
+    assert!(points_at_a_path(&link(file.as_raw_fd())), "regular file");
+    drop((w, b));
 }
 
 /// 1. A `reach` inside a visible folder is refused with the sentence, and one under hidden folders is not.
