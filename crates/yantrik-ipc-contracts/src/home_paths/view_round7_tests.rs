@@ -13,6 +13,15 @@ fn has(words: &[String], flag: &str, to: &Path) -> bool {
     words.windows(3).any(|w| w[0] == flag && Path::new(&w[2]) == to)
 }
 
+/// The tests here that read a child's descriptors, and the one that leaks a descriptor without
+/// close-on-exec on purpose, run one at a time: a child started while that leak is open inherits it
+/// (fd 30, `/etc/passwd`) and fails a baseline it never belonged to.
+static DESCRIPTORS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    DESCRIPTORS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// 1. A `reach` place is bound from a descriptor, and a place with a link anywhere on its way cannot
 /// be opened.
 #[test]
@@ -45,6 +54,7 @@ fn a_reach_place_is_bound_from_a_descriptor_opened_without_following_a_link() {
 /// 1. The held descriptors survive the exec of a door's child and nothing else does.
 #[test]
 fn the_doors_helper_keeps_the_held_descriptors_and_closes_every_other_one() {
+    let _one = one_at_a_time();
     use std::os::fd::AsRawFd;
     let (top, home) = home();
     plant(&home, ".ssh/id");
@@ -70,6 +80,7 @@ fn the_doors_helper_keeps_the_held_descriptors_and_closes_every_other_one() {
 /// hold a descriptor of it.
 #[test]
 fn the_real_view_binds_the_held_place_and_leaves_the_command_no_descriptor_of_it() {
+    let _one = one_at_a_time();
     let Some(_) = super::super::workshops::find_bwrap() else { return super::super::workshops::skip_live_test("no bwrap") };
     let (top, home) = home();
     plant(&home, ".ssh/canary-1265");
@@ -143,6 +154,7 @@ fn the_classifier_names_a_descriptor_by_its_object_against_the_baseline() {
 /// baseline lacks, and the check fails with it present.
 #[test]
 fn a_leaked_socket_is_a_stray_against_the_baseline() {
+    let _one = one_at_a_time();
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let (top, home) = home();
