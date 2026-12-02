@@ -44,6 +44,12 @@ Description: Tell one trusted client which window the person points at, and show
  without moving the cursor (mapping or raising its own window, or locking or
  confining the pointer as the active view); the person sees the result, but
  labwc does not refuse it.
+ .
+ Version 2 says why a gesture was refused, to a client that bound it: `at` on a
+ drag that was not wholly physical is answered none with not_physical (version 1:
+ no_gesture), and YantrikLocate from a virtual keyboard sends a `refused` event
+ with virtual_keyboard (at most once a second; a menu, mousebind or window rule
+ sends nothing, as before). Both carry the reason and nothing about a window.
  Built for Yantrik OS's Y Anywhere (design/y-anywhere-2026-11-22.md).
 Author: Yantrik OS <dev@yantrikos.com>
 Forwarded: not-yet
@@ -207,7 +213,7 @@ Last-Update: 2026-11-30
  server_protos_src = []
 --- labwc-0.8.3.orig/protocols/yantrik-window-locator-unstable-v1.xml
 +++ labwc-0.8.3/protocols/yantrik-window-locator-unstable-v1.xml
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,244 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="yantrik_window_locator_unstable_v1">
 +  <copyright>
@@ -266,9 +272,12 @@ Last-Update: 2026-11-30
 +    from a physical pointer, not one made through the virtual-pointer manager (one virtual
 +    press or motion makes the whole drag not physical; a touch or tablet
 +    press or motion counts, as the compositor treats it as pointer input);
-+    otherwise it is answered none with no_gesture, and the refusal is
-+    logged. at names what is under the cursor at that moment: a client can
-+    still change what is there without moving the cursor (by mapping or
++    otherwise it is answered none with not_physical (no_gesture, to a client
++    that bound version 1), and the refusal is logged. The locate key from a
++    virtual keyboard sends a refused event with virtual_keyboard (version 2
++    and later), so the client can say why nothing happened; like not_physical
++    it names no window and carries nothing but the reason. at names what is
++    under the cursor at that moment: a client can still change what is there without moving the cursor (by mapping or
 +    raising its own window, or by locking or confining the pointer as the
 +    active view); the person sees the result, but the compositor does not
 +    refuse it. The checks are not a boundary
@@ -279,7 +288,7 @@ Last-Update: 2026-11-30
 +    backward incompatible changes may be made.
 +  </description>
 +
-+  <interface name="zyantrik_window_locator_v1" version="1">
++  <interface name="zyantrik_window_locator_v1" version="2">
 +    <description summary="the window locator, for the client labwc launched">
 +      at and focused each take a serial chosen by the client and are answered
 +      by exactly one window or none event carrying that serial, in the order
@@ -299,7 +308,8 @@ Last-Update: 2026-11-30
 +      was pressed on one of this client's own surfaces, and x, y are within 8
 +      pixels of the cursor: the person dragging from the client's mark. A
 +      button held in another client (selecting text, moving a window) does
-+      not count, nor does a drag with a press or a motion from a virtual pointer. focused is
++      not count. A drag with a press or a motion from a virtual pointer is
++      answered none with reason not_physical (no_gesture for version 1). focused is
 +      answered with a window only within two seconds after an armed event,
 +      and once per armed. Otherwise the answer is none with reason
 +      no_gesture.
@@ -321,6 +331,11 @@ Last-Update: 2026-11-30
 +      <entry name="locked" value="1" summary="the session is locked"/>
 +      <entry name="throttled" value="2" summary="over 120 at and focused requests in the current one-second window"/>
 +      <entry name="no_gesture" value="3" summary="the person is not pointing: no button held at the cursor that was pressed on this client's surface (at), or no armed in the last two seconds or already answered (focused)"/>
++      <entry name="not_physical" value="4" since="2" summary="the drag held at the cursor was not wholly physical: a press or a motion of it came from a virtual pointer (remote desktop, or a program making pointer events). Sent in place of no_gesture to a client that bound version 2 or later"/>
++    </enum>
++
++    <enum name="refusal_reason">
++      <entry name="virtual_keyboard" value="0" since="2" summary="the locate key was pressed on a virtual keyboard (remote desktop, or a program making key presses)"/>
 +    </enum>
 +
 +    <enum name="capture_failure">
@@ -427,6 +442,19 @@ Last-Update: 2026-11-30
 +        request is answered with the active window within the next two seconds, once. Not sent while the
 +        session is locked.
 +      </description>
++    </event>
++
++    <event name="refused" since="2">
++      <description summary="the locate key was pressed but not accepted">
++        The person's locate key (YantrikLocate) ran, and was refused because
++        it did not come from a physical keyboard. Sent only for a virtual
++        keyboard, once a second at most, and not while the session is locked.
++        It carries the reason and nothing else: no window, no title, no
++        position. The refusals of other sources (a menu, a mousebind, a window
++        rule) send nothing, as before. No armed follows, so a focused request
++        is answered none with no_gesture.
++      </description>
++      <arg name="reason" type="uint" enum="refusal_reason"/>
 +    </event>
 +  </interface>
 +</protocol>
@@ -864,7 +892,7 @@ Last-Update: 2026-11-30
  #endif
 --- labwc-0.8.3.orig/src/window-locator.c
 +++ labwc-0.8.3/src/window-locator.c
-@@ -0,0 +1,1038 @@
+@@ -0,0 +1,1058 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The window locator (zyantrik_window_locator_v1): which window is at a point, which has
@@ -948,7 +976,10 @@ Last-Update: 2026-11-30
 +#include "window-locator.h"
 +#include "yantrik-window-locator-unstable-v1-protocol.h"
 +
-+#define LOCATOR_VERSION 1
++#define LOCATOR_VERSION 2
++/* The version that added the none reason not_physical and the refused event. A client that bound
++ * version 1 is sent the old answer (no_gesture) and no refused event. */
++#define VERSION_REFUSALS 2
 +#define RESPAWN_MIN_MS 5000
 +#define TEXT_MAX 512
 +#define PICTURE_MIN 16
@@ -1609,7 +1640,10 @@ Last-Update: 2026-11-30
 +			wlr_log(WLR_ERROR, "window locator: at refused: the drag was not wholly "
 +				"physical");
 +		}
-+		answer(l, serial, NULL, ZYANTRIK_WINDOW_LOCATOR_V1_NONE_REASON_NO_GESTURE);
++		/* Says why, so the client can: still no window, and nothing about one */
++		answer(l, serial, NULL, wl_resource_get_version(l->resource) >= VERSION_REFUSALS
++			? ZYANTRIK_WINDOW_LOCATOR_V1_NONE_REASON_NOT_PHYSICAL
++			: ZYANTRIK_WINDOW_LOCATOR_V1_NONE_REASON_NO_GESTURE);
 +		return;
 +	}
 +	struct wlr_scene_node *node = node_at(l, &l->server->scene->tree.node, 0, 0, x, y);
@@ -1822,17 +1856,23 @@ Last-Update: 2026-11-30
 +
 +/* True only for the length of a keybind's actions that was matched on a physical keyboard */
 +static bool key_from_physical_keyboard;
++/* True for the length of a keybind's actions that was matched on a virtual keyboard. keyboard.c
++ * is the only caller of key_begin, and passes physical = false only for a virtual keyboard; a
++ * menu, a mousebind or a window rule never call it, so they are neither true */
++static bool key_from_virtual_keyboard;
 +
 +void
 +window_locator_key_begin(bool physical)
 +{
 +	key_from_physical_keyboard = physical;
++	key_from_virtual_keyboard = !physical;
 +}
 +
 +void
 +window_locator_key_end(void)
 +{
 +	key_from_physical_keyboard = false;
++	key_from_virtual_keyboard = false;
 +}
 +
 +void
@@ -1851,6 +1891,14 @@ Last-Update: 2026-11-30
 +			last_refusal_ms = t;
 +			wlr_log(WLR_ERROR, "window locator: YantrikLocate refused: it did not come from a "
 +				"keybind on a physical keyboard");
++			/* A virtual keyboard only (a menu, a mousebind or a window rule sends nothing,
++			 * as before), at the same most-once-a-second rate as the log. The event
++			 * carries the reason and nothing about any window. */
++			if (key_from_virtual_keyboard && l->resource
++					&& wl_resource_get_version(l->resource) >= VERSION_REFUSALS) {
++				zyantrik_window_locator_v1_send_refused(l->resource,
++					ZYANTRIK_WINDOW_LOCATOR_V1_REFUSAL_REASON_VIRTUAL_KEYBOARD);
++			}
 +		}
 +		return;
 +	}

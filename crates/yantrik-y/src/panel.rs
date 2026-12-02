@@ -414,6 +414,7 @@ mod tests {
             crate::flow::NOTHING_LINE,
             crate::drag::WALLPAPER_LINE,
             crate::drag::LOST_HOLD_LINE,
+            crate::drag::NOT_PHYSICAL_LINE,
             "Let go of the Y first, then I'll look.",
             "Private mode is on, so I won't look at this window.",
             "The compositor didn't answer.",
