@@ -167,6 +167,9 @@ export component BubbleView inherits Window {
     out property <string> draft: composer.text;
     out property <length> box-height: box.height;
     out property <length> answer-reach: max(0px, answer-text.preferred-height - answer-flick.height);
+    out property <length> composer-scroll: composer.scroll-offset;
+    out property <length> composer-room: composer.visible-height;
+    out property <length> composer-content: composer.content-height;
     out property <bool> typing: composer.has-focus;
     out property <length> answer-room: answer-flick.height;
     width: 360px;

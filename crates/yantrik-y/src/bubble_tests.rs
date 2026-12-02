@@ -202,6 +202,49 @@ fn a_long_question_grows_the_box_to_four_lines_then_scrolls() {
     assert!(view.get_typing());
 }
 
+/// Draw once so layout settles, then read how the composer is scrolled.
+fn settle(window: &MinimalSoftwareWindow) {
+    window.draw_if_needed(|r| {
+        let mut buf = vec![slint::platform::software_renderer::Rgb565Pixel(0); 360 * 340];
+        r.render(&mut buf, 360);
+    });
+}
+
+#[test]
+fn the_caret_line_stays_fully_in_view_when_the_question_scrolls() {
+    skip_without_fonts!();
+    let (view, _, window) = bubble_in();
+    // The caret's line is the last one: its bottom is the end of the words. Whatever the font's
+    // line height, the visible window must reach it.
+    let in_view = |view: &BubbleView| {
+        let (scroll, room) = (view.get_composer_scroll(), view.get_composer_room());
+        let end = view.get_composer_content();
+        assert!(
+            scroll + room + 0.5 >= end,
+            "scroll {scroll} + room {room} < {end}"
+        );
+    };
+    for c in "word and more words to fill the line. ".repeat(12).chars() {
+        type_str(&view, &c.to_string());
+        settle(&window);
+    }
+    assert!(view.get_composer_content() > view.get_composer_room());
+    in_view(&view);
+    // A new line from Shift+Enter, and more on it.
+    press(
+        &view,
+        Keysym::Return,
+        Some("\r"),
+        Mods {
+            shift: true,
+            ..NONE
+        },
+    );
+    type_str(&view, "x");
+    settle(&window);
+    in_view(&view);
+}
+
 #[test]
 fn a_long_answer_can_be_scrolled_to_its_end() {
     skip_without_fonts!();

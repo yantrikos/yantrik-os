@@ -24,6 +24,10 @@ export component ComposerField inherits Rectangle {
     // The room the words need at this width, whatever room the field was given.
     out property <length> content-height: input.preferred-height;
 
+    // How far the words are scrolled up, and how much of them shows: the view's tests read these.
+    out property <length> scroll-offset: -flick.viewport-y;
+    out property <length> visible-height: flick.height;
+
     callback send(string);
     callback escape();
 
@@ -34,12 +38,27 @@ export component ComposerField inherits Rectangle {
         input.focus();
         input.set-selection-offsets(words.character-count, words.character-count);
     }
+    // Scrolls just far enough that the caret's whole line shows.
+    function keep-caret-in-view(caret-y: length) {
+        // Before the field has a height there is nothing to scroll.
+        if (flick.height <= 0) { return; }
+        // The caret's rectangle is a fraction of a pixel short of its line, so the line's edges are
+        // rounded outward: the top down to a whole pixel, the bottom up to one.
+        let top = Math.floor(caret-y / 1px) * 1px;
+        let bottom = Math.ceil((caret-y + line-probe.preferred-height) / 1px) * 1px;
+        if (bottom > -flick.viewport-y + flick.height) {
+            flick.viewport-y = -(bottom - flick.height);
+        }
+        if (top < -flick.viewport-y) {
+            flick.viewport-y = -top;
+        }
+    }
     public function clear() { input.text = ""; }
 
     forward-focus: input;
     clip: true;
 
-    Flickable {
+    flick := Flickable {
         viewport-width: self.width;
         viewport-height: max(input.preferred-height, root.height);
         interactive: false;
@@ -55,6 +74,7 @@ export component ComposerField inherits Rectangle {
             single-line: false;
             accessible-role: text-input;
             accessible-label: root.label;
+            cursor-position-changed(position) => { root.keep-caret-in-view(position.y); }
             key-pressed(event) => {
                 if (event.text == Key.Escape) {
                     root.escape();
@@ -69,6 +89,13 @@ export component ComposerField inherits Rectangle {
                 return reject;
             }
         }
+    }
+
+    // One line's height at the field's font: what a caret line takes.
+    line-probe := Text {
+        visible: false;
+        text: "Ag";
+        font-size: root.font-size;
     }
 
     if input.text == "" : Text {
