@@ -7,6 +7,7 @@
 //! chose for itself).
 
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use crate::flow::{self, Located};
@@ -59,7 +60,15 @@ pub fn desktop_name(app: &str, dirs: &[&Path]) -> Option<String> {
     for dir in dirs {
         for stem in &stems {
             let path = dir.join(format!("{stem}.desktop"));
-            let Ok(file) = std::fs::File::open(&path) else {
+            // A plain file only: not a link (wherever it points), a FIFO or a device.
+            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+                continue;
+            }
+            let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)
+            else {
                 continue;
             };
             if !file.metadata().is_ok_and(|m| m.is_file()) {
@@ -223,5 +232,14 @@ mod tests {
         )]);
         let n = desktop_name("l", &[&d]).unwrap();
         assert_eq!(n.chars().count(), MOST_NAME + 1);
+    }
+
+    #[test]
+    fn a_symlinked_entry_is_not_followed() {
+        let real = dir(&[("real.desktop", "[Desktop Entry]\nName=Real\n")]);
+        let d = dir(&[]);
+        std::os::unix::fs::symlink(real.join("real.desktop"), d.join("x.desktop")).unwrap();
+        assert_eq!(desktop_name("x", &[&d]), None);
+        assert_eq!(label_in(&located("x", "A title", false), &[&d]), "A title");
     }
 }

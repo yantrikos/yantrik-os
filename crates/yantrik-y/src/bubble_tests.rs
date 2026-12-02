@@ -193,3 +193,88 @@ fn a_long_answer_can_be_scrolled_to_its_end() {
     assert!(view.get_answer_room() > 100.0, "{}", view.get_answer_room());
     assert_eq!(view.get_answer_reach(), 0.0);
 }
+
+/// The body of `fn name` in app.rs, up to the next function.
+fn app_fn(name: &str) -> &'static str {
+    let src = include_str!("app.rs");
+    let from = &src[src.find(&format!("fn {name}(")).unwrap()..];
+    &from[..from[3..]
+        .find("\n    fn ")
+        .or_else(|| from[3..].find("\n    pub(crate) fn "))
+        .unwrap_or(from.len() - 3)]
+}
+
+#[test]
+fn clearing_the_input_drops_a_typed_draft() {
+    let (view, _) = bubble();
+    type_str(&view, "about the other window");
+    view.invoke_clear_input();
+    assert_eq!(view.get_draft(), "");
+}
+
+#[test]
+fn every_way_a_bubble_ends_clears_the_draft_and_a_new_one_starts_empty() {
+    // Esc, idle, a new gesture, the close button and the private-mode stop all end in
+    // close_bubble(); it clears the one long-lived input, and open_bubble() clears it again
+    // before focus goes to it.
+    assert!(app_fn("close_bubble").contains("invoke_clear_input()"));
+    let open = app_fn("open_bubble");
+    let (clear, focus) = (
+        open.find("invoke_clear_input()").unwrap(),
+        open.find("invoke_focus_input()").unwrap(),
+    );
+    assert!(clear < focus);
+    let all = [
+        include_str!("app.rs"),
+        include_str!("gesture.rs"),
+        include_str!("handlers.rs"),
+    ];
+    assert!(all
+        .iter()
+        .all(|s| !s.contains("self.bubble = None") || s.contains("fn close_bubble")));
+    // Esc, then the next bubble: the draft is empty.
+    let (view, _) = bubble();
+    type_str(&view, "private words");
+    view.invoke_clear_input(); // close_bubble
+    view.invoke_clear_input(); // open_bubble
+    view.invoke_focus_input();
+    assert_eq!(view.get_draft(), "");
+}
+
+#[test]
+fn typing_stops_at_the_cap_and_backspace_still_works() {
+    let (view, _) = bubble();
+    let most = crate::ask::MOST_TYPED;
+    for c in "x".repeat(most + 50).chars() {
+        let t = c.to_string();
+        let sym = Keysym::from_char(c);
+        for phase in [Phase::Press, Phase::Repeat, Phase::Release] {
+            let typed = view.get_draft().chars().count();
+            if keys::dropped_at_cap(phase, sym, Some(&t), NONE, typed, most) {
+                continue;
+            }
+            for ev in keys::events(phase, sym, Some(&t), NONE) {
+                view.window().dispatch_event(ev);
+            }
+        }
+    }
+    assert_eq!(view.get_draft().chars().count(), most);
+    // Editing keys, and Enter, are never dropped at the cap.
+    for sym in [
+        Keysym::BackSpace,
+        Keysym::Left,
+        Keysym::Return,
+        Keysym::Home,
+    ] {
+        assert!(!keys::dropped_at_cap(
+            Phase::Press,
+            sym,
+            None,
+            NONE,
+            most,
+            most
+        ));
+    }
+    press(&view, Keysym::BackSpace, Some("\u{8}"), NONE);
+    assert_eq!(view.get_draft().chars().count(), most - 1);
+}

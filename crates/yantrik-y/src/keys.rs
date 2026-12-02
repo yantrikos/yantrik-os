@@ -77,6 +77,33 @@ pub fn text_for(keysym: Keysym, utf8: Option<&str>, mods: Mods) -> Option<Shared
     Some(key(named))
 }
 
+/// Whether this key would put text into the input (a letter, a space), as opposed to editing,
+/// moving, Enter, or a Ctrl/Alt shortcut.
+pub fn inserts_text(keysym: Keysym, utf8: Option<&str>, mods: Mods) -> bool {
+    !mods.ctrl
+        && !mods.alt
+        && text_for(keysym, utf8, mods)
+            // Slint names its special keys with control or private-use characters (Return is
+            // "\n", Backspace "\u{8}", the arrows U+F700..).
+            .is_some_and(|t| {
+                !t.chars()
+                    .any(|c| c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c))
+            })
+}
+
+/// Whether a key is dropped because the draft already holds `most` characters: only a press or
+/// repeat that would insert text. Editing, navigation and Enter always pass.
+pub fn dropped_at_cap(
+    phase: Phase,
+    keysym: Keysym,
+    utf8: Option<&str>,
+    mods: Mods,
+    typed: usize,
+    most: usize,
+) -> bool {
+    phase != Phase::Release && typed >= most && inserts_text(keysym, utf8, mods)
+}
+
 /// The Slint events for one key. Alt+Left and Alt+Right move by a word, as Ctrl does: Slint's
 /// word modifier here is Control, so the move is sent with Control held for its length.
 pub fn events(phase: Phase, keysym: Keysym, utf8: Option<&str>, mods: Mods) -> Vec<WindowEvent> {

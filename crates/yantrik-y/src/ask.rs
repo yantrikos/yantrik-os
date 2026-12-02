@@ -28,10 +28,11 @@ pub enum Msg {
 }
 
 /// The question as it is asked: at most [`MOST_TYPED`] characters, and its line breaks (Shift+Enter)
-/// kept.
+/// made spaces.
 pub fn clip(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || *c == '\n')
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .filter(|c| !c.is_control())
         .take(MOST_TYPED)
         .collect()
 }
@@ -145,8 +146,9 @@ mod tests {
     }
 
     #[test]
-    fn a_question_keeps_its_lines_and_stays_within_the_limit() {
-        assert_eq!(clip("why\u{1b}\n this?"), "why\n this?");
+    fn a_question_turns_its_lines_to_spaces_and_stays_within_the_limit() {
+        assert_eq!(clip("why\u{1b}\n this?"), "why  this?");
+        assert_eq!(clip("a\nb"), "a b");
         assert_eq!(clip(&"x".repeat(1000)).chars().count(), MOST_TYPED);
     }
 }

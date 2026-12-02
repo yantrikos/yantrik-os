@@ -249,6 +249,7 @@ impl App {
             win.dispatch_event(ev);
         }
         win.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        self.bubble_view.invoke_clear_input();
         self.bubble_view.invoke_focus_input();
         self.refresh_bubble();
         self.arm_idle();
@@ -294,6 +295,8 @@ impl App {
         self.disarm_idle();
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = None;
+        // The words typed die with the bubble: the next one starts empty.
+        self.bubble_view.invoke_clear_input();
     }
 
     /// Set the bubble's view from its state and draw it.
@@ -415,6 +418,17 @@ impl App {
         // Enter is a press, not a repeat: held down it would ask again.
         if phase == keys::Phase::Repeat && matches!(event.keysym, Keysym::Return | Keysym::KP_Enter)
         {
+            return;
+        }
+        let typed = self.bubble_view.get_draft().chars().count();
+        if keys::dropped_at_cap(
+            phase,
+            event.keysym,
+            event.utf8.as_deref(),
+            self.mods,
+            typed,
+            ask::MOST_TYPED,
+        ) {
             return;
         }
         let win = self.bubble_view.window();
