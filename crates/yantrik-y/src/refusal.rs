@@ -23,6 +23,16 @@ pub(crate) fn decide(virtual_keyboard: bool, busy: bool) -> Refusal {
     }
 }
 
+/// The line said when a landing ends: the landing's own, else a refusal held back during it, unless
+/// the Y landed on a window. That window's bubble is coming, and the line would read beside it.
+pub(crate) fn after_landing(
+    own: Option<&'static str>,
+    held: Option<&'static str>,
+    on_a_window: bool,
+) -> Option<&'static str> {
+    own.or(held.filter(|_| !on_a_window))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +51,19 @@ mod tests {
     fn any_other_reason_says_nothing() {
         assert_eq!(decide(false, false), Refusal::Nothing);
         assert_eq!(decide(false, true), Refusal::Nothing);
+    }
+
+    #[test]
+    fn a_held_refusal_is_said_after_a_landing_but_not_beside_a_bubble() {
+        assert_eq!(
+            after_landing(None, Some(NOT_PHYSICAL_LINE), false),
+            Some(NOT_PHYSICAL_LINE)
+        );
+        assert_eq!(after_landing(None, Some(NOT_PHYSICAL_LINE), true), None);
+        assert_eq!(
+            after_landing(Some("own"), Some(NOT_PHYSICAL_LINE), false),
+            Some("own")
+        );
+        assert_eq!(after_landing(None, None, false), None);
     }
 }

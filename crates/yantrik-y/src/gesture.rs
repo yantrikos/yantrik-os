@@ -393,7 +393,8 @@ impl App {
         };
         let elapsed = l.start.elapsed();
         if motion::finished(elapsed, l.ripple) {
-            let line = l.line.or(self.pending_line.take());
+            // A landing with a ripple is one on a window.
+            let line = crate::refusal::after_landing(l.line, self.pending_line.take(), l.ripple);
             self.landing = None;
             if let Some(line) = line {
                 self.show_line(line);
