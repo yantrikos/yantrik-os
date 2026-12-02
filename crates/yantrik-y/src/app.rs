@@ -29,8 +29,8 @@ impl App {
                 info(format_args!("locate: armed (Super+Y)"));
                 // A new press closes whatever the last one opened.
                 self.close_bubble();
-                self.line = None;
-                self.line_gen += 1;
+                self.close_line("a new press");
+                self.pending_line = None;
                 self.landing = None;
                 let steps = self
                     .flow
@@ -52,13 +52,19 @@ impl App {
             zl::Event::Refused { reason } => {
                 // Version 2: Super+Y was refused. It names no window; say so in one line.
                 info(format_args!("locate: refused, reason {reason:?}"));
-                if !matches!(reason, WEnum::Value(zl::RefusalReason::VirtualKeyboard)) {
-                    return;
+                let virtual_keyboard =
+                    matches!(reason, WEnum::Value(zl::RefusalReason::VirtualKeyboard));
+                let busy = self.drag.alive() || self.landing.is_some();
+                match refusal::decide(virtual_keyboard, busy) {
+                    refusal::Refusal::Say(line) => self.show_line(line),
+                    refusal::Refusal::After(line) => {
+                        info(format_args!(
+                            "locate: refused during a drag or landing, its line comes after"
+                        ));
+                        self.pending_line = Some(line);
+                    }
+                    refusal::Refusal::Nothing => {}
                 }
-                self.line_gen += 1;
-                self.landing = None;
-                self.open_line(drag::NOT_PHYSICAL_LINE);
-                let _ = self.conn.flush();
                 return;
             }
             zl::Event::Window {
@@ -183,8 +189,37 @@ impl App {
         let _ = self.conn.flush();
     }
 
+    /// Show a line now: the one way a line is opened from anywhere (a refusal, a landing, a step).
+    pub(crate) fn show_line(&mut self, line: &str) {
+        self.open_line(line);
+        let _ = self.conn.flush();
+    }
+
+    /// Close the grey line, and say why (a fixed reason, never its text).
+    pub(crate) fn close_line(&mut self, why: &str) {
+        if self.line.take().is_some() {
+            self.line_gen += 1;
+            info(format_args!("line: closed, {why}"));
+        }
+    }
+
+    /// Draw the line again after its first frame, so a first frame committed before its text and
+    /// size were settled cannot be what stays on screen.
+    pub(crate) fn redraw_line(&mut self, generation: u64) {
+        if self.line_gen != generation {
+            return;
+        }
+        if let Some(p) = self.line.as_mut() {
+            p.draw(&self.shm, &self.qh);
+            info(format_args!("line: redrawn after its first frame"));
+            let _ = self.conn.flush();
+        }
+    }
+
     /// The grey line, bottom-right above the seed, for three seconds.
     pub(crate) fn open_line(&mut self, line: &str) {
+        // One line at a time: an earlier one is closed first, and its timer no longer counts.
+        self.close_line("replaced by a new line");
         // Sized to its text; one that would not fit in two rows is cut to what does.
         let (line, size) = match panel::line_size_for(line) {
             Some(size) => (line.to_string(), size),
@@ -206,11 +241,12 @@ impl App {
         self.line = Some(panel);
         self.line_gen += 1;
         let generation = self.line_gen;
+        info(format_args!("line: opened"));
         let _ = self
             .loop_handle
             .insert_source(Timer::from_duration(LINE_FOR), move |_, _, app| {
                 if app.line_gen == generation {
-                    app.line = None;
+                    app.close_line("its time was up");
                 }
                 TimeoutAction::Drop
             });

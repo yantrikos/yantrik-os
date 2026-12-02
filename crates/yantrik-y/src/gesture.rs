@@ -175,8 +175,8 @@ impl App {
         };
         // A new gesture closes whatever the last one opened.
         self.close_bubble();
-        self.line = None;
-        self.line_gen += 1;
+        self.close_line("a new gesture");
+        self.pending_line = None;
         self.landing = None;
         self.flow.reset();
         self.press = self.press.wrapping_add(1);
@@ -393,10 +393,10 @@ impl App {
         };
         let elapsed = l.start.elapsed();
         if motion::finished(elapsed, l.ripple) {
-            let line = l.line;
+            let line = l.line.or(self.pending_line.take());
             self.landing = None;
             if let Some(line) = line {
-                self.open_line(line);
+                self.show_line(line);
             }
             let _ = self.conn.flush();
             return false;

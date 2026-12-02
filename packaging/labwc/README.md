@@ -12,7 +12,7 @@ Debian's labwc 0.8.3-1 with two patches:
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik8_amd64.deb` (`REVISION` in the script, now 8; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik9_amd64.deb` (`REVISION` in the script, now 9; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
@@ -126,6 +126,10 @@ Not run on a machine yet, and labwc was not compiled where this was written (no 
 - locked: no `refused`.
 
 Rounds 2 to 4 above used `press` on the virtual pointer to hold the button; with this revision that gives `no_gesture`, so those `at` checks need the real pointer.
+
+### Locator, 1yantrik9: the refused event has its own rate limit (#1483)
+
+The `refused` event keeps its own once-a-second timestamp (`refused_ms` in the locator), apart from the log line's, which the menu, mousebind and window-rule refusals share. Before, a menu or mousebind refusal in the second before a virtual Super+Y used up the shared slot and the event was not sent. No new libwayland or wlroots call is used. The patch applies to labwc 0.8.3 after the switcher patch.
 
 ## Not done yet
 

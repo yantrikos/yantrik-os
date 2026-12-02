@@ -83,6 +83,7 @@ mod names;
 mod output;
 mod panel;
 mod picture;
+mod refusal;
 mod shell;
 
 use flow::{CaptureFailure, Flow, Located, Picture, Step};
@@ -186,6 +187,8 @@ struct App {
     seed: Option<Panel>,
     line: Option<Panel>,
     line_gen: u64,
+    /// A refusal that came during a drag or landing: its line is shown after the landing.
+    pending_line: Option<&'static str>,
     bubble: Option<Bubble>,
     /// When the bubble last had input; the one idle timer reads it.
     last_input: Instant,
@@ -311,6 +314,7 @@ fn main() {
         seed: None,
         line: None,
         line_gen: 0,
+        pending_line: None,
         bubble: None,
         drag: drag::Held::default(),
         drag_gen: 0,
