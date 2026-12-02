@@ -75,13 +75,12 @@ fn the_real_view_binds_the_held_place_and_leaves_the_command_no_descriptor_of_it
     plant(&home, ".ssh/canary-1265");
     std::fs::create_dir_all(home.join("Documents")).unwrap();
     let cwd = home.join("Documents");
-    // Each descriptor is named by what it is, by device and inode (`-ef` follows the descriptor's link): a
-    // standard one, the held place (`../.ssh`, the same folder), the shell's own read of this listing
-    // (`/proc/<pid>/fd`, if a bash keeps it open while the loop runs), gone (the glob's own read, closed
-    // again before the loop looks at it: a leaked descriptor stays open for the command's whole life, so it
-    // is never gone), or something else. The project runner's bash listed a `3` that the count alone could
-    // not name; this names it.
-    let cmd = "cat ../.ssh/canary-1265; echo; for f in /proc/$$/fd/*; do n=${f##*/}; if [ $n -le 2 ]; then echo $n:std; elif [ ! -e $f ]; then echo $n:gone; elif [ $f -ef ../.ssh ]; then echo $n:held; elif [ $f -ef /proc/$$/fd ]; then echo $n:listing; else echo $n:other=$(stat -L -c %F $f 2>/dev/null | tr -c '[:graph:]' _)^$(readlink $f | tr -c '[:graph:]' _); fi; done | tr '\\n' ' '";
+    // A control command first: started as the harness starts processes (`run_sealed`, this parent), without
+    // the code under test. What it inherits is the runner's own (CI's bash or harness), named by type and
+    // device:inode. The real command may hold those objects and nothing else above the standard three.
+    let base = run_sealed("/bin/bash".into(), vec!["-c".into(), fd_script("echo; ")], Held::default(), &cwd).expect("a bash");
+    let baseline = baseline_objects(&String::from_utf8_lossy(&base.stdout));
+    let cmd = fd_script("cat ../.ssh/canary-1265; echo; ");
     let (program, args, held) = super::super::workshops::outside_command(&home, &cwd, &[home.join(".ssh")], "/bin/bash", &["-c".into(), cmd.into()]).unwrap();
     let Some(out) = run_sealed(program, args, held, &cwd) else { return super::super::workshops::skip_live_test("the program did not start") };
     if String::from_utf8_lossy(&out.stderr).contains("bwrap:") {
@@ -89,42 +88,88 @@ fn the_real_view_binds_the_held_place_and_leaves_the_command_no_descriptor_of_it
     }
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("canary-1265"), "{text} {:?}", out.stderr);
-    let seen: Vec<(i32, &str)> = text.lines().skip(1).flat_map(str::split_whitespace).filter_map(|t| t.split_once(':')).filter_map(|(n, k)| Some((n.parse().ok()?, k))).collect();
+    let seen = fd_report(&text);
     assert_eq!(seen.iter().filter(|(_, k)| *k == "std").map(|(n, _)| *n).collect::<Vec<_>>(), [0, 1, 2], "the command has its standard three: {text}");
     assert!(!seen.iter().any(|(_, k)| *k == "held"), "the command holds a descriptor of the held place: {text}");
-    // Nothing the code opened reaches the command: above the standard three there is at most the shell's own listing.
-    // A descriptor with no path (a pipe, a socket, an anonymous inode, a memfd: the runner's or bash's own)
-    // is not a leak; one that points at a path the code opened is. The held place was `-ef` checked above.
-    assert!(seen.iter().all(|(_, k)| matches!(*k, "std" | "listing" | "gone") || k.strip_prefix("other=").is_some_and(|o| !points_at_a_path(o.split_once('^').map_or("", |(_, l)| l)))), "a descriptor of something else reached the command: {text}");
+    // Nothing the code opened reaches the command: above the standard three there is the shell's own
+    // listing, a descriptor already gone, or an object the control command inherited too. The held place
+    // was `-ef` checked above and stays strict.
+    let strays = strays(&text, &baseline);
+    assert!(strays.is_empty(), "a descriptor of something else reached the command: {strays:?} in {text}");
     let _ = std::fs::remove_dir_all(top);
 }
 
-/// True if a descriptor's link names a path the code opened. An empty link, `pipe:[n]`, `socket:[n]`,
-/// `anon_inode:..` and a memfd (`/memfd:name (deleted)`) name none: they are the runner's own.
-fn points_at_a_path(link: &str) -> bool {
-    link.starts_with('/') && !link.starts_with("/memfd:")
+/// A shell script that names every descriptor of its shell after `prefix`: `n:std`, `n:gone`, `n:held`
+/// (`-ef ../.ssh`), `n:listing` (the shell's own read of `/proc/<pid>/fd`) or `n:other=TYPE^DEV:INO^LINK`.
+fn fd_script(prefix: &str) -> String {
+    format!("{prefix}for f in /proc/$$/fd/*; do n=${{f##*/}}; if [ $n -le 2 ]; then echo $n:std; elif [ ! -e $f ]; then echo $n:gone; elif [ $f -ef ../.ssh ]; then echo $n:held; elif [ $f -ef /proc/$$/fd ]; then echo $n:listing; else echo $n:other=$(stat -L -c '%F %d:%i' $f 2>/dev/null | tr -c '[:graph:]' _)^$(readlink $f | tr -c '[:graph:]' _); fi; done | tr '\\n' ' '")
+}
+
+/// The `(n, kind)` pairs of a script's output; the first line is the command's own output.
+fn fd_report(text: &str) -> Vec<(i32, &str)> {
+    text.lines().skip(1).flat_map(str::split_whitespace).filter_map(|t| t.split_once(':')).filter_map(|(n, k)| Some((n.parse().ok()?, k))).collect()
+}
+
+/// The objects (type and device:inode) of the descriptors above the standard three that a control
+/// command inherited: the runner's own.
+fn baseline_objects(text: &str) -> Vec<String> {
+    fd_report(text).into_iter().filter_map(|(_, k)| k.strip_prefix("other=")).map(|o| o.split('^').next().unwrap_or("").to_string()).collect()
+}
+
+/// The descriptors above the standard three that are neither the shell's own listing, gone, nor an
+/// object of the baseline: any socket, pipe or file the baseline did not have, and the held place.
+fn strays(text: &str, baseline: &[String]) -> Vec<String> {
+    let seen = fd_report(text);
+    let mut out: Vec<String> = seen.iter().filter(|(_, k)| *k == "held").map(|(n, _)| format!("{n}:held")).collect();
+    out.extend(seen.iter().filter_map(|(n, k)| Some((n, k.strip_prefix("other=")?))).filter(|(_, o)| !baseline.iter().any(|b| b == o.split('^').next().unwrap_or(""))).map(|(n, o)| format!("{n}:{o}")));
+    out
 }
 
 #[test]
-fn the_classifier_tells_anonymous_descriptors_from_a_path() {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    let link = |fd: i32| std::fs::read_link(format!("/proc/self/fd/{fd}")).map(|p| p.to_string_lossy().into_owned()).unwrap();
-    let mut p = [0; 2];
-    assert_eq!(unsafe { libc::pipe(p.as_mut_ptr()) }, 0);
-    let (r, w) = unsafe { (std::fs::File::from_raw_fd(p[0]), std::fs::File::from_raw_fd(p[1])) };
-    assert!(!points_at_a_path(&link(r.as_raw_fd())), "pipe");
+fn the_classifier_names_a_descriptor_by_its_object_against_the_baseline() {
+    let base = "x\n3:other=pipe_0:123^pipe:[123] 4:other=socket_0:77^socket:[77] 5:listing 6:gone 0:std ";
+    let baseline = baseline_objects(base);
+    assert_eq!(baseline, ["pipe_0:123", "socket_0:77"]);
+    assert!(strays(base, &baseline).is_empty(), "the runner's own");
+    assert!(strays("x\n9:other=socket_0:77^socket:[77] ", &baseline).is_empty(), "the same object at another number");
+    assert_eq!(strays("x\n7:other=socket_0:78^socket:[78] ", &baseline).len(), 1, "another socket");
+    assert_eq!(strays("x\n7:other=pipe_0:124^pipe:[124] ", &baseline).len(), 1, "another pipe");
+    assert_eq!(strays("x\n7:other=regular_file_0:5^/etc/passwd ", &baseline).len(), 1, "a file");
+    assert_eq!(strays("x\n7:other=socket_0:123^socket:[123] ", &baseline).len(), 1, "same inode, other type");
+    assert_eq!(strays("x\n8:held ", &baseline).len(), 1, "the held place stays strict");
+}
+
+/// A socket the code opened without close-on-exec is caught: a child that inherits one holds an object the
+/// baseline lacks, and the check fails with it present.
+#[test]
+fn a_leaked_socket_is_a_stray_against_the_baseline() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let (top, home) = home();
+    let run = |leak: Option<i32>| {
+        let mut c = std::process::Command::new("/bin/bash");
+        c.args(["-c", &fd_script("echo; ")]).current_dir(&home);
+        // SAFETY: only `fcntl`, which is async-signal-safe: it clears close-on-exec on the leaked descriptor.
+        unsafe {
+            c.pre_exec(move || {
+                if let Some(fd) = leak {
+                    libc::fcntl(fd, libc::F_SETFD, 0);
+                }
+                Ok(())
+            })
+        };
+        String::from_utf8_lossy(&c.output().expect("a bash").stdout).into_owned()
+    };
+    let baseline = baseline_objects(&run(None));
     let mut sv = [0; 2];
-    assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) }, 0);
-    let (a, b) = unsafe { (std::fs::File::from_raw_fd(sv[0]), std::fs::File::from_raw_fd(sv[1])) };
-    assert!(!points_at_a_path(&link(a.as_raw_fd())), "socket");
-    let m = unsafe { libc::memfd_create(c"x".as_ptr(), 0) };
-    assert!(m >= 0);
-    let m = unsafe { std::fs::File::from_raw_fd(m) };
-    assert!(!points_at_a_path(&link(m.as_raw_fd())), "memfd");
-    assert!(!points_at_a_path(""), "empty link");
-    let file = std::fs::File::open("/proc/self/exe").unwrap();
-    assert!(points_at_a_path(&link(file.as_raw_fd())), "regular file");
-    drop((w, b));
+    assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, sv.as_mut_ptr()) }, 0);
+    let (a, b) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
+    assert!(strays(&run(None), &baseline).is_empty(), "a close-on-exec socket does not reach the child");
+    let found = strays(&run(Some(a.as_raw_fd())), &baseline);
+    assert_eq!(found.len(), 1, "the leaked socket is caught: {found:?}");
+    assert!(found[0].contains("socket"), "{found:?}");
+    drop(b);
+    let _ = std::fs::remove_dir_all(top);
 }
 
 /// 1. A `reach` inside a visible folder is refused with the sentence, and one under hidden folders is not.
