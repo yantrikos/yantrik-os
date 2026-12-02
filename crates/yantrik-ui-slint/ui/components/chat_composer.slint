@@ -27,6 +27,7 @@ import { Icon, Icons } from "icon.slint";
 import { ChatPill } from "chat_parts.slint";
 import { BoundPicker, PickerState } from "picker_state.slint";
 import { AttachmentChips } from "model_picker.slint";
+import { ComposerField } from "composer_field.slint";
 
 export component ChatComposer inherits Rectangle {
     in property <string> mind-name;
@@ -46,7 +47,7 @@ export component ChatComposer inherits Rectangle {
     // The turn this chat is running (wire/lens_stop.rs): "" none, "running" shows Stop, and
     // "stopping" shows "Stopping...", from the press until the mind closes the turn.
     in property <string> turn: "";
-    out property <bool> has-text: input.chat-text != "";
+    out property <bool> has-text: input.text != "";
     // Whether the cursor is in the box (the idle-redraw and focus tests read it).
     out property <bool> focused: input.has-focus;
     // The destination row's own room, inside the box above the row Send is on. Always there: a
@@ -55,7 +56,7 @@ export component ChatComposer inherits Rectangle {
     // The files handed over, as chips above the words; no room when there are none.
     property <length> files-h: PickerState.files.length > 0 ? 32px : 0px;
     // The bar's own height, which the panel's arithmetic subtracts.
-    out property <length> bar-height: max(112px, min(200px, input.preferred-height + 14px) + 72px) + root.destination-h + root.files-h;
+    out property <length> bar-height: max(112px, min(200px, input.content-height + 14px) + 72px) + root.destination-h + root.files-h;
     // The tallest `bar-height` gets: the field's 200px cap plus the 72px around it, and the
     // destination line. The approval card's height limit reads this and not `bar-height`, so
     // typing cannot resize the card.
@@ -67,15 +68,13 @@ export component ChatComposer inherits Rectangle {
     callback escape();
     callback stop();
 
-    public function focus-input() { input.focus(); }
+    public function focus-input() { input.focus-input(); }
     // Words into the box, nothing sent: the cursor goes to the end for the person to finish them.
     public function fill(text: string) {
-        input.chat-text = text;
-        input.focus();
-        input.set-selection-offsets(text.character-count, text.character-count);
+        input.fill(text);
     }
-    public function clear() { input.chat-text = ""; }
-    out property <string> draft: input.chat-text;
+    public function clear() { input.text = ""; }
+    out property <string> draft: input.text;
 
     height: root.bar-height;
     background: Theme.chat-bar;
@@ -100,7 +99,7 @@ export component ChatComposer inherits Rectangle {
         forward-focus: input;
         clip: true;
 
-        TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
+        TouchArea { mouse-cursor: text; clicked => { input.focus-input(); } }
 
         AttachmentChips {
             x: Theme.sp-3;
@@ -110,43 +109,18 @@ export component ChatComposer inherits Rectangle {
             remove(path) => { PickerState.remove-file(path); }
         }
 
-        input := TextInput {
-            property <string> chat-text: "";
+        input := ComposerField {
             x: Theme.sp-3;
             y: Theme.sp-3 + root.files-h;
             width: parent.width - 2 * Theme.sp-3;
             height: parent.height - 56px - root.destination-h - root.files-h;
-            color: Theme.chat-text;
-            font-size: Theme.fs-title-2;
-            wrap: word-wrap;
-            single-line: false;
-            text <=> chat-text;
-            accessible-role: text-input;
-            accessible-label: root.placeholder != "" ? root.placeholder
+            label: root.placeholder != "" ? root.placeholder
                 : root.run-active ? "Send a follow-up to " + root.mind-name : "Message " + root.mind-name;
-            key-pressed(event) => {
-                if (event.text == Key.Escape) {
-                    root.escape();
-                    return accept;
-                }
-                if (event.text == Key.Return && !event.modifiers.shift) {
-                    if (self.chat-text != "") {
-                        root.send(self.chat-text);
-                    }
-                    return accept;
-                }
-                return reject;
-            }
-        }
-
-        if input.chat-text == "" : Text {
-            x: Theme.sp-3;
-            y: Theme.sp-3 + root.files-h;
-            text: root.placeholder != "" ? root.placeholder
+            placeholder: root.placeholder != "" ? root.placeholder
                 : root.run-active ? "Send a follow-up to " + root.mind-name + "\u{2026}"
                 : "Message " + root.mind-name + "\u{2026}";
-            color: Theme.chat-text-2;
-            font-size: Theme.fs-title-2;
+            send(words) => { root.send(words); }
+            escape => { root.escape(); }
         }
 
         // Where the message text goes, immediately above Send and ending where Send ends: an
@@ -222,7 +196,7 @@ export component ChatComposer inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 // Voice: the same button the panel always had, in the new language.
-                if input.chat-text == "" : Rectangle {
+                if input.text == "" : Rectangle {
                     width: 28px;
                     height: 28px;
                     border-radius: 14px;
@@ -247,10 +221,10 @@ export component ChatComposer inherits Rectangle {
                 }
                 // "Send" while the built-in works too: it takes words beside its work, and the
                 // placeholder says so ("Send a follow-up…").
-                if input.chat-text != "" : ChatPill {
+                if input.text != "" : ChatPill {
                     label: root.mode == "answer" ? "Answer" : root.mode == "queue" ? "Queue" : "Send";
                     primary: true;
-                    clicked => { root.send(input.chat-text); }
+                    clicked => { root.send(input.text); }
                 }
             }
         }

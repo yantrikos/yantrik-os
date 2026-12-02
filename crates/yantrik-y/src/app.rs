@@ -250,15 +250,23 @@ impl App {
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = Some(Bubble {
             panel,
+            name: names::window_label(&located),
             located,
             picture: Some(picture),
             gesture,
-            typed: String::new(),
             answer: String::new(),
             note: FIRST_NOTE.into(),
             busy: false,
             chips,
         });
+        // The input takes the keys from the first one: the window is active, no modifier is held.
+        let win = self.bubble_view.window();
+        for ev in keys::release_modifiers() {
+            win.dispatch_event(ev);
+        }
+        win.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        self.bubble_view.invoke_clear_input();
+        self.bubble_view.invoke_focus_input();
         self.refresh_bubble();
         self.arm_idle();
     }
@@ -303,6 +311,8 @@ impl App {
         self.disarm_idle();
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = None;
+        // The words typed die with the bubble: the next one starts empty.
+        self.bubble_view.invoke_clear_input();
     }
 
     /// Set the bubble's view from its state and draw it.
@@ -311,14 +321,13 @@ impl App {
             return;
         };
         let v = &self.bubble_view;
-        v.set_scope(flow::scope_line(&flow::app_name(&b.located.app)).into());
+        v.set_scope(flow::scope_line(&b.name).into());
         v.set_suggestions(ModelRc::new(VecModel::from(
             b.chips
                 .iter()
                 .map(|c| (*c).into())
                 .collect::<Vec<slint::SharedString>>(),
         )));
-        v.set_typed(b.typed.clone().into());
         v.set_answer(markdown::plain(&b.answer).into());
         v.set_note(b.note.clone().into());
         v.set_busy(b.busy);
@@ -329,7 +338,7 @@ impl App {
 
     /// Ask the shell, as the person typed or chose. One ask at a time: a new one makes the old stale.
     pub(crate) fn submit(&mut self, question: String) {
-        let question = question.trim().to_string();
+        let question = ask::clip(question.trim());
         let Some(b) = self.bubble.as_mut().filter(|_| !question.is_empty()) else {
             return;
         };
@@ -348,7 +357,6 @@ impl App {
             return;
         };
         let generation = self.wanted.fetch_add(1, Ordering::SeqCst) + 1;
-        b.typed.clear();
         b.answer.clear();
         b.note.clear();
         b.busy = true;
@@ -365,6 +373,7 @@ impl App {
             self.wanted.clone(),
             self.tx.clone(),
         );
+        self.bubble_view.invoke_clear_input();
         self.refresh_bubble();
         self.touch();
     }
@@ -398,14 +407,8 @@ impl App {
             };
             match ev {
                 Ui::Close => self.close_bubble(),
-                Ui::Submit => {
-                    let q = self
-                        .bubble
-                        .as_ref()
-                        .map(|b| b.typed.clone())
-                        .unwrap_or_default();
-                    self.submit(q);
-                }
+                // The words the input held when Enter was pressed.
+                Ui::Submit(question) => self.submit(question),
                 Ui::Chip(i) => {
                     if let Some(chip) = self.bubble.as_ref().and_then(|b| b.chips.get(i).copied()) {
                         self.submit(chip.to_string());
@@ -415,33 +418,40 @@ impl App {
         }
     }
 
-    pub(crate) fn key(&mut self, event: &KeyEvent) {
+    /// A key for the bubble's input: Escape closes it, and everything else goes into Slint's
+    /// window, which edits the real input and calls `submit` on Enter.
+    pub(crate) fn key(&mut self, event: &KeyEvent, phase: keys::Phase) {
         if self.drag_key(event) || self.bubble.is_none() {
             return;
         }
         self.touch();
-        let Some(b) = self.bubble.as_mut() else {
-            return;
-        };
-        match event.keysym {
-            Keysym::Escape => {
+        if event.keysym == Keysym::Escape {
+            if phase == keys::Phase::Press {
                 self.close_bubble();
-                return;
             }
-            Keysym::Return | Keysym::KP_Enter => {
-                let q = b.typed.clone();
-                self.submit(q);
-                return;
-            }
-            Keysym::BackSpace => {
-                b.typed.pop();
-            }
-            _ => {
-                if let Some(text) = &event.utf8 {
-                    ask::type_into(&mut b.typed, text);
-                }
-            }
+            return;
         }
+        // Enter is a press, not a repeat: held down it would ask again.
+        if phase == keys::Phase::Repeat && matches!(event.keysym, Keysym::Return | Keysym::KP_Enter)
+        {
+            return;
+        }
+        let typed = self.bubble_view.get_draft().chars().count();
+        if keys::dropped_at_cap(
+            phase,
+            event.keysym,
+            event.utf8.as_deref(),
+            self.mods,
+            typed,
+            ask::MOST_TYPED,
+        ) {
+            return;
+        }
+        let win = self.bubble_view.window();
+        for ev in keys::events(phase, event.keysym, event.utf8.as_deref(), self.mods) {
+            win.dispatch_event(ev);
+        }
+        self.drain_ui();
         self.refresh_bubble();
     }
 
@@ -477,6 +487,12 @@ impl App {
             PointerEventKind::Release { button: LEFT, .. } => WindowEvent::PointerReleased {
                 position,
                 button: PointerEventButton::Left,
+            },
+            PointerEventKind::Axis { vertical, .. } => WindowEvent::PointerScrolled {
+                position,
+                delta_x: 0.0,
+                // Wayland counts down as positive; Slint counts the content moving down.
+                delta_y: -(vertical.absolute as f32),
             },
             _ => return,
         };

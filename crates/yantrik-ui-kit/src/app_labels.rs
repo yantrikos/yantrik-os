@@ -20,24 +20,43 @@ const LABELS: &[(&str, &str)] = &[
     ("components/app_grid.slint", "text: root.name;"),
     ("components/alt_tab.slint", "text: root.cell.app-name;"),
     ("components/grounded_dock.slint", "text: root.over-name;"),
-    ("agents_workroom.slint", "text: root.desk.via == \"\" ? root.desk.mind"),
+    (
+        "agents_workroom.slint",
+        "text: root.desk.via == \"\" ? root.desk.mind",
+    ),
 ];
 
 /// The name of the element whose body holds byte `at`: the word before the nearest `{` behind it.
 fn element_around(src: &str, at: usize) -> &str {
-    let open = src[..at].rfind('{').expect("an element encloses the property");
-    src[..open].trim_end().rsplit(|c: char| c.is_whitespace()).next().unwrap_or("")
+    let open = src[..at]
+        .rfind('{')
+        .expect("an element encloses the property");
+    src[..open]
+        .trim_end()
+        .rsplit(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or("")
 }
 
 #[test]
 fn every_app_label_is_the_kits_app_label() {
     for (file, expr) in LABELS {
         let src = read(&format!("{UI}{file}"));
-        assert!(src.contains("import { AppLabel } from \"app_label.slint\";"), "{file} does not import AppLabel");
+        assert!(
+            src.contains("import { AppLabel } from \"app_label.slint\";"),
+            "{file} does not import AppLabel"
+        );
         let hits: Vec<usize> = src.match_indices(expr).map(|(at, _)| at).collect();
-        assert!(!hits.is_empty(), "{file} no longer writes `{expr}`; update this test with where the label went");
+        assert!(
+            !hits.is_empty(),
+            "{file} no longer writes `{expr}`; update this test with where the label went"
+        );
         for at in hits {
-            assert_eq!(element_around(&src, at), "AppLabel", "{file} draws `{expr}` in a bare element, not AppLabel");
+            assert_eq!(
+                element_around(&src, at),
+                "AppLabel",
+                "{file} draws `{expr}` in a bare element, not AppLabel"
+            );
         }
     }
 }
@@ -47,13 +66,36 @@ fn every_app_label_is_the_kits_app_label() {
 #[test]
 fn app_label_draws_the_label_token_on_whole_pixels() {
     let src = read("crates/yantrik-ui-kit/slint/app_label.slint");
-    let sizes: Vec<&str> = src.lines().filter(|l| l.trim_start().starts_with("font-size:")).map(str::trim).collect();
-    assert!(!sizes.is_empty() && sizes.iter().all(|l| *l == "font-size: Theme.fs-label;"), "AppLabel sizes: {sizes:?}");
-    let weights: Vec<&str> = src.lines().filter(|l| l.trim_start().starts_with("font-weight:")).map(str::trim).collect();
-    assert!(!weights.is_empty() && weights.iter().all(|l| *l == "font-weight: Theme.fw-label;"), "AppLabel weights: {weights:?}");
-    assert!(src.contains("height: root.lines * Theme.lh-label;"), "AppLabel's box is whole label lines");
-    assert!(!src.contains("vertical-alignment: center"), "centred text lands at (box - 15.6px) / 2, a fraction");
-    assert!(src.contains("color: Theme.label-shadow;"), "a label on the wallpaper keeps its shadow");
+    let sizes: Vec<&str> = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("font-size:"))
+        .map(str::trim)
+        .collect();
+    assert!(
+        !sizes.is_empty() && sizes.iter().all(|l| *l == "font-size: Theme.fs-label;"),
+        "AppLabel sizes: {sizes:?}"
+    );
+    let weights: Vec<&str> = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("font-weight:"))
+        .map(str::trim)
+        .collect();
+    assert!(
+        !weights.is_empty() && weights.iter().all(|l| *l == "font-weight: Theme.fw-label;"),
+        "AppLabel weights: {weights:?}"
+    );
+    assert!(
+        src.contains("height: root.lines * Theme.lh-label;"),
+        "AppLabel's box is whole label lines"
+    );
+    assert!(
+        !src.contains("vertical-alignment: center"),
+        "centred text lands at (box - 15.6px) / 2, a fraction"
+    );
+    assert!(
+        src.contains("color: Theme.label-shadow;"),
+        "a label on the wallpaper keeps its shadow"
+    );
 }
 
 /// The tokens: 13px medium, and a line that is a whole number of pixels tall, both scaled by the
@@ -76,10 +118,25 @@ fn the_label_tokens_are_13px_medium_on_a_whole_pixel_line() {
 #[test]
 fn tiles_centre_their_labels_by_whole_pixels() {
     let grid = read(&format!("{UI}components/app_grid.slint"));
-    let cell = &grid[grid.find("component LauncherCell").expect("the launcher cell")..grid.find("export component AppGrid").expect("the grid")];
-    assert!(!cell.contains("alignment: center;\n        spacing: 7px;"), "the launcher cell centres by layout again");
-    assert!(cell.contains("padding-top: Math.round("), "the launcher cell's offset is rounded");
+    let cell = &grid[grid
+        .find("component LauncherCell")
+        .expect("the launcher cell")
+        ..grid.find("export component AppGrid").expect("the grid")];
+    assert!(
+        !cell.contains("alignment: center;\n        spacing: 7px;"),
+        "the launcher cell centres by layout again"
+    );
+    assert!(
+        cell.contains("padding-top: Math.round("),
+        "the launcher cell's offset is rounded"
+    );
     let dock = read(&format!("{UI}components/grounded_dock.slint"));
-    let label = &dock[dock.find("// ── Name label ──").expect("the dock's name label")..dock.find("// ── The window list ──").expect("the list")];
-    assert!(label.matches("Math.round(").count() >= 2, "the dock's pill and the name in it sit on whole pixels");
+    let label = &dock[dock
+        .find("// ── Name label ──")
+        .expect("the dock's name label")
+        ..dock.find("// ── The window list ──").expect("the list")];
+    assert!(
+        label.matches("Math.round(").count() >= 2,
+        "the dock's pill and the name in it sit on whole pixels"
+    );
 }

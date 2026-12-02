@@ -68,14 +68,18 @@ slint::include_modules!();
 
 mod app;
 mod ask;
+#[cfg(test)]
+mod bubble_tests;
 mod drag;
 mod flow;
 mod fonts;
 mod gesture;
 mod handlers;
+mod keys;
 mod locator;
 mod markdown;
 mod motion;
+mod names;
 mod output;
 mod panel;
 mod picture;
@@ -142,11 +146,12 @@ fn debug(what: std::fmt::Arguments) {
 /// What the bubble's callbacks ask for; run after the event that raised them has been given to Slint.
 enum Ui {
     Close,
-    Submit,
+    /// Enter, with the words the input held.
+    Submit(String),
     Chip(usize),
 }
 
-/// The bubble: its surface, the window it is about, and what is typed and answered.
+/// The bubble: its surface, the window it is about, and what is answered.
 struct Bubble {
     panel: Panel,
     located: Located,
@@ -154,7 +159,8 @@ struct Bubble {
     picture: Option<Picture>,
     /// How the person asked.
     gesture: flow::Gesture,
-    typed: String,
+    /// What the window is called in the scope line (`names.rs`), looked up once.
+    name: String,
     answer: String,
     note: String,
     busy: bool,
@@ -204,6 +210,8 @@ struct App {
     _seed_view: SeedView,
     line_view: NoticeView,
     bubble_view: BubbleView,
+    /// The modifiers the compositor last said are held.
+    mods: keys::Mods,
     events: Rc<RefCell<VecDeque<Ui>>>,
     /// The generation of the ask wanted now; a worker with another is stale and stops.
     wanted: Arc<AtomicU64>,
@@ -281,7 +289,7 @@ fn main() {
         let q = events.clone();
         bubble_view.on_close(move || q.borrow_mut().push_back(Ui::Close));
         let q = events.clone();
-        bubble_view.on_submit(move || q.borrow_mut().push_back(Ui::Submit));
+        bubble_view.on_submit(move |words| q.borrow_mut().push_back(Ui::Submit(words.to_string())));
         let q = events.clone();
         bubble_view.on_suggestion(move |i| q.borrow_mut().push_back(Ui::Chip(i.max(0) as usize)));
     }
@@ -318,6 +326,7 @@ fn main() {
         _seed_view: seed_view,
         line_view,
         bubble_view,
+        mods: keys::Mods::default(),
         events,
         last_input: Instant::now(),
         idle_timer: None,
