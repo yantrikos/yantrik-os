@@ -20,16 +20,19 @@ const CLOSE_RANGE_CLOEXEC: u32 = 4;
 /// parent's jobserver pipe, a session's redirections) is made close-on-exec in the child.
 pub fn attach(command: &mut Command) -> std::io::Result<(UnixStream, OwnedFd)> {
     use std::os::unix::process::CommandExt as _;
-    let (mine, theirs) = UnixStream::pair()?; // std's pair is close-on-exec on both ends
-                                              // Above 4, so dup2 onto 3 and 4 cannot land on itself; the copy is close-on-exec too.
-                                              // SAFETY: plain fcntl on an fd we own.
-    let high = unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
+    // std's pair is close-on-exec on both ends.
+    let (mine, original) = UnixStream::pair()?;
+    // Above 4, so dup2 onto 3 and 4 cannot land on itself; the copy is close-on-exec too.
+    // SAFETY: plain fcntl on an fd we own.
+    let high = unsafe { libc::fcntl(original.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10) };
     if high < 0 {
         return Err(std::io::Error::last_os_error());
     }
     // SAFETY: `high` is a new fd and ours.
     let theirs = unsafe { OwnedFd::from_raw_fd(high) };
     let raw = theirs.as_raw_fd();
+    // Closed before the hold, so a slot it had at 3 or 4 is held too, not left free for `spawn`.
+    drop(original);
     let held = hold_fds_3_and_4()?;
     // SAFETY: only async-signal-safe calls (dup2, close_range, fcntl) between fork and exec.
     unsafe {
