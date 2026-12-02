@@ -17,7 +17,11 @@ use crate::BubbleView;
 /// build a real bubble say so and stop, as the live-view tests do without `bwrap`.
 macro_rules! skip_without_fonts {
     () => {
-        if !crate::fonts::default_matches() {
+        // Held to the end of the test: the font test that changes the environment waits for it.
+        let _fonts = crate::fonts::TEST_ENV
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !crate::fonts::matches_here() {
             eprintln!("skipped: no font matches here, so a bubble cannot be drawn");
             return;
         }

@@ -87,6 +87,21 @@ pub fn prepare() {
     }
 }
 
+/// Tests read fontconfig's environment (and swap the panic hook in [`default_matches`]) under a
+/// shared hold of this; the one test that changes `FONTCONFIG_FILE` holds it alone. Without it, that
+/// test's `set_var` and hook swap ran beside the bubble tests' and made them fail on a runner with
+/// no fonts (main's CI at `e55ee693`).
+#[cfg(test)]
+pub(crate) static TEST_ENV: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// For tests, under a shared hold of [`TEST_ENV`]: whether this machine's default configuration
+/// matches a font. Asked once, so fontconfig starts and the hook is swapped on one thread only.
+#[cfg(test)]
+pub(crate) fn matches_here() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(default_matches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,7 +226,11 @@ mod tests {
             "<?xml version=\"1.0\"?>\n<fontconfig>\n</fontconfig>\n",
         )
         .unwrap();
-        // Safety: this is the only test that touches the environment.
+        let _alone = TEST_ENV
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Safety: this is the only test that touches the environment, and it holds `TEST_ENV`
+        // alone, so no other test reads the environment meanwhile.
         unsafe { std::env::set_var("FONTCONFIG_FILE", &file) };
         // Returns, whatever it finds (an empty configuration matches nothing, which fontique unwraps on).
         let _ = default_matches();
