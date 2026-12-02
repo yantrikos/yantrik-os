@@ -77,12 +77,18 @@ pub fn text_for(keysym: Keysym, utf8: Option<&str>, mods: Mods) -> Option<Shared
     Some(key(named))
 }
 
-/// Whether this key would put text into the input (a letter, a space), as opposed to editing,
-/// moving, Enter, or a Ctrl/Alt shortcut.
+/// Whether this key would put text into the input (a letter, a space, a Shift+Enter line break),
+/// as opposed to editing, moving, Enter, or a Ctrl shortcut. Alt does not stop it: Slint's input
+/// refuses only with Control held, so Alt+letter still types the letter.
 pub fn inserts_text(keysym: Keysym, utf8: Option<&str>, mods: Mods) -> bool {
-    !mods.ctrl
-        && !mods.alt
-        && text_for(keysym, utf8, mods)
+    if mods.ctrl {
+        return false;
+    }
+    // Shift+Enter breaks the line in the composer, which is text.
+    if mods.shift && matches!(keysym, Keysym::Return | Keysym::KP_Enter) {
+        return true;
+    }
+    text_for(keysym, utf8, mods)
             // Slint names its special keys with control or private-use characters (Return is
             // "\n", Backspace "\u{8}", the arrows U+F700..).
             .is_some_and(|t| {
@@ -91,8 +97,8 @@ pub fn inserts_text(keysym: Keysym, utf8: Option<&str>, mods: Mods) -> bool {
             })
 }
 
-/// Whether a key is dropped because the draft already holds `most` characters: only a press or
-/// repeat that would insert text. Editing, navigation and Enter always pass.
+/// Whether a key is dropped because it would carry the draft past `most` characters: only a press
+/// or repeat that would insert text. Editing, navigation and Enter always pass.
 pub fn dropped_at_cap(
     phase: Phase,
     keysym: Keysym,
@@ -101,7 +107,10 @@ pub fn dropped_at_cap(
     typed: usize,
     most: usize,
 ) -> bool {
-    phase != Phase::Release && typed >= most && inserts_text(keysym, utf8, mods)
+    // The key's own length counts, so one compose result cannot carry the draft past `most`.
+    phase != Phase::Release
+        && inserts_text(keysym, utf8, mods)
+        && typed + text_for(keysym, utf8, mods).map_or(1, |t| t.chars().count()) > most
 }
 
 /// The Slint events for one key. Alt+Left and Alt+Right move by a word, as Ctrl does: Slint's
@@ -164,6 +173,24 @@ mod tests {
 
     fn text(k: Keysym, u: Option<&str>, m: Mods) -> Option<String> {
         text_for(k, u, m).map(|t| t.to_string())
+    }
+
+    #[test]
+    fn the_cap_holds_with_alt_shift_enter_and_long_text() {
+        let alt = Mods { alt: true, ..NONE };
+        let shift = Mods { shift: true, ..NONE };
+        let ctrl = Mods { ctrl: true, ..NONE };
+        let at = |sym, u, m, typed| dropped_at_cap(Phase::Press, sym, u, m, typed, 300);
+        assert!(at(Keysym::q, Some("q"), alt, 300), "Alt+letter types the letter");
+        assert!(dropped_at_cap(Phase::Repeat, Keysym::q, Some("q"), alt, 300, 300));
+        assert!(at(Keysym::Return, Some("\r"), shift, 300), "Shift+Enter breaks the line");
+        assert!(!at(Keysym::Return, Some("\r"), NONE, 300), "Enter sends");
+        assert!(at(Keysym::a, Some("abcdefgh"), NONE, 299), "one compose result past the cap");
+        assert!(!at(Keysym::a, Some("a"), NONE, 299), "the last character fits");
+        assert!(!at(Keysym::BackSpace, Some("\u{8}"), NONE, 300), "editing passes");
+        assert!(!at(Keysym::Left, None, alt, 300), "Alt+Left moves by a word");
+        assert!(!at(Keysym::a, Some("a"), ctrl, 300), "Ctrl+A selects");
+        assert!(!dropped_at_cap(Phase::Release, Keysym::q, Some("q"), alt, 300, 300));
     }
 
     #[test]
