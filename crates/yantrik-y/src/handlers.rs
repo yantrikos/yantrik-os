@@ -25,7 +25,7 @@ impl LayerShellHandler for App {
             self.seed = None;
         }
         if is(&self.line) {
-            self.line = None;
+            self.close_line("the compositor closed it");
         }
         if self
             .drag
@@ -70,7 +70,19 @@ impl LayerShellHandler for App {
             p.draw(shm, qh);
         } else if let Some(p) = self.line.as_mut().filter(|p| same(p)) {
             p.size = Some(size(LINE));
+            let first = !p.is_drawn();
             p.draw(shm, qh);
+            if first {
+                // Once more shortly after, in case the first frame was not the final one.
+                let generation = self.line_gen;
+                let _ = self.loop_handle.insert_source(
+                    Timer::from_duration(Duration::from_millis(80)),
+                    move |_, _, app| {
+                        app.redraw_line(generation);
+                        TimeoutAction::Drop
+                    },
+                );
+            }
         } else if let Some(b) = self.bubble.as_mut().filter(|b| same(&b.panel)) {
             b.panel.size = Some(size(BUBBLE));
             self.refresh_bubble();

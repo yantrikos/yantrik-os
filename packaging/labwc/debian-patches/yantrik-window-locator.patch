@@ -892,7 +892,7 @@ Last-Update: 2026-11-30
  #endif
 --- labwc-0.8.3.orig/src/window-locator.c
 +++ labwc-0.8.3/src/window-locator.c
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1063 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The window locator (zyantrik_window_locator_v1): which window is at a point, which has
@@ -1005,6 +1005,8 @@ Last-Update: 2026-11-30
 +	/* YantrikLocate ran at armed_ms and `focused` has not answered since */
 +	bool armed;
 +	uint64_t armed_ms;
++	/* When the last refused event was sent (its own rate limit, apart from the log's) */
++	uint64_t refused_ms;
 +	/* The window the most recent answer named (0: none, or used up), when, and by `at` */
 +	uint32_t located_id;
 +	uint64_t located_ms;
@@ -1884,21 +1886,24 @@ Last-Update: 2026-11-30
 +	}
 +	if (!key_from_physical_keyboard) {
 +		/* a menu, a mousebind, a window rule or a virtual keyboard: not the person's keypress.
-+		 * Logged at most once a second, so a held virtual key cannot flood the log. */
++		 * The log is written at most once a second, so a held virtual key cannot flood it. */
 +		static uint64_t last_refusal_ms;
 +		uint64_t t = now_ms();
 +		if (last_refusal_ms == 0 || t - last_refusal_ms >= 1000) {
 +			last_refusal_ms = t;
 +			wlr_log(WLR_ERROR, "window locator: YantrikLocate refused: it did not come from a "
 +				"keybind on a physical keyboard");
-+			/* A virtual keyboard only (a menu, a mousebind or a window rule sends nothing,
-+			 * as before), at the same most-once-a-second rate as the log. The event
-+			 * carries the reason and nothing about any window. */
-+			if (key_from_virtual_keyboard && l->resource
-+					&& wl_resource_get_version(l->resource) >= VERSION_REFUSALS) {
-+				zyantrik_window_locator_v1_send_refused(l->resource,
-+					ZYANTRIK_WINDOW_LOCATOR_V1_REFUSAL_REASON_VIRTUAL_KEYBOARD);
-+			}
++		}
++		/* The refused event is for a virtual keyboard only (a menu, a mousebind or a window rule
++		 * sends nothing, as before). It has its own once-a-second timestamp, so a menu, mousebind
++		 * or window-rule refusal just before it cannot swallow it. It carries the reason and
++		 * nothing about any window. */
++		if (key_from_virtual_keyboard && l->resource
++				&& wl_resource_get_version(l->resource) >= VERSION_REFUSALS
++				&& (l->refused_ms == 0 || t - l->refused_ms >= 1000)) {
++			l->refused_ms = t;
++			zyantrik_window_locator_v1_send_refused(l->resource,
++				ZYANTRIK_WINDOW_LOCATOR_V1_REFUSAL_REASON_VIRTUAL_KEYBOARD);
 +		}
 +		return;
 +	}

@@ -89,12 +89,12 @@ pub fn inserts_text(keysym: Keysym, utf8: Option<&str>, mods: Mods) -> bool {
         return true;
     }
     text_for(keysym, utf8, mods)
-            // Slint names its special keys with control or private-use characters (Return is
-            // "\n", Backspace "\u{8}", the arrows U+F700..).
-            .is_some_and(|t| {
-                !t.chars()
-                    .any(|c| c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c))
-            })
+        // Slint names its special keys with control or private-use characters (Return is
+        // "\n", Backspace "\u{8}", the arrows U+F700..).
+        .is_some_and(|t| {
+            !t.chars()
+                .any(|c| c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c))
+        })
 }
 
 /// Whether a key is dropped because it would carry the draft past `most` characters: only a press
@@ -178,19 +178,54 @@ mod tests {
     #[test]
     fn the_cap_holds_with_alt_shift_enter_and_long_text() {
         let alt = Mods { alt: true, ..NONE };
-        let shift = Mods { shift: true, ..NONE };
+        let shift = Mods {
+            shift: true,
+            ..NONE
+        };
         let ctrl = Mods { ctrl: true, ..NONE };
         let at = |sym, u, m, typed| dropped_at_cap(Phase::Press, sym, u, m, typed, 300);
-        assert!(at(Keysym::q, Some("q"), alt, 300), "Alt+letter types the letter");
-        assert!(dropped_at_cap(Phase::Repeat, Keysym::q, Some("q"), alt, 300, 300));
-        assert!(at(Keysym::Return, Some("\r"), shift, 300), "Shift+Enter breaks the line");
+        assert!(
+            at(Keysym::q, Some("q"), alt, 300),
+            "Alt+letter types the letter"
+        );
+        assert!(dropped_at_cap(
+            Phase::Repeat,
+            Keysym::q,
+            Some("q"),
+            alt,
+            300,
+            300
+        ));
+        assert!(
+            at(Keysym::Return, Some("\r"), shift, 300),
+            "Shift+Enter breaks the line"
+        );
         assert!(!at(Keysym::Return, Some("\r"), NONE, 300), "Enter sends");
-        assert!(at(Keysym::a, Some("abcdefgh"), NONE, 299), "one compose result past the cap");
-        assert!(!at(Keysym::a, Some("a"), NONE, 299), "the last character fits");
-        assert!(!at(Keysym::BackSpace, Some("\u{8}"), NONE, 300), "editing passes");
-        assert!(!at(Keysym::Left, None, alt, 300), "Alt+Left moves by a word");
+        assert!(
+            at(Keysym::a, Some("abcdefgh"), NONE, 299),
+            "one compose result past the cap"
+        );
+        assert!(
+            !at(Keysym::a, Some("a"), NONE, 299),
+            "the last character fits"
+        );
+        assert!(
+            !at(Keysym::BackSpace, Some("\u{8}"), NONE, 300),
+            "editing passes"
+        );
+        assert!(
+            !at(Keysym::Left, None, alt, 300),
+            "Alt+Left moves by a word"
+        );
         assert!(!at(Keysym::a, Some("a"), ctrl, 300), "Ctrl+A selects");
-        assert!(!dropped_at_cap(Phase::Release, Keysym::q, Some("q"), alt, 300, 300));
+        assert!(!dropped_at_cap(
+            Phase::Release,
+            Keysym::q,
+            Some("q"),
+            alt,
+            300,
+            300
+        ));
     }
 
     #[test]

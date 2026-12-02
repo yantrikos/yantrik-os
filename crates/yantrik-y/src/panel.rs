@@ -258,6 +258,11 @@ impl Panel {
         }
     }
 
+    /// Whether a frame has been put on the surface yet.
+    pub fn is_drawn(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// Move a surface anchored top-left to `top`, `left` (output-relative); the next draw commits it.
     pub fn move_to(&self, top: i32, left: i32) {
         self.layer.set_margin(top, 0, 0, left);
