@@ -1107,7 +1107,7 @@ pub(crate) fn surface_address(dir: &std::path::Path, surface: &str) -> Option<St
 /// asked for `container-manager` (the app's name everywhere but on its socket) is bound to
 /// `containers`. Then a surface answering under its own name without being in the catalogue at
 /// all, which is not a reason to pretend it does not exist: an app's window, or a service.
-fn surface_for(app: &str) -> Option<String> {
+pub(crate) fn surface_for(app: &str) -> Option<String> {
     surface_in(
         app,
         &crate::apps::Catalogue::shared().get(),

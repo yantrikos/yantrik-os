@@ -11,6 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::flow::Sees;
 use crate::flow::Picture;
 
 /// The name every picture file starts with, so the shell can tell its own from any other.
@@ -227,19 +228,20 @@ fn act(action: &str, args: serde_json::Value) -> Result<serde_json::Value, Strin
         .map_err(|e| e.message)
 }
 
-/// Ask. Answers the turn's id.
+/// Ask. Answers the turn's id and what the shell read of the window (`state` or `title`).
 pub fn ask(
     question: &str,
     app: &str,
     title: &str,
     picture: Option<(&Path, &str)>,
-) -> Result<String, String> {
+) -> Result<(String, Sees), String> {
     let reply = act("ask_about_window", ask_args(question, app, title, picture))?;
     let r = reply.get("result").unwrap_or(&reply);
-    r["turn"]
+    let turn = r["turn"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| "the shell gave no turn".to_string())
+        .ok_or_else(|| "the shell gave no turn".to_string())?;
+    Ok((turn, Sees::of(r["sees"].as_str().unwrap_or(""))))
 }
 
 /// The answer so far.

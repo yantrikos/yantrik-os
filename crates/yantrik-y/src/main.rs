@@ -146,6 +146,8 @@ struct Bubble {
     answer: String,
     note: String,
     busy: bool,
+    /// What the shell read of the window for the ask in flight: until it says, only the title.
+    sees: flow::Sees,
     chips: [&'static str; 3],
 }
 

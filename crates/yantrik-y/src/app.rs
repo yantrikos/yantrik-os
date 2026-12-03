@@ -216,6 +216,7 @@ impl App {
             answer: String::new(),
             note: FIRST_NOTE.into(),
             busy: false,
+            sees: flow::Sees::Title,
             chips,
         });
         self.refresh_bubble();
@@ -270,7 +271,7 @@ impl App {
             return;
         };
         let v = &self.bubble_view;
-        v.set_scope(flow::scope_line(&flow::app_name(&b.located.app)).into());
+        v.set_scope(flow::scope_line(&flow::app_name(&b.located.app), b.sees).into());
         v.set_suggestions(ModelRc::new(VecModel::from(
             b.chips
                 .iter()
@@ -311,6 +312,7 @@ impl App {
         b.answer.clear();
         b.note.clear();
         b.busy = true;
+        b.sees = flow::Sees::Title;
         ask::start(
             ask::Ask {
                 generation,
@@ -338,6 +340,7 @@ impl App {
                 b.note = r.note;
                 b.busy = !r.done;
             }
+            ask::Msg::Sees(g, sees) if g == current => b.sees = sees,
             ask::Msg::Failed(g, why) if g == current => {
                 debug(format_args!("ask failed: {why}"));
                 b.busy = false;
