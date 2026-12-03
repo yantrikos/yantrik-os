@@ -257,7 +257,7 @@ impl Store {
         }
         for a in &mut checked.more {
             a.label = match a.kind {
-                ActionKind::OpenFolder => "Open folder",
+                ActionKind::OpenFolder => "Show me",
                 _ => "Discard",
             }
             .to_string();
@@ -803,7 +803,7 @@ mod tests {
         store.add_os_notice("Yantrik", raw);
         let card = store.list().into_iter().filter_map(|n| n.notice).find(|c| c.notice_id == "prep-os").unwrap();
         let more: Vec<(ActionKind, &str)> = card.more.iter().map(|a| (a.kind.clone(), a.label.as_str())).collect();
-        assert_eq!(more, [(ActionKind::DiscardPrepared, "Discard"), (ActionKind::OpenFolder, "Open folder")]);
+        assert_eq!(more, [(ActionKind::DiscardPrepared, "Discard"), (ActionKind::OpenFolder, "Show me")]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

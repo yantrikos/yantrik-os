@@ -66,6 +66,7 @@ use wayland_client::{
 
 slint::include_modules!();
 
+mod answer;
 mod app;
 mod ask;
 #[cfg(test)]
@@ -76,8 +77,8 @@ mod fonts;
 mod gesture;
 mod handlers;
 mod keys;
+mod links;
 mod locator;
-mod markdown;
 mod motion;
 mod names;
 mod output;
@@ -164,6 +165,8 @@ struct Bubble {
     /// What the window is called in the scope line (`names.rs`), looked up once.
     name: String,
     answer: String,
+    /// Where the surface is and how tall it is wanted (it grows with the answer).
+    fit: answer::Fit,
     note: String,
     busy: bool,
     /// What the shell read of the window for the ask in flight: until it says, only the title.
@@ -294,6 +297,7 @@ fn main() {
         .expect("the ask channel");
     let events = Rc::new(RefCell::new(VecDeque::new()));
     {
+        links::wire(&bubble_view, links::open_by_the_shell);
         let q = events.clone();
         bubble_view.on_close(move || q.borrow_mut().push_back(Ui::Close));
         let q = events.clone();

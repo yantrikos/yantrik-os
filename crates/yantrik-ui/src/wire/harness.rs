@@ -518,6 +518,14 @@ fn hand_over(host: &Host, chosen: &str, default_proven: bool) -> Option<Handover
     }
 }
 
+/// What the person calls the assistant now: the active attached Mind's name (the panel header's),
+/// else the name in settings, else "Yantrik". One place for the chip, quick settings and the
+/// lapse notice.
+pub fn assistant_name() -> String {
+    let attached = host().and_then(|h| h.list().into_iter().find(|e| e.active && !e.builtin)).map(|e| e.name);
+    crate::assistant_words::assistant_name(attached.as_deref(), &super::settings::load().companion_name)
+}
+
 /// Put the current list of minds in front of the person.
 fn publish(ui: &App, host: &Host) {
     let entries = host.list();
@@ -557,6 +565,11 @@ fn publish(ui: &App, host: &Host) {
         .unwrap_or_else(|| "no mind".to_string());
     ui.set_active_harness_name(name.into());
     ui.set_active_harness_id(active.into());
+    // Said wherever the assistant is named; updates with the panel header, since both are set here.
+    let assistant = assistant_name();
+    if ui.get_assistant_display_name() != assistant.as_str() {
+        ui.set_assistant_display_name(assistant.into());
+    }
 
     // What the answering mind says it is running on — its model, its memory, wherever it lives.
     // Only an attached one has this; the built-in's model is the shell's own configuration and

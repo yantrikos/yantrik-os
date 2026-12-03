@@ -248,7 +248,6 @@ impl App {
             Some(((o, p, _), false)) => (Some(o), p, extent_of(&located, p)),
             None => (None, (0, 0), extent_of(&located, (0, 0))),
         };
-        // Output-relative, as a layer surface's margins are.
         let rel = flow::Located {
             x: located.x - origin.0,
             y: located.y - origin.1,
@@ -277,6 +276,7 @@ impl App {
             picture: Some(picture),
             gesture,
             answer: String::new(),
+            fit: answer::Fit::new(size, (x, y)),
             note: FIRST_NOTE.into(),
             busy: false,
             sees: flow::Sees::Title,
@@ -351,10 +351,10 @@ impl App {
                 .map(|c| (*c).into())
                 .collect::<Vec<slint::SharedString>>(),
         )));
-        v.set_answer(markdown::plain(&b.answer).into());
         v.set_note(b.note.clone().into());
         v.set_busy(b.busy);
-        if b.panel.size.is_some() {
+        let resized = answer::apply(v, &mut b.fit, &b.panel, &b.answer);
+        if b.panel.size.is_some() && !resized {
             b.panel.draw(&self.shm, &self.qh);
         }
     }

@@ -385,6 +385,8 @@ fn one_per_app(installed: &[DesktopEntry]) -> Vec<&DesktopEntry> {
 fn populate_grid(ui: &App, installed: &Arc<Vec<DesktopEntry>>, query: &str) {
     let apps: Vec<AppGridItem> = one_per_app(installed)
         .into_iter()
+        // Screens and system tools are not listed, but typing their name still finds them.
+        .filter(|entry| !query.trim().is_empty() || !entry.unlisted)
         .filter(|entry| {
             super::launcher::matches(
                 query,
@@ -395,7 +397,7 @@ fn populate_grid(ui: &App, installed: &Arc<Vec<DesktopEntry>>, query: &str) {
             let icon = icons::resolve(&entry.icon);
             AppGridItem {
                 app_id: entry.app_id.clone().into(),
-                name: entry.name.clone().into(),
+                name: yantrik_shell_core::listing::grid_name(entry).into(),
                 icon_char: entry.icon_char.clone().into(),
                 icon_id: icon_id_for(&entry.app_id).into(),
                 has_icon: icon.is_some(),

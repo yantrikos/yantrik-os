@@ -5,6 +5,10 @@
 // system's own colours.
 import { Theme } from "theme.slint";
 import { ComposerField } from "../../yantrik-ui-kit/slint/composer_field.slint";
+import { AnswerView, ContentBlock, TableRow } from "answer.slint";
+export { ContentBlock, TableRow }
+// The global a link in the answer presses (`links.rs` wires it).
+export { ReplyActions } from "../../yantrik-ui-kit/slint/reply_actions.slint";
 
 // The seed: the Y at rest in the bottom-right corner, 64 px square and flush on the bottom edge.
 export component SeedView inherits Window {
@@ -151,7 +155,8 @@ export component NoticeView inherits Window {
 export component BubbleView inherits Window {
     in property <string> scope;
     in property <[string]> suggestions;
-    in property <string> answer;
+    // The answer, as the kit's reply renderer made blocks of it.
+    in property <[ContentBlock]> answer;
     in property <string> note;
     in property <bool> busy;
     callback suggestion(int);
@@ -166,12 +171,19 @@ export component BubbleView inherits Window {
     // What the box holds, how tall it is, and how far the answer scrolls (the tests read them).
     out property <string> draft: composer.text;
     out property <length> box-height: box.height;
-    out property <length> answer-reach: max(0px, answer-text.preferred-height - answer-flick.height);
+    out property <length> answer-reach: answer-view.reach;
+    // How tall the answer would like to be, and what the rest of the bubble takes: the window grows
+    // to `answer-want + chrome` (up to a limit) before the answer scrolls.
+    out property <length> answer-want: answer-view.content-height;
+    out property <length> chrome: root.height - answer-view.height;
+    out property <bool> answer-more: answer-view.more;
+    out property <length> answer-last-line: answer-view.last-line-bottom;
+    public function answer-to-end() { answer-view.scroll-to-end(); }
     out property <length> composer-scroll: composer.scroll-offset;
     out property <length> composer-room: composer.visible-height;
     out property <length> composer-content: composer.content-height;
     out property <bool> typing: composer.has-focus;
-    out property <length> answer-room: answer-flick.height;
+    out property <length> answer-room: answer-view.height;
     width: 360px;
     height: 340px;
     background: transparent;
@@ -248,21 +260,11 @@ export component BubbleView inherits Window {
             }
 
             // The answer scrolls; its start stays in view while it arrives.
-            answer-flick := Flickable {
+            answer-view := AnswerView {
                 vertical-stretch: 1;
                 min-height: 40px;
-                viewport-width: self.width;
-                viewport-height: answer-text.preferred-height;
-                answer-text := Text {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    text: root.answer != "" ? root.answer : root.busy ? "…" : root.note;
-                    color: root.answer != "" ? Theme.text-primary : Theme.text-dim;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                    vertical-alignment: top;
-                }
+                blocks: root.answer;
+                placeholder: root.busy ? "…" : root.note;
             }
 
             box := Rectangle {
