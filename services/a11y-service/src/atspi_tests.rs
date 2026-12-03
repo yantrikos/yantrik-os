@@ -47,7 +47,7 @@ fn an_empty_window_says_so_rather_than_inventing_content() {
 fn the_caps_are_small_enough_to_stay_a_glance() {
     // The point of this over a screenshot is that it is cheap to read. A cap large enough to
     // dump a document would give that away.
-    assert!(MAX_ELEMENTS <= 200);
-    assert!(MAX_TEXT <= 1000);
-    assert!(MAX_DEPTH <= 20);
+    const { assert!(MAX_ELEMENTS <= 200) };
+    const { assert!(MAX_TEXT <= 1000) };
+    const { assert!(MAX_DEPTH <= 20) };
 }

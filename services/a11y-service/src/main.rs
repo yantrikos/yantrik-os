@@ -20,8 +20,8 @@
 //! a11y.windows  { }                       → [{ app, title, role, pid, id }]
 //! a11y.describe { window }                → { summary, elements }
 //! a11y.act      { element, action }       → { did }
-//! a11y.now      { }                       → { seq, listening, front, focus, windows, counts }
-//! a11y.since    { seq, wait_ms }          → { events, next_seq, missed, more, reset }
+//! a11y.now      { }                       → { seq, listening, complete, incomplete, front, focus, windows, counts }
+//! a11y.since    { seq, wait_ms }          → { events, next_seq, missed, more, reset, complete, incomplete }
 //! ```
 //!
 //! The first three look when asked. The last two do not look at all (#1256): a watcher listens

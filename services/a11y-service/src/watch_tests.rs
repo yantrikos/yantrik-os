@@ -20,6 +20,9 @@ fn info(n: u32, title: &str) -> WindowInfo {
     WindowInfo { id: format!("w{n}"), app: "gedit".into(), title: title.into(), role: "frame".into(), pid: 4242 }
 }
 
+/// What a listing was told: who first (waiting, known), and where the rest start.
+type PlanSeen = (HashSet<String>, HashSet<String>, usize);
+
 /// What the bus would say, and which connections would say nothing, ever.
 #[derive(Default)]
 struct Fake {
@@ -38,7 +41,7 @@ struct Fake {
     listing_takes: Cell<Duration>,
     skipped: RefCell<Vec<String>>,
     /// What each listing was told to do: who first, and where the rest start.
-    plans: RefCell<Vec<(HashSet<String>, HashSet<String>, usize)>>,
+    plans: RefCell<Vec<PlanSeen>>,
     /// Applications a listing asked and got no answer from, and whether it was cut at its limit.
     silent_in_listing: RefCell<Vec<String>>,
     listing_cut: Cell<bool>,
@@ -100,7 +103,7 @@ impl Questions for Fake {
             return Err("the registry is gone".into());
         }
         let windows = self.listed.borrow().iter().filter_map(|(key, window)| Some((reference_of(key)?, window.clone()))).collect();
-        let silent: Vec<ListedApp> = self.silent_in_listing.borrow().iter().map(|connection| ListedApp { connection: connection.clone(), took: Duration::from_millis(400), answered: false }).collect();
+        let silent: Vec<ListedApp> = self.silent_in_listing.borrow().iter().map(|connection| ListedApp { connection: connection.clone(), took: Duration::ZERO, answered: false }).collect();
         let unanswered: HashSet<String> = self.unanswered.borrow().iter().cloned().collect();
         Ok(Listing { windows, apps: self.apps.borrow().clone(), not_heard: (unanswered.len() + silent.len()) as u32, cut: self.listing_cut.get(), unanswered, asked: silent, next_cursor: self.next_cursor.get() })
     }
