@@ -37,8 +37,10 @@ use zbus::zvariant::ObjectPath;
 use zbus::{proxy, Connection};
 
 use crate::handles::{self, Reference};
+use crate::describing::{must_stop, text_withheld, Tally};
 use crate::limits;
 use crate::listing::{list_apps, heard_whole, windows_kept, Heard, Listing, Plan, APP_LIMIT, LISTING_LIMIT};
+use crate::typing::UNKNOWN_ROLE;
 use crate::signals::{is_root, BUS, OBJECT_EVENTS, REGISTRY, WINDOW_EVENTS};
 
 /// How deep to walk. Toolkit trees nest hard; past this the content is layout, not meaning.
@@ -341,17 +343,18 @@ impl Atspi {
     }
 
     /// What is in one window, flattened to the parts worth mentioning.
-    pub async fn describe(&self, id: &str) -> Result<(String, Vec<Element>), String> {
+    pub async fn describe(&self, id: &str) -> Result<(String, Vec<Element>, Tally), String> {
         let root = self
             .resolve(id)
             .ok_or_else(|| format!("no window called `{id}`; call a11y.windows first"))?;
 
         let mut elements = Vec::new();
         let mut visits = 0usize;
-        self.walk(&root, &mut elements, &mut visits).await;
+        let mut tally = Tally::default();
+        self.walk(&root, &mut elements, &mut visits, &mut tally).await;
 
         let summary = summarise(&elements);
-        Ok((summary, elements))
+        Ok((summary, elements, tally))
     }
 
     /// Depth-first, keeping only what carries meaning.
@@ -363,12 +366,14 @@ impl Atspi {
         root: &Reference,
         out: &mut Vec<Element>,
         visits: &mut usize,
+        tally: &mut Tally,
     ) {
         let mut stack: Vec<(Reference, usize)> = vec![(root.clone(), 0)];
 
         while let Some((node, depth)) = stack.pop() {
             *visits += 1;
-            if *visits > MAX_VISITS || out.len() >= MAX_ELEMENTS {
+            if must_stop(*visits, out.len(), MAX_VISITS, MAX_ELEMENTS) {
+                tally.stopped = true;
                 return;
             }
             let Ok(acc) = self.accessible(&node).await else { continue };
@@ -378,16 +383,33 @@ impl Atspi {
             let deeper = depth < MAX_DEPTH;
             let (role, name, interfaces, children) =
                 tokio::join!(acc.get_role_name(), acc.name(), acc.get_interfaces(), async { if deeper { acc.get_children().await.ok() } else { None } });
-            let role = limits::role(&role.unwrap_or_default());
+            // A role that could not be learned is "unknown", as the watcher has it: not knowing is
+            // not a reason to read the text.
+            let role = role.map_or_else(|_| UNKNOWN_ROLE.to_string(), |r| limits::role(&r));
             let name = limits::name(&name.unwrap_or_default());
             // Text and actions are asked only of a node that says it has them. Most nodes have
             // neither, and a toolkit asked for the text of a button logs the question as a
             // fault of its own. A node that will not say what it implements is asked for both.
             let has = |interface: &str| interfaces.as_ref().map_or(true, |list| list.iter().any(|i| i == interface));
+            // The role is known before the text is asked for, and a secret field's text is never
+            // asked for at all: not the dots, and not how many there are.
+            let withheld = text_withheld(&role);
             let (text, actions) = tokio::join!(
-                async { if has("org.a11y.atspi.Text") { self.text_of(&node).await } else { String::new() } },
+                async {
+                    if withheld || !has("org.a11y.atspi.Text") {
+                        (String::new(), false)
+                    } else {
+                        self.text_of(&node).await
+                    }
+                },
                 async { if has("org.a11y.atspi.Action") { self.actions_of(&node).await } else { Vec::new() } }
             );
+
+            let (text, shortened) = text;
+            tally.text_cut |= shortened;
+            if withheld && has("org.a11y.atspi.Text") {
+                tally.secrets_left_out += 1;
+            }
 
             // The filter that makes this readable. A panel with no name, no text and nothing to
             // do is scaffolding — six of them stack up before a zenity dialog reaches its first
@@ -409,19 +431,21 @@ impl Atspi {
         }
     }
 
-    async fn text_of(&self, r: &Reference) -> String {
-        let Ok(proxy) = self.proxy::<TextProxy>(r).await else { return String::new() };
-        let Ok(count) = proxy.character_count().await else { return String::new() };
+    /// An element's text, and whether it was longer than the ceiling.
+    async fn text_of(&self, r: &Reference) -> (String, bool) {
+        let Ok(proxy) = self.proxy::<TextProxy>(r).await else { return (String::new(), false) };
+        let Ok(count) = proxy.character_count().await else { return (String::new(), false) };
         if count <= 0 {
-            return String::new();
+            return (String::new(), false);
         }
-        proxy
+        let text = proxy
             .get_text(0, count.min(MAX_TEXT as i32))
             .await
             .unwrap_or_default()
             .chars()
             .take(MAX_TEXT)
-            .collect()
+            .collect();
+        (text, count > MAX_TEXT as i32)
     }
 
     async fn actions_of(&self, r: &Reference) -> Vec<String> {
