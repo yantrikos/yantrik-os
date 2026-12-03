@@ -7,7 +7,9 @@
 //! for the companion does, the reader is ended and with it everything it remembers.
 //!
 //! Nothing new watches for this. The shell lists its Minds every couple of seconds for the
-//! picker (`wire::harness::publish`); that list passes through [`noted`] on its way.
+//! picker (`wire::harness::publish`); that list passes through [`noted`] on its way, and so
+//! does the one `wire::harness::choose` takes once the companion's Mind is switched, so a switch
+//! through the control action or the Lens is not left to the next tick.
 
 use std::sync::Mutex;
 
@@ -117,5 +119,21 @@ mod tests {
         restarted[0].pid = Some(4242);
         minds.note(&restarted, &keeper);
         assert_eq!(keeper.epoch(), 4, "the same id and name, in another process");
+    }
+
+    /// Choosing the companion's Mind ends what the reader kept for the old one at once, not at
+    /// the next tick of the list.
+    #[test]
+    fn choosing_a_mind_moves_the_readers_epoch() {
+        use yantrik_harness::{protocol, Host};
+        let host = Host::new(vec![]);
+        for id in ["pi", "hermes"] {
+            host.handle(protocol::ATTACH, &serde_json::json!({ "id": id, "name": id })).unwrap();
+        }
+        noted(host.list());
+        let before = reader::epoch();
+        let other = if host.active_id() == "pi" { "hermes" } else { "pi" };
+        crate::wire::harness::choose(&host, other).unwrap();
+        assert!(reader::epoch() > before, "the reader forgets as the choice is made");
     }
 }

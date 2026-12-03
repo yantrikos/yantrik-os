@@ -425,11 +425,7 @@ pub fn choose(host: &Host, id: &str) -> Result<(), String> {
     if let Some(refusal) = row_refusal(&machine, &entries, id) {
         return Err(refusal);
     }
-    host.set_active(id)?;
-    // The companion's Mind has changed: what the reader kept for the old one goes now, not at
-    // the next tick of the list.
-    crate::capture::reader_minds::noted(host.list());
-    Ok(())
+    host.set_active(id).map(|()| drop(crate::capture::reader_minds::noted(host.list())))
 }
 
 /// What a catalogue row says against choosing a mind the registry still lists, if anything.
@@ -949,17 +945,6 @@ mod tests {
         // is attached (yantrik-harness's host tests pin that).
         choose(&host, "pi").unwrap();
         assert_eq!(host.active_id(), "pi");
-    }
-
-    /// Choosing the companion's Mind ends what the reader kept for the old one at once, not at
-    /// the next tick of the list (#1256).
-    #[test]
-    fn choosing_a_mind_moves_the_readers_epoch() {
-        let host = host_with_pi();
-        crate::capture::reader_minds::noted(host.list());
-        let before = crate::capture::reader::epoch();
-        choose(&host, "pi").unwrap();
-        assert!(crate::capture::reader::epoch() > before, "the reader forgets as the choice is made");
     }
 
     /// Review of #856, finding 3: a mind's own line is drawn on the Minds rows, their Details,
