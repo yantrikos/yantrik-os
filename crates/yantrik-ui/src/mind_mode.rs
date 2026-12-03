@@ -1270,7 +1270,7 @@ pub fn unasked_during(entries: &[AuditEntry], since_unix: u64) -> usize {
 pub fn bypass_ended_body(ended: &BypassEnded, name: &str) -> String {
     format!(
         "{} is back to \u{201c}{}\u{201d}. {} {}",
-        crate::assistant_words::assistant_name(name), ended.back_to.label(),
+        crate::assistant_words::assistant_name(None, name), ended.back_to.label(),
         ended.back_to.meaning(),
         unasked_phrase(ended.unasked),
     )

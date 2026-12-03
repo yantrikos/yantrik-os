@@ -930,7 +930,7 @@ fn approval_waiting_title(asker: &str, action: &str) -> String {
 /// asking" is a control that contradicts the sentence above it.
 pub fn bypass_ended(ended: crate::mind_mode::BypassEnded) {
     let mut notification = notify::Notification::new("Yantrik", "Bypass ended")
-        .body(crate::mind_mode::bypass_ended_body(&ended, &crate::wire::settings::load().companion_name))
+        .body(crate::mind_mode::bypass_ended_body(&ended, &crate::wire::harness::assistant_name()))
         .urgency(Urgency::Normal);
     if ended.unasked > 0 {
         // Routed the way Download Manager's "Open folder" is: the shell presses the named

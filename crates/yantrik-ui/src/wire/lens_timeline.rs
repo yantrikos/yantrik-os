@@ -142,8 +142,7 @@ fn with_result(step: Step, card: &Card) -> Step {
     let shown = card.shown();
     // A refusal is said as one sentence, never in the mind's capitals.
     if crate::assistant_words::is_refusal(&shown.summary) && !card.running() {
-        let doing = crate::assistant_words::action_phrase(&shown.target);
-        let text = crate::assistant_words::refusal_sentence(&shown.summary, &doing);
+        let text = crate::assistant_words::refused_step(&shown.summary, &shown.name, &shown.target);
         return Step { text, ..step };
     }
     let result = progress::brief(shown.summary.trim(), RESULT_CHARS);

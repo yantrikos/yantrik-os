@@ -11,12 +11,17 @@
 /// What the assistant is called when the person has not named it.
 pub const DEFAULT_NAME: &str = "Yantrik";
 
-/// The assistant's name, from the setting the person gave it; [`DEFAULT_NAME`] when there is none.
-pub fn assistant_name(setting: &str) -> String {
-    match setting.trim() {
-        "" => DEFAULT_NAME.to_string(),
-        name => name.to_string(),
-    }
+/// What the person sees the assistant called, from one order of preference: the active Mind's
+/// display name (what the panel header shows), else the name set in settings, else
+/// [`DEFAULT_NAME`]. `mind` is `None` when no Mind is attached (the built-in companion answering,
+/// or none at all).
+pub fn assistant_name(mind: Option<&str>, setting: &str) -> String {
+    [mind.unwrap_or(""), setting]
+        .iter()
+        .map(|n| n.trim())
+        .find(|n| !n.is_empty())
+        .unwrap_or(DEFAULT_NAME)
+        .to_string()
 }
 
 /// What an action is, as a verb phrase after "didn't": `browser.go` → "open a web page".
@@ -127,6 +132,30 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
     }
 }
 
+/// A refused step as one sentence, from the action it carried: `target` is the step's tool or
+/// act id (`browser.go`), the same one the old "Couldn't use web go" was made from.
+pub fn refused_step(reason: &str, name: &str, target: &str) -> String {
+    let (target, name) = (target.trim(), name.trim());
+    let doing = if target.contains('.') {
+        action_phrase(target)
+    } else if name.contains('.') {
+        action_phrase(name)
+    } else {
+        // A tool with no app in its id, said in its own words: "use image resize".
+        let words: Vec<&str> = name
+            .split(['_', '-', ':'])
+            .filter(|w| !w.is_empty())
+            .collect();
+        let plain = words.iter().all(|w| w.chars().all(char::is_alphanumeric));
+        if words.is_empty() || !plain {
+            String::new()
+        } else {
+            format!("use {}", words.join(" ").to_lowercase())
+        }
+    };
+    refusal_sentence(reason, &doing)
+}
+
 /// Whether a step's result is a refusal in the mind's capital-letter words.
 pub fn is_refusal(text: &str) -> bool {
     text.contains("REFUSED")
@@ -182,14 +211,14 @@ pub fn mode_words(mode: &str) -> (&'static str, &'static str) {
 /// The status chip: "Pi asks first".
 pub fn chip_words(name: &str, mode: &str) -> String {
     match mode {
-        "ask" => format!("{} asks first", assistant_name(name)),
+        "ask" => format!("{} asks first", assistant_name(Some(name), "")),
         other => mode_words(other).0.to_string(),
     }
 }
 
 /// "What Pi is doing", the quick-settings tile that was "Mind View".
 pub fn doing_tile(name: &str) -> String {
-    format!("What {} is doing", assistant_name(name))
+    format!("What {} is doing", assistant_name(Some(name), ""))
 }
 
 #[cfg(test)]
@@ -243,6 +272,26 @@ mod tests {
             ),
             "Couldn\u{2019}t ask you, so it didn\u{2019}t open a web page."
         );
+    }
+
+    #[test]
+    fn a_refused_step_keeps_its_action() {
+        assert_eq!(
+            refused_step("REFUSED: no card could be raised.", "act", "browser.go"),
+            "Couldn\u{2019}t ask you, so it didn\u{2019}t open a web page."
+        );
+        assert_eq!(
+            refused_step("REFUSED: denied", "browser.go", ""),
+            "You said no, so it didn\u{2019}t open a web page."
+        );
+        assert_eq!(
+            refused_step("REFUSED: denied", "image_resize", ""),
+            "You said no, so it didn\u{2019}t use image resize."
+        );
+        assert!(refused_step("REFUSED: denied", "", "").contains(FALLBACK_ACTION));
+        let own = refused_step("REFUSED: denied", "act", "notes.delete_note");
+        assert!(own.contains("Notes: delete note"), "{own}");
+        assert!(!own.contains(FALLBACK_ACTION), "{own}");
     }
 
     #[test]
@@ -332,9 +381,19 @@ mod tests {
     }
 
     #[test]
+    fn the_active_mind_comes_first_then_the_setting_then_yantrik() {
+        assert_eq!(assistant_name(Some("Pi"), "Robin"), "Pi");
+        assert_eq!(assistant_name(Some(" Pi "), ""), "Pi");
+        assert_eq!(assistant_name(Some(""), "Robin"), "Robin");
+        assert_eq!(assistant_name(None, "Robin"), "Robin");
+        assert_eq!(assistant_name(None, ""), "Yantrik");
+    }
+
+    #[test]
     fn the_name_comes_from_the_setting_with_a_fallback() {
-        assert_eq!(assistant_name("Pi"), "Pi");
-        assert_eq!(assistant_name("  "), "Yantrik");
+        assert_eq!(assistant_name(None, "Pi"), "Pi");
+        assert_eq!(assistant_name(None, "  "), "Yantrik");
+        assert_eq!(assistant_name(Some(" "), ""), "Yantrik");
         assert_eq!(chip_words("Pi", "ask"), "Pi asks first");
         assert_eq!(chip_words("", "ask"), "Yantrik asks first");
         assert_eq!(doing_tile("Pi"), "What Pi is doing");
