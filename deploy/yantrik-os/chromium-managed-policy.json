@@ -3,5 +3,10 @@
   "BackgroundModeEnabled": false,
   "MetricsReportingEnabled": false,
   "UrlKeyedAnonymizedDataCollectionEnabled": false,
-  "SyncDisabled": true
+  "SyncDisabled": true,
+  "BookmarkBarEnabled": false,
+  "ManagedBookmarks": [],
+  "BrowserThemeColor": "#14161a",
+  "RestoreOnStartup": 5,
+  "DefaultBrowserSettingEnabled": false
 }

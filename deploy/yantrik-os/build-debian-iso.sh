@@ -473,8 +473,19 @@ ok "Installed boot menu's plain entry quiet"
 # update-state to the user; migrate-ownership gives it back to root at install.
 sudo install -d -m 0755 -o root -g root "$ROOTFS/opt/yantrik"
 sudo sh "$SCRIPT_DIR/stage-chromium-policy.sh" "$ROOTFS" "$SCRIPT_DIR/chromium-managed-policy.json" opt/yantrik/update-state/chromium-policy \
+        --flags "$SCRIPT_DIR/chromium-flags.conf" \
     || fail "stage-chromium-policy.sh failed — Chromium would call home on its own"
 ok "Installed Chromium's no-phone-home policy"
+
+# ── The browser opens as ours: no distribution bookmarks or first-run defaults (#1504) ──
+# Debian's chromium can carry its own first-run files (master_preferences / initial_preferences,
+# initial_bookmarks.html) that put the distribution's links in the bookmarks bar. We ship none of
+# them; the policy above says the same on every start. disable-chromium-firstrun.sh takes them away
+# (conffiles under /etc are removed, which dpkg respects; files under /usr are diverted so an upgrade
+# writes them to the diverted name). The dark UI flag went in with the policy above, from the same step.
+sudo sh "$SCRIPT_DIR/disable-chromium-firstrun.sh" "$ROOTFS" \
+    || fail "could not take Chromium's distribution first-run files away"
+ok "No distribution bookmarks or first-run preferences in Chromium"
 
 # ── The installed boot menu's terminal is its ground, not black ──
 # Between Enter and the kernel GRUB shows its terminal window, which gfxterm fills black unless
