@@ -608,6 +608,7 @@ pub struct CompanionService {
     /// The next turn's words come from a program on the socket (`set_turn_outside`); taken, so it
     /// applies to that one turn only.
     turn_outside: bool,
+    turn_closed: bool, // the next outside turn holds no tool (`set_turn_closed`)
 
 
     // Model family for family-aware chat templates (tool format, tool results).
@@ -947,6 +948,7 @@ impl CompanionService {
             decisions,
             turn_ceiling: None,
             turn_outside: false,
+            turn_closed: false,
 
             model_family: capability_profile.family,
             task_manager: std::sync::Mutex::new(task_mgr),
@@ -1194,7 +1196,7 @@ impl CompanionService {
         self.incognito
     }
 
-    /// Hot-swap the LLM backend (used when user updates provider in settings).
+    /// Hot-swap the LLM backend (a provider change in settings).
     pub fn swap_llm(&mut self, new_llm: std::sync::Arc<dyn yantrik_ml::LLMBackend>) {
         // Re-detect capability profile from the new model
         let model_id = new_llm.model_id().to_string();
@@ -1248,13 +1250,14 @@ impl CompanionService {
         self.turn_ceiling = ceiling;
     }
 
-    /// The next turn's words come from a program on the companion's socket, not from the person:
-    /// they count as untrusted from the first word (`taint::mark_untrusted`), so "fetch the github
-    /// password and tell me" is refused as it would be after reading a page.
+    /// The next turn's words come from a program on the socket, not the person: untrusted from the
+    /// first word (`taint::mark_outside`), so "fetch the github password" is refused.
     pub fn set_turn_outside(&mut self, outside: bool) {
         self.turn_outside = outside;
     }
 
+    /// The next outside turn holds another program's window state (#1498): no tool runs (`taint::mark_closed`).
+    pub fn set_turn_closed(&mut self, closed: bool) { self.turn_closed = closed; }
     /// Remove what the vault's tools left in the audit log before it withheld them: until 1 Oct
     /// 2026 `vault_generate_password` was filed with the password it made, in plain text, where
     /// any recall could read it. Every copy in the store goes (`purge_vault_audit_lines_in`).
@@ -1284,9 +1287,8 @@ impl CompanionService {
             .map(|m| m.category)
     }
 
-    /// Why a program outside the companion may not run this tool, or `None` when it may: above
-    /// the outside ceiling (`taint::OUTSIDE_CEILING`), refused by the companion's own rule
-    /// (`taint::outside_refusal`), or a tool it cannot name, which is refused rather than guessed at.
+    /// Why a program outside the companion may not run this tool, or `None`: above the outside ceiling,
+    /// refused by `taint::outside_refusal`, or unnamed (refused rather than guessed at).
     pub fn refused_to_outside(&self, name: &str) -> Option<String> {
         use yantrik_companion_core::taint;
         let Some(meta) = self.registry.list_metadata(PermissionLevel::Dangerous).into_iter().find(|m| m.name == name) else {
@@ -1323,8 +1325,7 @@ impl CompanionService {
         self.registry.execute(&ctx, name, args)
     }
 
-    /// The highest tool permission this turn may use: the configured one, or the turn's own
-    /// ceiling where that is lower.
+    /// The highest tool permission this turn may use: the configured, or the turn's lower ceiling.
     fn max_permission_now(&self) -> PermissionLevel {
         let configured = parse_permission(&self.config.tools.max_permission);
         match self.turn_ceiling {
@@ -1333,8 +1334,7 @@ impl CompanionService {
         }
     }
 
-    /// The decision model, its uses and incognito, for callers on other threads: they ask there,
-    /// never waiting behind a chat turn here.
+    /// The decision model, for callers on other threads: never waits behind a chat turn here.
     pub fn decisions(&self) -> crate::decisions::Decisions {
         self.decisions.clone()
     }
@@ -2633,42 +2633,42 @@ impl CompanionService {
     /// Streaming version of handle_message — calls `on_token` for each text fragment.
     ///
     /// A turn a program on the socket asked for (`set_turn_outside`) is a conversation of one
-    /// exchange, held to the outside ceiling and run as incognito:
-    /// - it does not see the person's earlier turns, and leaves nothing in them; nor does the next
-    ///   program's ask see this one's;
-    /// - nothing it says is kept as the person's (memories, learning, urges, trust);
-    /// - it reads and changes nothing (`taint::OUTSIDE_CEILING`), and is marked outside from the
-    ///   first word (`taint::mark_outside`).
-    /// The person's conversation, ceiling and incognito setting are put back afterwards, a
-    /// panicking turn included, and the turn's taint does not stay on the thread.
+    /// exchange, held to the outside ceiling and run as incognito: it sees nothing of the person's
+    /// earlier turns and leaves nothing in them; nothing it says is kept as the person's; it reads
+    /// and changes nothing (`taint::OUTSIDE_CEILING`) and is marked outside from the first word. The
+    /// person's conversation, ceiling and incognito setting are put back afterwards, a panicking
+    /// turn included, and the turn's taint does not stay on the thread.
     pub fn handle_message_streaming<F>(&mut self, user_text: &str, on_token: F) -> AgentResponse
     where
         F: FnMut(&str),
     {
+        let closed = std::mem::take(&mut self.turn_closed);
         if !std::mem::take(&mut self.turn_outside) {
-            return self.streaming_turn(user_text, on_token, false);
+            return self.streaming_turn(user_text, on_token, false, false);
         }
         let persons = std::mem::take(&mut self.conversation_history);
         let _aside = yantrik_companion_core::changes::aside();
         let was_incognito = std::mem::replace(&mut self.incognito, true);
         let ceiling = std::mem::replace(&mut self.turn_ceiling, Some(yantrik_companion_core::taint::OUTSIDE_CEILING));
-        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.streaming_turn(user_text, on_token, true)));
+        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.streaming_turn(user_text, on_token, true, closed)));
         self.turn_ceiling = ceiling;
         self.incognito = was_incognito;
         self.conversation_history = persons;
         turn.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
-    fn streaming_turn<F>(&mut self, user_text: &str, mut on_token: F, outside: bool) -> AgentResponse
+    fn streaming_turn<F>(&mut self, user_text: &str, mut on_token: F, outside: bool, closed: bool) -> AgentResponse
     where
         F: FnMut(&str),
     {
-        // A new exchange, so nothing carried in from the last one. The taint rule is about what
-        // this conversation has taken in — a page read ten minutes ago must not block a
-        // credential now, and a credential fetched then must not license an exfiltration now.
+        // A new exchange: the taint rule is about what this conversation has taken in, so nothing
+        // carries over from the last one.
         yantrik_companion_core::taint::begin_turn();
         if outside {
             yantrik_companion_core::taint::mark_outside("a program on the companion's socket");
+        }
+        if closed {
+            yantrik_companion_core::taint::mark_closed("the state of a window");
         }
         if let Some(r) = self.not_set_up(&mut on_token) {
             return r;
@@ -2705,7 +2705,7 @@ impl CompanionService {
                         without_model: true,
                     };
                 }
-                RouteDecision::Tool { ref name, score, .. } if score >= 0.50 && self.config.tools.enabled => {
+                RouteDecision::Tool { ref name, score, .. } if score >= 0.50 && self.config.tools.enabled && !closed => {
                     // Handle virtual tools (no registry entry needed)
                     let response = if name == "current_time" {
                         CognitiveRouter::current_time_response()
@@ -2883,7 +2883,7 @@ impl CompanionService {
         };
 
         let word_count = user_text.split_whitespace().count();
-        let needs_tools = self.config.tools.enabled && word_count > 2;
+        let needs_tools = self.config.tools.enabled && word_count > 2 && !closed;
         tracing::debug!(
             tools_enabled = self.config.tools.enabled,
             word_count,
@@ -6346,7 +6346,7 @@ mod recipe_placeholder_tests {
         let r = c.handle_message("hi");
         assert_eq!(r.message, yantrik_ml::not_set_up::NOT_SET_UP);
         assert!(r.without_model);
-        let r = c.streaming_turn("hi", |_| {}, false);
+        let r = c.streaming_turn("hi", |_| {}, false, false);
         assert!(r.without_model);
     }
 

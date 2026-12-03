@@ -228,9 +228,11 @@ pub fn ask_args(
     title: &str,
     picture: Option<(&Path, &str)>,
     gesture: crate::flow::Gesture,
+    pid: i32,
 ) -> serde_json::Value {
     serde_json::json!({
         "gesture": gesture.as_arg(),
+        "pid": pid,
         "question": clip(question, MOST_QUESTION),
         "app": clip(app, 200),
         "title": clip(title, MOST_TITLE),
@@ -257,10 +259,11 @@ pub fn ask(
     title: &str,
     picture: Option<(&Path, &str)>,
     gesture: crate::flow::Gesture,
+    pid: i32,
 ) -> Result<(String, Sees), String> {
     let reply = act(
         "ask_about_window",
-        ask_args(question, app, title, picture, gesture),
+        ask_args(question, app, title, picture, gesture, pid),
     )?;
     let r = reply.get("result").unwrap_or(&reply);
     let turn = r["turn"]
@@ -390,18 +393,23 @@ mod tests {
             &"t".repeat(900),
             Some((Path::new("/run/user/1/yantrik-y-1.png"), "ab12")),
             Gesture::Drag,
+            4242,
         );
         assert_eq!(args["gesture"], "drag");
+        assert_eq!(
+            args["pid"], 4242,
+            "the window's client pid goes to the shell"
+        );
         assert_eq!(args["question"].as_str().unwrap().len(), MOST_QUESTION);
         assert_eq!(args["title"].as_str().unwrap().len(), MOST_TITLE);
         assert_eq!(args["picture"], "/run/user/1/yantrik-y-1.png");
         assert_eq!(args["picture_sha256"], "ab12");
         assert_eq!(
-            ask_args("q", "a", "t", None, Gesture::SuperY)["picture"],
+            ask_args("q", "a", "t", None, Gesture::SuperY, 0)["picture"],
             ""
         );
         assert_eq!(
-            ask_args("q", "a", "t", None, Gesture::SuperY)["picture_sha256"],
+            ask_args("q", "a", "t", None, Gesture::SuperY, 0)["picture_sha256"],
             ""
         );
     }

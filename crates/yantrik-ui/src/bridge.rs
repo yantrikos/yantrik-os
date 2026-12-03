@@ -109,6 +109,8 @@ pub enum CompanionCommand {
         /// other source (the startup brief, EXECUTE urges, automations, the shell's
         /// `send_message`, a program on the socket) is unattended without anyone listing it.
         person: bool,
+        /// An outside turn that holds no tool at all (it was given another program's window state).
+        closed: bool,
     },
     /// Count a conversation turn — one that began with the person's words and was answered.
     ///
@@ -411,18 +413,15 @@ pub struct CompanionHandle {
 }
 
 impl CompanionHandle {
-    /// The decision model in use, asked on the caller's thread: a decision never waits behind a
-    /// chat turn on the companion's.
+    /// The decision model, asked on the caller's thread: never waits behind a chat turn.
     pub fn decisions(&self) -> &yantrik_companion::decisions::Decisions {
         &self.decisions
     }
 
     /// Ask the companion something and wait for the finished answer.
     ///
-    /// The worker streams tokens for the chat UI; a caller over RPC wants one reply, so the
-    /// stream is drained here. `__REPLACE__` means the next token supersedes everything so far,
-    /// which is how the worker reports an error mid-stream.
-    ///
+    /// A caller over RPC wants one reply, so the worker's stream is drained here (`__REPLACE__`
+    /// supersedes everything so far: how the worker reports an error mid-stream).
     /// A turn the offline responder served comes back as [`AskError::NoModel`] (or
     /// [`AskError::Unreachable`] when a model is set up and did not answer), not as its
     /// canned text: the caller would show that text as the answer, and apps acted on it. A
@@ -434,12 +433,17 @@ impl CompanionHandle {
 
     /// [`ask`](Self::ask), telling `progress` the answer so far each time it grows or is replaced.
     /// The same turn and the same rules: `Ok` is always a model's words.
-    pub fn ask_streaming(
-        &self,
-        prompt: String,
-        timeout: std::time::Duration,
-        mut progress: impl FnMut(&str),
-    ) -> Result<String, AskError> {
+    pub fn ask_streaming(&self, prompt: String, timeout: std::time::Duration, progress: impl FnMut(&str)) -> Result<String, AskError> {
+        self.ask_with(prompt, timeout, false, progress)
+    }
+
+    /// [`ask_streaming`](Self::ask_streaming) for a prompt that holds another program's window state:
+    /// the turn runs no tool at all (`taint::mark_closed`).
+    pub fn ask_closed_streaming(&self, prompt: String, timeout: std::time::Duration, progress: impl FnMut(&str)) -> Result<String, AskError> {
+        self.ask_with(prompt, timeout, true, progress)
+    }
+
+    fn ask_with(&self, prompt: String, timeout: std::time::Duration, closed: bool, mut progress: impl FnMut(&str)) -> Result<String, AskError> {
         let (token_tx, token_rx) = crossbeam_channel::unbounded();
         // The worker sends whether a model produced the turn just before the end-of-turn
         // sentinel, so by the time the stream above is over this signal has arrived.
@@ -453,6 +457,7 @@ impl CompanionHandle {
                 remote: false,
                 outside: true,
                 person: false,
+                closed,
             })
             .map_err(|_| AskError::Failed("companion worker is not running".to_string()))?;
 
@@ -600,6 +605,7 @@ impl CompanionHandle {
                 remote: false,
                 outside: true,
                 person: false,
+                closed: false,
             })
             .map_err(|_| "companion worker is not running".to_string())?;
         Ok(receipt)
@@ -844,6 +850,7 @@ impl CompanionBridge {
                 remote,
                 outside: false,
                 person,
+                closed: false,
             })
             .is_err()
         {
@@ -1404,18 +1411,15 @@ fn worker_loop(
                 crate::recipes::record(&recipe_id, outcome.map(|a| a.message));
                 recipes_dirty = true;
             }
-            Ok(CompanionCommand::SendMessage { text, token_tx, job, model, remote, outside, person }) => {
+            Ok(CompanionCommand::SendMessage { text, token_tx, job, model, remote, outside, person, closed }) => {
                 // From a phone, the turn reads and changes nothing (channels, P1).
                 companion.set_turn_ceiling(remote.then_some(yantrik_companion::tools::PermissionLevel::Safe).or_else(|| (!outside && !person).then_some(yantrik_companion::tools::PermissionLevel::Standard)));
                 companion.set_turn_outside(outside);
+                companion.set_turn_closed(closed);
                 // A turn can create, run or change a recipe through its tools.
                 recipes_dirty = true;
-                // Work that arrived without a ticket gets one here, and that is not bookkeeping:
-                // the startup brief and every message typed into the chat box come through this
-                // arm, and without an entry the board reported "0 active" while the worker was
-                // busy for forty seconds. A caller reading that would conclude the lane was free.
-                // The board must account for everything the lane does, or it is worse than no
-                // board at all.
+                // Work that arrived without a ticket gets one here: the board must account for
+                // everything the lane does (it once said "0 active" during a forty-second turn).
                 let job = job.or_else(|| {
                     let kind = if text.contains("You just started up") { "brief" } else { "ask" };
                     Some(if outside { board.submit_outside("model", kind) } else { board.submit("model", kind) }.ticket)
@@ -1427,13 +1431,9 @@ fn worker_loop(
                 if let Some(id) = &job {
                     board.start(id);
                 }
-                // A system-generated prompt is not a person talking, and must not make the Synthesis
-                // Gate think somebody is: this arm also carries the startup brief, EXECUTE urges
-                // and reflection prompts, so it bumps nothing.
-                // Nor is a program on the socket: nothing below learns from its words (commitments,
-                // resonance, threading, the events the desktop reads). Only a turn a person started
-                // may search through the browser (`web_search`). Who started a turn is a fact the
-                // sender states (`person`), never read from the words.
+                // A system-generated prompt (startup brief, EXECUTE urges, reflection) is not a person
+                // talking and bumps nothing; nor is a program on the socket. Only a turn a person
+                // started may search through the browser (`web_search`): the sender states `person`.
                 let is_system_generated = outside || !person;
                 tracing::trace!(is_system_generated, "companion SendMessage");
                 let _person_turn = ((!is_system_generated).then(|| (yantrik_companion::background_research::person_turn(), crate::turn_source::the_persons_turn_begins(remote))), crate::unasked::brief_mark(&text, outside, person));
@@ -1445,9 +1445,7 @@ fn worker_loop(
                     companion.track_user_msg_length(text.len());
                 }
 
-                // Proactive message threading: if user replies shortly after a proactive message,
-                // prepend context so the LLM knows what the conversation is about. Not for an
-                // outside ask: the companion's last word to the person is the person's.
+                // Threading: a reply soon after a proactive message gets its context; not for an outside ask.
                 let threading = if outside { None } else { companion.get_threading_context() };
                 let text = if let Some(ctx) = threading {
                     format!("{}{}", ctx, text)
@@ -3572,6 +3570,7 @@ impl CompanionBridge {
             remote: false,
             outside: false,
             person: true,
+            closed: false,
         });
     }
 }

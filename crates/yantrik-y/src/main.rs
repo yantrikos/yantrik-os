@@ -84,6 +84,7 @@ mod output;
 mod panel;
 mod picture;
 mod refusal;
+mod scope;
 mod shell;
 
 use flow::{CaptureFailure, Flow, Located, Picture, Step};
@@ -181,6 +182,8 @@ struct App {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
     locator: ZyantrikWindowLocatorV1,
+    /// The client pid the compositor reported for a window id (`client` comes before `window`).
+    client_pid: (u32, i32),
     conn: Connection,
     flow: Flow,
     /// The serial of the press in progress, for its timeout.
@@ -269,7 +272,7 @@ fn main() {
         std::process::exit(1)
     };
     let qh = queue.handle();
-    let Ok(locator) = globals.bind::<ZyantrikWindowLocatorV1, _, _>(&qh, 1..=2, ()) else {
+    let Ok(locator) = globals.bind::<ZyantrikWindowLocatorV1, _, _>(&qh, 1..=3, ()) else {
         // Not launched by labwc as its locator (or an unpatched labwc): nothing to do.
         eprintln!("yantrik-y: labwc does not offer the window locator to this client");
         std::process::exit(0);
@@ -309,6 +312,7 @@ fn main() {
         keyboard: None,
         pointer: None,
         locator,
+        client_pid: (0, 0),
         conn: conn.clone(),
         flow: Flow::default(),
         press: 0,

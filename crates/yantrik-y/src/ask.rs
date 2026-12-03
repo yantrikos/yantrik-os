@@ -58,6 +58,8 @@ pub struct Ask {
     pub picture: Option<Picture>,
     /// How it was asked; the shell writes it in its audit line.
     pub gesture: crate::flow::Gesture,
+    /// The window's Wayland client pid, as the compositor reported it (0: not told).
+    pub pid: i32,
     pub dir: PathBuf,
 }
 
@@ -88,6 +90,7 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
             &ask.title,
             written.as_ref().map(|(p, h)| (p.as_path(), h.as_str())),
             ask.gesture,
+            ask.pid,
         ) {
             Ok((turn, sees)) => {
                 let _ = tx.send(Msg::Sees(generation, sees));

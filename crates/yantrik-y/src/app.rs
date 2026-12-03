@@ -49,22 +49,13 @@ impl App {
                 );
                 steps
             }
+            // Version 3: the window's client, sent just before the `window` for the same id.
+            zl::Event::Client { id, pid } => {
+                self.client_pid = (id, pid);
+                return;
+            }
             zl::Event::Refused { reason } => {
-                // Version 2: Super+Y was refused. It names no window; say so in one line.
-                info(format_args!("locate: refused, reason {reason:?}"));
-                let virtual_keyboard =
-                    matches!(reason, WEnum::Value(zl::RefusalReason::VirtualKeyboard));
-                let busy = self.drag.alive() || self.landing.is_some();
-                match refusal::decide(virtual_keyboard, busy) {
-                    refusal::Refusal::Say(line) => self.show_line(line),
-                    refusal::Refusal::After(line) => {
-                        info(format_args!(
-                            "locate: refused during a drag or landing, its line comes after"
-                        ));
-                        self.pending_line = Some(line);
-                    }
-                    refusal::Refusal::Nothing => {}
-                }
+                self.on_refused(reason);
                 return;
             }
             zl::Event::Window {
@@ -84,6 +75,9 @@ impl App {
                 };
                 // An unknown bit is not "not private": anything but zero is held back.
                 let private = raw != 0;
+                let pid = (self.client_pid.0 == id)
+                    .then_some(self.client_pid.1)
+                    .unwrap_or(0);
                 let located = Located {
                     id,
                     app: app_id,
@@ -93,22 +87,15 @@ impl App {
                     width,
                     height,
                     private,
+                    pid,
+                };
+                let label = match located.app.as_str() {
+                    "" => "(none: no app id)",
+                    app => app,
                 };
                 info(format_args!(
-                    "locate: window {id} app={} {}x{} private={}{}",
-                    if located.app.is_empty() {
-                        "(none)"
-                    } else {
-                        &located.app
-                    },
-                    located.width,
-                    located.height,
-                    private || located.app.is_empty(),
-                    if located.app.is_empty() {
-                        " (no app id)"
-                    } else {
-                        ""
-                    }
+                    "locate: window {id} app={label} {width}x{height} private={}",
+                    private || located.app.is_empty()
                 ));
                 if serial & drag::SERIAL_BIT != 0 {
                     // The answer to an `at` of the drag, not to a press of the key.
@@ -406,6 +393,7 @@ impl App {
                 title: b.located.title.clone(),
                 picture: b.picture.clone(),
                 gesture: b.gesture,
+                pid: b.located.pid,
                 dir,
             },
             self.wanted.clone(),
