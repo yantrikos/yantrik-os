@@ -89,33 +89,31 @@ pub fn reply_blocks<C>(block: &ParsedBlock<C>) -> Vec<ReplyBlock> {
     }]
 }
 
-/// A block that can be numbered: a view's own `ContentBlock` (the kit's Slint is generated per
-/// crate) or a [`ReplyBlock`].
-pub trait Numbered {
-    /// `Some((depth, marker as written))` for a list item, `None` for any other block.
-    fn item(&self) -> Option<(usize, &str)>;
-    fn set_marker(&mut self, marker: String);
-}
-
-impl Numbered for ReplyBlock {
-    fn item(&self) -> Option<(usize, &str)> {
-        (self.block_type == "item").then_some((self.depth, self.marker.as_str()))
-    }
-    fn set_marker(&mut self, marker: String) {
-        self.marker = marker;
-    }
-}
-
 /// Number the list items of a run of blocks in place: each `item` gets its number or its glyph by
-/// depth (see [`number_markers`], which holds the rule). The one numbering loop; the Lens's
-/// history, its live reply and the bubble all call it.
-pub fn number_items<B: Numbered>(blocks: &mut [B]) {
-    let markers = number_markers(blocks.iter().map(Numbered::item));
+/// depth (see [`number_markers`], which holds the rule). The one numbering loop. `item` reads a
+/// block as `Some((depth, marker as written))` for a list item and `None` for any other, and `set`
+/// writes the marker back, so a view's own `ContentBlock` (the kit's Slint is generated per crate)
+/// is numbered by the same code as a [`ReplyBlock`].
+pub fn number_items<B>(
+    blocks: &mut [B],
+    item: impl for<'a> Fn(&'a B) -> Option<(usize, &'a str)>,
+    set: impl Fn(&mut B, String),
+) {
+    let markers = number_markers(blocks.iter().map(&item));
     for (block, marker) in blocks.iter_mut().zip(markers) {
         if let Some(marker) = marker {
-            block.set_marker(marker);
+            set(block, marker);
         }
     }
+}
+
+/// [`number_items`] for [`ReplyBlock`]s.
+pub fn number_reply_blocks(blocks: &mut [ReplyBlock]) {
+    number_items(
+        blocks,
+        |b| (b.block_type == "item").then_some((b.depth, b.marker.as_str())),
+        |b, marker| b.marker = marker,
+    );
 }
 
 /// Whether `text` opens like an ordered list item (`1. `, `12) `): read as markdown it would be a

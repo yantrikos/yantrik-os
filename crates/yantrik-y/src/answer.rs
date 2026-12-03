@@ -70,7 +70,7 @@ pub fn blocks_of(answer: &str) -> Vec<ReplyBlock> {
             out.extend(reply::reply_blocks(block));
         }
     }
-    reply::number_items(&mut out);
+    reply::number_reply_blocks(&mut out);
     out
 }
 

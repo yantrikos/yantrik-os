@@ -13,7 +13,7 @@ fn styles(text: &slint::StyledText) -> String {
 /// Every block of a reply, in order, its lists numbered.
 fn reply_blocks_of<C>(parsed: &[ParsedBlock<C>]) -> Vec<ReplyBlock> {
     let mut out: Vec<ReplyBlock> = parsed.iter().flat_map(reply_blocks).collect();
-    number_items(&mut out);
+    number_reply_blocks(&mut out);
     out
 }
 
@@ -153,7 +153,7 @@ fn a_table_cell_that_opens_like_an_ordered_item_is_the_characters_it_is() {
 #[test]
 fn number_items_numbers_a_run_in_place() {
     let mut blocks = reply_blocks_of(&parse_blocks("1. a\n2. b\n\n- c"));
-    number_items(&mut blocks);
+    number_reply_blocks(&mut blocks);
     let markers: Vec<&str> = blocks.iter().map(|b| b.marker.as_str()).collect();
     assert_eq!(markers, vec!["1.", "2.", "\u{2022}"]);
 }
