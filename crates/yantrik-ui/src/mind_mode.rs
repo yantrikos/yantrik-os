@@ -175,11 +175,11 @@ impl Mode {
     /// The word on the chip in the status bar.
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Plan => "Plan",
-            Mode::Ask => "Ask",
-            Mode::Auto => "Auto",
-            Mode::Bypass => "Bypass",
-            Mode::BypassAll => "Full bypass",
+            Mode::Plan => "Look only",
+            Mode::Ask => "Ask me first",
+            Mode::Auto => "Do the small things",
+            Mode::Bypass => "Don\u{2019}t ask for a while",
+            Mode::BypassAll => "Don\u{2019}t ask at all",
         }
     }
 
@@ -1267,10 +1267,10 @@ pub fn unasked_during(entries: &[AuditEntry], since_unix: u64) -> usize {
 ///
 /// Here rather than in `wire::notifications` because it is the part worth a test, and a test for
 /// a sentence should not need a notification service.
-pub fn bypass_ended_body(ended: &BypassEnded) -> String {
+pub fn bypass_ended_body(ended: &BypassEnded, name: &str) -> String {
     format!(
-        "The mind is back in {} mode. {} {}",
-        ended.back_to.label(),
+        "{} is back to \u{201c}{}\u{201d}. {} {}",
+        crate::assistant_words::assistant_name(name), ended.back_to.label(),
         ended.back_to.meaning(),
         unasked_phrase(ended.unasked),
     )
@@ -1572,8 +1572,8 @@ pub fn chip_label() -> String {
     chip_text(guard.mode(now), guard.bypass_left(now))
 }
 
-/// [`chip_label`] without the lock, so the words are a test: "Bypass 43m", "Full bypass 59s",
-/// "Full bypass · no end". The mode's own label leads, so the two bypasses never read alike.
+/// [`chip_label`] without the lock, so the words are a test: "Don\u{2019}t ask for a while 43m", "Don\u{2019}t ask at all 59s",
+/// "Don\u{2019}t ask at all · no end". The mode's own label leads, so the two bypasses never read alike.
 fn chip_text(mode: Mode, left: Option<Duration>) -> String {
     let label = mode.label();
     if !mode.is_bypass() {
@@ -2262,7 +2262,7 @@ mod mind_mode_tests {
 
         assert_eq!(
             cleared_sentence(&["terminal.run".to_string()], Mode::Ask),
-            "cleared a session rule when the mode went down to Ask: terminal.run"
+            "cleared a session rule when the mode went down to Ask me first: terminal.run"
         );
     }
 
@@ -2520,12 +2520,12 @@ mod mind_mode_tests {
     /// The chip says which bypass, and counts down either the same way.
     #[test]
     fn mind_mode_the_chip_names_which_bypass() {
-        assert_eq!(chip_text(Mode::Auto, None), "Auto");
-        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Bypass 43m");
-        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(43 * 60 + 5))), "Full bypass 43m");
-        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(59))), "Full bypass 59s");
-        assert_eq!(chip_text(Mode::BypassAll, None), "Full bypass · no end");
-        assert_eq!(chip_text(Mode::Bypass, None), "Bypass · no end");
+        assert_eq!(chip_text(Mode::Auto, None), "Do the small things");
+        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask for a while 43m");
+        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask at all 43m");
+        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(59))), "Don\u{2019}t ask at all 59s");
+        assert_eq!(chip_text(Mode::BypassAll, None), "Don\u{2019}t ask at all · no end");
+        assert_eq!(chip_text(Mode::Bypass, None), "Don\u{2019}t ask for a while · no end");
     }
 
     /// What this shell publishes is what every app enforces (issue #116). The runtime reads
@@ -2999,27 +2999,27 @@ mod mind_mode_tests {
     /// The sentence a person reads. Zero, one and several are three different sentences.
     #[test]
     fn mind_mode_the_lapse_notice_reads_like_a_person_wrote_it() {
-        let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 });
+        let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 }, "");
         assert_eq!(
             none,
-            "The mind is back in Ask mode. It asks you before anything that could matter. \
+            "Yantrik is back to \u{201c}Ask me first\u{201d}. It asks you before anything that could matter. \
              Nothing ran without asking while bypass was on."
         );
 
-        let one = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 1 });
+        let one = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 1 }, "");
         assert!(one.contains("It did one thing without asking"), "{one}");
         assert!(!one.contains(" 1 "), "one is a word here, not a digit: {one}");
         assert!(!one.contains("1 things"), "{one}");
 
-        let many = bypass_ended_body(&BypassEnded { back_to: Mode::Auto, unasked: 7 });
+        let many = bypass_ended_body(&BypassEnded { back_to: Mode::Auto, unasked: 7 }, "Pi");
         assert!(many.contains("It did 7 things without asking"), "{many}");
         // The mode's own published sentence, so the notification and the menu can never
         // describe `auto` differently.
         assert!(many.contains(Mode::Auto.meaning()), "{many}");
-        assert!(many.starts_with("The mind is back in Auto mode."), "{many}");
+        assert!(many.starts_with("Pi is back to \u{201c}Do the small things\u{201d}."), "{many}");
 
         for count in [0usize, 1, 2, 50] {
-            let body = bypass_ended_body(&BypassEnded { back_to: Mode::Plan, unasked: count });
+            let body = bypass_ended_body(&BypassEnded { back_to: Mode::Plan, unasked: count }, "");
             // "It did 0 things" is the shape of a machine reading a counter out loud. (Not
             // `!contains("0 things")`: fifty of them contains it, which is how this assertion
             // was wrong the first time.)

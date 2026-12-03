@@ -685,14 +685,7 @@ pub fn child_runs(s: &Store, a: &Agent, run: Option<u64>) -> Vec<ChildRun> {
 
 /// The desktop's mode in a word. It is the desktop's, not the run's: one mode governs every mind.
 pub fn mode_label(mode: crate::mind_mode::Mode) -> &'static str {
-    use crate::mind_mode::Mode;
-    match mode {
-        Mode::Plan => "Plan",
-        Mode::Ask => "Ask",
-        Mode::Auto => "Auto",
-        Mode::Bypass => "Bypass",
-        Mode::BypassAll => "Full bypass",
-    }
+    mode.label()
 }
 
 /// What the mode lets a mind do, as Start work says it.
