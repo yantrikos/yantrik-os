@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, SharedString};
+use slint::ComponentHandle;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::keys::{self, Mods, Phase};
@@ -245,20 +245,141 @@ fn the_caret_line_stays_fully_in_view_when_the_question_scrolls() {
     in_view(&view);
 }
 
-#[test]
-fn a_long_answer_can_be_scrolled_to_its_end() {
-    skip_without_fonts!();
-    let (view, _, window) = bubble_in();
-    view.set_answer(SharedString::from("a line of the answer. ".repeat(80)));
-    assert!(view.get_answer_reach() > 0.0);
-    view.set_answer(SharedString::from("short"));
+/// Lay the bubble out, as the compositor's frame would.
+fn lay_out(window: &MinimalSoftwareWindow) {
     window.draw_if_needed(|r| {
         let mut px = vec![crate::panel::Bgra::default(); 360 * 340];
         r.render(&mut px, 360);
     });
+}
+
+fn show(view: &BubbleView, window: &MinimalSoftwareWindow, words: &str) {
+    crate::answer::show(view, words);
+    window.request_redraw();
+    lay_out(window);
+}
+
+const LONG: &str = "# Findings\n\n- first **bold** point\n- second point\n1. one\n2. two\n\n| File | Size |\n|------|------|\n| a.txt | 4 KB |\n| b.txt | 9 KB |\n\nThe rest of it runs on and on, with `code` and more words to fill the lines of the bubble. The rest of it runs on and on, with more words to fill the lines of the bubble. The rest of it runs on and on, with more words to fill the lines of the bubble.\n\nLast line.";
+
+#[test]
+fn a_long_answer_can_be_scrolled_to_its_end() {
+    skip_without_fonts!();
+    let (view, _, window) = bubble_in();
+    show(&view, &window, &"a line of the answer. ".repeat(80));
+    assert!(view.get_answer_reach() > 0.0);
+    show(&view, &window, "short");
     // The answer has most of the bubble to itself.
     assert!(view.get_answer_room() > 100.0, "{}", view.get_answer_room());
     assert_eq!(view.get_answer_reach(), 0.0);
+}
+
+#[test]
+fn an_answer_shows_none_of_its_raw_markers() {
+    use slint::Model;
+    skip_without_fonts!();
+    let (view, _, window) = bubble_in();
+    show(&view, &window, LONG);
+    let blocks: Vec<_> = view.get_answer().iter().collect();
+    let kinds: Vec<&str> = blocks.iter().map(|b| b.block_type.as_str()).collect();
+    assert_eq!(kinds[0], "heading", "{kinds:?}");
+    assert_eq!(
+        kinds.iter().filter(|k| **k == "item").count(),
+        4,
+        "{kinds:?}"
+    );
+    assert!(
+        !kinds.contains(&"table"),
+        "a table is lines in a bubble this narrow: {kinds:?}"
+    );
+    let markers: Vec<&str> = blocks
+        .iter()
+        .filter(|b| b.block_type == "item")
+        .map(|b| b.marker.as_str())
+        .collect();
+    assert_eq!(markers, ["\u{2022}", "\u{2022}", "1.", "2."]);
+    for b in &blocks {
+        for raw in ["#", "**", "|---", "| ", "`"] {
+            assert!(!b.text.contains(raw), "{raw:?} in {:?}", b.text);
+        }
+        assert!(!b.text.starts_with("- "), "{:?}", b.text);
+    }
+    let rows: Vec<String> = blocks
+        .iter()
+        .map(|b| b.text.to_string())
+        .filter(|t| t.contains("a.txt") || t.contains("File"))
+        .collect();
+    assert_eq!(rows, ["File \u{2014} Size", "a.txt \u{2014} 4 KB"]);
+}
+
+#[test]
+fn the_last_line_sits_fully_inside_the_answer_area() {
+    skip_without_fonts!();
+    let (view, _, window) = bubble_in();
+    show(&view, &window, &format!("{LONG}\n\n{LONG}"));
+    assert!(
+        view.get_answer_reach() > 0.0,
+        "it has to scroll for this to mean anything"
+    );
+    view.invoke_answer_to_end();
+    lay_out(&window);
+    let (bottom, room) = (view.get_answer_last_line(), view.get_answer_room());
+    assert!(
+        bottom > 0.0 && bottom <= room - 8.0,
+        "the last line ends at {bottom} of {room}: no room under it"
+    );
+}
+
+#[test]
+fn a_cue_says_more_lies_below_and_goes_at_the_end() {
+    skip_without_fonts!();
+    let (view, _, window) = bubble_in();
+    show(&view, &window, "short");
+    assert!(!view.get_answer_more(), "nothing below a short answer");
+    show(&view, &window, &format!("{LONG}\n\n{LONG}"));
+    assert!(view.get_answer_more(), "reach {}", view.get_answer_reach());
+    view.invoke_answer_to_end();
+    lay_out(&window);
+    assert!(!view.get_answer_more(), "at the end there is no more");
+}
+
+#[test]
+fn a_piece_arriving_does_not_send_the_scroll_back_to_the_top() {
+    skip_without_fonts!();
+    let (view, _, window) = bubble_in();
+    let long = format!("{LONG}\n\n{LONG}");
+    show(&view, &window, &long);
+    view.invoke_answer_to_end();
+    lay_out(&window);
+    let at = view.get_answer_reach();
+    show(&view, &window, &format!("{long} and a piece **more"));
+    assert!(
+        view.get_answer_reach() >= at,
+        "the area still reaches as far"
+    );
+    assert!(
+        !view.get_answer_more() || view.get_answer_reach() > at,
+        "it stays where it was"
+    );
+}
+
+#[test]
+fn the_surface_grows_with_the_answer_to_sixty_percent_of_the_output() {
+    let fit = crate::answer::Fit::new((1280, 720), (100, 200));
+    assert_eq!(
+        fit.height_for(10.0, 140.0),
+        340,
+        "never under the opening size"
+    );
+    assert_eq!(fit.height_for(300.0, 140.0), 440);
+    assert_eq!(
+        fit.height_for(5000.0, 140.0),
+        140 + 432,
+        "the area stops at 60% of 720"
+    );
+    let tiny = crate::answer::Fit::new((1280, 300), (0, 0));
+    assert_eq!(tiny.height_for(5000.0, 140.0), 300, "never past the screen");
+    assert_eq!(fit.top_for(500), 200);
+    assert_eq!(fit.top_for(700), 20, "moved up to stay on the output");
 }
 
 /// The body of `fn name` in app.rs, up to the next function.
@@ -347,4 +468,89 @@ fn typing_stops_at_the_cap_and_backspace_still_works() {
     }
     press(&view, Keysym::BackSpace, Some("\u{8}"), NONE);
     assert_eq!(view.get_draft().chars().count(), most - 1);
+}
+
+#[test]
+fn a_pressed_link_reaches_the_opener_with_its_address() {
+    use slint::ComponentHandle;
+    let (view, _) = bubble();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    crate::links::wire(&view, move |url| s.borrow_mut().push(url));
+    view.global::<crate::ReplyActions>()
+        .invoke_open_link("https://example.com/x".into());
+    assert_eq!(*seen.borrow(), vec!["https://example.com/x".to_string()]);
+}
+
+#[test]
+fn the_answer_area_keeps_its_height_when_the_composer_grows() {
+    skip_without_fonts!();
+    let (view, _, window) = bubble_in();
+    let fit = crate::answer::Fit::new((1280, 720), (100, 200));
+    // Long enough that the answer wants more than the opening size, short of the 60% cap.
+    show(&view, &window, &"a line of the answer. ".repeat(40));
+    let want = view.get_answer_want();
+    let chrome = view.get_chrome();
+    let area = |surface: u32, chrome: f32| surface as f32 - chrome;
+    let before = fit.height_for(want, chrome);
+    assert!(
+        before > crate::BUBBLE.1,
+        "the answer sets the height here: {before}"
+    );
+    type_str(
+        &view,
+        &"a long question that fills more than one line of the box. ".repeat(3),
+    );
+    show(&view, &window, &"a line of the answer. ".repeat(40));
+    let (want_after, chrome_after) = (view.get_answer_want(), view.get_chrome());
+    assert!(
+        chrome_after > chrome,
+        "the box grew, so the chrome did: {chrome} -> {chrome_after}"
+    );
+    assert_eq!(want_after, want, "the answer did not change");
+    // The surface the answer path asks for grows by what the box grew by, so the answer's area is
+    // what it was: the box takes its room from the surface, not from the answer.
+    let after = fit.height_for(want_after, chrome_after);
+    assert!(
+        (area(after, chrome_after) - area(before, chrome)).abs() <= 1.0,
+        "the answer area was {} and is {}",
+        area(before, chrome),
+        area(after, chrome_after)
+    );
+    // And the box emptied: the surface goes back.
+    view.invoke_clear_input();
+    show(&view, &window, &"a line of the answer. ".repeat(40));
+    assert_eq!(
+        fit.height_for(view.get_answer_want(), view.get_chrome()),
+        before
+    );
+}
+
+#[test]
+fn a_table_row_whose_first_cell_looks_like_an_ordered_item_stays_a_line() {
+    let blocks = crate::answer::blocks_of(
+        "| Step | What |\n|---|---|\n| 1. Intro | read it |\n| 2) Setup | run it |",
+    );
+    let types: Vec<&str> = blocks.iter().map(|b| b.block_type.as_str()).collect();
+    assert_eq!(
+        types,
+        vec!["text", "text", "text"],
+        "no row became a list entry"
+    );
+    assert_eq!(blocks[1].text, "1. Intro \u{2014} read it");
+    assert_eq!(blocks[2].text, "2) Setup \u{2014} run it");
+    // Empty cells are dropped, and the columns after them close up.
+    let gap = crate::answer::blocks_of("| a | b | c |\n|---|---|---|\n| x | | z |");
+    assert_eq!(gap[1].text, "x \u{2014} z");
+}
+
+#[test]
+fn a_bold_or_emphasised_first_cell_keeps_its_emphasis_and_a_bare_ordinal_its_characters() {
+    let blocks = crate::answer::blocks_of(
+        "| Name | What |\n|---|---|\n| **Step 1** | x |\n| *note* | y |\n| 1. | z |",
+    );
+    assert_eq!(blocks[1].text, "Step 1 \u{2014} x");
+    assert_eq!(blocks[2].text, "note \u{2014} y");
+    assert_eq!(blocks[3].block_type, "text");
+    assert_eq!(blocks[3].text, "1. \u{2014} z");
 }

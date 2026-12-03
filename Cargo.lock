@@ -12122,6 +12122,9 @@ dependencies = [
 name = "yantrik-ui-kit"
 version = "0.1.0"
 dependencies = [
+ "pulldown-cmark",
+ "slint",
+ "url",
  "yantrik-design-tokens",
 ]
 

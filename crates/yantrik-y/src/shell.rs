@@ -268,6 +268,17 @@ pub fn ask(
         .ok_or_else(|| "the shell gave no turn".to_string())
 }
 
+/// The arguments of `ask_about_window_open_link`: the address as the answer wrote it. The shell
+/// reads it as the Lens does and refuses what the Lens refuses.
+pub fn link_args(url: &str) -> serde_json::Value {
+    serde_json::json!({ "url": url })
+}
+
+/// Ask the shell to open a link the person pressed in the answer. Blocking: not for the UI thread.
+pub fn open_link(url: &str) -> Result<(), String> {
+    act("ask_about_window_open_link", link_args(url)).map(|_| ())
+}
+
 /// The answer so far.
 pub fn read(turn: &str) -> Result<Reading, String> {
     act("ask_about_window_read", serde_json::json!({ "turn": turn })).map(|r| reading_of(&r))
@@ -290,6 +301,14 @@ mod tests {
                 .take((w * h * 4) as usize)
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_link_is_handed_to_the_shell_as_written() {
+        assert_eq!(
+            link_args("https://example.com/a?b=1"),
+            serde_json::json!({ "url": "https://example.com/a?b=1" })
+        );
     }
 
     #[test]

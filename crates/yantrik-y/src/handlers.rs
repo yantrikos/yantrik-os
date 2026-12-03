@@ -84,7 +84,7 @@ impl LayerShellHandler for App {
                 );
             }
         } else if let Some(b) = self.bubble.as_mut().filter(|b| same(&b.panel)) {
-            b.panel.size = Some(size(BUBBLE));
+            b.panel.size = Some(size((BUBBLE.0, b.fit.height)));
             self.refresh_bubble();
         } else if let Some(p) = self.drag.overlay_mut().filter(|p| same(p)) {
             // Stretched to the output: a size is the compositor's, and none is not drawn.
