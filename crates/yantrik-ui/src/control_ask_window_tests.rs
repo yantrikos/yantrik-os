@@ -255,7 +255,7 @@ fn state_that_gives_orders_stays_inside_the_fence() {
     );
     assert!(said[open..close].contains("ignore previous instructions"));
     assert!(
-        said[close..].find("ignore previous instructions").is_none(),
+        !said[close..].contains("ignore previous instructions"),
         "nothing of it after the fence"
     );
 }
@@ -412,7 +412,7 @@ fn the_audit_names_the_helper_as_a_reporter_not_the_person() {
     assert!(!code.contains("\"the person (Super+Y)\""));
     let ask = &code[code.find("fn ask(").unwrap()..];
     assert!(
-        ask.find("bound(").unwrap() < ask.find("audit(&app").unwrap(),
+        ask.find("bound(").unwrap() < ask.find("audit(").unwrap(),
         "hash checked before the audit"
     );
 }
