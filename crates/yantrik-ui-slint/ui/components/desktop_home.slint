@@ -125,17 +125,18 @@ export component DesktopHome inherits Rectangle {
             // The "prepare" moment, kept here until it is opened, dismissed or its event starts:
             // a toast is gone in seconds, and a person who looked away must still find it.
             if InboxState.has-moment : VerticalLayout {
-                spacing: 4px;
+                spacing: 6px;
+                property <bool> why-open: false;
                 Text {
                     text: InboxState.moment.title;
-                    font-size: Theme.fs-body;
+                    font-size: Theme.fs-reading;
                     font-weight: 600;
                     color: Theme.label-on-wallpaper;
                     wrap: word-wrap;
                 }
                 if InboxState.moment.body != "" : Text {
                     text: InboxState.moment.body;
-                    font-size: Theme.fs-caption;
+                    font-size: Theme.fs-body;
                     color: Theme.label-on-wallpaper;
                     wrap: word-wrap;
                 }
@@ -145,32 +146,48 @@ export component DesktopHome inherits Rectangle {
                     if InboxState.moment.action-label != "" : YButton {
                         label: InboxState.moment.action-label;
                         variant: 1;
-                        size: 0;
+                        size: 1;
                         clicked => { InboxState.open-action(InboxState.moment.id); }
                     }
                     if InboxState.moment.ask-label != "" : YButton {
                         label: InboxState.moment.ask-label;
                         variant: 1;
-                        size: 0;
+                        size: 1;
                         clicked => { InboxState.ask-action(InboxState.moment.id); }
                     }
                     if InboxState.moment.folder-label != "" : YButton {
                         label: InboxState.moment.folder-label;
                         variant: 1;
-                        size: 0;
+                        size: 1;
                         clicked => { InboxState.more-action(InboxState.moment.id, "open_folder"); }
-                    }
-                    if InboxState.moment.discard-label != "" : YButton {
-                        label: InboxState.moment.discard-label;
-                        variant: 1;
-                        size: 0;
-                        clicked => { InboxState.more-action(InboxState.moment.id, "discard_prepared"); }
                     }
                     YButton {
                         label: "Not now";
                         variant: 1;
-                        size: 0;
+                        size: 1;
                         clicked => { InboxState.feedback(InboxState.moment.id, "not_now"); }
+                    }
+                }
+                // Why it came, and the way to throw the drafts away, are a step further in.
+                YButton {
+                    label: why-open ? "Hide" : "Why you got this";
+                    variant: 1;
+                    size: 1;
+                    clicked => { why-open = !why-open; }
+                }
+                if why-open : Text {
+                    text: InboxState.moment.why;
+                    font-size: Theme.fs-body;
+                    color: Theme.label-on-wallpaper;
+                    wrap: word-wrap;
+                }
+                if why-open && InboxState.moment.discard-label != "" : HorizontalLayout {
+                    alignment: start;
+                    YButton {
+                        label: InboxState.moment.discard-label;
+                        variant: 1;
+                        size: 1;
+                        clicked => { InboxState.more-action(InboxState.moment.id, "discard_prepared"); }
                     }
                 }
             }
@@ -274,8 +291,8 @@ export component DesktopHome inherits Rectangle {
                 spacing: 8px;
                 Text {
                     text: "SUGGESTIONS";
-                    color: Theme.text-dim;
-                    font-size: Theme.fs-micro;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-body;
                     font-weight: Theme.fw-micro;
                     letter-spacing: 1px;
                 }

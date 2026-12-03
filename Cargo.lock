@@ -12129,6 +12129,7 @@ dependencies = [
 name = "yantrik-ui-slint"
 version = "0.3.0"
 dependencies = [
+ "i-slint-backend-testing",
  "slint",
  "yantrik-app-build",
  "yantrik-design-tokens",

@@ -12,3 +12,6 @@ yantrik-ui-kit = { workspace = true }
 
 [build-dependencies]
 yantrik-app-build = { workspace = true }
+
+[dev-dependencies]
+i-slint-backend-testing = "1.17"
