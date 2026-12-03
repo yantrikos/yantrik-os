@@ -122,18 +122,24 @@ mod tests {
     }
 
     /// Choosing the companion's Mind ends what the reader kept for the old one at once, not at
-    /// the next tick of the list.
+    /// the next tick of the list. `choose` reaches the process-wide reader, which other tests
+    /// also move, so its call is read where it stands; what it notes is run on a local one.
     #[test]
-    fn choosing_a_mind_moves_the_readers_epoch() {
+    fn choosing_a_mind_notes_the_roster_and_a_choice_changes_it() {
+        let source = include_str!("../wire/harness.rs");
+        let body = source.split("pub fn choose(host").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("choose");
+        let (set, noted) = (body.find("host.set_active(id)").expect("set_active"), body.find("reader_minds::noted(host.list())").expect("noted"));
+        assert!(set < noted, "the roster is noted after the choice is made");
+
         use yantrik_harness::{protocol, Host};
-        let host = Host::new(vec![]);
+        let (host, minds, keeper) = (Host::new(vec![]), Minds { last: Mutex::new(None) }, Keeper::default());
         for id in ["pi", "hermes"] {
             host.handle(protocol::ATTACH, &serde_json::json!({ "id": id, "name": id })).unwrap();
         }
-        noted(host.list());
-        let before = reader::epoch();
+        minds.note(&host.list(), &keeper);
         let other = if host.active_id() == "pi" { "hermes" } else { "pi" };
-        crate::wire::harness::choose(&host, other).unwrap();
-        assert!(reader::epoch() > before, "the reader forgets as the choice is made");
+        host.set_active(other).unwrap();
+        minds.note(&host.list(), &keeper);
+        assert_eq!(keeper.epoch(), 1, "a choice moves the roster, so the reader forgets");
     }
 }

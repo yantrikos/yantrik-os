@@ -140,23 +140,24 @@ fn ocr_bin() -> PathBuf {
 
 /// Who is calling, as the memory's key, and whether the reader may remember for them at all:
 /// only a caller the shell proved has a memory of its own (a believed token, the companion, a
-/// Mind matched by pid). Read on the dispatch thread:
+/// Mind matched by pid, keyed by its attach key and pid). Read on the dispatch thread:
 /// nowhere else has the caller in scope.
 fn caller_now() -> (String, bool) {
     caller_of(crate::mind_identity::proved_now(), crate::mind_view::requester_now)
 }
 
-fn caller_of(identity: Option<(crate::mind_identity::Identity, bool)>, requester: impl FnOnce() -> crate::mind_view::Requester) -> (String, bool) {
+fn caller_of(identity: Option<(crate::mind_identity::Identity, Option<String>)>, requester: impl FnOnce() -> crate::mind_view::Requester) -> (String, bool) {
     use crate::mind_view::Requester;
-    if let Some((who, proved)) = identity {
-        // A Mind named only by its program's name is not told apart from another that uses
-        // the same word: it is keyed as itself, and remembers nothing.
-        return (who.key(), proved);
+    match identity {
+        // The key the shell proved: for a Mind, its attach key and pid, never its name.
+        Some((_, Some(key))) => return (key, true),
+        // A Mind named only by its program's name, or by a token not believed: not told apart
+        // from another, so it shares one space and keeps nothing.
+        Some((_, None)) => return ("unnamed-mind".to_string(), false),
+        None => {}
     }
     match requester() {
         Requester::Person => ("person".to_string(), true),
-        // Not told apart from any other Mind the shell cannot name: it shares nothing, so it
-        // keeps nothing.
         Requester::Mind(_) => ("unnamed-mind".to_string(), false),
     }
 }
@@ -337,13 +338,24 @@ mod tests {
         assert!(!unnamed.1, "an unbelieved token, or a mind with no name, remembers nothing");
         let sent = look_request(std::path::Path::new("/x.ppm"), "mind_view/unnamed-mind", unnamed.1);
         assert_eq!(sent["remember"], false);
-        let by_name = caller_of(Some((Identity::Mind("Hermes".into()), false)), || unreachable!("named"));
-        assert!(!by_name.1, "a name-only match is not proof of which Mind");
+        let by_name = caller_of(Some((Identity::Mind("Hermes".into()), None)), || unreachable!("named"));
+        assert_eq!(by_name, ("unnamed-mind".to_string(), false), "a name-only match is not proof of which Mind");
         assert_eq!(look_request(std::path::Path::new("/x.ppm"), &by_name.0, by_name.1)["remember"], false);
-        for named in [caller_of(Some((Identity::Mind("Hermes".into()), true)), || unreachable!("named")), caller_of(Some((Identity::Agent("a1".into()), true)), || unreachable!("named")), caller_of(Some((Identity::Companion, true)), || unreachable!("named")), caller_of(None, || Requester::Person)] {
+        let key = |k: &str| caller_of(Some((Identity::Mind("Hermes".into()), Some(k.into()))), || unreachable!("named"));
+        for named in [key("mind:hermes.2:7"), caller_of(Some((Identity::Agent("a1".into()), Some("agent:a1".into()))), || unreachable!("named")), caller_of(Some((Identity::Companion, Some("companion".into()))), || unreachable!("named")), caller_of(None, || Requester::Person)] {
             assert!(named.1, "{}", named.0);
             assert_eq!(look_request(std::path::Path::new("/x.ppm"), &named.0, named.1)["remember"], true);
         }
+    }
+
+    /// Two Minds that announced one name, attached under two keys, are two memories; and the
+    /// name is not what the memory is keyed by.
+    #[test]
+    fn two_minds_with_one_name_do_not_share_a_memory() {
+        use crate::mind_identity::Identity;
+        let who = |key: &str| caller_of(Some((Identity::Mind("Hermes Agent".into()), Some(key.into()))), || unreachable!("named")).0;
+        assert_ne!(who("mind:hermes:696"), who("mind:hermes.2:697"));
+        assert!(!who("mind:hermes:696").contains("Hermes"));
     }
 
     #[test]
@@ -366,6 +378,16 @@ mod tests {
         let checks: Vec<_> = body.match_indices("refuse_while_closed()?;").map(|(at, _)| at).collect();
         assert_eq!(checks.len(), 2, "{checks:?}");
         assert!(checks[0] < grab && grab < ask && ask < checks[1], "once before the capture, once after the answer");
+    }
+
+    /// A reader older than the shell ignores `remember: false`; the read is refused after the
+    /// answer and before its lines are used.
+    #[test]
+    fn a_read_refuses_a_reader_that_ignored_remember_false_before_using_its_lines() {
+        let source = include_str!("control_screen.rs");
+        let body = source.split("fn read(display").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("read");
+        let (ask, honoured, lines) = (body.find("reader::ask(").expect("ask"), body.find("honoured(remember, &read)?;").expect("honoured"), body.find("read[\"lines\"]").expect("lines"));
+        assert!(ask < honoured && honoured < lines, "honoured sits between the reader's answer and the use of its lines");
     }
 
     #[test]
