@@ -8,8 +8,6 @@
 //! Only what a person reads changes. Action ids, refusal codes and config keys are untouched:
 //! other programs depend on them.
 
-use crate::wire::step_words;
-
 /// What the assistant is called when the person has not named it.
 pub const DEFAULT_NAME: &str = "Yantrik";
 
@@ -47,31 +45,11 @@ pub fn action_phrase(id: &str) -> String {
     if let Some((_, said)) = TABLE.iter().find(|(known, _)| *known == id) {
         return (*said).to_string();
     }
-    match id.split_once('.') {
-        Some((app, action)) if !app.is_empty() && !action.is_empty() => {
-            let said = step_words::of_call("os_act", &id, &serde_json::Value::Null, "").asked();
-            let said = said.trim();
-            // "Using Foo" is the step table's own fallback and says nothing about the act.
-            if said.is_empty() || said.starts_with("Using ") {
-                FALLBACK_ACTION.to_string()
-            } else {
-                lower_first(said)
-            }
-        }
-        _ => FALLBACK_ACTION.to_string(),
-    }
+    FALLBACK_ACTION.to_string()
 }
 
 /// What an action that is in no table is called.
 pub const FALLBACK_ACTION: &str = "do something on this computer";
-
-fn lower_first(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) => c.to_lowercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
 
 /// One sentence for why a step was refused, whatever words the refusal arrived in. `reason` is the
 /// raw text; `doing` is the action's phrase ("open a web page"), or "" when it is not known.

@@ -1269,7 +1269,7 @@ pub fn unasked_during(entries: &[AuditEntry], since_unix: u64) -> usize {
 /// a sentence should not need a notification service.
 pub fn bypass_ended_body(ended: &BypassEnded) -> String {
     format!(
-        "The mind is back in {} mode. {} {}",
+        "The mind is back to \u{201c}{}\u{201d}. {} {}",
         ended.back_to.label(),
         ended.back_to.meaning(),
         unasked_phrase(ended.unasked),
@@ -2262,7 +2262,7 @@ mod mind_mode_tests {
 
         assert_eq!(
             cleared_sentence(&["terminal.run".to_string()], Mode::Ask),
-            "cleared a session rule when the mode went down to Ask: terminal.run"
+            "cleared a session rule when the mode went down to Ask me first: terminal.run"
         );
     }
 
@@ -3002,7 +3002,7 @@ mod mind_mode_tests {
         let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 });
         assert_eq!(
             none,
-            "The mind is back in Ask mode. It asks you before anything that could matter. \
+            "The mind is back to \u{201c}Ask me first\u{201d}. It asks you before anything that could matter. \
              Nothing ran without asking while bypass was on."
         );
 
@@ -3016,7 +3016,7 @@ mod mind_mode_tests {
         // The mode's own published sentence, so the notification and the menu can never
         // describe `auto` differently.
         assert!(many.contains(Mode::Auto.meaning()), "{many}");
-        assert!(many.starts_with("The mind is back in Auto mode."), "{many}");
+        assert!(many.starts_with("The mind is back to \u{201c}Do the small things\u{201d}."), "{many}");
 
         for count in [0usize, 1, 2, 50] {
             let body = bypass_ended_body(&BypassEnded { back_to: Mode::Plan, unasked: count });
