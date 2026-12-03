@@ -11,8 +11,8 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::flow::Sees;
 use crate::flow::Picture;
+use crate::flow::Sees;
 
 /// The name every picture file starts with, so the shell can tell its own from any other.
 pub const PREFIX: &str = "yantrik-y-";

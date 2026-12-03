@@ -433,7 +433,11 @@ mod tests {
         assert_eq!(Sees::of("state"), Sees::State);
         assert_eq!(Sees::of("title"), Sees::Title);
         assert_eq!(Sees::of("picture"), Sees::Title);
-        assert_eq!(Sees::of(""), Sees::Title, "before the shell says, the claim that says less");
+        assert_eq!(
+            Sees::of(""),
+            Sees::Title,
+            "before the shell says, the claim that says less"
+        );
         for sees in [Sees::State, Sees::Title] {
             // The bubble is 300 px wide at 12 px: the line is one that elides, not wraps, and a
             // long app name is cut by the elide, so only the fixed part is held short.

@@ -39,12 +39,18 @@ impl Reading {
 
 /// The reading for a window of `app`: the sources in order, `describe` being how a surface is
 /// asked (by the surface's name). Never fails: no source is the title.
-pub(crate) fn read_window(app: &str, describe: &dyn Fn(&str) -> Result<serde_json::Value, String>) -> Reading {
+pub(crate) fn read_window(
+    app: &str,
+    describe: &dyn Fn(&str) -> Result<serde_json::Value, String>,
+) -> Reading {
     // Seam: live eyesight (#1256) is tried here, after the surface, when it exists.
     from_surface(app, describe).unwrap_or(Reading::TitleOnly)
 }
 
-fn from_surface(app: &str, describe: &dyn Fn(&str) -> Result<serde_json::Value, String>) -> Option<Reading> {
+fn from_surface(
+    app: &str,
+    describe: &dyn Fn(&str) -> Result<serde_json::Value, String>,
+) -> Option<Reading> {
     let surface = crate::control_approvals::surface_for(app)?;
     let reply = describe(&surface).ok()?;
     shape(&reply)
@@ -52,7 +58,8 @@ fn from_surface(app: &str, describe: &dyn Fn(&str) -> Result<serde_json::Value, 
 
 /// A describe's headline and state as a reading, or `None` when it holds neither.
 pub(crate) fn shape(reply: &serde_json::Value) -> Option<Reading> {
-    let headline = crate::control_ask_window::plain(reply["summary"].as_str().unwrap_or(""), MOST_HEADLINE);
+    let headline =
+        crate::control_ask_window::plain(reply["summary"].as_str().unwrap_or(""), MOST_HEADLINE);
     let state = match &reply["state"] {
         serde_json::Value::Null => String::new(),
         serde_json::Value::Object(o) if o.is_empty() => String::new(),
@@ -62,7 +69,10 @@ pub(crate) fn shape(reply: &serde_json::Value) -> Option<Reading> {
     if headline.is_empty() && state.is_empty() {
         return None;
     }
-    Some(Reading::Surface { headline, state: cap(&state, MOST_STATE) })
+    Some(Reading::Surface {
+        headline,
+        state: cap(&state, MOST_STATE),
+    })
 }
 
 /// `text` cut to at most `most` bytes at a line boundary (a character boundary when one line is
@@ -88,7 +98,8 @@ pub(crate) fn defang(text: &str) -> String {
 /// The live describe: the surface's own socket, one call, [`DESCRIBE_WITHIN`].
 pub(crate) fn describe_live(surface: &str) -> Result<serde_json::Value, String> {
     let dir = yantrik_ipc_transport::server::socket_dir();
-    let address = crate::control_approvals::surface_address(&dir, surface).ok_or("the app is not answering")?;
+    let address = crate::control_approvals::surface_address(&dir, surface)
+        .ok_or("the app is not answering")?;
     yantrik_ipc_transport::SyncRpcClient::new(&address)
         .with_timeout(DESCRIBE_WITHIN)
         .call("app.describe", serde_json::json!({}))
