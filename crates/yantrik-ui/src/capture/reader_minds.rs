@@ -15,10 +15,10 @@ use yantrik_harness::Entry;
 
 use super::reader::{self, Keeper};
 
-/// Which Minds are attached, by id and name, and which answers: what a name in the memory can
+/// Which Minds are attached, by id, name and process, and which answers: what a name in the memory can
 /// have stood for. Not what they say about themselves (their detail line changes with the
 /// model).
-type Roster = Vec<(String, String, bool)>;
+type Roster = Vec<(String, String, Option<u32>, bool)>;
 
 /// The roster as the last list left it.
 struct Minds {
@@ -35,7 +35,7 @@ impl Minds {
     fn note(&self, now: &[Entry], keeper: &Keeper) {
         let mut now: Roster = now
             .iter()
-            .map(|e| (e.id.clone(), e.name.clone(), e.active))
+            .map(|e| (e.id.clone(), e.name.clone(), e.pid, e.active))
             .collect();
         now.sort();
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
@@ -113,5 +113,9 @@ mod tests {
             3,
             "one attached under a name a detached one had"
         );
+        let mut restarted = renamed.clone();
+        restarted[0].pid = Some(4242);
+        minds.note(&restarted, &keeper);
+        assert_eq!(keeper.epoch(), 4, "the same id and name, in another process");
     }
 }

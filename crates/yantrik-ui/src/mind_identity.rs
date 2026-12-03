@@ -36,16 +36,24 @@ impl Identity {
 
 /// [`mind_id_now`] before it is spelled.
 pub fn identity_now() -> Option<Identity> {
+    proved_now().map(|(who, _)| who)
+}
+
+/// [`identity_now`], and whether the shell proved it: an agent whose token it believed, the
+/// companion, or a Mind matched by the pid of its process. A Mind matched only by the name of
+/// its program (or its scope) is a guess at which Mind: not proved.
+pub fn proved_now() -> Option<(Identity, bool)> {
     if let Some(agent) = crate::control_agent_terminal::calling_agent() {
-        return agent.ok().map(|id| Identity::Agent(id.0));
+        return agent.ok().map(|id| (Identity::Agent(id.0), true));
     }
     let caller = yantrik_app_runtime::control::caller();
     let pid = caller.as_ref().and_then(|c| u32::try_from(c.pid).ok()).filter(|p| *p > 0)?;
     if pid == std::process::id() {
-        return Some(Identity::Companion);
+        return Some((Identity::Companion, true));
     }
-    match crate::caller_identity::resolve(pid as i32).attached_mind {
-        Some(name) => Some(Identity::Mind(name)),
-        None => crate::mind_view_launched::named_by_scope(pid),
+    let who = crate::caller_identity::resolve(pid as i32);
+    match who.attached_mind {
+        Some(name) => Some((Identity::Mind(name), who.attached_by_pid)),
+        None => crate::mind_view_launched::named_by_scope(pid).map(|i| (i, false)),
     }
 }

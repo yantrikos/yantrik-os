@@ -319,6 +319,7 @@ fn a_line_past_the_bound_never_reaches_a_read() {
 /// rest wait in the reader's own pipe until a read takes them.
 #[test]
 fn what_nobody_takes_is_not_held_beyond_a_few_lines() {
+    assert!(WAITING_LINES <= 16, "a few lines, not a queue");
     let (tx, rx) = waiting();
     let talking = std::thread::spawn(move || forward(std::io::Cursor::new("stray\n".repeat(1_000)), &tx));
     std::thread::sleep(Duration::from_millis(200));

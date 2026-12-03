@@ -139,16 +139,19 @@ fn ocr_bin() -> PathBuf {
 }
 
 /// Who is calling, as the memory's key, and whether the reader may remember for them at all:
-/// only a caller the shell can name has a memory of its own. Read on the dispatch thread:
+/// only a caller the shell proved has a memory of its own (a believed token, the companion, a
+/// Mind matched by pid). Read on the dispatch thread:
 /// nowhere else has the caller in scope.
 fn caller_now() -> (String, bool) {
-    caller_of(crate::mind_identity::identity_now(), crate::mind_view::requester_now)
+    caller_of(crate::mind_identity::proved_now(), crate::mind_view::requester_now)
 }
 
-fn caller_of(identity: Option<crate::mind_identity::Identity>, requester: impl FnOnce() -> crate::mind_view::Requester) -> (String, bool) {
+fn caller_of(identity: Option<(crate::mind_identity::Identity, bool)>, requester: impl FnOnce() -> crate::mind_view::Requester) -> (String, bool) {
     use crate::mind_view::Requester;
-    if let Some(who) = identity {
-        return (who.key(), true);
+    if let Some((who, proved)) = identity {
+        // A Mind named only by its program's name is not told apart from another that uses
+        // the same word: it is keyed as itself, and remembers nothing.
+        return (who.key(), proved);
     }
     match requester() {
         Requester::Person => ("person".to_string(), true),
@@ -171,6 +174,17 @@ fn refuse_while_closed() -> Result<(), String> {
     }
     if crate::session_lock::is_locked() {
         return Err("the screen is locked: nothing is read".to_string());
+    }
+    Ok(())
+}
+
+/// A read sent with `"remember": false` must come back having remembered nothing and taken
+/// nothing from memory. A reader older than the shell ignores the flag: that read is refused
+/// rather than let out of a memory the caller should not have.
+fn honoured(remember: bool, answer: &serde_json::Value) -> Result<(), String> {
+    let cost = &answer["cost"];
+    if !remember && (cost["remembered"].as_u64().unwrap_or(0) > 0 || cost["unchanged"] == true) {
+        return Err("the text reader remembered for a caller it should not have: nothing was read".to_string());
     }
     Ok(())
 }
@@ -199,6 +213,7 @@ fn read(display: Display, region: Option<String>, space: String, remember: bool,
     let request = look_request(&capture.0, &space, remember);
     let mut read = reader::ask(&bin, &request, READ_LIMIT, epoch)?;
     refuse_while_closed()?;
+    honoured(remember, &read)?;
     let lines = read["lines"].as_array().cloned().unwrap_or_default();
     let clipped = lines.len() > MAX_LINES || read["clipped"] == true;
     read["lines"] = serde_json::Value::Array(lines.into_iter().take(MAX_LINES).collect());
@@ -322,9 +337,22 @@ mod tests {
         assert!(!unnamed.1, "an unbelieved token, or a mind with no name, remembers nothing");
         let sent = look_request(std::path::Path::new("/x.ppm"), "mind_view/unnamed-mind", unnamed.1);
         assert_eq!(sent["remember"], false);
-        for named in [caller_of(Some(Identity::Mind("Hermes".into())), || unreachable!("named")), caller_of(Some(Identity::Agent("a1".into())), || unreachable!("named")), caller_of(Some(Identity::Companion), || unreachable!("named")), caller_of(None, || Requester::Person)] {
+        let by_name = caller_of(Some((Identity::Mind("Hermes".into()), false)), || unreachable!("named"));
+        assert!(!by_name.1, "a name-only match is not proof of which Mind");
+        assert_eq!(look_request(std::path::Path::new("/x.ppm"), &by_name.0, by_name.1)["remember"], false);
+        for named in [caller_of(Some((Identity::Mind("Hermes".into()), true)), || unreachable!("named")), caller_of(Some((Identity::Agent("a1".into()), true)), || unreachable!("named")), caller_of(Some((Identity::Companion, true)), || unreachable!("named")), caller_of(None, || Requester::Person)] {
             assert!(named.1, "{}", named.0);
             assert_eq!(look_request(std::path::Path::new("/x.ppm"), &named.0, named.1)["remember"], true);
+        }
+    }
+
+    #[test]
+    fn a_reader_that_ignores_remember_false_is_not_believed() {
+        let forgetful = serde_json::json!({ "cost": { "remembered": 0, "unchanged": false } });
+        assert!(honoured(false, &forgetful).is_ok());
+        for leaked in [serde_json::json!({ "cost": { "remembered": 3, "unchanged": false } }), serde_json::json!({ "cost": { "remembered": 0, "unchanged": true } })] {
+            assert!(honoured(false, &leaked).is_err());
+            assert!(honoured(true, &leaked).is_ok(), "a caller with memory is told what it remembered");
         }
     }
 
