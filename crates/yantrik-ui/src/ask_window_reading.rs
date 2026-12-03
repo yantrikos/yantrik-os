@@ -51,9 +51,18 @@ fn from_surface(
     app: &str,
     describe: &dyn Fn(&str) -> Result<serde_json::Value, String>,
 ) -> Option<Reading> {
-    let surface = crate::control_approvals::surface_for(app)?;
+    let surface = surface_name(app)?;
     let reply = describe(&surface).ok()?;
     shape(&reply)
+}
+
+/// The surface a window's app answers on: the shell's own resolution against what is installed,
+/// then against the entries compiled into this build (our apps' names whatever is installed).
+pub(crate) fn surface_name(app: &str) -> Option<String> {
+    crate::control_approvals::surface_for(app).or_else(|| {
+        let key = app.trim().to_lowercase();
+        crate::wire::dock::surface_for(&key, &crate::surfaces::shipped())
+    })
 }
 
 /// A describe's headline and state as a reading, or `None` when it holds neither.
@@ -107,5 +116,5 @@ pub(crate) fn describe_live(surface: &str) -> Result<serde_json::Value, String> 
 }
 
 #[cfg(test)]
-#[path = "control_ask_window_read_tests.rs"]
+#[path = "ask_window_reading_tests.rs"]
 mod tests;

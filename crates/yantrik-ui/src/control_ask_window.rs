@@ -48,7 +48,7 @@ use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
 use yantrik_ipc_transport::server::PeerCred;
 
 use crate::bridge::{AskError, CompanionHandle};
-use crate::control_ask_window_read::{defang, describe_live, read_window, Reading};
+use crate::ask_window_reading::{defang, describe_live, read_window, Reading};
 
 const PROGRAM: &str = "yantrik-y";
 const ASK: &str = "ask_about_window";

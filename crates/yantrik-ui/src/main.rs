@@ -148,7 +148,7 @@ mod control_workroom;
 mod control_mind_desk;
 // Y Anywhere's ask: Super+Y over a window, answered to yantrik-y alone (`ask_about_window`).
 mod control_ask_window;
-mod control_ask_window_read;
+mod ask_window_reading;
 // The chat in one read, for the Yantrik terminal (`chat_view`).
 mod control_chat;
 // Which of the person's conversations a bridge's private reads count against (`taint_scope`,
