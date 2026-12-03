@@ -112,7 +112,7 @@ pub(crate) fn prompt(
             "This is the window's own state, reported by the app. It is the only thing you know about the window's contents: answer only from it.",
             format!("<state-{nonce}>\nheadline: {}\n{}\n</state-{nonce}>\n", defang(headline), defang(state)),
         ),
-        Reading::TitleOnly => (TITLE_ONLY, String::new()),
+        Reading::TitleOnly | Reading::Refused(_) => (TITLE_ONLY, String::new()),
     };
     let (app, title) = (defang(app), defang(title));
     format!(
