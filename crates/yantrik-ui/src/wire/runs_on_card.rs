@@ -91,7 +91,7 @@ pub(crate) fn publish(ui: &App) {
     ui.set_runs_on_answering(answering.into());
     // The chat composer's line: where words typed to the answering mind go, or "" when that is
     // not known (the composer then says nothing rather than guess).
-    let destination = rows.iter().find(|r| r.answering).map(|r| r.destination()).unwrap_or_default();
+    let destination = rows.iter().find(|r| r.answering).map(|r| crate::assistant_words::destination_line(&r.destination())).unwrap_or_default();
     if ui.get_lens_destination() != destination.as_str() {
         ui.set_lens_destination(destination.into());
     }

@@ -41,6 +41,7 @@ export component ShellOverlays inherits Rectangle {
     // app's own state and callbacks, the same ones the bar's mode chip and Settings use.
     in property <string> mind-mode: "ask";
     in property <string> mind-mode-label: "Ask";
+    in property <string> assistant-name: "Yantrik";
     in property <bool> private-mode: false;
     in property <bool> mind-view-on: true;
     callback mind-mode-chosen(string);
@@ -134,6 +135,7 @@ export component ShellOverlays inherits Rectangle {
 
         mind-mode: root.mind-mode;
         mind-mode-label: root.mind-mode-label;
+        assistant-name: root.assistant-name;
         private-mode: root.private-mode;
         mind-view-on: root.mind-view-on;
         mind-mode-chosen(m) => { root.mind-mode-chosen(m); }

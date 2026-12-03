@@ -1301,7 +1301,7 @@ fn denied_recently(record: &Record, now: Instant) -> bool {
 
 /// The line that stays in the conversation after the card is gone.
 fn record_line(record: &Record, status: Status) -> String {
-    let what = format!("{}.{}", record.app, record.action);
+    let what = crate::assistant_words::action_phrase(&format!("{}.{}", record.app, record.action));
     let allowed = if record.session { "Allowed for this session" } else { "Allowed once" };
     match status {
         Status::Pending => String::new(),
@@ -1314,7 +1314,7 @@ fn record_line(record: &Record, status: Status) -> String {
         Status::Expired if record.withdrawn => {
             format!("Withdrawn: {what} — {} (the agent that asked was stopped or is gone)", record.decided_at)
         }
-        Status::Expired => format!("Not answered: {what} — asked {}", record.created_at),
+        Status::Expired => crate::assistant_words::unanswered_line(&record.app, &record.action, &record.created_at),
     }
 }
 
@@ -2434,7 +2434,7 @@ mod approvals_tests {
         store.grant_for_session(&id, now, "12:03").expect("a person pressed the third button");
 
         let card = store.cards(now).into_iter().find(|c| c.id == id).unwrap();
-        assert_eq!(card.record, "Allowed for this session: calendar.delete_event — 12:03");
+        assert_eq!(card.record, "Allowed for this session: delete an event from your calendar — 12:03");
         // The card carries which it was, for the resolved line's "(this session)" (review of
         // #580), and a one-off does not.
         assert!(card.session, "a session grant is marked as one");
@@ -2460,13 +2460,13 @@ mod approvals_tests {
         let id = ask(&mut store, now);
         store.grant(&id, now, "12:03").unwrap();
         let record = store.cards(now).into_iter().find(|c| c.id == id).unwrap().record;
-        assert_eq!(record, "Allowed once: calendar.delete_event — 12:03");
+        assert_eq!(record, "Allowed once: delete an event from your calendar — 12:03");
 
         let mut store = Store::new();
         let id = ask(&mut store, now);
         store.deny(&id, now, "12:05").unwrap();
         let record = store.cards(now).into_iter().find(|c| c.id == id).unwrap().record;
-        assert_eq!(record, "Denied: calendar.delete_event — 12:05");
+        assert_eq!(record, "Denied: delete an event from your calendar — 12:05");
     }
 
     fn for_agent(agent: &str) -> Verified {
@@ -2505,7 +2505,7 @@ mod approvals_tests {
         store.grant(&pi.id, now, "12:04").unwrap();
         assert_eq!(store.status(&ds.id, now), Some(Status::Pending), "one agent's Allow answers only its own request");
         // What each agent's pane is told: allowed, with the line the Lens shows; the other still waiting.
-        assert_eq!(store.outcome(&pi.id, now), Some((Outcome::Allowed, "Allowed once: shell.agent_run — 12:04".into())));
+        assert_eq!(store.outcome(&pi.id, now), Some((Outcome::Allowed, "Allowed once: start a helper — 12:04".into())));
         assert_eq!(store.outcome(&ds.id, now), None);
         store.consume(&pi.id, "shell", "agent_run", &serde_json::json!({"command": "rm -rf build"}), now).unwrap();
         assert_eq!(store.outcome(&pi.id, now).map(|o| o.0), Some(Outcome::Allowed), "spent, it is still what the person said");
@@ -2532,7 +2532,7 @@ mod approvals_tests {
             .unwrap_err();
         assert!(err.contains("expired"), "{err}");
         let record = store.cards(now).into_iter().find(|c| c.id == pi).unwrap().record;
-        assert!(record.starts_with("Withdrawn: shell.agent_run — 12:04"), "{record}");
+        assert!(record.starts_with("Withdrawn: start a helper — 12:04"), "{record}");
         assert_eq!(store.outcome(&pi, now), Some((Outcome::Withdrawn, record)));
         assert_eq!(store.status(&ds, now), Some(Status::Pending), "another agent's card stays up");
     }

@@ -28,6 +28,8 @@ export component ChatMessage inherits Rectangle {
     in property <string> mind-name;
     // True when the previous message was from someone else (or there was none).
     in property <bool> group-start: true;
+    // The model behind a reply is a detail, not part of its name: shown only once asked for.
+    property <bool> show-details: false;
     // This reply's timeline while it arrives (wire/lens_timeline.rs), above the words. Empty for
     // every other message; a reply that has ended carries its own, folded, in its blocks.
     in property <[ContentBlock]> live: [];
@@ -149,11 +151,22 @@ export component ChatMessage inherits Rectangle {
                 if root.group-start : Text {
                     text: root.is-desktop ? "From the desktop"
                         : (root.data.mind != "" ? root.data.mind : root.mind-name)
-                          + (root.data.model != "" ? " · " + root.data.model : "");
+                          + (root.show-details && root.data.model != "" ? " · " + root.data.model : "");
                     color: Theme.chat-text-2;
                     font-size: Theme.fs-body;
                     font-weight: 600;
                     // Under the name, before the first line of the reply.
+                }
+                if root.group-start && !root.is-desktop && root.data.model != "" : Text {
+                    text: root.show-details ? "Hide details" : "Details";
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.show-details = !root.show-details; }
+                    }
                 }
                 if root.group-start : Rectangle { height: Theme.sp-1; }
 

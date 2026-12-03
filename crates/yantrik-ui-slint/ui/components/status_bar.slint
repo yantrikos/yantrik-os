@@ -68,6 +68,7 @@ export component StatusBar inherits Rectangle {
     // countdown during either bypass. See components/mind_mode_menu.slint.
     in property <string> mind-mode: "ask";
     in property <string> mind-mode-label: "Ask";
+    in property <string> assistant-name: "Yantrik";
     in property <bool> private-mode: false;
     callback mind-mode-clicked();
 
@@ -194,6 +195,7 @@ export component StatusBar inherits Rectangle {
             ModeChip {
                 mode: root.mind-mode;
                 mode-label: root.mind-mode-label;
+                assistant-name: root.assistant-name;
                 private-mode: root.private-mode;
                 clicked => { root.mind-mode-clicked(); }
             }

@@ -227,7 +227,7 @@ export component MindModeMenu inherits Rectangle {
             // the paragraph (178…274); every duration starts below it. See the y-table in
             // design/mind-modes-2026-09-21.md.
             ModeRow {
-                label: "Bypass";
+                label: "Don't ask for a while";
                 means: "Asks before what can't be undone; commands once.";
                 selected: root.bypass-kind == "bypass";
                 danger: true;
@@ -295,13 +295,13 @@ export component MindModeMenu inherits Rectangle {
                 spacing: Theme.sp-1;
 
                 ModeRow {
-                    label: "Plan";
-                    means: "Look, don't touch. It reads; changes nothing.";
+                    label: "Look only";
+                    means: "Reads, doesn't change anything.";
                     selected: root.mode == "plan";
                     chosen => { root.mode-chosen("plan"); }
                 }
                 ModeRow {
-                    label: "Ask";
+                    label: "Ask me first";
                     means: "It asks you before anything that could matter.";
                     selected: root.mode == "ask";
                     chosen => { root.mode-chosen("ask"); }
@@ -314,8 +314,8 @@ export component MindModeMenu inherits Rectangle {
                 // anything an app says cannot be undone. Do not soften this line to match a
                 // narrower table; change the table.
                 ModeRow {
-                    label: "Auto";
-                    means: "Gets on with it. Destructive ones still ask.";
+                    label: "Do the small things";
+                    means: "Asks before anything that can't be undone.";
                     selected: root.mode == "auto";
                     chosen => { root.mode-chosen("auto"); }
                 }
@@ -323,8 +323,8 @@ export component MindModeMenu inherits Rectangle {
                 // apart. While either runs, the row carries the chip's own words ("Full bypass
                 // 43m").
                 ModeRow {
-                    label: root.in-bypass ? root.mode-label : "Bypass";
-                    means: "It stops asking, for a while. Time-boxed, and it says so.";
+                    label: root.in-bypass ? root.mode-label : "Don't ask for a while";
+                    means: "For a set time. Destructive actions still ask.";
                     selected: root.in-bypass;
                     danger: true;
                     // Straight into the confirmation, never into the mode — and always on the
