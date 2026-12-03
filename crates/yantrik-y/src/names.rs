@@ -133,6 +133,7 @@ mod tests {
             width: 10,
             height: 10,
             private,
+            pid: 0,
         }
     }
 

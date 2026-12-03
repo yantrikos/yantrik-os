@@ -12,6 +12,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::flow::Picture;
+use crate::flow::Sees;
 
 /// The name every picture file starts with, so the shell can tell its own from any other.
 pub const PREFIX: &str = "yantrik-y-";
@@ -227,9 +228,11 @@ pub fn ask_args(
     title: &str,
     picture: Option<(&Path, &str)>,
     gesture: crate::flow::Gesture,
+    pid: i32,
 ) -> serde_json::Value {
     serde_json::json!({
         "gesture": gesture.as_arg(),
+        "pid": pid,
         "question": clip(question, MOST_QUESTION),
         "app": clip(app, 200),
         "title": clip(title, MOST_TITLE),
@@ -249,23 +252,25 @@ fn act(action: &str, args: serde_json::Value) -> Result<serde_json::Value, Strin
         .map_err(|e| e.message)
 }
 
-/// Ask. Answers the turn's id.
+/// Ask. Answers the turn's id and what the shell read of the window (`state` or `title`).
 pub fn ask(
     question: &str,
     app: &str,
     title: &str,
     picture: Option<(&Path, &str)>,
     gesture: crate::flow::Gesture,
-) -> Result<String, String> {
+    pid: i32,
+) -> Result<(String, Sees), String> {
     let reply = act(
         "ask_about_window",
-        ask_args(question, app, title, picture, gesture),
+        ask_args(question, app, title, picture, gesture, pid),
     )?;
     let r = reply.get("result").unwrap_or(&reply);
-    r["turn"]
+    let turn = r["turn"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| "the shell gave no turn".to_string())
+        .ok_or_else(|| "the shell gave no turn".to_string())?;
+    Ok((turn, Sees::of(r["sees"].as_str().unwrap_or(""))))
 }
 
 /// The arguments of `ask_about_window_open_link`: the address as the answer wrote it. The shell
@@ -407,18 +412,23 @@ mod tests {
             &"t".repeat(900),
             Some((Path::new("/run/user/1/yantrik-y-1.png"), "ab12")),
             Gesture::Drag,
+            4242,
         );
         assert_eq!(args["gesture"], "drag");
+        assert_eq!(
+            args["pid"], 4242,
+            "the window's client pid goes to the shell"
+        );
         assert_eq!(args["question"].as_str().unwrap().len(), MOST_QUESTION);
         assert_eq!(args["title"].as_str().unwrap().len(), MOST_TITLE);
         assert_eq!(args["picture"], "/run/user/1/yantrik-y-1.png");
         assert_eq!(args["picture_sha256"], "ab12");
         assert_eq!(
-            ask_args("q", "a", "t", None, Gesture::SuperY)["picture"],
+            ask_args("q", "a", "t", None, Gesture::SuperY, 0)["picture"],
             ""
         );
         assert_eq!(
-            ask_args("q", "a", "t", None, Gesture::SuperY)["picture_sha256"],
+            ask_args("q", "a", "t", None, Gesture::SuperY, 0)["picture_sha256"],
             ""
         );
     }

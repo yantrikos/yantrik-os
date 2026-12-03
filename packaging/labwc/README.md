@@ -12,7 +12,7 @@ Debian's labwc 0.8.3-1 with two patches:
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik9_amd64.deb` (`REVISION` in the script, now 9; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik10_amd64.deb` (`REVISION` in the script, now 10; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
@@ -130,6 +130,27 @@ Rounds 2 to 4 above used `press` on the virtual pointer to hold the button; with
 ### Locator, 1yantrik9: the refused event has its own rate limit (#1483)
 
 The `refused` event keeps its own once-a-second timestamp (`refused_ms` in the locator), apart from the log line's, which the menu, mousebind and window-rule refusals share. Before, a menu or mousebind refusal in the second before a virtual Super+Y used up the shared slot and the event was not sent. No new libwayland or wlroots call is used. The patch applies to labwc 0.8.3 after the switcher patch.
+
+### Locator, 1yantrik10: the client event (#1498)
+
+Version 3 adds `client(id, pid)`, sent just before the `window` event that names the same id, to a client that bound version 3. It is the **last** event of the interface: opcodes are positional, so a v1 or v2 client and a v3 compositor (or the reverse) keep reading `none`, `picture`, `capture_failed`, `armed` and `refused` as before. `yantrik-y` pins those opcodes in a test (`locator::tests`). The revision is raised so that apt replaces 1yantrik9 on updated machines; without it the new `yantrik-y` would meet a v2 compositor and every window would read as pid 0 (title only).
+
+What `pid` is, from `wl_client_get_credentials` on the window's surface client:
+
+- an XDG window: the pid of the process that connected;
+- an XWayland (X11) window: wlroots makes Xwayland's `wl_client` from a socket pair made in the compositor, so the pid is the compositor's own, not the program's. Nothing on a Yantrik surface has labwc's pid, so it matches nothing and the ask is title-only;
+- a client labwc launched itself on `WAYLAND_SOCKET` (`launch-client.c`, `yantrik-y` itself): the compositor's pid as well;
+- a view with no surface: 0.
+
+To check on the VM (not run where this was written; labwc was not built):
+
+1. `build-deb.sh` in Debian 13 compiles with no new warnings, and apt upgrades over 1yantrik9.
+2. With `WAYLAND_DEBUG=1`, a v3 `yantrik-y` gets `client` right before `window`, same id. The v2 `yantrik-y` from `main` still handles `armed`, `none`, `refused` and `picture`. The new `yantrik-y` on a 1yantrik9 labwc still works, with pid 0 giving title-only.
+3. XDG Calendar: the pid equals `pidof yantrik-calendar`, and the bubble says "Reading Calendar's own state".
+4. **X11 window gives TitleOnly**: `xterm -class yantrik-calendar` with Calendar running. Record the pid (expected: labwc's); the answer is title-only.
+5. A layer-shell panel under a drag: `none`. `yantrik-y`'s own surfaces: labwc's pid.
+6. `foot --app-id yantrik-calendar` with Calendar running: title-only. `foot --app-id Yantrik-Email` (and `email`, `yantrik`, `shell`): title-only, no `app.describe` in the app logs. A program that rebinds `app-calendar.sock`: title-only.
+7. A `SIGSTOP`ped Calendar: title-only within 2 s. A never-accepting `foo.sock` with a window of app id `foo`: the ask returns and the thread count of `yantrik-ui` stays flat over 20 asks.
 
 ## Not done yet
 

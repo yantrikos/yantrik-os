@@ -30,6 +30,8 @@ pub mod unattended;
 mod asked_tests;
 #[cfg(test)]
 mod stopped_tests;
+#[cfg(test)]
+mod closed_turn_tests;
 pub mod config;
 pub mod config_file;
 mod research;

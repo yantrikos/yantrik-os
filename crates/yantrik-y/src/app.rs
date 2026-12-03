@@ -49,22 +49,13 @@ impl App {
                 );
                 steps
             }
+            // Version 3: the window's client, sent just before the `window` for the same id.
+            zl::Event::Client { id, pid } => {
+                self.client_pid = (id, pid);
+                return;
+            }
             zl::Event::Refused { reason } => {
-                // Version 2: Super+Y was refused. It names no window; say so in one line.
-                info(format_args!("locate: refused, reason {reason:?}"));
-                let virtual_keyboard =
-                    matches!(reason, WEnum::Value(zl::RefusalReason::VirtualKeyboard));
-                let busy = self.drag.alive() || self.landing.is_some();
-                match refusal::decide(virtual_keyboard, busy) {
-                    refusal::Refusal::Say(line) => self.show_line(line),
-                    refusal::Refusal::After(line) => {
-                        info(format_args!(
-                            "locate: refused during a drag or landing, its line comes after"
-                        ));
-                        self.pending_line = Some(line);
-                    }
-                    refusal::Refusal::Nothing => {}
-                }
+                self.on_refused(reason);
                 return;
             }
             zl::Event::Window {
@@ -84,6 +75,8 @@ impl App {
                 };
                 // An unknown bit is not "not private": anything but zero is held back.
                 let private = raw != 0;
+                let (known, told) = self.client_pid;
+                let pid = if known == id { told } else { 0 };
                 let located = Located {
                     id,
                     app: app_id,
@@ -93,22 +86,15 @@ impl App {
                     width,
                     height,
                     private,
+                    pid,
+                };
+                let label = match located.app.as_str() {
+                    "" => "(none: no app id)",
+                    app => app,
                 };
                 info(format_args!(
-                    "locate: window {id} app={} {}x{} private={}{}",
-                    if located.app.is_empty() {
-                        "(none)"
-                    } else {
-                        &located.app
-                    },
-                    located.width,
-                    located.height,
-                    private || located.app.is_empty(),
-                    if located.app.is_empty() {
-                        " (no app id)"
-                    } else {
-                        ""
-                    }
+                    "locate: window {id} app={label} {width}x{height} private={}",
+                    private || located.app.is_empty()
                 ));
                 if serial & drag::SERIAL_BIT != 0 {
                     // The answer to an `at` of the drag, not to a press of the key.
@@ -293,6 +279,7 @@ impl App {
             fit: answer::Fit::new(size, (x, y)),
             note: FIRST_NOTE.into(),
             busy: false,
+            sees: flow::Sees::Title,
             chips,
         });
         // The input takes the keys from the first one: the window is active, no modifier is held.
@@ -357,7 +344,7 @@ impl App {
             return;
         };
         let v = &self.bubble_view;
-        v.set_scope(flow::scope_line(&b.name).into());
+        v.set_scope(flow::scope_line(&b.name, b.sees).into());
         v.set_suggestions(ModelRc::new(VecModel::from(
             b.chips
                 .iter()
@@ -396,6 +383,7 @@ impl App {
         b.answer.clear();
         b.note.clear();
         b.busy = true;
+        b.sees = flow::Sees::Title;
         ask::start(
             ask::Ask {
                 generation,
@@ -404,6 +392,7 @@ impl App {
                 title: b.located.title.clone(),
                 picture: b.picture.clone(),
                 gesture: b.gesture,
+                pid: b.located.pid,
                 dir,
             },
             self.wanted.clone(),
@@ -425,6 +414,7 @@ impl App {
                 b.note = r.note;
                 b.busy = !r.done;
             }
+            ask::Msg::Sees(g, sees) if g == current => b.sees = sees,
             ask::Msg::Failed(g, why) if g == current => {
                 debug(format_args!("ask failed: {why}"));
                 b.busy = false;
