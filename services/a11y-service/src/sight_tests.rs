@@ -100,12 +100,12 @@ fn no_counter_a_reader_can_see_counts_signals() {
 #[test]
 fn an_event_with_text_in_it_says_no_more_than_the_step() {
     let text = Kind::ContentChanged { window: Some("w1".into()), app: "gedit".into(), what: vec!["text"] };
-    assert_eq!(stamp(&text, 1_700_000_123_456), 1_700_000_122_000, "the 2 s step it fell in");
+    assert_eq!(stamp(&text, 1_700_000_123_456, false), 1_700_000_122_000, "the 2 s step it fell in");
     let merged = Kind::ContentChanged { window: Some("w1".into()), app: "gedit".into(), what: vec!["text", "children"] };
-    assert_eq!(stamp(&merged, 1_700_000_123_456), 1_700_000_122_000, "and the same when the event says more");
+    assert_eq!(stamp(&merged, 1_700_000_123_456, false), 1_700_000_122_000, "and the same when the event says more");
     let children = Kind::ContentChanged { window: Some("w1".into()), app: "gedit".into(), what: vec!["children", "name"] };
-    assert_eq!(stamp(&children, 1_700_000_123_456), 1_700_000_123_456, "a change with no text in it keeps its time");
-    assert_eq!(stamp(&Kind::Gap, 1_700_000_123_456), 1_700_000_123_456);
+    assert_eq!(stamp(&children, 1_700_000_123_456, false), 1_700_000_123_456, "a change with no text in it keeps its time");
+    assert_eq!(stamp(&Kind::Gap, 1_700_000_123_456, false), 1_700_000_123_456);
 
     let sight = Sight::idle();
     let handles = handles::Shared::default();
@@ -169,4 +169,20 @@ fn a_change_of_completeness_is_stamped_to_the_text_step() {
     sight.record(&handles::Shared::default(), false, vec![Kind::CompletenessChanged { complete: true }]);
     let at = sight.since(0, Duration::ZERO)["events"][0]["at_ms"].as_u64().unwrap_or(1);
     assert_eq!(at % TEXT_COALESCE.as_millis() as u64, 0);
+}
+
+/// #1257 round 8, R6a-c: the end of a private time tells a `gap` and that the model is not whole.
+/// The second is stamped to a 2 s step, and the start of a step can fall before the private time
+/// began: it would then be an event dated inside it. Told with a gap, it is dated as the gap is.
+#[test]
+fn a_completeness_change_told_with_a_gap_is_not_dated_before_it() {
+    let step = TEXT_COALESCE.as_millis() as u64;
+    let kind = Kind::CompletenessChanged { complete: false };
+    assert_eq!(stamp(&kind, 2 * step + 1_999, true), 2 * step + 1_999, "with a gap: when it is told");
+    assert_eq!(stamp(&kind, 2 * step + 1_999, false), 2 * step, "alone: the step it is in");
+    let sight = Sight::idle();
+    let handles = handles::Shared::default();
+    sight.record(&handles, false, vec![Kind::Gap, kind]);
+    let page = sight.since(0, Duration::ZERO);
+    assert_eq!(page["events"][0]["at_ms"], page["events"][1]["at_ms"], "one moment: the gap's");
 }

@@ -8,7 +8,7 @@ mode or settings, and nothing acts on a window that is not the demo's.
 
 - `run-scratch.sh`: starts the scratch service, runs the bench, stops everything it started.
 - `sight-bench.py`: the timing report, and the gate (`--gate`).
-- `sight-gate.py`: the checks of the gate.
+- `sight-gate.py`: the gate's harness and its first checks; `gate_private.py` (private time), `gate_stranger.py` (strangers and stopped applications) and `gate_common.py` (what they share). Optional, so H26 measures something: `foot` and a file manager (nautilus, thunar, pcmanfm, nemo) are started by pid with a scratch home; if neither is on the accessibility bus H26 prints SKIP. `wlrctl` makes the demo's window the active one so R3 can measure the focus; without it R3 says the focus was not measured.
 - `sight-demo-app.py`: a GTK 3 demo window that does what it is told and says when.
 - `sight-hostile-peer.py`: a small AT-SPI peer that floods the service under test (and only it)
   with focus signals from objects that never answer.

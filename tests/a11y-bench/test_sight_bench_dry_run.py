@@ -191,6 +191,34 @@ class Bench(unittest.TestCase):
         self.assertEqual(lines[-1], "GATE DRY RUN (nothing was run)")
         self.assertFalse(self.log.exists(), "wlrctl was never run")
 
+    def test_the_gate_finds_the_demo_window_by_process_not_by_title(self):
+        """#1257 round 8, R12ab and R13: a check that retitled the demo must not lose it."""
+        import importlib.util
+
+        bench_dir = BENCH.parent
+        sys.path.insert(0, str(bench_dir))
+        try:
+            spec = importlib.util.spec_from_file_location("sight_gate_under_test", bench_dir / "sight-gate.py")
+            gate = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gate)
+        finally:
+            sys.path.remove(str(bench_dir))
+        windows = [
+            {"id": "w1", "title": "sight-demo: PRIVATE-TITLE", "role": "frame", "pid": 77},
+            {"id": "w2", "title": "sight-demo: Confirm", "role": "dialog", "pid": 77},
+            {"id": "w3", "title": "sight-demo: Expenses", "role": "frame", "pid": 99},
+        ]
+
+        class Rpc:
+            def call(self, *_):
+                return {"windows": windows}, 0, 0
+
+        g = gate.Gate(None)
+        g.rpc = Rpc()
+        g.app = type("App", (), {"pid": 77})()
+        self.assertEqual(g.demo()["id"], "w1")
+        self.assertEqual(sys.modules["gate_common"].shape([{"kind": "gap", "at_ms": 1_700_000_123_456}]), ["gap@23456"])
+
     def test_the_gate_refuses_to_run_without_the_scratch_privacy_file(self):
         """It never reads or writes a person's own Private mode: no scratch file, no run."""
         done = subprocess.run([sys.executable, str(BENCH), "--gate", str(self.sock), str(self.app), str(os.getpid())], env=self.env, capture_output=True, text=True, timeout=60)

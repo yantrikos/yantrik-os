@@ -67,7 +67,11 @@ fn now_ms() -> u64 {
 /// millisecond would be the rhythm of someone's typing, and that holds whatever else the event
 /// says (#1257 review, N1 and M2). The model stays pure; the time is decided where the event
 /// gets one, which is also why a text event's time can be a little before an earlier event's.
-fn stamp(kind: &Kind, ms: u64) -> u64 {
+///
+/// Whether the model is whole is stamped to the step too, except when it is told together with a
+/// `gap` (`with_gap`): losing track is told at once, and a step's start can be earlier than the
+/// private time it ends, so flooring it would date it inside that time (#1257 round 8, R6a-c).
+fn stamp(kind: &Kind, ms: u64, with_gap: bool) -> u64 {
     match kind {
         Kind::ContentChanged { what, .. } if what.contains(&"text") => {
             let step = TEXT_COALESCE.as_millis() as u64;
@@ -76,7 +80,7 @@ fn stamp(kind: &Kind, ms: u64) -> u64 {
         // Whether the model is whole changes when something is refused, and that can follow what
         // a person does: the model records it only at a point of the same grid as typing
         // (`completeness`), and the stamp says the step.
-        Kind::CompletenessChanged { .. } => ms / TEXT_COALESCE.as_millis() as u64 * TEXT_COALESCE.as_millis() as u64,
+        Kind::CompletenessChanged { .. } if !with_gap => ms / TEXT_COALESCE.as_millis() as u64 * TEXT_COALESCE.as_millis() as u64,
         _ => ms,
     }
 }
@@ -98,6 +102,7 @@ impl Sight {
     /// is kept for as long as the window is open and forgotten when it closes, private or not.
     /// Called with the model's lock held.
     pub fn record(&self, handles: &handles::Shared, private: bool, told: Vec<Kind>) {
+        let (ms, with_gap) = (now_ms(), told.iter().any(|kind| matches!(kind, Kind::Gap)));
         for kind in told {
             match &kind {
                 Kind::WindowOpened { window } => handles::pin(handles, &window.id),
@@ -108,7 +113,7 @@ impl Sight {
                 self.meters.dropped_private.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            self.ring.push_with(|seq| Event { seq, at_ms: stamp(&kind, now_ms()), kind });
+            self.ring.push_with(|seq| Event { seq, at_ms: stamp(&kind, ms, with_gap), kind });
         }
     }
 

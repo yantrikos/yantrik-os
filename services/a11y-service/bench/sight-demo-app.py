@@ -32,6 +32,10 @@ class Demo(Gtk.Window):
         for widget in (self.label, self.entry, self.password, self.button):
             box.pack_start(widget, False, False, 0)
         self.add(box)
+        # The demo's own report that a widget really took the focus, for the gate: a window that
+        # is not the active one is asked to focus a widget and the toolkit says nothing.
+        self.button.connect("focus-in-event", lambda *_: stamp("focused-button"))
+        self.entry.connect("focus-in-event", lambda *_: stamp("focused-entry"))
         self.dialog = None
         self.connect("destroy", Gtk.main_quit)
         self.connect("map-event", lambda *_: stamp("mapped"))
