@@ -9,7 +9,7 @@ use std::future::Future;
 
 use crate::atspi::Atspi;
 use crate::handles::Reference;
-use crate::listing::Listing;
+use crate::listing::{Listing, Plan};
 use crate::screen::WindowInfo;
 
 /// The questions the watcher asks. Every one is asked under a limit by the watcher, so an
@@ -25,8 +25,8 @@ pub trait Questions {
     fn is_active(&self, r: &Reference) -> impl Future<Output = bool>;
     /// An object's name alone.
     fn name_of(&self, r: &Reference) -> impl Future<Output = Option<String>>;
-    /// Every window of every application except those `skip` names.
-    fn windows(&self, skip: &dyn Fn(&str) -> bool) -> impl Future<Output = Result<Listing, String>>;
+    /// Every window of every application except those `skip` names, asked in the order of `plan`.
+    fn windows(&self, plan: &Plan, skip: &dyn Fn(&str) -> bool) -> impl Future<Output = Result<Listing, String>>;
     /// The connection that is the registry now.
     fn registry_owner(&self) -> impl Future<Output = Option<String>>;
     /// Ask the registry to have one kind of event announced.
@@ -54,8 +54,8 @@ impl Questions for Atspi {
         Atspi::name_of(self, r)
     }
 
-    fn windows(&self, skip: &dyn Fn(&str) -> bool) -> impl Future<Output = Result<Listing, String>> {
-        Atspi::windows(self, skip)
+    fn windows(&self, plan: &Plan, skip: &dyn Fn(&str) -> bool) -> impl Future<Output = Result<Listing, String>> {
+        Atspi::windows(self, plan, skip)
     }
 
     fn registry_owner(&self) -> impl Future<Output = Option<String>> {

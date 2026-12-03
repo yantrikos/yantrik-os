@@ -60,6 +60,9 @@ struct Throttle {
     held: Option<Held>,
     /// When the first text change not yet told falls due: a point of the grid.
     text_due: Option<Instant>,
+    /// What waits for that point: text itself, or a retitle that stands for it.
+    grid_text: bool,
+    grid_renamed: bool,
 }
 
 #[derive(Debug)]
@@ -123,11 +126,11 @@ impl Throttles {
             if !room {
                 return Some(held);
             }
-            let text_due = self.targets.get(&target).and_then(|t| t.text_due);
-            self.targets.insert(target, Throttle { last_told: now, held: None, text_due });
+            let (text_due, grid_text, grid_renamed) = self.targets.get(&target).map_or((None, false, false), |t| (t.text_due, t.grid_text, t.grid_renamed));
+            self.targets.insert(target, Throttle { last_told: now, held: None, text_due, grid_text, grid_renamed });
             return Some(held);
         }
-        let throttle = self.targets.entry(target).or_insert(Throttle { last_told: now, held: None, text_due: None });
+        let throttle = self.targets.entry(target).or_insert(Throttle { last_told: now, held: None, text_due: None, grid_text: false, grid_renamed: false });
         self.started |= throttle.held.is_none();
         mark(throttle.held.get_or_insert_with(Held::default));
         None
@@ -136,11 +139,23 @@ impl Throttles {
     /// One text change for `target`. Never told at once: the first one fixes when it falls due,
     /// on the grid.
     pub fn text(&mut self, target: Target, now: Instant) {
+        self.on_grid(target, now, |throttle| throttle.grid_text = true);
+    }
+
+    /// A retitle from a window whose application has an editor focused: the first edit after a
+    /// save puts a `*` in the title, and that is a keystroke. It is told on the grid, like text,
+    /// and says only that the window was renamed (#1257 review, M-D).
+    pub fn renamed_on_grid(&mut self, target: Target, now: Instant) {
+        self.on_grid(target, now, |throttle| throttle.grid_renamed = true);
+    }
+
+    fn on_grid(&mut self, target: Target, now: Instant, mark: impl FnOnce(&mut Throttle)) {
         if !self.make_room(&target) {
             return;
         }
         let due = self.grid_after(now);
-        let throttle = self.targets.entry(target).or_insert(Throttle { last_told: now, held: None, text_due: None });
+        let throttle = self.targets.entry(target).or_insert(Throttle { last_told: now, held: None, text_due: None, grid_text: false, grid_renamed: false });
+        mark(throttle);
         if throttle.text_due.is_none() {
             throttle.text_due = Some(due);
             self.started = true;
@@ -162,7 +177,8 @@ impl Throttles {
             }
             if text_due {
                 throttle.text_due = None;
-                held.text = true;
+                held.text |= std::mem::take(&mut throttle.grid_text);
+                held.renamed |= std::mem::take(&mut throttle.grid_renamed);
             }
             out.push((target.clone(), held));
         }
@@ -181,6 +197,8 @@ impl Throttles {
         for throttle in self.targets.values_mut() {
             throttle.held = None;
             throttle.text_due = None;
+            throttle.grid_text = false;
+            throttle.grid_renamed = false;
         }
     }
 

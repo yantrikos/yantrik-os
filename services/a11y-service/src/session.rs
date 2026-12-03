@@ -111,11 +111,15 @@ pub fn start(handles: handles::Shared, private: fn() -> bool) -> Sight {
 /// session to tell when the private time is over (#1257 review, N5).
 fn bus_went_away(sight: &Sight, handles: &handles::Shared, private: bool) {
     if sight.set_listening(false) {
-        let _model = sight.screen();
+        let mut model = sight.screen();
         if private {
             sight.set_private_seen(true);
         }
-        sight.record(handles, private, vec![Kind::Gap]);
+        // The focus is not known any more, whatever the next connection's names are, and the
+        // model is not whole until it has listed everyone again (#1257 review, M-C).
+        let mut told = vec![Kind::Gap];
+        told.extend(model.lost_track());
+        sight.record(handles, private, told);
     }
 }
 

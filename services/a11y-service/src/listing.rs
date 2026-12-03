@@ -1,4 +1,5 @@
-//! Asking every application for its windows, together (#1257 review, H3 and N2).
+//! Asking every application for its windows, together (#1257 review, H3 and N2; round 5, H-A and
+//! M-A).
 //!
 //! Any connection can be an application: `Embed` on the registry is how real ones register, and
 //! nothing stops a program registering a hundred that never answer. Asked one after another, each
@@ -6,6 +7,21 @@
 //! together, sixteen at a time, each under [`APP_LIMIT`]; the ones a caller already knows to be
 //! slow are not asked at all; at most [`MAX_APPS`] are asked in one listing; and whatever was not
 //! heard from is listed as unanswered, never as gone.
+//!
+//! # Who is asked first
+//!
+//! The registry names applications in the order they registered, and a listing is cut at its
+//! limit, so asking in that order would let any program that registered early, and answers
+//! slowly, keep every later application out of every listing. A listing asks, in this order:
+//!
+//! 1. connections with a window waiting to be learned (`Plan::waiting`);
+//! 2. connections the model holds windows of (`Plan::known`);
+//! 3. the rest, starting from a cursor that moves past where the last listing stopped
+//!    ([`Listing::next_cursor`]).
+//!
+//! So an application the registry named last is reached in at most ⌈N ÷ heard per listing⌉
+//! listings, however many slow ones came before it. What a listing did not hear from is counted
+//! ([`Listing::not_heard`], [`Listing::cut`]) so the model can say it is not whole.
 //!
 //! Generic over what one application is asked, so the loop can be tested without a bus.
 
@@ -17,7 +33,7 @@ use futures_util::stream::{self, StreamExt};
 use tokio::time::Instant;
 
 use crate::handles::Reference;
-use crate::screen::WindowInfo;
+use crate::screen::{WindowInfo, MAX_PER_CONNECTION};
 
 /// The longest one application may take to list its own windows. One that is frozen costs a
 /// listing this much, and is reported as not having answered: it has not closed its windows.
@@ -34,23 +50,49 @@ pub const LISTING_LIMIT: Duration = Duration::from_secs(1);
 /// Applications asked at the same time.
 pub const AT_ONCE: usize = 16;
 
-/// Applications asked in one listing at most. The rest are listed as unanswered.
+/// Applications asked in one listing at most. The rest are listed as unanswered if the model
+/// holds a window of them, and are otherwise only counted.
 pub const MAX_APPS: usize = 256;
+
+/// Who a listing asks first, and where the rest begin.
+#[derive(Default)]
+pub struct Plan {
+    /// Connections with a window waiting to be learned.
+    pub waiting: HashSet<String>,
+    /// Connections the model holds windows of.
+    pub known: HashSet<String>,
+    /// Where, in the registry's order, the rest are started from.
+    pub cursor: usize,
+}
 
 /// What a walk of every application found.
 #[derive(Default)]
 pub struct Listing {
     pub windows: Vec<(Reference, WindowInfo)>,
-    /// Applications the registry named, up to [`MAX_APPS`]: the connections the model may ask
-    /// about, whether or not they have a window.
+    /// The applications this listing asked or skipped, up to [`MAX_APPS`]: the connections the
+    /// model may ask about, whether or not they have a window.
     pub apps: Vec<String>,
     /// Connections that did not list their windows within [`APP_LIMIT`], were not asked because
     /// they are slow or because there were too many, or were not heard from before the listing's
-    /// own limit. Their windows are not in `windows`, and are not thereby closed.
+    /// own limit. Their windows are not in `windows`, and are not thereby closed. Bounded: past
+    /// [`MAX_APPS`], only connections the model holds windows of are named.
     pub unanswered: HashSet<String>,
     /// Each application that was asked and heard from within the listing's limit, for the
     /// watcher's ration of time.
     pub asked: Vec<Asked>,
+    /// Applications this listing did not hear from, for any reason, counted in full.
+    pub not_heard: u32,
+    /// The listing's own limit stopped it before everyone it asked had answered.
+    pub cut: bool,
+    /// Where the next listing starts the rest from.
+    pub next_cursor: usize,
+}
+
+impl Listing {
+    /// Every registered application was asked and heard from: nothing was skipped, silent or cut.
+    pub fn whole(&self) -> bool {
+        self.not_heard == 0 && !self.cut
+    }
 }
 
 /// One application a listing asked, and what it cost.
@@ -61,26 +103,66 @@ pub struct Asked {
     pub answered: bool,
 }
 
-/// Ask each of `apps` for its windows with `per_app`, at most [`AT_ONCE`] at a time, none that
-/// `skip` names, and all of it within `overall`.
-pub async fn list_apps<F, Fut>(apps: Vec<Reference>, skip: impl Fn(&str) -> bool, per_app: F, overall: Duration) -> Listing
+/// As many of an application's children as the model would keep for one connection: a program
+/// announcing thousands is not walked (#1257 review, L5).
+pub fn windows_kept<T>(children: Vec<T>) -> Vec<T> {
+    children.into_iter().take(MAX_PER_CONNECTION).collect()
+}
+
+/// The order a listing asks in: waiting, then known, then the rest from the cursor. Returns the
+/// registry's indexes.
+fn order(apps: &[Reference], plan: &Plan) -> Vec<usize> {
+    let n = apps.len();
+    let start = if n == 0 { 0 } else { plan.cursor % n };
+    let mut indexes: Vec<usize> = (0..n).collect();
+    let rank = |index: usize| -> (u8, usize) {
+        let name = &apps[index].0;
+        if plan.waiting.contains(name) {
+            (0, index)
+        } else if plan.known.contains(name) {
+            (1, index)
+        } else {
+            (2, (index + n - start) % n)
+        }
+    };
+    indexes.sort_by_key(|index| rank(*index));
+    indexes
+}
+
+/// Ask each of `apps` for its windows with `per_app`, at most [`AT_ONCE`] at a time, in the order
+/// of `plan`, none that `skip` names, and all of it within `overall`.
+pub async fn list_apps<F, Fut>(apps: Vec<Reference>, plan: &Plan, skip: impl Fn(&str) -> bool, per_app: F, overall: Duration) -> Listing
 where
     F: Fn(Reference) -> Fut,
     Fut: Future<Output = Vec<(Reference, WindowInfo)>>,
 {
     let mut listing = Listing::default();
+    let ordered = order(&apps, plan);
+    let names: Vec<String> = apps.iter().map(|app| app.0.clone()).collect();
+    let mut slots: Vec<Option<Reference>> = apps.into_iter().map(Some).collect();
     let mut asked = Vec::new();
-    for (index, app) in apps.into_iter().enumerate() {
-        if index < MAX_APPS {
+    // Not asked, or asked and not heard, for want of room or time: where the next listing starts.
+    let mut unreached = Vec::new();
+    for (place, index) in ordered.iter().copied().enumerate() {
+        let Some(app) = slots[index].take() else { continue };
+        let known = plan.waiting.contains(&app.0) || plan.known.contains(&app.0);
+        if place < MAX_APPS {
             listing.apps.push(app.0.clone());
         }
-        if index >= MAX_APPS || skip(&app.0) {
-            listing.unanswered.insert(app.0);
+        if place >= MAX_APPS || skip(&app.0) {
+            listing.not_heard += 1;
+            // Only those the model holds windows of need to be protected from being closed.
+            if place < MAX_APPS || known {
+                listing.unanswered.insert(app.0.clone());
+            }
+            if place >= MAX_APPS {
+                unreached.push(index);
+            }
         } else {
             asked.push((index, app));
         }
     }
-    let waiting: Vec<String> = asked.iter().map(|(_, app)| app.0.clone()).collect();
+    let asked_names: Vec<(usize, String)> = asked.iter().map(|(index, app)| (*index, app.0.clone())).collect();
     let mut answered: Vec<(usize, Vec<(Reference, WindowInfo)>)> = Vec::new();
     let mut heard = HashSet::new();
     let work = async {
@@ -107,8 +189,18 @@ where
         }
     };
     // Whatever was heard before the limit counts; the rest is unanswered.
-    let _ = tokio::time::timeout(overall, work).await;
-    listing.unanswered.extend(waiting.into_iter().filter(|name| !heard.contains(name)));
+    listing.cut = tokio::time::timeout(overall, work).await.is_err();
+    let silent = listing.asked.iter().filter(|asked| !asked.answered).count();
+    let mut not_reached = 0;
+    for (index, name) in asked_names.iter().filter(|(_, name)| !heard.contains(name)) {
+        listing.unanswered.insert(name.clone());
+        unreached.push(*index);
+        not_reached += 1;
+    }
+    listing.not_heard += (silent + not_reached) as u32;
+    // Where the rest start next time: the first of them that was asked and not heard.
+    let is_rest = |index: &usize| !plan.waiting.contains(&names[*index]) && !plan.known.contains(&names[*index]);
+    listing.next_cursor = ordered.iter().find(|index| unreached.contains(index) && is_rest(index)).copied().unwrap_or(0);
     // In the order the registry named them, whichever answered first.
     answered.sort_by_key(|(index, _)| *index);
     listing.windows = answered.into_iter().flat_map(|(_, windows)| windows).collect();

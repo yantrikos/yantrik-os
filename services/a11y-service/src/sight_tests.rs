@@ -136,3 +136,36 @@ fn marking_a_connection_slow_is_counted_where_a_reader_can_see_it() {
     sight.set_slow_marks(3);
     assert_eq!(sight.now()["counts"]["slow_marks"], 3);
 }
+
+// ---- #1257 round 5, P3 ----
+
+/// `a11y.now` and every page of `a11y.since` say whether the model is whole, and what kinds of
+/// thing it was not told.
+#[test]
+fn now_and_since_carry_complete_and_incomplete() {
+    use crate::completeness::Why;
+    use crate::screen::Fact;
+    let sight = Sight::idle();
+    let now = std::time::Instant::now();
+    assert_eq!(sight.now()["complete"], false);
+    assert_eq!(sight.since(0, Duration::ZERO)["complete"], false);
+    sight.screen().apply(Fact::Whole, now);
+    sight.screen().apply(Fact::Missed(Why::ListingCut), now);
+    for answer in [sight.now(), sight.since(0, Duration::ZERO)] {
+        assert_eq!(answer["complete"], false);
+        assert_eq!(answer["incomplete"]["listing_cut"], 1);
+        assert_eq!(answer["incomplete"]["questions_refused"], 0);
+        let counters = answer["incomplete"].as_object().map(|o| o.len());
+        assert_eq!(counters, Some(5), "small counters, and nothing else: no names, no times");
+    }
+}
+
+/// A change of `complete` is told at the text step, as typing is, and not to the millisecond: a
+/// refusal can follow what a person does.
+#[test]
+fn a_change_of_completeness_is_stamped_to_the_text_step() {
+    let sight = Sight::idle();
+    sight.record(&handles::Shared::default(), false, vec![Kind::CompletenessChanged { complete: true }]);
+    let at = sight.since(0, Duration::ZERO)["events"][0]["at_ms"].as_u64().unwrap_or(1);
+    assert_eq!(at % TEXT_COALESCE.as_millis() as u64, 0);
+}

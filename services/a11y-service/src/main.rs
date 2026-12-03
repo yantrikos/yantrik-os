@@ -51,7 +51,9 @@
 mod asking;
 mod atspi;
 mod budget;
+mod completeness;
 mod handles;
+mod kinds;
 mod limits;
 mod listing;
 mod pending;
@@ -161,7 +163,7 @@ fn bus_thread(rx: mpsc::Receiver<Request>, handles: handles::Shared) {
 
             match request {
                 Request::Windows(tx) => {
-                    let reply = atspi.windows(|_| false).await.map(|listing| {
+                    let reply = atspi.windows(&listing::Plan::default(), |_| false).await.map(|listing| {
                         let windows: Vec<atspi::Window> =
                             listing.windows.into_iter().map(|(_, window)| window).collect();
                         serde_json::json!({

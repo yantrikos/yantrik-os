@@ -38,8 +38,7 @@ use zbus::{proxy, Connection};
 
 use crate::handles::{self, Reference};
 use crate::limits;
-use crate::listing::{list_apps, Listing, APP_LIMIT, LISTING_LIMIT};
-use crate::screen::MAX_PER_CONNECTION;
+use crate::listing::{list_apps, windows_kept, Listing, Plan, APP_LIMIT, LISTING_LIMIT};
 use crate::signals::{is_root, BUS, OBJECT_EVENTS, REGISTRY, WINDOW_EVENTS};
 
 /// How deep to walk. Toolkit trees nest hard; past this the content is layout, not meaning.
@@ -193,7 +192,7 @@ impl Atspi {
     /// windows. Applications are asked together, and those `skip` names are not asked: see
     /// `listing`. Anything that fails to answer is not reported as gone: an app that is shutting
     /// down mid-walk is normal, not news.
-    pub async fn windows(&self, skip: impl Fn(&str) -> bool) -> Result<Listing, String> {
+    pub async fn windows(&self, plan: &Plan, skip: impl Fn(&str) -> bool) -> Result<Listing, String> {
         let root: Reference = (
             "org.a11y.atspi.Registry".to_string(),
             ObjectPath::try_from("/org/a11y/atspi/accessible/root")
@@ -206,7 +205,7 @@ impl Atspi {
             .await
             .map_err(|_| "the accessibility registry did not answer in time".to_string())??;
 
-        Ok(list_apps(apps, skip, |app| async move { self.windows_of(&app).await }, LISTING_LIMIT).await)
+        Ok(list_apps(apps, plan, skip, |app| async move { self.windows_of(&app).await }, LISTING_LIMIT).await)
     }
 
     /// The windows of one application. An application that fails to answer is skipped rather
@@ -218,7 +217,7 @@ impl Atspi {
         let app_name = app_name.unwrap_or_default();
         let Ok(children) = children else { return windows };
         // Only as many as the model would keep: a program announcing thousands is not walked.
-        for win_ref in children.into_iter().take(MAX_PER_CONNECTION) {
+        for win_ref in windows_kept(children) {
             if let Some(window) = self.window_at(&win_ref, &app_name, pid).await {
                 windows.push((win_ref, window));
             }

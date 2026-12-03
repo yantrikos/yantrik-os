@@ -20,7 +20,9 @@
 //! connection that has used its share waits, one that answers slowly or not at all is left alone
 //! for a while, and when everyone together has used the total a connection that has used next to
 //! nothing is still let in (`budget`). A window whose question was refused is not lost: it is
-//! kept, asked again, and a listing is asked for (`pending`). Nothing is asked of a connection
+//! kept, asked again, and a listing is asked for (`pending`); and whatever is refused, skipped or
+//! cut short is counted, and the model says it is not whole until a listing has heard everyone
+//! (`completeness`). Nothing is asked of a connection
 //! the model has no window of and the last listing did not name (`plan`). Full listings are
 //! spaced so that they take a quarter of the watcher's time at most, and ask applications
 //! together, skipping the slow and those that owe their share (`listing`). What a signal says
@@ -52,15 +54,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use crate::asking::{ask, key_of, reference_of, within, Asked, CALL_LIMIT};
+use crate::completeness::Why;
+use crate::listing::Plan;
 use crate::budget::{Patience, Relists};
 use crate::handles;
 use crate::pending::Pending;
-use crate::plan::{climb_blames_application, focus_fact, plan, Known, Step};
+use crate::plan::{focus_fact, plan, Known, Step};
 use crate::privacy::{edge, Edge, Privacy};
 use crate::questions::Questions;
-use crate::screen::{Fact, Key, Kind, Screen, What};
+use crate::screen::{Fact, Key, Kind, Screen};
 use crate::sight::Sight;
-use crate::signals::{is_root, Raw};
+use crate::signals::Raw;
 
 /// What the applications are asked to announce. Each entry costs every application a little, so
 /// each one has to earn its place.
@@ -101,6 +105,9 @@ const MAX_HOPS: usize = 24;
 /// closes.
 const MAX_REMEMBERED: usize = 4096;
 
+#[path = "watch_asks.rs"]
+mod asks;
+
 /// What the model and the last listing know about connections, for `plan`.
 struct View<'a> {
     screen: &'a Screen,
@@ -138,6 +145,8 @@ pub struct Watcher<'a, Q: Questions> {
     front_asked: bool,
     /// The applications the last listing named, whether or not they have a window.
     named: HashSet<String>,
+    /// Where the next listing starts asking the applications the model has no window of.
+    cursor: usize,
     /// Windows refused for lack of budget, and windows that took the front before the model
     /// knew them.
     pending: Pending,
@@ -162,6 +171,7 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
             relists: Relists::new(Instant::now()),
             front_asked: false,
             named: HashSet::new(),
+            cursor: 0,
             pending: Pending::default(),
             listing_failed: false,
         }
@@ -242,11 +252,13 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
                 self.private = again;
                 self.sight.record(self.handles, again, told);
                 self.sight.set_private_seen(again);
+                // The model is not whole after a private time, and nothing else asks for a listing.
+                self.relists.want();
             }
         }
     }
 
-    /// A full listing, charged to everyone for the time it took, and the next one spaced by it.
+    /// A full listing, the next one spaced by the time it took.
     /// What comes back is the connections that did not answer, or `None` when there was no
     /// listing at all.
     fn list_now(&mut self) -> Option<HashSet<String>> {
@@ -254,7 +266,6 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
         let listed = self.relist();
         let now = Instant::now();
         let took = now.duration_since(started);
-        self.patience.listing_took(took, now);
         self.relists.ran(listed.is_some(), took, now);
         listed
     }
@@ -266,7 +277,8 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
         let now = Instant::now();
         let patience = &self.patience;
         let skip = |connection: &str| patience.is_busy(connection, now);
-        match within(self.runtime, LIST_LIMIT, self.questions.windows(&skip)) {
+        let plan = Plan { waiting: self.pending.connections(), known: self.sight.screen().connections(), cursor: self.cursor };
+        match within(self.runtime, LIST_LIMIT, self.questions.windows(&plan, &skip)) {
             Some(Ok(listing)) => {
                 self.listing_failed = false;
                 let now = Instant::now();
@@ -276,7 +288,10 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
                         self.patience.timed_out(&asked.connection, now);
                     }
                 }
-                self.named = listing.apps.into_iter().collect();
+                self.named = listing.apps.iter().cloned().collect();
+                self.cursor = listing.next_cursor;
+                let whole = listing.whole();
+                let (not_heard, cut) = (listing.not_heard, listing.cut);
                 let unanswered = listing.unanswered;
                 let windows = listing.windows.into_iter().map(|(reference, window)| (key_of(&reference), window)).collect();
                 self.apply(Fact::Listing { windows, unanswered: unanswered.clone() });
@@ -289,6 +304,7 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
                 for window in found {
                     self.apply(Fact::Activated(window));
                 }
+                self.said_what_the_listing_missed(whole, not_heard, cut);
                 Some(unanswered)
             }
             Some(Err(why)) => {
@@ -299,6 +315,36 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
                 self.listing_did_not_work("it took too long");
                 None
             }
+        }
+    }
+
+    /// The model is whole after a listing that heard every application, asked every one, and left
+    /// no window waiting; otherwise it says what the listing did not do (#1257 round 5, P3).
+    fn said_what_the_listing_missed(&mut self, whole: bool, not_heard: u32, cut: bool) {
+        if whole && !self.pending.is_asking() {
+            self.apply(Fact::Whole);
+            return;
+        }
+        if not_heard > 0 {
+            self.apply(Fact::Missed(Why::NotAsked(not_heard)));
+        }
+        if cut {
+            self.apply(Fact::Missed(Why::ListingCut));
+        }
+    }
+
+    /// Say what the budget refused and what was pushed out since this was last called: the model
+    /// is not whole, and a listing, which the budget does not gate, is asked for to make it so.
+    fn said_what_was_refused(&mut self) {
+        let (refused, lost) = (self.patience.take_refused(), self.pending.take_lost());
+        if refused > 0 {
+            self.apply(Fact::Missed(Why::QuestionsRefused(refused)));
+        }
+        if lost > 0 {
+            self.apply(Fact::Missed(Why::SlotsPushedOut(lost)));
+        }
+        if refused > 0 || lost > 0 {
+            self.relists.want();
         }
     }
 
@@ -330,144 +376,10 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
         if let [only] = active.as_slice() {
             self.apply(Fact::Activated(only.clone()));
         }
+        self.said_what_was_refused();
         all_asked
     }
 
-    /// Learn a window the model has not seen, from the window itself. Refused when its
-    /// connection may not be asked now.
-    fn learn(&mut self, key: &Key) -> Asked<()> {
-        if self.sight.screen().knows(key) {
-            return Asked::Answer(());
-        }
-        let Some(reference) = reference_of(key) else { return Asked::Silent };
-        match ask(self.runtime, &mut self.patience, &key.0, self.questions.window(&reference)) {
-            Asked::Answer(Some(window)) => {
-                self.apply(Fact::Opened(key.clone(), window));
-                Asked::Answer(())
-            }
-            Asked::Answer(None) | Asked::Silent => Asked::Silent,
-            Asked::Refused => Asked::Refused,
-        }
-    }
-
-    /// Learn a window, and take it as the front if asked. A window whose question was refused is
-    /// kept, and a listing is asked for: it does not depend on the budget, and finds the window
-    /// in about a second at worst (#1257 review, H1).
-    fn learn_or_keep(&mut self, key: Key, activate: bool) {
-        if self.learn(&key) == Asked::Refused {
-            self.pending.refused(key, activate, Instant::now());
-            self.relists.want();
-            return;
-        }
-        if activate {
-            self.apply(Fact::Activated(key));
-        }
-    }
-
-    /// Ask again about the windows whose question was refused, before anything else, now that
-    /// their connections may be asked.
-    fn retry_pending(&mut self) {
-        for (key, activate) in self.pending.asks_due(Instant::now()) {
-            if self.learn(&key) != Asked::Refused {
-                self.pending.answered(&key);
-                if activate {
-                    self.apply(Fact::Activated(key));
-                }
-            }
-        }
-    }
-
-    /// The window an element is in: itself, a remembered answer, or a climb up its parents with
-    /// one time limit for the whole climb.
-    fn window_of(&mut self, source: &Key) -> Option<Key> {
-        if self.sight.screen().knows(source) {
-            return Some(source.clone());
-        }
-        if let Some(found) = self.remembered.get(source) {
-            return found.clone();
-        }
-        if !self.patience.allows(&source.0, Instant::now()) {
-            // Not remembered: a quieter second may still find it.
-            return None;
-        }
-        let deadline = Instant::now() + CLIMB_LIMIT;
-        let mut current = source.clone();
-        let mut found = None;
-        for _ in 0..MAX_HOPS {
-            let hop_started = Instant::now();
-            let left = deadline.saturating_duration_since(hop_started);
-            let Some(reference) = reference_of(&current) else { break };
-            if left.is_zero() {
-                break;
-            }
-            let parent = within(self.runtime, left, self.questions.parent_of(&reference));
-            let now = Instant::now();
-            let took = now.duration_since(hop_started);
-            self.patience.spent(&source.0, took, now);
-            let Some(parent) = parent else {
-                // A climb that ran out of its shared limit on quick answers is not the
-                // application's fault.
-                if climb_blames_application(took, CLIMB_LIMIT) {
-                    self.patience.timed_out(&source.0, now);
-                }
-                break;
-            };
-            let Some(parent) = parent.map(|parent| key_of(&parent)) else { break };
-            // A parent on another connection is not this element's window, whatever it says.
-            if parent.0 != source.0 || parent == current {
-                break;
-            }
-            if self.sight.screen().knows(&parent) {
-                found = Some(parent);
-                break;
-            }
-            if is_root(&parent.1) || parent.1.ends_with("/null") {
-                break;
-            }
-            current = parent;
-        }
-        if self.remembered.len() >= MAX_REMEMBERED {
-            self.remembered.clear();
-        }
-        self.remembered.insert(source.clone(), found.clone());
-        found
-    }
-
-    /// Something changed inside whatever `source` is in.
-    fn touched(&mut self, source: Key, what: What) {
-        // Nobody is asked anything on the person's account while they are private.
-        if self.private {
-            return;
-        }
-        // An application with no window the model knows is not on screen: nothing to report.
-        let Some(app) = self.sight.screen().app_on(&source.0).map(str::to_string) else { return };
-        let window = self.window_of(&source);
-        self.apply(Fact::Touched { source, window, app, what });
-    }
-
-    fn focused(&mut self, source: Key) {
-        if self.private {
-            return;
-        }
-        // Not learning what the element is does not leave the old focus in place: it is told as
-        // an element of unknown role, which is treated as a password (`plan::focus_fact`).
-        let learned = reference_of(&source).and_then(|reference| ask(self.runtime, &mut self.patience, &source.0, self.questions.role_and_name(&reference)).answer().flatten());
-        let window = self.window_of(&source);
-        self.apply(focus_fact(source, window, learned));
-    }
-
-    fn renamed(&mut self, source: Key, name: Option<String>) {
-        if !self.sight.screen().knows(&source) {
-            return self.touched(source, What::Name);
-        }
-        let title = name.or_else(|| {
-            let reference = reference_of(&source)?;
-            ask(self.runtime, &mut self.patience, &source.0, self.questions.name_of(&reference)).answer().flatten()
-        });
-        if let Some(title) = title {
-            self.apply(Fact::Renamed(source, title));
-        }
-    }
 
     /// The registry has a new owner, which has forgotten what the old one was asked to have
     /// announced: ask again, and treat whatever happened meanwhile as a gap.
@@ -491,6 +403,11 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
             Step::LearnAndActivate(window) => self.learn_or_keep(window, true),
             Step::Apply(fact) => self.apply(fact),
             Step::Focus(source) => self.focused(source),
+            Step::FocusUnasked(source) => {
+                if !self.private {
+                    self.apply(focus_fact(source, None, None));
+                }
+            }
             Step::Touch(source, what) => self.touched(source, what),
             Step::Rename(source, name) => self.renamed(source, name),
             Step::Relist => self.relists.want(),
@@ -501,6 +418,19 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
             Step::RegistryRestarted => self.registry_restarted(),
             Step::Nothing => {}
         }
+        self.said_what_was_refused();
+    }
+
+    /// How long the loop sleeps when nothing is waiting: until something falls due, and a window
+    /// whose question was refused is asked about again within [`RETRY`].
+    fn wait(&self, now: Instant) -> Duration {
+        let due = [self.sight.screen().next_due(), self.relists.next()].into_iter().flatten().min();
+        let wait = due.map_or(IDLE, |at| at.saturating_duration_since(now).min(IDLE));
+        if self.pending.is_asking() {
+            wait.min(RETRY)
+        } else {
+            wait
+        }
     }
 
     /// Follow the bus until its stream ends.
@@ -509,6 +439,7 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
         loop {
             self.look_at_privacy();
             self.retry_pending();
+            self.said_what_was_refused();
             if self.relists.due(Instant::now()) {
                 // What is already queued is older than the listing about to be read, and is
                 // applied first: applied after it, an old title would replace the new one
@@ -526,12 +457,7 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
                     }
                 }
             }
-            let due = [self.sight.screen().next_due(), self.relists.next()].into_iter().flatten().min();
-            let mut wait = due.map_or(IDLE, |at| at.saturating_duration_since(Instant::now()).min(IDLE));
-            if self.pending.is_asking() {
-                wait = wait.min(RETRY);
-            }
-            match raw.recv_timeout(wait) {
+            match raw.recv_timeout(self.wait(Instant::now())) {
                 Ok(first) => {
                     self.take(first);
                     // Whatever else is already waiting, up to a batch, before the model is

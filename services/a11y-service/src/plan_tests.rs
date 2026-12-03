@@ -37,10 +37,11 @@ fn what_a_known_connection_announces_is_asked_about() {
 }
 
 /// #1257 review, N2: 25 connections that each sent one focus signal for an object that never
-/// answers cost the watcher 25 limits.
+/// answers cost the watcher 25 limits. Round 5, M-B: and what they focus is not taken as nothing:
+/// it is told as unknown, which is secret.
 #[test]
-fn a_focus_from_a_connection_nobody_knows_is_not_asked_about() {
-    assert_eq!(plan(Raw::Focused(on(":1.77", 7)), REGISTRY, &KNOWN), Step::Nothing);
+fn a_focus_from_a_connection_nobody_knows_is_not_asked_about_and_is_secret() {
+    assert_eq!(plan(Raw::Focused(on(":1.77", 7)), REGISTRY, &KNOWN), Step::FocusUnasked(on(":1.77", 7)));
 }
 
 /// #1257 review, N2: a stranger's announcement of a window is a reason to list, not to ask it.

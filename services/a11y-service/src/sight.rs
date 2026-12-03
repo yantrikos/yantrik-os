@@ -73,6 +73,9 @@ fn stamp(kind: &Kind, ms: u64) -> u64 {
             let step = TEXT_COALESCE.as_millis() as u64;
             ms / step * step
         }
+        // Whether the model is whole changes when something is refused, and that can follow what
+        // a person does: it is told on the same grid as typing.
+        Kind::CompletenessChanged { .. } => ms / TEXT_COALESCE.as_millis() as u64 * TEXT_COALESCE.as_millis() as u64,
         _ => ms,
     }
 }
@@ -157,6 +160,11 @@ impl Sight {
             "front": screen.front(),
             "focus": screen.focus(),
             "windows": screen.windows().collect::<Vec<_>>(),
+            // False: the watcher refused, skipped or was cut short on something since a listing
+            // last heard everyone, and `incomplete` says what kinds. Look at the screen instead
+            // (#1257 round 5, P3).
+            "complete": screen.completeness().0,
+            "incomplete": screen.completeness().1,
             // None of these moves once per keystroke: a counter that did would say how much was
             // typed to anyone who read it twice.
             "counts": {
@@ -173,6 +181,7 @@ impl Sight {
     /// What changed from `seq` on, waiting up to `wait` for the first change.
     pub fn since(&self, seq: u64, wait: Duration) -> serde_json::Value {
         let page = self.ring.since(seq, wait, MAX_PAGE);
+        let (complete, incomplete) = self.screen().completeness();
         serde_json::json!({
             "events": page.items,
             "next_seq": page.next_seq,
@@ -182,6 +191,9 @@ impl Sight {
             // True: `seq` was ahead of the ring (a service that restarted), so it was read from
             // the ring's own next event, and the reader should read `a11y.now`.
             "reset": page.reset,
+            // As in `a11y.now`, as of this answer.
+            "complete": complete,
+            "incomplete": incomplete,
         })
     }
 }

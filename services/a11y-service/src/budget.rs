@@ -22,19 +22,26 @@
 //!
 //! # The total is shared fairly
 //!
-//! Everyone together may take [`TOTAL_TIME_PER_SECOND`] a second. When that is spent, a first
-//! come, first served gate would shut out whoever asks next, however little they have used. So
-//! a connection that owes less than a tenth of its own share ([`LIGHT`]) is still admitted, ahead
-//! of those that owe more, as long as the watcher is not more than [`TOTAL_CEILING`] behind with
-//! what it is expected to cost: what its last answer cost, or [`EXPECTED_ANSWER`] if it has not
-//! been asked. That is a loan, not a larger total: the total drains at the same rate, so what
-//! these connections can take over a long time is the total and no more. And the one that takes
-//! 49 ms needs more room than the one that takes 1 ms, so ten connections that each keep within
-//! their own share cannot keep a quiet one out.
+//! Everyone together may take [`TOTAL_TIME_PER_SECOND`] a second, for questions. Listings are not
+//! charged to it: their own spacing already keeps them to a quarter of the watcher, and charging
+//! them here let a few slow listings keep the gate shut for everyone (#1257 round 5, H-A).
 //!
-//! What is refused is not lost: a window whose question was refused is kept by the watcher
-//! (`pending`) and asked again, and a listing, which asks for nothing from this budget, finds it
-//! in the end. Nothing is told late for want of budget for longer than about a second.
+//! When the total is spent, a first come, first served gate would shut out whoever asks next,
+//! however little they have used. So a connection that owes less than a tenth of its own share
+//! ([`LIGHT`]) is still admitted, ahead of those that owe more, as long as the watcher is not
+//! more than [`TOTAL_CEILING`] behind with what it is expected to cost: what its last answer
+//! cost, or, if it has never answered, as much as an answer can ([`STRANGER_ANSWER`]). That is a
+//! loan, not a larger total: the total drains at the same rate.
+//!
+//! Connections that have never answered share one bucket of [`CONNECTION_TIME_PER_SECOND`], and
+//! are asked only while it is not spent. A program that registers fresh names buys at most one
+//! slow answer from all of them together every few seconds, however many it registers; and a
+//! connection that has shown it is quick always has about [`STRANGER_ANSWER`] of room under the
+//! ceiling.
+//!
+//! What is refused is counted ([`Patience::take_refused`]), so that the model can say it was not
+//! told everything (`completeness`): a refusal is never silent. A window whose question was
+//! refused is also kept (`pending`) and asked again.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -59,9 +66,12 @@ pub const LIGHT: Duration = Duration::from_millis(5);
 /// let in: four times the total, a second. Past this nobody is asked until it has drained.
 pub const TOTAL_CEILING: Duration = Duration::from_millis(1000);
 
-/// What a connection that has not been asked yet is expected to cost: as much as an answer can
-/// take and still be quick for a listing.
-pub const EXPECTED_ANSWER: Duration = Duration::from_millis(25);
+/// What a connection that has never answered is expected to cost: as much as an answer can take
+/// (`asking::CALL_LIMIT`).
+pub const STRANGER_ANSWER: Duration = Duration::from_millis(400);
+
+/// A last answer that took no longer than this is a quick one.
+pub const QUICK_ANSWER: Duration = Duration::from_millis(25);
 
 /// An answer slower than this is a strike against its connection.
 pub const SLOW_ANSWER: Duration = Duration::from_millis(100);
@@ -131,8 +141,8 @@ struct Standing {
     last_strike: Option<Instant>,
     slow_until: Option<Instant>,
     last_used: Instant,
-    /// What its last answer cost: what the next is expected to.
-    predicted: Duration,
+    /// What its last answer cost: what the next is expected to. `None`: it has never answered.
+    predicted: Option<Duration>,
 }
 
 impl Standing {
@@ -145,7 +155,7 @@ impl Standing {
             last_strike: None,
             slow_until: None,
             last_used: now,
-            predicted: EXPECTED_ANSWER,
+            predicted: None,
         }
     }
 
@@ -166,8 +176,12 @@ impl Standing {
 /// Who may be asked a question now.
 pub struct Patience {
     connections: HashMap<String, Standing>,
-    /// Time every connection together owes.
+    /// Time every connection together owes, for questions.
     time: Owed,
+    /// Time the connections that had never answered owe, together.
+    strangers: Owed,
+    /// Questions refused since [`Patience::take_refused`] was last called.
+    refused: u32,
     /// Times a connection was marked slow, ever. Moves when applications are slow or the watcher
     /// is late, never once per keystroke.
     marks: u64,
@@ -175,7 +189,7 @@ pub struct Patience {
 
 impl Patience {
     pub fn new(now: Instant) -> Self {
-        Self { connections: HashMap::new(), time: Owed::new(now), marks: 0 }
+        Self { connections: HashMap::new(), time: Owed::new(now), strangers: Owed::new(now), refused: 0, marks: 0 }
     }
 
     /// How many times a connection has been marked slow.
@@ -187,6 +201,18 @@ impl Patience {
     #[cfg(test)]
     pub fn is_slow(&self, connection: &str, now: Instant) -> bool {
         self.connections.get(connection).is_some_and(|s| s.is_slow(now))
+    }
+
+    /// Questions refused since this was last asked, for the model to say it was not told
+    /// everything.
+    pub fn take_refused(&mut self) -> u32 {
+        std::mem::take(&mut self.refused)
+    }
+
+    /// Whether `connection` has been quick and owes next to nothing: a refused window of it is
+    /// not pushed out for one that has not (`pending`).
+    pub fn is_light(&self, connection: &str, now: Instant) -> bool {
+        self.connections.get(connection).is_some_and(|s| s.predicted.is_some_and(|p| p <= QUICK_ANSWER) && s.time.peek(now, CONNECTION_TIME_PER_SECOND) < LIGHT)
     }
 
     /// Whether a listing should leave `connection` out: it is slow, or it owes more than its
@@ -223,9 +249,17 @@ impl Patience {
         standing
     }
 
-    /// Whether `connection` may be asked one more question now. Yes spends one from its ration.
+    /// Whether `connection` may be asked one more question now. Yes spends one from its ration;
+    /// no is counted.
     pub fn allows(&mut self, connection: &str, now: Instant) -> bool {
+        let allowed = self.admit(connection, now);
+        self.refused = self.refused.saturating_add(u32::from(!allowed));
+        allowed
+    }
+
+    fn admit(&mut self, connection: &str, now: Instant) -> bool {
         let total_owed = self.time.at(now, TOTAL_TIME_PER_SECOND);
+        let stranger_owed = self.strangers.at(now, CONNECTION_TIME_PER_SECOND);
         let standing = self.standing(connection, now);
         if standing.is_slow(now) {
             return false;
@@ -239,9 +273,14 @@ impl Patience {
         if standing.left == 0 || own >= CONNECTION_TIME_PER_SECOND {
             return false;
         }
+        // Everyone who has never answered shares one share.
+        if standing.predicted.is_none() && stranger_owed >= CONNECTION_TIME_PER_SECOND {
+            return false;
+        }
         // The total is spent: only one that owes next to nothing is let in, and only if the
         // watcher is not so far behind that what it is expected to cost would pass the ceiling.
-        if total_owed >= TOTAL_TIME_PER_SECOND && (own >= LIGHT || total_owed + standing.predicted >= TOTAL_CEILING) {
+        let expected = standing.predicted.unwrap_or(STRANGER_ANSWER);
+        if total_owed >= TOTAL_TIME_PER_SECOND && (own >= LIGHT || total_owed + expected >= TOTAL_CEILING) {
             return false;
         }
         standing.left -= 1;
@@ -252,25 +291,23 @@ impl Patience {
     /// count a slow one as a strike. True when this marked the connection slow.
     pub fn spent(&mut self, connection: &str, took: Duration, now: Instant) -> bool {
         self.time.charge(took, now, TOTAL_TIME_PER_SECOND);
+        if self.connections.get(connection).is_none_or(|s| s.predicted.is_none()) {
+            self.strangers.charge(took, now, CONNECTION_TIME_PER_SECOND);
+        }
         self.struck(connection, took, now, SLOW_ANSWER)
     }
 
-    /// The same for an application asked in a listing, charged to the connection alone: the
-    /// listing's own time is charged to everyone by [`Patience::listing_took`]. An answer over
+    /// The same for an application asked in a listing, charged to the connection alone: a
+    /// listing's own time is not charged to the questions' total. An answer over
     /// [`LISTED_SLOW_ANSWER`] is a strike.
     pub fn listed(&mut self, connection: &str, took: Duration, now: Instant) -> bool {
         self.struck(connection, took, now, LISTED_SLOW_ANSWER)
     }
 
-    /// A listing blocked the watcher for `took`: charged to everyone together.
-    pub fn listing_took(&mut self, took: Duration, now: Instant) {
-        self.time.charge(took, now, TOTAL_TIME_PER_SECOND);
-    }
-
     fn struck(&mut self, connection: &str, took: Duration, now: Instant, slow: Duration) -> bool {
         let standing = self.standing(connection, now);
         standing.time.charge(took, now, CONNECTION_TIME_PER_SECOND);
-        standing.predicted = took;
+        standing.predicted = Some(took);
         if took <= slow {
             return false;
         }

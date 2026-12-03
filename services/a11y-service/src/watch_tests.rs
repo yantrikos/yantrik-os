@@ -8,7 +8,7 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::handles::Reference;
-use crate::listing::Listing;
+use crate::listing::{Asked as ListedApp, Listing, Plan};
 use crate::screen::WindowInfo;
 use crate::typing::UNKNOWN_ROLE;
 
@@ -37,6 +37,12 @@ struct Fake {
     /// How long a listing blocks the watcher, and which applications it was told to skip.
     listing_takes: Cell<Duration>,
     skipped: RefCell<Vec<String>>,
+    /// What each listing was told to do: who first, and where the rest start.
+    plans: RefCell<Vec<(HashSet<String>, HashSet<String>, usize)>>,
+    /// Applications a listing asked and got no answer from, and whether it was cut at its limit.
+    silent_in_listing: RefCell<Vec<String>>,
+    listing_cut: Cell<bool>,
+    next_cursor: Cell<usize>,
 }
 
 impl Fake {
@@ -86,14 +92,17 @@ impl Questions for Fake {
         self.names.borrow().get(&key_of(r)).cloned()
     }
 
-    async fn windows(&self, skip: &dyn Fn(&str) -> bool) -> Result<Listing, String> {
+    async fn windows(&self, plan: &Plan, skip: &dyn Fn(&str) -> bool) -> Result<Listing, String> {
         std::thread::sleep(self.listing_takes.get());
+        self.plans.borrow_mut().push((plan.waiting.clone(), plan.known.clone(), plan.cursor));
         self.skipped.borrow_mut().extend(self.apps.borrow().iter().filter(|app| skip(app)).cloned());
         if self.listing_fails.get() {
             return Err("the registry is gone".into());
         }
         let windows = self.listed.borrow().iter().filter_map(|(key, window)| Some((reference_of(key)?, window.clone()))).collect();
-        Ok(Listing { windows, apps: self.apps.borrow().clone(), unanswered: self.unanswered.borrow().iter().cloned().collect(), asked: Vec::new() })
+        let silent: Vec<ListedApp> = self.silent_in_listing.borrow().iter().map(|connection| ListedApp { connection: connection.clone(), took: Duration::from_millis(400), answered: false }).collect();
+        let unanswered: HashSet<String> = self.unanswered.borrow().iter().cloned().collect();
+        Ok(Listing { windows, apps: self.apps.borrow().clone(), not_heard: (unanswered.len() + silent.len()) as u32, cut: self.listing_cut.get(), unanswered, asked: silent, next_cursor: self.next_cursor.get() })
     }
 
     async fn registry_owner(&self) -> Option<String> {
@@ -448,16 +457,16 @@ fn the_loop_asks_again_about_a_window_that_was_refused() {
     });
 }
 
-/// #1257 review, M1: a listing blocks the watcher, and what it blocks it for is charged to
-/// everyone together and spaces the next listing.
+/// #1257 review, M1: a listing blocks the watcher, and the next waits three times as long. Round
+/// 5, H-A: what it blocks it for is not charged to the questions' total.
 #[test]
-fn a_listing_is_charged_for_the_time_it_took_and_the_next_waits_three_times_as_long() {
+fn a_listing_spaces_the_next_and_does_not_spend_the_questions_total() {
     let fake = Fake::default();
     fake.listing_takes.set(Duration::from_millis(400));
     with(&fake, never_private, |watcher, _| {
         watcher.patience.spent(":1.7", Duration::from_millis(40), Instant::now());
         follow(watcher, Vec::new());
-        assert!(!watcher.patience.allows(":1.7", Instant::now()), "400 ms was charged: the total is spent, and it still owes more than a tenth of its share");
+        assert!(watcher.patience.allows(":1.7", Instant::now()), "400 ms of listing spent nothing of what questions may take");
         watcher.relists.want();
         let wait = watcher.relists.next().map(|at| at.saturating_duration_since(Instant::now()));
         assert!(wait.is_some_and(|wait| wait > Duration::from_millis(1100)), "three times 400 ms: {wait:?}");
@@ -487,3 +496,6 @@ fn a_window_that_deactivated_before_it_was_known_is_not_made_the_front() {
         assert!(sight.screen().front().is_none());
     });
 }
+
+#[path = "watch_complete_tests.rs"]
+mod complete;

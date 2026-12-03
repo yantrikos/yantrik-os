@@ -64,8 +64,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 
+use crate::completeness::{Completeness, Incomplete, Why};
+pub use crate::kinds::{Counts, Fact, Focus, Key, Kind, What, WindowInfo};
 use crate::shares::{take_from, Holding};
 use crate::throttle::{Held, Target, Throttles};
 use crate::typing::{is_editor, is_secret};
@@ -79,95 +80,6 @@ pub const MAX_PER_CONNECTION: usize = 64;
 
 /// Windows kept in all at most.
 pub const MAX_WINDOWS: usize = 512;
-
-/// An accessibility object: which connection, and where on it. Plain strings, so the model needs
-/// no bus types.
-pub type Key = (String, String);
-
-/// One window a person is looking at, as `a11y.windows`, `a11y.now` and every event describe it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct WindowInfo {
-    /// The application's own name for itself: `zenity`, `firefox`, `soffice`.
-    pub app: String,
-    pub title: String,
-    pub role: String,
-    pub pid: u32,
-    /// Opaque handle for `a11y.describe` and `a11y.act`, the same for as long as the window is
-    /// open. Deliberately not a path a caller could construct: the only ones that work are ones
-    /// we handed out.
-    pub id: String,
-}
-
-/// What kind of change happened inside a window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum What {
-    Text,
-    Children,
-    Name,
-}
-
-/// One thing the watcher learned, already resolved to windows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Fact {
-    /// Every window there is, from a walk of the registry. The model is reconciled to it, except
-    /// for the windows of `unanswered` connections: an application that did not answer in time
-    /// has not closed its windows.
-    Listing { windows: Vec<(Key, WindowInfo)>, unanswered: HashSet<String> },
-    Opened(Key, WindowInfo),
-    Closed(Key),
-    Activated(Key),
-    Deactivated(Key),
-    Renamed(Key, String),
-    /// The keyboard focus moved to the element `source` (its role and name), in a window if one
-    /// was found.
-    Focus { source: Key, window: Option<Key>, role: String, name: String },
-    /// Something changed in the element `source`. `window` is `None` when only its application
-    /// is known.
-    Touched { source: Key, window: Option<Key>, app: String, what: What },
-    /// Signals were lost, so the model may be wrong until the next `Listing`.
-    Gap,
-}
-
-/// One change, as a reader is told it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Kind {
-    WindowOpened { window: WindowInfo },
-    WindowClosed { window: WindowInfo },
-    /// The window has a new title; `window.title` is the new one.
-    WindowRenamed { window: WindowInfo },
-    /// Another window is in front. `None`: the front window is one that publishes no tree.
-    FrontChanged { window: Option<WindowInfo> },
-    /// The keyboard focus is on another element. `window` is the id of the window it is in.
-    FocusMoved { window: Option<String>, role: String, name: String },
-    /// Something inside the window changed. One event stands for any number of changes.
-    ContentChanged { window: Option<String>, app: String, what: Vec<&'static str> },
-    /// The stream has a hole here: signals were lost, the bus went away, or the person was
-    /// private. What follows is true again, but a reader should read `a11y.now`.
-    Gap,
-}
-
-/// Where the keyboard focus is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Focus {
-    pub window: Option<String>,
-    pub role: String,
-    pub name: String,
-}
-
-/// Counted, never described. Nothing here moves once per keystroke.
-#[derive(Debug, Default, Clone, Serialize)]
-pub struct Counts {
-    /// Events told.
-    pub told: u64,
-    /// Times the model was reconciled to a full listing.
-    pub listings: u64,
-    /// Times the stream had a hole.
-    pub gaps: u64,
-    /// Windows announced and not kept, because their connection or the model was full, and
-    /// windows closed again to make room for a connection with fewer.
-    pub refused_windows: u64,
-}
 
 /// What the model knows about one connection: how many windows it has, its application, the
 /// process behind it, and when it was first learned.
@@ -195,6 +107,9 @@ pub struct Screen {
     focus_unknown: bool,
     /// How many connections have been learned, to say which was learned last.
     learned: u64,
+    completeness: Completeness,
+    /// The last listing applied refused a window: it cannot make the model whole.
+    last_listing_refused: bool,
     throttles: Throttles,
     counts: Counts,
 }
@@ -220,6 +135,11 @@ impl Screen {
         self.connections.contains_key(connection)
     }
 
+    /// The connections the model holds a window of.
+    pub fn connections(&self) -> HashSet<String> {
+        self.connections.keys().cloned().collect()
+    }
+
     /// Every window's key, for asking each one something.
     pub fn keys(&self) -> Vec<Key> {
         self.order.clone()
@@ -239,6 +159,40 @@ impl Screen {
 
     pub fn counts(&self) -> &Counts {
         &self.counts
+    }
+
+    /// Whether nothing was refused, skipped or cut short since a listing heard everything, and
+    /// what was if so.
+    pub fn completeness(&self) -> (bool, Incomplete) {
+        (self.completeness.complete(), self.completeness.why())
+    }
+
+    fn missed(&mut self, why: Why, out: &mut Vec<Kind>) {
+        if self.completeness.missed(why) {
+            out.push(Kind::CompletenessChanged { complete: false });
+        }
+    }
+
+    fn lost(&mut self, out: &mut Vec<Kind>) {
+        if self.completeness.lost() {
+            out.push(Kind::CompletenessChanged { complete: false });
+        }
+    }
+
+    fn whole(&mut self, out: &mut Vec<Kind>) {
+        if !self.last_listing_refused && self.completeness.heard_everything() {
+            out.push(Kind::CompletenessChanged { complete: true });
+        }
+    }
+
+    /// The bus went away: what is focused is not known, and nothing the model holds can be
+    /// trusted to be whole when it comes back (#1257 review, M-C). What is told, for the caller
+    /// to record.
+    pub fn lost_track(&mut self) -> Vec<Kind> {
+        self.lose_focus();
+        let mut out = Vec::new();
+        self.lost(&mut out);
+        out
     }
 
     /// Take one fact in and say what a reader should be told at once.
@@ -285,7 +239,10 @@ impl Screen {
                 self.focus_unknown = true;
                 self.counts.gaps += 1;
                 out.push(Kind::Gap);
+                self.lost(&mut out);
             }
+            Fact::Missed(why) => self.missed(why, &mut out),
+            Fact::Whole => self.whole(&mut out),
         }
         self.counts.told += out.len() as u64;
         out
@@ -317,6 +274,8 @@ impl Screen {
                     info.title = title;
                 }
             }
+            Fact::Missed(why) => self.missed(why, &mut unheard),
+            Fact::Whole => self.whole(&mut unheard),
             Fact::Focus { .. } | Fact::Touched { .. } | Fact::Gap => {}
         }
         self.forget_held();
@@ -339,8 +298,10 @@ impl Screen {
         self.forget_held();
         self.lose_focus();
         self.counts.gaps += 1;
-        self.counts.told += 1;
-        vec![Kind::Gap]
+        let mut out = vec![Kind::Gap];
+        self.lost(&mut out);
+        self.counts.told += out.len() as u64;
+        out
     }
 
     fn forget_held(&mut self) {
@@ -405,12 +366,9 @@ impl Screen {
             return;
         }
         let on_connection = self.connections.get(&key.0).map_or(0, |c| c.windows);
-        if on_connection >= MAX_PER_CONNECTION {
+        if on_connection >= MAX_PER_CONNECTION || (self.windows.len() >= MAX_WINDOWS && !self.make_room_for(info.pid, now, out)) {
             self.counts.refused_windows += 1;
-            return;
-        }
-        if self.windows.len() >= MAX_WINDOWS && !self.make_room_for(info.pid, now, out) {
-            self.counts.refused_windows += 1;
+            self.missed(Why::WindowsRefused(1), out);
             return;
         }
         self.learned += 1;
@@ -439,6 +397,7 @@ impl Screen {
         });
         let Some(victim) = victim.cloned() else { return false };
         self.counts.refused_windows += 1;
+        self.missed(Why::WindowsRefused(1), out);
         self.close(&victim, now, out);
         true
     }
@@ -481,6 +440,7 @@ impl Screen {
     }
 
     fn rename(&mut self, key: Key, title: String, now: Instant, out: &mut Vec<Kind>) {
+        let editing = self.is_editing(&key.0);
         let Some(info) = self.windows.get_mut(&key) else { return };
         if info.title == title {
             return;
@@ -488,6 +448,13 @@ impl Screen {
         // The model has the new title at once; a reader is told through the throttle, so a
         // window that retitles itself every frame is one event per interval.
         info.title = title;
+        // A `*` that appears on the first edit after a save is the first keystroke, to the
+        // millisecond. With an editor focused, a retitle is typing: it waits for the grid (#1257
+        // review, M-D).
+        if editing {
+            self.throttles.renamed_on_grid(Target::Window(key), now);
+            return;
+        }
         if let Some(held) = self.throttles.quick(Target::Window(key.clone()), now, |held| held.renamed = true) {
             self.tell_held(&Target::Window(key), held, out);
         }
@@ -534,6 +501,7 @@ impl Screen {
     /// Make the model equal to a full listing, telling each difference.
     fn reconcile(&mut self, listing: Vec<(Key, WindowInfo)>, unanswered: &HashSet<String>, now: Instant, out: &mut Vec<Kind>) {
         self.counts.listings += 1;
+        let refused_before = self.counts.refused_windows;
         let gone: Vec<Key> = {
             let listed: HashSet<&Key> = listing.iter().map(|(key, _)| key).collect();
             self.order.iter().filter(|key| !listed.contains(key) && !unanswered.contains(&key.0)).cloned().collect()
@@ -548,6 +516,7 @@ impl Screen {
                 Some(false) => {}
             }
         }
+        self.last_listing_refused = self.counts.refused_windows != refused_before;
     }
 }
 
@@ -558,3 +527,7 @@ mod tests;
 #[cfg(test)]
 #[path = "lane_tests.rs"]
 mod lane_tests;
+
+#[cfg(test)]
+#[path = "complete_tests.rs"]
+mod complete_tests;

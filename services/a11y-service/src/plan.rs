@@ -39,6 +39,9 @@ pub enum Step {
     Apply(Fact),
     /// The focus moved to this element: ask its role and name.
     Focus(Key),
+    /// The focus moved to an element of a connection that may not be asked: it is told as one of
+    /// unknown role, which is secret, without asking anyone (#1257 review, M-B).
+    FocusUnasked(Key),
     /// Something changed inside this element.
     Touch(Key, What),
     /// A window or something in it was renamed; the signal may carry the new name.
@@ -65,7 +68,7 @@ pub fn plan(raw: Raw, registry: &str, known: &impl Known) -> Step {
         Raw::Deactivated(source) => Step::Apply(Fact::Deactivated(source)),
         Raw::Destroyed(source) => Step::Apply(Fact::Closed(source)),
         Raw::Focused(source) if may_ask(&source.0) => Step::Focus(source),
-        Raw::Focused(_) => Step::Nothing,
+        Raw::Focused(source) => Step::FocusUnasked(source),
         Raw::Children { source, added, child } if is_root(&source.1) => match root_change(&source, added, child, registry) {
             RootChange::Relist => Step::Relist,
             RootChange::Learn(window) if may_ask(&window.0) => Step::Learn(window),

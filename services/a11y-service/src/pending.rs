@@ -11,7 +11,10 @@
 //! front once a listing has found it, if nothing has taken or lost the front since and it is not
 //! too old (a person who switched windows meanwhile is not switched back).
 //!
-//! Bounded: at most [`MAX_SLOTS`] connections have one, and the oldest goes first.
+//! Bounded: at most [`MAX_SLOTS`] connections have one, and the oldest goes first, except that
+//! the slot of a connection that has shown it is quick (`light`) is never pushed out for one that
+//! has not (#1257 round 5, H-A). Whatever is pushed out, or given up on, is counted
+//! ([`Pending::take_lost`]): a window that is not told is said not to be (`completeness`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -35,39 +38,70 @@ struct Slot {
     activate: bool,
     /// Ask the window what it is, once its connection may be asked.
     ask: bool,
+    /// Its connection was quick and owed next to nothing when this was kept.
+    light: bool,
     at: Instant,
 }
 
 #[derive(Debug, Default)]
 pub struct Pending {
     slots: HashMap<String, Slot>,
+    /// Slots that were to ask about a window and were pushed out or given up on, since
+    /// [`Pending::take_lost`] was last called.
+    lost: u32,
 }
 
 impl Pending {
+    /// Keep `slot`, in the connection's own place. When the table is full a newcomer pushes out
+    /// the oldest slot of a connection that is not light, or, being light itself, the oldest of
+    /// all; a newcomer that is not light and finds only light ones is the one not kept.
     fn put(&mut self, slot: Slot) {
-        if self.slots.len() >= MAX_SLOTS && !self.slots.contains_key(&slot.key.0) {
-            let oldest = self.slots.iter().min_by_key(|(_, s)| s.at).map(|(name, _)| name.clone());
-            if let Some(name) = oldest {
-                self.slots.remove(&name);
+        let connection = slot.key.0.clone();
+        if self.slots.len() >= MAX_SLOTS && !self.slots.contains_key(&connection) {
+            let oldest_of = |light: Option<bool>| self.slots.iter().filter(|(_, s)| light.is_none_or(|l| s.light == l)).min_by_key(|(_, s)| s.at).map(|(name, _)| name.clone());
+            match oldest_of(Some(false)).or_else(|| if slot.light { oldest_of(None) } else { None }) {
+                Some(victim) => self.drop_slot(&victim),
+                None => {
+                    self.lost += u32::from(slot.ask);
+                    return;
+                }
             }
         }
-        self.slots.insert(slot.key.0.clone(), slot);
+        // Another window of the same connection takes its place: the older one is not told.
+        if self.slots.get(&connection).is_some_and(|old| old.ask && (old.key != slot.key || !slot.ask)) {
+            self.lost += 1;
+        }
+        self.slots.insert(connection, slot);
     }
 
-    /// A window's question was refused: keep it, and whether it is to take the front.
-    pub fn refused(&mut self, key: Key, activate: bool, now: Instant) {
-        self.put(Slot { key, activate, ask: true, at: now });
+    fn drop_slot(&mut self, connection: &str) {
+        if let Some(gone) = self.slots.remove(connection) {
+            self.lost += u32::from(gone.ask);
+        }
+    }
+
+    /// Slots that were to ask about a window and are gone without it, since this was last asked.
+    pub fn take_lost(&mut self) -> u32 {
+        std::mem::take(&mut self.lost)
+    }
+
+    /// A window's question was refused: keep it, and whether it is to take the front. `light`:
+    /// its connection has been quick and owes next to nothing.
+    pub fn refused(&mut self, key: Key, activate: bool, light: bool, now: Instant) {
+        self.put(Slot { key, activate, ask: true, light, at: now });
     }
 
     /// A window that is not known took the front: take it as the front once a listing finds it.
     pub fn front_when_found(&mut self, key: Key, now: Instant) {
-        self.put(Slot { key, activate: true, ask: false, at: now });
+        self.put(Slot { key, activate: true, ask: false, light: false, at: now });
     }
 
     /// The windows to ask about again, with whether each is to take the front. Those that were
     /// refused too long ago are forgotten.
     pub fn asks_due(&mut self, now: Instant) -> Vec<(Key, bool)> {
+        let before = self.slots.len();
         self.slots.retain(|_, s| !s.ask || now.saturating_duration_since(s.at) <= ASK_MAX_AGE);
+        self.lost += (before - self.slots.len()) as u32;
         let mut asks: Vec<&Slot> = self.slots.values().filter(|s| s.ask).collect();
         asks.sort_by_key(|s| s.at);
         asks.into_iter().map(|s| (s.key.clone(), s.activate)).collect()
@@ -78,6 +112,11 @@ impl Pending {
         if self.slots.get(&key.0).is_some_and(|s| s.key == *key) {
             self.slots.remove(&key.0);
         }
+    }
+
+    /// The connections with a window waiting to be learned.
+    pub fn connections(&self) -> std::collections::HashSet<String> {
+        self.slots.iter().filter(|(_, s)| s.ask).map(|(name, _)| name.clone()).collect()
     }
 
     pub fn is_asking(&self) -> bool {
@@ -125,86 +164,5 @@ impl Pending {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key(connection: &str, n: u32) -> Key {
-        (connection.to_string(), format!("/org/a11y/atspi/accessible/{n}"))
-    }
-
-    #[test]
-    fn a_refused_window_is_kept_and_asked_again_oldest_first() {
-        let t = Instant::now();
-        let mut pending = Pending::default();
-        pending.refused(key(":1.2", 1), true, t + Duration::from_millis(5));
-        pending.refused(key(":1.1", 1), false, t);
-        assert_eq!(pending.asks_due(t + Duration::from_millis(10)), [(key(":1.1", 1), false), (key(":1.2", 1), true)]);
-        pending.answered(&key(":1.1", 1));
-        assert_eq!(pending.asks_due(t + Duration::from_millis(10)), [(key(":1.2", 1), true)]);
-        assert!(pending.is_asking());
-    }
-
-    /// #1257 review, L4: one slot for everyone let a throwaway connection take an honest one's.
-    #[test]
-    fn a_slot_is_a_connections_own_and_its_newest_announcement_wins() {
-        let t = Instant::now();
-        let mut pending = Pending::default();
-        pending.refused(key(":1.honest", 1), true, t);
-        for n in 0..10 {
-            pending.refused(key(":1.throwaway", n), true, t + Duration::from_millis(u64::from(n)));
-        }
-        let asks = pending.asks_due(t + Duration::from_millis(20));
-        assert_eq!(asks.len(), 2);
-        assert!(asks.contains(&(key(":1.honest", 1), true)));
-        assert!(asks.contains(&(key(":1.throwaway", 9), true)), "the newest of its own");
-    }
-
-    #[test]
-    fn slots_are_bounded_and_the_oldest_goes_first() {
-        let t = Instant::now();
-        let mut pending = Pending::default();
-        for n in 0..MAX_SLOTS as u64 + 10 {
-            pending.refused(key(&format!(":1.{n}"), 1), false, t + Duration::from_millis(n));
-        }
-        assert_eq!(pending.len(), MAX_SLOTS);
-        let asks = pending.asks_due(t + Duration::from_secs(1));
-        assert!(!asks.iter().any(|(k, _)| k.0 == ":1.0") && asks.iter().any(|(k, _)| k.0 == ":1.73"));
-    }
-
-    #[test]
-    fn a_refused_question_is_not_kept_for_ever() {
-        let t = Instant::now();
-        let mut pending = Pending::default();
-        pending.refused(key(":1.1", 1), false, t);
-        assert!(pending.asks_due(t + ASK_MAX_AGE + Duration::from_millis(1)).is_empty());
-        assert!(!pending.is_asking());
-    }
-
-    /// #1257 review, L4: a window made front after the listing even if the person had switched.
-    #[test]
-    fn a_window_waiting_for_the_front_is_not_made_front_after_the_front_moved() {
-        let t = Instant::now();
-        let mut pending = Pending::default();
-        pending.front_when_found(key(":1.1", 1), t);
-        pending.front_taken();
-        assert!(pending.after_listing(t, |_| true).is_empty(), "the person switched meanwhile");
-        pending.front_when_found(key(":1.1", 1), t);
-        pending.deactivated(&key(":1.1", 1));
-        assert!(pending.after_listing(t, |_| true).is_empty(), "and a window that deactivated is not brought back");
-        pending.front_when_found(key(":1.1", 1), t);
-        assert!(pending.after_listing(t + FRONT_MAX_AGE + Duration::from_millis(1), |_| true).is_empty(), "and one that waited too long");
-    }
-
-    #[test]
-    fn what_a_listing_found_takes_the_front_newest_last_and_what_it_did_not_is_forgotten() {
-        let t = Instant::now();
-        let mut pending = Pending::default();
-        pending.front_when_found(key(":1.2", 1), t + Duration::from_millis(5));
-        pending.front_when_found(key(":1.1", 1), t);
-        pending.front_when_found(key(":1.3", 1), t + Duration::from_millis(9));
-        pending.refused(key(":1.4", 1), false, t);
-        let front = pending.after_listing(t + Duration::from_millis(20), |k| k.0 != ":1.3" && k.0 != ":1.4");
-        assert_eq!(front, [key(":1.1", 1), key(":1.2", 1)]);
-        assert_eq!(pending.len(), 1, "only the refused question that is still to be asked stays");
-    }
-}
+#[path = "pending_tests.rs"]
+mod tests;
