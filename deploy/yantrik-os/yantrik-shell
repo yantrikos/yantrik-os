@@ -35,6 +35,7 @@
 #
 #   yantrik-shell [config]    the session's shell, supervised
 #   yantrik-shell quit-apps   ask the person's browser to close, and wait for it (the session's end)
+#   yantrik-shell term-rest   SIGTERM to the rest of the session's processes, after the compositor has gone
 #   yantrik-shell selftest    offline checks against fake shells; no display needed
 set -u
 
@@ -70,12 +71,17 @@ QUIT_GRACE_SECS="${YANTRIK_QUIT_GRACE_SECS:-8}"
 # to them first makes tabs come back crashed). Where the cgroup cannot be read, `pgrep -u -x` (exact
 # name, this uid) stands in; either way the signal goes to explicit pids, never by pattern.
 # YANTRIK_QUIT_CGROUP_PROCS names another cgroup.procs-style file (for the selftest).
-quit_candidates() {
+session_procs_file() {
   procs="${YANTRIK_QUIT_CGROUP_PROCS:-}"
   if [ -z "$procs" ]; then
     cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
     [ -n "$cg" ] && procs="/sys/fs/cgroup$cg/cgroup.procs"
   fi
+  echo "$procs"
+}
+
+quit_candidates() {
+  procs=$(session_procs_file)
   me=$(id -u)
   if [ -n "$procs" ] && [ -r "$procs" ]; then
     all=$(cat "$procs" 2>/dev/null)
@@ -106,15 +112,47 @@ quit_apps() {
   [ -n "$pids" ] || return 0
   # shellcheck disable=SC2086
   kill -TERM $pids 2>/dev/null || true
-  ticks=$((QUIT_GRACE_SECS * 10))
+  wait_gone "$pids" "$QUIT_GRACE_SECS"
+}
+
+# Wait up to $2 seconds (in tenths) for every pid in $1 to be gone. Always returns 0.
+wait_gone() {
+  ticks=$(($2 * 10))
   while [ "$ticks" -gt 0 ]; do
     left=""
-    for p in $pids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+    for p in $1; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
     [ -n "$left" ] || return 0
     sleep 0.1
     ticks=$((ticks - 1))
   done
   return 0
+}
+
+# The rest of the session (#1504 review, E). The unit is KillMode=mixed: once the session script has
+# exited, systemd sends SIGKILL to what is left, so without this the shell, its helpers and the
+# person's other programs would never be asked, as they were before. After the compositor is gone:
+# SIGTERM to every other process of the session's cgroup that is this account's (explicit pids; not
+# this script, not the session script that called it), then wait up to the grace period (3 s by
+# default) and return. Never SIGKILL: that is systemd's, after the script is gone. Where the cgroup
+# cannot be read it does nothing. Always returns 0.
+TERM_REST_SECS="${YANTRIK_TERM_REST_SECS:-3}"
+term_rest() {
+  procs=$(session_procs_file)
+  [ -n "$procs" ] && [ -r "$procs" ] || return 0
+  me=$(id -u)
+  all=$(cat "$procs" 2>/dev/null)
+  pids=""
+  for p in $all; do
+    case "$p" in "$$"|"$PPID") continue ;; esac
+    [ -r "/proc/$p/comm" ] || continue
+    [ "$(stat -c %u "/proc/$p" 2>/dev/null)" = "$me" ] || continue
+    pids="$pids $p"
+  done
+  pids=$(echo $pids)
+  [ -n "$pids" ] || return 0
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  wait_gone "$pids" "$TERM_REST_SECS"
 }
 
 supervise() {
@@ -149,7 +187,8 @@ supervise() {
 # needs. The display is a socket the test makes (present) or a path that is not there (gone).
 selftest() {
   root="$(mktemp -d)"
-  trap 'rm -rf "$root"' EXIT
+  # the decoys are this shell's jobs: none is left running, or holding the caller's output open
+  trap 'kill -KILL $(jobs -p) 2>/dev/null; rm -rf "$root"' EXIT
   fails=0
   export YANTRIK_SHELL_PAUSE_SECS=0
 
@@ -244,9 +283,9 @@ FAKE
     echo "  FAIL  quit-apps returned before the browser had exited cleanly"
     fails=$((fails + 1))
   fi
-  # Scoping (#1504 review): a decoy whose name only contains the browser's, one outside the cgroup,
-  # a child of the browser (same name, parent the browser), and a browser's own children must not
-  # be signalled directly. The cgroup is a file the test writes.
+  # Scoping (#1504 review). A decoy RECORDS a SIGTERM (it writes termed-<name> and exits), so one that
+  # is signalled fails the check; a decoy that ignores TERM would pass whatever was sent to it. The
+  # cgroup is a file the test writes.
   cat >"$root/scoped" <<'FAKE'
 #!/bin/sh
 dir="$(dirname "$0")"
@@ -262,17 +301,33 @@ FAKE
   ln -s "$root/scoped" "$root/fakescoped"
   cat >"$root/decoy" <<'FAKE'
 #!/bin/sh
-trap '' TERM
-echo up >"$(dirname "$0")/up4"
+dir="$(dirname "$0")"; me="$(basename "$0")"
+trap 'echo termed >"$dir/termed-$me"; exit 0' TERM
+echo up >"$dir/up-$me"
 while :; do sleep 0.1; done
 FAKE
   chmod +x "$root/decoy"
-  ln -s "$root/decoy" "$root/fakescoped-helper"
-  ln -s "$root/decoy" "$root/fakeoutside"
+  # start_decoy NAME: a recording decoy under that name; its pid in $dpid, up when it is trapping.
+  start_decoy() {
+    ln -sf "$root/decoy" "$root/$1"
+    "$root/$1" &
+    dpid=$!
+    while [ ! -e "$root/up-$1" ]; do sleep 0.05; done
+  }
+  # a program is "left alone" when it has not been sent TERM; the check names it.
+  untouched() {  # untouched NAME DESCRIPTION
+    sleep 0.2
+    if [ ! -e "$root/termed-$1" ]; then echo "  ok    $2"
+    else echo "  FAIL  $2 (it was signalled)"; fails=$((fails + 1)); fi
+  }
+  signalled() {  # signalled NAME DESCRIPTION
+    if [ -e "$root/termed-$1" ]; then echo "  ok    $2"
+    else echo "  FAIL  $2 (it was not signalled)"; fails=$((fails + 1)); fi
+  }
   "$root/fakescoped" & kpid=$!
-  "$root/fakescoped-helper" & hpid=$!
-  "$root/fakeoutside" & opid=$!
-  while [ ! -e "$root/up3" ] || [ ! -e "$root/up4" ]; do sleep 0.05; done
+  start_decoy fakescoped-helper; hpid=$dpid
+  start_decoy fakeoutside; opid=$dpid
+  while [ ! -e "$root/up3" ]; do sleep 0.05; done
   sleep 0.3
   : >"$root/cgroup.procs"
   for q in $kpid $hpid $(pgrep -P "$kpid" 2>/dev/null); do echo "$q" >>"$root/cgroup.procs"; done
@@ -283,16 +338,91 @@ FAKE
     echo "  FAIL  quit-apps signalled a browser's child, or did not wait for the browser ($(cat "$root/scoped-state" 2>/dev/null))"
     fails=$((fails + 1))
   fi
-  if kill -0 "$hpid" 2>/dev/null; then echo "  ok    quit-apps leaves a program whose name only contains the browser's"
-  else echo "  FAIL  quit-apps signalled fakescoped-helper (not an exact name)"; fails=$((fails + 1)); fi
+  untouched fakescoped-helper "quit-apps leaves a program whose name only contains the browser's"
   # outside the cgroup, and with the exact name: left alone (it would be matched by uid and name only).
-  ln -sf "$root/decoy" "$root/fakescoped2"
-  "$root/fakescoped2" & o2=$!
-  sleep 0.3
+  start_decoy fakescoped2; o2=$dpid
   YANTRIK_QUIT_NAMES=fakescoped2 YANTRIK_QUIT_GRACE_SECS=1 YANTRIK_QUIT_CGROUP_PROCS="$root/cgroup.procs" sh "$0" quit-apps
-  if kill -0 "$o2" 2>/dev/null; then echo "  ok    quit-apps leaves a same-name program outside the session's cgroup"
-  else echo "  FAIL  quit-apps signalled a program outside the cgroup"; fails=$((fails + 1)); fi
-  kill -KILL "$hpid" "$opid" "$o2" $(cat "$root/cgroup.procs") 2>/dev/null; wait "$hpid" "$opid" "$o2" 2>/dev/null
+  untouched fakescoped2 "quit-apps leaves a same-name program outside the session's cgroup"
+  # the account: a program in the cgroup with the exact name that is not this account's. `id -u`
+  # answers another number, which no process here has.
+  mkdir "$root/fakebin"
+  printf '#!/bin/sh\n[ "$1" = -u ] && { echo 4242424; exit 0; }\nexec /usr/bin/id "$@"\n' >"$root/fakebin/id"; chmod +x "$root/fakebin/id"
+  start_decoy fakeuid; u1=$dpid
+  echo "$u1" >>"$root/cgroup.procs"
+  PATH="$root/fakebin:$PATH" YANTRIK_QUIT_NAMES=fakeuid YANTRIK_QUIT_GRACE_SECS=1 YANTRIK_QUIT_CGROUP_PROCS="$root/cgroup.procs" sh "$0" quit-apps
+  untouched fakeuid "quit-apps leaves a program in the cgroup that is not this account's"
+  # the fallback, where the cgroup cannot be read: exact name and this uid, by explicit pid.
+  start_decoy fakefb; f1=$dpid
+  start_decoy fakefb-helper; f2=$dpid
+  fbother=""
+  if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null 2>&1; then
+    chmod 0755 "$root"; mkdir "$root/o"; ln -s "$root/decoy" "$root/o/fakefb"
+    chmod 0755 "$root/decoy"
+    setpriv --reuid=65534 --regid=65534 --clear-groups "$root/o/fakefb" 2>/dev/null &
+    fbother=$!
+    sleep 0.5
+    kill -0 "$fbother" 2>/dev/null || { echo "  FAIL  the other account's decoy did not start"; fails=$((fails + 1)); }
+  else
+    echo "  skip  the fallback's account check needs root and setpriv to run a program as another account"
+  fi
+  YANTRIK_QUIT_NAMES=fakefb YANTRIK_QUIT_GRACE_SECS=2 YANTRIK_QUIT_CGROUP_PROCS=/nonexistent/cgroup.procs sh "$0" quit-apps
+  signalled fakefb "quit-apps finds the browser by exact name and this account where the cgroup cannot be read"
+  untouched fakefb-helper "the fallback leaves a program whose command line or name only contains the browser's"
+  if [ -n "$fbother" ]; then
+    if kill -0 "$fbother" 2>/dev/null; then echo "  ok    the fallback leaves a same-name program of another account"
+    else echo "  FAIL  the fallback signalled a same-name program of another account"; fails=$((fails + 1)); fi
+  fi
+  kill -KILL "$hpid" "$opid" "$o2" "$u1" "$f1" "$f2" $fbother $(cat "$root/cgroup.procs") 2>/dev/null
+  wait "$hpid" "$opid" "$o2" "$u1" "$f1" "$f2" 2>/dev/null
+
+  # 5b. The rest of the session (term-rest): TERM to the others of the cgroup, waited for, never
+  #     KILL; not itself, not the script that called it, not another account's; nothing where the
+  #     cgroup cannot be read (it does not fall back to a search by name).
+  cat >"$root/tr-parent" <<'FAKE'
+#!/bin/sh
+# tr-parent exec|child: lists itself in the cgroup, then runs term-rest as itself or as its child.
+dir="$(dirname "$0")"
+echo $$ >>"$dir/tr.procs"
+trap 'echo termed >"$dir/termed-tr-parent"; exit 0' TERM
+if [ "$1" = exec ]; then exec sh "$SHELL_SCRIPT" term-rest; fi
+sh "$SHELL_SCRIPT" term-rest
+FAKE
+  chmod +x "$root/tr-parent"
+  start_decoy tr-a; ta=$dpid
+  start_decoy tr-b; tb=$dpid
+  : >"$root/tr.procs"; echo "$ta" >>"$root/tr.procs"; echo "$tb" >>"$root/tr.procs"
+  SHELL_SCRIPT="$0" YANTRIK_TERM_REST_SECS=5 YANTRIK_QUIT_CGROUP_PROCS="$root/tr.procs" sh "$root/tr-parent" child
+  trc=$?
+  signalled tr-a "term-rest asks the other processes of the session to stop"
+  signalled tr-b "term-rest asks every one of them"
+  untouched tr-parent "term-rest does not signal the script that called it"
+  if [ "$trc" = 0 ] && ! kill -0 "$ta" 2>/dev/null && ! kill -0 "$tb" 2>/dev/null; then echo "  ok    term-rest waits until they are gone, and returns 0"
+  else echo "  FAIL  term-rest did not wait for them (status $trc)"; fails=$((fails + 1)); fi
+  rm -f "$root/termed-tr-parent" "$root/termed-tr-a"
+  start_decoy tr-a; ta=$dpid
+  : >"$root/tr.procs"; echo "$ta" >>"$root/tr.procs"
+  SHELL_SCRIPT="$0" YANTRIK_TERM_REST_SECS=5 YANTRIK_QUIT_CGROUP_PROCS="$root/tr.procs" sh "$root/tr-parent" exec
+  trc=$?
+  if [ "$trc" = 0 ] && [ ! -e "$root/termed-tr-parent" ]; then echo "  ok    term-rest does not signal itself"
+  else echo "  FAIL  term-rest signalled itself (status $trc)"; fails=$((fails + 1)); fi
+  printf '#!/bin/sh\ntrap "" TERM\necho up >"$(dirname "$0")/up-tr-stubborn"\nwhile :; do sleep 0.1; done\n' >"$root/stub2"; chmod +x "$root/stub2"
+  ln -s "$root/stub2" "$root/tr-stubborn"; "$root/tr-stubborn" & sb=$!
+  while [ ! -e "$root/up-tr-stubborn" ]; do sleep 0.05; done
+  : >"$root/tr.procs"; echo "$sb" >>"$root/tr.procs"
+  t0=$(date +%s)
+  YANTRIK_TERM_REST_SECS=1 YANTRIK_QUIT_CGROUP_PROCS="$root/tr.procs" sh "$0" term-rest
+  t1=$(date +%s)
+  if [ $((t1 - t0)) -le 3 ] && kill -0 "$sb" 2>/dev/null; then echo "  ok    term-rest gives up after its grace period and never kills"
+  else echo "  FAIL  term-rest did not respect its grace period"; fails=$((fails + 1)); fi
+  kill -KILL "$sb" 2>/dev/null; wait "$sb" 2>/dev/null
+  rm -f "$root/termed-tr-a"
+  start_decoy tr-a; ta=$dpid
+  : >"$root/tr.procs"; echo "$ta" >>"$root/tr.procs"
+  PATH="$root/fakebin:$PATH" YANTRIK_TERM_REST_SECS=1 YANTRIK_QUIT_CGROUP_PROCS="$root/tr.procs" sh "$0" term-rest
+  untouched tr-a "term-rest leaves a process that is not this account's"
+  YANTRIK_TERM_REST_SECS=1 YANTRIK_QUIT_CGROUP_PROCS=/nonexistent/cgroup.procs sh "$0" term-rest
+  untouched tr-a "term-rest does nothing where the cgroup cannot be read"
+  kill -KILL "$ta" "$tb" 2>/dev/null; wait "$ta" "$tb" 2>/dev/null
   # Nothing of that name running: returns at once, status 0.
   YANTRIK_QUIT_NAMES=no-such-program-here YANTRIK_QUIT_GRACE_SECS=5 sh "$0" quit-apps
   if [ $? -eq 0 ]; then echo "  ok    quit-apps with no browser running is a no-op"
@@ -331,5 +461,6 @@ FAKE
 case "${1:-}" in
   selftest) selftest ;;
   quit-apps) quit_apps ;;
+  term-rest) term_rest ;;
   *) supervise "$@" ;;
 esac

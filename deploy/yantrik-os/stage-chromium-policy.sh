@@ -3,7 +3,11 @@
 # stage-chromium-policy.sh — Chromium's no-phone-home policy, put into a root (#1175)
 # ═══════════════════════════════════════════════════════════════════════════════════════
 #
-#   sh stage-chromium-policy.sh ROOT POLICY.json [MARKER]   install into ROOT/etc/chromium/policies/managed
+#   sh stage-chromium-policy.sh ROOT POLICY.json [MARKER] [--flags FLAGS.conf]
+#                                     install into ROOT/etc/chromium/policies/managed
+#       (sh stage-chromium-policy.sh ROOT --flags FLAGS.conf installs the flags file alone.)
+#       --flags: also install the browser's flags file (chromium-flags.conf) as ROOT/etc/chromium.d/yantrik,
+#       which Debian's chromium wrapper sources as shell (so it must be exactly the one line we ship).
 #       MARKER (a path under ROOT, e.g. opt/yantrik/update-state/chromium-policy): only the image
 #       builds pass it. It records the shipped file's sha256, so a deletion before the first
 #       `yantrik-update` is the person's and is respected.
@@ -12,12 +16,18 @@
 # The one install step. The ISO build, the cloud-image build and `yantrik-update reconcile` all
 # call this, so the file's place, name and mode are decided once: root-owned 0644 at
 # /etc/chromium/policies/managed/yantrik-no-phone-home.json (Debian's chromium reads that folder).
+# The flags file goes the same way, from the same callers: root-owned 0644, its folders real and ours.
 # ROOT is / on an installed machine and the rootfs in a build. Only that one file is written: a
 # person's own managed policies beside it are never read, changed or removed.
 set -eu
 
 NAME=yantrik-no-phone-home.json
 DIR=etc/chromium/policies/managed
+FLAGS_DIR=etc/chromium.d
+FLAGS_NAME=yantrik
+# The one line the flags file may hold besides comments and blank lines: the wrapper sources the file
+# as shell, as the person, for every Chromium the machine starts.
+FLAGS_LINE='export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode"'
 
 # A folder this script may write into: a real folder (not a link), owned by whoever runs it (root,
 # on every machine and in every build; the caller's own account only in a non-root test run), and
@@ -48,6 +58,37 @@ install_policy() {
         fi
     done
     dest="$root/$DIR/$NAME"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        { [ -f "$dest" ] && [ ! -L "$dest" ]; } || refuse "$dest exists and is not a regular file" || return $?
+    fi
+    if [ "$(id -u)" = 0 ]; then
+        install -m 0644 -o root -g root "$src" "$dest"
+    else
+        install -m 0644 "$src" "$dest"
+    fi
+}
+
+# Is $1 a flags file we may install: regular, and every line a comment, blank, or exactly FLAGS_LINE
+# (at least once). Anything else would run as shell inside every Chromium start.
+flags_ok() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    [ "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1" | grep -vxF "$FLAGS_LINE" | wc -l)" = 0 ] \
+        && grep -qxF "$FLAGS_LINE" "$1"
+}
+
+install_flags() {
+    root="${1%/}" src="$2"
+    flags_ok "$src" || { echo "stage-chromium-policy: $src is not exactly the flags we ship" >&2; return 1; }
+    p="$root"
+    for c in etc chromium.d; do
+        p="$p/$c"
+        if [ -e "$p" ] || [ -L "$p" ]; then
+            folder_ok "$p" || refuse "$p is a link, not a folder, not owned by $(id -un), or writable by others" || return $?
+        else
+            mkdir -m 0755 "$p"
+        fi
+    done
+    dest="$root/$FLAGS_DIR/$FLAGS_NAME"
     if [ -e "$dest" ] || [ -L "$dest" ]; then
         { [ -f "$dest" ] && [ ! -L "$dest" ]; } || refuse "$dest exists and is not a regular file" || return $?
     fi
@@ -121,8 +162,40 @@ if not isinstance(d.get("BrowserThemeColor"), str) or not d.get("BrowserThemeCol
 if problems:
     print("; ".join(problems), file=sys.stderr); sys.exit(1)
 PY
-    grep -qx 'export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --force-dark-mode"' "$here/chromium-flags.conf" \
-        || fail "chromium-flags.conf does not force the dark UI"
+    # The flags file is sourced as shell by every Chromium start: its non-comment content is exactly
+    # the one line, and nothing else (D).
+    [ "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$here/chromium-flags.conf")" = "$FLAGS_LINE" ] \
+        || fail "chromium-flags.conf holds something other than the one dark-UI line"
+    flags_ok "$here/chromium-flags.conf" || fail "the shipped flags file is not accepted by the installer"
+    for bad in 'echo hi' 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode" # x' '. /tmp/x'; do
+        { cat "$here/chromium-flags.conf"; printf '%s\n' "$bad"; } > "$t/bad.conf"
+        if flags_ok "$t/bad.conf"; then fail "a flags file with an extra line ($bad) was accepted"; fi
+    done
+    : > "$t/empty.conf"; if flags_ok "$t/empty.conf"; then fail "an empty flags file was accepted"; fi
+    # Staged into a scratch root: owner, mode, exact content, folders; the same checks as the policy.
+    mkdir -p "$t/f1"; install_flags "$t/f1" "$here/chromium-flags.conf"
+    [ "$(stat -c %a "$t/f1/$FLAGS_DIR/$FLAGS_NAME")" = 644 ] || fail "flags file mode is not 0644"
+    [ "$(id -u)" != 0 ] || [ "$(stat -c %U:%G "$t/f1/$FLAGS_DIR/$FLAGS_NAME")" = root:root ] || fail "flags file not root:root"
+    cmp -s "$here/chromium-flags.conf" "$t/f1/$FLAGS_DIR/$FLAGS_NAME" || fail "installed flags file is not the shipped one"
+    [ "$(stat -c %a "$t/f1/$FLAGS_DIR")" = 755 ] || fail "flags folder is not 0755"
+    install_flags "$t/f1" "$here/chromium-flags.conf"; [ "$(ls "$t/f1/$FLAGS_DIR" | wc -l)" = 1 ] || fail "a second flags run left something behind"
+    mkdir -p "$t/f2/etc" "$t/f2/elsewhere"; ln -s "$t/f2/elsewhere" "$t/f2/$FLAGS_DIR"
+    if install_flags "$t/f2" "$here/chromium-flags.conf" 2>/dev/null; then fail "a symlinked flags folder was written through"; fi
+    [ -z "$(ls "$t/f2/elsewhere")" ] || fail "the flags file was written through a symlinked folder"
+    mkdir -p "$t/f3/$FLAGS_DIR"; chmod 0777 "$t/f3/$FLAGS_DIR"
+    if install_flags "$t/f3" "$here/chromium-flags.conf" 2>/dev/null; then fail "a world-writable flags folder was used"; fi
+    mkdir -p "$t/f4/$FLAGS_DIR"; ln -s "$t/mine.before" "$t/f4/$FLAGS_DIR/$FLAGS_NAME"
+    if install_flags "$t/f4" "$here/chromium-flags.conf" 2>/dev/null; then fail "a symlink in the flags file's place was used"; fi
+    cmp -s "$t/mine.before" "$t/root/$DIR/mine.json" || fail "written through a symlinked flags file"
+    # The command line: --flags installs it, a bad file is refused, and without --flags nothing is made.
+    mkdir -p "$t/f5"; sh "$0" "$t/f5" "$here/chromium-managed-policy.json" --flags "$here/chromium-flags.conf"
+    [ -f "$t/f5/$FLAGS_DIR/$FLAGS_NAME" ] || fail "--flags did not install the flags file"
+    mkdir -p "$t/f6"; sh "$0" "$t/f6" "$here/chromium-managed-policy.json"
+    [ ! -e "$t/f6/$FLAGS_DIR" ] || fail "the flags file was installed without --flags"
+    mkdir -p "$t/f8"; sh "$0" "$t/f8" --flags "$here/chromium-flags.conf"
+    [ -f "$t/f8/$FLAGS_DIR/$FLAGS_NAME" ] && [ ! -e "$t/f8/$DIR" ] || fail "--flags alone did not install only the flags file"
+    if sh "$0" "$t/f7" "$here/chromium-managed-policy.json" --flags "$t/bad.conf" 2>/dev/null; then fail "a bad flags file was installed"; fi
+    [ ! -e "$t/f7/$FLAGS_DIR/$FLAGS_NAME" ] || fail "a bad flags file left a file"
     # Folders that are not ours are refused, and nothing is written through them.
     mkdir -p "$t/l/etc/chromium/policies" "$t/l/elsewhere"
     ln -s "$t/l/elsewhere" "$t/l/etc/chromium/policies/managed"
@@ -147,7 +220,11 @@ PY
     # Every path that makes a machine calls this script (never a copy of its steps).
     for f in build-debian-iso.sh build-image.sh; do
         [ ! -f "$here/$f" ] || grep -qF 'stage-chromium-policy.sh' "$here/$f" || fail "$f does not install the policy"
+        [ ! -f "$here/$f" ] || grep -qF -e '--flags' "$here/$f" || fail "$f does not install the flags file"
     done
+    [ ! -f "$here/build-debian-iso.sh" ] || ! grep -qF 'etc/chromium.d' "$here/build-debian-iso.sh" || fail "build-debian-iso.sh installs the flags file itself, not through the one step"
+    [ ! -f "$here/yantrik-update" ] || [ "$(grep -cE '^[[:space:]]*reconcile_chromium_flags[[:space:]]*(\|\||$)' "$here/yantrik-update")" -ge 2 ] || fail "yantrik-update reconcile does not install the flags file"
+    [ ! -f "$here/build-release.sh" ] || grep -qF 'yantrik-chromium-flags.conf' "$here/build-release.sh" || fail "the release bundle does not ship the flags file"
     [ ! -f "$here/yantrik-update" ] || { grep -qF 'stage-chromium-policy.sh' "$here/yantrik-update" \
         && grep -qE '^[[:space:]]*reconcile_chromium_policy[[:space:]]*(\|\||$)' "$here/yantrik-update"; } \
         || fail "yantrik-update reconcile does not install the policy"
@@ -174,8 +251,22 @@ PY
 
 case "${1:-}" in
     selftest) selftest ;;
-    ""|-h|--help) echo "usage: stage-chromium-policy.sh ROOT POLICY.json [MARKER] | selftest" >&2; exit 2 ;;
-    *) { [ $# -eq 2 ] || [ $# -eq 3 ]; } || { echo "usage: stage-chromium-policy.sh ROOT POLICY.json [MARKER]" >&2; exit 2; }
-       install_policy "$1" "$2"
-       [ $# -lt 3 ] || record_marker "$1" "$2" "$3" ;;
+    ""|-h|--help) echo "usage: stage-chromium-policy.sh ROOT POLICY.json [MARKER] [--flags FLAGS.conf] | selftest" >&2; exit 2 ;;
+    *) flags=""
+       # --flags FILE may stand anywhere after ROOT and POLICY.json.
+       n=0
+       while [ $# -gt 0 ]; do
+           if [ "$1" = --flags ]; then
+               [ $# -ge 2 ] || { echo "stage-chromium-policy: --flags needs a file" >&2; exit 2; }
+               flags="$2"; shift 2
+           else
+               n=$((n + 1)); eval "a$n=\$1"; shift
+           fi
+       done
+       # ROOT --flags FILE alone is the flags file only (what `yantrik-update reconcile` runs when the policy is already in place).
+       if [ $n -eq 1 ] && [ -n "$flags" ]; then install_flags "$a1" "$flags"; exit $?; fi
+       { [ $n -eq 2 ] || [ $n -eq 3 ]; } || { echo "usage: stage-chromium-policy.sh ROOT POLICY.json [MARKER] [--flags FLAGS.conf]" >&2; exit 2; }
+       install_policy "$a1" "$a2"
+       [ -z "$flags" ] || install_flags "$a1" "$flags"
+       [ $n -lt 3 ] || record_marker "$a1" "$a2" "$a3" ;;
 esac

@@ -511,29 +511,85 @@ sed -n '/^# session-tail begin/,/^# session-tail end/p' "$HERE/../yantrik-sessio
 cat > "$TAIL/bin/yantrik-shell" <<'FAKE'
 #!/bin/sh
 d="$(dirname "$0")/.."
-echo quitapps-start >> "$d/order"; sleep 0.5; echo quitapps-done >> "$d/order"
+case "$1" in
+  quit-apps) echo quitapps-start >> "$d/order"; sleep 0.5; echo quitapps-done >> "$d/order" ;;
+  term-rest) echo term-rest >> "$d/order" ;;
+esac
 FAKE
+# The fake compositor records its signal mask, its stdin and the descriptors it was started with.
+# FAKE_LABWC_EXITS makes it leave at once (a compositor that goes by itself).
 cat > "$TAIL/bin/labwc" <<'FAKE'
 #!/bin/sh
 d="$(dirname "$0")/.."
-{ grep '^SigIgn' /proc/self/status; readlink /proc/self/fd/0; } > "$d/env"
+# (descriptors from 10 up are the shell's own, dash keeps the script on one: not counted.
+# Listed by `ls` of this script's pid, a plain command: a pipeline, a command substitution or a glob in
+# this process would hold a descriptor of its own while it counts)
+ls -1 /proc/$$/fd > "$d/fds.raw"
+{ grep '^SigIgn' /proc/self/status; readlink /proc/self/fd/0; sort -n "$d/fds.raw" | awk '$1 < 10' | paste -sd' '; } > "$d/env"
+[ -z "${FAKE_LABWC_EXITS:-}" ] || exit 0
 trap 'echo labwc-term >> "$d/order"; sleep 0.3; echo labwc-exit >> "$d/order"; exit 0' TERM
 echo up > "$d/up"
 while :; do sleep 0.1; done
 FAKE
 chmod +x "$TAIL/bin/yantrik-shell" "$TAIL/bin/labwc"
-printf 'CAPS=""\nCONF=""\nLOG="%s/log"\nset -eu\n' "$TAIL" | cat - "$TAIL/tail.sh" > "$TAIL/run.sh"
+# Everything here is bounded: a tail that hangs is a failure, not a selftest that never ends.
+cleanup_tail() { pkill -f "$TAIL/bin/labwc" 2>/dev/null; pkill -f "$TAIL/run.sh" 2>/dev/null; pkill -f "$TAIL/early.sh" 2>/dev/null; true; }
+run_bounded() {   # run_bounded SECONDS script...: the script's status, or 124 if it was stopped
+    secs="$1"; shift
+    if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; return $?; fi
+    "$@" & bp=$!; n=0
+    while kill -0 $bp 2>/dev/null && [ $n -lt $((secs * 10)) ]; do sleep 0.1; n=$((n+1)); done
+    if kill -0 $bp 2>/dev/null; then kill -KILL $bp 2>/dev/null; wait $bp 2>/dev/null; return 124; fi
+    wait $bp
+}
+tail_script() {   # tail_script OUT [sed-expression]: the tail with the stubs' variables, optionally edited
+    { printf 'CAPS=""\nCONF=""\nLOG="%s/log"\nset -eu\n' "$TAIL"; sed -e "${2:-s/^\$//}" "$TAIL/tail.sh"; } > "$1"
+}
+tail_script "$TAIL/run.sh"
 PATH="$TAIL/bin:$PATH" $SH "$TAIL/run.sh" < /dev/zero &
 spid=$!
 n=0; while [ ! -e "$TAIL/up" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done
-kill -TERM $spid; wait $spid; srv=$?
+kill -TERM $spid
+n=0; while kill -0 $spid 2>/dev/null && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done
+if kill -0 $spid 2>/dev/null; then kill -KILL $spid 2>/dev/null; srv=hung; cleanup_tail; else wait $spid; srv=$?; fi
 check "TERM to the session's tail ends it with status 0, not the 143 of an interrupted wait under set -e" '[ "$srv" = 0 ]'
-check "the browser is asked to close first, the compositor stopped after, and gone before the script is" \
-    '[ "$(paste -sd, "$TAIL/order")" = "quitapps-start,quitapps-done,labwc-term,labwc-exit" ]'
+check "the browser is asked first, the compositor stopped after, gone before the rest of the session is asked, and that before the script ends" \
+    '[ "$(paste -sd, "$TAIL/order")" = "quitapps-start,quitapps-done,labwc-term,labwc-exit,term-rest" ]'
 check "the compositor starts with SIGINT and SIGQUIT at their defaults and stdin that is not /dev/null" \
     '[ "$(sed -n 1p "$TAIL/env" | tr -d "\t ")" = "SigIgn:0000000000000000" ] || { s=$(sed -n 1p "$TAIL/env" | tr -d "\t " | cut -d: -f2); [ $(( 0x$s & 6 )) = 0 ]; } && [ "$(sed -n 2p "$TAIL/env")" != /dev/null ]'
+check "the compositor holds descriptors 0, 1 and 2 and no other: not the script's saved stdin (3) or its log (4)" \
+    '[ "$(sed -n 3p "$TAIL/env")" = "0 1 2" ]'
 check "a TERM before the compositor starts is a clean stop with no compositor" \
-    'rm -f "$TAIL/up" "$TAIL/order"; { printf "CAPS=\"\"\nCONF=\"\"\nLOG=\"%s/log\"\nset -eu\n" "$TAIL"; sed "s/^trap end_session.*/&; kill -TERM \$\$/" "$TAIL/tail.sh"; } > "$TAIL/early.sh"; PATH="$TAIL/bin:$PATH" $SH "$TAIL/early.sh" </dev/null; [ $? = 0 ] && [ ! -e "$TAIL/up" ]'
+    'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/early.sh" "s/^trap end_session.*/&; kill -TERM \$\$/"; PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/early.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && [ ! -e "$TAIL/up" ] && [ "$(paste -sd, "$TAIL/order")" = "quitapps-start,quitapps-done,term-rest" ]'
+# A compositor that has already gone (and been reaped) when the TERM lands: the kill in the handler, and
+# the one after the start, fail, and under set -e that must not be the script's status (the unit would
+# be marked failed and the fallback unit would start).
+check "a TERM that lands after the compositor has gone is still a clean stop, status 0" \
+    'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/gone.sh" "s/^  LABWC=\$!.*/&; wait \"\$LABWC\" || true; kill -TERM \$\$/"; FAKE_LABWC_EXITS=1 PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/gone.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ]'
+# The same tail, TERMed once labwc is up and again while the first is being handled: nothing runs twice.
+check "a second TERM while the session is stopping changes nothing" \
+    'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/twice.sh" "s/^  LABWC=\$!.*/&; (sleep 0.3; kill -TERM \$\$; sleep 0.1; kill -TERM \$\$) \&/"; PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/twice.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && [ "$(grep -c quitapps-start "$TAIL/order")" = 1 ] && [ "$(grep -c term-rest "$TAIL/order")" = 1 ]'
+# The live check on a real compositor, when there is one: SIGINT and SIGQUIT are not ignored (bits 1 and
+# 2 of SigIgn, so Ctrl-C works in a terminal on the desktop) and no descriptor 3 or 4 leaked in. The
+# function is held against a process that ignores INT, so a check that cannot fail is caught.
+labwc_ok() {   # labwc_ok PID
+    s=$(grep '^SigIgn:' "/proc/$1/status" 2>/dev/null | tr -d '\t ' | cut -d: -f2) || return 1
+    [ -n "$s" ] && [ $(( 0x$s & 6 )) = 0 ] || return 1
+    [ ! -e "/proc/$1/fd/3" ] && [ ! -e "/proc/$1/fd/4" ]
+}
+sleep 30 & ign=$!   # a `&` job in a non-interactive shell starts with INT and QUIT ignored
+sleep 0.2
+env --default-signal=INT,QUIT sleep 30 & dflt=$!
+sleep 0.2
+check "the live-compositor check refuses a process that ignores SIGINT, and passes one that does not" \
+    '! labwc_ok $ign && labwc_ok $dflt'
+kill -KILL $ign $dflt 2>/dev/null; wait $ign $dflt 2>/dev/null
+LIVE="$(pgrep -x labwc 2>/dev/null | head -n 1)"
+if [ -n "$LIVE" ] && [ -r "/proc/$LIVE/status" ]; then
+    check "the running labwc (pid $LIVE) has SIGINT and SIGQUIT at their defaults and no descriptor 3 or 4" 'labwc_ok $LIVE'
+else
+    echo "skip the live-compositor check: no labwc is running here"
+fi
 if command -v setpriv >/dev/null 2>&1 && [ "$(id -u)" = 0 ] \
    && setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm -- true 2>/dev/null; then
     capline() { setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm -- "$@" sh -c 'grep -E "^Cap(Prm|Eff|Amb):" /proc/self/status | tr -d "\t " | paste -sd,'; }

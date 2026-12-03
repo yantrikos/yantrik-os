@@ -154,7 +154,9 @@ end_session() {
   [ "$stopping" = 1 ] && return 0   # a second TERM changes nothing
   stopping=1
   /opt/yantrik/bin/yantrik-shell quit-apps >&4 2>&1 || true
-  [ -n "$LABWC" ] && kill -TERM "$LABWC" 2>/dev/null
+  # `|| true`: a compositor that is already gone makes this kill fail, and as the last command of an
+  # AND-list under set -e that would end the script with 1 and fire the fallback unit.
+  [ -n "$LABWC" ] && kill -TERM "$LABWC" 2>/dev/null || true
   return 0
 }
 trap end_session TERM INT HUP
@@ -167,7 +169,7 @@ if [ "$stopping" != 1 ]; then
   $CAPS env --default-signal=INT,QUIT labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml' <&3 3<&- >&4 2>&1 4>&- &
   LABWC=$!
   # A TERM that came between the check and the start.
-  [ "$stopping" = 1 ] && kill -TERM "$LABWC" 2>/dev/null
+  [ "$stopping" = 1 ] && kill -TERM "$LABWC" 2>/dev/null || true
 fi
 status=0
 if [ -n "$LABWC" ]; then
@@ -178,6 +180,13 @@ if [ -n "$LABWC" ]; then
     kill -0 "$LABWC" 2>/dev/null || break
   done
 fi
-[ "$stopping" = 1 ] && exit 0
+if [ "$stopping" = 1 ]; then
+  # The unit is KillMode=mixed: after this script exits, systemd sends SIGKILL to what is left, with no
+  # SIGTERM first. So the rest of the session (the shell, its helpers, the person's other programs)
+  # is asked to stop here, and given a few seconds (8 s for the browser + the compositor + 3 s stays
+  # inside TimeoutStopSec=20).
+  /opt/yantrik/bin/yantrik-shell term-rest >&4 2>&1 || true
+  exit 0
+fi
 exit "$status"
 # session-tail end

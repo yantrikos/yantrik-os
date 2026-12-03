@@ -1,0 +1,106 @@
+#!/bin/sh
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# disable-chromium-firstrun.sh — no distribution bookmarks or first-run defaults (#1504)
+# ═══════════════════════════════════════════════════════════════════════════════════════
+#
+#   sh disable-chromium-firstrun.sh ROOTFS     (as root; the ISO build runs it under sudo)
+#   sh disable-chromium-firstrun.sh selftest
+#
+# Debian's chromium can carry first-run files (master_preferences / initial_preferences,
+# initial_bookmarks.html) that put the distribution's links in the bookmarks bar. We ship none of
+# them (the managed policy says the same on every start). Most builds have none, which is fine.
+#   /etc/...  conffiles of the package: removed. dpkg does not bring back a conffile the admin
+#             deleted, and diverting a conffile renames a path dpkg tracks, which it handles badly.
+#   /usr/...  owned by the package: a plain rm would be undone by the next chromium upgrade, so each
+#             is diverted (dpkg-divert --local --rename), and an upgrade writes it to the diverted
+#             name. After the divert, --truename must name the diverted path: if it does not, the
+#             build fails, and the file is never removed in silence.
+set -eu
+
+ETC_FILES="etc/chromium/master_preferences etc/chromium/initial_preferences etc/chromium/initial_bookmarks.html"
+USR_FILES="usr/lib/chromium/master_preferences usr/lib/chromium/initial_preferences usr/lib/chromium/initial_bookmarks.html usr/share/chromium/initial_bookmarks.html"
+
+disable_firstrun() {
+    root="${1%/}"
+    # a variable only so the selftest can name a fake chroot
+    CHROOT="${YANTRIK_CHROOT:-chroot}"
+    for f in $ETC_FILES; do
+        if [ -e "$root/$f" ] || [ -L "$root/$f" ]; then
+            echo "   - removing distribution first-run file /$f"
+            rm -f "$root/$f"
+        fi
+    done
+    for f in $USR_FILES; do
+        if [ -e "$root/$f" ] || [ -L "$root/$f" ]; then
+            echo "   - disabling distribution first-run file /$f"
+            "$CHROOT" "$root" dpkg-divert --local --rename --divert "/$f.yantrik-disabled" --add "/$f" >/dev/null \
+                || { echo "disable-chromium-firstrun: could not divert /$f" >&2; return 1; }
+            truename="$("$CHROOT" "$root" dpkg-divert --truename "/$f")"
+            [ "$truename" = "/$f.yantrik-disabled" ] \
+                || { echo "disable-chromium-firstrun: dpkg would write chromium's /$f to $truename, not the diverted name" >&2; return 1; }
+            [ ! -e "$root/$f" ] || { echo "disable-chromium-firstrun: /$f is still there after the divert" >&2; return 1; }
+        fi
+    done
+}
+
+selftest() {
+    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+    here="$(cd "$(dirname "$0")" && pwd)"
+    fail() { echo "disable-chromium-firstrun selftest: $*" >&2; exit 1; }
+    # A fake chroot that runs a fake dpkg-divert: --add renames the file (and keeps a list), --truename
+    # answers the diverted name for diverted files. FAKE_TRUENAME_WRONG makes --truename answer the original.
+    cat > "$t/chroot" <<'FAKE'
+#!/bin/sh
+root="$1"; shift
+[ "$1" = dpkg-divert ] || exit 99
+shift
+echo "dpkg-divert $*" >> "$root/../divert.log"
+case "$*" in
+  *--truename*) for a; do :; done
+                if grep -qxF "$a" "$root/../diverted" 2>/dev/null && [ -z "${FAKE_TRUENAME_WRONG:-}" ]; then echo "$a.yantrik-disabled"; else echo "$a"; fi ;;
+  *--add*) for a; do :; done
+           [ -z "${FAKE_DIVERT_FAILS:-}" ] || exit 2
+           echo "$a" >> "$root/../diverted"; mv "$root$a" "$root$a.yantrik-disabled" ;;
+esac
+FAKE
+    chmod +x "$t/chroot"
+    mk() { # mk NAME: a rootfs with every first-run file
+        mkdir -p "$t/$1/rootfs"; r="$t/$1/rootfs"
+        for f in $ETC_FILES $USR_FILES; do mkdir -p "$r/$(dirname "$f")"; echo x > "$r/$f"; done
+        mkdir -p "$r/etc/chromium/policies/managed"; echo '{}' > "$r/etc/chromium/policies/managed/mine.json"
+    }
+    mk a; r="$t/a/rootfs"
+    YANTRIK_CHROOT="$t/chroot" disable_firstrun "$r" >/dev/null || fail "a normal run failed"
+    for f in $ETC_FILES; do
+        [ ! -e "$r/$f" ] || fail "/$f is still there"
+        [ ! -e "$r/$f.yantrik-disabled" ] || fail "/$f was diverted, not removed (a conffile)"
+    done
+    for f in $USR_FILES; do
+        [ ! -e "$r/$f" ] || fail "/$f is still there"
+        [ -e "$r/$f.yantrik-disabled" ] || fail "/$f was not diverted"
+    done
+    grep -q 'etc/' "$t/a/divert.log" && fail "dpkg-divert was run on an /etc conffile"
+    [ "$(grep -c -e '--add' "$t/a/divert.log")" = 4 ] || fail "not every /usr file was diverted"
+    [ "$(grep -c -e '--truename' "$t/a/divert.log")" = 4 ] || fail "the divert was not checked with --truename"
+    [ -f "$r/etc/chromium/policies/managed/mine.json" ] || fail "a person's policy was touched"
+    # a build with none of these files is the good case
+    mkdir -p "$t/b/rootfs"; YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/b/rootfs" >/dev/null || fail "a rootfs with no first-run files failed"
+    [ ! -e "$t/b/divert.log" ] || fail "dpkg-divert was run with nothing to divert"
+    # a failing divert fails the build; the file is not removed in silence
+    mk c
+    if FAKE_DIVERT_FAILS=1 YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/c/rootfs" >/dev/null 2>&1; then fail "a failing dpkg-divert did not fail"; fi
+    [ -e "$t/c/rootfs/usr/lib/chromium/master_preferences" ] || fail "a file was removed after its divert failed"
+    # a truename that does not name the diverted path fails
+    mk d
+    if FAKE_TRUENAME_WRONG=1 YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/d/rootfs" >/dev/null 2>&1; then fail "a wrong --truename did not fail"; fi
+    # the ISO build runs this script
+    [ ! -f "$here/build-debian-iso.sh" ] || grep -qF 'disable-chromium-firstrun.sh' "$here/build-debian-iso.sh" || fail "build-debian-iso.sh does not run it"
+    echo "disable-chromium-firstrun selftest: all passed"
+}
+
+case "${1:-}" in
+    selftest) selftest ;;
+    ""|-h|--help) echo "usage: disable-chromium-firstrun.sh ROOTFS | selftest" >&2; exit 2 ;;
+    *) [ $# -eq 1 ] || { echo "usage: disable-chromium-firstrun.sh ROOTFS" >&2; exit 2; }
+       disable_firstrun "$1" ;;
+esac

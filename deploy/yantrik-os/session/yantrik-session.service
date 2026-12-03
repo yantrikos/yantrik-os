@@ -48,7 +48,8 @@ ExecStart=/opt/yantrik/bin/yantrik-session
 # Always, not on-failure: a session that ends cleanly (the person logged out, or labwc was
 # asked to exit) is started again, as tty1's autologin used to.
 # SIGTERM goes to yantrik-session alone, which asks the browser to close and waits before it stops the
-# compositor (#1504); whatever is left after the timeout gets SIGKILL.
+# compositor (#1504), then sends SIGTERM to the rest of the session (yantrik-shell term-rest) and
+# waits a few seconds; whatever is left after the script exits, or the timeout, gets SIGKILL.
 KillMode=mixed
 TimeoutStopSec=20
 Restart=always

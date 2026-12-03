@@ -438,6 +438,10 @@ jobs:
       # alone, and the ISO build, the cloud-image build, the release bundle and the updater all use it.
       - name: Chromium's no-phone-home policy has one install step every image path and the updater call
         run: sh deploy/yantrik-os/stage-chromium-policy.sh selftest
+      # The package's own first-run files (distribution bookmarks) are removed (/etc conffiles) or
+      # diverted (/usr), the divert is checked with --truename, and a failure fails the build (#1504).
+      - name: Chromium's distribution first-run files are taken away the way dpkg allows
+        run: sh deploy/yantrik-os/disable-chromium-firstrun.sh selftest
       - name: The Mac support stages into a rootfs
         run: |
           root="$(mktemp -d)"
