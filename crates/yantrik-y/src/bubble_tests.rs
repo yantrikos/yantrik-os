@@ -543,3 +543,14 @@ fn a_table_row_whose_first_cell_looks_like_an_ordered_item_stays_a_line() {
     let gap = crate::answer::blocks_of("| a | b | c |\n|---|---|---|\n| x | | z |");
     assert_eq!(gap[1].text, "x \u{2014} z");
 }
+
+#[test]
+fn a_bold_or_emphasised_first_cell_keeps_its_emphasis_and_a_bare_ordinal_its_characters() {
+    let blocks = crate::answer::blocks_of(
+        "| Name | What |\n|---|---|\n| **Step 1** | x |\n| *note* | y |\n| 1. | z |",
+    );
+    assert_eq!(blocks[1].text, "Step 1 \u{2014} x");
+    assert_eq!(blocks[2].text, "note \u{2014} y");
+    assert_eq!(blocks[3].block_type, "text");
+    assert_eq!(blocks[3].text, "1. \u{2014} z");
+}

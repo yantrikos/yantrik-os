@@ -40,12 +40,7 @@ pub fn inline(markdown: &str) -> StyledText {
 /// A table cell; the header row's are bold. A cell that is only a dash, or opens like a list item
 /// or a heading, is the characters it is: read as markdown a lone `-` is an empty bullet.
 fn table_cell(markdown: &str, header: bool) -> StyledText {
-    // A lone marker (`-`) is an empty bullet; a marker needs its space to open a bullet.
-    let looks_like_block = markdown.starts_with(['#', '>'])
-        || ["-", "+", "*"]
-            .iter()
-            .any(|m| markdown == *m || markdown.starts_with(&format!("{m} ")))
-        || is_ordered_item(markdown);
+    let looks_like_block = opens_like_a_block(markdown);
     if looks_like_block {
         StyledText::from_plain_text(markdown)
     } else if header && !markdown.is_empty() {
@@ -116,13 +111,27 @@ pub fn number_reply_blocks(blocks: &mut [ReplyBlock]) {
     );
 }
 
+/// Whether a table cell, read as markdown, would open a block (a heading, a quote, a bullet, an
+/// ordered entry) and so is not the characters it is. A `-`, `+` or `*` opens one alone or with its
+/// space (`**bold**` and `*note*` do not); `#` and `>` open one as they stand.
+pub fn opens_like_a_block(text: &str) -> bool {
+    text.starts_with(['#', '>'])
+        || ["-", "+", "*"]
+            .iter()
+            .any(|m| text == *m || text.starts_with(&format!("{m} ")))
+        || is_ordered_item(text)
+}
+
 /// Whether `text` opens like an ordered list item (`1. `, `12) `): read as markdown it would be a
-/// list entry, not the characters it is.
+/// list entry, not the characters it is. A bare `1.` or `1)` opens an empty one, as a lone `-` does.
 pub fn is_ordered_item(text: &str) -> bool {
     let digits = text.chars().take_while(char::is_ascii_digit).count();
     digits > 0
         && text[digits..].starts_with(['.', ')'])
-        && text[digits + 1..].starts_with(char::is_whitespace)
+        && text[digits + 1..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
 }
 
 /// The markers of a run of blocks: for each, `Some((depth, marker as written))` when it is a list

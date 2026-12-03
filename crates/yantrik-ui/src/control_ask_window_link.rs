@@ -13,19 +13,44 @@ pub(crate) const OPEN_LINK: &str = "ask_about_window_open_link";
 
 /// Open `url` through `opener` once the shell's own reading of it says it is a web address. The
 /// opener gets the normalized address, never the one the model wrote.
-pub(crate) fn open_with(
+pub(crate) fn open_with<T>(
     url: &str,
-    opener: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<(), String> {
+    opener: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
     let address = crate::open_url::normalized(url)?;
     opener(&address)
 }
 
-/// The act: judge the caller, then open as the Lens does.
+/// The act's order, with the caller's judgment and the opener given: the caller is judged first, so
+/// a refused one leaves the opener uncalled; then the address is read as the Lens reads it.
+pub(crate) fn open_link_with<T>(
+    caller: impl FnOnce() -> Result<(), String>,
+    url: &str,
+    opener: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    caller()?;
+    open_with(url, opener)
+}
+
+/// Hand the open to a worker, as the levels' acts do: it starts `xdg-open` and asks the compositor
+/// for windows (`wlrctl`, bounded but slow), which the UI thread must not wait on. With no worker
+/// free that is an error, never a fallback to opening here. The reply is the open's own result.
+fn off_the_ui_thread(address: &str) -> Result<serde_json::Value, String> {
+    let address = address.to_string();
+    yantrik_app_runtime::control::answer_later(move || {
+        crate::open_url::open(&address).map(|()| serde_json::json!({ "opened": true }))
+    })
+    .map(|()| serde_json::json!({ "answering": "off the UI thread" }))
+    .map_err(|_| "the shell has no worker free to open this; press the link again".to_string())
+}
+
+/// The act: judge the caller and normalize on the UI thread, open off it.
 fn open_link(args: &serde_json::Value) -> Result<serde_json::Value, String> {
-    crate::control_ask_window::caller_ok()?;
-    open_with(args["url"].as_str().unwrap_or(""), crate::open_url::open)?;
-    Ok(serde_json::json!({ "opened": true }))
+    open_link_with(
+        crate::control_ask_window::caller_ok,
+        args["url"].as_str().unwrap_or(""),
+        off_the_ui_thread,
+    )
 }
 
 pub(crate) fn actions(surface: ControlSurface) -> ControlSurface {

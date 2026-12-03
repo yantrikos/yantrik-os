@@ -145,8 +145,22 @@ fn a_table_cell_that_opens_like_an_ordered_item_is_the_characters_it_is() {
             "{cell:?} is not a list entry"
         );
     }
-    for cell in ["1.5 GB", "2024", "1.", "a 1. b", "-x"] {
+    for cell in ["1.5 GB", "2024", "a 1. b", "-x"] {
         assert!(!is_ordered_item(cell), "{cell:?}");
+    }
+}
+
+#[test]
+fn a_bare_ordinal_opens_an_empty_entry_so_it_is_kept_as_characters() {
+    for cell in ["1.", "12)"] {
+        assert!(is_ordered_item(cell), "{cell:?}");
+        assert!(opens_like_a_block(cell), "{cell:?}");
+    }
+    for cell in ["**Step 1**", "*note*", "plain", "-x"] {
+        assert!(!opens_like_a_block(cell), "{cell:?}");
+    }
+    for cell in ["-", "+ x", "* x", "# h", "> q"] {
+        assert!(opens_like_a_block(cell), "{cell:?}");
     }
 }
 

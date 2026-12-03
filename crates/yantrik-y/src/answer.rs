@@ -11,14 +11,15 @@ use crate::{BubbleView, ContentBlock, TableRow};
 /// The answer's area stops growing at this share of the output's height.
 const MOST_OF_OUTPUT: f32 = 0.6;
 
-/// `cell` as markdown that reads as the characters it is: a leading `#`, `>`, `-`, `+` or `*` is
+/// `cell` as markdown that reads as the characters it is: a cell that opens a block (`#`, `>`, or
+/// a `-`, `+`, `*` alone or with its space; not `**bold**`) is
 /// escaped, and so is the dot or bracket of an ordered item (`1\. `), which `\1.` would not.
 fn escaped(cell: &str) -> String {
-    if cell.starts_with(['#', '>', '-', '+', '*']) {
-        format!("\\{cell}")
-    } else if reply::is_ordered_item(cell) {
+    if reply::is_ordered_item(cell) {
         let digits = cell.chars().take_while(char::is_ascii_digit).count();
         format!("{}\\{}", &cell[..digits], &cell[digits..])
+    } else if reply::opens_like_a_block(cell) {
+        format!("\\{cell}")
     } else {
         cell.to_string()
     }

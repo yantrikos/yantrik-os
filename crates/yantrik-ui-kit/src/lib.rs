@@ -1,5 +1,4 @@
 // Yantrik UI Kit — reusable Slint components.
-// Consuming crates access .slint files via DEP_YANTRIK_UI_KIT_SLINT_PATH env var.
 //
 // Components: AppWindow, AppHeader, YButton, YIconButton, YInput, YDialog, YTabs,
 // YSidebar, YListItem, YContextMenu, YEmptyState, LineChart, RadarChart,
@@ -7,7 +6,8 @@
 //
 // AppWindow is the window every app is (#256): it draws AppHeader as the app's one title bar.
 // AppHeader is the one every screen is required to use; see docs/app-sdk.md. YToolbar and
-// AppShell used to sit here and were instantiated by nothing: each spent Slint's single `@children` on a region no app needed. They are gone.
+// AppShell used to sit here and were instantiated by nothing: each spent Slint's single `@children`
+// on a region no app needed. They are gone.
 
 pub mod app_names;
 pub mod app_tile;

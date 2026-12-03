@@ -14,8 +14,8 @@ pub mod links;
 pub mod parse;
 
 pub use blocks::{
-    inline, is_ordered_item, number_items, number_markers, number_reply_blocks, reply_blocks,
-    ReplyBlock,
+    inline, is_ordered_item, number_items, number_markers, number_reply_blocks, opens_like_a_block,
+    reply_blocks, ReplyBlock,
 };
 pub use parse::{parse_blocks, parse_blocks_with, strip_inline, styled, ParsedBlock};
 
