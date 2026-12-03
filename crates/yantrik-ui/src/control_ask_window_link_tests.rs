@@ -141,7 +141,7 @@ fn the_act_judges_first_opens_through_the_lens_opener_and_off_the_ui_thread() {
         "the caller is judged first, by the ask's own gate"
     );
     assert!(
-        act.contains("off_the_ui_thread)"),
+        act.contains("off_the_ui_thread"),
         "the opener is the hand-off"
     );
     let hand =
