@@ -408,19 +408,6 @@ Last-Update: 2026-11-30
 +      <arg name="flags" type="uint" enum="window_flags"/>
 +    </event>
 +
-+    <event name="client" since="3">
-+      <description summary="the process that owns the window, sent just before its window event">
-+        The pid of the Wayland client that owns the window with this id, as the
-+        compositor knows it (wl_client_get_credentials), sent immediately before
-+        the window event that names the same id. 0 when the window has no
-+        Wayland client of its own (an X11 window shows the pid of the X server).
-+        It lets the shell check that a window is really the program whose app
-+        id it claims: an app id is a string any client may set.
-+      </description>
-+      <arg name="id" type="uint" summary="the window, as the window event names it"/>
-+      <arg name="pid" type="int" summary="the owning client's process id, or 0"/>
-+    </event>
-+
 +    <event name="none">
 +      <description summary="no window answers the request"/>
 +      <arg name="serial" type="uint" summary="the request's serial"/>
@@ -468,6 +455,19 @@ Last-Update: 2026-11-30
 +        is answered none with no_gesture.
 +      </description>
 +      <arg name="reason" type="uint" enum="refusal_reason"/>
++    </event>
++
++    <event name="client" since="3">
++      <description summary="the process that owns the window, sent just before its window event">
++        The pid of the Wayland client that owns the window with this id, as the
++        compositor knows it (wl_client_get_credentials), sent immediately before
++        the window event that names the same id. 0 when the window has no client.
++        An X11 window, or a client the compositor started on a socket pair, shows the
++        compositor's own pid, not the program's. It lets the shell check that a window
++        is the program whose app id it claims: an app id is a string any client may set.
++      </description>
++      <arg name="id" type="uint" summary="the window, as the window event names it"/>
++      <arg name="pid" type="int" summary="the owning client's process id, or 0"/>
 +    </event>
 +  </interface>
 +</protocol>

@@ -7,14 +7,29 @@
 //!    with `control_approvals::surface_for`, the one function every client uses to resolve a name.
 //! 2. **The title.** Anything else, and any describe that fails, times out or says nothing.
 //!
+//! **Who the window is.** An app id is a string any client sets, so the state is read only from a
+//! process that is provably the window's: the compositor reports the pid of the window's Wayland
+//! client, and on the surface's socket the kernel names the peer (`SO_PEERCRED`, taken on the very
+//! connection the describe uses). The two must be the same pid, the same user, and for a
+//! framework app the peer's program must be the app's own, installed one. Anything else is the title.
+//! Limits: both pids are the kernel's word at different times (the window's at connect, the peer's
+//! at ask, possibly minutes apart), so a pid reused in between (pid_max wraps) could have the
+//! window of a dead program answered with the state of a live app that took its number; the
+//! answer goes to the person only and the app is not private, so nothing is gained. No pidfd
+//! comparison is made here. And the person's own other programs are not a boundary (#154).
+//!
 //! Live eyesight (#1256: `a11y.now` from #1257, the text reader from #1258) is a later source for
 //! windows without a surface. It slots into [`read_window`], between the two above.
 
 use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The longest a describe is waited for, connecting, asking and reading all together.
 pub(crate) const DESCRIBE_WITHIN: Duration = Duration::from_secs(2);
+/// The most describes waiting at once (a timed-out one keeps its place until its thread ends).
+pub(crate) const MOST_AT_ONCE: usize = 2;
 /// The most of a window's state the turn is given.
 pub(crate) const MOST_STATE: usize = 8 * 1024;
 /// The most of an app's reply that is read at all, before anything parses it.
@@ -72,12 +87,48 @@ fn from_surface(
     shape(&surface, &reply)
 }
 
+/// Where the installed compositor's own `rc.xml` is (root's; the session starts labwc with `-C`).
+const INSTALLED_RC: &str = "/etc/yantrik/labwc/rc.xml";
+
+/// Every app id on the private list: the compiled copy of `rc.xml` (`framework_apps`, the one
+/// list) and the installed `rc.xml` when it can be read, so an entry an administrator added to the
+/// installed file is closed here too. Empty when the compiled list is, and then everything is closed.
+pub(crate) fn private_apps() -> Vec<String> {
+    use std::io::Read as _;
+    let mut installed = String::new();
+    if let Ok(file) = std::fs::File::open(INSTALLED_RC) {
+        let _ = file.take(256 * 1024).read_to_string(&mut installed);
+    }
+    union_of(
+        &yantrik_ipc_contracts::framework_apps::private_programs(),
+        &installed,
+    )
+}
+
+/// The compiled private list and the one in `installed` (an `rc.xml`), together. Empty when the
+/// compiled list is: then everything is closed, whatever the installed file says.
+pub(crate) fn union_of(compiled: &[&str], installed: &str) -> Vec<String> {
+    if compiled.is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<String> = compiled.iter().map(|p| p.to_string()).collect();
+    all.extend(
+        yantrik_ipc_contracts::framework_apps::private_list(installed)
+            .into_iter()
+            .map(str::to_string),
+    );
+    all
+}
+
 /// Whether the state of `surface` (what `app`, the id as written, resolved to) is never read: the
-/// shell's own, an app that takes a secret, or any on the compositor's private list. One list
-/// (`framework_apps::private_programs`); when it cannot be read, everything is closed.
+/// shell's own, an app that takes a secret, or any on the private list ([`private_apps`]).
 pub(crate) fn closed_to_reading(surface: &str, app: &str) -> bool {
-    use yantrik_ipc_contracts::framework_apps::{by_id, private_programs};
-    let private = private_programs();
+    closed_in(&private_apps(), surface, app)
+}
+
+/// [`closed_to_reading`] against a private list the caller gives.
+pub(crate) fn closed_in(private: &[String], surface: &str, app: &str) -> bool {
+    use yantrik_ipc_contracts::framework_apps::by_id;
     let surface = surface.trim().to_lowercase();
     let app = app.trim().to_lowercase();
     if private.is_empty() || surface == "shell" || surface == "yantrik" {
@@ -159,24 +210,163 @@ pub(crate) fn is_the_windows_own(
     }
 }
 
-/// `work`, waited for at most `within` in all. Past that the answer is an error and the thread is
-/// left to finish on its own.
+/// Whether `exe` (`/proc/<pid>/exe` resolved) is the program a framework surface runs as: the
+/// app's own program in the install directory. A surface that is not the framework's has no
+/// program the shell knows, and is left to the pid and user checks.
+pub(crate) fn is_the_surfaces_program(exe: &str, surface: &str) -> bool {
+    let Some(app) = yantrik_ipc_contracts::framework_apps::by_id(surface) else {
+        return true;
+    };
+    let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
+    std::path::Path::new(exe)
+        == std::path::Path::new(yantrik_ipc_transport::owner::INSTALL_DIR).join(app.program)
+}
+
+/// How many describes may be waiting at once, threads left behind by a timeout included.
+pub(crate) struct Slots {
+    taken: AtomicUsize,
+    most: usize,
+}
+
+/// One of [`Slots`], given back when the describe's thread ends.
+pub(crate) struct Slot(&'static Slots);
+
+impl Slots {
+    pub(crate) const fn new(most: usize) -> Self {
+        Slots {
+            taken: AtomicUsize::new(0),
+            most,
+        }
+    }
+
+    fn take(&'static self) -> Option<Slot> {
+        self.taken
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < self.most).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Slot(self))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.taken.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+static DESCRIBES: Slots = Slots::new(MOST_AT_ONCE);
+
+/// `work`, given the deadline, waited for at most `limit` in all. Past that the answer is an
+/// error and the thread is left to finish on its own (its slot is held until it does). With every
+/// slot taken the answer is an error at once.
 pub(crate) fn within<T: Send + 'static>(
-    within: Duration,
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    slots: &'static Slots,
+    limit: Duration,
+    work: impl FnOnce(Instant) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    let slot = slots.take().ok_or("other describes are still waiting")?;
+    let deadline = Instant::now() + limit;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(work());
-    });
-    rx.recv_timeout(within)
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _slot = slot;
+            let _ = tx.send(work(deadline));
+        })
+        .map_err(|e| format!("no thread for the describe ({e})"))?;
+    rx.recv_timeout(limit)
         .map_err(|_| "the app did not answer in time".to_string())?
+}
+
+/// The reading for a window of `app` (client `pid`), the whole of it, the surface lookup included,
+/// inside [`DESCRIBE_WITHIN`] and [`MOST_AT_ONCE`]. Anything that does not finish is the title.
+pub(crate) fn read_window_live(app: &str, pid: i32) -> Reading {
+    read_window_in(
+        yantrik_ipc_transport::server::socket_dir(),
+        app,
+        pid,
+        &DESCRIBES,
+        DESCRIBE_WITHIN,
+    )
+}
+
+/// [`read_window_live`], for the sockets in `dir`, with the slots and the limit the caller names.
+pub(crate) fn read_window_in(
+    dir: std::path::PathBuf,
+    app: &str,
+    pid: i32,
+    slots: &'static Slots,
+    limit: Duration,
+) -> Reading {
+    let app = app.to_string();
+    within(slots, limit, move |deadline| {
+        Ok(read_window(&app, pid, &|surface, pid| {
+            describe_live(&dir, surface, pid, deadline)
+        }))
+    })
+    .unwrap_or(Reading::TitleOnly)
+}
+
+/// A connection to the socket at `path`, by `deadline`. Non-blocking: a socket whose backlog is
+/// full (a program that never accepts) is an error at the deadline, not a wait without end.
+pub(crate) fn connect_by(path: &str, deadline: Instant) -> Result<UnixStream, String> {
+    use std::os::fd::FromRawFd;
+    let bytes = path.as_bytes();
+    // SAFETY: an all-zero `sockaddr_un` is a valid value.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() {
+        return Err("the socket's address is not usable".into());
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (to, from) in addr.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    // SAFETY: plain system call; the descriptor is owned by the stream made from it below.
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(format!("no socket ({})", std::io::Error::last_os_error()));
+    }
+    // SAFETY: `fd` is a fresh descriptor nothing else owns.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    loop {
+        let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        // SAFETY: `addr` is a valid, initialised `sockaddr_un` of `size` bytes.
+        let rc = unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), size) };
+        if rc == 0 {
+            break;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EAGAIN) if !left.is_zero() => {
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+            Some(libc::EAGAIN) => return Err("the app is not accepting".into()),
+            Some(code) => {
+                return Err(format!(
+                    "connect failed ({})",
+                    std::io::Error::from_raw_os_error(code)
+                ))
+            }
+            None => return Err("connect failed".into()),
+        }
+    }
+    stream
+        .set_nonblocking(false)
+        .map_err(|e| format!("connect failed ({e})"))?;
+    Ok(stream)
 }
 
 /// One line, at most `most` bytes, by `deadline` in all (not per read). A peer that trickles bytes,
 /// stays silent or never ends its line is an error.
 pub(crate) fn read_line_by(
-    stream: &std::os::unix::net::UnixStream,
+    stream: &UnixStream,
     most: usize,
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
@@ -208,36 +398,58 @@ pub(crate) fn read_line_by(
     }
 }
 
-/// The live describe: the surface's own socket, one call, [`DESCRIBE_WITHIN`] in all (connecting
-/// included, on a thread of its own), the reply read through [`MOST_REPLY`], and only when the
-/// process on the socket is the window's own client (`pid`).
-pub(crate) fn describe_live(surface: &str, pid: i32) -> Result<serde_json::Value, String> {
-    let surface = surface.to_string();
-    within(DESCRIBE_WITHIN, move || {
-        let deadline = Instant::now() + DESCRIBE_WITHIN;
-        let dir = yantrik_ipc_transport::server::socket_dir();
-        let address = crate::control_approvals::surface_address(&dir, &surface)
-            .ok_or("the app is not answering")?;
-        let mut stream = std::os::unix::net::UnixStream::connect(&address)
-            .map_err(|e| format!("connect failed ({e})"))?;
-        is_the_windows_own(yantrik_ipc_transport::owner::peer_of(&stream), pid)?;
-        let request =
-            yantrik_ipc_transport::RpcRequest::new("app.describe", serde_json::json!({}), 1);
-        stream
-            .set_write_timeout(Some(DESCRIBE_WITHIN))
-            .map_err(|e| e.to_string())?;
-        let line = serde_json::to_string(&request).map_err(|e| e.to_string())? + "\n";
-        stream
-            .write_all(line.as_bytes())
-            .map_err(|e| format!("write failed ({e})"))?;
-        let reply = read_line_by(&stream, MOST_REPLY, deadline)?;
-        let reply: yantrik_ipc_transport::RpcResponse =
-            serde_json::from_slice(&reply).map_err(|e| format!("bad reply ({e})"))?;
-        match reply.error {
-            Some(e) => Err(e.message),
-            None => Ok(reply.result.unwrap_or(serde_json::Value::Null)),
-        }
+/// The live describe of `surface`, for a window whose client is `pid`, by `deadline`: the
+/// surface's socket, then [`describe_at`] with the check that the process on it is the app's own
+/// installed program.
+pub(crate) fn describe_live(
+    dir: &std::path::Path,
+    surface: &str,
+    pid: i32,
+    deadline: Instant,
+) -> Result<serde_json::Value, String> {
+    let address = crate::control_approvals::surface_address(dir, surface)
+        .ok_or("the app is not answering")?;
+    describe_at(&address, pid, deadline, &|peer_pid| {
+        yantrik_ipc_transport::owner::exe_of(peer_pid)
+            .is_some_and(|exe| is_the_surfaces_program(&exe, surface))
     })
+}
+
+/// One `app.describe` on the socket at `address`, by `deadline` in all, the reply read through
+/// [`MOST_REPLY`]. Asked only when the process on *that connection* (the kernel's word, taken on
+/// the stream used) is the window's own client (`pid`), runs as this user, and `program_ok` says
+/// its program is the app's.
+pub(crate) fn describe_at(
+    address: &str,
+    pid: i32,
+    deadline: Instant,
+    program_ok: &dyn Fn(i32) -> bool,
+) -> Result<serde_json::Value, String> {
+    let mut stream = connect_by(address, deadline)?;
+    let peer = yantrik_ipc_transport::owner::peer_of(&stream);
+    is_the_windows_own(peer, pid)?;
+    if !yantrik_ipc_transport::owner::same_user(peer) {
+        return Err("the app on the surface is not run by this user".into());
+    }
+    if !program_ok(pid) {
+        return Err("the app on the surface is not the app's own program".into());
+    }
+    let request = yantrik_ipc_transport::RpcRequest::new("app.describe", serde_json::json!({}), 1);
+    let left = deadline.saturating_duration_since(Instant::now());
+    stream
+        .set_write_timeout(Some(left.max(Duration::from_millis(1))))
+        .map_err(|e| e.to_string())?;
+    let line = serde_json::to_string(&request).map_err(|e| e.to_string())? + "\n";
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| format!("write failed ({e})"))?;
+    let reply = read_line_by(&stream, MOST_REPLY, deadline)?;
+    let reply: yantrik_ipc_transport::RpcResponse =
+        serde_json::from_slice(&reply).map_err(|e| format!("bad reply ({e})"))?;
+    match reply.error {
+        Some(e) => Err(e.message),
+        None => Ok(reply.result.unwrap_or(serde_json::Value::Null)),
+    }
 }
 
 #[cfg(test)]

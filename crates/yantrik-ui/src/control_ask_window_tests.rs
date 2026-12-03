@@ -172,7 +172,7 @@ fn a_surface_prompt_carries_the_state_as_data() {
 
 #[test]
 fn each_turn_has_its_own_marks() {
-    let (a, b) = (nonce(), nonce());
+    let (a, b) = (nonce().unwrap(), nonce().unwrap());
     assert_eq!(a.len(), 16);
     assert_ne!(a, b, "a mark word is not reused");
     assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
@@ -454,4 +454,24 @@ fn an_ask_about_a_window_runs_in_a_turn_with_no_tool() {
     assert!(!src.contains("worker.ask("));
     let bridge = include_str!("bridge.rs");
     assert!(bridge.contains("companion.set_turn_closed(closed);"));
+}
+
+#[test]
+fn the_audit_line_has_the_window_pid_and_whether_it_matched() {
+    let read = Reading::Surface {
+        surface: "calendar".into(),
+        headline: "h".into(),
+        state: "{}".into(),
+    };
+    let (args, outcome) = audit_record("yantrik-calendar", "t", "drag", 5, None, &read, 4242);
+    assert_eq!(args["window_pid"], 4242);
+    assert_eq!(args["pid_matched"], true);
+    assert_eq!(args["surface"], "calendar");
+    assert_eq!(args["state_bytes"], 2);
+    assert!(outcome.contains("calendar app's own state was given"));
+    let (args, outcome) = audit_record("foot", "t", "drag", 5, None, &Reading::TitleOnly, 0);
+    assert_eq!(args["window_pid"], 0);
+    assert_eq!(args["pid_matched"], false);
+    assert!(args["surface"].is_null());
+    assert!(!outcome.contains("state was given"));
 }

@@ -1089,7 +1089,7 @@ pub(crate) fn surface_address(dir: &std::path::Path, surface: &str) -> Option<St
         .find(|path| {
             #[cfg(unix)]
             {
-                std::os::unix::net::UnixStream::connect(path).is_ok()
+                path.to_str().is_some_and(|p| crate::ask_window_reading::connect_by(p, std::time::Instant::now() + std::time::Duration::from_millis(500)).is_ok())
             }
             #[cfg(not(unix))]
             {

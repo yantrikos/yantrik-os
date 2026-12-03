@@ -192,20 +192,242 @@ fn a_window_that_is_not_the_apps_process_is_title_only() {
     );
 }
 
+static TEST_SLOTS: Slots = Slots::new(2);
+static SLOW_SLOTS: Slots = Slots::new(2);
+
 #[test]
 fn a_slow_describe_is_given_up_within_the_limit() {
     let started = Instant::now();
-    let slow = within(Duration::from_millis(200), || {
-        std::thread::sleep(Duration::from_secs(5));
+    let slow = within(&SLOW_SLOTS, Duration::from_millis(200), |_| {
+        std::thread::sleep(Duration::from_millis(600));
         Ok(1)
     });
     assert!(slow.is_err());
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_millis(500),
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(within(Duration::from_secs(1), || Ok(7)), Ok(7));
+    // The thread is left to finish and its place is given back when it does.
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(
+        within(&SLOW_SLOTS, Duration::from_secs(1), |_| Ok(7)),
+        Ok(7)
+    );
+}
+
+#[test]
+fn a_third_describe_at_once_is_refused_without_waiting() {
+    let release = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let held: Vec<_> = (0..2)
+        .map(|_| {
+            let release = release.clone();
+            std::thread::spawn(move || {
+                within(&TEST_SLOTS, Duration::from_secs(5), move |_| {
+                    release.wait();
+                    Ok(1)
+                })
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    let third = within(&TEST_SLOTS, Duration::from_secs(5), |_| Ok(3));
+    assert!(third.is_err(), "the third is refused");
+    assert!(started.elapsed() < Duration::from_millis(200));
+    release.wait();
+    for h in held {
+        assert_eq!(h.join().unwrap(), Ok(1));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        within(&TEST_SLOTS, Duration::from_secs(1), |_| Ok(4)),
+        Ok(4)
+    );
+}
+
+fn temp_socket(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("ask-window-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("s.sock").to_string_lossy().into_owned()
+}
+
+/// A listener that answers one line with a calendar's describe.
+fn answering(path: &str) -> std::thread::JoinHandle<()> {
+    use std::io::BufRead;
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+        let reply = yantrik_ipc_transport::RpcResponse::success(json!(1), calendar());
+        let _ = (&stream).write_all((serde_json::to_string(&reply).unwrap() + "\n").as_bytes());
+    })
+}
+
+#[test]
+fn the_live_describe_reads_only_from_the_windows_own_process() {
+    let own = std::process::id() as i32;
+    let by = || Instant::now() + Duration::from_secs(2);
+    let path = temp_socket("own");
+    let server = answering(&path);
+    let got = describe_at(&path, own, by(), &|_| true).expect("the peer is the window's own");
+    assert_eq!(got["summary"], calendar()["summary"]);
+    server.join().unwrap();
+    // A pid that is not the peer's, and one that is not given: refused before anything is asked.
+    for wrong in [own + 1, 0, -1] {
+        let path = temp_socket(&format!("wrong{wrong}"));
+        let server = answering(&path);
+        let got = describe_at(&path, wrong, by(), &|_| true);
+        assert!(got.is_err(), "pid {wrong}: {got:?}");
+        drop(server); // still waiting in accept; the test process ends it
+    }
+    // The right pid, not the app's own program.
+    let path = temp_socket("program");
+    let _server = answering(&path);
+    assert!(describe_at(&path, own, by(), &|_| false).is_err());
+}
+
+/// A listener with a backlog of one that never accepts, as a program can bind one.
+fn never_accepting(path: &str) -> std::os::unix::net::UnixListener {
+    use std::os::fd::FromRawFd;
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (to, from) in addr.sun_path.iter_mut().zip(path.as_bytes()) {
+        *to = *from as libc::c_char;
+    }
+    let size = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+        assert!(fd >= 0);
+        assert_eq!(
+            libc::bind(fd, (&addr as *const libc::sockaddr_un).cast(), size),
+            0
+        );
+        assert_eq!(libc::listen(fd, 1), 0);
+        std::os::unix::net::UnixListener::from_raw_fd(fd)
+    }
+}
+
+#[test]
+fn a_program_that_never_accepts_is_waited_for_no_longer_than_the_deadline() {
+    let path = temp_socket("full");
+    let _listener = never_accepting(&path);
+    // Fill the backlog: connections nobody accepts, until one is refused for being full.
+    let mut held = Vec::new();
+    let mut full = false;
+    for _ in 0..64 {
+        match connect_by(&path, Instant::now() + Duration::from_millis(30)) {
+            Ok(s) => held.push(s),
+            Err(_) => {
+                full = true;
+                break;
+            }
+        }
+    }
+    assert!(full, "the backlog filled");
+    let started = Instant::now();
+    let got = describe_at(
+        &path,
+        std::process::id() as i32,
+        Instant::now() + Duration::from_millis(400),
+        &|_| true,
+    );
+    assert!(got.is_err());
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn only_the_apps_own_installed_program_is_its_surface() {
+    assert!(is_the_surfaces_program(
+        "/opt/yantrik/bin/yantrik-calendar",
+        "calendar"
+    ));
+    assert!(is_the_surfaces_program(
+        "/opt/yantrik/bin/yantrik-calendar (deleted)",
+        "calendar"
+    ));
+    for exe in [
+        "/opt/yantrik/bin/yantrik-notes",
+        "/tmp/yantrik-calendar",
+        "/usr/bin/foot",
+        "/opt/yantrik/bin/../yantrik-calendar",
+        "",
+    ] {
+        assert!(!is_the_surfaces_program(exe, "calendar"), "{exe}");
+    }
+}
+
+#[test]
+fn the_installed_rc_xml_adds_to_the_compiled_private_list() {
+    let installed =
+        r#"<yantrik locator="/opt/yantrik/bin/yantrik-y" private="added-app yantrik-email"/>"#;
+    let all = union_of(&["yantrik-email", "pinentry"], installed);
+    for app in ["added-app", "yantrik-email", "pinentry"] {
+        assert!(all.iter().any(|p| p == app), "{app}");
+    }
+    assert_eq!(
+        union_of(&["pinentry"], "").len(),
+        1,
+        "no installed file: the compiled list"
+    );
+    assert!(
+        union_of(&[], installed).is_empty(),
+        "no compiled list: everything is closed"
+    );
+}
+
+#[test]
+fn a_surface_that_never_accepts_costs_the_ask_no_more_than_the_limit() {
+    // The whole reading, the surface lookup included, with a calendar whose socket never accepts.
+    static ONE: Slots = Slots::new(2);
+    let path = temp_socket("lookup");
+    let dir = std::path::Path::new(&path).parent().unwrap().to_path_buf();
+    let _listener = never_accepting(&dir.join("app-calendar.sock").to_string_lossy());
+    let _held: Vec<_> = (0..8)
+        .filter_map(|_| {
+            connect_by(
+                &dir.join("app-calendar.sock").to_string_lossy(),
+                Instant::now() + Duration::from_millis(20),
+            )
+            .ok()
+        })
+        .collect();
+    let started = Instant::now();
+    let reading = read_window_in(
+        dir,
+        "yantrik-calendar",
+        std::process::id() as i32,
+        &ONE,
+        Duration::from_millis(600),
+    );
+    assert_eq!(reading, Reading::TitleOnly);
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_installed_private_list_is_closed_too() {
+    let private: Vec<String> = ["yantrik-email", "extra-app"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert!(closed_in(&private, "extra-app", "Extra-App"));
+    assert!(closed_in(&private, "calendar", "extra-app"));
+    assert!(!closed_in(&private, "calendar", "yantrik-calendar"));
+    assert!(
+        closed_in(&[], "calendar", "yantrik-calendar"),
+        "no list, all closed"
+    );
 }
 
 #[test]

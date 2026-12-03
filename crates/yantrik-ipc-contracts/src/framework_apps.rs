@@ -84,7 +84,8 @@ pub fn private_programs() -> Vec<&'static str> {
     private_list(COMPOSITOR_RC)
 }
 
-fn private_list(xml: &'static str) -> Vec<&'static str> {
+/// The `private=` list of the `<yantrik>` element in `xml`: the compiled `rc.xml`, or the installed one.
+pub fn private_list(xml: &str) -> Vec<&str> {
     // The element, not the comment above it that quotes the attribute.
     let Some(start) = xml.find("<yantrik locator=") else { return Vec::new() };
     let rest = &xml[start..];

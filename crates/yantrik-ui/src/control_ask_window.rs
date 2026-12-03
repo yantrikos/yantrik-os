@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
 use yantrik_ipc_transport::server::PeerCred;
 
-use crate::ask_window_reading::{defang, describe_live, read_window, Reading};
+use crate::ask_window_reading::{defang, read_window_live, Reading};
 use crate::bridge::{AskError, CompanionHandle};
 
 const PROGRAM: &str = "yantrik-y";
@@ -83,19 +83,19 @@ pub(crate) fn plain(text: &str, most: usize) -> String {
         .collect()
 }
 
-/// A fresh word for this turn's marks, from the kernel's randomness (the clock only if that is
-/// unreadable), so no text written ahead of time can contain them.
-pub(crate) fn nonce() -> String {
+/// A fresh word for this turn's marks, from the kernel's randomness (`getrandom`), so no text
+/// written ahead of time can contain them. When the kernel will not give any there is no turn:
+/// a guessable mark is no mark.
+pub(crate) fn nonce() -> Result<String, String> {
     let mut bytes = [0u8; 8];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        bytes = (nanos as u64).to_le_bytes();
+    for _ in 0..3 {
+        // SAFETY: `bytes` is valid for writes of its whole length.
+        let n = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+        if n == bytes.len() as isize {
+            return Ok(bytes.iter().map(|b| format!("{b:02x}")).collect());
+        }
     }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    Err("the system gave no randomness for this turn's marks".into())
 }
 
 /// The words the turn is given. The window's own words are data, fenced and said to be: the marks
@@ -305,23 +305,16 @@ fn own_uid() -> u32 {
     yantrik_ipc_transport::owner::own_euid()
 }
 
-/// The audit line for a capture: written before the turn, and the turn does not start without it.
-fn audit(
+/// What the audit line says: its arguments and the outcome sentence.
+pub(crate) fn audit_record(
     app: &str,
     title: &str,
     gesture: &str,
     question_chars: usize,
     picture: Option<&[u8]>,
     reading: &Reading,
-    pid: i32,
-) -> Result<(), String> {
-    use crate::approvals::Verified;
-    let who = Verified {
-        line: "yantrik-y, the installed window locator".into(),
-        exe: format!("{}/{PROGRAM}", yantrik_ipc_transport::owner::INSTALL_DIR),
-        pid,
-        ..Default::default()
-    };
+    window_pid: i32,
+) -> (serde_json::Value, String) {
     let (surface, state_bytes) = match reading {
         Reading::Surface { surface, state, .. } => (Some(surface.as_str()), Some(state.len())),
         Reading::TitleOnly => (None, None),
@@ -335,6 +328,9 @@ fn audit(
         "route": reading.sees(),
         "surface": surface,
         "state_bytes": state_bytes,
+        "window_pid": window_pid,
+        // State is read only from a process that is the window's own client, so a state read is a match.
+        "pid_matched": surface.is_some(),
         "question_chars": question_chars,
     });
     let mut outcome = match picture {
@@ -346,6 +342,35 @@ fn audit(
             "; the {surface} app's own state was given to the Mind for this turn"
         ));
     }
+    (args, outcome)
+}
+
+/// The audit line for a capture: written before the turn, and the turn does not start without it.
+fn audit(
+    app: &str,
+    title: &str,
+    gesture: &str,
+    question_chars: usize,
+    picture: Option<&[u8]>,
+    reading: &Reading,
+    (window_pid, pid): (i32, i32),
+) -> Result<(), String> {
+    use crate::approvals::Verified;
+    let who = Verified {
+        line: "yantrik-y, the installed window locator".into(),
+        exe: format!("{}/{PROGRAM}", yantrik_ipc_transport::owner::INSTALL_DIR),
+        pid,
+        ..Default::default()
+    };
+    let (args, outcome) = audit_record(
+        app,
+        title,
+        gesture,
+        question_chars,
+        picture,
+        reading,
+        window_pid,
+    );
     let (_, written) = crate::mind_mode::record_checked(
         "capture",
         &format!("yantrik-y (reports {gesture})"),
@@ -404,7 +429,8 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         .as_i64()
         .and_then(|p| i32::try_from(p).ok())
         .unwrap_or(0);
-    let reading = read_window(&app, window_pid, &describe_live);
+    let marks = nonce()?;
+    let reading = read_window_live(&app, window_pid);
     let pid = yantrik_app_runtime::control::caller()
         .map(|c| c.pid)
         .unwrap_or(0);
@@ -416,7 +442,7 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         question.chars().count(),
         picture.as_deref(),
         &reading,
-        pid,
+        (window_pid, pid),
     )
     .map_err(|e| format!("nothing was looked at: {e}"))?;
     // Held for this turn only; nothing here reads it (see the module's note).
@@ -424,7 +450,7 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
     let id = new_id();
     begin(&id);
     let (worker, turn) = (handle.clone(), id.clone());
-    let said = prompt(&question, &app, &title, &reading, &nonce());
+    let said = prompt(&question, &app, &title, &reading, &marks);
     std::thread::spawn(move || {
         // No tool at all: the words in it are another program's (`taint::mark_closed`).
         let result = worker.ask_closed_streaming(said, TURN_WITHIN, |text| progress(&turn, text));

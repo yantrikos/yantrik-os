@@ -2643,7 +2643,7 @@ impl CompanionService {
         F: FnMut(&str),
     {
         let closed = std::mem::take(&mut self.turn_closed);
-        if !std::mem::take(&mut self.turn_outside) {
+        if !(std::mem::take(&mut self.turn_outside) || closed) {
             return self.streaming_turn(user_text, on_token, false, false);
         }
         let persons = std::mem::take(&mut self.conversation_history);
@@ -2688,8 +2688,8 @@ impl CompanionService {
             };
         }
 
-        // Step 0.3: Cognitive Router — try to handle without LLM (streaming)
-        if let Some(ref router) = self.cognitive_router {
+        // Step 0.3: Cognitive Router (streaming); never in a closed turn, whose prompt holds a window's state.
+        if let Some(ref router) = self.cognitive_router.as_ref().filter(|_| !closed) {
             let decision = router.route(user_text);
             tracing::info!(decision = ?decision, "CognitiveRouter (streaming)");
             match decision {
@@ -2705,7 +2705,7 @@ impl CompanionService {
                         without_model: true,
                     };
                 }
-                RouteDecision::Tool { ref name, score, .. } if score >= 0.50 && self.config.tools.enabled && !closed => {
+                RouteDecision::Tool { ref name, score, .. } if score >= 0.50 && self.config.tools.enabled => {
                     // Handle virtual tools (no registry entry needed)
                     let response = if name == "current_time" {
                         CognitiveRouter::current_time_response()
@@ -3014,7 +3014,7 @@ impl CompanionService {
         }
 
         // ── Standard tool selection path (Medium/Large models) ────────────
-        let selected_tool_names: Vec<&str> = if degraded {
+        let selected_tool_names: Vec<&str> = if closed { Vec::new() } else if degraded {
             FALLBACK_TOOLS.to_vec()
         } else if needs_tools {
             crate::judge_route::select_tools(
@@ -3029,7 +3029,7 @@ impl CompanionService {
 
         let mut native_tools: Vec<serde_json::Value> = if self.use_native_tools {
             let mut defs = self.registry.definitions_for(&selected_tool_names, max_perm);
-            if !self.skill_extra_tools.is_empty() {
+            if !closed && !self.skill_extra_tools.is_empty() {
                 let extra_refs: Vec<&str> = self.skill_extra_tools.iter()
                     .filter(|s| !selected_tool_names.contains(&s.as_str()))
                     .map(|s| s.as_str())
@@ -3041,7 +3041,7 @@ impl CompanionService {
             Vec::new()
         };
 
-        if !self.use_native_tools && self.config.tools.enabled {
+        if !self.use_native_tools && self.config.tools.enabled && !closed {
             let selected_defs = self.registry.definitions_for(&selected_tool_names, max_perm);
             let tools_text = self
                 .template()
