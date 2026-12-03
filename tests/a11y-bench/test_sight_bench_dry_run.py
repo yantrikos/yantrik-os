@@ -148,6 +148,27 @@ class Bench(unittest.TestCase):
         self.assertEqual(report["events_that_were_not_the_demos"], 3, "counted: the person's window, their typing, their focus")
         self.assertTrue(report["events"] and all("sight-demo" in json.dumps(e) for e in report["events"]))
 
+    def test_the_longest_title_recorded_is_the_demos_not_the_persons(self):
+        """#1257 round 5, L-e: the person's window has the longest title on the screen."""
+        _, report = self.run_bench()
+        self.assertGreater(len(PERSON["title"].encode()), len(DEMO["title"].encode()), "the person's is the longer one")
+        self.assertEqual(report["longest_title_bytes"], len(DEMO["title"].encode()))
+
+    def test_events_after_the_private_time_are_the_demos_and_not_the_persons(self):
+        """#1257 round 5, L-e: `private.events_just_after` names the kinds of events; the person's
+        own are not the bench's to name."""
+        code = (
+            "import json, os, runpy, sys\n"
+            "sys.argv = sys.argv[1:]\n"
+            "ns = runpy.run_path(sys.argv[0], run_name='bench')\n"
+            "events = [(e, 0) for e in json.loads(os.environ['EVENTS_UNDER_TEST'])]\n"
+            "ids = ns['demo_ids_of'](events)\n"
+            "print(json.dumps([ns['is_the_demos'](e, ids) for e, _ in events]))\n"
+        )
+        probe = [sys.executable, "-c", code, str(BENCH), str(self.sock), str(self.app), str(os.getpid())]
+        done = subprocess.run(probe, env={**self.env, "EVENTS_UNDER_TEST": json.dumps(EVENTS)}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(done.stdout), [False, False, True, True, False], done.stderr)
+
     def test_a_window_that_is_not_the_demos_is_refused_as_a_target(self):
         code = (
             "import runpy, sys\n"

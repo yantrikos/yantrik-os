@@ -163,6 +163,16 @@ def connection_of(connection, pid):
     return None
 
 
+def demo_ids_of(events):
+    """The ids of the demo's own windows, from the events that opened them."""
+    return {e["window"]["id"] for e, _ in events if e["kind"] == "window_opened" and "sight-demo" in e["window"]["title"]}
+
+
+def is_the_demos(e, demo_ids):
+    """Whether an event is about the demo's windows, and not about anything of the person's."""
+    return "sight-demo" in json.dumps(e) or e.get("app") == "sight-demo-app.py" or (isinstance(e.get("window"), str) and e["window"] in demo_ids)
+
+
 def hostile(rpc, demo, tell):
     """Join the accessibility bus as a stranger and send what a stranger should not be believed
     about: that connections left, that applications left, that another program's window closed.
@@ -266,7 +276,8 @@ def private_time(rpc, tell, demo):
     time.sleep(1.8)
     after, _, _ = rpc.call("a11y.now")
     inside = [e for e, _ in events if began <= e["at_ms"] <= ended]
-    later = [e for e, _ in events if e["at_ms"] > ended]
+    ids = demo_ids_of(events)
+    later = [e for e, _ in events if e["at_ms"] > ended and is_the_demos(e, ids)]
     return {
         "refused_while_private": refused,
         "events_dated_in_the_private_time": len(inside),
@@ -378,7 +389,8 @@ def main():
     # 5. A title far longer than any real one is kept short.
     tell("title-long", 0.6)
     long_now, _, _ = rpc.call("a11y.now")
-    report["longest_title_bytes"] = max((len(w["title"].encode()) for w in long_now["windows"]), default=0)
+    # Over the demo's windows only: the length of the person's longest title is theirs.
+    report["longest_title_bytes"] = max((len(w["title"].encode()) for w in long_now["windows"] if w["title"].startswith("sight-demo")), default=0)
 
     # 6. Signals a program has no business sending (see hostile()).
     report["hostile"] = {"skipped": "dry run"} if DRY_RUN else hostile(rpc, demo, tell)
@@ -412,8 +424,8 @@ def main():
     report["acts"] = acts
     # The demo's own events, whole; everything else is counted and nothing more. What the
     # person did in their own windows, and when, is not the bench's to keep.
-    demo_ids = {e["window"]["id"] for e, _ in events if e["kind"] == "window_opened" and "sight-demo" in e["window"]["title"]}
-    mine = lambda e: "sight-demo" in json.dumps(e) or e.get("app") == "sight-demo-app.py" or (isinstance(e.get("window"), str) and e["window"] in demo_ids)
+    demo_ids = demo_ids_of(events)
+    mine = lambda e: is_the_demos(e, demo_ids)
     report["events"] = [e for e, _ in events if mine(e)]
     report["events_that_were_not_the_demos"] = sum(1 for e, _ in events if not mine(e))
     report["wlrctl_targets"] = wlrctl_targets
