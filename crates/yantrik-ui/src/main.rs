@@ -148,6 +148,7 @@ mod control_workroom;
 mod control_mind_desk;
 // Y Anywhere's ask: Super+Y over a window, answered to yantrik-y alone (`ask_about_window`).
 mod control_ask_window;
+mod control_ask_window_link;
 // The chat in one read, for the Yantrik terminal (`chat_view`).
 mod control_chat;
 // Which of the person's conversations a bridge's private reads count against (`taint_scope`,
@@ -189,7 +190,6 @@ mod lock_wallpaper;
 mod memory_grants;
 mod markdown;
 mod markdown_blocks;
-mod markdown_lines;
 mod markdown_links;
 /// What the mind may do without being asked: plan / ask / auto / bypass / bypass_all. See its module doc.
 mod mind_mode;
