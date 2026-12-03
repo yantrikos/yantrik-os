@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! a11y.windows  { }                       → [{ app, title, role, pid, id }]
-//! a11y.describe { window }                → { summary, elements }
+//! a11y.describe { window }                → { summary, elements, secrets_left_out, cut }
 //! a11y.act      { element, action }       → { did }
 //! a11y.now      { }                       → { seq, listening, complete, incomplete, front, focus, windows, counts }
 //! a11y.since    { seq, wait_ms }          → { events, next_seq, missed, more, reset, complete, incomplete }
@@ -53,6 +53,7 @@ mod atspi;
 mod barrier;
 mod budget;
 mod completeness;
+mod describing;
 mod handles;
 mod kinds;
 mod limits;
@@ -178,8 +179,13 @@ fn bus_thread(rx: mpsc::Receiver<Request>, handles: handles::Shared) {
                     let _ = tx.send(reply);
                 }
                 Request::Describe(id, tx) => {
-                    let reply = limited("describe", atspi.describe(&id)).await.map(|(summary, elements)| {
-                        serde_json::json!({ "summary": summary, "elements": elements })
+                    let reply = limited("describe", atspi.describe(&id)).await.map(|(summary, elements, tally)| {
+                        serde_json::json!({
+                            "summary": summary,
+                            "elements": elements,
+                            "secrets_left_out": tally.secrets_left_out,
+                            "cut": tally.cut(),
+                        })
                     });
                     let _ = tx.send(reply);
                 }
