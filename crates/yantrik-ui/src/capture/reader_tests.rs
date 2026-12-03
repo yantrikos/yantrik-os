@@ -324,7 +324,9 @@ fn what_nobody_takes_is_not_held_beyond_a_few_lines() {
     let talking = std::thread::spawn(move || forward(std::io::Cursor::new("stray\n".repeat(1_000)), &tx));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!talking.is_finished(), "the rest is not taken in while nobody takes what is waiting");
-    assert_eq!(rx.try_iter().count(), WAITING_LINES);
+    // `take`, not a full drain: each line taken frees a slot the waiting forwarder refills at once,
+    // so counting to empty races it. That the rest waits is shown by `is_finished` above.
+    assert_eq!(rx.try_iter().take(WAITING_LINES).count(), WAITING_LINES);
     // Taking them lets the rest through, and every one arrives.
     let rest = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(2)).ok()).count();
     assert_eq!(rest, 1_000 - WAITING_LINES);
