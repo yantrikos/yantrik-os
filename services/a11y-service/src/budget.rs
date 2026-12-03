@@ -182,6 +182,9 @@ pub struct Patience {
     strangers: Owed,
     /// Questions refused since [`Patience::take_refused`] was last called.
     refused: u32,
+    /// Questions that went unanswered, and climbs that ended short, since
+    /// [`Patience::take_unanswered`] was last called.
+    unanswered: u32,
     /// Times a connection was marked slow, ever. Moves when applications are slow or the watcher
     /// is late, never once per keystroke.
     marks: u64,
@@ -189,7 +192,7 @@ pub struct Patience {
 
 impl Patience {
     pub fn new(now: Instant) -> Self {
-        Self { connections: HashMap::new(), time: Owed::new(now), strangers: Owed::new(now), refused: 0, marks: 0 }
+        Self { connections: HashMap::new(), time: Owed::new(now), strangers: Owed::new(now), refused: 0, unanswered: 0, marks: 0 }
     }
 
     /// How many times a connection has been marked slow.
@@ -207,6 +210,17 @@ impl Patience {
     /// everything.
     pub fn take_refused(&mut self) -> u32 {
         std::mem::take(&mut self.refused)
+    }
+
+    /// A question went unanswered, or a climb ended short of a window.
+    pub fn note_unanswered(&mut self) {
+        self.unanswered = self.unanswered.saturating_add(1);
+    }
+
+    /// Questions that went unanswered since this was last asked, for the model to say it was not
+    /// told everything (#1257 round 6, H2).
+    pub fn take_unanswered(&mut self) -> u32 {
+        std::mem::take(&mut self.unanswered)
     }
 
     /// Whether `connection` has been quick and owes next to nothing: a refused window of it is

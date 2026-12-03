@@ -13,27 +13,29 @@ use crate::signals::is_root;
 
 impl<Q: Questions> Watcher<'_, Q> {
     /// Learn a window the model has not seen, from the window itself. Refused when its
-    /// connection may not be asked now.
+    /// connection may not be asked now, and silent when it did not answer. An answer that there
+    /// is no such window is an answer: there is nothing to learn.
     pub(super) fn learn(&mut self, key: &Key) -> Asked<()> {
         if self.sight.screen().knows(key) {
             return Asked::Answer(());
         }
-        let Some(reference) = reference_of(key) else { return Asked::Silent };
+        let Some(reference) = reference_of(key) else { return Asked::Answer(()) };
         match ask(self.runtime, &mut self.patience, &key.0, self.questions.window(&reference)) {
             Asked::Answer(Some(window)) => {
                 self.apply(Fact::Opened(key.clone(), window));
                 Asked::Answer(())
             }
-            Asked::Answer(None) | Asked::Silent => Asked::Silent,
+            Asked::Answer(None) => Asked::Answer(()),
+            Asked::Silent => Asked::Silent,
             Asked::Refused => Asked::Refused,
         }
     }
 
-    /// Learn a window, and take it as the front if asked. A window whose question was refused is
-    /// kept, and a listing is asked for: it does not depend on the budget, and finds the window
-    /// in about a second at worst (#1257 review, H1).
+    /// Learn a window, and take it as the front if asked. A window whose question was refused or
+    /// went unanswered is kept, and a listing is asked for: it does not depend on the budget, and
+    /// finds the window as soon as the listing's spacing allows (#1257 review, H1; round 6, H2).
     pub(super) fn learn_or_keep(&mut self, key: Key, activate: bool) {
-        if self.learn(&key) == Asked::Refused {
+        if self.learn(&key) != Asked::Answer(()) {
             let now = Instant::now();
             let light = self.patience.is_light(&key.0, now);
             self.pending.refused(key, activate, light, now);
@@ -49,7 +51,7 @@ impl<Q: Questions> Watcher<'_, Q> {
     /// their connections may be asked.
     pub(super) fn retry_pending(&mut self) {
         for (key, activate) in self.pending.asks_due(Instant::now()) {
-            if self.learn(&key) != Asked::Refused {
+            if self.learn(&key) == Asked::Answer(()) {
                 self.pending.answered(&key);
                 if activate {
                     self.apply(Fact::Activated(key));
@@ -74,6 +76,10 @@ impl<Q: Questions> Watcher<'_, Q> {
         let deadline = Instant::now() + CLIMB_LIMIT;
         let mut current = source.clone();
         let mut found = None;
+        // Whether the climb ended at the top of the tree. One that ended any other way (out of
+        // time, out of hops, no answer, an answer that is not believed) did not find out that
+        // there is no window, and is counted as a question that went unanswered.
+        let mut at_the_top = false;
         for _ in 0..MAX_HOPS {
             let hop_started = Instant::now();
             let left = deadline.saturating_duration_since(hop_started);
@@ -93,7 +99,11 @@ impl<Q: Questions> Watcher<'_, Q> {
                 }
                 break;
             };
-            let Some(parent) = parent.map(|parent| key_of(&parent)) else { break };
+            // An application that says there is nothing above has answered.
+            let Some(parent) = parent.map(|parent| key_of(&parent)) else {
+                at_the_top = true;
+                break;
+            };
             // A parent on another connection is not this element's window, whatever it says.
             if parent.0 != source.0 || parent == current {
                 break;
@@ -103,9 +113,13 @@ impl<Q: Questions> Watcher<'_, Q> {
                 break;
             }
             if is_root(&parent.1) || parent.1.ends_with("/null") {
+                at_the_top = true;
                 break;
             }
             current = parent;
+        }
+        if found.is_none() && !at_the_top {
+            self.patience.note_unanswered();
         }
         if self.remembered.len() >= MAX_REMEMBERED {
             self.remembered.clear();
@@ -120,8 +134,17 @@ impl<Q: Questions> Watcher<'_, Q> {
         if self.private {
             return;
         }
-        // An application with no window the model knows is not on screen: nothing to report.
-        let Some(app) = self.sight.screen().app_on(&source.0).map(str::to_string) else { return };
+        // An application with no window the model knows is not on screen: nothing to report. One
+        // that may be being typed a password into is not asked anything either: nothing is told
+        // for it, and a refusal or a silence here would be one count per key (#1257 round 6, H1).
+        let app = {
+            let screen = self.sight.screen();
+            if screen.is_secret_for(&source.0) {
+                return;
+            }
+            screen.app_on(&source.0).map(str::to_string)
+        };
+        let Some(app) = app else { return };
         let window = self.window_of(&source);
         self.apply(Fact::Touched { source, window, app, what });
     }

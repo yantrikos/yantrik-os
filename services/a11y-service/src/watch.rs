@@ -336,14 +336,17 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
     /// Say what the budget refused and what was pushed out since this was last called: the model
     /// is not whole, and a listing, which the budget does not gate, is asked for to make it so.
     fn said_what_was_refused(&mut self) {
-        let (refused, lost) = (self.patience.take_refused(), self.pending.take_lost());
+        let (refused, unanswered, lost) = (self.patience.take_refused(), self.patience.take_unanswered(), self.pending.take_lost());
         if refused > 0 {
-            self.apply(Fact::Missed(Why::QuestionsRefused(refused)));
+            self.apply(Fact::Missed(Why::QuestionsRefused));
+        }
+        if unanswered > 0 {
+            self.apply(Fact::Missed(Why::QuestionsUnanswered));
         }
         if lost > 0 {
             self.apply(Fact::Missed(Why::SlotsPushedOut(lost)));
         }
-        if refused > 0 || lost > 0 {
+        if refused > 0 || unanswered > 0 || lost > 0 {
             self.relists.want();
         }
     }
@@ -356,6 +359,8 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
             tracing::warn!(why, "Could not list the windows; the model keeps what it had, and will try again");
         }
         self.listing_failed = true;
+        // The model is as stale as it was, and a complete one is not any more.
+        self.apply(Fact::Missed(Why::ListingFailed));
     }
 
     /// Which window is in front, asked once at the start, of every application that answered.
@@ -410,15 +415,22 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
             }
             Step::Touch(source, what) => self.touched(source, what),
             Step::Rename(source, name) => self.renamed(source, name),
-            Step::Relist => self.relists.want(),
+            Step::Relist => self.held_back_until_a_listing(),
             Step::RelistThenActivate(window) => {
                 self.pending.front_when_found(window, Instant::now());
-                self.relists.want();
+                self.held_back_until_a_listing();
             }
             Step::RegistryRestarted => self.registry_restarted(),
             Step::Nothing => {}
         }
         self.said_what_was_refused();
+    }
+
+    /// Something the model may not know of was announced by a connection that may not be asked: it
+    /// is not whole until a listing has learned it (#1257 round 6, H2).
+    fn held_back_until_a_listing(&mut self) {
+        self.apply(Fact::Missed(Why::WindowsHeldBack));
+        self.relists.want();
     }
 
     /// How long the loop sleeps when nothing is waiting: until something falls due, and a window

@@ -74,7 +74,8 @@ fn stamp(kind: &Kind, ms: u64) -> u64 {
             ms / step * step
         }
         // Whether the model is whole changes when something is refused, and that can follow what
-        // a person does: it is told on the same grid as typing.
+        // a person does: the model records it only at a point of the same grid as typing
+        // (`completeness`), and the stamp says the step.
         Kind::CompletenessChanged { .. } => ms / TEXT_COALESCE.as_millis() as u64 * TEXT_COALESCE.as_millis() as u64,
         _ => ms,
     }

@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::completeness::Moment;
 use crate::screen::Key;
 
 /// The longest children, name and title changes are held back to be told as one.
@@ -97,6 +98,13 @@ impl Throttles {
     /// shorter than the interval between looks must not be told afterwards (#1257 review, L1).
     pub fn take_started(&mut self) -> bool {
         std::mem::take(&mut self.started)
+    }
+
+    /// Where `now` falls on the grid: its step, and the point what a reader sees may take in a
+    /// change made now (#1257 round 6, H1).
+    pub fn moment(&self, now: Instant) -> Moment {
+        let step = now.saturating_duration_since(self.epoch).as_nanos() / TEXT_COALESCE.as_nanos();
+        Moment { step: step as u64, publish_at: self.grid_after(now) }
     }
 
     /// The first point of the grid at least [`TEXT_COALESCE`] after `now`.

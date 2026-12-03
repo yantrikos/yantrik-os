@@ -59,6 +59,7 @@ pub fn ask<T>(runtime: &tokio::runtime::Runtime, patience: &mut Patience, connec
         Some(answer) => Asked::Answer(answer),
         None => {
             patience.timed_out(connection, now);
+            patience.note_unanswered();
             Asked::Silent
         }
     }

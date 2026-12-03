@@ -151,12 +151,13 @@ fn now_and_since_carry_complete_and_incomplete() {
     assert_eq!(sight.since(0, Duration::ZERO)["complete"], false);
     sight.screen().apply(Fact::Whole, now);
     sight.screen().apply(Fact::Missed(Why::ListingCut), now);
+    sight.screen().flush(now + Duration::from_secs(5));
     for answer in [sight.now(), sight.since(0, Duration::ZERO)] {
         assert_eq!(answer["complete"], false);
         assert_eq!(answer["incomplete"]["listing_cut"], 1);
         assert_eq!(answer["incomplete"]["questions_refused"], 0);
         let counters = answer["incomplete"].as_object().map(|o| o.len());
-        assert_eq!(counters, Some(5), "small counters, and nothing else: no names, no times");
+        assert_eq!(counters, Some(8), "small counters, and nothing else: no names, no times");
     }
 }
 

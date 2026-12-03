@@ -95,6 +95,21 @@ impl Listing {
     }
 }
 
+/// What one application said about its windows: the ones it gave, and whether that is all of
+/// them. One whose children could not all be read, or one of whose windows could not be asked
+/// about, is heard in part: what it gave is kept, and the rest is not taken to be gone (#1257
+/// round 6, H2).
+pub struct Heard {
+    pub windows: Vec<(Reference, WindowInfo)>,
+    pub whole: bool,
+}
+
+impl From<Vec<(Reference, WindowInfo)>> for Heard {
+    fn from(windows: Vec<(Reference, WindowInfo)>) -> Self {
+        Self { windows, whole: true }
+    }
+}
+
 /// One application a listing asked, and what it cost.
 pub struct Asked {
     pub connection: String,
@@ -134,7 +149,8 @@ fn order(apps: &[Reference], plan: &Plan) -> Vec<usize> {
 pub async fn list_apps<F, Fut>(apps: Vec<Reference>, plan: &Plan, skip: impl Fn(&str) -> bool, per_app: F, overall: Duration) -> Listing
 where
     F: Fn(Reference) -> Fut,
-    Fut: Future<Output = Vec<(Reference, WindowInfo)>>,
+    Fut: Future,
+    Fut::Output: Into<Heard>,
 {
     let mut listing = Listing::default();
     let ordered = order(&apps, plan);
@@ -142,7 +158,7 @@ where
     let mut slots: Vec<Option<Reference>> = apps.into_iter().map(Some).collect();
     let mut asked = Vec::new();
     // Not asked, or asked and not heard, for want of room or time: where the next listing starts.
-    let mut unreached = Vec::new();
+    let mut unreached = HashSet::new();
     for (place, index) in ordered.iter().copied().enumerate() {
         let Some(app) = slots[index].take() else { continue };
         let known = plan.waiting.contains(&app.0) || plan.known.contains(&app.0);
@@ -156,7 +172,7 @@ where
                 listing.unanswered.insert(app.0.clone());
             }
             if place >= MAX_APPS {
-                unreached.push(index);
+                unreached.insert(index);
             }
         } else {
             asked.push((index, app));
@@ -165,6 +181,7 @@ where
     let asked_names: Vec<(usize, String)> = asked.iter().map(|(index, app)| (*index, app.0.clone())).collect();
     let mut answered: Vec<(usize, Vec<(Reference, WindowInfo)>)> = Vec::new();
     let mut heard = HashSet::new();
+    let mut partial = 0;
     let work = async {
         let mut results = stream::iter(asked)
             .map(|(index, app)| {
@@ -172,7 +189,7 @@ where
                 let question = per_app(app);
                 async move {
                     let started = Instant::now();
-                    let found = tokio::time::timeout(APP_LIMIT, question).await.ok();
+                    let found: Option<Heard> = tokio::time::timeout(APP_LIMIT, question).await.ok().map(Into::into);
                     (index, name, started.elapsed(), found)
                 }
             })
@@ -181,7 +198,14 @@ where
             heard.insert(name.clone());
             listing.asked.push(Asked { connection: name.clone(), took, answered: found.is_some() });
             match found {
-                Some(windows) => answered.push((index, windows)),
+                Some(heard) => {
+                    if !heard.whole {
+                        // Heard, but not all of it: its other windows are not gone.
+                        partial += 1;
+                        listing.unanswered.insert(name);
+                    }
+                    answered.push((index, heard.windows));
+                }
                 None => {
                     listing.unanswered.insert(name);
                 }
@@ -194,10 +218,10 @@ where
     let mut not_reached = 0;
     for (index, name) in asked_names.iter().filter(|(_, name)| !heard.contains(name)) {
         listing.unanswered.insert(name.clone());
-        unreached.push(*index);
+        unreached.insert(*index);
         not_reached += 1;
     }
-    listing.not_heard += (silent + not_reached) as u32;
+    listing.not_heard += (silent + not_reached + partial) as u32;
     // Where the rest start next time: the first of them that was asked and not heard.
     let is_rest = |index: &usize| !plan.waiting.contains(&names[*index]) && !plan.known.contains(&names[*index]);
     listing.next_cursor = ordered.iter().find(|index| unreached.contains(index) && is_rest(index)).copied().unwrap_or(0);

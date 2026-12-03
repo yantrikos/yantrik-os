@@ -69,7 +69,9 @@ fn a_bus_that_went_away_makes_a_complete_model_incomplete_and_tells_a_reader_aft
     use crate::screen::Fact;
     let (sight, handles) = (Sight::idle(), handles::Shared::default());
     sight.set_listening(true);
-    sight.screen().apply(Fact::Whole, std::time::Instant::now());
+    let now = std::time::Instant::now();
+    sight.screen().apply(Fact::Whole, now);
+    sight.screen().flush(now + Duration::from_secs(5));
     assert_eq!(sight.now()["complete"], true);
     bus_went_away(&sight, &handles, false);
     let kinds: Vec<String> = sight.since(0, Duration::ZERO)["events"].as_array().into_iter().flatten().filter_map(|e| e["kind"].as_str().map(str::to_string)).collect();

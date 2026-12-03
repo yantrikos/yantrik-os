@@ -38,7 +38,8 @@ use zbus::{proxy, Connection};
 
 use crate::handles::{self, Reference};
 use crate::limits;
-use crate::listing::{list_apps, windows_kept, Listing, Plan, APP_LIMIT, LISTING_LIMIT};
+use crate::listing::{list_apps, windows_kept, Heard, Listing, Plan, APP_LIMIT, LISTING_LIMIT};
+use crate::screen::MAX_PER_CONNECTION;
 use crate::signals::{is_root, BUS, OBJECT_EVENTS, REGISTRY, WINDOW_EVENTS};
 
 /// How deep to walk. Toolkit trees nest hard; past this the content is layout, not meaning.
@@ -208,21 +209,26 @@ impl Atspi {
         Ok(list_apps(apps, plan, skip, |app| async move { self.windows_of(&app).await }, LISTING_LIMIT).await)
     }
 
-    /// The windows of one application. An application that fails to answer is skipped rather
-    /// than reported: one that is shutting down mid-walk is normal, not news.
-    async fn windows_of(&self, app_ref: &Reference) -> Vec<(Reference, Window)> {
-        let mut windows = Vec::new();
-        let Ok(app) = self.accessible(app_ref).await else { return windows };
+    /// The windows of one application, and whether that is all of them. An application that fails
+    /// to answer is not reported as gone: one that is shutting down mid-walk is normal, not
+    /// news. But the model is not told it was heard whole either: its children past what the
+    /// model keeps, a list of children it would not give, or a window it could not be asked
+    /// about make it heard in part (#1257 round 6, H2).
+    async fn windows_of(&self, app_ref: &Reference) -> Heard {
+        let mut heard = Heard { windows: Vec::new(), whole: false };
+        let Ok(app) = self.accessible(app_ref).await else { return heard };
         let (app_name, pid, children) = tokio::join!(app.name(), self.pid_of(&app_ref.0), app.get_children());
         let app_name = app_name.unwrap_or_default();
-        let Ok(children) = children else { return windows };
+        let Ok(children) = children else { return heard };
+        heard.whole = children.len() <= MAX_PER_CONNECTION;
         // Only as many as the model would keep: a program announcing thousands is not walked.
         for win_ref in windows_kept(children) {
-            if let Some(window) = self.window_at(&win_ref, &app_name, pid).await {
-                windows.push((win_ref, window));
+            match self.window_at(&win_ref, &app_name, pid).await {
+                Some(window) => heard.windows.push((win_ref, window)),
+                None => heard.whole = false,
             }
         }
-        windows
+        heard
     }
 
     /// One window, from its own reference: what the watcher asks when a window announces itself.

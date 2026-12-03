@@ -20,7 +20,7 @@ fn window_of(app: &Reference) -> (Reference, WindowInfo) {
 async fn twenty_applications_that_never_answer_cost_one_limit_not_twenty() {
     let apps: Vec<Reference> = (0..20).map(app).collect();
     let started = Instant::now();
-    let listing = list_apps(apps, &Plan::default(), |_| false, |_| std::future::pending(), Duration::from_secs(5)).await;
+    let listing = list_apps(apps, &Plan::default(), |_| false, |_| std::future::pending::<Vec<(Reference, WindowInfo)>>(), Duration::from_secs(5)).await;
     let took = started.elapsed();
     assert_eq!(listing.unanswered.len(), 20, "none answered, and none is said to be gone");
     assert!(listing.windows.is_empty());
@@ -190,10 +190,10 @@ async fn a_listing_asks_the_waiting_then_the_known_then_the_rest_from_the_cursor
 /// A cut listing says where it stopped: the next starts there, not at the beginning again.
 #[tokio::test(start_paused = true)]
 async fn a_cut_listing_leaves_the_cursor_where_it_stopped() {
-    let listing = list_apps((0..100).map(app).collect(), &Plan::default(), |_| false, |_| std::future::pending(), LISTING_LIMIT).await;
+    let listing = list_apps((0..100).map(app).collect(), &Plan::default(), |_| false, |_| std::future::pending::<Vec<(Reference, WindowInfo)>>(), LISTING_LIMIT).await;
     assert!(listing.cut && !listing.whole());
     assert_eq!(listing.next_cursor, 2 * AT_ONCE, "two batches of sixteen gave up at their limit, the third was cut");
-    let next = list_apps((0..100).map(app).collect(), &Plan { cursor: listing.next_cursor, ..Plan::default() }, |_| false, |_| std::future::pending(), LISTING_LIMIT).await;
+    let next = list_apps((0..100).map(app).collect(), &Plan { cursor: listing.next_cursor, ..Plan::default() }, |_| false, |_| std::future::pending::<Vec<(Reference, WindowInfo)>>(), LISTING_LIMIT).await;
     assert!(next.unanswered.contains(&name_of(2 * AT_ONCE)) && next.asked.iter().any(|asked| asked.connection == name_of(2 * AT_ONCE)), "it was the first asked");
 }
 
@@ -275,4 +275,26 @@ async fn an_application_registered_after_256_others_is_named_by_a_later_listing(
 fn an_application_announcing_ten_thousand_windows_is_asked_about_sixty_four() {
     assert_eq!(windows_kept((0..10_000).collect::<Vec<u32>>()).len(), MAX_PER_CONNECTION);
     assert_eq!(windows_kept(vec![1, 2, 3]).len(), 3);
+}
+
+/// #1257 round 6, H2 (fix 6): an application whose children could not all be read is heard in
+/// part: what it gave is kept, the rest is not taken to be gone, and the listing is not whole.
+#[tokio::test(start_paused = true)]
+async fn an_application_whose_children_could_not_be_read_is_not_heard_and_keeps_its_windows() {
+    let (apps, plan) = (vec![app(1), app(2)], Plan::default());
+    let listing = list_apps(
+        apps,
+        &plan,
+        |_| false,
+        |app| async move {
+            let windows = vec![window_of(&app)];
+            Heard { whole: app.0 != ":1.1", windows }
+        },
+        LISTING_LIMIT,
+    )
+    .await;
+    assert_eq!(listing.windows.len(), 2, "what it gave is kept");
+    assert!(listing.unanswered.contains(":1.1") && !listing.unanswered.contains(":1.2"), "its other windows are not closed");
+    assert_eq!(listing.not_heard, 1);
+    assert!(!listing.whole());
 }

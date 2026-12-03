@@ -34,8 +34,10 @@
 //! A reader who reads the stream learns that someone typed, and in which two-second step; not
 //! when in it, how fast, how much, or how often they corrected themselves. What it cannot
 //! hide: that the window was changing, and that this application has an editor focused. A
-//! window that retitles itself because it was edited (a `*` in its title) is told at once, as
-//! any retitling is.
+//! window that retitles itself because it was edited (a `*` in its title) is the first keystroke
+//! after a save, so with an editor focused, or the focus not known, it waits for the grid too;
+//! any other retitling is told at once. Whether the model is whole (`completeness`) is shown on
+//! the same grid, and its question counters count steps, not questions.
 //!
 //! # Not a transcript
 //!
@@ -167,10 +169,10 @@ impl Screen {
         (self.completeness.complete(), self.completeness.why())
     }
 
-    fn missed(&mut self, why: Why, out: &mut Vec<Kind>) {
-        if self.completeness.missed(why) {
-            out.push(Kind::CompletenessChanged { complete: false });
-        }
+    /// Something was refused, skipped or cut short. What a reader is shown follows at the next
+    /// point of the text grid (`completeness`).
+    fn missed(&mut self, why: Why, now: Instant) {
+        self.completeness.missed(why, self.throttles.moment(now));
     }
 
     fn lost(&mut self, out: &mut Vec<Kind>) {
@@ -179,9 +181,9 @@ impl Screen {
         }
     }
 
-    fn whole(&mut self, out: &mut Vec<Kind>) {
-        if !self.last_listing_refused && self.completeness.heard_everything() {
-            out.push(Kind::CompletenessChanged { complete: true });
+    fn whole(&mut self, now: Instant) {
+        if !self.last_listing_refused {
+            self.completeness.heard_everything(self.throttles.moment(now));
         }
     }
 
@@ -241,8 +243,8 @@ impl Screen {
                 out.push(Kind::Gap);
                 self.lost(&mut out);
             }
-            Fact::Missed(why) => self.missed(why, &mut out),
-            Fact::Whole => self.whole(&mut out),
+            Fact::Missed(why) => self.missed(why, now),
+            Fact::Whole => self.whole(now),
         }
         self.counts.told += out.len() as u64;
         out
@@ -274,8 +276,8 @@ impl Screen {
                     info.title = title;
                 }
             }
-            Fact::Missed(why) => self.missed(why, &mut unheard),
-            Fact::Whole => self.whole(&mut unheard),
+            Fact::Missed(why) => self.missed(why, now),
+            Fact::Whole => self.whole(now),
             Fact::Focus { .. } | Fact::Touched { .. } | Fact::Gap => {}
         }
         self.forget_held();
@@ -325,7 +327,7 @@ impl Screen {
 
     /// Whether a password may be being typed into the application on `connection`: the focus is
     /// not known, or it is on a password or on something of unknown role in that application.
-    fn is_secret_for(&self, connection: &str) -> bool {
+    pub fn is_secret_for(&self, connection: &str) -> bool {
         self.focus_unknown || self.focus_source.as_ref().is_some_and(|source| source.0 == connection) && self.focus.as_ref().is_some_and(|f| is_secret(&f.role))
     }
 
@@ -352,13 +354,22 @@ impl Screen {
         for (target, held) in self.throttles.due(now) {
             self.tell_held(&target, held, &mut out);
         }
+        if let Some(complete) = self.completeness.publish(now) {
+            out.push(Kind::CompletenessChanged { complete });
+        }
         self.counts.told += out.len() as u64;
         out
     }
 
+    /// When a held change falls due, not counting what a reader is shown of completeness.
+    #[cfg(test)]
+    pub fn held_due(&self) -> Option<Instant> {
+        self.throttles.next_due()
+    }
+
     /// When `flush` next has something to say, if anything is waiting.
     pub fn next_due(&self) -> Option<Instant> {
-        self.throttles.next_due().into_iter().chain(self.front_lost_at.map(|at| at + FRONT_GRACE)).min()
+        self.throttles.next_due().into_iter().chain(self.front_lost_at.map(|at| at + FRONT_GRACE)).chain(self.completeness.next_due()).min()
     }
 
     fn open(&mut self, key: Key, info: WindowInfo, now: Instant, out: &mut Vec<Kind>) {
@@ -368,7 +379,7 @@ impl Screen {
         let on_connection = self.connections.get(&key.0).map_or(0, |c| c.windows);
         if on_connection >= MAX_PER_CONNECTION || (self.windows.len() >= MAX_WINDOWS && !self.make_room_for(info.pid, now, out)) {
             self.counts.refused_windows += 1;
-            self.missed(Why::WindowsRefused(1), out);
+            self.missed(Why::WindowsRefused(1), now);
             return;
         }
         self.learned += 1;
@@ -397,7 +408,7 @@ impl Screen {
         });
         let Some(victim) = victim.cloned() else { return false };
         self.counts.refused_windows += 1;
-        self.missed(Why::WindowsRefused(1), out);
+        self.missed(Why::WindowsRefused(1), now);
         self.close(&victim, now, out);
         true
     }
@@ -440,7 +451,9 @@ impl Screen {
     }
 
     fn rename(&mut self, key: Key, title: String, now: Instant, out: &mut Vec<Kind>) {
-        let editing = self.is_editing(&key.0);
+        // Not knowing the focus is treated as editing: it is what a person who just stopped being
+        // private is doing (#1257 round 6, M1).
+        let editing = self.is_secret_for(&key.0) || self.is_editing(&key.0);
         let Some(info) = self.windows.get_mut(&key) else { return };
         if info.title == title {
             return;

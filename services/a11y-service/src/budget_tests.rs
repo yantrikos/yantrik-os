@@ -447,3 +447,31 @@ fn a_quick_listing_is_still_one_a_second_and_a_failed_slow_one_waits_longer() {
     relists.ran(false, Duration::from_secs(2), start + RELIST_GAP);
     assert_eq!(relists.next(), Some(start + RELIST_GAP + Duration::from_secs(6)), "three times what it took");
 }
+
+/// L1 (M7): with the total spent, a connection that has never answered is expected to cost as
+/// much as an answer can, and is refused; a quick one that is known is let in.
+#[test]
+fn with_the_total_spent_a_stranger_is_refused_and_a_quick_known_connection_is_not() {
+    let start = Instant::now();
+    let mut p = Patience::new(start);
+    for n in 0..7 {
+        let name = format!(":1.{n}");
+        p.listed(&name, Duration::from_millis(1), start);
+        p.spent(&name, Duration::from_millis(100), start);
+    }
+    p.listed(":1.k", Duration::from_millis(1), start);
+    assert!(p.allows(":1.k", start), "quick and owing next to nothing: in");
+    assert!(!p.allows(":1.stranger", start), "never answered, 700 ms behind: its answer may cost 400 more");
+}
+
+/// L1 (M23): a listing's time is the listing's own, whoever it heard.
+#[test]
+fn what_a_listing_heard_slowly_is_not_charged_to_the_total() {
+    let start = Instant::now();
+    let mut p = Patience::new(start);
+    p.listed(":1.k", Duration::from_millis(1), start);
+    for n in 0..3 {
+        p.listed(&format!(":1.{n}"), Duration::from_millis(400), start);
+    }
+    assert!(p.allows(":1.k", start));
+}

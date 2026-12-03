@@ -45,6 +45,8 @@ struct Fake {
     /// Applications a listing asked and got no answer from, and whether it was cut at its limit.
     silent_in_listing: RefCell<Vec<String>>,
     listing_cut: Cell<bool>,
+    /// Applications a listing heard from, and how long each took.
+    heard_slowly: RefCell<Vec<(String, Duration)>>,
     next_cursor: Cell<usize>,
 }
 
@@ -103,9 +105,11 @@ impl Questions for Fake {
             return Err("the registry is gone".into());
         }
         let windows = self.listed.borrow().iter().filter_map(|(key, window)| Some((reference_of(key)?, window.clone()))).collect();
-        let silent: Vec<ListedApp> = self.silent_in_listing.borrow().iter().map(|connection| ListedApp { connection: connection.clone(), took: Duration::ZERO, answered: false }).collect();
+        let mut silent: Vec<ListedApp> = self.silent_in_listing.borrow().iter().map(|connection| ListedApp { connection: connection.clone(), took: Duration::ZERO, answered: false }).collect();
+        let not_heard = (self.unanswered.borrow().len() + silent.len()) as u32;
+        silent.extend(self.heard_slowly.borrow().iter().map(|(connection, took)| ListedApp { connection: connection.clone(), took: *took, answered: true }));
         let unanswered: HashSet<String> = self.unanswered.borrow().iter().cloned().collect();
-        Ok(Listing { windows, apps: self.apps.borrow().clone(), not_heard: (unanswered.len() + silent.len()) as u32, cut: self.listing_cut.get(), unanswered, asked: silent, next_cursor: self.next_cursor.get() })
+        Ok(Listing { windows, apps: self.apps.borrow().clone(), not_heard, cut: self.listing_cut.get(), unanswered, asked: silent, next_cursor: self.next_cursor.get() })
     }
 
     async fn registry_owner(&self) -> Option<String> {
@@ -115,6 +119,12 @@ impl Questions for Fake {
     async fn register(&self, _event: &str) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// Let what a reader is shown take in what has happened: the grid point after now has come.
+fn shown(watcher: &mut Watcher<Fake>) {
+    let told = watcher.sight.screen().flush(Instant::now() + Duration::from_secs(5));
+    watcher.tell(told, false);
 }
 
 fn never_private() -> bool {
@@ -167,7 +177,7 @@ fn a_focus_whose_role_cannot_be_learned_is_told_as_unknown_and_typing_in_it_is_n
         watcher.take(Raw::Focused(key(":1.7", 40)));
         assert_eq!(sight.screen().focus().map(|f| f.role.as_str()), Some(UNKNOWN_ROLE), "the focus moved, to something unknown");
         watcher.take(Raw::Text(key(":1.7", 40)));
-        assert!(sight.screen().next_due().is_none(), "and its text changes are not held to be told");
+        assert!(sight.screen().held_due().is_none(), "and its text changes are not held to be told");
     });
 }
 
@@ -273,7 +283,7 @@ fn a_keystroke_held_through_a_short_private_time_is_forgotten() {
         SHORT_PRIVATE.store(true, Ordering::SeqCst);
         watcher.take(Raw::Text(key(":1.7", 40)));
         assert!(watcher.private && sight.private_seen(), "seen when the change began to be held");
-        assert!(sight.screen().next_due().is_none(), "and not held: nothing will be told of it");
+        assert!(sight.screen().held_due().is_none(), "and not held: nothing will be told of it");
         SHORT_PRIVATE.store(false, Ordering::SeqCst);
     });
 }

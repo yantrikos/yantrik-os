@@ -79,7 +79,8 @@ pub enum Kind {
     /// private. What follows is true again, but a reader should read `a11y.now`.
     Gap,
     /// `a11y.now`'s `complete` changed, in either direction. A reader that follows the stream
-    /// is woken by it.
+    /// is woken by it. Recorded only at a point of the text grid (`completeness`), except after a
+    /// gap, which is told at once with the gap.
     CompletenessChanged { complete: bool },
 }
 
@@ -91,7 +92,8 @@ pub struct Focus {
     pub name: String,
 }
 
-/// Counted, never described. Nothing here moves once per keystroke.
+/// Counted, never described. Nothing here moves once per keystroke, and nor does what
+/// `a11y.now` says in `incomplete`: that is shown on the text grid, and counts steps (`completeness`).
 #[derive(Debug, Default, Clone, Serialize)]
 pub struct Counts {
     /// Events told.
