@@ -1,0 +1,327 @@
+//! What the assistant's panel says when something was refused, unanswered or sent somewhere.
+//!
+//! The first-minute audit (#1504) found the panel saying "Couldn't use web go — REFUSED — nothing
+//! was run", "Not answered: browser.go — asked 07:23" and a raw model id. Each was true and none
+//! was plain. This is the one table that turns a refusal reason and an action id into a
+//! sentence, so the timeline, the approval record and the composer's line never disagree.
+//!
+//! Only what a person reads changes. Action ids, refusal codes and config keys are untouched:
+//! other programs depend on them.
+
+use crate::wire::step_words;
+
+/// What the assistant is called when the person has not named it.
+pub const DEFAULT_NAME: &str = "Yantrik";
+
+/// The assistant's name, from the setting the person gave it; [`DEFAULT_NAME`] when there is none.
+pub fn assistant_name(setting: &str) -> String {
+    match setting.trim() {
+        "" => DEFAULT_NAME.to_string(),
+        name => name.to_string(),
+    }
+}
+
+/// What an action is, as a verb phrase after "didn't": `browser.go` → "open a web page". One
+/// table; anything not in it is [`FALLBACK_ACTION`], never the dotted id.
+pub fn action_phrase(id: &str) -> String {
+    const TABLE: &[(&str, &str)] = &[
+        ("browser.go", "open a web page"),
+        ("browser.open", "open a web page"),
+        ("browser.type", "type into a web page"),
+        ("browser.click", "click on a web page"),
+        ("shell.agent_run", "start a helper"),
+        ("shell.request_approval", "ask you first"),
+        ("terminal.run", "run a command"),
+        ("files.delete", "delete a file"),
+        ("files.move", "move a file"),
+        ("files.write", "change a file"),
+        (
+            "calendar.delete_event",
+            "delete an event from your calendar",
+        ),
+        ("calendar.add_event", "add an event to your calendar"),
+        ("email.send", "send an email"),
+        ("mail.send", "send an email"),
+    ];
+    let id = id.trim().to_ascii_lowercase();
+    if let Some((_, said)) = TABLE.iter().find(|(known, _)| *known == id) {
+        return (*said).to_string();
+    }
+    match id.split_once('.') {
+        Some((app, action)) if !app.is_empty() && !action.is_empty() => {
+            let said = step_words::of_call("os_act", &id, &serde_json::Value::Null, "").asked();
+            let said = said.trim();
+            // "Using Foo" is the step table's own fallback and says nothing about the act.
+            if said.is_empty() || said.starts_with("Using ") {
+                FALLBACK_ACTION.to_string()
+            } else {
+                lower_first(said)
+            }
+        }
+        _ => FALLBACK_ACTION.to_string(),
+    }
+}
+
+/// What an action that is in no table is called.
+pub const FALLBACK_ACTION: &str = "do something on this computer";
+
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// One sentence for why a step was refused, whatever words the refusal arrived in. `reason` is the
+/// raw text; `doing` is the action's phrase ("open a web page"), or "" when it is not known.
+pub fn refusal_sentence(reason: &str, doing: &str) -> String {
+    let r = reason.to_ascii_lowercase();
+    let doing = if doing.trim().is_empty() {
+        FALLBACK_ACTION
+    } else {
+        doing.trim()
+    };
+    if r.contains("no card could be raised") || r.contains("no approval") {
+        format!("Couldn\u{2019}t ask you, so it didn\u{2019}t {doing}.")
+    } else if r.contains("denied") || r.contains("declined") || r.contains("not allowed") {
+        format!("You said no, so it didn\u{2019}t {doing}.")
+    } else if r.contains("expired")
+        || r.contains("nobody answered")
+        || r.contains("timed out")
+        || r.contains("not answered")
+    {
+        format!("Nobody answered in time, so it didn\u{2019}t {doing}.")
+    } else if r.contains("private") {
+        format!("Private mode is on, so it didn\u{2019}t {doing}.")
+    } else if r.contains("grant") && r.contains("spent") {
+        format!("The permission had already been used, so it didn\u{2019}t {doing}.")
+    } else {
+        format!("It wasn\u{2019}t allowed, so it didn\u{2019}t {doing}.")
+    }
+}
+
+/// Whether a step's result is a refusal in the mind's capital-letter words.
+pub fn is_refusal(text: &str) -> bool {
+    text.contains("REFUSED")
+}
+
+/// "You didn't answer: open a web page (7:23)": an approval nobody answered, as it stays in the
+/// conversation. `asked_at` is the clock text the record kept ("07:23").
+pub fn unanswered_line(app: &str, action: &str, asked_at: &str) -> String {
+    let doing = action_phrase(&format!("{}.{}", app.trim(), action.trim()));
+    let at = asked_at.trim().trim_start_matches('0');
+    if at.is_empty() {
+        format!("You didn\u{2019}t answer: {doing}")
+    } else {
+        format!("You didn\u{2019}t answer: {doing} ({at})")
+    }
+}
+
+/// The composer's line: "Answered online by Groq", or "Answered on this computer" when the model
+/// runs here. `line` is `RunsOn::destination()`; the model id and fallbacks it carries are not
+/// said here (they are in the panel's Details).
+pub fn destination_line(line: &str) -> String {
+    let line = line.trim();
+    if line.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = line.strip_prefix("Sends your message and conversation context to: ") {
+        let whom = rest.split(" \u{b7} ").next().unwrap_or(rest).trim();
+        return format!("Answered online by {whom}");
+    }
+    if line.starts_with("Stays on this machine") || line.starts_with("Runs in this process") {
+        return "Answered on this computer".to_string();
+    }
+    // Nothing is sent, or a state the line explains itself: already plain.
+    line.to_string()
+}
+
+/// The words of the permission menu: the label and the one line under it, by mode id.
+pub fn mode_words(mode: &str) -> (&'static str, &'static str) {
+    match mode {
+        "plan" => ("Look only", "Reads, doesn\u{2019}t change anything."),
+        "ask" => ("Ask me first", "Asks before anything that could matter."),
+        "auto" => (
+            "Do the small things",
+            "Asks before anything that can\u{2019}t be undone.",
+        ),
+        _ => (
+            "Don\u{2019}t ask for a while",
+            "For a set time. Destructive actions still ask.",
+        ),
+    }
+}
+
+/// The status chip: "Pi asks first".
+pub fn chip_words(name: &str, mode: &str) -> String {
+    match mode {
+        "ask" => format!("{} asks first", assistant_name(name)),
+        other => mode_words(other).0.to_string(),
+    }
+}
+
+/// "What Pi is doing", the quick-settings tile that was "Mind View".
+pub fn doing_tile(name: &str) -> String {
+    format!("What {} is doing", assistant_name(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REASONS: &[&str] = &[
+        "refused: no card could be raised.",
+        "denied by the person",
+        "expired: nobody answered",
+        "private mode is on",
+        "the grant had already been spent",
+        "something nobody planned for",
+        "",
+    ];
+    const ACTIONS: &[&str] = &[
+        "browser.go",
+        "shell.agent_run",
+        "terminal.run",
+        "calendar.delete_event",
+        "email.send",
+        "arcade.x_y_z_w",
+        "weird",
+        "",
+    ];
+
+    fn plain(s: &str) -> bool {
+        // No dotted id, no capitals-only word, no model id.
+        !s.split_whitespace().any(|w| {
+            let w = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '/');
+            (w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase()))
+                || (w.contains('.') && w.chars().any(|c| c.is_alphabetic()) && !w.ends_with('.'))
+                || w.contains('/')
+                || w.contains("gpt-")
+        })
+    }
+
+    #[test]
+    fn every_refusal_reason_and_action_has_a_plain_sentence() {
+        for reason in REASONS {
+            for action in ACTIONS {
+                let said = refusal_sentence(reason, &action_phrase(action));
+                assert!(plain(&said), "{reason:?} / {action:?}: {said}");
+                assert!(said.ends_with('.'), "{said}");
+            }
+        }
+        assert_eq!(
+            refusal_sentence(
+                "refused: no card could be raised.",
+                &action_phrase("browser.go")
+            ),
+            "Couldn\u{2019}t ask you, so it didn\u{2019}t open a web page."
+        );
+    }
+
+    #[test]
+    fn an_action_not_in_the_table_is_the_fallback_not_its_id() {
+        assert_eq!(action_phrase("browser.go"), "open a web page");
+        assert_eq!(action_phrase("zzz.qqq"), FALLBACK_ACTION);
+        assert_eq!(action_phrase(""), FALLBACK_ACTION);
+        for id in ACTIONS {
+            assert!(plain(&action_phrase(id)), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_unanswered_approval_reads_as_a_sentence() {
+        assert_eq!(
+            unanswered_line("browser", "go", "07:23"),
+            "You didn\u{2019}t answer: open a web page (7:23)"
+        );
+        assert!(plain(&unanswered_line("shell", "agent_run", "12:04")));
+        assert_eq!(
+            unanswered_line("browser", "go", ""),
+            "You didn\u{2019}t answer: open a web page"
+        );
+    }
+
+    #[test]
+    fn the_destination_names_who_answers_and_no_model() {
+        assert_eq!(
+            destination_line("Sends your message and conversation context to: Groq (free) \u{b7} openai/gpt-oss-20b"),
+            "Answered online by Groq (free)"
+        );
+        assert_eq!(
+            destination_line("Stays on this machine \u{b7} qwen3.5-4b"),
+            "Answered on this computer"
+        );
+        assert_eq!(destination_line(""), "");
+    }
+
+    #[test]
+    fn the_menus_four_labels() {
+        assert_eq!(
+            mode_words("plan"),
+            ("Look only", "Reads, doesn\u{2019}t change anything.")
+        );
+        assert_eq!(mode_words("ask").0, "Ask me first");
+        assert_eq!(
+            mode_words("auto"),
+            (
+                "Do the small things",
+                "Asks before anything that can\u{2019}t be undone."
+            )
+        );
+        assert_eq!(
+            mode_words("bypass"),
+            (
+                "Don\u{2019}t ask for a while",
+                "For a set time. Destructive actions still ask."
+            )
+        );
+    }
+
+    #[test]
+    fn the_name_comes_from_the_setting_with_a_fallback() {
+        assert_eq!(assistant_name("Pi"), "Pi");
+        assert_eq!(assistant_name("  "), "Yantrik");
+        assert_eq!(chip_words("Pi", "ask"), "Pi asks first");
+        assert_eq!(chip_words("", "ask"), "Yantrik asks first");
+        assert_eq!(doing_tile("Pi"), "What Pi is doing");
+        assert_eq!(doing_tile(""), "What Yantrik is doing");
+    }
+
+    /// No screen string says "Mind", "Plan", "Auto" or "Bypass" as a label in the surfaces this
+    /// change owns.
+    #[test]
+    fn no_screen_label_says_mind_plan_auto_or_bypass() {
+        let files = [
+            include_str!("../../yantrik-ui-slint/ui/components/bar/mode_chip.slint"),
+            include_str!("../../yantrik-ui-slint/ui/components/mind_mode_menu.slint"),
+            include_str!("../../yantrik-ui-slint/ui/components/quick_settings.slint"),
+        ];
+        for slint in files {
+            for line in slint
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with("//"))
+            {
+                for key in ["label:", "title:", "text:"] {
+                    if let Some(rest) = line.strip_prefix(key) {
+                        let said = rest.trim();
+                        for banned in [
+                            "\"Mind",
+                            "\"Plan\"",
+                            "\"Auto\"",
+                            "\"Bypass\"",
+                            "\"Minds\"",
+                            "\"Ask\"",
+                        ] {
+                            assert!(
+                                !said.starts_with(banned),
+                                "{banned} is still a label: {line}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

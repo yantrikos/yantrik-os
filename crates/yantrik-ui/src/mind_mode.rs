@@ -175,11 +175,11 @@ impl Mode {
     /// The word on the chip in the status bar.
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Plan => "Plan",
-            Mode::Ask => "Ask",
-            Mode::Auto => "Auto",
-            Mode::Bypass => "Bypass",
-            Mode::BypassAll => "Full bypass",
+            Mode::Plan => "Look only",
+            Mode::Ask => "Ask me first",
+            Mode::Auto => "Do the small things",
+            Mode::Bypass => "Don\u{2019}t ask for a while",
+            Mode::BypassAll => "Don\u{2019}t ask at all",
         }
     }
 
@@ -1572,8 +1572,8 @@ pub fn chip_label() -> String {
     chip_text(guard.mode(now), guard.bypass_left(now))
 }
 
-/// [`chip_label`] without the lock, so the words are a test: "Bypass 43m", "Full bypass 59s",
-/// "Full bypass · no end". The mode's own label leads, so the two bypasses never read alike.
+/// [`chip_label`] without the lock, so the words are a test: "Don\u{2019}t ask for a while 43m", "Don\u{2019}t ask at all 59s",
+/// "Don\u{2019}t ask at all · no end". The mode's own label leads, so the two bypasses never read alike.
 fn chip_text(mode: Mode, left: Option<Duration>) -> String {
     let label = mode.label();
     if !mode.is_bypass() {
@@ -2520,12 +2520,12 @@ mod mind_mode_tests {
     /// The chip says which bypass, and counts down either the same way.
     #[test]
     fn mind_mode_the_chip_names_which_bypass() {
-        assert_eq!(chip_text(Mode::Auto, None), "Auto");
-        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Bypass 43m");
-        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(43 * 60 + 5))), "Full bypass 43m");
-        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(59))), "Full bypass 59s");
-        assert_eq!(chip_text(Mode::BypassAll, None), "Full bypass · no end");
-        assert_eq!(chip_text(Mode::Bypass, None), "Bypass · no end");
+        assert_eq!(chip_text(Mode::Auto, None), "Do the small things");
+        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask for a while 43m");
+        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask at all 43m");
+        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(59))), "Don\u{2019}t ask at all 59s");
+        assert_eq!(chip_text(Mode::BypassAll, None), "Don\u{2019}t ask at all · no end");
+        assert_eq!(chip_text(Mode::Bypass, None), "Don\u{2019}t ask for a while · no end");
     }
 
     /// What this shell publishes is what every app enforces (issue #116). The runtime reads
