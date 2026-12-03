@@ -134,8 +134,8 @@ fn the_agent_is_refused_before_the_locator_is_asked() {
 #[test]
 fn the_act_judges_first_opens_through_the_lens_opener_and_off_the_ui_thread() {
     let code = code();
-    let act =
-        &code[code.find("fn open_link(").unwrap()..code.find("pub(crate) fn actions").unwrap()];
+    let act = &code[code.find("fn open_link(").unwrap()..code.find("pub(crate) fn actions").unwrap()];
+    let act: String = act.split_whitespace().collect();
     assert!(
         act.contains("open_link_with(crate::control_ask_window::caller_ok,"),
         "the caller is judged first, by the ask's own gate"
