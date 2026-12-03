@@ -1,63 +1,50 @@
 //! The words on the "ready" card a finished Prepare-for-me job leaves (epic #1504, item 1).
 //!
 //! Plain sentences only: no path, no "Not done:", no colon-labels. The card's title uses the
-//! task's own short name, not its full quoted title.
+//! task's own title, as the person wrote it (control characters removed, cut at 40 characters).
 
-/// Words that open a task's title without saying what it is about.
-const LEAD_VERBS: &[&str] = &[
-    "review", "prepare", "prep", "draft", "write", "plan", "finish", "send", "record", "make",
-    "update", "read", "check",
-];
-/// Small words dropped from the front of the name.
-const SKIP: &[&str] = &[
-    "of", "the", "a", "an", "for", "our", "my", "your", "on", "about",
-];
-/// Words that end a name: what follows is detail ("plan", "meeting").
-const TAIL: &[&str] = &[
-    "plan", "meeting", "call", "sync", "session", "doc", "document", "draft",
-];
+/// The longest title the card shows, in characters.
+const MAX_TITLE: usize = 40;
 
-/// The task's own short name: "Review of the community garden irrigation plan" -> "irrigation review".
-/// A title of one to three words is kept as it is (lower-cased, bar a leading capital for names).
+/// The task's title as the person wrote it: control characters removed, whitespace collapsed, and
+/// cut at a word boundary at 40 characters with "\u{2026}". Never reworded or reordered.
 pub fn short_name(title: &str) -> String {
     let clean: String = title.chars().filter(|c| !c.is_control()).collect();
-    let words: Vec<&str> = clean
-        .split_whitespace()
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|w| !w.is_empty() && !w.contains(['/', '\\', ':']))
-        .collect();
-    if words.is_empty() {
-        return "your next event".into();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    let full = words.join(" ");
+    if full.chars().count() <= MAX_TITLE {
+        return full;
     }
-    if words.len() <= 3 {
-        return words.join(" ");
-    }
-    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
-    // "<verb> [of the] ... <topic> <tail>": the verb as a noun, after the word before the tail.
-    if LEAD_VERBS.contains(&lower[0].as_str()) {
-        let mut body: Vec<&str> = words[1..].to_vec();
-        while body
-            .last()
-            .is_some_and(|w| TAIL.contains(&w.to_lowercase().as_str()))
-            && body.len() > 1
-        {
-            body.pop();
+    let mut out = String::new();
+    for w in words {
+        let next = if out.is_empty() {
+            w.chars().count()
+        } else {
+            out.chars().count() + 1 + w.chars().count()
+        };
+        if next > MAX_TITLE {
+            break;
         }
-        let topic = body
-            .iter()
-            .rev()
-            .find(|w| !SKIP.contains(&w.to_lowercase().as_str()))
-            .copied();
-        if let Some(topic) = topic {
-            return format!("{} {}", topic.to_lowercase(), lower[0]);
+        if !out.is_empty() {
+            out.push(' ');
         }
+        out.push_str(w);
     }
-    words.iter().take(4).copied().collect::<Vec<_>>().join(" ")
+    if out.is_empty() {
+        // One word longer than the limit: cut it where the limit falls.
+        out = full.chars().take(MAX_TITLE).collect();
+    }
+    format!("{out}\u{2026}")
 }
 
-/// "Ready for your irrigation review".
+/// `Ready for \u{201c}Prepare slides for Monday board meeting\u{201d}`; "Ready for your next event" when untitled.
 pub fn card_title(task: &str) -> String {
-    format!("Ready for your {}", short_name(task))
+    let name = short_name(task);
+    if name.is_empty() {
+        "Ready for your next event".into()
+    } else {
+        format!("Ready for \u{201c}{name}\u{201d}")
+    }
 }
 
 /// "6 sources gathered. The summary isn't written yet." The second sentence only when it is true.
@@ -82,18 +69,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_short_name_comes_from_the_task() {
-        assert_eq!(
-            short_name("Review of the community garden irrigation plan"),
-            "irrigation review"
-        );
+    fn the_title_is_the_persons_own_never_reordered() {
+        for t in [
+            "Prepare slides for Monday board meeting",
+            "1:1 with Maya",
+            "Pitch deck review with investors",
+            "Launch prep for Show HN",
+        ] {
+            assert_eq!(short_name(t), t);
+            assert_eq!(card_title(t), format!("Ready for \u{201c}{t}\u{201d}"));
+        }
         assert_eq!(
             card_title("Review of the community garden irrigation plan"),
-            "Ready for your irrigation review"
+            "Ready for \u{201c}Review of the community garden\u{2026}\u{201d}"
         );
-        assert_eq!(short_name("Dentist"), "Dentist");
-        assert_eq!(short_name(""), "your next event");
-        assert!(!card_title("Record the 60 s demo video").contains('\''));
+    }
+
+    #[test]
+    fn a_long_title_is_cut_at_a_word_boundary() {
+        let long = "Prepare the quarterly planning review for the whole leadership group and every regional lead across the company this autumn season";
+        assert!(long.chars().count() > 100);
+        let n = short_name(long);
+        assert_eq!(n, "Prepare the quarterly planning review\u{2026}");
+        let body = n.strip_suffix('\u{2026}').unwrap();
+        assert!(body.chars().count() <= 40 && long.starts_with(body));
+        assert!(long[body.len()..].starts_with(' '));
+        let one = "x".repeat(120);
+        assert_eq!(short_name(&one).chars().count(), 41);
+    }
+
+    #[test]
+    fn control_characters_and_spacing_are_cleaned() {
+        assert_eq!(short_name("  Dentist\n\t  visit\u{7} "), "Dentist visit");
+    }
+
+    #[test]
+    fn an_empty_title() {
+        assert_eq!(card_title(""), "Ready for your next event");
+        assert_eq!(card_title(" \n "), "Ready for your next event");
+    }
+
+    #[test]
+    fn a_path_in_the_title_is_kept_as_written() {
+        assert_eq!(
+            card_title("Plan /home/p/x: Q4 launch"),
+            "Ready for \u{201c}Plan /home/p/x: Q4 launch\u{201d}"
+        );
     }
 
     #[test]
@@ -115,7 +136,5 @@ mod tests {
                 "{b}"
             );
         }
-        let t = card_title("Plan /home/p/x: the thing for Q4 launch review");
-        assert!(!t.contains('/') && !t.contains(':'), "{t}");
     }
 }
