@@ -39,6 +39,7 @@ pub mod ledger;
 pub mod live;
 pub mod render;
 pub mod sources;
+pub mod words;
 #[cfg(test)]
 mod tests;
 

@@ -16,7 +16,7 @@
 //! - **Agents shows it** ([`paint`]): "Preparing: <item>", each step as it happens, with Pause /
 //!   Resume and Stop ([`pause`], [`resume`], [`request_stop`]). Stop always works, mid-step.
 //! - **The result reaches the person** as one card per item (`notifications.notice_prepared`):
-//!   "Prepared for '<item>': shot list, script, 5 sources", with Open summary, Open folder, Discard
+//!   "Ready for your <name>", with Show me, Discard
 //!   and "Why you got this". Discard moves the folder to `Documents/Prepared/.discarded/`.
 
 use std::path::PathBuf;
@@ -29,6 +29,7 @@ use yantrik_companion::agenda::notes_dir::parse;
 use yantrik_companion::agenda::triggers::triggers;
 use yantrik_companion::agenda::Switches;
 use yantrik_companion::prepare::hook::Start;
+use yantrik_companion::prepare::words;
 use yantrik_companion::prepare::{discard, ledger, live, Item, Outcome, Report, Settings};
 use yantrik_companion::CompanionService;
 use yantrik_ipc_contracts::notifications::opt_in::prepare_for_me_on;
@@ -274,13 +275,14 @@ fn describe_report(r: &Report) -> Value {
 /// What the card says about why it came.
 fn why_words(title: &str) -> String {
     let shown: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
-    format!("You turned on \u{201c}Prepare for me\u{201d}, and \u{2018}{shown}\u{2019} is coming up. It only researched and wrote drafts: nothing was sent, posted or changed.")
+    format!("You turned on \u{201c}Prepare for me\u{201d}, and \u{2018}{shown}\u{2019} is coming up. It only researched and wrote drafts. {}", words::NOTHING_CHANGED)
 }
 
 /// The request the card is made from: the shape is the contracts crate's, which the service's own
 /// test reads back.
 fn result_params(item_id: &str, title: &str, r: &Report) -> Value {
-    done_params(item_id, &r.line, &r.folder.to_string_lossy(), r.files.iter().any(|f| f == "summary.md"), &why_words(title), &r.missing)
+    let has_summary = r.files.iter().any(|f| f == "summary.md");
+    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing)
 }
 
 /// The card for what a job left: one per item. Nothing is posted when it left nothing.
@@ -365,7 +367,7 @@ mod tests {
     fn a_finished_job_makes_the_request_the_service_takes() {
         let r = Report {
             state: "done",
-            line: "Prepared for \u{2018}X\u{2019}: summary".into(),
+            line: "Prepared for X".into(),
             folder: PathBuf::from("/home/p/Documents/Prepared/2026-11-27-x"),
             files: vec!["summary.md".into()],
             sources: Vec::new(),
