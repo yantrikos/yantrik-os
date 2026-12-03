@@ -5594,7 +5594,7 @@ cmd_selftest() {
   local pol="$cr/etc/chromium/policies/managed/yantrik-no-phone-home.json" mk="$cp/update-state/chromium-policy"
   chromium_try() { (PREFIX="$cp" SHARE_DIR="$cp/share" BIN_DIR="$cp/bin" ROOT_FILES="$cp/bin/yantrik-root-files.sha256" \
                     UPDATE_STATE_DIR="$cp/update-state" CHROMIUM_ROOT="$cr" ROOT_UID="$(id -u)" PATH="$cr/stub:$PATH"
-                    sudo() { [ "$1" = -n ] && shift; [ "$1" = true ] && return 0
+                    sudo() { [ "$1" = -n ] && shift; [ "$1" = true ] && return 0; echo "$*" >> "$cp/sudo.log"
                              if [ "$1" = sh ] && [ "$2" = -c ]; then shift; sh "$@"; elif [ "$1" = sh ] && [ "$3" = "$cr" ]; then shift; sh "$@"; else return 1; fi; }
                     reconcile_chromium_policy 2>&1; reconcile_chromium_flags 2>&1); }
   chromium_try >/dev/null
@@ -5608,6 +5608,40 @@ cmd_selftest() {
     "$(cmp -s "$cp/share/chromium/yantrik-chromium-flags.conf" "$fl" && echo yes || echo no)"
   rm -f "$fl"; chromium_try >/dev/null
   is "the flags file is installed on a machine whose policy is already in place" "yes" "$([ -f "$fl" ] && echo yes || echo no)"
+  # The flags file is sourced as shell by every Chromium: it goes in through the one install step, from
+  # the build's own checked files, and is put right when its mode, its type or its folder is wrong.
+  rm -f "$cp/sudo.log"; rm -f "$fl"; chromium_try >/dev/null
+  t "the flags file is installed by the install step run through sudo, with --flags" "stage-chromium-policy.sh" "$(cat "$cp/sudo.log" 2>/dev/null)"
+  t "  ... and the call names the flags option and the build's own flags file" "--flags $cp/share/chromium/yantrik-chromium-flags.conf" "$(cat "$cp/sudo.log" 2>/dev/null)"
+  cp "$cp/share/chromium/yantrik-chromium-flags.conf" "$cp/flags.good"
+  printf 'echo not-what-was-shipped\n' >> "$cp/share/chromium/yantrik-chromium-flags.conf"
+  rm -f "$fl"; chromium_try >/dev/null
+  is "a flags file that is not what the build shipped is not installed" "no" "$([ -e "$fl" ] && echo yes || echo no)"
+  cp "$cp/flags.good" "$cp/share/chromium/yantrik-chromium-flags.conf"; chmod 0644 "$cp/share/chromium/yantrik-chromium-flags.conf"
+  chromium_try >/dev/null
+  chmod 0666 "$fl"; chromium_try >/dev/null
+  is "a flags file with the right content but a writable mode is put back to 644" "644" "$(stat -c %a "$fl")"
+  rm -f "$fl"; cp "$cp/flags.good" "$cp/real.flags"; chmod 0644 "$cp/real.flags"; ln -s "$cp/real.flags" "$fl"
+  : > "$cp/real.flags.before"; cp "$cp/real.flags" "$cp/real.flags.before"
+  local fout; fout="$(chromium_try)"
+  is "a flags file that is a link is left a link and not written through" "yes|yes" \
+    "$([ -L "$fl" ] && echo yes || echo no)|$(cmp -s "$cp/real.flags" "$cp/real.flags.before" && echo yes || echo no)"
+  t "  ... and the refusal is said, not silent" "could not install" "$fout"
+  rm -f "$fl" "$cp/real.flags"; chromium_try >/dev/null
+  # A folder that is a link (to somewhere another account could write) is not followed.
+  mv "$cr/etc/chromium.d" "$cr/etc/chromium.d.real"; mkdir -p "$cp/elsewhere"; ln -s "$cp/elsewhere" "$cr/etc/chromium.d"
+  fout="$(chromium_try)"
+  is "a flags folder that is a link is not written through" "0|yes" "$(ls -A "$cp/elsewhere" | wc -l | tr -d ' ')|$([ -L "$cr/etc/chromium.d" ] && echo yes || echo no)"
+  t "  ... and the refusal is said" "could not install" "$fout"
+  rm -f "$cr/etc/chromium.d"; mv "$cr/etc/chromium.d.real" "$cr/etc/chromium.d"
+  # No Chromium on the machine (no /etc/chromium, no chromium program): nothing is made.
+  if ! command -v chromium >/dev/null 2>&1; then
+    local nc="$root/no-chromium-root"; mkdir -p "$nc/etc"
+    (PREFIX="$cp" SHARE_DIR="$cp/share" BIN_DIR="$cp/bin" ROOT_FILES="$cp/bin/yantrik-root-files.sha256" \
+     UPDATE_STATE_DIR="$cp/update-state" CHROMIUM_ROOT="$nc" ROOT_UID="$(id -u)"
+     sudo() { [ "$1" = -n ] && shift; shift; sh "$@"; }; reconcile_chromium_flags >/dev/null 2>&1)
+    is "no Chromium on the machine: no flags folder is made" "no" "$([ -e "$nc/etc/chromium.d" ] && echo yes || echo no)"
+  fi
   is "a fresh install is recorded as shipped" "1" "$(wc -l < "$mk" | tr -d ' ')"
   rm -f "$pol"
   is "a policy the person deleted is not put back, and the line says so" "no|yes" \

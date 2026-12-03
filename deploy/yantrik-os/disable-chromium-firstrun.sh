@@ -22,12 +22,16 @@ USR_FILES="usr/lib/chromium/master_preferences usr/lib/chromium/initial_preferen
 
 disable_firstrun() {
     root="${1%/}"
+    # never the machine we are running on: ROOTFS must not resolve to /
+    [ "$(realpath -- "${root:-/}")" != / ] || { echo "disable-chromium-firstrun: refusing: ROOTFS resolves to /" >&2; return 1; }
     # a variable only so the selftest can name a fake chroot
     CHROOT="${YANTRIK_CHROOT:-chroot}"
     for f in $ETC_FILES; do
         if [ -e "$root/$f" ] || [ -L "$root/$f" ]; then
             echo "   - removing distribution first-run file /$f"
-            rm -f "$root/$f"
+            # inside the chroot, so a link in the rootfs resolves within it and never to the host
+            "$CHROOT" "$root" rm -f "/$f" \
+                || { echo "disable-chromium-firstrun: could not remove /$f" >&2; return 1; }
         fi
     done
     for f in $USR_FILES; do
@@ -52,6 +56,25 @@ selftest() {
     cat > "$t/chroot" <<'FAKE'
 #!/bin/sh
 root="$1"; shift
+if [ "$1" = rm ]; then
+    # like the real chroot: an absolute link in the rootfs resolves inside the rootfs
+    exec python3 -I -c '
+import os,sys
+root,path=sys.argv[1],sys.argv[4]
+def res(p,depth=0):
+    cur=root
+    for c in [x for x in p.split("/") if x]:
+        n=os.path.join(cur,c)
+        if os.path.islink(n) and depth<20:
+            t=os.readlink(n)
+            n=res(t,depth+1) if t.startswith("/") else os.path.normpath(os.path.join(cur,t))
+        cur=n
+    return cur
+d=res(os.path.dirname(path))
+f=os.path.join(d,os.path.basename(path))
+if os.path.lexists(f): os.unlink(f)
+' "$root" "$@"
+fi
 [ "$1" = dpkg-divert ] || exit 99
 shift
 echo "dpkg-divert $*" >> "$root/../divert.log"
@@ -99,6 +122,15 @@ FAKE
     # a truename that does not name the diverted path fails
     mk d
     if FAKE_TRUENAME_WRONG=1 YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/d/rootfs" >/dev/null 2>&1; then fail "a wrong --truename did not fail"; fi
+    # a link in the rootfs that points out of it: the host's file is left alone
+    mk h; mkdir -p "$t/h/host/etc/chromium"; echo keep > "$t/h/host/etc/chromium/master_preferences"
+    rm -rf "$t/h/rootfs/etc/chromium"; ln -s "$t/h/host/etc/chromium" "$t/h/rootfs/etc/chromium"
+    YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/h/rootfs" >/dev/null 2>&1 || true
+    [ -f "$t/h/host/etc/chromium/master_preferences" ] || fail "a link out of the rootfs let the removal delete a host file"
+    # ROOTFS that resolves to / (or a link to it) is refused
+    if YANTRIK_CHROOT="$t/chroot" disable_firstrun / >/dev/null 2>&1; then fail "ROOTFS=/ was accepted"; fi
+    ln -s / "$t/rootlink"
+    if YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/rootlink" >/dev/null 2>&1; then fail "ROOTFS linking to / was accepted"; fi
     # the ISO build runs this script
     [ ! -f "$here/build-debian-iso.sh" ] || grep -qF 'disable-chromium-firstrun.sh' "$here/build-debian-iso.sh" || fail "build-debian-iso.sh does not run it"
     echo "disable-chromium-firstrun selftest: all passed"

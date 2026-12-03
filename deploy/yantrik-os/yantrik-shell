@@ -92,7 +92,13 @@ quit_candidates() {
   for p in $all; do
     [ -r "/proc/$p/comm" ] || continue
     comm=$(cat "/proc/$p/comm" 2>/dev/null) || continue
-    [ "$(stat -c %u "/proc/$p" 2>/dev/null)" = "$me" ] || continue
+    # real, effective and saved uid must all be this account's: /proc/<pid> shows the effective one only
+    # (a process root started that lowered its effective uid shows ours). No fork per pid.
+    ids=""
+    while read -r key a b c _; do
+      [ "$key" = "Uid:" ] && { ids="$a $b $c"; break; }
+    done <"/proc/$p/status" 2>/dev/null
+    [ "$ids" = "$me $me $me" ] || continue
     match=0
     for name in $QUIT_NAMES; do [ "$comm" = "$name" ] && match=1; done
     [ "$match" = 1 ] || continue
@@ -145,7 +151,13 @@ term_rest() {
   for p in $all; do
     case "$p" in "$$"|"$PPID") continue ;; esac
     [ -r "/proc/$p/comm" ] || continue
-    [ "$(stat -c %u "/proc/$p" 2>/dev/null)" = "$me" ] || continue
+    # real, effective and saved uid must all be this account's: /proc/<pid> shows the effective one only
+    # (a process root started that lowered its effective uid shows ours). No fork per pid.
+    ids=""
+    while read -r key a b c _; do
+      [ "$key" = "Uid:" ] && { ids="$a $b $c"; break; }
+    done <"/proc/$p/status" 2>/dev/null
+    [ "$ids" = "$me $me $me" ] || continue
     pids="$pids $p"
   done
   pids=$(echo $pids)
@@ -188,7 +200,9 @@ supervise() {
 selftest() {
   root="$(mktemp -d)"
   # the decoys are this shell's jobs: none is left running, or holding the caller's output open
-  trap 'kill -KILL $(jobs -p) 2>/dev/null; rm -rf "$root"' EXIT
+  # (`$(jobs -p)` inside a trap is empty under dash, so every job's pid is kept in $started)
+  started=""
+  trap 'kill -KILL $started 2>/dev/null; rm -rf "$root"' EXIT
   fails=0
   export YANTRIK_SHELL_PAUSE_SECS=0
 
@@ -274,7 +288,7 @@ FAKE
   chmod +x "$root/browser"
   ln -s "$root/browser" "$root/fakebrowser"
   "$root/fakebrowser" &
-  bpid=$!
+  bpid=$!; started="$started $!"
   while [ ! -e "$root/up" ]; do sleep 0.05; done
   YANTRIK_QUIT_NAMES=fakebrowser YANTRIK_QUIT_GRACE_SECS=5 sh "$0" quit-apps
   if [ "$(cat "$root/exit-state" 2>/dev/null)" = clean ] && ! kill -0 "$bpid" 2>/dev/null; then
@@ -311,7 +325,7 @@ FAKE
   start_decoy() {
     ln -sf "$root/decoy" "$root/$1"
     "$root/$1" &
-    dpid=$!
+    dpid=$!; started="$started $!"
     while [ ! -e "$root/up-$1" ]; do sleep 0.05; done
   }
   # a program is "left alone" when it has not been sent TERM; the check names it.
@@ -324,7 +338,7 @@ FAKE
     if [ -e "$root/termed-$1" ]; then echo "  ok    $2"
     else echo "  FAIL  $2 (it was not signalled)"; fails=$((fails + 1)); fi
   }
-  "$root/fakescoped" & kpid=$!
+  "$root/fakescoped" & kpid=$!; started="$started $!"
   start_decoy fakescoped-helper; hpid=$dpid
   start_decoy fakeoutside; opid=$dpid
   while [ ! -e "$root/up3" ]; do sleep 0.05; done
@@ -359,7 +373,7 @@ FAKE
     chmod 0755 "$root"; mkdir "$root/o"; ln -s "$root/decoy" "$root/o/fakefb"
     chmod 0755 "$root/decoy"
     setpriv --reuid=65534 --regid=65534 --clear-groups "$root/o/fakefb" 2>/dev/null &
-    fbother=$!
+    fbother=$!; started="$started $!"
     sleep 0.5
     kill -0 "$fbother" 2>/dev/null || { echo "  FAIL  the other account's decoy did not start"; fails=$((fails + 1)); }
   else
@@ -406,7 +420,7 @@ FAKE
   if [ "$trc" = 0 ] && [ ! -e "$root/termed-tr-parent" ]; then echo "  ok    term-rest does not signal itself"
   else echo "  FAIL  term-rest signalled itself (status $trc)"; fails=$((fails + 1)); fi
   printf '#!/bin/sh\ntrap "" TERM\necho up >"$(dirname "$0")/up-tr-stubborn"\nwhile :; do sleep 0.1; done\n' >"$root/stub2"; chmod +x "$root/stub2"
-  ln -s "$root/stub2" "$root/tr-stubborn"; "$root/tr-stubborn" & sb=$!
+  ln -s "$root/stub2" "$root/tr-stubborn"; "$root/tr-stubborn" & sb=$!; started="$started $!"
   while [ ! -e "$root/up-tr-stubborn" ]; do sleep 0.05; done
   : >"$root/tr.procs"; echo "$sb" >>"$root/tr.procs"
   t0=$(date +%s)
@@ -422,6 +436,45 @@ FAKE
   untouched tr-a "term-rest leaves a process that is not this account's"
   YANTRIK_TERM_REST_SECS=1 YANTRIK_QUIT_CGROUP_PROCS=/nonexistent/cgroup.procs sh "$0" term-rest
   untouched tr-a "term-rest does nothing where the cgroup cannot be read"
+  # The account is real, effective AND saved uid: /proc/<pid> shows the effective one only. As root,
+  # a process of root's with a lowered effective uid, and one that has only raised its real uid, are
+  # both left alone.
+  if [ "$(id -u)" = 0 ] && command -v python3 >/dev/null 2>&1; then
+    cat >"$root/mixed.py" <<'PY'
+import os, signal, sys, ctypes, time
+r, e, s, up, st = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+ufd = os.open(up, os.O_WRONLY | os.O_CREAT, 0o666)
+sfd = os.open(st, os.O_WRONLY | os.O_CREAT, 0o666)
+os.setresuid(r, e, s)
+ctypes.CDLL(None).prctl(4, 1, 0, 0, 0)   # PR_SET_DUMPABLE: /proc/<pid> shows the effective uid, as for a real process
+def term(*a): os.write(sfd, b"termed"); os._exit(0)
+signal.signal(signal.SIGTERM, term)
+os.write(ufd, b"up")
+while True: time.sleep(0.1)
+PY
+    rm -f "$root/termed-tr-a"
+    python3 -I "$root/mixed.py" 0 65534 65534 "$root/up-m1" "$root/st-m1" & m1=$!; started="$started $!"
+    python3 -I "$root/mixed.py" 65534 0 0 "$root/up-m2" "$root/st-m2" & m2=$!; started="$started $!"
+    python3 -I "$root/mixed.py" 0 0 0 "$root/up-m3" "$root/st-m3" & m3=$!; started="$started $!"
+    for m in m1 m2 m3; do n=0; while [ ! -s "$root/up-$m" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n + 1)); done; done
+    : >"$root/tr.procs"; echo "$m1" >>"$root/tr.procs"; echo "$m2" >>"$root/tr.procs"; echo "$m3" >>"$root/tr.procs"
+    YANTRIK_TERM_REST_SECS=1 YANTRIK_QUIT_CGROUP_PROCS="$root/tr.procs" sh "$0" term-rest
+    if [ ! -s "$root/st-m1" ]; then echo "  ok    term-rest leaves a process whose real uid is ours but whose effective uid is another's"
+    else echo "  FAIL  term-rest signalled a process with uids ${me:-0}/65534/65534"; fails=$((fails + 1)); fi
+    if [ ! -s "$root/st-m2" ]; then echo "  ok    term-rest leaves a process whose effective uid is ours but whose real uid is another's"
+    else echo "  FAIL  term-rest signalled a process with uids 65534/0/0"; fails=$((fails + 1)); fi
+    if [ -s "$root/st-m3" ]; then echo "  ok    term-rest signals a process whose three uids are all ours"
+    else echo "  FAIL  term-rest did not signal a process whose three uids are all ours"; fails=$((fails + 1)); fi
+    kill -KILL "$m1" "$m2" "$m3" 2>/dev/null
+  else
+    echo "  skip  the real/effective uid decoys need root and python3"
+  fi
+  # The defaults add up: the browsers' 8 s and the rest's 3 s, with the compositor's own exit, stay
+  # inside TimeoutStopSec=20 (12 s here at most 15).
+  q=$(sed -n 's/^QUIT_GRACE_SECS="\${YANTRIK_QUIT_GRACE_SECS:-\([0-9]*\)}"$/\1/p' "$0")
+  r=$(sed -n 's/^TERM_REST_SECS="\${YANTRIK_TERM_REST_SECS:-\([0-9]*\)}"$/\1/p' "$0")
+  if [ -n "$q" ] && [ -n "$r" ] && [ $((q + r)) -le 15 ]; then echo "  ok    the default grace periods (quit-apps ${q} s + term-rest ${r} s) fit TimeoutStopSec=20"
+  else echo "  FAIL  the default grace periods are not readable or add up to more than 15 s (quit-apps '$q', term-rest '$r')"; fails=$((fails + 1)); fi
   kill -KILL "$ta" "$tb" 2>/dev/null; wait "$ta" "$tb" 2>/dev/null
   # Nothing of that name running: returns at once, status 0.
   YANTRIK_QUIT_NAMES=no-such-program-here YANTRIK_QUIT_GRACE_SECS=5 sh "$0" quit-apps
@@ -437,7 +490,7 @@ FAKE
   chmod +x "$root/stubborn"
   ln -s "$root/stubborn" "$root/fakestubborn"
   "$root/fakestubborn" &
-  spid=$!
+  spid=$!; started="$started $!"
   while [ ! -e "$root/up2" ]; do sleep 0.05; done
   t0=$(date +%s)
   YANTRIK_QUIT_NAMES=fakestubborn YANTRIK_QUIT_GRACE_SECS=1 sh "$0" quit-apps

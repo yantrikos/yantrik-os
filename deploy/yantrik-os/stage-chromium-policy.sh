@@ -61,11 +61,20 @@ install_policy() {
     if [ -e "$dest" ] || [ -L "$dest" ]; then
         { [ -f "$dest" ] && [ ! -L "$dest" ]; } || refuse "$dest exists and is not a regular file" || return $?
     fi
+    install_atomic "$src" "$dest" "$(dirname "$dest")"
+}
+
+# Replace $2 with $1 in one step: written to a hidden temp in the same folder ($3), then renamed over
+# the destination, so a reader sees the old file or the new one, never a missing or half-written one.
+# The leading dot keeps the temp out of the wrapper's /etc/chromium.d/* glob.
+install_atomic() {
+    tmp="$(mktemp "$3/.yantrik.XXXXXX")" || return 1
     if [ "$(id -u)" = 0 ]; then
-        install -m 0644 -o root -g root "$src" "$dest"
+        install -m 0644 -o root -g root "$1" "$tmp"
     else
-        install -m 0644 "$src" "$dest"
-    fi
+        install -m 0644 "$1" "$tmp"
+    fi || { rm -f "$tmp"; return 1; }
+    mv -fT "$tmp" "$2" || { rm -f "$tmp"; return 1; }
 }
 
 # Is $1 a flags file we may install: regular, and every line a comment, blank, or exactly FLAGS_LINE
@@ -92,11 +101,7 @@ install_flags() {
     if [ -e "$dest" ] || [ -L "$dest" ]; then
         { [ -f "$dest" ] && [ ! -L "$dest" ]; } || refuse "$dest exists and is not a regular file" || return $?
     fi
-    if [ "$(id -u)" = 0 ]; then
-        install -m 0644 -o root -g root "$src" "$dest"
-    else
-        install -m 0644 "$src" "$dest"
-    fi
+    install_atomic "$src" "$dest" "$(dirname "$dest")"
 }
 
 # The marker, the same format `yantrik-update`'s chromium_policy_record writes: one sha256 per line.
@@ -179,6 +184,43 @@ PY
     cmp -s "$here/chromium-flags.conf" "$t/f1/$FLAGS_DIR/$FLAGS_NAME" || fail "installed flags file is not the shipped one"
     [ "$(stat -c %a "$t/f1/$FLAGS_DIR")" = 755 ] || fail "flags folder is not 0755"
     install_flags "$t/f1" "$here/chromium-flags.conf"; [ "$(ls "$t/f1/$FLAGS_DIR" | wc -l)" = 1 ] || fail "a second flags run left something behind"
+    # Atomic (R3-2): while `install` runs, the old file is still whole at the destination and the new
+    # bytes go to a hidden temp beside it; a failing install leaves the old file and no temp behind.
+    mkdir -p "$t/fakebin"
+    cat > "$t/fakebin/install" <<'FAKEINSTALL'
+#!/bin/sh
+for a; do last="$a"; done
+echo "$last" >> "$ATOMIC_LOG"
+[ "$last" != "$ATOMIC_DEST" ] || { echo "install wrote the destination itself" >> "$ATOMIC_LOG"; }
+[ -f "$ATOMIC_DEST" ] && cmp -s "$ATOMIC_DEST" "$ATOMIC_OLD" || echo "destination was not whole during install" >> "$ATOMIC_LOG"
+case "$last" in */.yantrik.*) ;; *) echo "temp is not hidden" >> "$ATOMIC_LOG" ;; esac
+[ -z "${ATOMIC_FAIL:-}" ] || { echo partial > "$last"; exit 1; }
+exec /usr/bin/install "$@"
+FAKEINSTALL
+    chmod +x "$t/fakebin/install"
+    mkdir -p "$t/a1/$FLAGS_DIR" "$t/a1/$DIR"
+    printf '# old\n%s\n' "$FLAGS_LINE" > "$t/a1/$FLAGS_DIR/$FLAGS_NAME"; cp "$t/a1/$FLAGS_DIR/$FLAGS_NAME" "$t/atomic.old"
+    printf '{"HomepageLocation":"https://old.example"}\n' > "$t/a1/$DIR/$NAME"; cp "$t/a1/$DIR/$NAME" "$t/atomic.polold"
+    : > "$t/atomic.log"
+    ( PATH="$t/fakebin:$PATH" ATOMIC_LOG="$t/atomic.log" ATOMIC_DEST="$t/a1/$FLAGS_DIR/$FLAGS_NAME" ATOMIC_OLD="$t/atomic.old" \
+        install_flags "$t/a1" "$here/chromium-flags.conf" ) || fail "the flags install with a wrapped install failed"
+    [ -s "$t/atomic.log" ] || fail "the flags install did not go through install"
+    [ "$(grep -vc '/\.yantrik\.' "$t/atomic.log")" = 0 ] || fail "the flags file was not written atomically: $(cat "$t/atomic.log")"
+    cmp -s "$here/chromium-flags.conf" "$t/a1/$FLAGS_DIR/$FLAGS_NAME" || fail "the atomic flags install did not land the new file"
+    [ "$(stat -c %a "$t/a1/$FLAGS_DIR/$FLAGS_NAME")" = 644 ] || fail "the atomic flags file is not 0644"
+    [ "$(ls -A "$t/a1/$FLAGS_DIR" | wc -l)" = 1 ] || fail "the atomic flags install left a temp behind"
+    cp "$t/atomic.old" "$t/a1/$FLAGS_DIR/$FLAGS_NAME"
+    if ( PATH="$t/fakebin:$PATH" ATOMIC_FAIL=1 ATOMIC_LOG="$t/atomic.log" ATOMIC_DEST="$t/a1/$FLAGS_DIR/$FLAGS_NAME" ATOMIC_OLD="$t/atomic.old" \
+        install_flags "$t/a1" "$here/chromium-flags.conf" 2>/dev/null ); then fail "a failing install did not fail the flags install"; fi
+    cmp -s "$t/atomic.old" "$t/a1/$FLAGS_DIR/$FLAGS_NAME" || fail "a failing install damaged the old flags file"
+    [ "$(ls -A "$t/a1/$FLAGS_DIR" | wc -l)" = 1 ] || fail "a failing flags install left a temp behind"
+    # the same for the policy file
+    : > "$t/atomic.log"
+    ( PATH="$t/fakebin:$PATH" ATOMIC_LOG="$t/atomic.log" ATOMIC_DEST="$t/a1/$DIR/$NAME" ATOMIC_OLD="$t/atomic.polold" \
+        install_policy "$t/a1" "$here/chromium-managed-policy.json" ) || fail "the policy install with a wrapped install failed"
+    [ -s "$t/atomic.log" ] && [ "$(grep -vc '/\.yantrik\.' "$t/atomic.log")" = 0 ] || fail "the policy file was not written atomically: $(cat "$t/atomic.log")"
+    cmp -s "$here/chromium-managed-policy.json" "$t/a1/$DIR/$NAME" || fail "the atomic policy install did not land the new file"
+    [ "$(ls -A "$t/a1/$DIR" | wc -l)" = 1 ] || fail "the policy install left a temp behind"
     mkdir -p "$t/f2/etc" "$t/f2/elsewhere"; ln -s "$t/f2/elsewhere" "$t/f2/$FLAGS_DIR"
     if install_flags "$t/f2" "$here/chromium-flags.conf" 2>/dev/null; then fail "a symlinked flags folder was written through"; fi
     [ -z "$(ls "$t/f2/elsewhere")" ] || fail "the flags file was written through a symlinked folder"

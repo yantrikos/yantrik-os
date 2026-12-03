@@ -180,13 +180,11 @@ if [ -n "$LABWC" ]; then
     kill -0 "$LABWC" 2>/dev/null || break
   done
 fi
-if [ "$stopping" = 1 ]; then
-  # The unit is KillMode=mixed: after this script exits, systemd sends SIGKILL to what is left, with no
-  # SIGTERM first. So the rest of the session (the shell, its helpers, the person's other programs)
-  # is asked to stop here, and given a few seconds (8 s for the browser + the compositor + 3 s stays
-  # inside TimeoutStopSec=20).
-  /opt/yantrik/bin/yantrik-shell term-rest >&4 2>&1 || true
-  exit 0
-fi
+# The unit is KillMode=mixed: after this script exits, systemd sends SIGKILL to what is left, with no
+# SIGTERM first. So on every way out (a stop, or the compositor ending by itself) the rest of the
+# session (the shell, its helpers, the person's other programs) is asked to stop here, and given a few
+# seconds (8 s for the browser + the compositor + 3 s stays inside TimeoutStopSec=20).
+/opt/yantrik/bin/yantrik-shell term-rest >&4 2>&1 || true
+[ "$stopping" != 1 ] || exit 0
 exit "$status"
 # session-tail end

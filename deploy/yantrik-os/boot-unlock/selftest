@@ -513,7 +513,7 @@ cat > "$TAIL/bin/yantrik-shell" <<'FAKE'
 d="$(dirname "$0")/.."
 case "$1" in
   quit-apps) echo quitapps-start >> "$d/order"; sleep 0.5; echo quitapps-done >> "$d/order" ;;
-  term-rest) echo term-rest >> "$d/order" ;;
+  term-rest) echo term-rest >> "$d/order"; [ -z "${FAKE_TERM_REST_FAILS:-}" ] || exit 1 ;;
 esac
 FAKE
 # The fake compositor records its signal mask, its stdin and the descriptors it was started with.
@@ -526,7 +526,7 @@ d="$(dirname "$0")/.."
 # this process would hold a descriptor of its own while it counts)
 ls -1 /proc/$$/fd > "$d/fds.raw"
 { grep '^SigIgn' /proc/self/status; readlink /proc/self/fd/0; sort -n "$d/fds.raw" | awk '$1 < 10' | paste -sd' '; } > "$d/env"
-[ -z "${FAKE_LABWC_EXITS:-}" ] || exit 0
+[ -z "${FAKE_LABWC_EXITS:-}" ] || exit "$FAKE_LABWC_EXITS"
 trap 'echo labwc-term >> "$d/order"; sleep 0.3; echo labwc-exit >> "$d/order"; exit 0' TERM
 echo up > "$d/up"
 while :; do sleep 0.1; done
@@ -566,6 +566,17 @@ check "a TERM before the compositor starts is a clean stop with no compositor" \
 # be marked failed and the fallback unit would start).
 check "a TERM that lands after the compositor has gone is still a clean stop, status 0" \
     'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/gone.sh" "s/^  LABWC=\$!.*/&; wait \"\$LABWC\" || true; kill -TERM \$\$/"; FAKE_LABWC_EXITS=1 PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/gone.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ]'
+# The compositor that ends by itself (a crash, or "labwc was asked to exit"): under KillMode=mixed the rest
+# of the session would go straight to SIGKILL, so it is asked to stop here too, and the unit's status is
+# the compositor's, not 0.
+check "a compositor that exits by itself: the rest of the session is still asked to stop, and the status is the compositor's" \
+    'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/self.sh"; FAKE_LABWC_EXITS=7 PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/self.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 7 ] && [ "$(paste -sd, "$TAIL/order")" = "term-rest" ]'
+check "a compositor that exits by itself with status 0 ends the script with 0, after asking the rest to stop" \
+    'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/self0.sh"; FAKE_LABWC_EXITS=0 PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/self0.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && [ "$(paste -sd, "$TAIL/order")" = "term-rest" ]'
+# term-rest failing (it never should) must not change the unit's status: under set -e that would end the
+# script with 1 and start the fallback unit.
+check "a term-rest that fails does not change the status: 0 after a stop, the compositor's after its own exit" \
+    'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/tf.sh"; FAKE_TERM_REST_FAILS=1 FAKE_LABWC_EXITS=7 PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/tf.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 7 ] && grep -q term-rest "$TAIL/order" && rm -f "$TAIL/up" "$TAIL/order" && tail_script "$TAIL/tf2.sh" "s/^  LABWC=\$!.*/&; (sleep 0.3; kill -TERM \$\$) \&/" && FAKE_TERM_REST_FAILS=1 PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/tf2.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ]'
 # The same tail, TERMed once labwc is up and again while the first is being handled: nothing runs twice.
 check "a second TERM while the session is stopping changes nothing" \
     'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/twice.sh" "s/^  LABWC=\$!.*/&; (sleep 0.3; kill -TERM \$\$; sleep 0.1; kill -TERM \$\$) \&/"; PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/twice.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && [ "$(grep -c quitapps-start "$TAIL/order")" = 1 ] && [ "$(grep -c term-rest "$TAIL/order")" = 1 ]'
@@ -577,6 +588,7 @@ check "a TERM between the compositor's start and its pid being known still stops
 # 2 of SigIgn, so Ctrl-C works in a terminal on the desktop) and no descriptor 3 or 4 leaked in. The
 # function is held against a process that ignores INT, so a check that cannot fail is caught.
 labwc_ok() {   # labwc_ok PID
+    [ -r "/proc/$1/fd" ] || return 1   # another account's descriptors cannot be read: that is not "none there"
     s=$(grep '^SigIgn:' "/proc/$1/status" 2>/dev/null | tr -d '\t ' | cut -d: -f2) || return 1
     [ -n "$s" ] && [ $(( 0x$s & 6 )) = 0 ] || return 1
     [ ! -e "/proc/$1/fd/3" ] && [ ! -e "/proc/$1/fd/4" ]
@@ -588,11 +600,15 @@ sleep 0.2
 check "the live-compositor check refuses a process that ignores SIGINT, and passes one that does not" \
     '! labwc_ok $ign && labwc_ok $dflt'
 kill -KILL $ign $dflt 2>/dev/null; wait $ign $dflt 2>/dev/null
+# a process whose descriptors this runner cannot read (another account's, as a non-root runner) must not pass
+if [ "$(id -u)" != 0 ] && [ -d /proc/1/fd ] && [ ! -r /proc/1/fd ]; then
+    check "the live-compositor check does not pass a process whose descriptors it cannot read" '! labwc_ok 1'
+fi
 LIVE="$(pgrep -x labwc 2>/dev/null | head -n 1)"
 if [ -n "$LIVE" ] && [ -r "/proc/$LIVE/status" ]; then
     check "the running labwc (pid $LIVE) has SIGINT and SIGQUIT at their defaults and no descriptor 3 or 4" 'labwc_ok $LIVE'
 else
-    echo "skip the live-compositor check: no labwc is running here"
+    echo "skip the live-compositor check: no labwc is running here, or its /proc entry cannot be read by this account"
 fi
 if command -v setpriv >/dev/null 2>&1 && [ "$(id -u)" = 0 ] \
    && setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm -- true 2>/dev/null; then
