@@ -59,8 +59,9 @@ case "$*" in
   *--truename*) for a; do :; done
                 if grep -qxF "$a" "$root/../diverted" 2>/dev/null && [ -z "${FAKE_TRUENAME_WRONG:-}" ]; then echo "$a.yantrik-disabled"; else echo "$a"; fi ;;
   *--add*) for a; do :; done
-           [ -z "${FAKE_DIVERT_FAILS:-}" ] || exit 2
-           echo "$a" >> "$root/../diverted"; mv "$root$a" "$root$a.yantrik-disabled" ;;
+           echo "$a" >> "$root/../diverted"
+           [ -n "${FAKE_DIVERT_NOMOVE:-}" ] || mv "$root$a" "$root$a.yantrik-disabled"
+           [ -z "${FAKE_DIVERT_FAILS:-}" ] || exit 2 ;;
 esac
 FAKE
     chmod +x "$t/chroot"
@@ -89,7 +90,12 @@ FAKE
     # a failing divert fails the build; the file is not removed in silence
     mk c
     if FAKE_DIVERT_FAILS=1 YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/c/rootfs" >/dev/null 2>&1; then fail "a failing dpkg-divert did not fail"; fi
-    [ -e "$t/c/rootfs/usr/lib/chromium/master_preferences" ] || fail "a file was removed after its divert failed"
+    # the same, where the divert took effect and only its status failed: still a failure
+    mk e
+    if FAKE_DIVERT_FAILS=1 YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/e/rootfs" >/dev/null 2>&1; then fail "a dpkg-divert that exits non-zero did not fail"; fi
+    # a divert that reports success but leaves the file in place fails
+    mk g
+    if FAKE_DIVERT_NOMOVE=1 YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/g/rootfs" >/dev/null 2>&1; then fail "a file left in place after the divert did not fail"; fi
     # a truename that does not name the diverted path fails
     mk d
     if FAKE_TRUENAME_WRONG=1 YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/d/rootfs" >/dev/null 2>&1; then fail "a wrong --truename did not fail"; fi

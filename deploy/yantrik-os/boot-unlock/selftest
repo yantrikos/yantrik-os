@@ -569,6 +569,10 @@ check "a TERM that lands after the compositor has gone is still a clean stop, st
 # The same tail, TERMed once labwc is up and again while the first is being handled: nothing runs twice.
 check "a second TERM while the session is stopping changes nothing" \
     'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/twice.sh" "s/^  LABWC=\$!.*/&; (sleep 0.3; kill -TERM \$\$; sleep 0.1; kill -TERM \$\$) \&/"; PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/twice.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && [ "$(grep -c quitapps-start "$TAIL/order")" = 1 ] && [ "$(grep -c term-rest "$TAIL/order")" = 1 ]'
+# A TERM that lands after the compositor was started but before the script has its pid: the handler
+# has nobody to stop, so the script must stop it itself right after.
+check "a TERM between the compositor's start and its pid being known still stops the compositor" \
+    'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/mid.sh" "s/^  LABWC=\$!.*/  kill -TERM \$\$; LABWC=\$!/"; PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/mid.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && grep -q labwc-term "$TAIL/order"'
 # The live check on a real compositor, when there is one: SIGINT and SIGQUIT are not ignored (bits 1 and
 # 2 of SigIgn, so Ctrl-C works in a terminal on the desktop) and no descriptor 3 or 4 leaked in. The
 # function is held against a process that ignores INT, so a check that cannot fail is caught.
