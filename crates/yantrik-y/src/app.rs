@@ -75,9 +75,8 @@ impl App {
                 };
                 // An unknown bit is not "not private": anything but zero is held back.
                 let private = raw != 0;
-                let pid = (self.client_pid.0 == id)
-                    .then_some(self.client_pid.1)
-                    .unwrap_or(0);
+                let (known, told) = self.client_pid;
+                let pid = if known == id { told } else { 0 };
                 let located = Located {
                     id,
                     app: app_id,
