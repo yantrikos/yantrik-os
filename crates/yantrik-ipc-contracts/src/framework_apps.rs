@@ -74,29 +74,38 @@ pub fn name_of(id: &str) -> &str {
     by_id(id).map_or(id, |a| a.name)
 }
 
+/// The compositor's own `rc.xml`, compiled in: the one place the private list lives.
+const COMPOSITOR_RC: &str = include_str!("../../../config/labwc/rc.xml");
+
+/// The app ids `private=` of `<yantrik>` in the compositor's `rc.xml` names (the locator names them
+/// without a title and never pictures them). Empty when the list cannot be read: callers treat
+/// that as "everything is private".
+pub fn private_programs() -> Vec<&'static str> {
+    private_list(COMPOSITOR_RC)
+}
+
+/// The `private=` list of the `<yantrik>` element in `xml`: the compiled `rc.xml`, or the installed one.
+pub fn private_list(xml: &str) -> Vec<&str> {
+    // The element, not the comment above it that quotes the attribute.
+    let Some(start) = xml.find("<yantrik locator=") else { return Vec::new() };
+    let rest = &xml[start..];
+    let tag = &rest[..rest.find("/>").unwrap_or(rest.len())];
+    let Some(from) = tag.find("private=\"").map(|i| i + "private=\"".len()) else { return Vec::new() };
+    let list = &tag[from..];
+    list.split('"').next().unwrap_or("").split_whitespace().collect()
+}
+
 #[cfg(test)]
 mod private_list_tests {
     use super::{FRAMEWORK_APPS, by_id};
-    use std::path::Path;
-
-    /// The app ids `private=` of `<yantrik>` in the compositor's rc.xml names.
-    fn private_ids() -> Vec<String> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/labwc/rc.xml");
-        let xml = std::fs::read_to_string(&path).expect("config/labwc/rc.xml");
-        // The element, not the comment above it that quotes the attribute.
-        let start = xml.find("<yantrik locator=").expect("the <yantrik locator=...> element");
-        let tag = &xml[start..start + xml[start..].find("/>").expect("the element ends")];
-        let from = tag.find("private=\"").expect("private= on <yantrik>") + "private=\"".len();
-        let list = &tag[from..from + tag[from..].find('"').expect("private= closes")];
-        list.split_whitespace().map(str::to_string).collect()
-    }
+    use super::private_programs;
 
     #[test]
     fn every_framework_app_that_takes_a_secret_is_on_the_private_list() {
-        let private = private_ids();
+        let private = private_programs();
         let missing: Vec<&str> = FRAMEWORK_APPS
             .iter()
-            .filter(|a| a.takes_secret && !private.iter().any(|p| p == a.program))
+            .filter(|a| a.takes_secret && !private.contains(&a.program))
             .map(|a| a.program)
             .collect();
         assert!(
@@ -110,5 +119,15 @@ mod private_list_tests {
         for id in ["email", "network", "snippets"] {
             assert!(by_id(id).expect("framework app").takes_secret, "{id} takes a secret");
         }
+    }
+
+    #[test]
+    fn the_private_list_is_read_whole() {
+        let private = private_programs();
+        for id in ["yantrik-email", "yantrik-ui", "yantrik-lock", "labwc", "pinentry"] {
+            assert!(private.contains(&id), "{id} is on private=");
+        }
+        assert!(!private.contains(&"yantrik-calendar"));
+        assert!(super::private_list("<x/>").is_empty());
     }
 }

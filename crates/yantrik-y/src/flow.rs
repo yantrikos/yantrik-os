@@ -9,6 +9,8 @@
 /// The most a picture is asked to be, each side. The compositor holds it to 16..2048 too.
 pub const PICTURE_SIDE: u32 = 1_280;
 
+pub use crate::scope::{scope_line, Sees};
+
 /// A window the compositor named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Located {
@@ -20,6 +22,8 @@ pub struct Located {
     pub width: u32,
     pub height: u32,
     pub private: bool,
+    /// The pid of the window's Wayland client, as the compositor says (0: not told).
+    pub pid: i32,
 }
 
 /// How the person asked: the audit line says which.
@@ -268,11 +272,6 @@ pub fn suggestions(kind: Kind) -> [&'static str; 3] {
     }
 }
 
-/// The line that says what the bubble sees. Always shown: the person is told what is looked at.
-pub fn scope_line(app_name: &str) -> String {
-    format!("Seeing only {app_name} · nothing else on your screen")
-}
-
 /// What a window is called in a label: its title when it has one, else its app's name.
 pub fn window_name(w: &Located) -> String {
     let title = w.title.trim();
@@ -334,6 +333,7 @@ mod tests {
             width: 800,
             height: 600,
             private,
+            pid: 0,
         }
     }
 
@@ -511,10 +511,6 @@ mod tests {
         assert_eq!(app_name("yantrik-terminal"), "Terminal");
         assert_eq!(app_name("firefox"), "Firefox");
         assert_eq!(app_name(""), "this window");
-        assert_eq!(
-            scope_line("Editor"),
-            "Seeing only Editor · nothing else on your screen"
-        );
     }
 
     #[test]

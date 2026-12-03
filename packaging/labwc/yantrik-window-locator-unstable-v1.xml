@@ -72,7 +72,7 @@
     backward incompatible changes may be made.
   </description>
 
-  <interface name="zyantrik_window_locator_v1" version="2">
+  <interface name="zyantrik_window_locator_v1" version="3">
     <description summary="the window locator, for the client labwc launched">
       at and focused each take a serial chosen by the client and are answered
       by exactly one window or none event carrying that serial, in the order
@@ -239,6 +239,19 @@
         is answered none with no_gesture.
       </description>
       <arg name="reason" type="uint" enum="refusal_reason"/>
+    </event>
+
+    <event name="client" since="3">
+      <description summary="the process that owns the window, sent just before its window event">
+        The pid of the Wayland client that owns the window with this id, as the
+        compositor knows it (wl_client_get_credentials), sent immediately before
+        the window event that names the same id. 0 when the window has no client.
+        An X11 window, or a client the compositor started on a socket pair, shows the
+        compositor's own pid, not the program's. It lets the shell check that a window
+        is the program whose app id it claims: an app id is a string any client may set.
+      </description>
+      <arg name="id" type="uint" summary="the window, as the window event names it"/>
+      <arg name="pid" type="int" summary="the owning client's process id, or 0"/>
     </event>
   </interface>
 </protocol>

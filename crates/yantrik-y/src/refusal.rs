@@ -33,6 +33,32 @@ pub(crate) fn after_landing(
     own.or(held.filter(|_| !on_a_window))
 }
 
+impl crate::App {
+    /// Version 2: Super+Y was refused. It names no window; say so in one line.
+    pub(crate) fn on_refused(
+        &mut self,
+        reason: wayland_client::WEnum<crate::locator::zyantrik_window_locator_v1::RefusalReason>,
+    ) {
+        use crate::locator::zyantrik_window_locator_v1 as zl;
+        crate::info(format_args!("locate: refused, reason {reason:?}"));
+        let virtual_keyboard = matches!(
+            reason,
+            wayland_client::WEnum::Value(zl::RefusalReason::VirtualKeyboard)
+        );
+        let busy = self.drag.alive() || self.landing.is_some();
+        match decide(virtual_keyboard, busy) {
+            Refusal::Say(line) => self.show_line(line),
+            Refusal::After(line) => {
+                crate::info(format_args!(
+                    "locate: refused during a drag or landing, its line comes after"
+                ));
+                self.pending_line = Some(line);
+            }
+            Refusal::Nothing => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

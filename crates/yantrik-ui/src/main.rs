@@ -148,6 +148,7 @@ mod control_workroom;
 mod control_mind_desk;
 // Y Anywhere's ask: Super+Y over a window, answered to yantrik-y alone (`ask_about_window`).
 mod control_ask_window;
+mod ask_window_reading;
 mod control_ask_window_link;
 // The chat in one read, for the Yantrik terminal (`chat_view`).
 mod control_chat;

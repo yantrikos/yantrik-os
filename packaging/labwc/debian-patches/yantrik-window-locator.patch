@@ -213,7 +213,7 @@ Last-Update: 2026-11-30
  server_protos_src = []
 --- labwc-0.8.3.orig/protocols/yantrik-window-locator-unstable-v1.xml
 +++ labwc-0.8.3/protocols/yantrik-window-locator-unstable-v1.xml
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,257 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="yantrik_window_locator_unstable_v1">
 +  <copyright>
@@ -288,7 +288,7 @@ Last-Update: 2026-11-30
 +    backward incompatible changes may be made.
 +  </description>
 +
-+  <interface name="zyantrik_window_locator_v1" version="2">
++  <interface name="zyantrik_window_locator_v1" version="3">
 +    <description summary="the window locator, for the client labwc launched">
 +      at and focused each take a serial chosen by the client and are answered
 +      by exactly one window or none event carrying that serial, in the order
@@ -455,6 +455,19 @@ Last-Update: 2026-11-30
 +        is answered none with no_gesture.
 +      </description>
 +      <arg name="reason" type="uint" enum="refusal_reason"/>
++    </event>
++
++    <event name="client" since="3">
++      <description summary="the process that owns the window, sent just before its window event">
++        The pid of the Wayland client that owns the window with this id, as the
++        compositor knows it (wl_client_get_credentials), sent immediately before
++        the window event that names the same id. 0 when the window has no client.
++        An X11 window, or a client the compositor started on a socket pair, shows the
++        compositor's own pid, not the program's. It lets the shell check that a window
++        is the program whose app id it claims: an app id is a string any client may set.
++      </description>
++      <arg name="id" type="uint" summary="the window, as the window event names it"/>
++      <arg name="pid" type="int" summary="the owning client's process id, or 0"/>
 +    </event>
 +  </interface>
 +</protocol>
@@ -892,7 +905,7 @@ Last-Update: 2026-11-30
  #endif
 --- labwc-0.8.3.orig/src/window-locator.c
 +++ labwc-0.8.3/src/window-locator.c
-@@ -0,0 +1,1063 @@
+@@ -0,0 +1,1075 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The window locator (zyantrik_window_locator_v1): which window is at a point, which has
@@ -976,10 +989,12 @@ Last-Update: 2026-11-30
 +#include "window-locator.h"
 +#include "yantrik-window-locator-unstable-v1-protocol.h"
 +
-+#define LOCATOR_VERSION 2
++#define LOCATOR_VERSION 3
 +/* The version that added the none reason not_physical and the refused event. A client that bound
 + * version 1 is sent the old answer (no_gesture) and no refused event. */
 +#define VERSION_REFUSALS 2
++/* The version that added the client event (the pid of the window's client). */
++#define VERSION_CLIENT 3
 +#define RESPAWN_MIN_MS 5000
 +#define TEXT_MAX 512
 +#define PICTURE_MIN 16
@@ -1581,6 +1596,16 @@ Last-Update: 2026-11-30
 +	bounded_text(app_id, view_get_string_prop(view, "app_id"));
 +	int w = view->current.width > 0 ? view->current.width : 0;
 +	int h = view->current.height > 0 ? view->current.height : 0;
++	if (wl_resource_get_version(l->resource) >= VERSION_CLIENT) {
++		/* The kernel's word on who owns the window, sent before the window it belongs to: an
++		 * app id is a string any client may set, so the shell checks this against the app. */
++		pid_t pid = 0;
++		if (view->surface && view->surface->resource) {
++			wl_client_get_credentials(wl_resource_get_client(view->surface->resource),
++				&pid, NULL, NULL);
++		}
++		zyantrik_window_locator_v1_send_client(l->resource, view->locator_id, (int32_t)pid);
++	}
 +	zyantrik_window_locator_v1_send_window(l->resource, serial, view->locator_id, app_id,
 +		title, view->current.x, view->current.y, (uint32_t)w, (uint32_t)h,
 +		private ? ZYANTRIK_WINDOW_LOCATOR_V1_WINDOW_FLAGS_PRIVATE : 0);

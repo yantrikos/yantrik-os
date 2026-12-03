@@ -14,6 +14,7 @@ fn win(id: u32, app: &str, private: bool) -> Located {
         width: 400,
         height: 300,
         private,
+        pid: 0,
     }
 }
 

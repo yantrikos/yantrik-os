@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
-use crate::flow::Picture;
+use crate::flow::{Picture, Sees};
 use crate::shell::{self, Reading};
 
 /// The most characters typed into the bubble.
@@ -24,6 +24,8 @@ pub const PATIENCE: Duration = Duration::from_secs(180);
 /// What a worker tells the event loop.
 pub enum Msg {
     Reading(u64, Reading),
+    /// What the shell read of the window, once it has taken the ask.
+    Sees(u64, Sees),
     Failed(u64, String),
 }
 
@@ -56,6 +58,8 @@ pub struct Ask {
     pub picture: Option<Picture>,
     /// How it was asked; the shell writes it in its audit line.
     pub gesture: crate::flow::Gesture,
+    /// The window's Wayland client pid, as the compositor reported it (0: not told).
+    pub pid: i32,
     pub dir: PathBuf,
 }
 
@@ -86,8 +90,12 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
             &ask.title,
             written.as_ref().map(|(p, h)| (p.as_path(), h.as_str())),
             ask.gesture,
+            ask.pid,
         ) {
-            Ok(turn) => turn,
+            Ok((turn, sees)) => {
+                let _ = tx.send(Msg::Sees(generation, sees));
+                turn
+            }
             Err(why) => {
                 // The shell never took it, so the file is ours to remove.
                 if let Some(p) = &path {
