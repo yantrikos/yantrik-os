@@ -62,6 +62,26 @@ pub fn check_owned_file_below(file: &Path, uid: u32, top: &Path) -> Result<(), S
     check_dirs_above(file.parent().ok_or("no directory")?, uid, top)
 }
 
+/// Every entry of `dir` is a regular file (not a link, not a directory), owned by `uid` and not
+/// writable by group or others.
+pub fn check_entries(dir: &Path, uid: u32) -> Result<(), String> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| format!("{} cannot be read ({e})", dir.display()))?;
+    for e in entries {
+        let e = e.map_err(|e| format!("{} cannot be read ({e})", dir.display()))?;
+        let meta = std::fs::symlink_metadata(e.path())
+            .map_err(|e| format!("an entry cannot be read ({e})"))?;
+        if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
+            // Said by name of the font file, which is the OS's own.
+            return Err(format!(
+                "{} is not a closed file of the owner",
+                e.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `dir` and every directory above it up to `top` (included): each a real directory (not a link),
 /// owned by `uid`, not writable by group or others.
 pub fn check_dirs_above(dir: &Path, uid: u32, top: &Path) -> Result<(), String> {
@@ -207,8 +227,10 @@ pub fn ask_args(
     app: &str,
     title: &str,
     picture: Option<(&Path, &str)>,
+    gesture: crate::flow::Gesture,
 ) -> serde_json::Value {
     serde_json::json!({
+        "gesture": gesture.as_arg(),
         "question": clip(question, MOST_QUESTION),
         "app": clip(app, 200),
         "title": clip(title, MOST_TITLE),
@@ -234,8 +256,12 @@ pub fn ask(
     app: &str,
     title: &str,
     picture: Option<(&Path, &str)>,
+    gesture: crate::flow::Gesture,
 ) -> Result<(String, Sees), String> {
-    let reply = act("ask_about_window", ask_args(question, app, title, picture))?;
+    let reply = act(
+        "ask_about_window",
+        ask_args(question, app, title, picture, gesture),
+    )?;
     let r = reply.get("result").unwrap_or(&reply);
     let turn = r["turn"]
         .as_str()
@@ -252,6 +278,7 @@ pub fn read(turn: &str) -> Result<Reading, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::Gesture;
 
     fn pic(w: u32, h: u32, px: [u8; 4]) -> Picture {
         Picture {
@@ -362,13 +389,21 @@ mod tests {
             "app",
             &"t".repeat(900),
             Some((Path::new("/run/user/1/yantrik-y-1.png"), "ab12")),
+            Gesture::Drag,
         );
+        assert_eq!(args["gesture"], "drag");
         assert_eq!(args["question"].as_str().unwrap().len(), MOST_QUESTION);
         assert_eq!(args["title"].as_str().unwrap().len(), MOST_TITLE);
         assert_eq!(args["picture"], "/run/user/1/yantrik-y-1.png");
         assert_eq!(args["picture_sha256"], "ab12");
-        assert_eq!(ask_args("q", "a", "t", None)["picture"], "");
-        assert_eq!(ask_args("q", "a", "t", None)["picture_sha256"], "");
+        assert_eq!(
+            ask_args("q", "a", "t", None, Gesture::SuperY)["picture"],
+            ""
+        );
+        assert_eq!(
+            ask_args("q", "a", "t", None, Gesture::SuperY)["picture_sha256"],
+            ""
+        );
     }
 
     #[test]
@@ -385,5 +420,69 @@ mod tests {
             }
         );
         assert!(!reading_of(&serde_json::json!({ "text": "x" })).done);
+    }
+
+    /// With the top at `/`, the check walks above the file's own directory: the system's
+    /// `/usr/share` is closed and root's, and a file in the temporary directory (sticky, writable
+    /// by everyone) is refused for the directory it is in, however closed the file is.
+    #[test]
+    fn the_walk_to_the_top_goes_above_the_files_parent() {
+        use std::os::unix::fs::PermissionsExt;
+        // The walk agrees with the facts about the system's own directories, whatever the image.
+        let closed = |d: &Path| {
+            std::fs::symlink_metadata(d)
+                .map(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
+                .unwrap_or(false)
+        };
+        let share = Path::new("/usr/share");
+        let expect = share.ancestors().all(closed);
+        assert_eq!(check_dirs_above(share, 0, Path::new("/")).is_ok(), expect);
+        let dir = std::env::temp_dir().join(format!("yantrik-y-walk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.join("fonts.conf");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let me = unsafe { libc::geteuid() };
+        // Closed up to its own directory...
+        assert!(check_owned_file_below(&file, me, &dir).is_ok());
+        // ...and refused at `/`, because the temporary directory above it is not closed.
+        let tmp_is_closed = std::fs::symlink_metadata(std::env::temp_dir())
+            .map(|m| m.mode() & 0o022 == 0 && m.uid() == me)
+            .unwrap_or(false);
+        if !tmp_is_closed {
+            assert!(check_owned_file(&file, me).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_above_the_file_or_as_the_file_is_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let me = unsafe { libc::geteuid() };
+        let base = std::env::temp_dir().join(format!("yantrik-y-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        for d in [&base, &real] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let file = real.join("fonts.conf");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(check_owned_file_below(&file, me, &base).is_ok());
+        // A link as a directory above the file.
+        let dirlink = base.join("dirlink");
+        symlink(&real, &dirlink).unwrap();
+        assert!(check_owned_file_below(&dirlink.join("fonts.conf"), me, &base).is_err());
+        // A link as the file, to a file that is fine.
+        let filelink = real.join("link.conf");
+        symlink(&file, &filelink).unwrap();
+        assert!(check_owned_file_below(&filelink, me, &base).is_err());
+        // A link as the file's own directory, however deep.
+        let deep = base.join("deeplink");
+        symlink(&base, &deep).unwrap();
+        assert!(check_owned_file_below(&deep.join("real").join("fonts.conf"), me, &base).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

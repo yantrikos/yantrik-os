@@ -16,7 +16,13 @@
 //   press / release   hold / let go of the left button (virtual pointer)
 //
 // The locator answers `at` only while a button is held at the cursor, and `focused` only
-// after an armed event (the YantrikLocate action); both are logged.
+// after an armed event (the YantrikLocate action); both are logged. A button held through
+// this probe's own virtual pointer is NOT a physical press: `at` then answers none/not_physical
+// (no_gesture to a version 1 client) and labwc logs "window locator: at refused: the drag was not wholly physical".
+// To see `at` answered, press the real pointer (QEMU's, or the host's under a nested labwc)
+// on the probe's overlay instead of using `press`.
+//
+// A `refused` event (version 2: YantrikLocate from a virtual keyboard) is logged too.
 //
 // Started by hand (not by labwc) it logs that the global was not offered.
 #define _GNU_SOURCE
@@ -78,13 +84,13 @@ on_window(void *d, struct zyantrik_window_locator_v1 *l, uint32_t serial, uint32
 	last_id = id;
 }
 
-static const char *none_reasons[] = { "nothing", "locked", "throttled", "no_gesture" };
+static const char *none_reasons[] = { "nothing", "locked", "throttled", "no_gesture", "not_physical" };
 static const char *capture_failures[] = { "not_located", "gone", "locked", "throttled", "failed", "private", "still_dragging" };
 
 static void
 on_none(void *d, struct zyantrik_window_locator_v1 *l, uint32_t serial, uint32_t reason)
 {
-	LOG("none serial=%u reason=%s", serial, reason < 4 ? none_reasons[reason] : "?");
+	LOG("none serial=%u reason=%s", serial, reason < 5 ? none_reasons[reason] : "?");
 }
 
 static void
@@ -139,9 +145,16 @@ on_armed(void *d, struct zyantrik_window_locator_v1 *l)
 	LOG("armed");
 }
 
+static void
+on_refused(void *d, struct zyantrik_window_locator_v1 *l, uint32_t reason)
+{
+	LOG("refused reason=%s", reason == 0 ? "virtual_keyboard" : "?");
+}
+
 static const struct zyantrik_window_locator_v1_listener locator_listener = {
 	.window = on_window, .none = on_none, .picture = on_picture,
 	.capture_failed = on_capture_failed, .armed = on_armed,
+	.refused = on_refused,
 };
 
 static struct wl_buffer *
@@ -221,7 +234,8 @@ global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint3
 		}
 	}
 	if (!strcmp(iface, zyantrik_window_locator_v1_interface.name)) {
-		locator = wl_registry_bind(reg, name, &zyantrik_window_locator_v1_interface, 1);
+		locator = wl_registry_bind(reg, name, &zyantrik_window_locator_v1_interface,
+			ver >= 2 ? 2 : 1);
 		zyantrik_window_locator_v1_add_listener(locator, &locator_listener, NULL);
 	} else if (!strcmp(iface, wl_compositor_interface.name)) {
 		compositor = wl_registry_bind(reg, name, &wl_compositor_interface, 4);

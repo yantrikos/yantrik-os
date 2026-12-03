@@ -156,12 +156,18 @@ mod tests {
     }
 
     /// An instance that becomes ready just after the bound is not called: the act was dropped.
+    /// "After" counts from the first ask, which `ensure_with` makes only once its own clock runs, so
+    /// a slow runner cannot start that clock late and see the instance come up inside the bound.
     #[test]
     fn an_app_that_comes_up_just_after_the_bound_is_still_not_called() {
-        let began = Instant::now();
+        let first_ask: Cell<Option<Instant>> = Cell::new(None);
         let bound = Duration::from_millis(40);
-        let up = || began.elapsed() > bound + Duration::from_millis(5);
-        let err = ensure_with("notes", true, bound, up, || Some(starting()), std::thread::sleep).unwrap_err();
+        let up = || first_ask.get().is_some_and(|t| t.elapsed() > bound + Duration::from_millis(5));
+        let ask = || {
+            first_ask.set(first_ask.get().or(Some(Instant::now())));
+            Some(starting())
+        };
+        let err = ensure_with("notes", true, bound, up, ask, std::thread::sleep).unwrap_err();
         assert!(err.contains("nothing was done"), "{err}");
     }
 

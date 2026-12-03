@@ -26,7 +26,12 @@ use crate::slint_source::strip;
 const BASELINE: &str = "crates/yantrik-ui-kit/design-lint-baseline.txt";
 /// Where `.slint` that draws the OS lives. The tokens are the one place colours and sizes are
 /// written as values, so they are not scanned.
-const ROOTS: &[&str] = &["crates/yantrik-ui-slint/ui", "crates/yantrik-ui-kit/slint", "crates/yantrik-switcher/ui", "apps"];
+const ROOTS: &[&str] = &[
+    "crates/yantrik-ui-slint/ui",
+    "crates/yantrik-ui-kit/slint",
+    "crates/yantrik-switcher/ui",
+    "apps",
+];
 /// The kit itself may define controls: that is what it is for.
 const KIT: &str = "crates/yantrik-ui-kit/slint/";
 const CONTROL_SUFFIXES: &[&str] = &["Button", "Btn", "Chip", "Pill", "Badge", "Card"];
@@ -36,7 +41,9 @@ fn repo() -> PathBuf {
 }
 
 fn slint_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -60,9 +67,14 @@ fn hex_colours(code: &str) -> usize {
         if c != b'#' {
             continue;
         }
-        let digits = b[i + 1..].iter().take_while(|d| d.is_ascii_hexdigit()).count();
+        let digits = b[i + 1..]
+            .iter()
+            .take_while(|d| d.is_ascii_hexdigit())
+            .count();
         let next = b.get(i + 1 + digits).copied().unwrap_or(b' ');
-        if [3, 4, 6, 8].contains(&digits) && !(next.is_ascii_alphanumeric() || next == b'_' || next == b'-') {
+        if [3, 4, 6, 8].contains(&digits)
+            && !(next.is_ascii_alphanumeric() || next == b'_' || next == b'-')
+        {
             n += 1;
         }
     }
@@ -74,7 +86,10 @@ fn px_fonts(code: &str) -> usize {
     code.match_indices("font-size:")
         .filter(|(at, m)| {
             let rest = code[at + m.len()..].trim_start();
-            let digits = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').count();
+            let digits = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .count();
             digits > 0 && rest[digits..].starts_with("px")
         })
         .count()
@@ -96,7 +111,9 @@ fn private_controls(code: &str) -> usize {
 
 /// An import from Slint's stock widget set. Read from the raw source: `strip` blanks the string.
 fn std_widgets(raw: &str) -> usize {
-    raw.lines().filter(|l| l.trim_start().starts_with("import ") && l.contains("\"std-widgets.slint\"")).count()
+    raw.lines()
+        .filter(|l| l.trim_start().starts_with("import ") && l.contains("\"std-widgets.slint\""))
+        .count()
 }
 
 /// Every (rule, file) with a count above zero, files as repo-relative paths with `/`.
@@ -108,7 +125,11 @@ fn current() -> BTreeMap<(String, String), usize> {
     }
     let mut out = BTreeMap::new();
     for f in files {
-        let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
         let raw = std::fs::read_to_string(&f).unwrap_or_default();
         let code = strip(&raw);
         let mut put = |rule: &str, n: usize| {
@@ -158,11 +179,23 @@ fn every_screen_is_drawn_with_the_kit_and_the_tokens() {
         let raised: Vec<String> = now
             .iter()
             .filter(|(k, n)| before.get(*k).copied().unwrap_or(0) < **n)
-            .map(|((rule, path), n)| format!("{rule} {path}: {} -> {n}", before.get(&(rule.clone(), path.clone())).copied().unwrap_or(0)))
+            .map(|((rule, path), n)| {
+                format!(
+                    "{rule} {path}: {} -> {n}",
+                    before
+                        .get(&(rule.clone(), path.clone()))
+                        .copied()
+                        .unwrap_or(0)
+                )
+            })
             .collect();
         // The first list is whatever is there; after that it may only come down.
         let first = !repo().join(BASELINE).exists();
-        assert!(first || raised.is_empty(), "the list may only shrink; these would raise it:\n  {}", raised.join("\n  "));
+        assert!(
+            first || raised.is_empty(),
+            "the list may only shrink; these would raise it:\n  {}",
+            raised.join("\n  ")
+        );
         write_baseline(&now);
         return;
     }
@@ -195,9 +228,19 @@ fn every_screen_is_drawn_with_the_kit_and_the_tokens() {
 
 #[test]
 fn the_rules_see_what_they_are_meant_to() {
-    assert_eq!(hex_colours("background: #0b121c; color: #fff; x: #12345678;"), 3);
-    assert_eq!(hex_colours("a: #12345; b: #abcdefg; c: Theme.bg;"), 0, "not a colour");
-    assert_eq!(px_fonts("font-size: 13px; font-size: Theme.fs-body; font-size: 11px * root.scale;"), 2);
+    assert_eq!(
+        hex_colours("background: #0b121c; color: #fff; x: #12345678;"),
+        3
+    );
+    assert_eq!(
+        hex_colours("a: #12345; b: #abcdefg; c: Theme.bg;"),
+        0,
+        "not a colour"
+    );
+    assert_eq!(
+        px_fonts("font-size: 13px; font-size: Theme.fs-body; font-size: 11px * root.scale;"),
+        2
+    );
     assert_eq!(px_fonts("font-size: Theme.fs-caption * 2;"), 0);
     assert_eq!(private_controls("component IconButton inherits TouchArea {\nexport component StatusChip inherits Rectangle {\ncomponent Row inherits Rectangle {"), 2);
     assert_eq!(std_widgets("import { ListView } from \"std-widgets.slint\";\nimport { Theme } from \"theme.slint\";"), 1);

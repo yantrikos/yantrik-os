@@ -6,6 +6,10 @@
 //! Nothing on the control surface can press that key: this program offers no way to look at a
 //! window except the person's own keypress, and a Mind calling the shell cannot make one.
 //!
+//! The Y can also be dragged onto a window (phase 3, `drag.rs`, `gesture.rs`): the seed is pressed,
+//! a transparent overlay of ours is up for as long as the button is held, and the drop takes the
+//! same path as the key.
+//!
 //! What it draws are three small surfaces of its own, never inside another program's window:
 //! the seed (the Y at rest in the bottom-right corner), one grey line, and the bubble anchored to
 //! the window it is about. It never calls a model: the question and the picture go to the shell
@@ -64,17 +68,28 @@ slint::include_modules!();
 
 mod app;
 mod ask;
+#[cfg(test)]
+mod bubble_tests;
+mod drag;
 mod flow;
 mod fonts;
+mod gesture;
 mod handlers;
+mod keys;
 mod locator;
+mod markdown;
+mod motion;
+mod names;
 mod output;
 mod panel;
+mod picture;
+mod refusal;
 mod shell;
 
 use flow::{CaptureFailure, Flow, Located, Picture, Step};
 use locator::zyantrik_window_locator_v1::{self as zl, ZyantrikWindowLocatorV1};
 use panel::Panel;
+use picture::read_picture;
 
 /// The environment this program keeps. Everything else is removed before anything is loaded.
 const KEEP: &[&str] = &[
@@ -132,17 +147,21 @@ fn debug(what: std::fmt::Arguments) {
 /// What the bubble's callbacks ask for; run after the event that raised them has been given to Slint.
 enum Ui {
     Close,
-    Submit,
+    /// Enter, with the words the input held.
+    Submit(String),
     Chip(usize),
 }
 
-/// The bubble: its surface, the window it is about, and what is typed and answered.
+/// The bubble: its surface, the window it is about, and what is answered.
 struct Bubble {
     panel: Panel,
     located: Located,
     /// In memory for this bubble only: written to a file when a question goes, never kept on disk.
     picture: Option<Picture>,
-    typed: String,
+    /// How the person asked.
+    gesture: flow::Gesture,
+    /// What the window is called in the scope line (`names.rs`), looked up once.
+    name: String,
     answer: String,
     note: String,
     busy: bool,
@@ -170,16 +189,34 @@ struct App {
     seed: Option<Panel>,
     line: Option<Panel>,
     line_gen: u64,
+    /// A refusal that came during a drag or landing: its line is shown after the landing.
+    pending_line: Option<&'static str>,
     bubble: Option<Bubble>,
     /// When the bubble last had input; the one idle timer reads it.
     last_input: Instant,
     /// The bubble's one idle timer, while a bubble is open.
     idle_timer: Option<RegistrationToken>,
-    windows: [Rc<MinimalSoftwareWindow>; 3],
+    /// The drag: its overlay while the button is held, and what it has asked.
+    drag: drag::Held<Panel>,
+    drag_gen: u64,
+    drag_cursor: (i32, i32),
+    /// When the seed lost the pointer during a held drag.
+    drag_left: Option<Instant>,
+    geo: gesture::DragGeo,
+    /// The output the seed is on, once the compositor has said.
+    seed_output: Option<wl_output::WlOutput>,
+    landing: Option<gesture::Landing>,
+    land_gen: u64,
+    /// The seed, the line, the bubble, the drag's overlay and the landing.
+    windows: [Rc<MinimalSoftwareWindow>; 5],
+    drag_view: DragView,
+    land_view: LandView,
     /// Kept alive: its window is the seed's.
     _seed_view: SeedView,
     line_view: NoticeView,
     bubble_view: BubbleView,
+    /// The modifiers the compositor last said are held.
+    mods: keys::Mods,
     events: Rc<RefCell<VecDeque<Ui>>>,
     /// The generation of the ask wanted now; a worker with another is stale and stops.
     wanted: Arc<AtomicU64>,
@@ -202,7 +239,7 @@ fn main() {
     }
     scrub_environment();
     fonts::prepare();
-    let windows: [Rc<MinimalSoftwareWindow>; 3] =
+    let windows: [Rc<MinimalSoftwareWindow>; 5] =
         std::array::from_fn(|_| MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
     slint::platform::set_platform(Box::new(panel::Windows(RefCell::new(
         windows.iter().cloned().collect(),
@@ -212,7 +249,15 @@ fn main() {
     let seed_view = SeedView::new().expect("the seed");
     let line_view = NoticeView::new().expect("the line");
     let bubble_view = BubbleView::new().expect("the bubble");
-    for shown in [seed_view.show(), line_view.show(), bubble_view.show()] {
+    let drag_view = DragView::new().expect("the drag's overlay");
+    let land_view = LandView::new().expect("the landing");
+    for shown in [
+        seed_view.show(),
+        line_view.show(),
+        bubble_view.show(),
+        drag_view.show(),
+        land_view.show(),
+    ] {
         shown.ok();
     }
 
@@ -224,7 +269,7 @@ fn main() {
         std::process::exit(1)
     };
     let qh = queue.handle();
-    let Ok(locator) = globals.bind::<ZyantrikWindowLocatorV1, _, _>(&qh, 1..=1, ()) else {
+    let Ok(locator) = globals.bind::<ZyantrikWindowLocatorV1, _, _>(&qh, 1..=2, ()) else {
         // Not launched by labwc as its locator (or an unpatched labwc): nothing to do.
         eprintln!("yantrik-y: labwc does not offer the window locator to this client");
         std::process::exit(0);
@@ -249,7 +294,7 @@ fn main() {
         let q = events.clone();
         bubble_view.on_close(move || q.borrow_mut().push_back(Ui::Close));
         let q = events.clone();
-        bubble_view.on_submit(move || q.borrow_mut().push_back(Ui::Submit));
+        bubble_view.on_submit(move |words| q.borrow_mut().push_back(Ui::Submit(words.to_string())));
         let q = events.clone();
         bubble_view.on_suggestion(move |i| q.borrow_mut().push_back(Ui::Chip(i.max(0) as usize)));
     }
@@ -271,11 +316,23 @@ fn main() {
         seed: None,
         line: None,
         line_gen: 0,
+        pending_line: None,
         bubble: None,
+        drag: drag::Held::default(),
+        drag_gen: 0,
+        drag_cursor: (0, 0),
+        drag_left: None,
+        geo: Default::default(),
+        seed_output: None,
+        landing: None,
+        land_gen: 0,
         windows: windows.clone(),
+        drag_view,
+        land_view,
         _seed_view: seed_view,
         line_view,
         bubble_view,
+        mods: keys::Mods::default(),
         events,
         last_input: Instant::now(),
         idle_timer: None,

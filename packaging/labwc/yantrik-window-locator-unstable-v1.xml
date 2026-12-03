@@ -45,19 +45,34 @@
     about a window the person did not point at. Nothing is answered while
     the session is locked.
 
-    The gesture checks hold the launched client to the person's action. They
-    are not a boundary against other programs running as the person, which
-    can synthesize input through the compositor's virtual keyboard and
-    pointer. The locate key is the exception it enforces: YantrikLocate
-    arms only when it ran from a keybind matched on a keyboard that is not
-    virtual. From a menu, a mousebind, a window rule or a virtual keyboard
-    it is refused and logged, and nothing is sent.
+    The gesture checks hold the launched client to the person's action.
+    Both gestures are enforced against the compositor's virtual input,
+    which any program running as the person can use. The locate key:
+    YantrikLocate arms only when it ran from a keybind matched on a
+    keyboard that is not virtual. From a menu, a mousebind, a window rule or
+    a virtual keyboard it is refused and logged, and nothing is sent. The
+    drag: an at request is answered with a window only when every button
+    press of the drag and every pointer motion or cursor warp during it came
+    from a physical pointer, not one made through the virtual-pointer manager (one virtual
+    press or motion makes the whole drag not physical; a touch or tablet
+    press or motion counts, as the compositor treats it as pointer input);
+    otherwise it is answered none with not_physical (no_gesture, to a client
+    that bound version 1), and the refusal is logged. The locate key from a
+    virtual keyboard sends a refused event with virtual_keyboard (version 2
+    and later), so the client can say why nothing happened; like not_physical
+    it names no window and carries nothing but the reason. at names what is
+    under the cursor at that moment: a client can still change what is there without moving the cursor (by mapping or
+    raising its own window, or by locking or confining the pointer as the
+    active view); the person sees the result, but the compositor does not
+    refuse it. The checks are not a boundary
+    against code that can reach input below the compositor, or the screen
+    through another protocol.
 
     Warning! The protocol described in this file is experimental and
     backward incompatible changes may be made.
   </description>
 
-  <interface name="zyantrik_window_locator_v1" version="1">
+  <interface name="zyantrik_window_locator_v1" version="2">
     <description summary="the window locator, for the client labwc launched">
       at and focused each take a serial chosen by the client and are answered
       by exactly one window or none event carrying that serial, in the order
@@ -77,7 +92,8 @@
       was pressed on one of this client's own surfaces, and x, y are within 8
       pixels of the cursor: the person dragging from the client's mark. A
       button held in another client (selecting text, moving a window) does
-      not count. focused is
+      not count. A drag with a press or a motion from a virtual pointer is
+      answered none with reason not_physical (no_gesture for version 1). focused is
       answered with a window only within two seconds after an armed event,
       and once per armed. Otherwise the answer is none with reason
       no_gesture.
@@ -99,6 +115,11 @@
       <entry name="locked" value="1" summary="the session is locked"/>
       <entry name="throttled" value="2" summary="over 120 at and focused requests in the current one-second window"/>
       <entry name="no_gesture" value="3" summary="the person is not pointing: no button held at the cursor that was pressed on this client's surface (at), or no armed in the last two seconds or already answered (focused)"/>
+      <entry name="not_physical" value="4" since="2" summary="the drag held at the cursor was not wholly physical: a press or a motion of it came from a virtual pointer (remote desktop, or a program making pointer events). Sent in place of no_gesture to a client that bound version 2 or later"/>
+    </enum>
+
+    <enum name="refusal_reason">
+      <entry name="virtual_keyboard" value="0" since="2" summary="the locate key was pressed on a virtual keyboard (remote desktop, or a program making key presses)"/>
     </enum>
 
     <enum name="capture_failure">
@@ -201,10 +222,23 @@
         The person ran the compositor's locate action (YantrikLocate, bound
         to a key such as Super+Y) from a keybind on a physical keyboard.
         The action from anywhere else (a menu, a mousebind, a window rule, a
-        virtual keyboard) is refused and logged, and sends nothing. A focused request is answered with the
-        active window within the next two seconds, once. Not sent while the
+        virtual keyboard) is refused and logged, and sends nothing. A focused
+        request is answered with the active window within the next two seconds, once. Not sent while the
         session is locked.
       </description>
+    </event>
+
+    <event name="refused" since="2">
+      <description summary="the locate key was pressed but not accepted">
+        The person's locate key (YantrikLocate) ran, and was refused because
+        it did not come from a physical keyboard. Sent only for a virtual
+        keyboard, once a second at most, and not while the session is locked.
+        It carries the reason and nothing else: no window, no title, no
+        position. The refusals of other sources (a menu, a mousebind, a window
+        rule) send nothing, as before. No armed follows, so a focused request
+        is answered none with no_gesture.
+      </description>
+      <arg name="reason" type="uint" enum="refusal_reason"/>
     </event>
   </interface>
 </protocol>

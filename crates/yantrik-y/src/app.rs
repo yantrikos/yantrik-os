@@ -29,8 +29,9 @@ impl App {
                 info(format_args!("locate: armed (Super+Y)"));
                 // A new press closes whatever the last one opened.
                 self.close_bubble();
-                self.line = None;
-                self.line_gen += 1;
+                self.close_line("a new press");
+                self.pending_line = None;
+                self.landing = None;
                 let steps = self
                     .flow
                     .armed(yantrik_ipc_transport::privacy::is_private());
@@ -47,6 +48,24 @@ impl App {
                     },
                 );
                 steps
+            }
+            zl::Event::Refused { reason } => {
+                // Version 2: Super+Y was refused. It names no window; say so in one line.
+                info(format_args!("locate: refused, reason {reason:?}"));
+                let virtual_keyboard =
+                    matches!(reason, WEnum::Value(zl::RefusalReason::VirtualKeyboard));
+                let busy = self.drag.alive() || self.landing.is_some();
+                match refusal::decide(virtual_keyboard, busy) {
+                    refusal::Refusal::Say(line) => self.show_line(line),
+                    refusal::Refusal::After(line) => {
+                        info(format_args!(
+                            "locate: refused during a drag or landing, its line comes after"
+                        ));
+                        self.pending_line = Some(line);
+                    }
+                    refusal::Refusal::Nothing => {}
+                }
+                return;
             }
             zl::Event::Window {
                 serial,
@@ -91,10 +110,26 @@ impl App {
                         ""
                     }
                 ));
+                if serial & drag::SERIAL_BIT != 0 {
+                    // The answer to an `at` of the drag, not to a press of the key.
+                    self.drag_answer(serial, Some(located), drag::NoneKind::Other);
+                    self.draw_drag();
+                    return;
+                }
                 self.flow.window(serial, located)
             }
             zl::Event::None { serial, reason } => {
                 info(format_args!("locate: none, reason {reason:?}"));
+                if serial & drag::SERIAL_BIT != 0 {
+                    let kind = match reason {
+                        WEnum::Value(zl::NoneReason::Locked) => drag::NoneKind::Locked,
+                        WEnum::Value(zl::NoneReason::NotPhysical) => drag::NoneKind::NotPhysical,
+                        _ => drag::NoneKind::Other,
+                    };
+                    self.drag_answer(serial, None, kind);
+                    self.draw_drag();
+                    return;
+                }
                 self.flow.none(serial)
             }
             zl::Event::Picture {
@@ -146,37 +181,78 @@ impl App {
                     info(format_args!("locate: line shown: {line}"));
                     self.open_line(line)
                 }
-                Step::Bubble(located, picture) => self.open_bubble(located, picture),
+                Step::Bubble(located, picture, gesture) => {
+                    self.open_bubble(located, picture, gesture)
+                }
             }
         }
         let _ = self.conn.flush();
     }
 
+    /// Show a line now: the one way a line is opened from anywhere (a refusal, a landing, a step).
+    pub(crate) fn show_line(&mut self, line: &str) {
+        self.open_line(line);
+        let _ = self.conn.flush();
+    }
+
+    /// Close the grey line, and say why (a fixed reason, never its text).
+    pub(crate) fn close_line(&mut self, why: &str) {
+        if self.line.take().is_some() {
+            self.line_gen += 1;
+            info(format_args!("line: closed, {why}"));
+        }
+    }
+
+    /// Draw the line again after its first frame, so a first frame committed before its text and
+    /// size were settled cannot be what stays on screen.
+    pub(crate) fn redraw_line(&mut self, generation: u64) {
+        if self.line_gen != generation {
+            return;
+        }
+        if let Some(p) = self.line.as_mut() {
+            p.draw(&self.shm, &self.qh);
+            info(format_args!("line: redrawn after its first frame"));
+            let _ = self.conn.flush();
+        }
+    }
+
     /// The grey line, bottom-right above the seed, for three seconds.
     pub(crate) fn open_line(&mut self, line: &str) {
-        self.line_view.set_line(line.into());
+        // One line at a time: an earlier one is closed first, and its timer no longer counts.
+        self.close_line("replaced by a new line");
+        // Sized to its text; one that would not fit in two rows is cut to what does.
+        let (line, size) = match panel::line_size_for(line) {
+            Some(size) => (line.to_string(), size),
+            None => {
+                let cut: String = line.chars().take(56).collect();
+                let size = panel::line_size_for(&cut).unwrap_or(LINE);
+                (cut, size)
+            }
+        };
+        self.line_view.set_line(line.as_str().into());
         let panel = Panel::new(
             &self.compositor,
             &self.layer_shell,
             &self.qh,
             self.windows[1].clone(),
             None,
-            &panel::line_placement(LINE, SEED),
+            &panel::line_placement(size, SEED),
         );
         self.line = Some(panel);
         self.line_gen += 1;
         let generation = self.line_gen;
+        info(format_args!("line: opened"));
         let _ = self
             .loop_handle
             .insert_source(Timer::from_duration(LINE_FOR), move |_, _, app| {
                 if app.line_gen == generation {
-                    app.line = None;
+                    app.close_line("its time was up");
                 }
                 TimeoutAction::Drop
             });
     }
 
-    fn open_bubble(&mut self, located: Located, picture: Picture) {
+    fn open_bubble(&mut self, located: Located, picture: Picture, gesture: flow::Gesture) {
         let (output, origin, size) = match self.output_at(
             located.x + located.width as i32 / 2,
             located.y + located.height as i32 / 2,
@@ -210,15 +286,24 @@ impl App {
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = Some(Bubble {
             panel,
+            name: names::window_label(&located),
             located,
             picture: Some(picture),
-            typed: String::new(),
+            gesture,
             answer: String::new(),
             note: FIRST_NOTE.into(),
             busy: false,
             sees: flow::Sees::Title,
             chips,
         });
+        // The input takes the keys from the first one: the window is active, no modifier is held.
+        let win = self.bubble_view.window();
+        for ev in keys::release_modifiers() {
+            win.dispatch_event(ev);
+        }
+        win.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        self.bubble_view.invoke_clear_input();
+        self.bubble_view.invoke_focus_input();
         self.refresh_bubble();
         self.arm_idle();
     }
@@ -263,6 +348,8 @@ impl App {
         self.disarm_idle();
         self.wanted.fetch_add(1, Ordering::SeqCst);
         self.bubble = None;
+        // The words typed die with the bubble: the next one starts empty.
+        self.bubble_view.invoke_clear_input();
     }
 
     /// Set the bubble's view from its state and draw it.
@@ -271,15 +358,14 @@ impl App {
             return;
         };
         let v = &self.bubble_view;
-        v.set_scope(flow::scope_line(&flow::app_name(&b.located.app), b.sees).into());
+        v.set_scope(flow::scope_line(&b.name, b.sees).into());
         v.set_suggestions(ModelRc::new(VecModel::from(
             b.chips
                 .iter()
                 .map(|c| (*c).into())
                 .collect::<Vec<slint::SharedString>>(),
         )));
-        v.set_typed(b.typed.clone().into());
-        v.set_answer(b.answer.clone().into());
+        v.set_answer(markdown::plain(&b.answer).into());
         v.set_note(b.note.clone().into());
         v.set_busy(b.busy);
         if b.panel.size.is_some() {
@@ -289,7 +375,7 @@ impl App {
 
     /// Ask the shell, as the person typed or chose. One ask at a time: a new one makes the old stale.
     pub(crate) fn submit(&mut self, question: String) {
-        let question = question.trim().to_string();
+        let question = ask::clip(question.trim());
         let Some(b) = self.bubble.as_mut().filter(|_| !question.is_empty()) else {
             return;
         };
@@ -308,7 +394,6 @@ impl App {
             return;
         };
         let generation = self.wanted.fetch_add(1, Ordering::SeqCst) + 1;
-        b.typed.clear();
         b.answer.clear();
         b.note.clear();
         b.busy = true;
@@ -320,11 +405,13 @@ impl App {
                 app: b.located.app.clone(),
                 title: b.located.title.clone(),
                 picture: b.picture.clone(),
+                gesture: b.gesture,
                 dir,
             },
             self.wanted.clone(),
             self.tx.clone(),
         );
+        self.bubble_view.invoke_clear_input();
         self.refresh_bubble();
         self.touch();
     }
@@ -359,14 +446,8 @@ impl App {
             };
             match ev {
                 Ui::Close => self.close_bubble(),
-                Ui::Submit => {
-                    let q = self
-                        .bubble
-                        .as_ref()
-                        .map(|b| b.typed.clone())
-                        .unwrap_or_default();
-                    self.submit(q);
-                }
+                // The words the input held when Enter was pressed.
+                Ui::Submit(question) => self.submit(question),
                 Ui::Chip(i) => {
                     if let Some(chip) = self.bubble.as_ref().and_then(|b| b.chips.get(i).copied()) {
                         self.submit(chip.to_string());
@@ -376,39 +457,50 @@ impl App {
         }
     }
 
-    pub(crate) fn key(&mut self, event: &KeyEvent) {
-        if self.bubble.is_none() {
+    /// A key for the bubble's input: Escape closes it, and everything else goes into Slint's
+    /// window, which edits the real input and calls `submit` on Enter.
+    pub(crate) fn key(&mut self, event: &KeyEvent, phase: keys::Phase) {
+        if self.drag_key(event) || self.bubble.is_none() {
             return;
         }
         self.touch();
-        let Some(b) = self.bubble.as_mut() else {
-            return;
-        };
-        match event.keysym {
-            Keysym::Escape => {
+        if event.keysym == Keysym::Escape {
+            if phase == keys::Phase::Press {
                 self.close_bubble();
-                return;
             }
-            Keysym::Return | Keysym::KP_Enter => {
-                let q = b.typed.clone();
-                self.submit(q);
-                return;
-            }
-            Keysym::BackSpace => {
-                b.typed.pop();
-            }
-            _ => {
-                if let Some(text) = &event.utf8 {
-                    ask::type_into(&mut b.typed, text);
-                }
-            }
+            return;
         }
+        // Enter is a press, not a repeat: held down it would ask again.
+        if phase == keys::Phase::Repeat && matches!(event.keysym, Keysym::Return | Keysym::KP_Enter)
+        {
+            return;
+        }
+        let typed = self.bubble_view.get_draft().chars().count();
+        if keys::dropped_at_cap(
+            phase,
+            event.keysym,
+            event.utf8.as_deref(),
+            self.mods,
+            typed,
+            ask::MOST_TYPED,
+        ) {
+            return;
+        }
+        let win = self.bubble_view.window();
+        for ev in keys::events(phase, event.keysym, event.utf8.as_deref(), self.mods) {
+            win.dispatch_event(ev);
+        }
+        self.drain_ui();
         self.refresh_bubble();
     }
 
     pub(crate) fn pointer_event(&mut self, event: &PointerEvent) {
         // Linux's BTN_LEFT: the only button that presses anything here.
         const LEFT: u32 = 0x110;
+        // The seed and the drag's overlay are the drag's; the bubble is the bubble's.
+        if self.drag_pointer(event) {
+            return;
+        }
         if !self
             .bubble
             .as_ref()
@@ -435,43 +527,21 @@ impl App {
                 position,
                 button: PointerEventButton::Left,
             },
+            PointerEventKind::Axis { vertical, .. } => WindowEvent::PointerScrolled {
+                position,
+                delta_x: 0.0,
+                // Wayland counts down as positive; Slint counts the content moving down.
+                delta_y: -(vertical.absolute as f32),
+            },
             _ => return,
         };
         b.panel.window.dispatch_event(ev);
     }
 }
 
-/// A picture the compositor sent: a sealed memory file of `stride * height` bytes. Read and
-/// closed here; `None` for a size the protocol would never send or a short file.
-fn read_picture(fd: std::os::fd::OwnedFd, width: u32, height: u32, stride: u32) -> Option<Picture> {
-    use std::io::Read;
-    if width == 0
-        || height == 0
-        || width > PICTURE_MOST
-        || height > PICTURE_MOST
-        || stride < width.checked_mul(4)?
-        || stride > PICTURE_MOST * 4
-    {
-        return None;
-    }
-    let size = (stride as usize).checked_mul(height as usize)?;
-    let mut bytes = Vec::with_capacity(size);
-    std::fs::File::from(fd)
-        .take(size as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() == size).then_some(Picture {
-        width,
-        height,
-        stride,
-        bytes,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Seek, Write};
 
     #[test]
     fn idle_runs_out_after_idle_for_without_input() {
@@ -529,46 +599,5 @@ mod tests {
         assert!(seen >= 7, "the whole source directory was read");
         let src = include_str!("app.rs");
         assert!(src.contains("KeyboardInteractivity::OnDemand"));
-    }
-    use std::os::fd::OwnedFd;
-
-    fn file_with(len: usize) -> OwnedFd {
-        let mut f = tempfile_in_tmp();
-        f.write_all(&vec![7u8; len]).unwrap();
-        f.rewind().unwrap();
-        f.into()
-    }
-
-    fn tempfile_in_tmp() -> std::fs::File {
-        let path = std::env::temp_dir().join(format!(
-            "yantrik-y-pic-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .unwrap();
-        std::fs::remove_file(&path).unwrap();
-        f
-    }
-
-    #[test]
-    fn a_picture_is_read_at_its_size_and_a_wrong_one_is_refused() {
-        let p = read_picture(file_with(2 * 2 * 4), 2, 2, 8).unwrap();
-        assert_eq!((p.width, p.height, p.bytes.len()), (2, 2, 16));
-        assert!(read_picture(file_with(8), 2, 2, 8).is_none(), "short file");
-        assert!(read_picture(file_with(16), 0, 2, 8).is_none());
-        assert!(
-            read_picture(file_with(16), 2, 2, 4).is_none(),
-            "stride under a row"
-        );
-        assert!(
-            read_picture(file_with(16), 4096, 2, 16384).is_none(),
-            "larger than the protocol allows"
-        );
     }
 }

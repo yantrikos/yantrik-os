@@ -22,6 +22,24 @@ pub struct Located {
     pub private: bool,
 }
 
+/// How the person asked: the audit line says which.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gesture {
+    #[default]
+    SuperY,
+    Drag,
+}
+
+impl Gesture {
+    /// What the shell is told (and writes in its audit line).
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            Gesture::SuperY => "Super+Y",
+            Gesture::Drag => "drag",
+        }
+    }
+}
+
 /// What the client does next. `main` carries these out; nothing here touches a connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -33,8 +51,8 @@ pub enum Step {
     Refuse(&'static str),
     /// Say that nothing could be shown, and why, in a line.
     Nothing(&'static str),
-    /// The picture is in: open the bubble over this window.
-    Bubble(Located, Picture),
+    /// The picture is in: open the bubble over this window, asked by this gesture.
+    Bubble(Located, Picture, Gesture),
 }
 
 /// A picture the compositor sent: premultiplied ARGB8888, as the protocol gives it.
@@ -66,6 +84,7 @@ enum Phase {
 pub struct Flow {
     phase: Phase,
     serial: u32,
+    gesture: Gesture,
 }
 
 impl Flow {
@@ -73,6 +92,7 @@ impl Flow {
     /// client refuses everything and asks the compositor for nothing.
     pub fn armed(&mut self, private_mode: bool) -> Vec<Step> {
         self.phase = Phase::Idle;
+        self.gesture = Gesture::SuperY;
         if private_mode {
             return vec![Step::Refuse(PRIVATE_MODE_LINE)];
         }
@@ -86,6 +106,28 @@ impl Flow {
         if !matches!(self.phase, Phase::Asked(s) if s == serial) {
             return vec![];
         }
+        self.begin_capture(w)
+    }
+
+    /// The person let go of the Y over this window. From here on it is the path Super+Y takes:
+    /// `Capture`, then the picture, then `Bubble`. The compositor answers the capture of an `at`
+    /// window only after the release, which is now.
+    pub fn dropped(&mut self, w: Located, private_mode: bool) -> Vec<Step> {
+        self.phase = Phase::Idle;
+        self.gesture = Gesture::Drag;
+        if private_mode {
+            return vec![Step::Refuse(PRIVATE_MODE_LINE)];
+        }
+        self.begin_capture(w)
+    }
+
+    /// A drag began (or ended without a drop): whatever a press was waiting for is stale.
+    pub fn reset(&mut self) {
+        self.phase = Phase::Idle;
+    }
+
+    /// The one place a located window becomes a capture, for either gesture.
+    fn begin_capture(&mut self, w: Located) -> Vec<Step> {
         // The desktop shell has no app id: a window that cannot say what it is is held back too.
         if w.private || w.app.is_empty() {
             // Named, never titled, never pictured: the compositor would refuse the capture, and
@@ -110,7 +152,7 @@ impl Flow {
     /// The picture arrived.
     pub fn picture(&mut self, id: u32, picture: Picture) -> Vec<Step> {
         match std::mem::take(&mut self.phase) {
-            Phase::Capturing(w) if w.id == id => vec![Step::Bubble(w, picture)],
+            Phase::Capturing(w) if w.id == id => vec![Step::Bubble(w, picture, self.gesture)],
             other => {
                 self.phase = other;
                 vec![]
@@ -127,6 +169,7 @@ impl Flow {
                 CaptureFailure::Locked => "The screen is locked.",
                 CaptureFailure::Throttled => "Too many looks at once. Try again in a moment.",
                 CaptureFailure::Gone => "That window went away.",
+                CaptureFailure::StillDragging => "Let go of the Y first, then I'll look.",
                 CaptureFailure::Other => "I couldn't look at that window.",
             })],
             other => {
@@ -159,6 +202,8 @@ pub enum CaptureFailure {
     Locked,
     Throttled,
     Gone,
+    /// An `at` window asked for while the button was still held.
+    StillDragging,
     Other,
 }
 
@@ -168,6 +213,7 @@ impl CaptureFailure {
             5 => CaptureFailure::Private,
             2 => CaptureFailure::Locked,
             3 => CaptureFailure::Throttled,
+            6 => CaptureFailure::StillDragging,
             1 => CaptureFailure::Gone,
             _ => CaptureFailure::Other,
         }
@@ -251,6 +297,21 @@ pub fn scope_line(app_name: &str, sees: Sees) -> String {
     }
 }
 
+/// What a window is called in a label: its title when it has one, else its app's name.
+pub fn window_name(w: &Located) -> String {
+    let title = w.title.trim();
+    if title.is_empty() {
+        app_name(&w.app)
+    } else {
+        // One line: a long title is cut at a character boundary.
+        let mut t: String = title.chars().take(40).collect();
+        if title.chars().count() > 40 {
+            t.push('…');
+        }
+        t
+    }
+}
+
 /// A name a person reads for an app id: `org.yantrik.Editor` → `Editor`, `foot` → `Foot`. An
 /// empty id is "this window".
 pub fn app_name(app: &str) -> String {
@@ -316,9 +377,65 @@ mod tests {
         assert_eq!(f.window(1, win(7, false)), vec![Step::Capture(7)]);
         assert_eq!(
             f.picture(7, pic()),
-            vec![Step::Bubble(win(7, false), pic())]
+            vec![Step::Bubble(win(7, false), pic(), Gesture::SuperY)]
         );
         assert!(!f.busy());
+    }
+
+    /// Both gestures end in the same steps: a drop is `Capture`, then `Bubble`, as Super+Y is,
+    /// and only the gesture the audit line names differs.
+    #[test]
+    fn a_drop_takes_the_same_path_as_super_y() {
+        let mut keyed = Flow::default();
+        keyed.armed(false);
+        let by_key = keyed.window(1, win(7, false));
+        let mut dragged = Flow::default();
+        let by_drag = dragged.dropped(win(7, false), false);
+        assert_eq!(by_key, by_drag, "the same capture step");
+        assert_eq!(
+            dragged.picture(7, pic()),
+            vec![Step::Bubble(win(7, false), pic(), Gesture::Drag)]
+        );
+        assert_eq!(Gesture::Drag.as_arg(), "drag");
+        assert_eq!(Gesture::SuperY.as_arg(), "Super+Y");
+        // The next press of the key is Super+Y again.
+        dragged.armed(false);
+        dragged.window(1, win(7, false));
+        assert_eq!(
+            dragged.picture(7, pic())[0],
+            Step::Bubble(win(7, false), pic(), Gesture::SuperY)
+        );
+    }
+
+    #[test]
+    fn a_drop_on_a_private_window_or_in_private_mode_captures_nothing() {
+        let mut f = Flow::default();
+        assert_eq!(
+            f.dropped(win(7, true), false),
+            vec![Step::Refuse(PRIVATE_LINE)]
+        );
+        assert!(f.picture(7, pic()).is_empty());
+        assert_eq!(
+            f.dropped(win(7, false), true),
+            vec![Step::Refuse(PRIVATE_MODE_LINE)]
+        );
+        assert!(!f.busy());
+        // The compositor's own answer while the button is still held is a line, not a bubble.
+        f.dropped(win(7, false), false);
+        assert_eq!(
+            f.capture_failed(7, CaptureFailure::from_code(6)),
+            vec![Step::Refuse("Let go of the Y first, then I'll look.")]
+        );
+    }
+
+    #[test]
+    fn a_label_is_the_title_else_the_app() {
+        let mut w = win(1, false);
+        assert_eq!(window_name(&w), "notes.md");
+        w.title = "  ".into();
+        assert_eq!(window_name(&w), "Editor");
+        w.title = "x".repeat(60);
+        assert_eq!(window_name(&w).chars().count(), 41);
     }
 
     #[test]

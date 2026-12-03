@@ -29,13 +29,14 @@ pub enum Msg {
     Failed(u64, String),
 }
 
-/// Add typed text to `line`: printable characters only, up to [`MOST_TYPED`].
-pub fn type_into(line: &mut String, text: &str) {
-    for c in text.chars().filter(|c| !c.is_control()) {
-        if line.chars().count() < MOST_TYPED {
-            line.push(c);
-        }
-    }
+/// The question as it is asked: at most [`MOST_TYPED`] characters, and its line breaks (Shift+Enter)
+/// made spaces.
+pub fn clip(text: &str) -> String {
+    text.chars()
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .take(MOST_TYPED)
+        .collect()
 }
 
 /// Whether an ask may start now. Private mode ends it: nothing about a window is sent while the
@@ -55,6 +56,8 @@ pub struct Ask {
     pub app: String,
     pub title: String,
     pub picture: Option<Picture>,
+    /// How it was asked; the shell writes it in its audit line.
+    pub gesture: crate::flow::Gesture,
     pub dir: PathBuf,
 }
 
@@ -84,6 +87,7 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
             &ask.app,
             &ask.title,
             written.as_ref().map(|(p, h)| (p.as_path(), h.as_str())),
+            ask.gesture,
         ) {
             Ok((turn, sees)) => {
                 let _ = tx.send(Msg::Sees(generation, sees));
@@ -147,11 +151,9 @@ mod tests {
     }
 
     #[test]
-    fn typing_keeps_printable_text_within_the_limit() {
-        let mut line = String::new();
-        type_into(&mut line, "why\u{1b}\n this?");
-        assert_eq!(line, "why this?");
-        type_into(&mut line, &"x".repeat(1000));
-        assert_eq!(line.chars().count(), MOST_TYPED);
+    fn a_question_turns_its_lines_to_spaces_and_stays_within_the_limit() {
+        assert_eq!(clip("why\u{1b}\n this?"), "why  this?");
+        assert_eq!(clip("a\nb"), "a b");
+        assert_eq!(clip(&"x".repeat(1000)).chars().count(), MOST_TYPED);
     }
 }
