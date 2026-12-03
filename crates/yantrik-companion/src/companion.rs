@@ -591,7 +591,7 @@ pub struct CompanionService {
     pub(crate) native_core_tools: Vec<serde_json::Value>,
 
     // Extra tool names added by Skill Store (always included in per-query selection).
-    skill_extra_tools: Vec<String>,
+    pub(crate) skill_extra_tools: Vec<String>,
 
     // Whether to use native OpenAI tool calling format (API backend with --jinja).
     pub(crate) use_native_tools: bool,
@@ -3166,7 +3166,7 @@ impl CompanionService {
                 self.note_llm_reachable();
                 // Calls a native-tool model wrote as text run as native ones (VM 542, 16 Oct 2026).
                 // Only when the reply is those calls alone and each is one this turn offered.
-                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, &self.skill_extra_tools);
+                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, if closed { &[][..] } else { &self.skill_extra_tools[..] });
                 if self.use_native_tools {
                     tool_markup::adopt_text_calls(&mut r, Some(&streamed_text).filter(|t| !t.is_empty()).map(String::as_str), &gate);
                 }
@@ -3206,7 +3206,7 @@ impl CompanionService {
                 } else {
                     tool_markup::calls_in(full_text, &gate)
                 };
-
+                let tool_calls = if closed { Vec::new() } else { tool_calls }; // a closed turn runs no call: a gate apart from `mark_closed`
                 if !tool_calls.is_empty() {
                     tracing::info!(
                         count = tool_calls.len(),
@@ -3217,9 +3217,9 @@ impl CompanionService {
                 }
                 // A native call that could not be read is not an answer either: the follow-up
                 // rounds below tell the model so and ask again.
-                let unread = tool_calls.is_empty() && r.is_unread_tool_call();
+                let unread = !closed && tool_calls.is_empty() && r.is_unread_tool_call();
                 if tool_calls.is_empty() && !unread {
-                    response_text = if !streamed_text.is_empty() {
+                    response_text = if closed { tool_markup::text_outside(full_text) } else if !streamed_text.is_empty() {
                         streamed_text.clone()
                     } else {
                         r.text
@@ -3297,7 +3297,7 @@ impl CompanionService {
                         match self.llm.chat(&messages, &gen_config, tools_param) {
                             Ok(mut r2) => {
                                 self.note_llm_reachable();
-                                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, &self.skill_extra_tools);
+                                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, if closed { &[][..] } else { &self.skill_extra_tools[..] });
                                 if self.use_native_tools {
                                     tool_markup::adopt_text_calls(&mut r2, None, &gate);
                                 }

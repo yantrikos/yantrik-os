@@ -474,4 +474,16 @@ fn the_audit_line_has_the_window_pid_and_whether_it_matched() {
     assert_eq!(args["pid_matched"], false);
     assert!(args["surface"].is_null());
     assert!(!outcome.contains("state was given"));
+    assert!(args["refused"].is_null());
+    let (args, _) = audit_record(
+        "foot",
+        "t",
+        "drag",
+        5,
+        None,
+        &Reading::Refused("program"),
+        9,
+    );
+    assert_eq!(args["refused"], "program");
+    assert_eq!(args["pid_matched"], false);
 }

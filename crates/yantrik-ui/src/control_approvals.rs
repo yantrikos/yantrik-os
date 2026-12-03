@@ -1083,18 +1083,17 @@ fn target_line(args: &serde_json::Value, naming: &Naming) -> String {
 /// name"): it is what the person is looking at, and it is the one an act would reach. A socket
 /// file nobody listens on is a closed window, not an answer.
 pub(crate) fn surface_address(dir: &std::path::Path, surface: &str) -> Option<String> {
+    surface_address_by(dir, surface, std::time::Instant::now() + std::time::Duration::from_millis(500))
+}
+
+/// [`surface_address`], each probe over by `deadline` (and by 500 ms each, whichever is first).
+pub(crate) fn surface_address_by(dir: &std::path::Path, surface: &str, deadline: std::time::Instant) -> Option<String> {
     [format!("app-{surface}.sock"), format!("{surface}.sock")]
         .into_iter()
         .map(|name| dir.join(name))
         .find(|path| {
-            #[cfg(unix)]
-            {
-                path.to_str().is_some_and(|p| crate::ask_window_reading::connect_by(p, std::time::Instant::now() + std::time::Duration::from_millis(500)).is_ok())
-            }
-            #[cfg(not(unix))]
-            {
-                path.exists()
-            }
+            let by = deadline.min(std::time::Instant::now() + std::time::Duration::from_millis(500));
+            path.to_str().is_some_and(|p| crate::ask_window_reading::connect_by(p, by).is_ok())
         })
         .map(|path| path.to_string_lossy().into_owned())
 }

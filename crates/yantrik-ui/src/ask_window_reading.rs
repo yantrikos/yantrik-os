@@ -16,7 +16,8 @@
 //! at ask, possibly minutes apart), so a pid reused in between (pid_max wraps) could have the
 //! window of a dead program answered with the state of a live app that took its number; the
 //! answer goes to the person only and the app is not private, so nothing is gained. No pidfd
-//! comparison is made here. And the person's own other programs are not a boundary (#154).
+//! comparison is made here. And the person's own other programs are not a boundary (#154): the
+//! program check stops a stray program, not code running as the person (namespaces, preload, ptrace).
 //!
 //! Live eyesight (#1256: `a11y.now` from #1257, the text reader from #1258) is a later source for
 //! windows without a surface. It slots into [`read_window`], between the two above.
@@ -48,6 +49,9 @@ pub(crate) enum Reading {
     },
     /// The title only.
     TitleOnly,
+    /// The title only, because the process on the app's surface was refused as the window's own:
+    /// `"pid"`, `"user"` or `"program"` (what the audit line says).
+    Refused(&'static str),
 }
 
 impl Reading {
@@ -55,7 +59,7 @@ impl Reading {
     pub(crate) fn sees(&self) -> &'static str {
         match self {
             Reading::Surface { .. } => "state",
-            Reading::TitleOnly => "title",
+            Reading::TitleOnly | Reading::Refused(_) => "title",
         }
     }
 }
@@ -72,6 +76,21 @@ pub(crate) fn read_window(
     from_surface(app, pid, describe).unwrap_or(Reading::TitleOnly)
 }
 
+const NOT_THE_WINDOWS_PID: &str = "the window is not the app it says it is";
+const PEER_UNKNOWN: &str = "the app on the surface could not be identified";
+const NOT_THIS_USER: &str = "the app on the surface is not run by this user";
+const NOT_ITS_PROGRAM: &str = "the app on the surface is not the app's own program";
+
+/// Which check refused a describe, from its error, or `None` for any other failure.
+fn refusal_of(error: &str) -> Option<&'static str> {
+    match error {
+        NOT_THE_WINDOWS_PID | PEER_UNKNOWN => Some("pid"),
+        NOT_THIS_USER => Some("user"),
+        NOT_ITS_PROGRAM => Some("program"),
+        _ => None,
+    }
+}
+
 fn from_surface(
     app: &str,
     pid: i32,
@@ -83,8 +102,10 @@ fn from_surface(
     if closed_to_reading(&surface, app) || pid <= 0 {
         return None;
     }
-    let reply = describe(&surface, pid).ok()?;
-    shape(&surface, &reply)
+    match describe(&surface, pid) {
+        Ok(reply) => shape(&surface, &reply),
+        Err(e) => refusal_of(&e).map(Reading::Refused),
+    }
 }
 
 /// Where the installed compositor's own `rc.xml` is (root's; the session starts labwc with `-C`).
@@ -94,9 +115,15 @@ const INSTALLED_RC: &str = "/etc/yantrik/labwc/rc.xml";
 /// list) and the installed `rc.xml` when it can be read, so an entry an administrator added to the
 /// installed file is closed here too. Empty when the compiled list is, and then everything is closed.
 pub(crate) fn private_apps() -> Vec<String> {
+    private_apps_in(std::path::Path::new(INSTALLED_RC))
+}
+
+/// [`private_apps`], the installed `rc.xml` being the file at `path` (read through 256 KiB; a
+/// file that is missing or unreadable leaves the compiled list alone).
+pub(crate) fn private_apps_in(path: &std::path::Path) -> Vec<String> {
     use std::io::Read as _;
     let mut installed = String::new();
-    if let Ok(file) = std::fs::File::open(INSTALLED_RC) {
+    if let Ok(file) = std::fs::File::open(path) {
         let _ = file.take(256 * 1024).read_to_string(&mut installed);
     }
     union_of(
@@ -205,8 +232,8 @@ pub(crate) fn is_the_windows_own(
 ) -> Result<(), String> {
     match peer {
         Some(p) if window_pid > 0 && p.pid == window_pid => Ok(()),
-        Some(_) => Err("the window is not the app it says it is".into()),
-        None => Err("the app on the surface could not be identified".into()),
+        Some(_) => Err(NOT_THE_WINDOWS_PID.into()),
+        None => Err(PEER_UNKNOWN.into()),
     }
 }
 
@@ -237,6 +264,12 @@ impl Slots {
             taken: AtomicUsize::new(0),
             most,
         }
+    }
+
+    /// How many are held now.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> usize {
+        self.taken.load(Ordering::Acquire)
     }
 
     fn take(&'static self) -> Option<Slot> {
@@ -407,7 +440,7 @@ pub(crate) fn describe_live(
     pid: i32,
     deadline: Instant,
 ) -> Result<serde_json::Value, String> {
-    let address = crate::control_approvals::surface_address(dir, surface)
+    let address = crate::control_approvals::surface_address_by(dir, surface, deadline)
         .ok_or("the app is not answering")?;
     describe_at(&address, pid, deadline, &|peer_pid| {
         yantrik_ipc_transport::owner::exe_of(peer_pid)
@@ -429,10 +462,10 @@ pub(crate) fn describe_at(
     let peer = yantrik_ipc_transport::owner::peer_of(&stream);
     is_the_windows_own(peer, pid)?;
     if !yantrik_ipc_transport::owner::same_user(peer) {
-        return Err("the app on the surface is not run by this user".into());
+        return Err(NOT_THIS_USER.into());
     }
     if !program_ok(pid) {
-        return Err("the app on the surface is not the app's own program".into());
+        return Err(NOT_ITS_PROGRAM.into());
     }
     let request = yantrik_ipc_transport::RpcRequest::new("app.describe", serde_json::json!({}), 1);
     let left = deadline.saturating_duration_since(Instant::now());

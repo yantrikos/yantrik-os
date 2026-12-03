@@ -95,7 +95,7 @@ pub(crate) fn nonce() -> Result<String, String> {
             return Ok(bytes.iter().map(|b| format!("{b:02x}")).collect());
         }
     }
-    Err("the system gave no randomness for this turn's marks".into())
+    Err("Y could not start this question safely. Try again in a moment.".into())
 }
 
 /// The words the turn is given. The window's own words are data, fenced and said to be: the marks
@@ -317,7 +317,11 @@ pub(crate) fn audit_record(
 ) -> (serde_json::Value, String) {
     let (surface, state_bytes) = match reading {
         Reading::Surface { surface, state, .. } => (Some(surface.as_str()), Some(state.len())),
-        Reading::TitleOnly => (None, None),
+        Reading::TitleOnly | Reading::Refused(_) => (None, None),
+    };
+    let refused = match reading {
+        Reading::Refused(by) => Some(*by),
+        _ => None,
     };
     let args = serde_json::json!({
         "app": app,
@@ -331,6 +335,8 @@ pub(crate) fn audit_record(
         "window_pid": window_pid,
         // State is read only from a process that is the window's own client, so a state read is a match.
         "pid_matched": surface.is_some(),
+        // Which check turned the state away, when one did: "pid", "program" or "user".
+        "refused": refused,
         "question_chars": question_chars,
     });
     let mut outcome = match picture {
@@ -416,6 +422,8 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         plain(args["app"].as_str().unwrap_or(""), MOST_APP),
         plain(args["title"].as_str().unwrap_or(""), MOST_TITLE),
     );
+    // Before the picture is taken: a refusal here leaves nothing behind.
+    let marks = nonce()?;
     let given = args["picture"].as_str().unwrap_or("").trim();
     let picture = if given.is_empty() {
         None
@@ -429,7 +437,6 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         .as_i64()
         .and_then(|p| i32::try_from(p).ok())
         .unwrap_or(0);
-    let marks = nonce()?;
     let reading = read_window_live(&app, window_pid);
     let pid = yantrik_app_runtime::control::caller()
         .map(|c| c.pid)

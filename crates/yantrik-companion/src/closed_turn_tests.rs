@@ -21,6 +21,8 @@ const SENTINEL: &str = "closed-turn-sentinel";
 struct Offered {
     native: Vec<usize>,
     in_text: Vec<bool>,
+    /// Whether the turn's taint refuses an allowed `Safe` tool at the time of each call.
+    refuses_calc: Vec<bool>,
 }
 
 /// Records the tools of each call, and on its first call of a turn asks for `recall`.
@@ -28,12 +30,16 @@ struct Scripted {
     seen: Arc<Mutex<Offered>>,
     needle: String,
     calls: Mutex<usize>,
+    /// The tool the first reply asks for.
+    tool: &'static str,
 }
 
 impl Scripted {
     fn record(&self, messages: &[ChatMessage], tools: Option<&[serde_json::Value]>) {
         if let Ok(mut seen) = self.seen.lock() {
             seen.native.push(tools.map_or(0, <[_]>::len));
+            seen.refuses_calc
+                .push(yantrik_companion_core::taint::check("probe_calc", "calculator").is_err());
             seen.in_text
                 .push(messages.iter().any(|m| m.content.contains(&self.needle)));
         }
@@ -63,14 +69,14 @@ impl Scripted {
         if first {
             let arguments = format!(r#"{{"query":"{SENTINEL}"}}"#);
             r.tool_calls = vec![ToolCall {
-                name: "recall".into(),
+                name: self.tool.into(),
                 arguments: serde_json::from_str(&arguments).unwrap_or_default(),
             }];
             r.api_tool_calls = vec![ApiToolCall {
                 id: "call_1".into(),
                 call_type: "function".into(),
                 function: ApiToolCallFunction {
-                    name: "recall".into(),
+                    name: self.tool.into(),
                     arguments,
                 },
             }];
@@ -119,6 +125,14 @@ impl Embedder for Same {
 }
 
 fn companion(native: bool, router: bool) -> (CompanionService, Arc<Mutex<Offered>>) {
+    asking_for("recall", native, router)
+}
+
+fn asking_for(
+    tool: &'static str,
+    native: bool,
+    router: bool,
+) -> (CompanionService, Arc<Mutex<Offered>>) {
     let db = YantrikDB::new(":memory:", 64).expect("in-memory database");
     let mut config = CompanionConfig::default();
     config.tools.enabled = true;
@@ -136,6 +150,7 @@ fn companion(native: bool, router: bool) -> (CompanionService, Arc<Mutex<Offered
         seen: seen.clone(),
         needle,
         calls: Mutex::new(0),
+        tool,
     };
     let mut c = CompanionService::new(db, Arc::new(backend), config);
     c.use_native_tools = native;
@@ -253,4 +268,130 @@ fn the_router_is_not_consulted_in_a_closed_turn() {
         !closed_seen.lock().expect("lock").native.is_empty(),
         "the model was asked"
     );
+}
+
+/// A tool the outside rule allows (`calculator`, `Safe`) that no turn offers, counting its runs.
+struct ProbeCalc(Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::tools::Tool for ProbeCalc {
+    fn name(&self) -> &'static str {
+        "probe_calc"
+    }
+    fn permission(&self) -> crate::tools::PermissionLevel {
+        crate::tools::PermissionLevel::Safe
+    }
+    fn category(&self) -> &'static str {
+        "calculator"
+    }
+    fn definition(&self) -> serde_json::Value {
+        serde_json::json!({"type": "function", "function": {
+            "name": "probe_calc", "description": "probe",
+            "parameters": {"type": "object", "properties": {}}}})
+    }
+    fn execute(&self, _: &crate::tools::ToolContext, _: &serde_json::Value) -> String {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        "4".into()
+    }
+}
+
+fn probing() -> (
+    CompanionService,
+    Arc<Mutex<Offered>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let (mut c, seen) = asking_for("probe_calc", true, false);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    c.registry.register(Box::new(ProbeCalc(runs.clone())));
+    (c, seen, runs)
+}
+
+fn runs(n: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
+    n.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_tool_the_model_asks_for_unoffered_runs_in_an_open_outside_turn_but_not_a_closed_one() {
+    // Control: an outside turn that is not closed runs an allowed tool, offered or not.
+    let (mut open, _, open_runs) = probing();
+    open.set_turn_outside(true);
+    open.handle_message_streaming(QUESTION, |_| {});
+    assert_eq!(
+        runs(&open_runs),
+        1,
+        "control: the call runs in an open outside turn"
+    );
+    let (mut c, _, closed_runs) = probing();
+    let r = closed_turn(&mut c);
+    assert_eq!(runs(&closed_runs), 0, "a closed turn ran a tool");
+    // `mark_closed` and the dropped call each hold alone: nothing is even attempted.
+    assert!(
+        r.tool_calls_made.is_empty(),
+        "calls attempted: {:?}",
+        r.tool_calls_made
+    );
+}
+
+#[test]
+fn mark_closed_alone_stops_a_call_that_reaches_the_registry() {
+    // Run the registry the way the turn does after a call got through: only `mark_closed` stands.
+    let (c, _, n) = probing();
+    yantrik_companion_core::taint::begin_turn();
+    yantrik_companion_core::taint::mark_closed("test");
+    let ctx = crate::tools::ToolContext {
+        db: &c.db,
+        max_permission: crate::tools::PermissionLevel::Safe,
+        registry_metadata: None,
+        task_manager: None,
+        incognito: false,
+        agent_spawner: None,
+    };
+    let out = c
+        .registry
+        .execute(&ctx, "probe_calc", &serde_json::json!({}));
+    yantrik_companion_core::taint::begin_turn();
+    assert_eq!(runs(&n), 0, "ran: {out}");
+}
+
+#[test]
+fn skill_extras_are_not_offered_in_a_closed_turn() {
+    let (mut c, seen, n) = probing();
+    c.skill_extra_tools = vec!["probe_calc".into()];
+    closed_turn(&mut c);
+    assert!(
+        seen.lock().expect("lock").native.iter().all(|k| *k == 0),
+        "tools offered: {:?}",
+        seen.lock().expect("lock").native
+    );
+    assert_eq!(runs(&n), 0);
+    // Control: the same extras are offered in an open turn.
+    let (mut open, open_seen, _) = probing();
+    open.skill_extra_tools = vec!["probe_calc".into()];
+    open.handle_message_streaming(QUESTION, |_| {});
+    assert!(
+        open_seen
+            .lock()
+            .expect("lock")
+            .native
+            .iter()
+            .any(|k| *k > 0),
+        "control: extras are offered in an open turn"
+    );
+}
+
+#[test]
+fn a_closed_turn_is_marked_closed_whatever_else_holds() {
+    // The turn's own state, read while the model is being asked: `mark_closed` is what sets it.
+    let (mut c, seen, _) = probing();
+    closed_turn(&mut c);
+    let refused = seen.lock().expect("lock").refuses_calc.clone();
+    assert!(
+        !refused.is_empty() && refused.iter().all(|r| *r),
+        "refused: {refused:?}"
+    );
+    // Control: an open outside turn does not refuse an allowed tool.
+    let (mut open, open_seen, _) = probing();
+    open.set_turn_outside(true);
+    open.handle_message_streaming(QUESTION, |_| {});
+    let refused = open_seen.lock().expect("lock").refuses_calc.clone();
+    assert!(refused.iter().all(|r| !*r), "control refused: {refused:?}");
 }
