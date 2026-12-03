@@ -47,12 +47,17 @@ def check_r12f(g):
     wrong_polls, last_listings = [], None
     try:
         time.sleep(2)
+        # One answer is read for `complete` and for the dialog alike. Primed before the dialog
+        # opens, so the first wrong poll has a "before" too: a first call under the flood can
+        # itself take seconds.
+        last_listings = g.rpc.call("a11y.now")[0]["counts"]["model"]["listings"]
         g.tell("dialog", 0.0)
         opened = g.act_ms("dialog")
         end = time.time() + 8.5
         while time.time() < end:
             at = g.B.now_ms()
             a, _, _ = g.rpc.call("a11y.now")
+            answered = g.B.now_ms()
             polls += 1
             listings = a["counts"]["model"]["listings"]
             known = any("Confirm" in w["title"] for w in a["windows"])
@@ -60,7 +65,7 @@ def check_r12f(g):
                 known_at = g.B.now_ms() - opened
             if a["complete"] and not known:
                 wrong += 1
-                wrong_polls.append((at % 100000, last_listings, listings))
+                wrong_polls.append((at % 100000, answered % 100000, last_listings, listings))
             last_listings = listings
             time.sleep(0.01)
     finally:
@@ -82,7 +87,7 @@ def check_r12f(g):
         first = next((e for e in evs if "Confirm" in g.B.title(e)), None)
         around = [f"{e['kind']}@{e['at_ms'] % 100000}={e.get('complete')}" for e in evs if e["kind"] == "completeness_changed"]
         evidence = (
-            f"; WRONG POLLS (at_ms, listings before, listings after)={wrong_polls} completeness_changed events={around} "
+            f"; WRONG POLLS (asked_ms, answered_ms, listings before, listings after)={wrong_polls} completeness_changed events={around} "
             f"demo_reported_the_dialog_at_ms={opened % 100000} first_event_for_it={shape([first]) if first else 'none'}"
         )
     return ok, f"complete_true_while_the_dialog_was_not_in_the_model={wrong}/{polls} polls; dialog in the model {known_at} ms after it opened; told={shape([told]) if told else 'never'} now_p95_ms={p95} (the 390 ms answerer: SKIP, manual){evidence}"
