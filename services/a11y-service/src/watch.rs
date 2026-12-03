@@ -401,6 +401,14 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
     }
 
     fn take(&mut self, raw: Raw) {
+        let window = raw.is_window();
+        self.take_in(raw);
+        if window {
+            self.sight.window_signal_acted_on();
+        }
+    }
+
+    fn take_in(&mut self, raw: Raw) {
         let step = {
             let screen = self.sight.screen();
             plan(raw, &self.registry, &View { screen: &screen, named: &self.named })

@@ -122,6 +122,17 @@ impl Sight {
         Arc::clone(&self.meters.signals)
     }
 
+    /// Whether a window signal the reader has queued is not yet acted on. Whatever the model
+    /// says of being whole, it is not while one is (#1257 round 10, P3).
+    fn window_signals_waiting(&self) -> bool {
+        self.meters.signals.unlearned.load(Ordering::SeqCst) > 0
+    }
+
+    /// The watcher has acted on one window signal.
+    pub fn window_signal_acted_on(&self) {
+        let _ = self.meters.signals.unlearned.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    }
+
     /// Whether the reader dropped signals since this was last asked.
     pub fn take_overflow(&self) -> bool {
         self.meters.signals.overflowed.swap(false, Ordering::Relaxed)
@@ -169,7 +180,7 @@ impl Sight {
             // False: the watcher refused, skipped or was cut short on something since a listing
             // last heard everyone, and `incomplete` says what kinds. Look at the screen instead
             // (#1257 round 5, P3).
-            "complete": screen.completeness().0,
+            "complete": screen.completeness().0 && !self.window_signals_waiting(),
             "incomplete": screen.completeness().1,
             // None of these moves once per keystroke: a counter that did would say how much was
             // typed to anyone who read it twice.
@@ -188,6 +199,7 @@ impl Sight {
     pub fn since(&self, seq: u64, wait: Duration) -> serde_json::Value {
         let page = self.ring.since(seq, wait, MAX_PAGE);
         let (complete, incomplete) = self.screen().completeness();
+        let complete = complete && !self.window_signals_waiting();
         serde_json::json!({
             "events": page.items,
             "next_seq": page.next_seq,

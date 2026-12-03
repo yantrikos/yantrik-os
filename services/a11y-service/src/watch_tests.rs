@@ -512,3 +512,6 @@ fn a_window_that_deactivated_before_it_was_known_is_not_made_the_front() {
 
 #[path = "watch_complete_tests.rs"]
 mod complete;
+
+#[path = "watch_unlearned_tests.rs"]
+mod unlearned;

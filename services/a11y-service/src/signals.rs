@@ -51,6 +51,19 @@ pub enum Raw {
     RegistryRestarted,
 }
 
+impl Raw {
+    /// Whether this may tell of a window coming, going or changing hands. Until the watcher has
+    /// acted on every such signal the reader has queued, the model is not shown as whole
+    /// (#1257 round 10, P3).
+    pub fn is_window(&self) -> bool {
+        match self {
+            Raw::Created(_) | Raw::Activated(_) | Raw::Destroyed(_) | Raw::Vanished(_) | Raw::RegistryRestarted => true,
+            Raw::Children { source, .. } => is_root(&source.1),
+            _ => false,
+        }
+    }
+}
+
 /// What the reader counts, and the flag it raises when it had to drop.
 #[derive(Default)]
 pub struct Tally {
@@ -58,6 +71,9 @@ pub struct Tally {
     pub dropped: AtomicU64,
     /// Raised on a drop; the watcher lowers it when it has told the gap.
     pub overflowed: AtomicBool,
+    /// Window signals the reader has queued that the watcher has not yet acted on: learned,
+    /// kept for asking again, or dropped. While any is outstanding the model is not whole.
+    pub unlearned: AtomicU64,
 }
 
 /// The application root, and the registry's own root, live at this path on every connection.
@@ -191,9 +207,17 @@ pub fn read(messages: zbus::blocking::MessageIterator, raw: SyncSender<Raw>, tal
     for message in messages {
         let Ok(message) = message else { break };
         let Some(sorted) = parse(&message) else { continue };
+        // Counted before it is sent, so the watcher cannot act on it before it is counted.
+        let window = sorted.is_window();
+        if window {
+            tally.unlearned.fetch_add(1, Ordering::SeqCst);
+        }
         match raw.try_send(sorted) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
+                if window {
+                    tally.unlearned.fetch_sub(1, Ordering::SeqCst);
+                }
                 tally.dropped.fetch_add(1, Ordering::Relaxed);
                 tally.overflowed.store(true, Ordering::Relaxed);
             }
