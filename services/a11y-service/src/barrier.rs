@@ -71,10 +71,16 @@ impl Catching {
         }
     }
 
-    /// A message this thread has just yielded. Only the barrier's own return matters.
+    /// A message this thread has just yielded. Only the barrier's own return matters: from the
+    /// bus itself, whose name the bus stamps and no peer can claim, since a stranger can guess the
+    /// next serial and send a return of its own to end the mark in the middle of its flood.
     pub fn yielded(&mut self, message: &zbus::Message, tally: &Tally, ping: Ping<'_>) {
         let Some(pending) = self.pending else { return };
-        if message.message_type() != zbus::message::Type::MethodReturn || message.header().reply_serial() != Some(pending) {
+        let header = message.header();
+        if message.message_type() != zbus::message::Type::MethodReturn
+            || header.reply_serial() != Some(pending)
+            || header.sender().map(|s| s.as_str()) != Some(BUS)
+        {
             return;
         }
         self.pending = None;

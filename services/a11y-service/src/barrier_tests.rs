@@ -21,9 +21,13 @@ fn call() -> zbus::Message {
     zbus::Message::method_call("/org/freedesktop/DBus", "Ping").and_then(|b| b.build(&())).expect("a call")
 }
 
-/// The return to `call`.
+/// The return to `call`, from the bus.
 fn returned(call: &zbus::Message) -> zbus::Message {
-    zbus::Message::method_return(&call.header()).and_then(|b| b.build(&())).expect("a return")
+    returned_by(call, crate::signals::BUS)
+}
+
+fn returned_by(call: &zbus::Message, sender: &str) -> zbus::Message {
+    zbus::Message::method_return(&call.header()).and_then(|b| b.sender(sender)).and_then(|b| b.build(&())).expect("a return")
 }
 
 /// A reader over scripted messages. `ping` hands out serials and keeps the calls it made, so a
@@ -156,6 +160,27 @@ fn a_return_that_is_not_the_barriers_clears_nothing() {
     assert!(rig.behind());
 }
 
+/// A stranger that guesses the barrier's serial and answers it first does not end the mark: only
+/// the bus's own return does.
+#[test]
+fn a_forged_return_with_the_barriers_serial_clears_nothing() {
+    let rig = Rig::new();
+    let calls = Rc::clone(&rig.calls);
+    let n = Cell::new(0usize);
+    let script = move || -> Option<Item> {
+        let at = n.get();
+        n.set(at + 1);
+        match at {
+            at if at < RUN as usize => Some(tight(signal("Focus"))),
+            at if at == RUN as usize => Some(tight(returned_by(&calls.borrow()[0].clone(), ":1.9"))),
+            _ => None,
+        }
+    };
+    rig.run(1000, std::iter::from_fn(script));
+    assert!(rig.behind(), "a return from a peer is not the bus's");
+    assert_eq!(rig.calls.borrow().len(), 1);
+}
+
 #[test]
 fn a_drop_is_behind() {
     let rig = Rig::new();
@@ -192,6 +217,7 @@ fn a_real_bus_returns_the_barrier_to_the_iterator_behind_what_was_sent_before_it
         let message = message.expect("a message");
         let header = message.header();
         if header.reply_serial() == Some(serial) {
+            assert_eq!(header.sender().map(|s| s.as_str()), Some(crate::signals::BUS), "the bus stamps its own name on its return");
             kinds.push("return");
             break;
         }
