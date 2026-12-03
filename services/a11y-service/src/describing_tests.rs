@@ -93,3 +93,13 @@ fn only_other_connections_are_looked_up() {
     let children = vec![at(":1.7", "/a"), at(":1.9", "/b"), at(":1.9", "/c"), at(":1.3", "/d")];
     assert_eq!(other_connections(":1.7", &children), vec![":1.9".to_string(), ":1.3".to_string()]);
 }
+
+#[test]
+fn the_bus_code_uses_both_checks() {
+    // The walk and the listing are bus-bound, so what can be held is that they ask the checks.
+    let src = include_str!("atspi.rs");
+    let walk = &src[src.find("async fn walk(").unwrap()..src.find("async fn text_of(").unwrap()];
+    assert!(walk.contains("walkable(") && walk.contains("tally.stopped |= skipped > 0"), "walk follows only walkable children");
+    let windows_of = &src[src.find("async fn windows_of(").unwrap()..src.find("pub async fn window(").unwrap()];
+    assert!(windows_of.contains("own_windows(&app_ref.0, children)") && windows_of.contains("windows_failed = foreign > 0"));
+}
