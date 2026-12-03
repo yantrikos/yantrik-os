@@ -499,7 +499,7 @@ check "the source: daemon-reload is not ignored, and the reconcile reads getty@t
 # /proc/<pid>/exe unreadable to the person's own login, so yos refused it. The start clears the
 # inheritable and ambient sets before labwc; held here against a process that has the capability.
 check "yantrik-session starts labwc through setpriv with the inheritable and ambient sets cleared, after trying it" \
-    'grep -q "setpriv --inh-caps=-all --ambient-caps=-all true" "$HERE/../yantrik-session" && grep -q "^exec \$CAPS labwc" "$HERE/../yantrik-session"'
+    'grep -q "setpriv --inh-caps=-all --ambient-caps=-all true" "$HERE/../yantrik-session" && grep -q "^\$CAPS labwc" "$HERE/../yantrik-session"'
 if command -v setpriv >/dev/null 2>&1 && [ "$(id -u)" = 0 ] \
    && setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm -- true 2>/dev/null; then
     capline() { setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm -- "$@" sh -c 'grep -E "^Cap(Prm|Eff|Amb):" /proc/self/status | tr -d "\t " | paste -sd,'; }
