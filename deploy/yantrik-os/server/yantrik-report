@@ -37,6 +37,7 @@ STATE = os.environ.get("REPORT_STATE", "/var/lib/yantrik-report/issues.json")
 BIND = os.environ.get("REPORT_BIND", "127.0.0.1:8471")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 
+READ_MOST = 128 * 1024
 MAX_BODY = 64 * 1024          # a record with forty log lines and a backtrace fits in a fraction
 PER_HOUR = 10                 # reports one address may send in an hour
 KINDS = {"panic", "crash", "failure"}
@@ -185,6 +186,9 @@ def file_report(record, note):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "yantrik-report/1"
+    # A body shorter than its Content-Length is waited for this long, not for ever (the bounded
+    # read is bounded in time too).
+    timeout = 10
 
     def log_message(self, fmt, *args):  # the default logs the address; we log our own lines
         pass
@@ -208,12 +212,16 @@ class Handler(BaseHTTPRequestHandler):
         # nginx passes the client address in X-Forwarded-For; only the limiter sees it.
         address = (self.headers.get("X-Forwarded-For", "") or self.client_address[0]).split(",")[0].strip()
         length = int(self.headers.get("Content-Length") or 0)
+        # The body is read before any refusal, so a sender still sending reads the refusal instead
+        # of a reset (#1462); a length past MAX_BODY is read no further than READ_MOST, which is
+        # what nginx in front lets through (client_max_body_size 128k).
+        body = self.rfile.read(min(max(length, 0), READ_MOST))
         if length <= 0 or length > MAX_BODY:
             return self.answer(413, {"error": "a report is at most %d bytes" % MAX_BODY})
         if rate_limited(address):
             return self.answer(429, {"error": "at most %d reports an hour from one place" % PER_HOUR})
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            payload = json.loads(body.decode("utf-8"))
         except ValueError:
             return self.answer(400, {"error": "the body is not JSON"})
         record, why = clean(payload.get("record") if isinstance(payload, dict) else None)

@@ -38,6 +38,12 @@ class Raising(Handler):
         raise ValueError("my model is not loaded")
 
 
+class SaysThenRaises(Handler):
+    def answer(self, turn):
+        turn.tool("os_act", {"app": "files"})
+        raise ValueError("the account refused this")
+
+
 class Slow(Handler):
     def __init__(self, seconds=1.0):
         self.seconds = seconds
@@ -199,6 +205,13 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(closed[2], "my model is not loaded.")
         time.sleep(0.2)
         self.assertEqual(len(self.desktop.closes_for(turn)), 1, "closed twice")
+
+    def test_a_handler_that_raises_after_a_tool_trail_still_fails_the_turn(self):
+        self.start(SaysThenRaises())
+        turn = self.desktop.ask("hi")
+        closed = self.desktop.wait_closed(turn)
+        self.assertEqual((closed[1], closed[2]), ("fail", "the account refused this."))
+        self.assertIn("os_act", self.desktop.text(turn), "what was said stays")
 
     def test_a_handler_that_says_nothing_says_so_rather_than_leaving_an_empty_bubble(self):
         self.start(Silent())
@@ -799,6 +812,15 @@ class NoteTests(unittest.TestCase):
             turn, _ = recording_turn("hi", context)
             self.assertEqual((turn.notes, turn.notes_before("hi")), ([], "hi"), context)
 
+    def test_whats_going_on_is_in_front_of_the_persons_message(self):
+        import json
+        note = "What's going on for the person (from their calendar and notes, read by the desktop):\n- Dentist, tomorrow 15:00"
+        turn, _ = recording_turn("what am i working on this week?", json.dumps({"machine": {}, "notes": [note]}))
+        said = turn.notes_before(turn.text)
+        self.assertTrue(said.startswith("[From the desktop, since your last turn:\n- What's going on"), said)
+        self.assertIn("  - Dentist, tomorrow 15:00", said)
+        self.assertTrue(said.endswith("]\n\nwhat am i working on this week?"), said)
+
     def test_a_note_of_several_lines_stays_inside_its_bullet(self):
         import json
         turn, _ = recording_turn("go", json.dumps({"notes": ["ended.\nIts last lines:\nok"]}))
@@ -924,6 +946,27 @@ class MindDirectoryTests(unittest.TestCase):
         self.assertEqual(where,
                          os.path.join(self.data, "yantrik", "minds", "openclaw", "main"))
         self.assertTrue(os.path.isdir(where))
+
+
+class SummaryLineTests(unittest.TestCase):
+    def test_a_bare_failure_carries_its_reason_on_the_same_line(self):
+        answer = "failed (exit 1)\nREFUSED \u2014 nothing was run. refused: no card could be raised."
+        self.assertEqual(
+            yantrik_harness.summary_line(answer),
+            "failed (exit 1) \u2014 REFUSED \u2014 nothing was run. refused: no card could be raised.",
+        )
+
+    def test_the_reason_is_found_when_a_note_comes_first(self):
+        answer = "note: running in a sandbox\nfailed (exit 1)\nREFUSED \u2014 no card could be raised."
+        self.assertEqual(
+            yantrik_harness.summary_line(answer),
+            "failed (exit 1) \u2014 REFUSED \u2014 no card could be raised.",
+        )
+        self.assertEqual(yantrik_harness.summary_line("a note\nfailed (exit 1)"), "a note")
+
+    def test_other_answers_keep_their_first_line(self):
+        self.assertEqual(yantrik_harness.summary_line("38 files moved\nmore"), "38 files moved")
+        self.assertEqual(yantrik_harness.summary_line("failed (exit 2)"), "failed (exit 2)")
 
 
 if __name__ == "__main__":

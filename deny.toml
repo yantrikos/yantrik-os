@@ -1,6 +1,6 @@
 # What the workspace may depend on (cargo-deny; docs/architecture.md). CI reports it on every pull
-# request and does not fail on it yet: the first run lists what is there today, the list is
-# worked down, and then the job becomes blocking.
+# request. The advisories check blocks; bans and licenses report only until their lists are worked
+# down, and then the whole job becomes blocking.
 
 [graph]
 targets = ["x86_64-unknown-linux-gnu"]
@@ -9,6 +9,36 @@ all-features = false
 [advisories]
 version = 2
 yanked = "warn"
+# Each entry names its ID and why it stays. None is a blanket ignore; remove an entry when its
+# blocker moves. Reviewed for #1468.
+ignore = [
+    # --- vulnerabilities that cannot move yet ---
+    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.35 comes from rusqlite 0.37, which upstream yantrikdb pins (one crate may link sqlite3); needs rusqlite 0.41 together with a yantrikdb bump. Exposure is a crafted database plus -wal pair that we do not open from untrusted sources" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 comes from ed25519-dalek via yantrikdb; the bug is only in the AVX-512 backend, which this build does not enable (no avx512 target feature, default x86_64 target)" },
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.38 comes from wayland-scanner (build-time, reads trusted protocol XML) and zbus_xml; no fixed release for them yet (needs quick-xml 0.41)" },
+    { id = "RUSTSEC-2026-0195", reason = "same as RUSTSEC-2026-0194: build-time and D-Bus introspection XML only, parents pin quick-xml 0.38" },
+    { id = "RUSTSEC-2026-0367", reason = "zip 7 comes only from candle-core 0.9, which uses it to read .npz tensors; we never call ZipArchive::extract. Needs zip 9 and a candle release that moves to it" },
+    { id = "RUSTSEC-2026-0368", reason = "zip via candle-core only; ZipArchive::extract is not called. Fix needs zip 9 (candle-core blocker)" },
+    { id = "RUSTSEC-2026-0369", reason = "zip via candle-core only; extract is not called. Fix needs zip 9 (candle-core blocker)" },
+    { id = "RUSTSEC-2026-0429", reason = "zip via candle-core only; extract is not called. Fix needs zip 9 (candle-core blocker)" },
+    { id = "RUSTSEC-2026-0545", reason = "zip via candle-core only; AES-encrypted entries are never read. Fix needs zip 9 (candle-core blocker)" },
+    { id = "RUSTSEC-2026-0546", reason = "zip via candle-core only; extract is not called. Fix needs zip 9 (candle-core blocker)" },
+    { id = "RUSTSEC-2026-0547", reason = "zip via candle-core only; legacy compression methods are not used on our files. Fix needs zip 9 (candle-core blocker)" },
+    { id = "RUSTSEC-2026-0548", reason = "zip via candle-core only; ZipStreamReader is not used. Fix needs zip 9.0.5 (candle-core blocker)" },
+    # --- unmaintained: no fixed release; replacement named, migration is out of scope here ---
+    { id = "RUSTSEC-2026-0543", reason = "chrono is used across the workspace; no replacement release yet, a move to jiff or time is a separate migration" },
+    { id = "RUSTSEC-2026-0105", reason = "core2 via bitstream-io, rav1e, ravif, image; replaced upstream by a newer bitstream-io once image moves" },
+    { id = "RUSTSEC-2024-0384", reason = "instant via notify-types/notify 7; replaced by web-time in notify 8" },
+    { id = "RUSTSEC-2025-0119", reason = "number_prefix via indicatif 0.17 (hf-hub, tokenizers); replaced by unit-prefix in indicatif 0.18" },
+    { id = "RUSTSEC-2024-0436", reason = "paste via gemm (candle); replaced by pastey upstream" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils via hyper and spin_on; replaced by core::pin::pin!" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz via usvg; replaced by harfrust once usvg moves" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser via fontdb/usvg/rustybuzz; replaced by skrifa or read-fonts once those move" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml via serde_yaml 0.9; replaced by serde_yaml_ng or serde-saphyr, a manifest-wide migration" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5 and atspi; replaced by the zbus successor crates, a migration across the D-Bus stack" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names via zbus 5; same D-Bus stack migration as RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via zvariant; same D-Bus stack migration as RUSTSEC-2026-0370" },
+]
 
 [licenses]
 version = 2

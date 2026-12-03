@@ -47,10 +47,12 @@ members = [
     "crates/yantrik-lock",
     # Alt+Tab drawn as a stack in time; labwc owns the session (#867, packaging/labwc).
     "crates/yantrik-switcher",
+    "crates/yantrik-y",
     "crates/yantrik-mind-view-title",
     # The one way out for the mind account: a CONNECT proxy by the person's policy.
     "crates/yantrik-address-place",
     "crates/yantrik-egress",
+    "crates/yantrik-web-search",
     # The local model gateway: every mind's models through one loopback endpoint, keys kept by the OS (#673).
     "crates/yantrik-gateway",
     # The folder watch and the move decisions shared by yDoc and the Text Editor, so a file
@@ -83,6 +85,9 @@ members = [
     "apps/studio",
     "crates/yantrik-harness",
     "crates/yantrik-agent-terminal",
+    "crates/yantrik-sandbox",
+    "crates/yantrik-nested-labwc",
+    "crates/yantrik-door",
     # The surface SDK's example, template and guide samples (docs/sdk): built and tested with
     # everything else, so what an outside author copies is what CI ran.
     "examples/hello-surface",
@@ -146,6 +151,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Hashing
 sha2 = "0.10"
 
+# Line diffs (the doors importer splits a work copy into changes, #1448)
+similar = "2"
+
 # Time / IDs
 chrono = { version = "0.4", features = ["serde"] }
 uuid7 = "1"
@@ -192,6 +200,9 @@ signal-hook = "0.3"
 yantrik-harness = { path = "crates/yantrik-harness" }
 yantrik-gateway = { path = "crates/yantrik-gateway" }
 yantrik-agent-terminal = { path = "crates/yantrik-agent-terminal" }
+yantrik-sandbox = { path = "crates/yantrik-sandbox" }
+yantrik-nested-labwc = { path = "crates/yantrik-nested-labwc" }
+yantrik-door = { path = "crates/yantrik-door" }
 yantrik-companion-core = { path = "crates/yantrik-companion-core" }
 yantrik-companion-instincts = { path = "crates/yantrik-companion-instincts" }
 yantrik-companion-cortex = { path = "crates/yantrik-companion-cortex" }

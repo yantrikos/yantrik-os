@@ -40,7 +40,6 @@
 //! asked a pointless question learns that the prompt is noise.
 
 use std::cell::RefCell;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
@@ -130,7 +129,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             .arg(
                 Param::flag("tainted")
                     .optional()
-                    .describe("true when the caller's conversation has read private state and this call is a hand-off, a command, an address to fetch or something that may leave the machine: it is then asked about in every mode, full bypass included, and never run unasked. The shell adds its own record for a caller it follows. Ignored for any other action; it can only add a card"),
+                    .describe("true when the caller's conversation has read private state and this call is a hand-off, a command, an address to fetch or something that may leave the machine: it is then asked about in every mode but full bypass, which asks nothing and records it. The shell adds its own record for a caller it follows. Ignored for any other action; it can only add a card"),
             ),
             move |args| {
                 let app = required(args, "app")?;
@@ -212,6 +211,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // The mode and the machine's ceiling decide first: a refusal stands. Plan mode
                 // changes nothing from a phone either. Otherwise a held agent is always asked, where
                 // the mode or a desk session rule would have let it run.
+                let full_bypass = crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll;
                 let table = match crate::mind_mode::decide(&grade, &app, &action, declared) {
                     refused @ crate::mind_mode::Decision::Refuse { .. } => refused,
                     _ if held_from_phone && crate::mind_mode::current().as_str() == "plan" => {
@@ -221,10 +221,13 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                                 .into(),
                         }
                     }
-                    _ if held_from_phone => crate::mind_mode::Decision::Ask,
+                    // Full bypass asks nothing, "any approvals" included (#1357, round 4): a call held
+                    // from a phone runs there, and is audited like every other unasked action.
+                    crate::mind_mode::Decision::Run { .. } if held_from_phone && full_bypass => crate::mind_mode::Decision::Run { unasked: true },
+                    _ if held_from_phone && !full_bypass => crate::mind_mode::Decision::Ask,
                     other => other,
                 };
-                let decision = crate::taint_ask::resolve(table, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose);
+                let decision = crate::taint_ask::resolve(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose);
                 match decision {
                     // The same sentence the bridge relays, from the same function, so a mind
                     // that reached the shell directly and one that came through the bridge hear
@@ -233,34 +236,19 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     // Nothing to ask about. Answered plainly rather than with a card: a person
                     // shown a question the machine was going to say yes to anyway learns that
                     // the card is noise, which is the failure this whole design is built around.
-                    crate::mind_mode::Decision::Run { .. } => {
-                        // When it is the administrator's standing rule that answers, say so, so
-                        // the record of the run names it (`mode: standing_rule`) rather than
-                        // crediting the mode the person chose.
-                        if crate::mind_mode::standing_rule_answers(&grade, &app, &action, declared) {
-                            return Ok(serde_json::json!({
-                                "status": "not_needed",
-                                "app": app,
-                                "action": action,
-                                "grade": grade,
-                                "mode": crate::mind_mode::current().as_str(),
-                                "standing_rule": true,
-                                "next": "nobody was asked and nobody needs to be: this machine's \
-                                         administrator allows this action without a card \
-                                         (/etc/yantrik/standing-rules.conf). Run the action, then \
-                                         call record_unasked_action with mode `standing_rule`.",
-                            }));
+                    // Who answered (mode, session rule, standing rule) is said in `answered`
+                    // (`approval_answer`); nothing a caller sends sets it.
+                    crate::mind_mode::Decision::Run { unasked } => {
+                        let answer = crate::approval_answer::not_needed(&app, &action, &grade, declared);
+                        // The shell writes the line itself, with the whole arguments (#1353); a
+                        // caller's later report only completes it.
+                        if unasked {
+                            let by = crate::approval_answer::answered_by(&answer);
+                            let mode = if by == "mode" { crate::mind_mode::current().as_str() } else { by };
+                            // An action that cannot be written down whole is not run.
+                            crate::unasked_audit::at_decision(mode, &requester, &who_is_asking(&requester), &app, &action, &parsed, &grade).map_err(|e| format!("not run: {e}"))?;
                         }
-                        return Ok(serde_json::json!({
-                            "status": "not_needed",
-                            "app": app,
-                            "action": action,
-                            "grade": grade,
-                            "mode": crate::mind_mode::current().as_str(),
-                            "next": "nobody was asked and nobody needs to be: this desktop's \
-                                     current mode runs this without a card. Run the action. If \
-                                     it ran unasked, call record_unasked_action afterwards.",
-                        }))
+                        return Ok(answer);
                     }
                     crate::mind_mode::Decision::Ask => {}
                 }
@@ -268,14 +256,10 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // A card is going to be raised. A request the card could not show in full is not
                 // asked at all: nothing is raised, nothing is sent to a phone, no pane draws it
                 // (third review of #639 — arguments sized to push Decline and Allow off the
-                // screen, and to hold it there). The request path only: what a grant is bound to,
-                // its single use, its TTL and its spending are the store's and do not change.
+                // screen, and to hold it there). The request path only: grants are the store's.
                 // Whether the card must show its arguments whole is the store's own reading
-                // (`approvals::shown_whole`): the settled grade, and the app's sentence or the
-                // caller's — cannot be undone, or runs whatever it is given — either of which can
-                // only add caution.
-                let whole = approvals::shown_whole(&grade, &format!("{published_purpose} {purpose}"));
-                if let Some(rule) = crate::approval_bounds::refusal(&parsed, params.as_deref(), whole) {
+                // (`approvals::shown_whole`); a command is shown whole to 4,000 characters (#1353).
+                if let Some(rule) = crate::approval_whole::request_refusal(&app, &action, &parsed, params.as_deref(), &grade, &published_purpose, &purpose) {
                     return Err(crate::approval_bounds::refused(&rule));
                 }
 
@@ -355,7 +339,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // the shell again for it would let anything that can call a `safe` action hold
                 // somebody's screen by asking the same thing in a loop.
                 if asked.fresh {
-                    take_the_screen();
+                    crate::card_front::take_the_screen();
                     // And say so where everything else is said. The card is on screen for two
                     // minutes; the notification is what is still there afterwards, so a person
                     // who was away learns that a mind asked for something and got no answer.
@@ -394,10 +378,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 if let Some(ui) = status_ui.upgrade() {
                     sync_if_changed(&ui);
                 }
-                let mut answer = serde_json::json!({
-                    "request_id": id,
-                    "status": status.as_str(),
-                });
+                let mut answer = crate::approval_answer::status_json(&id, status);
                 if let Some(card) = card {
                     answer["age_secs"] = card.age_secs.into();
                     if status == Status::Pending {
@@ -456,16 +437,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 if let Some(ui) = consume_ui.upgrade() {
                     sync(&ui);
                 }
-                Ok(serde_json::json!({
-                    "request_id": id,
-                    "consumed": true,
-                    "authorises": format!("{app}.{action}"),
-                    "note": "one action, once. Run it now; this grant is spent.",
-                }))
+                Ok(crate::approval_answer::consumed_json(&id, &app, &action))
             },
         )
         .action(
-            // `safe`, and it is the same argument as the three above: it does not decide
+            // `standard`, and the argument is the three above's: it does not decide
             // anything a person has not already decided. It can only take permission AWAY.
             //
             // Published because a mind putting itself into plan mode is a genuinely useful
@@ -475,17 +451,9 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // told somebody to edit an environment variable.
             Action::new(
                 "set_mind_mode",
-                "Tighten what you may do on this desktop without being asked. Five modes, \
-                 loosest first: `bypass_all` (nothing is asked, except a connected mind's command, hand-off, new address or send after a private read), `bypass` (nothing is asked \
-                 except before what an app marks as impossible to undo), `auto` (only \
-                 destructive actions are asked about), `ask` (anything that matters is asked \
-                 about), `plan` (read only — every change is refused). You can only move DOWN \
-                 this list, and never INTO a bypass: from `bypass_all` you may step down to \
-                 `bypass`, but neither is entered from here. A request to loosen it is refused: \
-                 that is the person's decision, made at the keyboard, and `plan` is the useful \
-                 one to set yourself before a long piece of work you want checked first.",
+                &crate::mind_mode_words::set_mind_mode_description(),
             )
-            .risk("safe")
+            .risk("standard")
             .arg(
                 Param::text("mode")
                     .describe("plan, ask or auto — or bypass, from bypass_all — and only if it is tighter than the current mode"),
@@ -505,7 +473,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             },
         )
         .action(
-            // `safe` as `set_mind_mode` is: it only removes power (an "ask" becomes a "refuse"),
+            // `safe`, and `set_mind_mode` only tightens too: it only removes power (an "ask" becomes a "refuse"),
             // and both switching it on and off are refused to a mind and to any account but the
             // person's own or root (`never_ask::may_switch`). Named without a word the
             // mode-loosening scan looks for, because it cannot loosen anything for a mind.
@@ -579,7 +547,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                  desktop is in auto, bypass or bypass_all mode, or because a session rule covers it. Call it \
                  straight after the action, with what actually happened. It records; it cannot \
                  authorise anything, and not calling it does not stop anything running. The \
-                 person reads these in the mode menu and in ~/.local/share/yantrik/mind-audit.jsonl.",
+                 person reads these in the mode menu and in ~/.local/share/yantrik/mind-audit/mind-audit.jsonl.",
             )
             .risk("safe")
             .arg(Param::text("app"))
@@ -627,10 +595,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     if given.is_empty() { "not reported".to_string() } else { given }
                 };
 
-                let entry = crate::mind_mode::record(
-                    &mode, &requester, &who_is_asking(&requester), &app, &action, &parsed,
-                    &grade, &outcome,
-                );
+                // The caller's report is the caller's: its own field, matched on the full hash.
+                let recorded = crate::unasked_audit::report(&requester, &app, &action, &parsed, &outcome);
                 if let Some(ui) = audit_ui.upgrade() {
                     publish_mode(&ui);
                 }
@@ -638,7 +604,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     mode = %mode, app = %app, action = %action, outcome = %outcome,
                     "an action ran without the person being asked"
                 );
-                Ok(serde_json::json!({ "recorded": entry.line() }))
+                Ok(serde_json::json!({ "recorded": recorded }))
             },
         )
         .action(
@@ -1024,7 +990,7 @@ fn explained_in(address: &str, action: &str, args: &serde_json::Value) -> String
 /// collapsed to single spaces, because the block's place in the card's height arithmetic is
 /// one wrapped paragraph and never the app's own layout. The length bound is the store's
 /// (`EXPLAINED_CHARS`, applied in `Store::request`), so the cut names the true length once.
-fn sanitised_explanation(raw: &str) -> String {
+pub(crate) fn sanitised_explanation(raw: &str) -> String {
     // Unicode's format characters (general category Cf), none of which draws anything — the bidi
     // controls among them change how the rest of a line reads, and the other invisibles hide
     // words — from the one shared list (`approvals::is_format_char`; review of #639).
@@ -1197,7 +1163,7 @@ fn grade_note(claimed: &str, published: &str) -> String {
 ///
 /// `claimed` is only used to decide whether the two disagree. It never becomes part of the
 /// verified answer; that is the entire point of the split.
-fn who_is_asking(claimed: &str) -> approvals::Verified {
+pub(crate) fn who_is_asking(claimed: &str) -> approvals::Verified {
     let mut verified = who_is_calling(claimed);
     // Which of the person's agents it is for: from the token beside the arguments, checked against
     // the same kernel-verified caller, never from anything the request says (design decision 4).
@@ -1539,7 +1505,8 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
                 return;
             }
         }
-        if let Some(card) = card {
+        // Never for one of the four questions (#1313, M1): a rule would answer every later plan unasked.
+        if let Some(card) = card.filter(|c| !crate::approval_whole::is_question(&c.app, &c.action)) {
             if let Err(e) =
                 // `said`, not `purpose`: the app's own sentence, whole, which the caller cannot
                 // leave out and the card's bound cannot cut (#504).
@@ -1685,70 +1652,6 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     std::mem::forget(timer);
 }
 
-// ── Getting in front of the person, and getting out of the way again ────
-//
-// A card the person cannot see is the same as no card: the request expires on its own and they
-// are never told anything was asked. So the shell comes forward when a request arrives. The cost
-// is that it covers whatever they were using, which is why the window they were in is handed the
-// screen back the moment nothing is waiting.
-
-/// The toplevel to hand the screen back to, if it was knowable when the card went up.
-///
-/// `None` means either nothing is waiting, or the compositor would not say unambiguously which
-/// window was in front — in which case the shell stays where it is rather than guessing at a
-/// window to throw the person into. See [`crate::windows::front_now`].
-static RESTORE_TO: Mutex<Option<String>> = Mutex::new(None);
-
-/// Ask the compositor to bring one toplevel forward. Blocking; call it off the UI thread.
-fn focus_toplevel(title: &str) {
-    match std::process::Command::new("wlrctl")
-        .args(["toplevel", "focus", &format!("title:{title}")])
-        .status()
-    {
-        Ok(status) if status.success() => {}
-        Ok(status) => tracing::warn!(
-            code = status.code().unwrap_or(-1),
-            window = %title,
-            "could not bring a window forward for an approval"
-        ),
-        Err(e) => tracing::warn!(error = %e, "could not run wlrctl for an approval"),
-    }
-}
-
-/// Note what the person was using, then put the shell in front of it.
-///
-/// Both halves on one worker thread and in that order, because the reading has to happen before
-/// the raise or it reads the shell. It asks the compositor fresh rather than reading the taskbar's
-/// cached answer, because that one is up to `COMPOSITOR_TTL` old and the screen is being handed to
-/// the window in front NOW. Nothing is recorded if something is already waiting — the
-/// shell is already in front by then, so a second reading would capture the shell and the window
-/// the person actually came from would be lost.
-fn take_the_screen() {
-    std::thread::spawn(|| {
-        if let Ok(mut slot) = RESTORE_TO.lock() {
-            if slot.is_none() {
-                *slot = crate::windows::front_now();
-            }
-        }
-        focus_toplevel(crate::windows::SHELL_WINDOW_TITLE);
-    });
-}
-
-/// Nothing is waiting any more: give the screen back to whatever the person was using.
-///
-/// Called on every transition to "no pending requests", so it covers a decision and an expiry
-/// alike — the person who walked away and came back should find the window they left, not the
-/// shell they never answered.
-fn give_the_screen_back() {
-    let title = match RESTORE_TO.lock() {
-        Ok(mut slot) => slot.take(),
-        Err(_) => None,
-    };
-    if let Some(title) = title {
-        std::thread::spawn(move || focus_toplevel(&title));
-    }
-}
-
 // ── Cards onto the screen ───────────────────────────────────────────
 
 thread_local! {
@@ -1884,7 +1787,10 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let published = approval_wording::Published::of(&card);
     let destructive = approval_wording::destructive(&card.grade, &card.said);
     let confirm = approval_wording::confirm_label(destructive, &card.action, published);
-    let changes = approval_wording::consequences(&card.action, published, &card.said, &card.target, &card.args);
+    // A command is drawn in its own box, always in view; the pinned line carries the rest (#1357).
+    let cmd_at = card.open_ended.then(|| crate::approval_bounds::command_row(&card.args)).flatten();
+    let others: Vec<String> = card.args.iter().enumerate().filter(|(i, _)| Some(*i) != cmd_at).map(|(_, a)| a.clone()).collect();
+    let changes = approval_wording::consequences_for(crate::approval_whole::is_question(&card.app, &card.action), &card.action, published, &card.said, &card.target, &others);
     let warning = approval_wording::warning_beside(&card.warning, &changes.undo);
     // A request that brought words of its own (`approvals::Wording`) has them drawn; the rest of
     // the card, and everything the caller says, is exactly what it was.
@@ -1894,10 +1800,12 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     // visible escapes: none can start a line of the card's own or reorder the rest (review of
     // #639, B1). The app's one-line sentence too, which is pinned to one elided line.
     // Each then cut, after escaping, to the row bound the request was checked against.
-    let args: Vec<slint::SharedString> =
-        card.args.iter().map(|a| crate::approval_bounds::clip_row(&approval_wording::visible(a)).into()).collect();
+    let open_ended = card.open_ended;
+    let draw = |a: &String| -> slint::SharedString { crate::approval_bounds::clip_row_for(open_ended, &if crate::approval_whole::is_question(&card.app, &card.action) { approval_wording::visible_row(a) } else { approval_wording::visible_row_raw(a) }).into() };
+    let args: Vec<slint::SharedString> = others.iter().map(draw).collect();
+    let command = cmd_at.map(|i| draw(&card.args[i])).unwrap_or_default();
     let target = approval_wording::visible(&card.target);
-    let explained = approval_wording::visible(&card.explained);
+    let explained = approval_wording::visible_sentence(&card.explained);
     let summary = approval_wording::visible(&card.summary);
     crate::ApprovalRequest {
         // What the machine established, first, and the name the caller gave itself, under it
@@ -1970,6 +1878,8 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         // Less what the undo row already says (approval_wording::warning_beside).
         warning: warning.into(),
         can_session: card.can_session,
+        open_ended,
+        command,
         decision: match card.status {
             Status::Pending => "",
             Status::Granted | Status::Consumed => "allowed",
@@ -2073,7 +1983,7 @@ fn publish(ui: &App, cards: Vec<Card>, pane: &str, lens: &str) {
     // Nothing is waiting any more — by a decision, or because it expired unanswered. Either way
     // the shell was pushed in front of whatever the person was using and now owes it back.
     if waiting == 0 {
-        give_the_screen_back();
+        crate::card_front::give_the_screen_back();
     }
 }
 
@@ -2939,6 +2849,7 @@ mod control_approvals_tests {
                 explained: String::new(),
                 warning: "The app says this cannot be undone.".into(),
                 said: String::new(),
+                open_ended: false,
                 caller_says: String::new(),
                 can_session: false,
                 wording: Default::default(),
@@ -3155,6 +3066,7 @@ mod control_approvals_tests {
             explained: String::new(),
             warning: String::new(),
             said: String::new(),
+            open_ended: false,
             caller_says: String::new(),
             can_session: false,
             wording: Default::default(),
@@ -3758,6 +3670,7 @@ mod target_line_tests {
             explained: sentence.clone(),
             warning: String::new(),
             said: String::new(),
+            open_ended: false,
             caller_says: String::new(),
             can_session: false,
             wording: Default::default(),
@@ -3798,6 +3711,7 @@ mod target_line_tests {
             explained: "It stops.\u{2028}Undo: possible".into(),
             warning: String::new(),
             said: "End a running process by pid".into(),
+            open_ended: false,
             caller_says: String::new(),
             can_session: false,
             wording: Default::default(),
@@ -3859,8 +3773,8 @@ mod target_line_tests {
             .expect("asked");
         let card = store.cards(now).pop().expect("the card");
         let row = super::row_for(card);
-        assert!(row.exactly.contains("rm -rf ~/x") && !row.exactly.contains("characters in full"), "{}", row.exactly);
-        assert!(row.args.iter().any(|a| a.ends_with("rm -rf ~/x")), "the argument box too");
+        assert!(row.command.contains(command) && !row.exactly.contains("characters in full"), "the command box holds it whole: {}", row.command);
+        assert!(!row.args.iter().any(|a| a.contains("rm -rf")), "and the rows hold no second copy");
         assert_eq!(row.confirm_label.as_str(), "Allow once");
         assert!(!row.destructive);
     }
@@ -3880,6 +3794,8 @@ mod audit_row_tests {
             args: vec!["from: /a".into(), "to: /b".into()],
             grade: "sensitive".into(),
             outcome: "ok".into(),
+            args_sha: String::new(),
+            reported: String::new(),
         }
     }
 

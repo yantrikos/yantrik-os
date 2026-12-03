@@ -14,7 +14,6 @@ import http.server
 import os
 import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
@@ -23,15 +22,10 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
-sys.path[:0] = [os.path.join(ROOT, "apps", "browser"), os.path.join(ROOT, "sdk", "python")]
+sys.path[:0] = [HERE, os.path.join(ROOT, "apps", "browser"), os.path.join(ROOT, "sdk", "python")]
 
-from yantrik_browser import cdp, commit, driver as drv  # noqa: E402
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+import pipe_chrome  # noqa: E402
+from yantrik_browser import cdp, commit, driver as drv, pipes  # noqa: E402
 
 
 def chrome():
@@ -103,6 +97,11 @@ class Site(http.server.SimpleHTTPRequestHandler):
 class Bench:
     """One browser and one site for the whole run."""
 
+    # Whether the service connects before `start` returns. A pipe has one DevTools client for the
+    # browser's life: a test that needs windows made before the service ever attached
+    # (test_preexisting) turns this off, or the service's auto-attach would hold what it opens.
+    service_first = True
+
     @classmethod
     def start(cls):
         cls.tmp = tempfile.mkdtemp(prefix="yb-test-")
@@ -110,23 +109,24 @@ class Bench:
         cls.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=cls.http.serve_forever, daemon=True).start()
         cls.site = "http://127.0.0.1:%d" % cls.http.server_address[1]
-        port = free_port()
-        cls.cdp = "http://127.0.0.1:%d" % port
         cls.log = open(os.path.join(cls.tmp, "chrome.log"), "wb")
-        cls.proc = subprocess.Popen([
-            chrome(), "--headless=new", "--no-first-run", "--no-default-browser-check",
-            "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=%d" % port,
-            "--remote-allow-origins=%s" % cls.cdp, "--user-data-dir=%s" % cls.tmp,
-            "--window-size=1280,800", "about:blank"],
-            stdout=cls.log, stderr=cls.log)
-        browser = cdp.Browser(cls.cdp)
+        # Over a pipe, held at start, as Mind View's browser is (#1200); the flag is its launch's
+        # (a pipe makes navigator.webdriver true, which a bot check reads).
+        flags = ["--headless=new", "--disable-blink-features=AutomationControlled",
+                 "--user-data-dir=%s" % cls.tmp, "--window-size=1280,800", "about:blank"]
+        cls.proc = None
         try:
-            wait_ready(browser, cls.proc, cls.log.name)
+            cls.proc, mine = pipe_chrome.launch(chrome(), flags, cls.log)
+            cls.holder = pipes.PipeHolder()
+            cls.holder.give(mine, cls.proc.pid)
+            browser = cdp.Browser(opener=cls.holder.open, held_at_start=True)
+            if cls.service_first:
+                wait_ready(browser, cls.proc, cls.log.name)
         except Exception:
-            # setUpModule raising skips tearDownModule: tear down what start made here, or the
-            # Chrome process and the server leak.
-            cls.proc.kill()
-            cls.proc.wait()
+            # setUpModule raising skips tearDownModule: tear down what start made, or it leaks.
+            if cls.proc is not None:
+                cls.proc.kill()
+                cls.proc.wait()
             cls.http.shutdown()
             cls.log.close()
             shutil.rmtree(cls.tmp, ignore_errors=True)
@@ -484,13 +484,19 @@ class OverTheSocket(unittest.TestCase):
         self.assertEqual(grades["click"], "standard")
         self.assertEqual(grades["commit"], "sensitive")
 
-    def test_a_click_and_its_consequence_arrive_as_the_result(self):
-        self.set_mode("ask")
-        self.act("go", url=Bench.site + "/pages/shop.html")
-        page = self.act("read", all=True)["result"]["result"]
-        ref = next(e["ref"] for e in page["elements"] if e["name"] == "Save for later")
-        got = self.act("click", ref=ref)["result"]
-        self.assertIn("Added to wishlist", got["result"].get("appeared", []), got)
+    def test_a_click_asks_in_every_mode_and_its_consequence_arrives_from_the_driver(self):
+        # #164: `click` is not in the silent set, so over the socket it needs a card in every mode
+        # but full bypass. Full bypass asks nothing (#1353), and runs a call only once the shell has
+        # written it down; with no shell here to write the line, it is not run at all.
+        for mode in ("ask", "auto", "bypass"):
+            self.set_mode(mode)
+            self.assertIn("GRANT:", self.act("click", ref="e1")["error"]["message"], mode)
+        self.set_mode("bypass_all")
+        said = self.act("click", ref="e1")["error"]["message"]
+        self.assertTrue(said.startswith("NOT RUN:") and "written down first" in said, said)
+        Bench.d.go(Bench.site + "/pages/shop.html")
+        ref = next(e["ref"] for e in Bench.d.read(all=True)["elements"] if e["name"] == "Save for later")
+        self.assertIn("Added to wishlist", Bench.d.click(ref)["appeared"])
 
     def test_commit_asks_even_in_auto(self):
         self.set_mode("auto")
@@ -503,10 +509,10 @@ class OverTheSocket(unittest.TestCase):
         self.assertEqual(self.act("read")["result"]["result"]["title"], "Test Shop", "nothing was ordered")
 
     def test_a_refusal_arrives_in_the_drivers_words(self):
-        self.set_mode("ask")
-        self.act("go", url=Bench.site + "/pages/shop.html")
-        got = self.act("click", ref="e99999")
-        self.assertIn("no longer on the page", got["error"]["message"])
+        Bench.d.go(Bench.site + "/pages/shop.html")
+        with self.assertRaises(drv.Refused) as caught:
+            Bench.d.click("e99999")
+        self.assertIn("no longer on the page", str(caught.exception))
 
 
 class Words(unittest.TestCase):

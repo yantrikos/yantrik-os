@@ -83,7 +83,6 @@ mod proc;
 mod retained;
 mod sealed;
 mod sealed_disk;
-mod seccomp;
 
 pub use identity::{descends_from, AgentResolver, HostTokens, Lookup, NoAgents, TokenTable, NO_AGENT};
 pub use jobs::{

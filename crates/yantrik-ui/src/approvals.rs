@@ -48,7 +48,7 @@
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-
+pub(crate) mod stored;
 /// How long a request waits for an answer before it stops being one.
 ///
 /// Two minutes is roughly how long a person takes to notice a card, read six lines of arguments
@@ -132,7 +132,7 @@ const TARGET_CHARS: usize = 160;
 /// [`Store::request`]), so the RECORD is bounded too, not only the card drawn from it. The card
 /// wraps it; the block is hidden entirely when the app says nothing, so today's card stays
 /// today's card.
-const EXPLAINED_CHARS: usize = 600;
+pub(crate) const EXPLAINED_CHARS: usize = 600;
 
 /// How much of the action's own description the card shows before it stops.
 ///
@@ -478,40 +478,11 @@ const IMITATED: [&str; 7] = [
     "what it does ·",
 ];
 
-/// Unicode format characters (category Cf) and bidi controls: drawn as nothing, or as a
-/// reordering of what is around them. The ranges the card can meet in text: soft hyphen, the
-/// Arabic letter mark, the Mongolian vowel separator, zero-width space to right-to-left mark,
-/// the embeddings and overrides, word joiner to the invisible operators and the isolates, the
-/// byte-order mark, the interlinear annotation marks, and the tag characters — and the rest of
-/// category Cf: the Arabic number and end-of-ayah signs, the Syriac abbreviation mark, the Kaithi
-/// number signs, the Egyptian hieroglyph format controls, the shorthand format controls and the
-/// musical symbol beams. The one list on this desktop: the per-call sentence's sanitiser
-/// (`control_approvals::sanitised_explanation`) and the card's escapes read it too (review of #639).
+/// Characters a sanitiser drops (drawn as nothing, or reordering what is around them): the shared list is
+/// `invisible::is_invisible` (`Cf`, `Default_Ignorable_Code_Point` and U+2800). Callers that refuse a name use the narrow `invisible::is_format_char` (`Cf` only).
+/// The per-call sentence's sanitiser and the card's escapes read it too (reviews of #639, #1449).
 pub(crate) fn is_format_char(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x00AD
-            | 0x0600..=0x0605
-            | 0x061C
-            | 0x06DD
-            | 0x070F
-            | 0x0890..=0x0891
-            | 0x08E2
-            | 0x180E
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x2064
-            | 0x2066..=0x206F
-            | 0xFEFF
-            | 0xFFF9..=0xFFFB
-            | 0x110BD
-            | 0x110CD
-            | 0x13430..=0x1343F
-            | 0x1BCA0..=0x1BCA3
-            | 0x1D173..=0x1D17A
-            | 0xE0001
-            | 0xE0020..=0xE007F
-    )
+    crate::invisible::is_invisible(c)
 }
 
 /// Every character that is drawn as an apostrophe.
@@ -638,6 +609,8 @@ pub struct Card {
     /// against when pressed (`mind_mode::person_add_rule`), so the check reads what the app
     /// says and not the caller's paraphrase, nor a purpose cut to fit the card.
     pub said: String,
+    /// The app's own published sentence says the action runs whatever it is given (never the caller's words).
+    pub open_ended: bool,
     /// Whether the card may offer "Allow for this session" as a third choice. See
     /// [`may_offer_session_rule`] — computed from the purpose as the app published it, not from
     /// `purpose` above, so that even a description long enough to be cut at [`PURPOSE_CHARS`]
@@ -1252,11 +1225,7 @@ impl Store {
                 // And on a card the desktop raised itself — the recipe executor's hand_off, whose
                 // task (up to 200 characters) is what a person is being asked to start — which
                 // never passes `request_approval`'s refusal and was cut at sixty (fifth review).
-                args: if shown_whole(&record.grade, &record.said()) || record.verified.raised_by_desktop {
-                    args_rows_with(&record.args, WHOLE_VALUE_CHARS)
-                } else {
-                    args_rows(&record.args)
-                },
+                args: crate::approval_whole::rows(&record.app, &record.action, &record.grade, &record.said(), &record.args, record.verified.raised_by_desktop, open_ended(&record.published)),
                 // At a word, not at the bound: a cut in the middle of the name is the
                 // `PURPOSE_CHARS` mistake rebuilt — "13:0" and "13:00… " are not the same
                 // sentence about when the appointment is.
@@ -1271,10 +1240,12 @@ impl Store {
                 // a standing yes: the session rule would cover every later call of the action,
                 // and the sentence the person just read explained exactly one (#137).
                 can_session: may_offer_session_rule(&record.grade, &record.said())
+                    && !crate::approval_whole::is_question(&record.app, &record.action)
                     && record.explained.is_empty()
                     && !record.wording.once_only,
                 wording: record.wording.clone(),
                 said: record.said(),
+                open_ended: open_ended(&record.published),
                 status,
                 record: record_line(record, status),
                 decided_at: if status == Status::Pending || (status == Status::Expired && record.state != Status::Granted) {

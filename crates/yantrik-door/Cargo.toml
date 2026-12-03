@@ -1,0 +1,14 @@
+[package]
+name = "yantrik-door"
+version = "0.1.0"
+edition = "2021"
+description = "A door: a frozen start on copies of a few files, a nested compositor of its own, and apps sealed inside it"
+
+[dependencies]
+yantrik-sandbox = { workspace = true }
+yantrik-nested-labwc = { workspace = true }
+sha2 = { workspace = true }
+similar = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }

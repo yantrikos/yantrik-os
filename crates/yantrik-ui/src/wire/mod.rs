@@ -20,11 +20,14 @@ mod lens_card_layout;
 pub mod lens_work;
 pub mod lens_steps;
 pub mod lens_timeline;
+pub mod lens_stopped;
+pub mod lens_retry;
 pub mod lens_queue;
 pub mod lens_stop;
 pub mod lens_composer;
 pub mod step_words;
 pub mod agents_workroom;
+pub mod agents_working;
 mod run_heading;
 pub mod runs_on_card;
 // The Recipes screen: every recipe as its stages, live.
@@ -34,6 +37,7 @@ mod app_grid;
 pub mod launcher;
 pub mod dep_check;
 mod callbacks;
+mod call_retry;
 /// How long the Memory screen waits before it says the memories are busy.
 mod memory_wait;
 mod memory_rows;
@@ -53,21 +57,32 @@ pub mod dock;
 /// A launch by name for an app already open on the desktop raises its window instead.
 pub(crate) mod already_open;
 pub(crate) mod browser_launch;
+pub(crate) mod browser_offer;
 pub(crate) mod browser_peer;
 pub(crate) mod browser_holder;
 pub(crate) mod browser_pipe;
 /// The grounded dock's buttons and window list, published from the window list.
 pub mod dock_bar;
+/// The dock kept as current as the compositor's window stream (#1423).
+pub mod dock_live;
 pub mod harness;
 mod first_party_claim;
 pub mod i18n;
 mod lens;
+mod reply_actions;
 mod navigate;
 pub mod notifications;
 // The Lens's For you inbox of mind notices, their toasts and their one button.
 pub mod for_you;
+pub mod app_act;
+#[cfg(test)]
+mod press_scan;
+pub mod meeting_brief;
+pub mod meeting_brief_notice;
+pub mod meeting_brief_press;
 // Settings → Minds → Initiative.
 pub mod initiative;
+pub mod research;
 mod power;
 pub mod screenshot;
 pub mod capture_bar;
@@ -131,6 +146,7 @@ pub mod vault;
 pub mod free_ai;
 /// Settings → AI & Intelligence → AI accounts: every account and its models (#673).
 pub mod ai_accounts_card;
+pub mod web_search;
 
 use crate::app_context::AppContext;
 use crate::App;
@@ -142,6 +158,7 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     i18n::wire(ui, ctx);
     timers::wire(ui, ctx);
     chat::wire(ui, ctx);
+    lens_retry::wire(ui);
     harness::wire(ui, ctx);
     clipboard::wire(ui, ctx);
     shell_overlays::wire(ui, ctx);
@@ -152,6 +169,7 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     // The Wi-Fi tile's press, the notice a drop raises, and the rejoin-by-itself after one.
     wifi_reconnect::wire(ui);
     lens::wire(ui, ctx);
+    reply_actions::wire(ui);
     navigate::wire(ui, ctx);
     // The letter on the tile of an app there is no art and no theme icon for (AppTile).
     ui.global::<crate::AppInitial>().on_of(|id| yantrik_ui_kit::app_tile::initial(&id).into());
@@ -168,6 +186,7 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     voice_mode::wire(ui, ctx);
     settings::wire(ui, ctx);
     system_poll::wire(ui, ctx);
+    dock_live::wire(ui, ctx);
     package_manager::wire(ui, ctx);
     screenshot::wire(ui, ctx);
     // The capture bar, the red dot's click, and any recording a previous shell left running.
@@ -178,12 +197,15 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     // The one-time copy of the old workshops folder, and the notice that says where they went.
     crate::workshop_move::at_start();
     for_you::wire(ui);
+    meeting_brief::wire(ui, ctx);
     initiative::wire(ui);
+    research::wire(ui);
     skill_store::wire(ui, ctx);
     device_dashboard::wire(ui, ctx);
     permission_dashboard::wire(ui, ctx);
     problem_report::wire(ui, ctx);
     agents::wire(ui, ctx);
+    agents_working::wire(ui);
     // After `harness` and `agents`: the panel reads the host and the Agents store they set up.
     crate::mind_panel::wire(ui);
     // The Minds panel under the mind chip: the person's accounts and what each has left.
@@ -201,6 +223,7 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     free_ai::wire(ui, ctx);
     // After `free_ai`, whose choices say which free tiers are switched on.
     ai_accounts_card::wire(ui, ctx);
+    web_search::wire(ui);
     // The model gateway reads that catalogue at each call; it listens from here on.
     crate::gateway::start(ctx.bridge.clone());
     // The picker reads the catalogue, the minds and the gateway's calls: after all three.

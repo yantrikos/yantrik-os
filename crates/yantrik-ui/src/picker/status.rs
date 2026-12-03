@@ -26,6 +26,8 @@ pub enum Fix {
     AddKey,
     /// Allow private context for the account (AI accounts).
     Allow,
+    /// Switch a free tier back On (Settings → AI → Free AI accounts).
+    TurnOn,
     /// Ask again now.
     Retry,
     /// Open the model menu: the pick has gone (the chip itself opens it).
@@ -39,6 +41,7 @@ impl Fix {
             Fix::SetUp => "Set up",
             Fix::AddKey => "Add key",
             Fix::Allow => "Choose",
+            Fix::TurnOn => "Turn on",
             Fix::Retry => "Try again",
             Fix::PickAgain => "Pick again",
         }
@@ -73,6 +76,10 @@ pub enum Outcome {
     Ok,
     KeyRefused,
     KeyMissing,
+    /// A free tier the person switched Off: nothing was asked of it.
+    SwitchedOff,
+    /// The model's account or the model is no longer offered.
+    Gone,
     Unreachable(String),
     /// No account lists the model.
     NotOffered,
@@ -94,6 +101,9 @@ pub struct Input {
     pub last_call: Option<Call>,
     /// The probe of the model's account, if one was made.
     pub probe: Option<Probe>,
+    /// The gateway's own refusal code for the model's account now (`shared::refusal_for_id`), if
+    /// it would refuse: a withdrawal outranks any older success below.
+    pub withdrawn: Option<&'static str>,
     /// The gateway is not listening, and why.
     pub gateway_down: Option<String>,
     /// A mind with its own models: when it last answered a turn, if it did since the shell
@@ -103,9 +113,24 @@ pub struct Input {
     /// The built-in companion, off the gateway: what it runs on, as `runs_on` resolves it from the
     /// companion's real backend ("" when nothing is set up). `None` for every other mind.
     pub builtin_runs_on: Option<String>,
+    /// The vault is open again and the accounts are being read from it (#1430): a key not found
+    /// now is not found yet.
+    pub unlocking: bool,
 }
 
+const SWITCHED_OFF: &str = "switched off · turn it on in Free AI accounts";
+
 pub fn judge(i: &Input) -> Status {
+    let status = judge_now(i);
+    // Just after an unlock the accounts are read again for a few seconds, and until they are, a
+    // key reads as missing: say what is happening, not "Add key".
+    if i.unlocking && status.state == "key-missing" {
+        return Status::new("checking", "Unlocking…", Fix::None);
+    }
+    status
+}
+
+fn judge_now(i: &Input) -> Status {
     if !i.on_gateway {
         // The built-in companion's provider is the desktop's own configuration: said as it is,
         // never "its own models" (13 Oct: it said so while answering from the endpoint the first
@@ -132,6 +157,14 @@ pub fn judge(i: &Input) -> Status {
         return Status::new("unreachable", format!("unreachable · the model gateway is not running ({why})"), Fix::Retry);
     }
     let Some(answer) = &i.answer else { return refused(i.refusal.as_ref()) };
+    // A tier switched Off, or without its key, outranks a recent success and an Ok probe: what the
+    // gateway would refuse now is said first (this is the rule of #1197).
+    match i.withdrawn {
+        Some("tier_off") => return Status::new("not-allowed", SWITCHED_OFF, Fix::TurnOn),
+        Some("key_missing") => return Status::new("key-missing", "key missing", Fix::AddKey),
+        Some("keys_not_known_yet") => return Status::new("checking", answer.words(), Fix::None),
+        _ => {}
+    }
     if let Some(sentence) = &i.fallback {
         return Status::new("pick-gone", sentence.clone(), Fix::PickAgain);
     }
@@ -142,7 +175,7 @@ pub fn judge(i: &Input) -> Status {
             if c.ok() {
                 return Status::new("connected", words, Fix::None);
             }
-            if let Some(failed) = failed_with(c) {
+            if let Some(failed) = failed_with(c, &words) {
                 return failed;
             }
         }
@@ -150,7 +183,9 @@ pub fn judge(i: &Input) -> Status {
     match &i.probe {
         Some(p) if i.now - p.at <= PROBE_FRESH_SECS => match &p.outcome {
             Outcome::Ok => Status::new("connected", words, Fix::None),
+            Outcome::SwitchedOff => Status::new("not-allowed", SWITCHED_OFF, Fix::TurnOn),
             Outcome::KeyRefused | Outcome::KeyMissing => Status::new("key-missing", "key missing", Fix::AddKey),
+            Outcome::Gone => Status::new("not-set-up", "not set up · that model is gone", Fix::AddKey),
             Outcome::Unreachable(_) => Status::new("unreachable", "unreachable", Fix::Retry),
             Outcome::NotOffered => Status::new("pick-gone", format!("{} · {} is not offered any more", answer.account, answer.model), Fix::PickAgain),
         },
@@ -159,8 +194,10 @@ pub fn judge(i: &Input) -> Status {
 }
 
 /// What a call that failed says, by the code the gateway logged for it.
-fn failed_with(c: &Call) -> Option<Status> {
+fn failed_with(c: &Call, words: &str) -> Option<Status> {
     match c.outcome.as_str() {
+        "keys_not_known_yet" => Some(Status::new("checking", words, Fix::None)),
+        "tier_off" => Some(Status::new("not-allowed", SWITCHED_OFF, Fix::TurnOn)),
         "key_missing" | "vault_locked" | "upstream_401" | "upstream_403" => Some(Status::new("key-missing", "key missing", Fix::AddKey)),
         "private_context_not_shared" | "private_context_not_allowed" => Some(not_shared()),
         "account_not_found" | "model_not_found" => Some(Status::new("not-set-up", "not set up · that account is gone", Fix::AddKey)),
@@ -177,6 +214,11 @@ fn refused(refusal: Option<&Refusal>) -> Status {
         Some(("private_mode", _)) => private_mode(),
         Some(("account_not_found", _)) => Status::new("not-set-up", "not set up · that account is gone", Fix::AddKey),
         Some(("pick_gone", sentence)) => Status::new("pick-gone", sentence, Fix::PickAgain),
+        // A withdrawn tier is refused by the gateway before any model is named (#1162 made
+        // `answering` ask it), so these reach here, not the `withdrawn` check above.
+        Some(("tier_off", _)) => Status::new("not-allowed", SWITCHED_OFF, Fix::TurnOn),
+        Some(("key_missing" | "vault_locked", _)) => Status::new("key-missing", "key missing", Fix::AddKey),
+        Some(("keys_not_known_yet", _)) => Status::new("checking", "checking", Fix::None),
         _ => Status::new("not-set-up", "not set up · pick a model", Fix::AddKey),
     }
 }
@@ -187,4 +229,17 @@ fn not_shared() -> Status {
 
 fn private_mode() -> Status {
     Status::new("not-allowed", "Private mode · local models only", Fix::None)
+}
+
+#[cfg(test)]
+mod unlocking_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_not_read_yet_after_unlock_says_unlocking_not_add_key() {
+        let i = Input { now: 1, on_gateway: true, refusal: Some(Refusal::new(503, "key_missing", "x")), ..Input::default() };
+        assert_eq!(judge(&i).fix, Fix::AddKey);
+        let s = judge(&Input { unlocking: true, ..i });
+        assert_eq!((s.state, s.words.as_str(), s.fix), ("checking", "Unlocking…", Fix::None));
+    }
 }

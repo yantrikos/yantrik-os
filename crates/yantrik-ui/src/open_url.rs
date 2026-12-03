@@ -4,10 +4,10 @@
 //! Two ways:
 //! - [`open`]: an ordinary link (the Lens), in the person's own browser.
 //! - [`open_apart`]: a page where a credential is made or shown (a provider's sign-up and API-key
-//!   pages, from the free AI card), in a browser of its own: its own profile, and no
-//!   remote-debugging port. The desktop's own Chromium listens on 127.0.0.1:9222 so the browser
-//!   tools can drive it, which means anything driving it could read a key off the page the moment
-//!   the provider shows it (security review of #544, #545). Nothing can attach to this one.
+//!   pages, from the free AI card), in a browser of its own: its own profile, and no DevTools
+//!   switch at all. The desktop's Browser is driven by the browser service so the browser tools can
+//!   use it, which means anything driving it could read a key off the page the moment the provider
+//!   shows it (security review of #544, #545). Nothing can attach to this one.
 //!
 //! Either way the page comes to the front the same way: the window list is read before, and the
 //! window that appears, or whose title changes (a running browser takes the page as a tab and
@@ -32,10 +32,10 @@ const POLL: Duration = Duration::from_millis(300);
 /// hand it to an instance already open, which this PR does not change; a dock launch that joins
 /// such a browser says so (`browser_holder::NOT_DRIVABLE`). Follow-up issue: see the PR comment.
 pub fn open(url: &str) -> Result<(), String> {
-    let url = web_address(url)?;
+    let url = normalized(url)?;
     let before = foreign_windows();
     let child = Command::new("xdg-open")
-        .arg(url)
+        .arg(&url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -71,18 +71,33 @@ pub fn open_apart(url: &str) -> Result<(), String> {
 fn apart_args(browser: &str, profile: &Path, url: &str) -> Vec<String> {
     let profile = profile.display().to_string();
     if browser.contains("chrom") {
-        vec![
+        let mut args: Vec<String> = vec![
             "--ozone-platform=wayland".into(),
             "--no-first-run".into(),
             "--no-default-browser-check".into(),
             format!("--user-data-dir={profile}"),
             "--new-window".into(),
-            url.into(),
-        ]
+        ];
+        // No calls home from the sign-in window either (#1175); the address stays last.
+        yantrik_browser_ports::append_quiet(&mut args);
+        args.push(url.into());
+        args
     } else if browser.starts_with("firefox") {
         vec!["--no-remote".into(), "--profile".into(), profile, "--new-window".into(), url.into()]
     } else {
         vec![format!("--profile={profile}"), "--new-window".into(), url.into()]
+    }
+}
+
+/// The address that is opened: the one [`web_address`] lets through, parsed as a browser parses it
+/// and written back out, so what a link shows (`markdown_links` shows the host of this same parse)
+/// and what opens are one reading of one string. A `\` is a `/`, userinfo and IDN are settled here.
+pub(crate) fn normalized(url: &str) -> Result<String, String> {
+    let parsed = url::Url::parse(web_address(url)?).map_err(|_| "only a web address is opened".to_string())?;
+    if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() {
+        Ok(parsed.as_str().to_string())
+    } else {
+        Err("only a web address is opened".to_string())
     }
 }
 
@@ -154,6 +169,13 @@ mod tests {
     }
 
     #[test]
+    fn what_is_opened_is_the_parsed_address() {
+        assert_eq!(normalized("https://evil.example\\@bank.example").unwrap(), "https://evil.example/@bank.example");
+        assert!(normalized("https://").is_err());
+        assert!(normalized("javascript:alert(1)").is_err());
+    }
+
+    #[test]
     fn only_a_web_address_is_handed_on() {
         for refused in ["file:///etc/passwd", "javascript:alert(1)", "ssh://host", "https://a b", "", "-https://x", "https://x\u{7}y"] {
             assert!(web_address(refused).is_err(), "{refused:?}");
@@ -192,6 +214,17 @@ mod tests {
         assert_eq!(arrived(&before, &now).as_deref(), Some("Sign up - Chromium"));
         let only_ours = only_foreign([w("yantrik-email", "Email: Sign in"), w("chromium", "Liveperf - Chromium")]);
         assert_eq!(arrived(&before, &only_ours), None, "an app's retitle brings nothing forward");
+    }
+
+    /// #1175: the sign-in window's Chromium carries every quiet switch and one `--disable-features=`,
+    /// the address last; the other browsers take none of them.
+    #[test]
+    fn a_page_apart_in_chromium_makes_no_calls_home() {
+        let args = apart_args("chromium", Path::new("/p"), "https://console.groq.com/keys");
+        yantrik_browser_ports::carries_quiet(&args).unwrap();
+        assert_eq!(args.last().unwrap(), "https://console.groq.com/keys");
+        let ff = apart_args("firefox", Path::new("/p"), "https://x.example/");
+        assert!(!ff.iter().any(|a| a.starts_with("--disable")), "{ff:?}");
     }
 
     /// A page apart gets its own profile and never a debugging port.

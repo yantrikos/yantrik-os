@@ -32,7 +32,12 @@ yantrik-bench = { workspace = true }
 thiserror = { workspace = true }
 yantrik-ipc-contracts = { workspace = true }
 yantrik-browser-ports = { workspace = true }
+# The one web search setting (#1439): its store, address check and Test.
+yantrik-web-search = { path = "../yantrik-web-search" }
 yantrik-ipc-transport = { workspace = true }
+# The importer behind door_changes and import_from_door (#1448); nothing here opens a door.
+yantrik-door = { workspace = true }
+yantrik-nested-labwc = { workspace = true }
 # The shell publishes its own app.describe / app.act, like every app under apps/.
 yantrik-app-runtime = { workspace = true }
 yantrik-shell-core = { workspace = true }
@@ -43,6 +48,8 @@ yantrik-version = { workspace = true }
 # re-check before writing (wire/installer_partition.rs, wire/installer_boot.rs).
 yantrik-install-target = { workspace = true }
 slint = { workspace = true }
+url = { workspace = true }
+pulldown-cmark = { version = "0.13.1", default-features = false }
 # Which window had focus, as the compositor reports it (toplevel_watch.rs). Both are already in
 # the lockfile through winit; these name them for the one protocol the shell listens to itself.
 wayland-client = "0.31"
@@ -71,6 +78,7 @@ lettre = { workspace = true, features = ["hostname"] }
 base64 = { workspace = true }
 # Handed-over files carry their SHA-256 (picker::attach), so a mind can tell it read the one given.
 sha2 = { workspace = true }
+flate2 = "1.1"
 ureq = { workspace = true }
 # One-shot hardware read for the first-boot scan. The system observer only
 # publishes on its poll cycle (10s by default), which is far too slow for a
@@ -82,8 +90,12 @@ rusqlite = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
+# The account-home seam (`account_home_for_tests`), so a test that starts a command names the home it expects instead of leaning on `$HOME`.
+yantrik-ipc-contracts = { workspace = true, features = ["test-seams"] }
 # The mail service's end of the credential door, so the door is tested against the client that uses it.
 yantrik-service-sdk = { workspace = true }
+# The registry the shell publishes through, so a test of the questions runs against the real lookups (src/questions_surface_tests.rs).
+yantrik-surface = { workspace = true }
 # A desktop folder to list and arrange in the Bench's tests (src/bench).
 tempfile = "3"
 

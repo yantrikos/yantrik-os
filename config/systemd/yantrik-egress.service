@@ -64,6 +64,10 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 MemoryMax=256M
 TasksMax=512
+# Descriptors: the mind's 256 connections with an upstream each (512), 64 refusals at once on the
+# proxy and 32 on the control socket, listeners and files: well under this, so refused callers from
+# another account cannot run the process out of them.
+LimitNOFILE=4096
 
 [Install]
 WantedBy=multi-user.target

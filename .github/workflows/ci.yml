@@ -16,7 +16,18 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # `labeled`: adding `ci:our-runner` reruns the pull request with its `test` on our runner (below).
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+
+# A newer run of the same pull request replaces the older one, so a label added while a run is going
+# does not leave two `test` jobs queued for the one serial runner. A run on main is never cancelled while it runs.
+# Pushes to main share one group: one runs, and only the newest waits, because it tests everything the
+# older pushes would have (a train of merges queued one 85-minute job per merge ahead of every PR).
+# Any label fires `labeled`: add other labels before `ci:our-runner`, or the runner's job restarts.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref_name) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job reads the repository and nothing else: none posts, pushes or publishes (the ISO
 # workflow, which does, has its own file and its own permissions).
@@ -31,108 +42,43 @@ env:
 jobs:
   test:
     name: test
-    runs-on: ubuntu-24.04
-    # Compiling the test binaries one job at a time (below) took 29 to 40 minutes on the runs
-    # measured for it, and a whole green run is then about 57 to 68 minutes (setup and Build
-    # about 13, the compile up to 40, Test and the selftest about 15). 90 leaves a slow runner
-    # room; a healthy run never reaches it, so it costs nothing.
-    timeout-minutes: 90
+    # #1234: pushes to main, workflow_dispatch (write access only) and a pull request from this repository
+    # that carries the `ci:our-runner` label (adding a label needs triage or write access) run on `yantrik-build`, a
+    # throwaway VM (deploy/ci-runner/). Every other pull request runs on GitHub's machine. This expression only
+    # routes; the VM's hook and the controller's job check are the boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci:our-runner'))) && fromJSON('["self-hosted","yantrik-build"]') || 'ubuntu-24.04' }}
+    # Build compiles everything the tests need, one job at a time (see the Build step in .github/actions/hosted-setup). With a
+    # warm cache Build took 38 minutes on the pull request that made this change (#1277; the old
+    # Build and test compile together took 43 to 55 on the warm runs of 16 Nov), and "Compile the
+    # test binaries" then took 7 seconds; Test and the selftest add about 15. With a cold cache
+    # the third-party crates compile one at a time too, which is what the long limit is for. Its
+    # price: a job that hangs holds its runner for 150 minutes, not 90, before it is cancelled.
+    timeout-minutes: 150
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: ${{ runner.environment == 'github-hosted' }}
 
       # The engine is a git dependency pinned by revision in Cargo.toml, so there is nothing to
       # check out beside this repository any more. For a week this workflow cloned the engine's
       # main next door, main moved past Cargo.lock, and every run was red for a reason that had
       # nothing to do with the commit being tested.
 
-      # The same swap the ISO build has (iso.yml, #606): rustc holds ~14 GB compiling the
-      # generated UI crate and a hosted runner has 16 GB. The test job was killed four times on
-      # 4 October (exit 143, "the runner has received a shutdown signal", no test failure) as the
-      # shell's UI grew. Swap on the runner's scratch disk lets the peak spill instead.
-      - name: Swap for the generated UI crate
-        run: |
-          sudo swapoff -a || true
-          sudo fallocate -l 12G /mnt/yantrik-swap
-          sudo chmod 600 /mnt/yantrik-swap
-          sudo mkswap /mnt/yantrik-swap > /dev/null
-          sudo swapon /mnt/yantrik-swap
-          free -h
+      - name: Hosted setup, build and test
+        if: runner.environment == 'github-hosted'
+        uses: ./.github/actions/hosted-setup
 
-      # The native libraries the workspace links against, found by looking for the -sys crates
-      # in Cargo.lock rather than by guessing: alsa-sys, libudev-sys, openssl-sys,
-      # speech-dispatcher-sys, wayland-sys. Slint's winit backend adds xkbcommon and fontconfig.
-      - name: System dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libasound2-dev \
-            libudev-dev \
-            libssl-dev \
-            libspeechd-dev \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libfontconfig1-dev \
-            libfreetype6-dev \
-            libinput-dev \
-            libgbm-dev \
-            libegl1-mesa-dev \
-            bubblewrap
-
-      # The version rust-toolchain.toml pins, the one the nightly ships with, not whatever
-      # stable is today: `rustup toolchain install` with no name reads that file.
-      - name: Rust toolchain
-        run: rustup toolchain install && rustc --version
-
-      # Slint's macro expansion is the expensive part of this build, so a cache is the
-      # difference between a check that runs on every push and one that gets turned off.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ci-v1
-
-      # ci-sampler.sh prints the machine's memory, swap and disk into this step's log every 20 s;
-      # see the script for why (the test job was being killed with nothing to say why).
-      - name: Build
-        run: |
-          .github/ci-sampler.sh &
-          trap 'kill $! 2>/dev/null || true' EXIT
-          cargo build --workspace --locked
-
-      # Ubuntu 24.04 runners refuse unprivileged user namespaces to unconfined programs, so bwrap
-      # (installed above) cannot map its uid and every outside-view test fails before it starts.
-      # Lift that on the runner, so the tests run inside the real outside view.
-      - name: Let bubblewrap make its user namespace
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      # The workshops root exists on a machine the installer has run on. With it here, the browser
-      # and app launches are checked with the tmpfs over it, as they are on a real machine.
-      - name: Make the workshops root
-        run: sudo mkdir -p /var/lib/yantrik/workshops
-
-      # Compile the test binaries one cargo job at a time. Measured on the killed runs (#1182):
-      # two rustc processes for the generated-UI test crates ran together, one past 10 GB
-      # resident and one climbing past 5 GB, RAM sat at 15.6 of 16 GB, the 12 GB swap filled to
-      # 12.07 GB and the runner was torn down ("received a shutdown signal", exit 143) with
-      # 55 GB of disk free. One at a time, the peak is one crate's. Nothing is skipped: this
-      # builds exactly what the next step runs.
-      - name: Compile the test binaries
-        run: |
-          .github/ci-sampler.sh &
-          trap 'kill $! 2>/dev/null || true' EXIT
-          cargo test --workspace --locked --no-run -j 1
-
-      - name: Test
-        run: |
-          .github/ci-sampler.sh &
-          trap 'kill $! 2>/dev/null || true' EXIT
-          cargo test --workspace --locked
-
-      # The kernel's direct set for the mind account is read from the person's policy by the
-      # proxy's own code (`yantrik-egress direct`). The updater's selftest runs it on real policy
-      # files here, where it has just been built.
-      - name: The mind's direct set comes from the person's policy
-        run: YANTRIK_EGRESS_BIN=target/debug/yantrik-egress bash deploy/yantrik-os/yantrik-update selftest
+      - name: Build and test on the throwaway runner
+        if: runner.environment == 'self-hosted'
+        run: deploy/ci-runner/run-test-job.sh
+        env:
+          # The project runner has bubblewrap and user namespaces: a live-view test that cannot run
+          # fails there instead of returning early and counting as passed (#1265, round 8).
+          # It is set on this project-runner step only, on purpose: the same `test` job on a
+          # GitHub-hosted runner has no bubblewrap or no user namespaces, where those tests skip
+          # (`skip_live_test`) and a skip is not a merge condition. Only a green run here counts.
+          YANTRIK_REQUIRE_BWRAP: "1"
 
   # The tree has never been linted, so this reports and does not enforce:
   # continue-on-error means the warnings show up on every pull request without the check
@@ -141,7 +87,8 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # A warm cache takes 15-20 minutes under the memory cap; a branch with no cache yet ran past 30.
+    timeout-minutes: 60
 
     # The setup below is a copy of the test job's, not a YAML anchor pointing at it. This
     # file uses no anchors, and an anchor can only sit on a step that already exists —
@@ -195,7 +142,7 @@ jobs:
       # Capped, they are listed as warnings with the rest, and the whole workspace is read.
       - name: Clippy
         continue-on-error: true
-        run: cargo clippy --workspace --locked -- --cap-lints warn
+        run: .github/heavy-build.sh cargo clippy --workspace --locked -- --cap-lints warn
 
   # The layers, the build paths and the file sizes of docs/architecture.md (tools/xtask). It
   # fails only on what is new: what broke a rule on the day it landed is listed in
@@ -226,8 +173,8 @@ jobs:
           fi
 
   # What the workspace may depend on (deny.toml): advisories, licences, duplicate versions and
-  # sources. It reports and does not enforce yet, as clippy did when it landed: the first runs
-  # list what is there, and the job becomes blocking once that list is worked down.
+  # sources. Advisories block (first step); the full check reports and does not enforce yet,
+  # and becomes blocking once the bans and licences lists are worked down.
   dependencies:
     name: dependencies
     runs-on: ubuntu-24.04
@@ -235,6 +182,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # Blocking: a known RustSec advisory fails CI. Same pinned action as the step below.
+      - name: cargo-deny advisories
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
+        with:
+          command: check
+          # `arguments` go before the subcommand; the advisories filter belongs after `check`.
+          arguments: --workspace
+          command-arguments: advisories
 
       - name: cargo-deny
         continue-on-error: true
@@ -298,6 +254,58 @@ jobs:
             exit 1
           fi
 
+      # The first update on an ISO install removed the two Mac helpers: the image installed them and
+      # the bundle did not carry them (#1269). root-helpers.list is the one list the bundle step
+      # (bundle-root-helpers.sh, run here into a scratch folder), the Mac staging and the updater
+      # read. check-root-helpers.sh holds what the bundle step makes to the list, and fails when an
+      # image build puts a helper under /usr/lib/yantrik that the list does not name. The cases
+      # below prove it fails: an unlisted install, the bundle going back to hard-coded installs, a
+      # call that is only a comment, helpers dropped from the root-files list, a helper retired that an
+      # image installs, a call into another root, a later line that removes a helper from the bundle, and
+      # destinations that name the directory and not the file.
+      - name: Every root helper an image installs is in the bundle or retired on purpose
+        run: |
+          check=deploy/yantrik-os/check-root-helpers.sh
+          bash "$check"
+          negative() { # negative <what> <command run in a scratch copy of deploy/yantrik-os>
+            scratch="$(mktemp -d)"; cp -r deploy/yantrik-os "$scratch/d"
+            (cd "$scratch/d" && eval "$2")
+            if bash "$check" "$scratch/d" >/dev/null 2>&1; then
+              echo "::error::check-root-helpers.sh passed with: $1"; exit 1
+            fi
+            echo "fails, as it must: $1"
+          }
+          negative "an image installs a helper no list names" \
+            "echo 'install -m 0755 x \"\$ROOTFS/usr/lib/yantrik/yantrik-unlisted\"' >> build-debian-iso.sh"
+          negative "the bundle goes back to two hard-coded installs" \
+            "sed -i 's|^bash \"\$SCRIPT_DIR/bundle-root-helpers.sh\".*|install -m 0755 \"\$SCRIPT_DIR/yantrik-pkg\" \"\$ROOT/share/root-helpers/yantrik-pkg\"|' build-release.sh"
+          negative "the bundle step is only called in a comment" \
+            "sed -i 's|^bash \"\$SCRIPT_DIR/bundle-root-helpers.sh\"|# bash \"\$SCRIPT_DIR/bundle-root-helpers.sh\"|' build-release.sh"
+          negative "an image installs into the directory with -t" \
+            "echo 'install -m 0755 -t \"\$ROOTFS/usr/lib/yantrik\" yantrik-new' >> build-debian-iso.sh"
+          negative "a helper leaves the list but an image still installs it" \
+            "sed -i 's/^ship   yantrik-mac-fans.*//' root-helpers.list"
+          negative "the helpers leave the root-files list" \
+            "sed -i 's| root-helpers/\\* | |' build-release.sh"
+          negative "a helper an image installs is retired, not shipped" \
+            "sed -i 's/^ship   yantrik-mac-fans .*/retire yantrik-mac-fans/' root-helpers.list"
+          negative "the bundle step is called into another root" \
+            "sed -i 's|^bash \"\$SCRIPT_DIR/bundle-root-helpers.sh\" \"\$ROOT\"|bash \"\$SCRIPT_DIR/bundle-root-helpers.sh\" \"\$ROOT/tmp\"|' build-release.sh"
+          negative "a later line removes a helper from the bundle" \
+            "sed -i '/^bash \"\$SCRIPT_DIR\\/bundle-root-helpers.sh\"/a rm -f \"\$ROOT/share/root-helpers/yantrik-mac-fans\"' build-release.sh"
+          negative "an image copies into the directory with no trailing slash" \
+            "echo 'sudo cp x y \"\$ROOTFS/usr/lib/yantrik\"' >> build-debian-iso.sh"
+          negative "an image names the directory in a variable" \
+            "printf 'LIB=\"\$ROOTFS/usr/lib/yantrik\"\ninstall -m 0755 x \"\$LIB/yantrik-z\"\n' >> build-debian-iso.sh"
+          negative "an image installs a retired name through a variable" \
+            "echo 'retire yantrik-old' >> root-helpers.list; printf 'F=\"\$ROOTFS/usr/lib/yantrik/yantrik-old\"\ninstall -m 0755 x \"\$F\"\n' >> build-debian-iso.sh"
+          negative "the build guard is replaced by an empty marked line" \
+            "sed -i 's|^for h in \"\$ROOT/share/root-helpers/\"\\*.*|: # root-helpers:guard|' build-release.sh"
+          negative "a second marked line hides a removal" \
+            "echo 'rm -f \"\$ROOT/share/root-helpers/yantrik-mac-fans\" # root-helpers:guard' >> build-release.sh"
+          negative "an image copies into the directory and then handles the error" \
+            "echo 'sudo cp -r src/* \"\$ROOTFS/usr/lib/yantrik\" 2>/dev/null || true' >> build-debian-iso.sh"
+
       - name: cloud-init parses
         run: python3 -c "import yaml,sys; yaml.safe_load(open('deploy/yantrik-os/cloud-init/user-data.yaml')); print('user-data.yaml OK')"
 
@@ -312,7 +320,11 @@ jobs:
       # apart silently. The Rust half — that the checked-in vectors are still what the shell
       # decides — runs in the `cargo test` job above.
       - name: The MCP bridge agrees with the shell about what the mind may do
-        run: python3 deploy/yantrik-os/yos-mcp-selftest.py
+        run: |
+          python3 deploy/yantrik-os/yos-mcp-selftest.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-outward.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-always-asked.py
+          python3 deploy/yantrik-os/yos-mcp-selftest-describe-budget.py
 
       - name: The MCP bridge hands a mind its screenshot as a picture
         run: python3 deploy/yantrik-os/yos-mcp-web-selftest.py
@@ -323,14 +335,14 @@ jobs:
         run: bash deploy/yantrik-os/yantrik-update-verify-selftest.sh
 
       - name: The update server's publish path
-        run: python3 deploy/yantrik-os/server/publish_selftest.py
+        run: python3 deploy/yantrik-os/server/publish_selftest.py && python3 deploy/yantrik-os/server/report_selftest.py
 
       # `yos` is what every one of those MCP tools actually runs, and it had a whole command
       # that could not work: perception is registered "on demand" and nothing anywhere supplied
       # the demand, so os_perception answered "no socket for 'perception'" on every boot of the
       # machine. This holds the request that starts it against the action the shell publishes.
       - name: yos starts an on-demand service when something asks for it
-        run: python3 deploy/yantrik-os/yos-selftest.py
+        run: python3 deploy/yantrik-os/yos-selftest.py && python3 deploy/yantrik-os/yos-readable-selftest.py
 
       # Without a name of its own, every Mind on this OS spoke as its engine's stock persona:
       # "I am JARVIS, an extension of the user" was its first answer on the live instance.
@@ -346,7 +358,7 @@ jobs:
       # Director or the Mind's account can send accepts one, and revisions and events are never
       # rewritten. Run as root here, it also tries the real service as another account.
       - name: The live Director's contracts are accepted only by a person
-        run: sudo python3 deploy/live/director/contracts-selftest.py
+        run: sudo python3 deploy/live/director/contracts-selftest.py && sudo python3 deploy/live/director/contracts-selftest-refusals.py
 
       # First boot left git with no identity, so `git commit` from a mind, an editor or a
       # harness died with "Please tell me who you are" (#680). This runs the session's
@@ -421,6 +433,11 @@ jobs:
         run: bash deploy/yantrik-os/yantrik-broadcom-wifi selftest
       - name: A Mac's fans get its own limits
         run: bash deploy/yantrik-os/yantrik-mac-fans selftest
+      # Chromium's no-phone-home policy (#1175): one install step, root-owned 0644 at
+      # /etc/chromium/policies/managed/yantrik-no-phone-home.json, a person's own policies left
+      # alone, and the ISO build, the cloud-image build, the release bundle and the updater all use it.
+      - name: Chromium's no-phone-home policy has one install step every image path and the updater call
+        run: sh deploy/yantrik-os/stage-chromium-policy.sh selftest
       - name: The Mac support stages into a rootfs
         run: |
           root="$(mktemp -d)"
@@ -494,6 +511,11 @@ jobs:
       - name: The arena deletes through the calendar only the events it made
         run: python3 -m unittest discover -s tests/arena -v
 
+      # The scripted test model (#1362): a deterministic stand-in for a model on the three wire formats,
+      # driven by a real HTTP client over loopback. Stdlib only, no key, no network.
+      - name: The scripted test model answers on every API and steps by history
+        run: python3 -m unittest discover -s tests/scripted-model -v
+
       # The Blender control surface's tests: the addon that answers for somebody else's
       # program, driven against a fake `bpy`. Stdlib-only, no Blender and no display needed,
       # like everything above. Among them is one vector the Rust side asserts too — the
@@ -520,7 +542,7 @@ jobs:
         run: |
           sudo apt-get install -y -qq python3-websocket >/dev/null
           for t in test_live test_console test_local_files test_preexisting test_input test_screenshot test_reload_find test_tricks \
-                   test_ports test_listener test_guard test_ports_live test_pipe test_pipe_wall test_restart; do python3 tests/browser-core/$t.py || exit 1; done
+                   test_ports test_listener test_guard test_ports_live test_pipe test_pipe_wall test_restart test_held_pages test_silent_set; do python3 tests/browser-core/$t.py || exit 1; done
 
       # What an outside author copies and reads (the surface SDK's piece F): the Python template,
       # held to the protocol by the real `yos check`; the LibreOffice adapter, built only on the
@@ -547,3 +569,16 @@ jobs:
       # person's window and typing in it reads back every `wlrctl` target and the whole report.
       - name: The sight bench acts only on its own demo windows
         run: python3 -m unittest discover -s tests/a11y-bench -v
+
+
+      # The kernel's direct set for the mind account is read from the person's policy by the
+      # proxy's own code (`yantrik-egress direct`). The updater's selftest runs it on real policy
+      # files here. It lives in this job, on GitHub's machine, because the test job may run on the
+      # build host, where its Chromium cases fail as a non-root user (#1234).
+      - name: Rust toolchain
+        run: rustup toolchain install && rustc --version
+
+      - name: The mind's direct set comes from the person's policy
+        run: |
+          cargo build -p yantrik-egress --locked
+          YANTRIK_EGRESS_BIN=target/debug/yantrik-egress bash deploy/yantrik-os/yantrik-update selftest

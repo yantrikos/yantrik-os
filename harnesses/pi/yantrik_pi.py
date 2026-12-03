@@ -57,6 +57,8 @@ from yantrik_harness import (  # noqa: E402
     YANTRIKDB_MCP, memory_env, memory_on, mind_directory, private_memory_dir, program_path,
     summary_line, tool_target,
 )
+from pi_room import RoomReload  # noqa: E402
+from provider_failure import provider_failure  # noqa: E402
 
 VERSION = "1.0"
 
@@ -84,13 +86,14 @@ ABORT_GRACE = 10.0
 # agents at six across every mind; this is the harness's own backstop, with room for `main`.
 MAX_CONVERSATIONS = 8
 
-# What Pi is told about where it is running. Short: Pi has its own system prompt and this is
-# appended to it, not instead of it.
+# What Pi is told about where it is running: short, appended to Pi's own system prompt.
 DESKTOP_PROMPT = """You are answering the Yantrik OS desktop: the chat panel of the computer you are running on, used by its owner. Markdown renders.
 
 The os_* and web_* tools are this machine. Start with os_apps, which says what is open and what can be opened. Use os_describe on an app before acting on it.
 
 A tool result whose first word is REFUSED is an answer, not an error: the desktop declined that action under the person's current mode or ceiling, or because this conversation has read private state. Do not retry it and do not look for another route to the same thing — say what was refused and stop. When it is because this conversation read private state, tell the person what the refusal says and nothing more hopeful: they can do that part themselves, or start a new conversation with + in the Lens and ask there. Do not tell them a new chat, /new or a restart clears it; only their + does. A denied approval is the person saying no; stop and tell them what you were doing.
+
+When the person asks about their week, their plans or what they are working on, answer first from "What's going on" if it came in front of their message, and use tools only for detail.
 
 Report anything you did that nobody asked for as something you did.
 
@@ -114,6 +117,7 @@ class PiConfig:
         # apps already offer. Off unless the person turns them on; see the README.
         self.builtin_tools: bool = bool(data.get("builtin_tools", False))
         self.extension: str = str(data.get("extension") or _default_extension())
+        self.room_extension: str = _default_extension("yantrik-room.ts")
         self.append_system_prompt: str = str(data.get("append_system_prompt", DESKTOP_PROMPT))
         self.env: Dict[str, str] = {str(k): str(v) for k, v in (data.get("env") or {}).items()}
         # A user service does not get a login shell's PATH, and on a machine where pi and node
@@ -142,8 +146,8 @@ class PiConfig:
         argv = list(self.command) + ["--mode", "rpc", "--no-session"]
         if not self.builtin_tools:
             argv.append("--no-builtin-tools")
-        if self.extension:
-            argv += ["-e", self.extension]
+        for extension in (self.extension, self.room_extension):
+            argv += ["-e", extension] if extension else []
         if self.provider:
             argv += ["--provider", self.provider]
         if self.model:
@@ -156,6 +160,7 @@ class PiConfig:
         env = dict(os.environ)
         env.update(self.env)
         env["PATH"] = program_path(self.path, env.get("PATH", ""))
+        env["YOS_MCP_BRIEF"] = "1"  # the desktop's tools in few words: Pi's first call must fit a free account (#1398)
         if self.yos_mcp:
             env["YOS_MCP_BIN"] = self.yos_mcp
         if self.memory:
@@ -166,8 +171,8 @@ class PiConfig:
         return env
 
 
-def _default_extension() -> str:
-    beside = Path(__file__).resolve().parent / "extension" / "yantrik-os.ts"
+def _default_extension(name: str = "yantrik-os.ts") -> str:
+    beside = Path(__file__).resolve().parent / "extension" / name
     return str(beside) if beside.exists() else ""
 
 
@@ -180,9 +185,8 @@ def _pi_version(config: PiConfig) -> str:
     It is the `detail` line under the name in the picker. A harness that failed to start because
     it could not learn its own version number would be a poor trade.
     """
-    key = id(config)
-    if key in _VERSION_CACHE:
-        return _VERSION_CACHE[key]
+    if id(config) in _VERSION_CACHE:
+        return _VERSION_CACHE[id(config)]
     version = ""
     try:
         out = subprocess.run(config.command + ["--version"], capture_output=True, text=True,
@@ -191,18 +195,15 @@ def _pi_version(config: PiConfig) -> str:
         if first:
             version = first[0].strip()[:32]
     except Exception:
-        version = ""
-    _VERSION_CACHE[key] = version
+        pass
+    _VERSION_CACHE[id(config)] = version
     return version
 
 
 def load_config(path: Optional[str] = None) -> PiConfig:
     raw_path = path or os.environ.get(CONFIG_ENV) or CONFIG_PATH
     where = Path(os.path.expanduser(raw_path))
-    if not where.exists():
-        # A missing config is not an error: Pi's own defaults are a working setup for somebody
-        # who has already configured Pi. It is worth saying so, though — with no provider Pi
-        # falls back to google, which is rarely what was meant.
+    if not where.exists():  # not an error: Pi's own defaults suit somebody who configured Pi
         return PiConfig({}, source=str(where))
     try:
         data = json.loads(where.read_text(encoding="utf-8"))
@@ -302,7 +303,7 @@ class PiMind(Handler):
     conversation like the process itself.
     """
 
-    # Pi's RPC mode runs one agent. Two turns at once would interleave into one conversation.
+    # Pi's RPC mode runs one agent: two turns at once would interleave.
     concurrent = False
 
     def __init__(self, config: PiConfig, log: Optional[Callable[[str], None]] = None,
@@ -310,21 +311,21 @@ class PiMind(Handler):
         self.config = config
         self.log = log or (lambda m: print("[pi] %s" % m, file=sys.stderr))
         env = config.environ()
-        # Never inherited from this process: a token is one agent's, and a harness that happened
-        # to be started with one must not hand it to every conversation.
+        # Never inherited from this process: a token is one agent's, not every conversation's.
         env.pop(AGENT_TOKEN_ENV, None)
         if token:
             env[AGENT_TOKEN_ENV] = token
         self.proc = PiProcess(config.argv(), env, self._event, self.log,
                               conversation=conversation)
+        self.room = RoomReload(env, bool(config.room_extension))
         self._lock = threading.Lock()
         self._turn: Optional[Turn] = None
         self._done = threading.Event()
         self._error: Optional[str] = None
+        self._provider_error: Optional[str] = None  # last model call's failure; a good one clears it
         self._last_event = time.monotonic()
         self._settle_by: Optional[float] = None
-        # Each open tool call's output as sent so far, by Pi's toolCallId. Pi reports a call's
-        # output accumulated, not as deltas, so what is new is what follows this.
+        # Each open tool call's output as sent so far, by Pi's toolCallId (Pi sends it accumulated).
         self._calls: Dict[str, str] = {}
 
     # ── the turn ────────────────────────────────────────────────────────
@@ -332,13 +333,15 @@ class PiMind(Handler):
     def answer(self, turn: Turn) -> None:
         with self._lock:
             self._turn = turn
-            self._error = None
+            self._error = self._provider_error = None
             self._settle_by = None
             self._done = threading.Event()
             self._last_event = time.monotonic()
             self._calls = {}
         try:
+            was_alive = self.proc.alive
             self.proc.start()
+            self.room.before_turn(was_alive, self.proc.send, self.log)
             # Pi is shown nothing else of the turn's context, so what the desktop has to tell this
             # agent — a command that finished after its call returned — goes in front of the
             # person's message, once.
@@ -352,8 +355,8 @@ class PiMind(Handler):
         finally:
             with self._lock:
                 self._turn = None
-        if self._error:
-            raise RuntimeError(self._error)
+        if self._error or self._provider_error:
+            raise RuntimeError(self._error or self._provider_error)
 
     def _await(self, turn: Turn) -> None:
         cancelled_at: Optional[float] = None
@@ -433,6 +436,7 @@ class PiMind(Handler):
             message = event.get("message")
             if turn is not None and isinstance(message, dict) and message.get("role") == "assistant":
                 self._usage(turn, message)
+                self._provider_error = provider_failure(message)
             return
 
         if kind == "tool_execution_start":
@@ -475,6 +479,8 @@ class PiMind(Handler):
                 turn.emit("\n\n(an extension reported: %s)\n\n" % detail)
             return
 
+        if self.room.saw(event):
+            return
         if kind == "response" and event.get("command") == "prompt" and not event.get("success"):
             self._error = "pi refused the message: %s" % (event.get("error") or "no reason given")
             self._finish()
@@ -490,8 +496,7 @@ class PiMind(Handler):
                 self._settle_by = time.monotonic() + self.config.settled_grace
             return
 
-        # turn_end, auto_retry_start/end, agent_start, message_start: nothing to say, but each
-        # one is proof of life and has already refreshed the silence clock above.
+        # turn_end, auto_retry_*, agent_start, message_start: only proof of life (clock refreshed above).
 
     @staticmethod
     def _call_id(event: Dict[str, Any]) -> str:
@@ -563,18 +568,15 @@ def _result_text(result: Any) -> str:
     """The text of a tool result as Pi reports it: `{content: [{type: text, text}], details}`."""
     if not isinstance(result, dict):
         return str(result) if isinstance(result, str) else ""
-    parts = result.get("content") or []
-    return "".join(str(p.get("text") or "") for p in parts
+    return "".join(str(p.get("text") or "") for p in result.get("content") or []
                    if isinstance(p, dict) and p.get("type") == "text")
 
 
 def _exit_code(result: Any) -> Optional[int]:
     """A command's exit code, when the tool's details carry one."""
     details = result.get("details") if isinstance(result, dict) else None
-    if not isinstance(details, dict):
-        return None
     for key in ("exitCode", "exit_code", "code"):
-        value = details.get(key)
+        value = details.get(key) if isinstance(details, dict) else None
         if isinstance(value, int) and not isinstance(value, bool):
             return value
     return None
@@ -598,8 +600,7 @@ def _dialog_text(event: Dict[str, Any]) -> str:
     params = event.get("params")
     if isinstance(params, str):
         return params.strip()[:400]
-    if not isinstance(params, dict):
-        params = event
+    params = params if isinstance(params, dict) else event
     for key in ("message", "title", "prompt", "question", "text", "label", "description"):
         value = params.get(key)
         if isinstance(value, str) and value.strip():

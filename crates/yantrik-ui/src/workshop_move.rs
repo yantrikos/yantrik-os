@@ -177,7 +177,7 @@ fn copy_tree(src: RawFd, src_name: &CString, dst: RawFd, dst_name: &CString, dep
         return Err("folders nested too deep to move".into());
     }
     let text = src_name.to_str().unwrap_or("");
-    if text.is_empty() || text.chars().any(|c| c.is_control() || crate::approvals::is_format_char(c)) {
+    if text.is_empty() || text.chars().any(|c| c.is_control() || crate::invisible::is_format_char(c)) {
         return Err(format!("{shown:?} has a name that is not plain"));
     }
     let fd = own(unsafe { libc::openat(src, src_name.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) })

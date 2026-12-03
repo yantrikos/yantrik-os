@@ -16,7 +16,10 @@ pub mod attach;
 pub mod blocked;
 pub mod choices;
 pub mod menu;
-mod probe;
+pub(crate) mod probe;
+pub(crate) use probe::{keep_probes_of, probe_outcome};
+#[cfg(test)]
+pub(crate) use probe::probe_for_test;
 pub mod status;
 
 #[cfg(test)]
@@ -85,7 +88,10 @@ pub fn default_model() -> Option<String> {
 pub fn pick_for_every_mind(model: &str) -> Result<(), String> {
     let mut c = lock(&CHOICES);
     c.pick_model("", model);
-    choices::save(&choices::path(), &c)
+    choices::save(&choices::path(), &c)?;
+    drop(c);
+    std::thread::spawn(crate::wire::harness_provider::pick_changed);
+    Ok(())
 }
 
 /// What the built-in companion runs on, from the same resolution the chat composer's line and
@@ -193,6 +199,11 @@ fn status_now(minds: &[MindSeen]) -> status::Status {
     let Some(mind) = active(minds) else {
         return status::Status { state: "not-set-up", words: "no mind is answering".into(), fix: Fix::None };
     };
+    status_for(mind, crate::gateway::state().err())
+}
+
+/// The status for `mind`, with the gateway's own listening (`gateway_down`) handed in.
+pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> status::Status {
     let (answer, refusal) = match mind.on_gateway.then(|| crate::answering::answering(&mind.id)) {
         Some(Ok(a)) => (Some(a), None),
         Some(Err(r)) => (None, Some(r)),
@@ -212,10 +223,12 @@ fn status_now(minds: &[MindSeen]) -> status::Status {
         fallback: fallback_words(mind),
         last_call: crate::gateway::log().last_for(&mind.id),
         probe: probe::found(&account),
-        gateway_down: crate::gateway::state().err(),
+        withdrawn: ai_accounts::shared::refusal_for_id(&account).map(|r| r.code),
+        gateway_down,
         own_answered_at: own.as_ref().map(|(at, _)| *at),
         own_model: own.map(|(_, m)| m).unwrap_or_default(),
         builtin_runs_on: mind.builtin_runs_on.clone(),
+        unlocking: ai_accounts::reading_after_unlock(),
     };
     status::judge(&input)
 }
@@ -405,6 +418,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // A mind on Yantrik models asks for `picked`, so this is its next call's model, and the
         // composer's line says where its words go now.
         save_choices();
+        // Pi is told the room of the model now picked (its files; a restart once it is idle).
+        std::thread::spawn(crate::wire::harness_provider::pick_changed);
         crate::wire::runs_on_card::publish(&ui);
         render(&ui, &b);
     });
@@ -448,7 +463,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 open_settings(&ui, HARNESSES_SECTION);
                 ui.invoke_plan_provider(mind.into(), crate::provider_handoff::GATEWAY_ID.into());
             }
-            Fix::AddKey | Fix::Allow => open_settings(&ui, AI_SECTION),
+            Fix::AddKey | Fix::Allow | Fix::TurnOn => open_settings(&ui, AI_SECTION),
             Fix::Retry => probe::forget(),
             // The chip opens the model menu itself.
             Fix::PickAgain | Fix::None => {}
