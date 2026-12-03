@@ -1,10 +1,12 @@
 //! The reader's memory does not outlive the Minds it was kept for (#1256).
 //!
-//! Its memory is kept per caller, under the caller's name (`reader_space`): `mind:<name>`,
-//! `agent:<id>`, `companion`. A Mind that is attached under a name a detached Mind had used a
-//! moment before would start in that Mind's space, and could learn from the cost of a read what
-//! the other had read. So when the Minds the shell has attached change, or the one answering
-//! for the companion does, the reader is ended and with it everything it remembers.
+//! Its memory is kept per proved caller (`reader_space`): `mind:<attach key>:<pid>`,
+//! `agent:<id>`, `companion`; a caller that is not proved has no memory. A key already differs
+//! between two attaches, so this is defence in depth: a Mind re-attached under the same key, or a
+//! pid the kernel reused, must not start in the space another process left, or it could learn
+//! from the cost of a read what the other had read. So when the Minds the shell has attached
+//! change, or the one answering for the companion does, the reader is ended and with it
+//! everything it remembers.
 //!
 //! Nothing new watches for this. The shell lists its Minds every couple of seconds for the
 //! picker (`wire::harness::publish`); that list passes through [`noted`] on its way, and so
@@ -128,8 +130,8 @@ mod tests {
     fn choosing_a_mind_notes_the_roster_and_a_choice_changes_it() {
         let source = include_str!("../wire/harness.rs");
         let body = source.split("pub fn choose(host").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("choose");
-        let (set, noted) = (body.find("host.set_active(id)").expect("set_active"), body.find("reader_minds::noted(host.list())").expect("noted"));
-        assert!(set < noted, "the roster is noted after the choice is made");
+        let noted_on_success = "host.set_active(id).map(|()| drop(crate::capture::reader_minds::noted(host.list())))";
+        assert!(body.contains(noted_on_success), "the roster is noted once the choice is made, not only when it fails");
 
         use yantrik_harness::{protocol, Host};
         let (host, minds, keeper) = (Host::new(vec![]), Minds { last: Mutex::new(None) }, Keeper::default());

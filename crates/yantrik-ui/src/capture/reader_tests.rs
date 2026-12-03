@@ -333,6 +333,14 @@ fn what_nobody_takes_is_not_held_beyond_a_few_lines() {
     assert!(talking.join().is_ok());
 }
 
+/// The bound itself, without a forwarder to race: exactly `WAITING_LINES` fit, not one more.
+#[test]
+fn exactly_a_few_lines_wait() {
+    let (tx, _rx) = waiting();
+    let held = std::iter::repeat_with(|| tx.try_send(String::new())).take_while(Result::is_ok).take(WAITING_LINES + 1).count();
+    assert_eq!(held, WAITING_LINES);
+}
+
 /// A reader that will not die (stuck in the kernel) must not hold up `forget`, which takes the
 /// same lock to signal it.
 #[test]
