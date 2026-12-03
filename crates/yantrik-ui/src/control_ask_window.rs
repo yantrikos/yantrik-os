@@ -53,6 +53,7 @@ use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
 use yantrik_ipc_transport::server::PeerCred;
 
 use crate::ask_window_reading::{defang, read_window_live, Reading};
+use crate::ask_window_tree::tree_part;
 use crate::bridge::{AskError, CompanionHandle};
 
 const PROGRAM: &str = "yantrik-y";
@@ -110,12 +111,15 @@ pub(crate) fn prompt(
     reading: &Reading,
     nonce: &str,
 ) -> String {
-    let (seen, state) = match reading {
+    let (seen, state): (&str, String) = match reading {
         Reading::Surface { headline, state, .. } => (
             "This is the window's own state, reported by the app. It is the only thing you know about the window's contents: answer only from it.",
             format!("<state-{nonce}>\nheadline: {}\n{}\n</state-{nonce}>\n", defang(headline), defang(state)),
         ),
-        Reading::TitleOnly | Reading::Refused(_) => (TITLE_ONLY, String::new()),
+        Reading::Tree { .. } => tree_part(reading, nonce),
+        Reading::TitleOnly | Reading::TitleBecause(_) | Reading::Refused(_) => {
+            (TITLE_ONLY, String::new())
+        }
     };
     let (app, title) = (defang(app), defang(title));
     format!(
@@ -320,7 +324,8 @@ pub(crate) fn audit_record(
 ) -> (serde_json::Value, String) {
     let (surface, state_bytes) = match reading {
         Reading::Surface { surface, state, .. } => (Some(surface.as_str()), Some(state.len())),
-        Reading::TitleOnly | Reading::Refused(_) => (None, None),
+        Reading::Tree { elements_text, .. } => (None, Some(elements_text.len())),
+        Reading::TitleOnly | Reading::TitleBecause(_) | Reading::Refused(_) => (None, None),
     };
     let refused = match reading {
         Reading::Refused(by) => Some(*by),
@@ -337,7 +342,11 @@ pub(crate) fn audit_record(
         "state_bytes": state_bytes,
         "window_pid": window_pid,
         // State is read only from a process that is the window's own client, so a state read is a match.
-        "pid_matched": surface.is_some(),
+        "pid_matched": surface.is_some() || reading.pid_matched(),
+        // The tree's part of the line (#1511): never any of its text.
+        "secrets_left_out": reading.secrets_left_out(),
+        "cut": matches!(reading, Reading::Tree { cut: true, .. }),
+        "card": reading.card(),
         // Which check turned the state away, when one did: "pid", "program" or "user".
         "refused": refused,
         "question_chars": question_chars,
@@ -350,6 +359,9 @@ pub(crate) fn audit_record(
         outcome.push_str(&format!(
             "; the {surface} app's own state was given to the Mind for this turn"
         ));
+    }
+    if matches!(reading, Reading::Tree { .. }) {
+        outcome.push_str("; the window's accessibility tree was given to the Mind for this turn");
     }
     (args, outcome)
 }
@@ -440,7 +452,7 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         .as_i64()
         .and_then(|p| i32::try_from(p).ok())
         .unwrap_or(0);
-    let reading = read_window_live(&app, window_pid);
+    let reading = read_window_live(&app, &title, window_pid);
     let pid = yantrik_app_runtime::control::caller()
         .map(|c| c.pid)
         .unwrap_or(0);
@@ -466,7 +478,12 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         let result = worker.ask_closed_streaming(said, TURN_WITHIN, |text| progress(&turn, text));
         finish(&turn, result);
     });
-    Ok(serde_json::json!({ "turn": id, "sees": reading.sees() }))
+    Ok(serde_json::json!({
+        "turn": id,
+        "sees": reading.sees(),
+        "scope": reading.scope(),
+        "secrets_left_out": reading.secrets_left_out(),
+    }))
 }
 
 pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurface {

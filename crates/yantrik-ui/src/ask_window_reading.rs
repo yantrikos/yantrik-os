@@ -5,7 +5,9 @@
 //!    (the client `app_glance` uses): a headline and the state, as the app reports them. The act
 //!    list is left out. The app id the compositor reports is mapped to the surface the shell knows
 //!    with `control_approvals::surface_for`, the one function every client uses to resolve a name.
-//! 2. **The title.** Anything else, and any describe that fails, times out or says nothing.
+//! 2. **The accessibility tree** (#1511, `ask_window_tree`): a window with no surface, proved to be
+//!    the one under Super+Y, read with `a11y.describe`, and only after the person's online card.
+//! 3. **The title.** Anything else, and any describe that fails, times out or says nothing.
 //!
 //! **Who the window is.** An app id is a string any client sets, so the state is read only from a
 //! process that is provably the window's: the compositor reports the pid of the window's Wayland
@@ -19,8 +21,9 @@
 //! comparison is made here. And the person's own other programs are not a boundary (#154): the
 //! program check stops a stray program, not code running as the person (namespaces, preload, ptrace).
 //!
-//! Live eyesight (#1256: `a11y.now` from #1257, the text reader from #1258) is a later source for
-//! windows without a surface. It slots into [`read_window`], between the two above.
+//! The tree's own proof of identity, its limits, and what is never read are in `ask_window_tree`'s
+//! header. It runs after the surface, after [`read_window`], in `read_window_live`; the words showing (#1258,
+//! step 3 of #1511) will slot in after it.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -47,11 +50,40 @@ pub(crate) enum Reading {
         headline: String,
         state: String,
     },
+    /// A foreign window as it describes itself: the tree's text (`elements_text`, capped like a
+    /// surface's state), data. `secrets_left_out` fields gave no text, and `cut` says the tree
+    /// was longer than it was read. `card` is how the online question was answered
+    /// (`always`, `once` or `not asked`), for the audit line.
+    Tree {
+        app: String,
+        summary: String,
+        elements_text: String,
+        secrets_left_out: usize,
+        cut: bool,
+        card: &'static str,
+    },
     /// The title only.
     TitleOnly,
+    /// The title only, and why the tree was not read (what the scope line says).
+    TitleBecause(Why),
     /// The title only, because the process on the app's surface was refused as the window's own:
     /// `"pid"`, `"user"` or `"program"` (what the audit line says).
     Refused(&'static str),
+}
+
+/// Why a foreign window's tree was not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// On the private list, or Private mode.
+    Private,
+    /// The window's client runs as another user.
+    OtherAccount,
+    /// The window could not be proved to be the tree's, or the tree had no text.
+    NotProved,
+    /// The person pressed "Keep it here".
+    KeptLocal,
+    /// The card was not answered in time.
+    Unanswered,
 }
 
 impl Reading {
@@ -59,8 +91,49 @@ impl Reading {
     pub(crate) fn sees(&self) -> &'static str {
         match self {
             Reading::Surface { .. } => "state",
-            Reading::TitleOnly | Reading::Refused(_) => "title",
+            Reading::Tree { .. } => "tree",
+            Reading::TitleOnly | Reading::TitleBecause(_) | Reading::Refused(_) => "title",
         }
+    }
+
+    /// The word the bubble's scope line is chosen by: `sees`, said more finely.
+    pub(crate) fn scope(&self) -> &'static str {
+        match self {
+            Reading::Tree { cut: true, .. } => "tree_cut",
+            Reading::TitleBecause(Why::Private) => "private",
+            Reading::TitleBecause(Why::OtherAccount) => "other_account",
+            Reading::TitleBecause(Why::NotProved) => "not_proved",
+            Reading::TitleBecause(Why::KeptLocal) => "kept_local",
+            Reading::TitleBecause(Why::Unanswered) => "unanswered",
+            other => other.sees(),
+        }
+    }
+
+    /// How many password or unknown-role fields gave no text (0 for anything but a tree).
+    pub(crate) fn secrets_left_out(&self) -> usize {
+        match self {
+            Reading::Tree { secrets_left_out, .. } => *secrets_left_out,
+            _ => 0,
+        }
+    }
+
+    /// The card's answer, for the audit line: `always`, `once`, `local`, `unanswered` or `not asked`.
+    pub(crate) fn card(&self) -> &'static str {
+        match self {
+            Reading::Tree { card, .. } => card,
+            Reading::TitleBecause(Why::KeptLocal) => "local",
+            Reading::TitleBecause(Why::Unanswered) => "unanswered",
+            _ => "not asked",
+        }
+    }
+
+    /// Whether the tree's proof of the window passed (it did for a tree, and for a tree the
+    /// person then kept local or left unanswered).
+    pub(crate) fn pid_matched(&self) -> bool {
+        matches!(
+            self,
+            Reading::Tree { .. } | Reading::TitleBecause(Why::KeptLocal | Why::Unanswered)
+        )
     }
 }
 
@@ -72,7 +145,9 @@ pub(crate) fn read_window(
     pid: i32,
     describe: &dyn Fn(&str, i32) -> Result<serde_json::Value, String>,
 ) -> Reading {
-    // Seam: live eyesight (#1256) is tried here, after the surface, when it exists.
+    // The tree is the next source, and it cannot be tried here: it waits for the person's card,
+    // which a describe's 2 s does not allow. `read_window_live` tries it after this returns, only
+    // for a window with no surface (`ask_window_tree::after_surface`).
     from_surface(app, pid, describe).unwrap_or(Reading::TitleOnly)
 }
 
@@ -313,14 +388,16 @@ pub(crate) fn within<T: Send + 'static>(
 
 /// The reading for a window of `app` (client `pid`), the whole of it, the surface lookup included,
 /// inside [`DESCRIBE_WITHIN`] and [`MOST_AT_ONCE`]. Anything that does not finish is the title.
-pub(crate) fn read_window_live(app: &str, pid: i32) -> Reading {
-    read_window_in(
+pub(crate) fn read_window_live(app: &str, title: &str, pid: i32) -> Reading {
+    let first = read_window_in(
         yantrik_ipc_transport::server::socket_dir(),
         app,
         pid,
         &DESCRIBES,
         DESCRIBE_WITHIN,
-    )
+    );
+    // The tree has its own bounds (and waits for the person's card), so it is not inside the 2 s.
+    crate::ask_window_tree::after_surface(first, app, title, pid)
 }
 
 /// [`read_window_live`], for the sockets in `dir`, with the slots and the limit the caller names.

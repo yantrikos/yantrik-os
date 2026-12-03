@@ -1,0 +1,141 @@
+//! The online question (#1511, step 2): "Send what I read in {App} to {Provider}?"
+//!
+//! Super+Y is consent to look, not to send. When the model that answers is online and the window is
+//! not a Yantrik surface, the person is asked before the tree enters the turn. It is the shell's own
+//! approval card (`approvals::request_worded`), pressed by the person, so a Mind can never answer it.
+//!
+//! Whether the model is online is not guessed here: it is the answering row of `runs_on` and its
+//! `destination()`, put in words by `assistant_words::destination_line`, the same line the composer
+//! shows. Only a line that says the model runs on this computer is local; a line this cannot
+//! read is treated as online (the question is asked).
+
+use std::time::{Duration, Instant};
+
+use crate::approvals::{self, Asked, Outcome, Verified, Wording};
+
+/// The longest the card is waited for. Past it the answer is from the title, and says so.
+pub(crate) const CARD_WITHIN: Duration = Duration::from_secs(45);
+
+/// Who answers the turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Model {
+    Local,
+    /// Online, by `provider` ("Groq").
+    Online(String),
+}
+
+/// How the person answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// "Always for {App}": kept for the program. The shell's card has no third button to press
+    /// it yet, so only tests make it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Always,
+    /// "Just this once": nothing is kept.
+    Once,
+    /// "Keep it here".
+    Local,
+    /// Not answered in time, or withdrawn.
+    Unanswered,
+}
+
+/// The model as the composer's destination line says it (`RunsOn::destination()`).
+pub(crate) fn classify(destination: &str) -> Model {
+    let said = crate::assistant_words::destination_line(destination);
+    if said == "Answered on this computer" {
+        return Model::Local;
+    }
+    match said.strip_prefix("Answered online by ") {
+        Some(who) if !who.trim().is_empty() => Model::Online(who.trim().to_string()),
+        _ => Model::Online("your model".into()),
+    }
+}
+
+/// The model answering the person's turns now.
+pub(crate) fn model_live() -> Model {
+    let rows = crate::wire::runs_on_card::current();
+    match rows.iter().find(|r| r.answering) {
+        Some(row) => classify(&row.destination()),
+        None => Model::Online("your model".into()),
+    }
+}
+
+/// Programs that can show passwords and keys on their own screen.
+pub(crate) fn is_terminal(app: &str) -> bool {
+    const TERMINALS: &[&str] = &[
+        "foot", "footclient", "alacritty", "kitty", "xterm", "urxvt", "wezterm", "konsole",
+        "gnome-terminal", "xfce4-terminal", "terminator", "tilix", "st", "yantrik-terminal",
+    ];
+    let app = app.trim().to_lowercase();
+    TERMINALS.iter().any(|t| app == *t || app.ends_with(&format!(".{t}")))
+}
+
+/// The card's title and the sentence under it, as the issue words them.
+pub(crate) fn words(app: &str, provider: &str) -> (String, String) {
+    let app = crate::control_ask_window::plain(app, 60);
+    let provider = crate::control_ask_window::plain(provider, 60);
+    let mut body = format!(
+        "{app} isn't a Yantrik app, so I'd read its window myself. Your model is online: the words in this window would leave this computer."
+    );
+    if is_terminal(&app) {
+        body.push_str(" A terminal can show passwords and keys.");
+    }
+    (format!("Send what I read in {app} to {provider}?"), body)
+}
+
+/// How a finished card was answered.
+pub(crate) fn answer_of(outcome: Option<(Outcome, String)>) -> Option<Answer> {
+    outcome.map(|(o, _)| match o {
+        Outcome::Allowed => Answer::Once,
+        Outcome::Denied => Answer::Local,
+        Outcome::Unanswered | Outcome::Withdrawn => Answer::Unanswered,
+    })
+}
+
+/// Put the card to the person and wait for the press, at most [`CARD_WITHIN`].
+///
+/// The buttons are the shell's two: "Just this once" and "Keep it here". The card's third
+/// choice, "Always for {App}", needs a button the shell's card does not have yet; the program is
+/// kept (`ask_window_always`) when an answer says [`Answer::Always`].
+pub(crate) fn ask_live(app: &str, provider: &str, exe: &str) -> Answer {
+    let (title, body) = words(app, provider);
+    let verified = Verified {
+        line: "Y Anywhere, asking before it sends a window's words".into(),
+        exe: String::new(),
+        ..Default::default()
+    };
+    let asked = Asked {
+        app: "shell",
+        action: "ask_about_window",
+        grade: "sensitive",
+        purpose: &title,
+        published: &title,
+        target: exe,
+        explained: &body,
+    };
+    let wording = Wording {
+        confirm: "Just this once".into(),
+        decline: "Keep it here".into(),
+        asker: "Asked by Y Anywhere \u{b7} only you can answer it".into(),
+        once_only: true,
+    };
+    let Ok(card) = approvals::request_worded(
+        "Y Anywhere",
+        verified,
+        asked,
+        serde_json::json!({ "app": app, "program": exe }),
+        wording,
+    ) else {
+        return Answer::Unanswered;
+    };
+    let started = Instant::now();
+    loop {
+        if let Some(answer) = answer_of(approvals::outcome(&card.id)) {
+            return answer;
+        }
+        if started.elapsed() >= CARD_WITHIN {
+            return Answer::Unanswered;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

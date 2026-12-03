@@ -270,7 +270,7 @@ pub fn ask(
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| "the shell gave no turn".to_string())?;
-    Ok((turn, Sees::of(r["sees"].as_str().unwrap_or(""))))
+    Ok((turn, Sees::from_reply(r)))
 }
 
 /// The arguments of `ask_about_window_open_link`: the address as the answer wrote it. The shell
