@@ -143,21 +143,41 @@ fi
 # a Chromium whose display vanishes under it exits unclean and greets the next first open with
 # "Restore pages?" (#1504). The unit sends SIGTERM to this script alone (KillMode=mixed); it asks the
 # browser to close and waits (yantrik-shell quit-apps), and only then stops the compositor.
-# shellcheck disable=SC2086  # CONF is a flag and its value, or nothing; CAPS is a command and flags, or nothing
-$CAPS labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml'   >>"$LOG" 2>&1 &
-LABWC=$!
+#
+# session-tail begin (the selftest runs this section against a fake compositor)
+# The log is opened once, here: it is not reopened at the session's end through whatever is there then.
+exec 4>>"$LOG"
+# The trap comes first, so a TERM during start-up is a clean stop and not a kill of the script.
+LABWC=""
 stopping=0
 end_session() {
+  [ "$stopping" = 1 ] && return 0   # a second TERM changes nothing
   stopping=1
-  /opt/yantrik/bin/yantrik-shell quit-apps >>"$LOG" 2>&1 || true
-  kill -TERM "$LABWC" 2>/dev/null || true
+  /opt/yantrik/bin/yantrik-shell quit-apps >&4 2>&1 || true
+  [ -n "$LABWC" ] && kill -TERM "$LABWC" 2>/dev/null
+  return 0
 }
 trap end_session TERM INT HUP
-# `wait` returns early when a trapped signal arrives; wait again until the compositor itself is gone.
-while :; do
-  wait "$LABWC"
-  status=$?
-  kill -0 "$LABWC" 2>/dev/null || break
-done
+# A `&` job in a non-interactive shell starts with SIGINT and SIGQUIT ignored and stdin on /dev/null, and
+# both survive exec into the whole desktop. Stdin goes back to what this script was given (fd 3), and
+# the two signals to their defaults.
+exec 3<&0
+# shellcheck disable=SC2086  # CONF is a flag and its value, or nothing; CAPS is a command and flags, or nothing
+if [ "$stopping" != 1 ]; then
+  $CAPS env --default-signal=INT,QUIT labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml' <&3 3<&- >&4 2>&1 4>&- &
+  LABWC=$!
+  # A TERM that came between the check and the start.
+  [ "$stopping" = 1 ] && kill -TERM "$LABWC" 2>/dev/null
+fi
+status=0
+if [ -n "$LABWC" ]; then
+  # `wait` returns early (143) when a trapped signal arrives, and is a bare failing command under
+  # set -e; take its status instead of dying on it, and wait again until the compositor is gone.
+  while :; do
+    wait "$LABWC" || status=$?
+    kill -0 "$LABWC" 2>/dev/null || break
+  done
+fi
 [ "$stopping" = 1 ] && exit 0
 exit "$status"
+# session-tail end

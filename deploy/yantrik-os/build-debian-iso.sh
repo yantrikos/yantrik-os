@@ -479,14 +479,22 @@ ok "Installed Chromium's no-phone-home policy"
 # ── The browser opens as ours: no distribution bookmarks or first-run defaults (#1504) ──
 # Debian's chromium can carry its own first-run files (master_preferences / initial_preferences,
 # initial_bookmarks.html) that put the distribution's links in the bookmarks bar. We ship none of
-# them; the policy above says the same on every start, this removes the source. -f: most builds
-# have none of these, and that is the good case.
+# them; the policy above says the same on every start. The package owns the files under /usr, so a
+# plain rm would be undone by the next chromium upgrade on an installed machine: they are diverted
+# (dpkg-divert --local --rename) so an upgrade writes them to the diverted name. Files not owned by
+# the package (/etc) are just removed. Most builds have none of these, and that is the good case.
 for f in etc/chromium/master_preferences etc/chromium/initial_preferences etc/chromium/initial_bookmarks.html \
          usr/lib/chromium/master_preferences usr/lib/chromium/initial_preferences usr/lib/chromium/initial_bookmarks.html \
          usr/share/chromium/initial_bookmarks.html; do
-    if sudo test -e "$ROOTFS/$f"; then echo "   - removed distribution first-run file /$f"; fi
-    sudo rm -f "$ROOTFS/$f"
+    if sudo test -e "$ROOTFS/$f"; then
+        echo "   - disabling distribution first-run file /$f"
+        sudo chroot "$ROOTFS" dpkg-divert --local --rename --divert "/$f.yantrik-disabled" --add "/$f" >/dev/null \
+            || sudo rm -f "$ROOTFS/$f"
+    fi
 done
+# The dark UI has no policy; Debian's wrapper reads /etc/chromium.d/*.
+sudo install -d -m 0755 -o root -g root "$ROOTFS/etc/chromium.d"
+sudo install -m 0644 -o root -g root "$SCRIPT_DIR/chromium-flags.conf" "$ROOTFS/etc/chromium.d/yantrik"
 ok "No distribution bookmarks or first-run preferences in Chromium"
 
 # ── The installed boot menu's terminal is its ground, not black ──

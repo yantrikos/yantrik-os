@@ -60,18 +60,48 @@ display_gone() {
   [ ! -S "$sock" ]
 }
 
-# Programs that keep state a hard stop would lose, by process name (as `pgrep -x` reads it).
+# Programs that keep state a hard stop would lose, by process name (compared exactly to comm).
 QUIT_NAMES="${YANTRIK_QUIT_NAMES:-chromium}"
 QUIT_GRACE_SECS="${YANTRIK_QUIT_GRACE_SECS:-8}"
 
-# SIGTERM to this account's copies of those programs, then wait for them to go: up to the grace
-# period, in tenths of a second. Never SIGKILL: a browser that is still there at the end is left to
-# the session's own stop, which is no worse than before. Always returns 0.
-quit_apps() {
-  pids=""
-  for name in $QUIT_NAMES; do
-    pids="$pids $(pgrep -u "$(id -u)" -x "$name" 2>/dev/null)"
+# The pids of this session's browsers: members of this process's own cgroup (the session unit's),
+# whose comm is exactly one of the names, owned by this account, and whose parent is not the same
+# program (so a browser's renderer, zygote and GPU children are left to the browser to close; TERM
+# to them first makes tabs come back crashed). Where the cgroup cannot be read, `pgrep -u -x` (exact
+# name, this uid) stands in; either way the signal goes to explicit pids, never by pattern.
+# YANTRIK_QUIT_CGROUP_PROCS names another cgroup.procs-style file (for the selftest).
+quit_candidates() {
+  procs="${YANTRIK_QUIT_CGROUP_PROCS:-}"
+  if [ -z "$procs" ]; then
+    cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+    [ -n "$cg" ] && procs="/sys/fs/cgroup$cg/cgroup.procs"
+  fi
+  me=$(id -u)
+  if [ -n "$procs" ] && [ -r "$procs" ]; then
+    all=$(cat "$procs" 2>/dev/null)
+  else
+    all=""
+    for name in $QUIT_NAMES; do all="$all $(pgrep -u "$me" -x "$name" 2>/dev/null)"; done
+  fi
+  for p in $all; do
+    [ -r "/proc/$p/comm" ] || continue
+    comm=$(cat "/proc/$p/comm" 2>/dev/null) || continue
+    [ "$(stat -c %u "/proc/$p" 2>/dev/null)" = "$me" ] || continue
+    match=0
+    for name in $QUIT_NAMES; do [ "$comm" = "$name" ] && match=1; done
+    [ "$match" = 1 ] || continue
+    pp=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null)
+    pcomm=$(cat "/proc/$pp/comm" 2>/dev/null) || pcomm=""
+    [ "$pcomm" = "$comm" ] && continue
+    echo "$p"
   done
+}
+
+# SIGTERM to this session's browsers, then wait for them to go: up to the grace period, in tenths
+# of a second. Never SIGKILL: a browser that is still there at the end is left to the session's own
+# stop, which is no worse than before. Always returns 0.
+quit_apps() {
+  pids=$(quit_candidates)
   pids=$(echo $pids)
   [ -n "$pids" ] || return 0
   # shellcheck disable=SC2086
@@ -214,6 +244,55 @@ FAKE
     echo "  FAIL  quit-apps returned before the browser had exited cleanly"
     fails=$((fails + 1))
   fi
+  # Scoping (#1504 review): a decoy whose name only contains the browser's, one outside the cgroup,
+  # a child of the browser (same name, parent the browser), and a browser's own children must not
+  # be signalled directly. The cgroup is a file the test writes.
+  cat >"$root/scoped" <<'FAKE'
+#!/bin/sh
+dir="$(dirname "$0")"
+case "$1" in
+  --type=*) trap 'echo termed >"$dir/child-termed"; exit 0' TERM; while :; do sleep 0.1; done ;;
+esac
+trap 'sleep 0.5; if [ -e "$dir/child-termed" ]; then echo child-killed; else echo child-alive; fi >"$dir/scoped-state"; exit 0' TERM
+"$dir/fakescoped" --type=renderer &
+echo up >"$dir/up3"
+while :; do sleep 0.1; done
+FAKE
+  chmod +x "$root/scoped"
+  ln -s "$root/scoped" "$root/fakescoped"
+  cat >"$root/decoy" <<'FAKE'
+#!/bin/sh
+trap '' TERM
+echo up >"$(dirname "$0")/up4"
+while :; do sleep 0.1; done
+FAKE
+  chmod +x "$root/decoy"
+  ln -s "$root/decoy" "$root/fakescoped-helper"
+  ln -s "$root/decoy" "$root/fakeoutside"
+  "$root/fakescoped" & kpid=$!
+  "$root/fakescoped-helper" & hpid=$!
+  "$root/fakeoutside" & opid=$!
+  while [ ! -e "$root/up3" ] || [ ! -e "$root/up4" ]; do sleep 0.05; done
+  sleep 0.3
+  : >"$root/cgroup.procs"
+  for q in $kpid $hpid $(pgrep -P "$kpid" 2>/dev/null); do echo "$q" >>"$root/cgroup.procs"; done
+  YANTRIK_QUIT_NAMES=fakescoped YANTRIK_QUIT_GRACE_SECS=5 YANTRIK_QUIT_CGROUP_PROCS="$root/cgroup.procs" sh "$0" quit-apps
+  if [ "$(cat "$root/scoped-state" 2>/dev/null)" = child-alive ] && ! kill -0 "$kpid" 2>/dev/null; then
+    echo "  ok    quit-apps asks the browser process only; its children are left to it"
+  else
+    echo "  FAIL  quit-apps signalled a browser's child, or did not wait for the browser ($(cat "$root/scoped-state" 2>/dev/null))"
+    fails=$((fails + 1))
+  fi
+  if kill -0 "$hpid" 2>/dev/null; then echo "  ok    quit-apps leaves a program whose name only contains the browser's"
+  else echo "  FAIL  quit-apps signalled fakescoped-helper (not an exact name)"; fails=$((fails + 1)); fi
+  # outside the cgroup, and with the exact name: left alone (it would be matched by uid and name only).
+  ln -sf "$root/decoy" "$root/fakescoped2"
+  "$root/fakescoped2" & o2=$!
+  sleep 0.3
+  YANTRIK_QUIT_NAMES=fakescoped2 YANTRIK_QUIT_GRACE_SECS=1 YANTRIK_QUIT_CGROUP_PROCS="$root/cgroup.procs" sh "$0" quit-apps
+  if kill -0 "$o2" 2>/dev/null; then echo "  ok    quit-apps leaves a same-name program outside the session's cgroup"
+  else echo "  FAIL  quit-apps signalled a program outside the cgroup"; fails=$((fails + 1)); fi
+  kill -KILL "$hpid" "$opid" "$o2" $(cat "$root/cgroup.procs") 2>/dev/null; wait "$hpid" "$opid" "$o2" 2>/dev/null
   # Nothing of that name running: returns at once, status 0.
   YANTRIK_QUIT_NAMES=no-such-program-here YANTRIK_QUIT_GRACE_SECS=5 sh "$0" quit-apps
   if [ $? -eq 0 ]; then echo "  ok    quit-apps with no browser running is a no-op"

@@ -97,27 +97,32 @@ selftest() {
     printf 'not json' > "$t/bad.json"
     if install_policy "$t/root2" "$t/bad.json" 2>/dev/null; then fail "invalid JSON was installed"; fi
     [ ! -e "$t/root2/$DIR/$NAME" ] || fail "invalid JSON left a file"
-    # The shipped policy: valid, and no key outside the ones checked against Chromium 153.
-    python3 -I - "$here/chromium-managed-policy.json" <<'PY' || fail "the shipped policy has a key not checked against Chromium"
+    # The shipped policy: valid, and no key outside the ones checked against Chromium's policy list.
+    python3 -I - "$here/chromium-managed-policy.json" <<'PY' || fail "the shipped policy has an unknown key, a missing key or a wrong value (see above)"
 import json, sys
 known = {"GenAILocalFoundationalModelSettings", "BackgroundModeEnabled", "MetricsReportingEnabled",
          "UrlKeyedAnonymizedDataCollectionEnabled", "SyncDisabled",
          # The browser looks like ours on first open (#1504).
-         "BookmarkBarEnabled", "ManagedBookmarks", "BrowserColorScheme", "BrowserThemeColor",
-         "NewTabPageLocation", "HomepageIsNewTabPage", "RestoreOnStartup",
-         "DefaultBrowserSettingEnabled", "PromotionalTabsEnabled"}
-want = {"BookmarkBarEnabled": False, "ManagedBookmarks": [], "BrowserColorScheme": "dark",
-        "HomepageIsNewTabPage": True, "RestoreOnStartup": 5}
+         "BookmarkBarEnabled", "ManagedBookmarks", "BrowserThemeColor",
+         "RestoreOnStartup", "DefaultBrowserSettingEnabled"}
+want = {"BookmarkBarEnabled": False, "ManagedBookmarks": [], "RestoreOnStartup": 5}
+# Left unset on purpose: the new tab is Chromium's own local page, so nothing is fetched before the
+# person types (no NewTabPageLocation, no HomepageIsNewTabPage); not a policy at all (BrowserColorScheme);
+# deprecated (PromotionalTabsEnabled).
+absent = ("NewTabPageLocation", "HomepageIsNewTabPage", "BrowserColorScheme", "PromotionalTabsEnabled")
 d = json.load(open(sys.argv[1]))
-extra = set(d) - known
-missing = [k for k, v in want.items() if k not in d or d[k] != v]
-for k in ("BrowserThemeColor", "NewTabPageLocation"):
-    if not isinstance(d.get(k), str) or not d[k]:
-        missing.append(k)
-if not str(d.get("NewTabPageLocation", "")).startswith("https://"):
-    missing.append("NewTabPageLocation(https)")
-sys.exit("unchecked keys: %s" % sorted(extra) if extra else ("missing or wrong: %s" % missing if missing else 0))
+problems = []
+if set(d) - known: problems.append("unknown key(s): %s" % sorted(set(d) - known))
+problems += ["missing: %s" % k for k in want if k not in d]
+problems += ["wrong value: %s = %r" % (k, d[k]) for k, v in want.items() if k in d and d[k] != v]
+problems += ["must not be set: %s" % k for k in absent if k in d]
+if not isinstance(d.get("BrowserThemeColor"), str) or not d.get("BrowserThemeColor"):
+    problems.append("wrong value: BrowserThemeColor")
+if problems:
+    print("; ".join(problems), file=sys.stderr); sys.exit(1)
 PY
+    grep -qx 'export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --force-dark-mode"' "$here/chromium-flags.conf" \
+        || fail "chromium-flags.conf does not force the dark UI"
     # Folders that are not ours are refused, and nothing is written through them.
     mkdir -p "$t/l/etc/chromium/policies" "$t/l/elsewhere"
     ln -s "$t/l/elsewhere" "$t/l/etc/chromium/policies/managed"

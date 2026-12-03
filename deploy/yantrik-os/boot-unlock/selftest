@@ -499,7 +499,41 @@ check "the source: daemon-reload is not ignored, and the reconcile reads getty@t
 # /proc/<pid>/exe unreadable to the person's own login, so yos refused it. The start clears the
 # inheritable and ambient sets before labwc; held here against a process that has the capability.
 check "yantrik-session starts labwc through setpriv with the inheritable and ambient sets cleared, after trying it" \
-    'grep -q "setpriv --inh-caps=-all --ambient-caps=-all true" "$HERE/../yantrik-session" && grep -q "^\$CAPS labwc" "$HERE/../yantrik-session"'
+    'grep -q "setpriv --inh-caps=-all --ambient-caps=-all true" "$HERE/../yantrik-session" && grep -q "^  \$CAPS env --default-signal=INT,QUIT labwc" "$HERE/../yantrik-session"'
+# The session's tail (#1504): the section between the markers runs against a fake compositor and a fake
+# yantrik-shell. A TERM must end it with status 0 (not 143 from `wait` under set -e), the browser must be
+# asked first (quit-apps finishes) and the compositor stopped after, and the compositor must be gone before
+# the script is. The compositor must also start with SIGINT and SIGQUIT at their defaults and stdin that
+# is not /dev/null, which a bare `&` job in a non-interactive shell would not give it.
+TAIL="$T/session-tail"; mkdir -p "$TAIL/bin"
+sed -n '/^# session-tail begin/,/^# session-tail end/p' "$HERE/../yantrik-session" \
+    | sed "s#/opt/yantrik/bin/yantrik-shell#$TAIL/bin/yantrik-shell#g" > "$TAIL/tail.sh"
+cat > "$TAIL/bin/yantrik-shell" <<'FAKE'
+#!/bin/sh
+d="$(dirname "$0")/.."
+echo quitapps-start >> "$d/order"; sleep 0.5; echo quitapps-done >> "$d/order"
+FAKE
+cat > "$TAIL/bin/labwc" <<'FAKE'
+#!/bin/sh
+d="$(dirname "$0")/.."
+{ grep '^SigIgn' /proc/self/status; readlink /proc/self/fd/0; } > "$d/env"
+trap 'echo labwc-term >> "$d/order"; sleep 0.3; echo labwc-exit >> "$d/order"; exit 0' TERM
+echo up > "$d/up"
+while :; do sleep 0.1; done
+FAKE
+chmod +x "$TAIL/bin/yantrik-shell" "$TAIL/bin/labwc"
+printf 'CAPS=""\nCONF=""\nLOG="%s/log"\nset -eu\n' "$TAIL" | cat - "$TAIL/tail.sh" > "$TAIL/run.sh"
+PATH="$TAIL/bin:$PATH" $SH "$TAIL/run.sh" < /dev/zero &
+spid=$!
+n=0; while [ ! -e "$TAIL/up" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n+1)); done
+kill -TERM $spid; wait $spid; srv=$?
+check "TERM to the session's tail ends it with status 0, not the 143 of an interrupted wait under set -e" '[ "$srv" = 0 ]'
+check "the browser is asked to close first, the compositor stopped after, and gone before the script is" \
+    '[ "$(paste -sd, "$TAIL/order")" = "quitapps-start,quitapps-done,labwc-term,labwc-exit" ]'
+check "the compositor starts with SIGINT and SIGQUIT at their defaults and stdin that is not /dev/null" \
+    '[ "$(sed -n 1p "$TAIL/env" | tr -d "\t ")" = "SigIgn:0000000000000000" ] || { s=$(sed -n 1p "$TAIL/env" | tr -d "\t " | cut -d: -f2); [ $(( 0x$s & 6 )) = 0 ]; } && [ "$(sed -n 2p "$TAIL/env")" != /dev/null ]'
+check "a TERM before the compositor starts is a clean stop with no compositor" \
+    'rm -f "$TAIL/up" "$TAIL/order"; { printf "CAPS=\"\"\nCONF=\"\"\nLOG=\"%s/log\"\nset -eu\n" "$TAIL"; sed "s/^trap end_session.*/&; kill -TERM \$\$/" "$TAIL/tail.sh"; } > "$TAIL/early.sh"; PATH="$TAIL/bin:$PATH" $SH "$TAIL/early.sh" </dev/null; [ $? = 0 ] && [ ! -e "$TAIL/up" ]'
 if command -v setpriv >/dev/null 2>&1 && [ "$(id -u)" = 0 ] \
    && setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm -- true 2>/dev/null; then
     capline() { setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=+wake_alarm --ambient-caps=+wake_alarm -- "$@" sh -c 'grep -E "^Cap(Prm|Eff|Amb):" /proc/self/status | tr -d "\t " | paste -sd,'; }

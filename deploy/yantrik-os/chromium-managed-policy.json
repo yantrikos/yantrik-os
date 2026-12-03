@@ -6,11 +6,7 @@
   "SyncDisabled": true,
   "BookmarkBarEnabled": false,
   "ManagedBookmarks": [],
-  "BrowserColorScheme": "dark",
   "BrowserThemeColor": "#14161a",
-  "NewTabPageLocation": "https://duckduckgo.com/",
-  "HomepageIsNewTabPage": true,
   "RestoreOnStartup": 5,
-  "DefaultBrowserSettingEnabled": false,
-  "PromotionalTabsEnabled": false
+  "DefaultBrowserSettingEnabled": false
 }
