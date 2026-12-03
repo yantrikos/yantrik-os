@@ -298,3 +298,14 @@ async fn an_application_whose_children_could_not_be_read_is_not_heard_and_keeps_
     assert_eq!(listing.not_heard, 1);
     assert!(!listing.whole());
 }
+
+/// #1257 round 7, L3: an application is heard whole only if every child was read, none was past
+/// what the model keeps, and every window could be asked about.
+#[test]
+fn an_application_is_heard_whole_only_when_nothing_was_left_out() {
+    assert!(heard_whole(Some(0), false));
+    assert!(heard_whole(Some(MAX_PER_CONNECTION), false));
+    assert!(!heard_whole(Some(MAX_PER_CONNECTION + 1), false), "more children than the model keeps");
+    assert!(!heard_whole(None, false), "its children could not be read");
+    assert!(!heard_whole(Some(2), true), "a window could not be asked about");
+}

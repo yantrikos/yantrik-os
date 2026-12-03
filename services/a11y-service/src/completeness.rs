@@ -145,6 +145,8 @@ impl Completeness {
     /// waiting.
     pub fn heard_everything(&mut self, at: Moment) {
         self.live = State { complete: true, why: Incomplete::default() };
+        self.refused_step = None;
+        self.unanswered_step = None;
         self.schedule(at);
     }
 
@@ -256,5 +258,17 @@ mod tests {
         state.missed(Why::NotAsked(7), at(0));
         shown_after(&mut state);
         assert_eq!(state.why().not_asked_in_listing, u32::MAX);
+    }
+
+    #[test]
+    fn a_whole_listing_forgets_which_step_a_question_was_counted_in() {
+        let mut state = Completeness::default();
+        state.missed(Why::QuestionsRefused, at(3));
+        state.heard_everything(at(3));
+        state.missed(Why::QuestionsRefused, at(3));
+        state.missed(Why::QuestionsUnanswered, at(3));
+        shown_after(&mut state);
+        assert_eq!(state.why().questions_refused, 1);
+        assert_eq!(state.why().questions_unanswered, 1);
     }
 }

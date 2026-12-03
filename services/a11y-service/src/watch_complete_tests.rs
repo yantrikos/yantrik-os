@@ -422,3 +422,49 @@ fn a_listing_that_hears_slow_applications_does_not_shut_out_a_quick_connection()
         assert!(watcher.patience.allows(":1.5", Instant::now()), "1200 ms of listing spent nothing of the total");
     });
 }
+
+// ---- #1257 round 7 ----
+
+/// H1: a completeness grid point that falls due while the person is private is let pass, so the
+/// loop sleeps. A point already due when the private time began is let pass too.
+#[test]
+fn a_private_time_does_not_make_the_loop_spin_on_a_completeness_grid_point() {
+    let fake = Fake::default();
+    with(&fake, never_private, |watcher, sight| {
+        whole_and_shown(watcher, sight);
+        // Already due as the private time begins.
+        let long_ago = Instant::now() - Duration::from_secs(10);
+        sight.screen().apply(Fact::Missed(crate::completeness::Why::ListingCut), long_ago);
+        assert!(sight.screen().next_due().is_some_and(|due| due <= Instant::now()), "a grid point is due");
+        watcher.private = true;
+        sight.screen().private_began();
+        // And one scheduled while private.
+        sight.screen().apply_quietly(Fact::Missed(crate::completeness::Why::ListingFailed), long_ago);
+        watcher.flush();
+        let now = Instant::now();
+        assert!(sight.screen().next_due().is_none_or(|due| due > now), "nothing is left in the past");
+        assert!(watcher.wait(now) > Duration::ZERO, "so the loop sleeps");
+    });
+}
+
+/// L2: a window whose question was refused, and whose retry then goes unanswered, stays waiting.
+#[test]
+fn a_waiting_window_whose_retry_goes_unanswered_stays_waiting() {
+    let fake = Fake::default();
+    fake.apps.borrow_mut().push(":1.9".into());
+    with(&fake, never_private, |watcher, sight| {
+        whole_and_shown(watcher, sight);
+        watcher.named.insert(":1.9".into());
+        owing(watcher, ":1.9");
+        watcher.take(created(key(":1.9", 1)));
+        assert!(watcher.pending.is_asking(), "refused first");
+        watcher.patience = crate::budget::Patience::new(Instant::now());
+        fake.silent.borrow_mut().push(":1.9".into());
+        watcher.retry_pending();
+        watcher.said_what_was_refused();
+        shown(watcher);
+        assert!(watcher.pending.is_asking(), "still waiting");
+        assert!(watcher.relists.next().is_some(), "a listing is wanted");
+        assert!(incomplete(sight, "questions_unanswered") >= 1);
+    });
+}

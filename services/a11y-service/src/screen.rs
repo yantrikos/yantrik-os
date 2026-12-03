@@ -361,6 +361,13 @@ impl Screen {
         out
     }
 
+    /// A completeness grid point that falls due while the person is private passes without
+    /// telling anything: a reader is refused while private, and the end of the private time
+    /// shows the model as lost before anything is told (#1257 round 7, H1).
+    pub fn publish_quietly(&mut self, now: Instant) {
+        self.completeness.publish(now);
+    }
+
     /// When a held change falls due, not counting what a reader is shown of completeness.
     #[cfg(test)]
     pub fn held_due(&self) -> Option<Instant> {

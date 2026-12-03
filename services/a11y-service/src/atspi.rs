@@ -38,8 +38,7 @@ use zbus::{proxy, Connection};
 
 use crate::handles::{self, Reference};
 use crate::limits;
-use crate::listing::{list_apps, windows_kept, Heard, Listing, Plan, APP_LIMIT, LISTING_LIMIT};
-use crate::screen::MAX_PER_CONNECTION;
+use crate::listing::{list_apps, heard_whole, windows_kept, Heard, Listing, Plan, APP_LIMIT, LISTING_LIMIT};
 use crate::signals::{is_root, BUS, OBJECT_EVENTS, REGISTRY, WINDOW_EVENTS};
 
 /// How deep to walk. Toolkit trees nest hard; past this the content is layout, not meaning.
@@ -220,14 +219,16 @@ impl Atspi {
         let (app_name, pid, children) = tokio::join!(app.name(), self.pid_of(&app_ref.0), app.get_children());
         let app_name = app_name.unwrap_or_default();
         let Ok(children) = children else { return heard };
-        heard.whole = children.len() <= MAX_PER_CONNECTION;
+        let read = children.len();
+        let mut windows_failed = false;
         // Only as many as the model would keep: a program announcing thousands is not walked.
         for win_ref in windows_kept(children) {
             match self.window_at(&win_ref, &app_name, pid).await {
                 Some(window) => heard.windows.push((win_ref, window)),
-                None => heard.whole = false,
+                None => windows_failed = true,
             }
         }
+        heard.whole = heard_whole(Some(read), windows_failed);
         heard
     }
 

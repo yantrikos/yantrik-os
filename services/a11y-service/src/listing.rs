@@ -118,6 +118,12 @@ pub struct Asked {
     pub answered: bool,
 }
 
+/// Whether an application was heard whole: its children were all read, and all were within
+/// what the model keeps, and no window of them failed to be asked about.
+pub fn heard_whole(children_read: Option<usize>, windows_failed: bool) -> bool {
+    children_read.is_some_and(|n| n <= MAX_PER_CONNECTION) && !windows_failed
+}
+
 /// As many of an application's children as the model would keep for one connection: a program
 /// announcing thousands is not walked (#1257 review, L5).
 pub fn windows_kept<T>(children: Vec<T>) -> Vec<T> {

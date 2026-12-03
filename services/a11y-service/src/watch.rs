@@ -197,6 +197,8 @@ impl<'a, Q: Questions> Watcher<'a, Q> {
 
     fn flush(&mut self) {
         if self.private {
+            // A grid point that falls due is let pass untold, or the loop would not sleep.
+            self.sight.screen().publish_quietly(Instant::now());
             return;
         }
         let mut screen = self.sight.screen();
