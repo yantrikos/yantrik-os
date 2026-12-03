@@ -39,12 +39,14 @@ pub(crate) enum Answer {
     Unanswered,
 }
 
-/// The model as the composer's destination line says it (`RunsOn::destination()`).
+/// The model as `RunsOn::destination()` says it. Local means "Stays on this machine" and nothing
+/// else: "Runs in this process" is said when a fallback could take the words elsewhere, and the
+/// composer's display summary ("Answered on this computer") is never the test (review of #1513, H1).
 pub(crate) fn classify(destination: &str) -> Model {
-    let said = crate::assistant_words::destination_line(destination);
-    if said == "Answered on this computer" {
+    if destination.trim().starts_with(crate::runs_on::STAYS_HERE) {
         return Model::Local;
     }
+    let said = crate::assistant_words::destination_line(destination);
     match said.strip_prefix("Answered online by ") {
         Some(who) if !who.trim().is_empty() => Model::Online(who.trim().to_string()),
         _ => Model::Online("your model".into()),
@@ -55,6 +57,7 @@ pub(crate) fn classify(destination: &str) -> Model {
 pub(crate) fn model_live() -> Model {
     let rows = crate::wire::runs_on_card::current();
     match rows.iter().find(|r| r.answering) {
+        Some(row) if row.stays_here() => Model::Local,
         Some(row) => classify(&row.destination()),
         None => Model::Online("your model".into()),
     }
@@ -97,7 +100,9 @@ pub(crate) fn answer_of(outcome: Option<(Outcome, String)>) -> Option<Answer> {
 /// The buttons are the shell's two: "Just this once" and "Keep it here". The card's third
 /// choice, "Always for {App}", needs a button the shell's card does not have yet; the program is
 /// kept (`ask_window_always`) when an answer says [`Answer::Always`].
-pub(crate) fn ask_live(app: &str, provider: &str, exe: &str) -> Answer {
+pub(crate) fn ask_live(app: &str, provider: &str, exe: &str, standing: bool) -> Answer {
+    // The third button, "Always for {App}", is the next change: it is offered only when `standing`.
+    let _ = standing;
     let (title, body) = words(app, provider);
     let verified = Verified {
         line: "Y Anywhere, asking before it sends a window's words".into(),

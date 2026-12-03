@@ -41,3 +41,55 @@ fn the_walk_stops_at_either_ceiling_and_not_before() {
     assert!(must_stop(3001, 0, 3000, 120));
     assert!(must_stop(1, 120, 3000, 120));
 }
+
+// ---- #1513 round 2, H3: no crossing onto another program's tree ----
+
+fn at(conn: &str, path: &str) -> Reference {
+    (conn.to_string(), zbus::zvariant::ObjectPath::try_from(path.to_string()).unwrap().into())
+}
+
+#[test]
+fn a_window_on_another_connection_is_not_listed() {
+    let mine = at(":1.7", "/org/a11y/atspi/accessible/1");
+    let theirs = at(":1.99", "/org/a11y/atspi/accessible/root");
+    let (kept, dropped) = own_windows(":1.7", vec![mine.clone(), theirs]);
+    assert_eq!((kept, dropped), (vec![mine], 1));
+    assert_eq!(own_windows(":1.7", Vec::new()), (Vec::new(), 0));
+}
+
+#[test]
+fn the_walk_does_not_follow_a_child_onto_another_connection() {
+    let own = at(":1.7", "/a/1");
+    let hostile = at(":1.99", "/org/a11y/atspi/accessible/root");
+    let pids = HashMap::from([(":1.99".to_string(), 500u32)]);
+    // Another program's pid: not walked, and counted.
+    let (kept, skipped) = walkable(":1.7", 100, vec![own.clone(), hostile.clone()], &pids);
+    assert_eq!((kept, skipped), (vec![own.clone()], 1));
+    // A pid the bus would not give is nobody's, the root's own 0 included.
+    let unknown = HashMap::from([(":1.99".to_string(), 0u32)]);
+    assert_eq!(walkable(":1.7", 100, vec![hostile.clone()], &unknown).1, 1);
+    assert_eq!(walkable(":1.7", 0, vec![hostile.clone()], &unknown).1, 1);
+    assert_eq!(walkable(":1.7", 100, vec![hostile.clone()], &HashMap::new()).1, 1, "not looked up: not followed");
+}
+
+#[test]
+fn a_child_of_the_same_process_on_another_connection_is_followed() {
+    // A toolkit that gives each window its own connection: the pid is the same.
+    let sibling = at(":1.8", "/a/1");
+    let pids = HashMap::from([(":1.8".to_string(), 100u32)]);
+    assert_eq!(walkable(":1.7", 100, vec![sibling.clone()], &pids), (vec![sibling], 0));
+}
+
+#[test]
+fn a_skipped_child_cuts_the_tree() {
+    let hostile = at(":1.99", "/r");
+    let (_, skipped) = walkable(":1.7", 100, vec![hostile], &HashMap::new());
+    let tally = Tally { stopped: skipped > 0, ..Tally::default() };
+    assert!(tally.cut());
+}
+
+#[test]
+fn only_other_connections_are_looked_up() {
+    let children = vec![at(":1.7", "/a"), at(":1.9", "/b"), at(":1.9", "/c"), at(":1.3", "/d")];
+    assert_eq!(other_connections(":1.7", &children), vec![":1.9".to_string(), ":1.3".to_string()]);
+}

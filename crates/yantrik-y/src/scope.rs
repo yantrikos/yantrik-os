@@ -3,6 +3,9 @@
 /// What the shell read of the window for an ask (its reply's `scope`, else `sees`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Sees {
+    /// The shell has taken the ask and is still reading the window (`pending`): its scope comes
+    /// with the turn's first progress, and until then nothing is claimed.
+    Pending,
     /// The app's own state (`state`).
     State,
     /// The window's accessibility tree (`tree`, `tree_cut`); `secrets`: fields left out.
@@ -13,6 +16,8 @@ pub enum Sees {
     Unanswered,
     /// On the private list (`private`).
     Private,
+    /// Private mode is on (`private_mode`).
+    PrivateMode,
     /// Another account's window (`other_account`).
     OtherAccount,
     /// Not proved to be the window, or nothing in it to read (`not_proved`).
@@ -26,12 +31,14 @@ impl Sees {
     /// From the shell's word. Anything it does not know is the title: the claim that says less.
     pub fn of(word: &str) -> Sees {
         match word {
+            "pending" => Sees::Pending,
             "state" => Sees::State,
             "tree" => Sees::Tree { cut: false, secrets: false },
             "tree_cut" => Sees::Tree { cut: true, secrets: false },
             "kept_local" => Sees::KeptLocal,
             "unanswered" => Sees::Unanswered,
             "private" => Sees::Private,
+            "private_mode" => Sees::PrivateMode,
             "other_account" => Sees::OtherAccount,
             "not_proved" => Sees::NotProved,
             _ => Sees::Title,
@@ -55,6 +62,7 @@ impl Sees {
 /// The line that says what the bubble sees. Always shown: the person is told what is looked at.
 pub fn scope_line(app_name: &str, sees: Sees) -> String {
     match sees {
+        Sees::Pending => format!("Looking at {app_name}'s window\u{2026}"),
         Sees::State => format!("Reading {app_name}'s own state · nothing else on your screen"),
         Sees::Tree { cut, secrets } => {
             let mut line = if cut {
@@ -74,6 +82,7 @@ pub fn scope_line(app_name: &str, sees: Sees) -> String {
             format!("{app_name}'s title only · you didn't answer, so its contents stayed here")
         }
         Sees::Private => format!("{app_name}'s title only · it's on your private list"),
+        Sees::PrivateMode => format!("{app_name}'s title only · Private mode is on"),
         Sees::OtherAccount => format!("{app_name}'s title only · it belongs to another account"),
         Sees::NotProved => format!("{app_name}'s title only · I couldn't read inside it"),
         Sees::Title => format!("{app_name}'s title only · I can't see inside it yet"),
@@ -118,6 +127,10 @@ mod tests {
         assert!(tree(true, true).ends_with(" · password fields left out"));
         assert_eq!(scope_line("Notes", Sees::KeptLocal), "Notes's title only · you kept its contents on this computer");
         assert_eq!(scope_line("Notes", Sees::Private), "Notes's title only · it's on your private list");
+        assert_eq!(scope_line("Notes", Sees::PrivateMode), "Notes's title only · Private mode is on");
+        assert_eq!(scope_line("Notes", Sees::Pending), "Looking at Notes's window\u{2026}");
+        assert_eq!(Sees::of("private_mode"), Sees::PrivateMode);
+        assert_eq!(Sees::of("pending"), Sees::Pending);
         assert_eq!(scope_line("Notes", Sees::OtherAccount), "Notes's title only · it belongs to another account");
         assert_eq!(scope_line("Notes", Sees::NotProved), "Notes's title only · I couldn't read inside it");
         assert!(scope_line("Notes", Sees::Unanswered).starts_with("Notes's title only"));

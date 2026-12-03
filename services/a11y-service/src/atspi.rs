@@ -37,7 +37,7 @@ use zbus::zvariant::ObjectPath;
 use zbus::{proxy, Connection};
 
 use crate::handles::{self, Reference};
-use crate::describing::{must_stop, text_withheld, Tally};
+use crate::describing::{must_stop, other_connections, own_windows, text_withheld, walkable, Tally};
 use crate::limits;
 use crate::listing::{list_apps, heard_whole, windows_kept, Heard, Listing, Plan, APP_LIMIT, LISTING_LIMIT};
 use crate::typing::UNKNOWN_ROLE;
@@ -222,7 +222,10 @@ impl Atspi {
         let app_name = app_name.unwrap_or_default();
         let Ok(children) = children else { return heard };
         let read = children.len();
-        let mut windows_failed = false;
+        // A window is the application's own: a reference onto another connection is not listed,
+        // and the application is heard in part (review of #1513, H3).
+        let (children, foreign) = own_windows(&app_ref.0, children);
+        let mut windows_failed = foreign > 0;
         // Only as many as the model would keep: a program announcing thousands is not walked.
         for win_ref in windows_kept(children) {
             match self.window_at(&win_ref, &app_name, pid).await {
@@ -369,6 +372,8 @@ impl Atspi {
         tally: &mut Tally,
     ) {
         let mut stack: Vec<(Reference, usize)> = vec![(root.clone(), 0)];
+        // The root's process, asked for only if a node names another connection.
+        let mut root_pid: Option<u32> = None;
 
         while let Some((node, depth)) = stack.pop() {
             *visits += 1;
@@ -423,6 +428,21 @@ impl Atspi {
             }
 
             if let Some(children) = children {
+                // Another connection's object is followed only when its process is the root's
+                // own; what is left out makes the tree a cut one.
+                let others = other_connections(&root.0, &children);
+                let mut pids = HashMap::new();
+                if !others.is_empty() {
+                    if root_pid.is_none() {
+                        root_pid = Some(self.pid_of(&root.0).await);
+                    }
+                    for conn in others {
+                        let pid = self.pid_of(&conn).await;
+                        pids.insert(conn, pid);
+                    }
+                }
+                let (children, skipped) = walkable(&root.0, root_pid.unwrap_or(0), children, &pids);
+                tally.stopped |= skipped > 0;
                 // Reversed, so popping the stack yields the tree in reading order.
                 for child in children.into_iter().rev() {
                     stack.push((child, depth + 1));

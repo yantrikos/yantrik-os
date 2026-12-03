@@ -9,10 +9,13 @@ export struct AlwaysRow { app: string, exe: string }
 export global AskWindowAlwaysState {
     in property <[AlwaysRow]> rows;
     callback remove(string);
+    // The list is read again when the Privacy page opens: an entry added since shows at once.
+    callback refresh();
 }
 
 export component AskWindowAlwaysList inherits VerticalLayout {
     spacing: 8px;
+    init => { AskWindowAlwaysState.refresh(); }
     if AskWindowAlwaysState.rows.length > 0 : Text {
         text: "Y Anywhere sends what it reads in these programs to your online model without asking:";
         color: Theme.text-secondary;

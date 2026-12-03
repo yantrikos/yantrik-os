@@ -44,6 +44,14 @@ struct World {
     asked: Cell<u32>,
     remembered: RefCell<Vec<(String, String)>>,
     panic_on_a11y: bool,
+    exe: String,
+    root: Option<String>,
+    /// What `windows` and `now` say from the second call on (the proof made again after the card).
+    later_windows: Option<Value>,
+    later_now: Option<Value>,
+    calls: (Cell<u32>, Cell<u32>),
+    /// Whether the card was told "Always" may be offered.
+    offered_always: Cell<Option<bool>>,
 }
 
 fn world() -> World {
@@ -61,6 +69,12 @@ fn world() -> World {
         asked: Cell::new(0),
         remembered: RefCell::new(Vec::new()),
         panic_on_a11y: false,
+        exe: EXE.to_string(),
+        root: Some("/".into()),
+        later_windows: None,
+        later_now: None,
+        calls: (Cell::new(0), Cell::new(0)),
+        offered_always: Cell::new(None),
     }
 }
 
@@ -70,13 +84,28 @@ fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
         w.a11y_calls.set(w.a11y_calls.get() + 1);
     };
     let uid_of = |_: i32| w.uid;
-    let exe_of = |_: i32| Some(EXE.to_string());
-    let windows = || { touch(); w.windows.clone() };
-    let now = || { touch(); w.now.clone() };
+    let exe_of = |_: i32| Some(w.exe.clone());
+    let root_of = |_: i32| w.root.clone();
+    let windows = || {
+        touch();
+        w.calls.0.set(w.calls.0.get() + 1);
+        match (&w.later_windows, w.calls.0.get()) {
+            (Some(later), n) if n >= 2 => Ok(later.clone()),
+            _ => w.windows.clone(),
+        }
+    };
+    let now = || {
+        touch();
+        w.calls.1.set(w.calls.1.get() + 1);
+        match (&w.later_now, w.calls.1.get()) {
+            (Some(later), n) if n >= 2 => Ok(later.clone()),
+            _ => w.now.clone(),
+        }
+    };
     let describe = |_: &str| { touch(); w.describe.clone() };
     let model = || w.model.clone();
     let always = |exe: &str| w.always.iter().any(|a| a == exe);
-    let ask = |_: &str| { w.asked.set(w.asked.get() + 1); w.answer };
+    let ask = |_: &str, standing: bool| { w.asked.set(w.asked.get() + 1); w.offered_always.set(Some(standing)); w.answer };
     let remember = |exe: &str, app: &str| w.remembered.borrow_mut().push((exe.into(), app.into()));
     read_foreign(app, title, pid, &Env {
         private_mode: w.private_mode,
@@ -84,6 +113,7 @@ fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
         own_uid: ME,
         uid_of: &uid_of,
         exe_of: &exe_of,
+        root_of: &root_of,
         windows: &windows,
         now: &now,
         describe: &describe,
@@ -176,8 +206,11 @@ fn the_private_list_and_private_mode_come_before_any_a11y_call() {
     for app in ["keepassxc", "KeePassXC", " keepassxc "] {
         assert_eq!(read(&w, app, "todo.txt", PID), Reading::TitleBecause(Why::Private), "{app}");
     }
+    // Private mode has its own reason and its own line (review of #1513, L3).
     w.private_mode = true;
-    assert_eq!(read(&w, "notepad", "todo.txt", PID), Reading::TitleBecause(Why::Private));
+    let r = read(&w, "notepad", "todo.txt", PID);
+    assert_eq!(r, Reading::TitleBecause(Why::PrivateMode));
+    assert_eq!(r.scope(), "private_mode");
     // And an empty list closes everything (the compiled list failed to load).
     let mut none = world();
     none.list.clear();
@@ -264,10 +297,11 @@ fn the_tree_is_fenced_and_bounded_like_a_surface() {
 #[test]
 fn only_a_title_only_window_with_no_surface_goes_on_to_the_tree() {
     let surface = Reading::Surface { surface: "calendar".into(), headline: "h".into(), state: "s".into() };
-    assert_eq!(after_surface(surface.clone(), "notepad", "t", 1), surface);
-    assert_eq!(after_surface(Reading::Refused("pid"), "notepad", "t", 1), Reading::Refused("pid"));
+    let never = || panic!("no card for a window that is not read through its tree");
+    assert_eq!(after_surface(surface.clone(), "notepad", "t", 1, &never), surface);
+    assert_eq!(after_surface(Reading::Refused("pid"), "notepad", "t", 1, &never), Reading::Refused("pid"));
     // A Yantrik app whose describe failed stays the title: its window is not "foreign".
-    assert_eq!(after_surface(Reading::TitleOnly, "yantrik-calendar", "t", 1), Reading::TitleOnly);
+    assert_eq!(after_surface(Reading::TitleOnly, "yantrik-calendar", "t", 1, &never), Reading::TitleOnly);
 }
 
 #[test]
@@ -283,7 +317,9 @@ fn the_cards_words_are_the_issues() {
 fn the_model_is_classified_from_the_composers_own_line() {
     use crate::ask_window_card::classify;
     assert_eq!(classify("Stays on this machine \u{b7} qwen3.5:9b"), Model::Local);
-    assert_eq!(classify("Runs in this process"), Model::Local);
+    // "Runs in this process" is said when a fallback could take the words elsewhere: not local.
+    assert_eq!(classify("Runs in this process"), Model::Online("your model".into()));
+    assert_eq!(classify("Runs in this process \u{b7} m \u{b7} falls back to Groq"), Model::Online("your model".into()));
     assert_eq!(classify("Sends your message and conversation context to: Groq \u{b7} llama"), Model::Online("Groq".into()));
     // What cannot be read is online: the question is asked.
     assert_eq!(classify(""), Model::Online("your model".into()));
@@ -342,6 +378,7 @@ fn each_scope_word_is_chosen_for_its_case() {
     assert_eq!(tree(true).scope(), "tree_cut");
     for (why, word) in [
         (Why::Private, "private"),
+        (Why::PrivateMode, "private_mode"),
         (Why::OtherAccount, "other_account"),
         (Why::NotProved, "not_proved"),
         (Why::KeptLocal, "kept_local"),
@@ -351,4 +388,120 @@ fn each_scope_word_is_chosen_for_its_case() {
         assert_eq!((r.scope(), r.sees()), (word, "title"));
     }
     assert_eq!(Reading::TitleOnly.scope(), "title");
+}
+
+// ---- Round 2 of #1513 ----
+
+#[test]
+fn only_a_model_that_stays_here_is_local() {
+    // H1: the display summary is not the test; "Runs in this process" has a fallback behind it.
+    use crate::ask_window_card::classify;
+    for line in [
+        "Runs in this process \u{b7} m \u{b7} falls back to Groq",
+        "Runs in this process",
+        "Answered on this computer",
+        "Sends your message and conversation context to: Ollama at 127.0.0.1:11434 \u{b7} m",
+    ] {
+        assert!(matches!(classify(line), Model::Online(_)), "{line}");
+    }
+    assert_eq!(classify("Stays on this machine \u{b7} qwen"), Model::Local);
+}
+
+#[test]
+fn text_cut_here_is_a_cut_tree_even_when_the_service_said_whole() {
+    // M1: 120 elements of 400 characters is far past MOST_STATE.
+    let mut w = world();
+    let lots: Vec<Value> = (0..120).map(|i| json!({"role":"text","name":format!("n{i}"),"text":"y".repeat(400)})).collect();
+    w.describe = Ok(json!({ "summary": "s", "elements": lots, "secrets_left_out": 0, "cut": false }));
+    let r = read(&w, "notepad", "todo.txt", PID);
+    assert_eq!((r.scope(), r.sees()), ("tree_cut", "tree"));
+    let (said, _) = tree_part(&r, "n0nce");
+    assert!(said.contains("too long to read whole"));
+    // A short tree the service called whole stays whole.
+    assert_eq!(read(&world(), "notepad", "todo.txt", PID).scope(), "tree");
+}
+
+#[test]
+fn always_is_neither_offered_nor_kept_for_a_runtime_or_a_launcher() {
+    // M2.
+    for exe in [
+        "/usr/bin/python3", "/usr/bin/python3.12", "/usr/bin/perl", "/usr/bin/ruby3.2", "/usr/bin/node", "/usr/bin/nodejs",
+        "/usr/lib/jvm/java-17-openjdk/bin/java", "/usr/bin/wine64", "/usr/bin/wine64-preloader", "/usr/bin/bwrap",
+        "/usr/bin/flatpak-spawn", "/tmp/.mount_x/AppRun", "/bin/sh", "/usr/bin/bash", "/usr/bin/env", "/usr/bin/dash",
+        "/usr/bin/Python3", "/opt/app/electron", "/usr/bin/notepad (deleted)", "relative/notepad",
+    ] {
+        assert!(!standing_ok(exe, Some("/")), "{exe}");
+    }
+    for exe in ["/usr/bin/meld-real", "/usr/bin/notepad-thing", "/usr/bin/shotwell", "/usr/bin/environment-app", "/usr/bin/nodal"] {
+        assert!(standing_ok(exe, Some("/")), "{exe}");
+    }
+    // Another mount namespace, or one that cannot be read.
+    assert!(!standing_ok("/usr/bin/notepad-thing", Some("/proc/1234/root")));
+    assert!(!standing_ok("/usr/bin/notepad-thing", None));
+
+    // In the flow: the card is told "Always" is not on offer, an "Always" answer keeps nothing, and
+    // a stored entry for the runtime is not believed.
+    let mut w = world();
+    w.model = Model::Online("Groq".into());
+    w.exe = "/usr/bin/python3".into();
+    w.answer = Answer::Always;
+    let r = read(&w, "meld", "todo.txt", PID);
+    assert_eq!((w.offered_always.get(), r.card()), (Some(false), "once"));
+    assert!(w.remembered.borrow().is_empty());
+    let mut stored = world();
+    stored.model = Model::Online("Groq".into());
+    stored.exe = "/usr/bin/python3".into();
+    stored.always = vec!["/usr/bin/python3".into()];
+    stored.answer = Answer::Local;
+    assert_eq!(read(&stored, "meld", "todo.txt", PID), Reading::TitleBecause(Why::KeptLocal));
+    // Another mount namespace.
+    let mut ns = world();
+    ns.model = Model::Online("Groq".into());
+    ns.root = Some("/proc/9/root".into());
+    ns.answer = Answer::Always;
+    assert_eq!(read(&ns, "notepad", "todo.txt", PID).card(), "once");
+    assert!(ns.remembered.borrow().is_empty());
+    // An ordinary program is offered it.
+    let mut ok = world();
+    ok.model = Model::Online("Groq".into());
+    read(&ok, "notepad", "todo.txt", PID);
+    assert_eq!(ok.offered_always.get(), Some(true));
+}
+
+#[test]
+fn the_window_is_proved_again_after_the_card() {
+    // L1: the same id, title and front, or the title.
+    let retitled = || json!({ "windows": [{ "app": "Notepad", "title": "bank.txt", "pid": PID, "id": "w1" }] });
+    let mut w = world();
+    w.model = Model::Online("Groq".into());
+    w.later_windows = Some(retitled());
+    assert_eq!(read(&w, "notepad", "todo.txt", PID), Reading::TitleBecause(Why::NotProved));
+    let mut swapped = world();
+    swapped.model = Model::Online("Groq".into());
+    swapped.later_windows = Some(json!({ "windows": [{ "title": "todo.txt", "pid": PID, "id": "w2" }] }));
+    swapped.later_now = Some(front("w2"));
+    assert_eq!(read(&swapped, "notepad", "todo.txt", PID), Reading::TitleBecause(Why::NotProved), "another id is another window");
+    let mut behind = world();
+    behind.model = Model::Online("Groq".into());
+    behind.later_now = Some(front("w2"));
+    assert_eq!(read(&behind, "notepad", "todo.txt", PID), Reading::TitleBecause(Why::NotProved));
+    let mut gone = world();
+    gone.later_windows = Some(json!({ "windows": [] }));
+    assert_eq!(read(&gone, "notepad", "todo.txt", PID), Reading::TitleBecause(Why::NotProved));
+    // Unchanged is read, and the tree is described only after the second look.
+    let same = world();
+    assert!(is_tree(&read(&same, "notepad", "todo.txt", PID)));
+    assert_eq!(same.a11y_calls.get(), 5, "windows, now, windows, now, describe");
+}
+
+#[test]
+fn the_account_is_the_effective_uid_of_the_status_file() {
+    // L2: the file of a program that is not dumpable is root's, its Uid line is not.
+    let status = "Name:\tkeepassxc\nUmask:\t0022\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n";
+    assert_eq!(effective_uid(status), Some(1000));
+    assert_eq!(effective_uid("Uid:\t1000\t0\t1000\t1000\n"), Some(0), "the effective one, not the real one");
+    assert_eq!(effective_uid("Uid:\t0\t1000\t0\t1000\n"), Some(1000));
+    for bad in ["", "Name:\tx\n", "Uid:\n", "Uid:\t1000\n", "Uid:\tx\ty\n"] {
+        assert_eq!(effective_uid(bad), None, "{bad:?}");
+    }
 }

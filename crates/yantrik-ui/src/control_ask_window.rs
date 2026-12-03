@@ -212,6 +212,8 @@ struct Turn {
     pending: String,
     done: bool,
     note: String,
+    /// What the shell read of the window, once it has read it: (`sees`, `scope`, fields left out).
+    read: Option<(&'static str, &'static str, usize)>,
     at: Instant,
 }
 
@@ -236,7 +238,7 @@ fn new_id() -> String {
 }
 
 /// Begin a turn's record, forgetting finished turns past their time and the oldest past [`KEEP_TURNS`].
-fn begin(id: &str) {
+pub(crate) fn begin(id: &str) {
     with_turns(|turns| {
         turns.retain(|_, t| !t.done || t.at.elapsed() < KEEP_FINISHED);
         while turns.len() >= KEEP_TURNS {
@@ -256,6 +258,7 @@ fn begin(id: &str) {
                 pending: String::new(),
                 done: false,
                 note: String::new(),
+                read: None,
                 at: Instant::now(),
             },
         );
@@ -270,7 +273,7 @@ fn progress(id: &str, text: &str) {
     });
 }
 
-fn finish(id: &str, result: Result<String, AskError>) {
+pub(crate) fn finish(id: &str, result: Result<String, AskError>) {
     with_turns(|t| {
         let Some(turn) = t.get_mut(id) else { return };
         turn.done = true;
@@ -291,10 +294,41 @@ fn finish(id: &str, result: Result<String, AskError>) {
     });
 }
 
+/// The progress line of a turn that has not started to answer ("Waiting for your answer on the card…").
+pub(crate) fn note(id: &str, line: &str) {
+    with_turns(|t| {
+        if let Some(turn) = t.get_mut(id).filter(|t| !t.done) {
+            turn.note = line.to_string();
+        }
+    });
+}
+
+/// What the window's reading was: the scope line comes with the turn's first progress.
+pub(crate) fn scoped(id: &str, reading: &Reading) {
+    with_turns(|t| {
+        if let Some(turn) = t.get_mut(id) {
+            turn.read = Some((reading.sees(), reading.scope(), reading.secrets_left_out()));
+        }
+    });
+}
+
+pub(crate) fn read_turn(id: &str) -> Result<serde_json::Value, String> {
+    reading(id)
+}
+
 fn reading(id: &str) -> Result<serde_json::Value, String> {
     with_turns(|t| {
         t.get(id)
-            .map(|t| serde_json::json!({ "text": t.text, "done": t.done, "note": t.note }))
+            .map(|t| {
+                let mut r = serde_json::json!({ "text": t.text, "done": t.done, "note": t.note });
+                // Not before the read has finished: until then the bubble says it is looking.
+                if let Some((sees, scope, secrets)) = t.read {
+                    r["sees"] = sees.into();
+                    r["scope"] = scope.into();
+                    r["secrets_left_out"] = secrets.into();
+                }
+                r
+            })
             .ok_or_else(|| {
                 "there is no such turn (it finished and was forgotten, or never began)".to_string()
             })
@@ -452,38 +486,35 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         .as_i64()
         .and_then(|p| i32::try_from(p).ok())
         .unwrap_or(0);
-    let reading = read_window_live(&app, &title, window_pid);
     let pid = yantrik_app_runtime::control::caller()
         .map(|c| c.pid)
         .unwrap_or(0);
     let gesture = gesture_of(args["gesture"].as_str().unwrap_or(""));
-    audit(
-        &app,
-        &title,
-        gesture,
-        question.chars().count(),
-        picture.as_deref(),
-        &reading,
-        (window_pid, pid),
-    )
-    .map_err(|e| format!("nothing was looked at: {e}"))?;
-    // Held for this turn only; nothing here reads it (see the module's note).
-    drop(picture);
     let id = new_id();
     begin(&id);
+    // Everything slow (the read, the person's card, the audit line, the model) runs on the turn's
+    // thread: the caller is answered at once, whatever the card and a11y take.
     let (worker, turn) = (handle.clone(), id.clone());
-    let said = prompt(&question, &app, &title, &reading, &marks);
-    std::thread::spawn(move || {
-        // No tool at all: the words in it are another program's (`taint::mark_closed`).
-        let result = worker.ask_closed_streaming(said, TURN_WITHIN, |text| progress(&turn, text));
-        finish(&turn, result);
-    });
-    Ok(serde_json::json!({
-        "turn": id,
-        "sees": reading.sees(),
-        "scope": reading.scope(),
-        "secrets_left_out": reading.secrets_left_out(),
-    }))
+    let (read_app, read_title) = (app.clone(), title.clone());
+    let chars = question.chars().count();
+    Ok(crate::control_ask_window_turn::start(
+        &id,
+        move |waiting| read_window_live(&read_app, &read_title, window_pid, waiting),
+        {
+            let (app, title) = (app.clone(), title.clone());
+            move |reading| {
+                let written = audit(&app, &title, gesture, chars, picture.as_deref(), reading, (window_pid, pid));
+                // Held for this turn only; nothing here reads it (see the module's note).
+                drop(picture);
+                written
+            }
+        },
+        move |reading| {
+            let said = prompt(&question, &app, &title, reading, &marks);
+            // No tool at all: the words in it are another program's (`taint::mark_closed`).
+            worker.ask_closed_streaming(said, TURN_WITHIN, |text| progress(&turn, text))
+        },
+    ))
 }
 
 pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurface {

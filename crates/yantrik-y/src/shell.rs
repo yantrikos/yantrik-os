@@ -206,6 +206,9 @@ pub struct Reading {
     /// A line from the shell that is not the answer: what the mind could and could not see, or
     /// why there is no answer.
     pub note: String,
+    /// What the shell read of the window, once the turn has read it (the scope line comes with
+    /// the turn's first progress): `None` while it is still reading, and for an older shell.
+    pub sees: Option<Sees>,
 }
 
 pub fn reading_of(reply: &serde_json::Value) -> Reading {
@@ -214,6 +217,7 @@ pub fn reading_of(reply: &serde_json::Value) -> Reading {
         text: r["text"].as_str().unwrap_or("").to_string(),
         done: r["done"].as_bool().unwrap_or(false),
         note: r["note"].as_str().unwrap_or("").to_string(),
+        sees: (r["scope"].is_string() || r["sees"].is_string()).then(|| Sees::from_reply(r)),
     }
 }
 
@@ -443,7 +447,8 @@ mod tests {
             Reading {
                 text: "hi".into(),
                 done: true,
-                note: "n".into()
+                note: "n".into(),
+                sees: None
             }
         );
         assert!(!reading_of(&serde_json::json!({ "text": "x" })).done);

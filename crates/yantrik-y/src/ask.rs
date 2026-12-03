@@ -19,7 +19,10 @@ pub const MOST_TYPED: usize = 300;
 /// How often the answer is read while it is coming.
 pub const EVERY: Duration = Duration::from_millis(150);
 /// The longest a turn is waited for.
-pub const PATIENCE: Duration = Duration::from_secs(180);
+///
+/// The read of the window runs on the turn's thread now, and a card left unanswered takes up to 45 s
+/// of it, before the model's own 150 s.
+pub const PATIENCE: Duration = Duration::from_secs(240);
 
 /// What a worker tells the event loop.
 pub enum Msg {
@@ -106,6 +109,7 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
             }
         };
         let started = Instant::now();
+        let mut sent: Option<Sees> = None;
         loop {
             std::thread::sleep(EVERY);
             if stale() {
@@ -117,6 +121,11 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
             }
             match shell::read(&turn) {
                 Ok(reading) => {
+                    // The scope line comes with the turn's first progress, and again if it changes.
+                    if let Some(sees) = reading.sees.filter(|s| sent != Some(*s)) {
+                        sent = Some(sees);
+                        let _ = tx.send(Msg::Sees(generation, sees));
+                    }
                     let done = reading.done;
                     if tx.send(Msg::Reading(generation, reading)).is_err() || done {
                         return;
