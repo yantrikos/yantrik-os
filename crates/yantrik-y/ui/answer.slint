@@ -1,0 +1,113 @@
+// The bubble's answer (#1499): the blocks the kit's reply renderer made of the words, drawn with
+// the kit's reply components, the same as the Lens draws them. A heading is a heading, a list item
+// carries its marker under a hanging indent, bold and code show as such; no `#`, `**`, `|---|` or
+// `- ` reaches the screen. A table is rows of "first cell — rest" lines, because 300 px cannot
+// hold a grid (the Rust that makes the blocks writes them that way).
+//
+// The area grows with the answer (the window reads `content-height`) and scrolls past its limit.
+// Past the bottom padding, a fade and "more ↓" say there is more below, and go at the end.
+import { Theme } from "theme.slint";
+import { ContentBlock } from "../../yantrik-ui-kit/slint/message_bubble.slint";
+import { ReplyText, ReplyItem, ReplyHeading, ReplyQuote, ReplyRule } from "../../yantrik-ui-kit/slint/reply_blocks.slint";
+
+export { ContentBlock, TableRow } from "../../yantrik-ui-kit/slint/message_bubble.slint";
+
+// A code block: its lines, in monospace, scrolling sideways. No Copy: the bubble has no clipboard.
+component AnswerCode inherits Rectangle {
+    in property <string> code;
+    background: Theme.chat-bar;
+    border-radius: 8px;
+    height: body.preferred-height + 16px;
+    Flickable {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: body.preferred-height;
+        viewport-width: max(body.preferred-width, self.width);
+        viewport-height: body.preferred-height;
+        body := Text {
+            x: 0px;
+            text: root.code;
+            color: Theme.chat-text;
+            font-family: Theme.font-mono;
+            font-size: 13px;
+            wrap: no-wrap;
+        }
+    }
+}
+
+export component AnswerView inherits Rectangle {
+    in property <[ContentBlock]> blocks;
+    // What stands in for an answer that has not come: the dots while it is awaited, or the note.
+    in property <string> placeholder;
+    // How much the area would like to be, bottom padding included.
+    out property <length> content-height: column.preferred-height + root.bottom-pad;
+    // How far it scrolls, and whether more lies below (a pixel of slack for rounding).
+    out property <length> reach: max(0px, flick.viewport-height - flick.height);
+    out property <bool> more: root.reach > 1px && root.scrolled < root.reach - 1px;
+    out property <length> scrolled: -flick.viewport-y;
+    // Where the last line ends in the area as it is scrolled now (the tests read it).
+    out property <length> last-line-bottom: column.preferred-height - root.scrolled;
+    property <length> bottom-pad: 14px;
+    property <length> body-size: 14px;
+
+    public function scroll-to-end() { flick.viewport-y = -root.reach; }
+
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: self.width;
+        viewport-height: root.content-height;
+
+        column := VerticalLayout {
+            y: 0px;
+            width: flick.width;
+            spacing: 6px;
+            if root.blocks.length == 0 : Text {
+                text: root.placeholder;
+                color: Theme.text-dim;
+                font-size: root.body-size;
+                wrap: word-wrap;
+            }
+            for block in root.blocks : VerticalLayout {
+                if block.block-type == "item" : ReplyItem {
+                    marker: block.marker;
+                    depth: block.depth;
+                    body: block.styled;
+                    body-size: root.body-size;
+                }
+                if block.block-type == "heading" : ReplyHeading {
+                    text: block.text;
+                    level: block.level;
+                    font-size: block.level <= 1 ? 18px : block.level == 2 ? 16px : 15px;
+                }
+                if block.block-type == "quote" : ReplyQuote {
+                    body: block.styled;
+                    body-size: root.body-size;
+                }
+                if block.block-type == "rule" : ReplyRule { }
+                if block.block-type == "code" : AnswerCode { code: block.text; }
+                if block.block-type != "item" && block.block-type != "heading" && block.block-type != "quote"
+                    && block.block-type != "rule" && block.block-type != "code" : ReplyText {
+                    text: block.styled;
+                    default-font-size: root.body-size;
+                }
+            }
+        }
+    }
+
+    // More lies below: the words fade out at the bottom edge, and a small hint says so.
+    if root.more : Rectangle {
+        y: parent.height - 30px;
+        height: 30px;
+        width: parent.width;
+        background: @linear-gradient(180deg, transparent 0%, Theme.bg-surface 85%);
+        Text {
+            x: parent.width - self.width - 4px;
+            y: parent.height - self.height - 2px;
+            text: "more ↓";
+            color: Theme.text-secondary;
+            font-size: 11px;
+        }
+    }
+}

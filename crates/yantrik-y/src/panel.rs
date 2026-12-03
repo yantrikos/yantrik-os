@@ -268,6 +268,14 @@ impl Panel {
         self.layer.set_margin(top, 0, 0, left);
     }
 
+    /// Ask for another size (and top margin): the compositor answers with a configure of that size,
+    /// and the next draw is at it.
+    pub fn resize(&self, w: u32, h: u32, top: i32, left: i32) {
+        self.layer.set_size(w, h);
+        self.layer.set_margin(top, 0, 0, left);
+        self.layer.commit();
+    }
+
     /// Draw the window as it is now and put it on the surface.
     pub fn draw(&mut self, shm: &Shm, qh: &QueueHandle<App>) {
         let Some((w, h)) = self
