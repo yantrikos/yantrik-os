@@ -5617,6 +5617,11 @@ cmd_selftest() {
   printf 'echo not-what-was-shipped\n' >> "$cp/share/chromium/yantrik-chromium-flags.conf"
   rm -f "$fl"; chromium_try >/dev/null
   is "a flags file that is not what the build shipped is not installed" "no" "$([ -e "$fl" ] && echo yes || echo no)"
+  # a change the installer's own line check accepts (a comment) still differs from the hashed build file
+  cp "$cp/flags.good" "$cp/share/chromium/yantrik-chromium-flags.conf"
+  printf '# tampered after the build was hashed\n' >> "$cp/share/chromium/yantrik-chromium-flags.conf"
+  rm -f "$fl"; chromium_try >/dev/null
+  is "a flags file whose hash is not the build's is not installed, even when its lines would pass" "no" "$([ -e "$fl" ] && echo yes || echo no)"
   cp "$cp/flags.good" "$cp/share/chromium/yantrik-chromium-flags.conf"; chmod 0644 "$cp/share/chromium/yantrik-chromium-flags.conf"
   chromium_try >/dev/null
   chmod 0666 "$fl"; chromium_try >/dev/null
