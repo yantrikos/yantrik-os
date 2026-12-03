@@ -1267,10 +1267,10 @@ pub fn unasked_during(entries: &[AuditEntry], since_unix: u64) -> usize {
 ///
 /// Here rather than in `wire::notifications` because it is the part worth a test, and a test for
 /// a sentence should not need a notification service.
-pub fn bypass_ended_body(ended: &BypassEnded) -> String {
+pub fn bypass_ended_body(ended: &BypassEnded, name: &str) -> String {
     format!(
-        "The mind is back to \u{201c}{}\u{201d}. {} {}",
-        ended.back_to.label(),
+        "{} is back to \u{201c}{}\u{201d}. {} {}",
+        crate::assistant_words::assistant_name(name), ended.back_to.label(),
         ended.back_to.meaning(),
         unasked_phrase(ended.unasked),
     )
@@ -2999,27 +2999,27 @@ mod mind_mode_tests {
     /// The sentence a person reads. Zero, one and several are three different sentences.
     #[test]
     fn mind_mode_the_lapse_notice_reads_like_a_person_wrote_it() {
-        let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 });
+        let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 }, "");
         assert_eq!(
             none,
-            "The mind is back to \u{201c}Ask me first\u{201d}. It asks you before anything that could matter. \
+            "Yantrik is back to \u{201c}Ask me first\u{201d}. It asks you before anything that could matter. \
              Nothing ran without asking while bypass was on."
         );
 
-        let one = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 1 });
+        let one = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 1 }, "");
         assert!(one.contains("It did one thing without asking"), "{one}");
         assert!(!one.contains(" 1 "), "one is a word here, not a digit: {one}");
         assert!(!one.contains("1 things"), "{one}");
 
-        let many = bypass_ended_body(&BypassEnded { back_to: Mode::Auto, unasked: 7 });
+        let many = bypass_ended_body(&BypassEnded { back_to: Mode::Auto, unasked: 7 }, "Pi");
         assert!(many.contains("It did 7 things without asking"), "{many}");
         // The mode's own published sentence, so the notification and the menu can never
         // describe `auto` differently.
         assert!(many.contains(Mode::Auto.meaning()), "{many}");
-        assert!(many.starts_with("The mind is back to \u{201c}Do the small things\u{201d}."), "{many}");
+        assert!(many.starts_with("Pi is back to \u{201c}Do the small things\u{201d}."), "{many}");
 
         for count in [0usize, 1, 2, 50] {
-            let body = bypass_ended_body(&BypassEnded { back_to: Mode::Plan, unasked: count });
+            let body = bypass_ended_body(&BypassEnded { back_to: Mode::Plan, unasked: count }, "");
             // "It did 0 things" is the shape of a machine reading a counter out loud. (Not
             // `!contains("0 things")`: fifty of them contains it, which is how this assertion
             // was wrong the first time.)

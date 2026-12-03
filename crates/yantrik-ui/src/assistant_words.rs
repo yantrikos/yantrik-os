@@ -19,8 +19,12 @@ pub fn assistant_name(setting: &str) -> String {
     }
 }
 
-/// What an action is, as a verb phrase after "didn't": `browser.go` → "open a web page". One
-/// table; anything not in it is [`FALLBACK_ACTION`], never the dotted id.
+/// What an action is, as a verb phrase after "didn't": `browser.go` → "open a web page".
+///
+/// One table of the actions that most often reach a card. An id that is not in it is said in its
+/// own words, never hidden: `notes.delete_note` → "Notes: delete note". The approval record is
+/// the trail of what a person allowed, so it must still say what they said yes to.
+/// [`FALLBACK_ACTION`] is only for an id that is empty or cannot be parsed.
 pub fn action_phrase(id: &str) -> String {
     const TABLE: &[(&str, &str)] = &[
         ("browser.go", "open a web page"),
@@ -40,15 +44,54 @@ pub fn action_phrase(id: &str) -> String {
         ("calendar.add_event", "add an event to your calendar"),
         ("email.send", "send an email"),
         ("mail.send", "send an email"),
+        ("shell.screenshot_screen", "take a picture of your screen"),
+        ("shell.read_screen", "read your screen"),
+        ("shell.record_start", "start recording your screen"),
+        ("shell.record_stop", "stop recording your screen"),
+        ("shell.open_capture", "open a saved capture"),
+        ("shell.set_mic_mute", "mute or unmute your microphone"),
+        ("shell.set_do_not_disturb", "change Do Not Disturb"),
+        ("shell.set_auto_lock", "change when the screen locks"),
+        ("shell.pin_app", "pin an app to the dock"),
+        ("shell.run_recipe", "start a recipe"),
+        ("shell.pause_recipe", "pause a recipe"),
+        ("shell.cancel_recipe", "stop a recipe"),
     ];
     let id = id.trim().to_ascii_lowercase();
     if let Some((_, said)) = TABLE.iter().find(|(known, _)| *known == id) {
         return (*said).to_string();
     }
-    FALLBACK_ACTION.to_string()
+    in_its_own_words(&id).unwrap_or_else(|| FALLBACK_ACTION.to_string())
 }
 
-/// What an action that is in no table is called.
+/// `notes.delete_note` → "Notes: delete note". `None` when the id is not `app.action` made of
+/// words.
+fn in_its_own_words(id: &str) -> Option<String> {
+    let (app, action) = id.split_once('.')?;
+    if app.contains(char::is_whitespace) {
+        return None;
+    }
+    let words = |s: &str| -> Option<String> {
+        let w = s.replace(['_', '-', '.'], " ");
+        let w = w.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == ' ')).then_some(w)
+    };
+    let action = words(action)?;
+    let app = match yantrik_ui_kit::app_names::APP_NAMES
+        .iter()
+        .find(|(k, _)| *k == app)
+    {
+        Some((_, name)) => (*name).to_string(),
+        None => {
+            let w = words(app)?;
+            let mut c = w.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect())?
+        }
+    };
+    Some(format!("{app}: {action}"))
+}
+
+/// What an action that is empty or cannot be parsed is called.
 pub const FALLBACK_ACTION: &str = "do something on this computer";
 
 /// One sentence for why a step was refused, whatever words the refusal arrived in. `reason` is the
@@ -59,6 +102,11 @@ pub fn refusal_sentence(reason: &str, doing: &str) -> String {
         FALLBACK_ACTION
     } else {
         doing.trim()
+    };
+    let doing = &if doing.contains(": ") {
+        format!("do \u{201c}{doing}\u{201d}")
+    } else {
+        doing.to_string()
     };
     if r.contains("no card could be raised") || r.contains("no approval") {
         format!("Couldn\u{2019}t ask you, so it didn\u{2019}t {doing}.")
@@ -198,13 +246,40 @@ mod tests {
     }
 
     #[test]
-    fn an_action_not_in_the_table_is_the_fallback_not_its_id() {
+    fn an_empty_or_unparseable_action_is_the_fallback() {
         assert_eq!(action_phrase("browser.go"), "open a web page");
-        assert_eq!(action_phrase("zzz.qqq"), FALLBACK_ACTION);
         assert_eq!(action_phrase(""), FALLBACK_ACTION);
+        assert_eq!(action_phrase("weird"), FALLBACK_ACTION);
+        assert_eq!(action_phrase("a b.c"), FALLBACK_ACTION);
         for id in ACTIONS {
             assert!(plain(&action_phrase(id)), "{id}");
         }
+    }
+
+    #[test]
+    fn an_unknown_action_is_said_in_its_own_words_in_the_record() {
+        assert_eq!(action_phrase("notes.delete_note"), "Notes: delete note");
+        assert_eq!(
+            action_phrase("sysmonitor.kill_process"),
+            "System Monitor: kill process"
+        );
+        assert_eq!(action_phrase("zzz.qqq"), "Zzz: qqq");
+        for id in [
+            "notes.delete_note",
+            "sysmonitor.kill_process",
+            "arcade.x_y_z_w",
+        ] {
+            let said = action_phrase(id);
+            assert!(!said.contains('.') && !said.contains('_'), "{said}");
+            assert_ne!(said, FALLBACK_ACTION);
+        }
+        let line = unanswered_line("notes", "delete_note", "12:04");
+        assert_eq!(line, "You didn\u{2019}t answer: Notes: delete note (12:04)");
+        let refused = refusal_sentence("denied", &action_phrase("notes.delete_note"));
+        assert_eq!(
+            refused,
+            "You said no, so it didn\u{2019}t do \u{201c}Notes: delete note\u{201d}."
+        );
     }
 
     #[test]
