@@ -140,6 +140,11 @@ pub fn of(tracker: &Tracker, a: &Agent, t: &Turn, live: Option<&Live>) -> Vec<En
 /// "Looked at your calendar — 3 events": the step's words and, once it has ended, its result.
 fn with_result(step: Step, card: &Card) -> Step {
     let shown = card.shown();
+    // A refusal is said as one sentence, never in the mind's capitals.
+    if crate::assistant_words::is_refusal(&shown.summary) && !card.running() {
+        let text = crate::assistant_words::refused_step(&shown.summary, &shown.name, &shown.target);
+        return Step { text, ..step };
+    }
     let result = progress::brief(shown.summary.trim(), RESULT_CHARS);
     if result.is_empty() || card.running() {
         return step;
@@ -183,10 +188,8 @@ fn question_entry(q: &Question, live: bool) -> Entry {
         q.prompt.trim().to_string()
     } else if !q.answer.is_empty() {
         format!("Answered: {}", progress::brief(q.answer.trim(), ANSWER_CHARS))
-    } else if q.closed.is_empty() {
-        format!("Not answered: {}", Question::STOPPED_ASKING)
     } else {
-        format!("Not answered: {}", q.closed)
+        "You didn\u{2019}t answer.".to_string()
     };
     Entry::Question { request: q.request.clone(), line, waiting }
 }
@@ -472,13 +475,13 @@ mod tests {
     }
 
     #[test]
-    fn a_question_closed_unanswered_says_why_in_one_line() {
+    fn a_question_closed_unanswered_says_so_in_one_line() {
         let a = agent(vec![question("", Question::STOPPED_BY_YOU)], Some(130));
         let mut tracker = Tracker::default();
         tracker.observe(&a, &a.turns[0], 130);
         assert_eq!(
             lines(&of(&tracker, &a, &a.turns[0], None)),
-            [("question", "Not answered: you stopped it".to_string(), "closed")]
+            [("question", "You didn\u{2019}t answer.".to_string(), "closed")]
         );
     }
 
@@ -508,7 +511,8 @@ mod tests {
         assert_eq!(step.state(), "failed");
         // The row is one line, its result cut at RESULT_CHARS: the reason's head is what stays on it
         // (the whole of it is in the step's output, opened from the row).
-        assert!(step.text().contains("REFUSED \u{2014} nothing was run"), "the refusal's own words stay on the row: {}", step.text());
+        assert!(!step.text().contains("REFUSED"), "the refusal is said plainly: {}", step.text());
+        assert!(step.text().starts_with("Couldn\u{2019}t ask you"), "{}", step.text());
     }
 
     #[test]

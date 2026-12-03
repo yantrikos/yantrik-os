@@ -18,6 +18,8 @@ export component ModeChip inherits Rectangle {
     in property <string> mode: "ask";
     in property <string> mode-label: "Ask";
     in property <bool> private-mode: false;
+    // What the person called the assistant; "Yantrik" when they have not.
+    in property <string> assistant-name: "Yantrik";
     callback clicked();
 
     property <bool> in-bypass: root.mode == "bypass" || root.mode == "bypass_all";
@@ -38,12 +40,12 @@ export component ModeChip inherits Rectangle {
     border-width: Theme.hairline;
     border-color: root.private-mode ? Theme.accent : root.in-bypass ? Theme.color-danger : Theme.bar-border;
     accessible-role: button;
-    accessible-label: root.private-mode ? "Private mode" : "Mind: " + root.permission;
+    accessible-label: root.private-mode ? "Private mode" : root.permission;
     // What the mode allows, said as permission. A bypass says its own label (with its countdown).
     property <string> permission: root.in-bypass ? root.mode-label
-        : root.mode == "plan" ? "Suggests only"
-        : root.mode == "ask" ? "Asks first"
-        : root.mode == "auto" ? "Acts within limits"
+        : root.mode == "plan" ? "Looks only"
+        : root.mode == "ask" ? root.assistant-name + " asks first"
+        : root.mode == "auto" ? "Does the small things"
         : root.mode-label;
 
     area := TouchArea {
@@ -64,7 +66,7 @@ export component ModeChip inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
         Text {
-            text: root.private-mode ? "Private" : "Mind · " + root.permission;
+            text: root.private-mode ? "Private" : root.permission;
             // Room for the noun and the longest label, "Full bypass · no end".
             max-width: 190px;
             overflow: elide;

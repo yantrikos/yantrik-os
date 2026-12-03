@@ -796,6 +796,8 @@ export component App inherits Window {
     in property <bool> harness-busy: false;
     in property <int> harness-count: 0;
     in property <string> active-harness-name: "";
+    // What the assistant is called on screen (assistant_words::assistant_name), set with the harness name.
+    in-out property <string> assistant-display-name: "Yantrik";
     in property <string> active-harness-detail: "";
     in property <bool> harness-driving: false;
     in property <string> active-harness-id: "";
@@ -3063,6 +3065,7 @@ export component App inherits Window {
             power-action(action) => { root.power-action(action); }
             mind-mode: root.mind-mode;
             mind-mode-label: root.mind-mode-label;
+            assistant-name: root.assistant-display-name;
             private-mode: root.private-mode;
             mind-view-on: root.mind-view-on;
             mind-mode-chosen(m) => { root.mind-mode-chosen(m); }
@@ -3149,6 +3152,7 @@ export component App inherits Window {
             dnd-clicked => { root.toggle-dnd-mode(); }
             mind-mode: root.mind-mode;
             mind-mode-label: root.mind-mode-label;
+            assistant-name: root.assistant-display-name;
             private-mode: root.private-mode;
             // Closing it also drops the two sub-panels, so it never reopens mid-confirmation on
             // a question the person walked away from.
