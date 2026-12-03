@@ -138,7 +138,7 @@ mod tests {
         let now = Local::now();
         let answer = announce(&store, &done(), now);
         assert_eq!(answer["stored"], true, "{answer}");
-        let (title, notice) = store.list().into_iter().find_map(|n| n.notice.map(|c| (n.title, c))).expect("a card");
+        let (title, body, notice) = store.list().into_iter().find_map(|n| n.notice.map(|c| (n.title, n.body, c))).expect("a card");
         assert_eq!(title, done().line);
         assert!(!notice.why.is_empty(), "Why you got this");
         assert!(notice.action.is_none(), "two buttons: Show me and Not now");
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(more, [(ActionKind::OpenFolder, "Show me"), (ActionKind::DiscardPrepared, "Discard")]);
         assert!(notice.more.iter().all(|a| a.reference == done().folder));
         assert_eq!(title, "Ready for your demo video");
-        let shown = format!("{title} {}", notice.body);
+        let shown = format!("{title} {}", body);
         assert!(!shown.contains('/') && !shown.contains("Not done"), "no path, no log words: {shown}");
         assert!(!format!("{notice:?}").to_lowercase().contains("note"), "the card never mentions a note");
         assert_eq!(announce(&store, &done(), now)["duplicate"], true, "once per item");
