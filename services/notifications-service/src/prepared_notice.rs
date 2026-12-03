@@ -25,8 +25,10 @@ const MAX_ITEM_ID: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Done {
     pub item_id: String,
-    /// "Prepared for 'X': shot list, script, 5 sources".
+    /// The card's title, in plain words ("Ready for your irrigation review").
     pub line: String,
+    /// The card's sentence ("6 sources gathered. The summary isn't written yet."); may be empty.
+    pub body: String,
     /// `~/Documents/Prepared/<day>-<name>`, absolute.
     pub folder: String,
     /// Whether `summary.md` was made in the folder.
@@ -50,8 +52,9 @@ impl Done {
         if !folder.starts_with('/') || folder.contains("..") || !folder.contains("/Prepared/") {
             return Err("`folder` is a folder under Prepared".into());
         }
+        let body: String = text("body").chars().filter(|c| !c.is_control()).take(300).collect();
         let missing: String = text("missing").chars().filter(|c| !c.is_control()).take(300).collect();
-        Ok(Done { item_id, line, folder, summary: params["summary"].as_bool().unwrap_or(false), why, missing })
+        Ok(Done { item_id, line, body, folder, summary: params["summary"].as_bool().unwrap_or(false), why, missing })
     }
 }
 
@@ -64,28 +67,20 @@ pub fn announce(store: &Store, done: &Done, now: DateTime<Local>) -> serde_json:
     if !prepare_for_me_on(&store.initiative()) {
         return serde_json::json!({ "stored": false, "refused": "Prepare for me is off" });
     }
-    let name = done.folder.rsplit('/').next().unwrap_or_default();
-    let mut notice = serde_json::json!({
+    let notice = serde_json::json!({
         "notice_id": notice_id(&done.item_id),
         "family": "discovery",
         "title": done.line,
-        "body": if done.missing.is_empty() {
-            format!("Drafts are in Documents/Prepared/{name}. Nothing was sent, posted or changed.")
-        } else {
-            format!("Drafts are in Documents/Prepared/{name}. Not done: {}. Nothing was sent, posted or changed.", done.missing)
-        },
+        "body": done.body,
         "why": done.why,
         "attention": "interrupt",
         // The earlier "prepare for what's next" card for this item is answered by this one.
         "supersedes": format!("prep:{}", done.item_id),
         "more": [
-            { "kind": "open_folder", "ref": done.folder, "label": "Open folder" },
+            { "kind": "open_folder", "ref": done.folder, "label": "Show me" },
             { "kind": "discard_prepared", "ref": done.folder, "label": "Discard" },
         ],
     });
-    if done.summary {
-        notice["action"] = serde_json::json!({ "kind": "open_summary", "ref": format!("{}/summary.md", done.folder.trim_end_matches('/')), "label": "Open summary" });
-    }
     store.add_os_notice_at(NAME, notice, now.with_timezone(&Utc))
 }
 
@@ -106,7 +101,8 @@ mod tests {
     fn done() -> Done {
         Done {
             item_id: "e1".into(),
-            line: "Prepared for \u{2018}Record the 60 s demo video\u{2019}: shot list, script, 5 sources".into(),
+            line: "Ready for your demo video".into(),
+            body: "5 sources gathered.".into(),
             folder: "/home/p/Documents/Prepared/2026-11-26-record-the-60-s-demo-video".into(),
             summary: true,
             why: "You turned on Prepare for me, and this is due soon.".into(),
@@ -136,20 +132,22 @@ mod tests {
     }
 
     #[test]
-    fn the_card_says_what_was_prepared_and_has_open_summary_open_folder_and_discard_once_per_item() {
+    fn the_card_says_what_is_ready_and_has_show_me_and_discard_once_per_item() {
         let store = test_store();
         store.set_initiative(|s| { set_prepare_for_me(s, true); Ok(()) }).unwrap();
         let now = Local::now();
         let answer = announce(&store, &done(), now);
         assert_eq!(answer["stored"], true, "{answer}");
-        let (title, notice) = store.list().into_iter().find_map(|n| n.notice.map(|c| (n.title, c))).expect("a card");
+        let (title, body, notice) = store.list().into_iter().find_map(|n| n.notice.map(|c| (n.title, n.body, c))).expect("a card");
         assert_eq!(title, done().line);
         assert!(!notice.why.is_empty(), "Why you got this");
-        assert_eq!(notice.action.as_ref().map(|a| (a.kind.clone(), a.label.as_str())), Some((ActionKind::OpenSummary, "Open summary")));
+        assert!(notice.action.is_none(), "two buttons: Show me and Not now");
         let more: Vec<(ActionKind, &str)> = notice.more.iter().map(|a| (a.kind.clone(), a.label.as_str())).collect();
-        assert_eq!(more, [(ActionKind::OpenFolder, "Open folder"), (ActionKind::DiscardPrepared, "Discard")]);
+        assert_eq!(more, [(ActionKind::OpenFolder, "Show me"), (ActionKind::DiscardPrepared, "Discard")]);
         assert!(notice.more.iter().all(|a| a.reference == done().folder));
-        assert_eq!(notice.action.as_ref().unwrap().reference, format!("{}/summary.md", done().folder));
+        assert_eq!(title, "Ready for your demo video");
+        let shown = format!("{title} {}", body);
+        assert!(!shown.contains('/') && !shown.contains("Not done"), "no path, no log words: {shown}");
         assert!(!format!("{notice:?}").to_lowercase().contains("note"), "the card never mentions a note");
         assert_eq!(announce(&store, &done(), now)["duplicate"], true, "once per item");
     }
@@ -164,7 +162,8 @@ mod tests {
         store.set_initiative(|s| { set_prepare_for_me(s, true); Ok(()) }).unwrap();
         let params = done_params(
             "calendar:4f1c-22ab",
-            "Prepared for \u{2018}Record the 60 s demo video\u{2019}: summary, shot list, script",
+            "Ready for your demo video",
+            "3 sources gathered.",
             "/home/p/Documents/Prepared/2026-11-27-record-the-60-s-demo-video",
             false,
             "You turned on Prepare for me.",
@@ -175,8 +174,8 @@ mod tests {
         let answer = announce(&store, &d, Local::now());
         assert_eq!(answer["stored"], true, "{answer}");
         let n = store.list().into_iter().find_map(|n| n.notice.map(|c| (n.title, c))).expect("a card");
-        assert!(n.0.starts_with("Prepared for"));
-        assert!(n.1.action.is_none(), "no Open summary when no summary was made");
-        assert!(n.1.more.iter().any(|a| a.label == "Open folder"));
+        assert!(n.0.starts_with("Ready for"));
+        assert!(n.1.action.is_none());
+        assert!(n.1.more.iter().any(|a| a.label == "Show me"));
     }
 }

@@ -94,7 +94,7 @@ export component ChatMessage inherits Rectangle {
                 text: "Sends when " + root.queued-mind + " finishes"
                     + (root.queued-note != "" ? " \u{00b7} " + root.queued-note : "");
                 color: Theme.chat-text-2;
-                font-size: Theme.fs-caption;
+                font-size: Theme.fs-body;
                 vertical-alignment: center;
                 wrap: word-wrap;
                 horizontal-alignment: right;
@@ -151,7 +151,7 @@ export component ChatMessage inherits Rectangle {
                         : (root.data.mind != "" ? root.data.mind : root.mind-name)
                           + (root.data.model != "" ? " · " + root.data.model : "");
                     color: Theme.chat-text-2;
-                    font-size: Theme.fs-caption;
+                    font-size: Theme.fs-body;
                     font-weight: 600;
                     // Under the name, before the first line of the reply.
                 }
