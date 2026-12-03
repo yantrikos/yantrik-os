@@ -62,6 +62,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
     let ui_weak_lock = ui.as_weak();
     let lock_bridge = bridge.clone();
     ui.on_lock_screen(move || {
+        crate::session_lock::screen_up();
         // Before the screen goes dark, not after: the key is zeroed while this is still the
         // person's own action. A locked screen with the vault's key still in memory protects a
         // screen — anything already running as this user could read every credential out of the
@@ -178,6 +179,7 @@ fn unlocked(
     kind: lock::Secret,
 ) {
     crate::session_lock::released();
+    crate::session_lock::screen_down();
     crate::vault_unlock::on_screen_unlock();
     let before = SCREEN_BEFORE_LOCK.swap(0, std::sync::atomic::Ordering::SeqCst);
     ui.set_current_screen(screen_after_unlock(before, ui.get_onboarding_step() > 0));
