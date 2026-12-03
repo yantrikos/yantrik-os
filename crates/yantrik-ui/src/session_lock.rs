@@ -36,6 +36,26 @@ static WANTED: AtomicBool = AtomicBool::new(false);
 /// not taken as a compositor without the protocol.
 static LOCKED_ONCE: AtomicBool = AtomicBool::new(false);
 
+/// Whether the shell's own lock screen is up: set when the person locks, cleared when the
+/// screen unlocks. Not [`WANTED`]: that is about the lock client, and is cleared when a
+/// compositor turns out to have no session lock, while the shell's own screen is still the lock.
+static SCREEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the shell's lock screen is up now, on a compositor with the session lock or without.
+pub fn is_locked() -> bool {
+    SCREEN_UP.load(Ordering::SeqCst)
+}
+
+/// The person locked the screen: the shell's lock screen is up.
+pub fn screen_up() {
+    SCREEN_UP.store(true, Ordering::SeqCst);
+}
+
+/// The screen unlocked: the shell's lock screen is gone.
+pub fn screen_down() {
+    SCREEN_UP.store(false, Ordering::SeqCst);
+}
+
 /// The person is back in; stop starting lock clients.
 pub fn released() {
     WANTED.store(false, Ordering::SeqCst);
@@ -213,6 +233,9 @@ pub fn engage(
     on_unlock: impl Fn(&App, &str, crate::lock::Secret) + Send + Clone + 'static,
 ) {
     WANTED.store(true, Ordering::SeqCst);
+    // Nothing is read while locked, and nothing that was read is kept across a lock: the text
+    // reader goes, and what it remembers of the screen with it.
+    crate::capture::reader::forget();
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -411,6 +434,19 @@ mod tests {
         // Nothing up and no picture: no flags for them, so the lock draws neither.
         let bare = Look { name: "Pranab".into(), ..Look::default() };
         assert_eq!(bare.args(), ["--name", "Pranab", "--notifications", "0"]);
+    }
+
+    /// The shell's own lock screen is the lock on a compositor with no session lock too: the
+    /// client giving up (`released`) does not open it.
+    #[test]
+    fn the_shells_lock_screen_stays_locked_when_no_lock_client_is_wanted() {
+        screen_up();
+        assert!(is_locked());
+        WANTED.store(true, Ordering::SeqCst);
+        released();
+        assert!(is_locked(), "the compositor had no session lock; the shell's screen is still the lock");
+        screen_down();
+        assert!(!is_locked());
     }
 
     #[test]

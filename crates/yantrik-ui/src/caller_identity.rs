@@ -63,6 +63,8 @@ pub struct CallerIdentity {
     /// pid match is shown as the attached mind; a name match is shown as a name that matches,
     /// not verified (security review of #648, M2).
     pub attached_by_pid: bool,
+    /// The attach entry that pid match found: its key and pid, which no other attach shares.
+    pub pid_mind: Option<Mind>,
     /// Everything that was walked, deepest first. Kept because the peer usually exits within
     /// milliseconds and this is the only record that it was ever there.
     pub chain: Vec<ProcessFacts>,
@@ -105,8 +107,7 @@ impl CallerIdentity {
         self.recognisable.as_ref().or(self.direct.as_ref()).map(|f| f.pid).unwrap_or(0)
     }
 
-    /// Nothing was knowable. Kept as a named constructor so the "no pid at all" path and the
-    /// "`/proc` refused everything" path produce the same card rather than two near-misses.
+    /// Nothing was knowable: the "no pid" and "`/proc` refused" paths give the same card.
     pub fn unknown() -> CallerIdentity {
         CallerIdentity::default()
     }
@@ -182,7 +183,8 @@ pub fn mismatch(claimed: &str, identity: &CallerIdentity, minds: &[Mind]) -> Str
 /// the shell's own question, because only the shell knows what is attached.
 pub fn identify(chain: Vec<ProcessFacts>, minds: &[Mind]) -> CallerIdentity {
     let program = peer_identity::choose(chain);
-    let by_pid = mind_by_pid(&program.chain, minds);
+    let pid_mind = mind_by_pid(&program.chain, minds);
+    let by_pid = pid_mind.as_ref().map(|m| m.name.clone());
     let attached_by_pid = by_pid.is_some();
     let attached_mind = by_pid.clone().or_else(|| mind_by_name(&program.chain, minds, false));
     let shown_mind = by_pid.or_else(|| mind_by_name(&program.chain, minds, true));
@@ -192,6 +194,7 @@ pub fn identify(chain: Vec<ProcessFacts>, minds: &[Mind]) -> CallerIdentity {
         attached_mind,
         shown_mind,
         attached_by_pid,
+        pid_mind,
         chain: program.chain,
         via_shell: program.via_shell,
     }
@@ -207,22 +210,20 @@ pub fn identify(chain: Vec<ProcessFacts>, minds: &[Mind]) -> CallerIdentity {
 /// (#206). The chain is the outer loop so that the harness nearest the caller wins if two of
 /// them are somehow in one ancestry.
 ///
-/// By name when the host has no pid for the harness. Only tokens of four characters or more
-/// count, so a mind called "AI" or "OS" cannot match half the process table, and our own bridge
-/// processes are excluded from the search: a mind's name appearing in the path of the program we
-/// wrote to talk to it would prove nothing.
+/// By name when the host has no pid for the harness: only tokens of four characters or more
+/// count, and our own bridge processes are not searched.
 #[cfg(test)]
 fn mind_for(chain: &[ProcessFacts], minds: &[Mind]) -> Option<String> {
-    mind_by_pid(chain, minds).or_else(|| mind_by_name(chain, minds, false))
+    mind_by_pid(chain, minds).map(|m| m.name).or_else(|| mind_by_name(chain, minds, false))
 }
 
 /// The mind whose recorded pid is in this ancestry: the kernel's word, not the program's.
-fn mind_by_pid(chain: &[ProcessFacts], minds: &[Mind]) -> Option<String> {
+fn mind_by_pid(chain: &[ProcessFacts], minds: &[Mind]) -> Option<Mind> {
     for facts in chain {
         if let Some(mind) =
             minds.iter().find(|m| m.pid.is_some_and(|pid| pid > 0 && pid as i32 == facts.pid))
         {
-            return Some(mind.name.clone());
+            return Some(mind.clone());
         }
     }
     None
@@ -348,7 +349,6 @@ pub fn resolve(pid: i32) -> CallerIdentity {
 }
 
 /// The same, over a list of minds the caller already has.
-///
 /// [`mismatch`] needs that list too, and `Host::list` takes a lock and reaps departed harnesses
 /// on every call — which is fine once per request and pointless twice, on the UI thread.
 ///

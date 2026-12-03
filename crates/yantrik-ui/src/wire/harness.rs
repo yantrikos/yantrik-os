@@ -425,7 +425,7 @@ pub fn choose(host: &Host, id: &str) -> Result<(), String> {
     if let Some(refusal) = row_refusal(&machine, &entries, id) {
         return Err(refusal);
     }
-    host.set_active(id)
+    host.set_active(id).map(|()| drop(crate::capture::reader_minds::noted(host.list())))
 }
 
 /// What a catalogue row says against choosing a mind the registry still lists, if anything.
@@ -528,7 +528,7 @@ pub fn assistant_name() -> String {
 
 /// Put the current list of minds in front of the person.
 fn publish(ui: &App, host: &Host) {
-    let entries = host.list();
+    let entries = crate::capture::reader_minds::noted(host.list());
     let active = host.active_id();
 
     let rows: Vec<HarnessData> = entries
