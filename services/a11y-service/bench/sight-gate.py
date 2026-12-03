@@ -184,6 +184,14 @@ class Gate:
             time.sleep(0.02)
         return False
 
+    def wait_act_after(self, started, name, timeout=15):
+        """Wait for `name` to be reported after the last `started`. An earlier `name` (a warm-up's)
+        does not count; with no `started` at all there is nothing running to wait for."""
+        begun = self.act_ms(started)
+        if begun is None:
+            return True
+        return self.wait_act(name, timeout, after=begun + 1)
+
     def act_ms(self, name, last=True):
         with self.lock:
             hits = [ms for n, ms in self.acts if n == name]
@@ -355,7 +363,9 @@ def check_r10(g):
     g.tell("churn 5", 1.0)  # warm up
     r0 = rss_kb(g.B.PID)
     g.tell("churn 200", 0)
-    g.wait_act("churn-end", 60)
+    # The warm-up's own `churn-end` is already in the list: wait for the one after this start, or
+    # the 200 cycles go on into the next check (#1257 round 9).
+    g.wait_act_after("churn-start", "churn-end", 60)
     time.sleep(3)
     grown = rss_kb(g.B.PID) - r0
     return quiet <= 80 and grown < 1024, f"quiet60s_cpu_ms={quiet} rss_growth_kb={grown} (the 10 min / 1,000 cycle form: manual)"

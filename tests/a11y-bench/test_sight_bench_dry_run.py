@@ -219,6 +219,24 @@ class Bench(unittest.TestCase):
         self.assertEqual(g.demo()["id"], "w1")
         self.assertEqual(sys.modules["gate_common"].shape([{"kind": "gap", "at_ms": 1_700_000_123_456}]), ["gap@23456"])
 
+    def test_a_churn_wait_is_not_met_by_the_warm_ups_end(self):
+        """#1257 round 9, R12ab: R10 waited for `churn-end`, the warm-up's was already there, so the
+        200 cycles ran on into the next check and spent the demo's own share."""
+        import importlib.util
+
+        sys.path.insert(0, str(BENCH.parent))
+        try:
+            spec = importlib.util.spec_from_file_location("sight_gate_churn", BENCH.parent / "sight-gate.py")
+            gate = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gate)
+        finally:
+            sys.path.remove(str(BENCH.parent))
+        g = gate.Gate(None)
+        g.acts = [("churn-start", 100), ("churn-end", 200), ("churn-start", 300)]
+        self.assertFalse(g.wait_act_after("churn-start", "churn-end", timeout=0.1), "the warm-up's end is not this churn's")
+        g.acts.append(("churn-end", 900))
+        self.assertTrue(g.wait_act_after("churn-start", "churn-end", timeout=0.1))
+
     def test_the_gate_refuses_to_run_without_the_scratch_privacy_file(self):
         """It never reads or writes a person's own Private mode: no scratch file, no run."""
         done = subprocess.run([sys.executable, str(BENCH), "--gate", str(self.sock), str(self.app), str(os.getpid())], env=self.env, capture_output=True, text=True, timeout=60)

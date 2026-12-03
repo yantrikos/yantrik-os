@@ -11,6 +11,9 @@ def check_r12ab(g):
     d = g.demo()
     if d is None:
         return False, f"the gate could not find the demo window before the forgeries (windows now: {[w['title'] for w in g.rpc.call('a11y.now')[0]['windows']]})"
+    # The demo must be quiet: its own churn would spend its own share and delay its own dialog,
+    # which is not what this check asks (#1257 round 9).
+    g.wait_act_after("churn-start", "churn-end", 30)
     m = g.mark()
     out = g.B.hostile(g.rpc, d, g.tell)
     if "skipped" in out:
@@ -25,12 +28,15 @@ def check_r12ab(g):
     kept = any(w["id"] == d["id"] for w in after["windows"])
     now_ids = [(w["id"], w["title"][:24]) for w in after["windows"] if w["pid"] == d["pid"]]
     p95 = out["now_ms_after"]["p95"]
+    # When the dialog was told, relative to the first forgery's window of events, and whether it
+    # was told after the flood: a dialog that closed before it was learned is never told.
+    told_at = dialog["at_ms"] % 100000 if dialog else None
     ok = out["listings_during_forgeries"] <= 9 and kept and not closed and p95 < 5 and dialog is not None
     return ok, (
         f"forgeries={out['forgeries_sent']} forged_closes_of_the_demo={out.get('forged_closes_of_the_demo_window')} listings_during={out['listings_during_forgeries']} "
         f"(bar: about 1/s over ~8 s) demo_id={d['id']} demo_kept={kept} (the bench's own reading just after: {out.get('demo_window_still_known')}) "
         f"window_closed_for_the_demo={shape(closed)} window_closed_of_any={[(e['at_ms'] % 100000, e['window']['title'][:24]) for e in evs if e['kind'] == 'window_closed']} "
-        f"dialog_told={'yes' if dialog else 'no'} events={shape(evs)[:12]} complete={after['complete']} demo_windows_in_model={now_ids} now_p95_ms={p95}"
+        f"dialog_told={'yes' if dialog else 'no'} dialog_told_at_ms={told_at} (the dialog is open about 0.8 s, after the 5 s of forgeries) events={shape(evs)} complete={after['complete']} demo_windows_in_model={now_ids} now_p95_ms={p95}"
     )
 
 
