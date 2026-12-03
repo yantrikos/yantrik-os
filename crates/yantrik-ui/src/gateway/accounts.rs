@@ -70,7 +70,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             Keys::Read(bridge) => {
                 let saved = ProviderStore::load().entries;
                 let vault = |id: &str| ai_accounts::vault_value(bridge, id);
-                keys::resolve(a, &saved, &vault).map_err(|why| missing_key(why, &a.name))?
+                keys::resolve(a, &saved, &vault).map_err(|why| missing_key(why, &a.name, crate::vault_unlock::screen_locked()))?
             }
             Keys::NotRead => keys::Resolved { base_url: a.base_url.clone(), key: None },
         };
@@ -85,11 +85,42 @@ impl yantrik_gateway::Accounts for ShellAccounts {
             local: a.local,
             sharing: sharing(a, &allowed),
             provider: a.name.clone(),
+            tight: a.tight(),
         })
     }
 
     fn private_mode(&self) -> bool {
         crate::private_mode::is_on()
+    }
+
+    fn room(&self, account: &str, model: &str) -> yantrik_gateway::Room {
+        room_of(account, model)
+    }
+
+    fn daily(&self, account: &str, _model: &str) -> yantrik_gateway::budget::Daily {
+        use yantrik_gateway::budget::{Daily, DayEnd};
+        use yantrik_ml::provider::pool::tiers::{self, Counts, Reset, Scope};
+        // Only a free tier publishes what it takes a day. A limit the tier gives each model is
+        // counted per model, one the whole account shares per account.
+        let accounts = ai_accounts::accounts();
+        let Some(tier) = accounts
+            .iter()
+            .find(|a| a.id == account && a.source == ai_accounts::account::Source::Free)
+            .and_then(|a| tiers::tier(&a.provider_type))
+        else {
+            return Daily::default();
+        };
+        let (tokens, requests) = (tier.per_day(Counts::Tokens), tier.per_day(Counts::Requests));
+        let end = match tokens.or(requests).map(|l| l.reset) {
+            Some(Reset::PacificMidnight) => DayEnd::PacificMidnight,
+            _ => DayEnd::UtcMidnight,
+        };
+        Daily {
+            tokens: tokens.map(|l| l.amount),
+            requests: requests.map(|l| l.amount),
+            per_account: [tokens, requests].into_iter().flatten().any(|l| l.scope == Scope::PerAccount),
+            end,
+        }
     }
 
     fn picked_model(&self, harness: &str) -> Result<String, Refusal> {
@@ -105,17 +136,28 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         consent::lane(&consent::load(&consent::path()), &ai_accounts::accounts())
     }
 
+    fn fall_to_lane(&self) -> bool {
+        // The setting ("When my account or the network is down, answer from my private model")
+        // and its switch arrive with the UI slice of #1304; until then nothing falls.
+        false
+    }
+
     fn effort_for(&self, harness: &str, model: &str) -> Option<yantrik_ml::model_caps::Effort> {
         let choice = crate::picker::choice_of(harness);
         (choice.model == model).then(|| yantrik_ml::model_caps::Effort::parse(&choice.effort)).flatten()
     }
 }
 
+/// What a turn ends with when the screen was locked under it.
+const LOCKED_WORDS: &str = "You locked the screen, so this answer stopped. Unlock and ask again.";
+
 /// The refusal for an account whose key or address could not be had. A key the vault cannot give
 /// is 423 (Locked), so a Mind can tell it from a key that was never entered, which is 503 like
 /// an incomplete address.
-fn missing_key(why: keys::Missing, name: &str) -> Refusal {
+fn missing_key(why: keys::Missing, name: &str, screen_locked: bool) -> Refusal {
     match why {
+        // A lock pressed (or the idle lock) shut the vault under a running turn: say that, not a vault error (#1430).
+        keys::Missing::Vault if screen_locked => Refusal::new(423, "vault_locked", LOCKED_WORDS.to_string()),
         keys::Missing::Vault => Refusal::new(
             423,
             "vault_locked",
@@ -132,12 +174,27 @@ mod tests {
 
     #[test]
     fn only_a_key_the_vault_could_not_give_is_refused_as_423() {
-        let vault = missing_key(keys::Missing::Vault, "Mine");
+        let vault = missing_key(keys::Missing::Vault, "Mine", false);
         assert_eq!((vault.status, vault.code), (423, "vault_locked"));
         assert!(vault.message.starts_with("The key for Mine could not be read from the credential vault."));
+        let locked = missing_key(keys::Missing::Vault, "Mine", true);
+        assert_eq!((locked.status, locked.code), (423, "vault_locked"));
+        assert_eq!(locked.message, LOCKED_WORDS, "a lock under a running turn says so");
         for (why, code) in [(keys::Missing::Key, "key_missing"), (keys::Missing::Address, "address_incomplete")] {
-            let r = missing_key(why, "Mine");
+            let r = missing_key(why, "Mine", true);
             assert_eq!((r.status, r.code), (503, code));
         }
     }
+}
+
+/// What `model` of `account` takes in one request. Only a free tier publishes what it takes a
+/// minute; the rest is unknown, and a request to it is sent as it is. The one reading both the
+/// gateway (to fit a call) and a harness's handoff (to tell it the room) use.
+pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
+    let accounts = ai_accounts::accounts();
+    let tier = accounts
+        .iter()
+        .find(|a| a.id == account && a.source == ai_accounts::account::Source::Free)
+        .and_then(|a| yantrik_ml::provider::pool::tiers::tier(&a.provider_type));
+    yantrik_gateway::Room::of_tier(tier, model)
 }

@@ -100,17 +100,17 @@ fn main() {
 }
 
 fn load_config(path: Option<PathBuf>) -> CompanionConfig {
-    let config = match path {
+    let config = match &path {
         Some(p) => {
             tracing::info!(path = %p.display(), "Loading config");
-            CompanionConfig::from_yaml(&p).expect("failed to load config")
+            CompanionConfig::from_yaml(p).expect("failed to load config")
         }
         None => {
             tracing::info!("Using default config");
             CompanionConfig::default()
         }
     };
-
+    yantrik_companion::background_research::init(yantrik_companion::background_research::consent_is_current(config.background_research, config.background_research_offer), path);
     // Propagate OAuth credentials from config to env vars (if not already set)
     if let Some(ref id) = config.connectors.google_client_id {
         if std::env::var("GOOGLE_CLIENT_ID").is_err() {
@@ -565,7 +565,7 @@ fn run_headless_think_cycle(
             }
 
             tracing::info!(instinct = %instinct_name, "Executing research urge");
-            let resp = companion.handle_message(&instruction);
+            let resp = companion.handle_unattended(&instruction);
             let response_text = resp.message.trim().to_string();
 
             if !response_text.is_empty() && !is_nothing_response(&response_text) {
@@ -705,7 +705,7 @@ fn cmd_chat(config_path: Option<PathBuf>) {
         std::io::stdout().flush().ok();
 
         let mut replace_next = false;
-        let _response = companion.handle_message_streaming(text, |token| {
+        let _response = companion.handle_persons_message(text, std::io::IsTerminal::is_terminal(&std::io::stdin()), |token| {
             if token == "__REPLACE__" {
                 replace_next = true;
                 return;
@@ -735,7 +735,7 @@ fn cmd_ask(config_path: Option<PathBuf>, message: &str, json_output: bool) {
 
     let mut full_response = String::new();
     let mut replace_next = false;
-    let response = companion.handle_message_streaming(message, |token| {
+    let response = companion.handle_persons_message(message, std::io::IsTerminal::is_terminal(&std::io::stdin()), |token| {
         if token == "__REPLACE__" {
             replace_next = true;
             return;
@@ -949,7 +949,7 @@ fn cmd_voice(config_path: Option<PathBuf>) {
                         let mut response_text = String::new();
                         let mut replace_next = false;
                         let _response =
-                            companion.handle_message_streaming(&text, |token| {
+                            companion.handle_persons_message(&text, true, |token| {
                                 if token == "__REPLACE__" {
                                     replace_next = true;
                                     return;

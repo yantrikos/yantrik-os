@@ -82,6 +82,10 @@ pub fn publish(ui: &App, installed: &[DesktopEntry]) {
         })
     });
 
+    let mut entries = entries;
+    // From the compositor's own stream; when it is not followed nothing is claimed minimized.
+    dock_model::apply_minimized(&mut entries, &crate::toplevel_stack::minimized_apps());
+
     let buttons: Vec<DockButton> = entries
         .iter()
         .map(|e| {
@@ -95,6 +99,7 @@ pub fn publish(ui: &App, installed: &[DesktopEntry]) {
                 pinned: e.pinned,
                 running: e.running(),
                 focused: e.focused,
+                minimized: e.minimized,
                 windows: e.windows.len() as i32,
                 title: e.windows.first().cloned().map(SharedString::from).unwrap_or_default(),
             }
@@ -144,16 +149,24 @@ pub fn publish(ui: &App, installed: &[DesktopEntry]) {
 /// Read back from the models the screen is drawn from, not from a second computation, so it is the
 /// dock as it is — including the buttons paged out of sight, marked `shown: false`.
 pub fn for_describe(ui: &App) -> serde_json::Value {
+    // Drawn again from the stream first, so what is read is what the compositor last said.
+    super::dock_live::refresh(ui, false);
     let buttons = ui.get_dock_buttons();
     let rows: Vec<DescribeRow> = buttons
         .iter()
-        .map(|b| DescribeRow {
-            app: b.app_id.to_string(),
-            label: b.label.to_string(),
-            pinned: b.pinned,
-            running: b.running,
-            windows: b.windows,
-            focused: b.focused,
+        .map(|b| {
+            let mind = crate::control_files_mind::a_mind_is_calling();
+            let (app, label, label_hidden) = crate::control_window_titles::dock_label(&b.label, &b.app_id, mind);
+            DescribeRow {
+                app,
+                label,
+                label_hidden,
+                pinned: b.pinned,
+                running: b.running,
+                windows: b.windows,
+                focused: b.focused,
+                minimized: b.minimized,
+            }
         })
         .collect();
     describe_value(&rows, ui.get_dock_capacity().max(0) as usize, ui.get_dock_first().max(0) as usize, ui.get_cards_pending() > 0)
@@ -163,10 +176,14 @@ pub fn for_describe(ui: &App) -> serde_json::Value {
 pub struct DescribeRow {
     pub app: String,
     pub label: String,
+    /// The label was the title of a window that names a secret, and `label` is the app's name.
+    pub label_hidden: bool,
     pub pinned: bool,
     pub running: bool,
     pub windows: i32,
     pub focused: bool,
+    /// Every window of the app is minimized: running, but not in front and not in sight.
+    pub minimized: bool,
 }
 
 /// The `dock` field of `describe shell`, from plain data so its shape is tested without a screen.
@@ -176,15 +193,20 @@ pub fn describe_value(rows: &[DescribeRow], capacity: usize, first: usize, needs
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            serde_json::json!({
+            let mut button = serde_json::json!({
                 "app": b.app,
                 "label": b.label,
                 "pinned": b.pinned,
                 "running": b.running,
                 "windows": b.windows,
                 "focused": b.focused,
+                "minimized": b.minimized,
                 "shown": i >= page.first && i < page.first + page.shown,
-            })
+            });
+            if b.label_hidden {
+                button["label_hidden"] = true.into();
+            }
+            button
         })
         .collect();
     serde_json::json!({
@@ -204,7 +226,7 @@ mod tests {
     use super::*;
 
     fn row(app: &str, running: bool) -> DescribeRow {
-        DescribeRow { app: app.into(), label: app.into(), pinned: true, running, windows: i32::from(running), focused: false }
+        DescribeRow { app: app.into(), label: app.into(), label_hidden: false, pinned: true, running, windows: i32::from(running), focused: false, minimized: false }
     }
 
     /// `describe shell` → `dock` is read by minds; its keys are a contract.
@@ -218,7 +240,7 @@ mod tests {
         assert_eq!(v["needs_you"], true);
         let b = v["buttons"].as_array().unwrap();
         assert_eq!(b.len(), 4, "every button, paged out of sight or not");
-        for k in ["app", "label", "pinned", "running", "windows", "focused", "shown"] {
+        for k in ["app", "label", "pinned", "running", "windows", "focused", "minimized", "shown"] {
             assert!(b[0].get(k).is_some(), "a button reports `{k}`");
         }
         let shown: Vec<bool> = b.iter().map(|x| x["shown"].as_bool().unwrap()).collect();

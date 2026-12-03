@@ -167,7 +167,7 @@ pub fn revoke(path: &Path, agent: &str) -> Result<bool, String> {
 /// Is `v` one plain name, as a Mind's id or a workshop's name must be?
 pub fn plain_name(what: &str, v: &str) -> Result<(), String> {
     let one = matches!(Path::new(v).components().collect::<Vec<_>>().as_slice(), [Component::Normal(_)]);
-    let clean = !v.chars().any(|c| c.is_control() || crate::approvals::is_format_char(c));
+    let clean = !v.chars().any(|c| c.is_control() || crate::invisible::is_format_char(c));
     (one && clean && !v.starts_with('.')).then_some(()).ok_or_else(|| format!("{what} is one plain name, with no `/` and no leading dot."))
 }
 
@@ -193,7 +193,7 @@ pub fn check_folder(home: &Path, raw: &str, for_grant: bool) -> Result<PathBuf, 
     let raw = raw.trim();
     // No control character and no format character (bidi controls, zero-width, tags): a name that
     // draws differently on the card than it reads on disk is a name nobody can approve (#1124, L4).
-    if raw.is_empty() || raw.len() > 400 || raw.chars().any(|c| c.is_control() || crate::approvals::is_format_char(c)) {
+    if raw.is_empty() || raw.len() > 400 || raw.chars().any(|c| c.is_control() || crate::invisible::is_format_char(c)) {
         return Err("`folder` is a plain path.".into());
     }
     let lexical = PathBuf::from(raw);

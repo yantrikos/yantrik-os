@@ -47,7 +47,10 @@ pub const APP_NAMES: &[(&str, &str)] = &[
 /// Exactly, not loosely: "Notes" is Notes and "Notes: Handover" is a note open in it, and a
 /// substring match would make the second one a second copy of the first in every window list.
 pub fn app_id_for_title(title: &str) -> Option<&'static str> {
-    APP_NAMES.iter().find(|(_, name)| *name == title).map(|(id, _)| *id)
+    APP_NAMES
+        .iter()
+        .find(|(_, name)| *name == title)
+        .map(|(id, _)| *id)
 }
 
 /// The id the icon set is keyed by, for one of the apps this OS ships.

@@ -51,6 +51,8 @@ export struct DockButton {
     running: bool,
     // The window in front belongs to this app.
     focused: bool,
+    // Every window of this app is minimized: running, but put away (never `focused`).
+    minimized: bool,
     windows: int,
     // The title of its first window: what a click activates when there is exactly one.
     title: string,
@@ -69,6 +71,8 @@ export struct DockWindow {
 component DockBtn inherits Rectangle {
     in property <bool> focused: false;
     in property <bool> running: false;
+    // Put away: the icon is dimmed, so it never reads the same as an app in sight.
+    in property <bool> minimized: false;
     in property <int> windows: 0;
     in property <bool> needs-you: false;
     in property <string> name: "";
@@ -87,6 +91,7 @@ component DockBtn inherits Rectangle {
     width: Theme.dock-button;
     height: Theme.dock-button;
     border-radius: Theme.r-md;
+    opacity: root.minimized ? 0.5 : 1.0;
     background: root.focused ? Theme.dock-raised
               : touch.has-hover ? Theme.dock-raised.with-alpha(0.6)
               : transparent;
@@ -190,6 +195,9 @@ export component GroundedDock inherits Rectangle {
     in property <[DockWindow]> windows: [];
     // Index in `buttons` to bring into view (the app Alt+Tab reached), or -1.
     in property <int> reveal-index: -1;
+    // Bumped by Rust on every window event. A pointer that warps or moves straight onto another
+    // surface is never reported as having left, so a label it left up is cleared by this.
+    in property <int> window-event: 0;
     // The page the middle is on: the index of its first button. The dock clamps it; Rust reads it
     // for `describe shell`.
     in-out property <int> first: 0;
@@ -248,6 +256,10 @@ export component GroundedDock inherits Rectangle {
     // A model replaced under a resting pointer destroys the button it was on without it ever
     // saying the pointer left; the label would hang there with nothing under it.
     changed buttons => {
+        root.over-id = "";
+        root.label-shown = false;
+    }
+    changed window-event => {
         root.over-id = "";
         root.label-shown = false;
     }
@@ -459,6 +471,7 @@ export component GroundedDock inherits Rectangle {
                     if self.on-page : DockBtn {
                 name: b.windows > 1 ? b.label + ", " + b.windows + " windows" : b.label;
                 focused: b.focused;
+                minimized: b.minimized;
                 running: b.running;
                 windows: b.windows;
                 clicked => {

@@ -3,7 +3,8 @@
 //! (Python's urllib and httpx, Node's fetch, Rust's ureq and reqwest) reads that.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::time::Instant;
+use std::net::{Shutdown, TcpStream};
+use std::time::{Duration, Instant};
 
 /// The largest request taken: a turn with images handed over can be big, a request this size is
 /// not a turn.
@@ -44,6 +45,28 @@ impl<R: Read> Read for Deadline<R> {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request took too long"));
         }
         self.inner.read(buf)
+    }
+}
+
+/// How long a refused caller has to read the answer and hang up, and how much it may still send
+/// meanwhile.
+const HANG_UP_WAIT: Duration = Duration::from_secs(1);
+const HANG_UP_MOST: usize = 1 << 20;
+
+/// After a refusal sent while the request is not all read (a body too large, an unsupported
+/// encoding, a bad length): half-close and read what the caller still sends until it hangs up, so
+/// the close never overtakes the answer (EPIPE, or a reset that throws it away) (#1462).
+pub fn hang_up(stream: &mut TcpStream, told: bool) {
+    if !told || stream.shutdown(Shutdown::Write).is_err() {
+        return;
+    }
+    let (until, mut sink, mut seen) = (Instant::now() + HANG_UP_WAIT, [0u8; 4096], 0usize);
+    let _ = stream.set_read_timeout(Some(HANG_UP_WAIT));
+    while seen <= HANG_UP_MOST && Instant::now() < until {
+        match stream.read(&mut sink) {
+            Ok(n) if n > 0 => seen += n,
+            _ => break,
+        }
     }
 }
 
@@ -120,7 +143,16 @@ pub fn reason(status: u16) -> &'static str {
 
 /// The head of a response that ends when the connection closes.
 pub fn write_head(out: &mut impl Write, status: u16, content_type: &str) -> std::io::Result<()> {
-    write!(out, "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", reason(status))
+    write_head_with(out, status, content_type, &[])
+}
+
+/// [`write_head`] with more headers. A value with a line break in it is not written.
+pub fn write_head_with(out: &mut impl Write, status: u16, content_type: &str, extra: &[(&str, &str)]) -> std::io::Result<()> {
+    write!(out, "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nConnection: close\r\n", reason(status))?;
+    for (name, value) in extra.iter().filter(|(n, v)| !n.contains(['\r', '\n']) && !v.contains(['\r', '\n'])) {
+        write!(out, "{name}: {value}\r\n")?;
+    }
+    write!(out, "\r\n")
 }
 
 /// A whole JSON response.

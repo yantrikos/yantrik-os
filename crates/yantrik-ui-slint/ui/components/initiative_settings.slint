@@ -34,6 +34,25 @@ export global InitiativeState {
     in property <string> quiet-hours: "Off";
     // Why a change did not take, said under the section.
     in property <string> notice: "";
+    // Meeting briefs: the card the OS prepares ten minutes before a meeting with other people in
+    // it. On unless the person turned it off; off means nothing is gathered at all.
+    in property <bool> meeting-briefs: true;
+    callback set-meeting-briefs(bool);
+    // The brain: reads the calendar and the notes on this machine to know what the week holds.
+    in property <bool> brain: true;
+    callback set-brain(bool);
+    // Prepare for what's next: one quiet card when an event is near and a note about it has open items.
+    in property <bool> prepare: true;
+    callback set-prepare(bool);
+    // Prepare for me: research and first drafts, done in the background. Off until the person turns it on.
+    in property <bool> prepare-for-me: false;
+    callback set-prepare-for-me(bool);
+    // Whether the companion may search the web on its own (#1171), and whether the person said No
+    // to the card that asks. Turning it off asks nothing; Allow raises the card.
+    in property <bool> research-on: false;
+    in property <bool> research-declined: false;
+    callback research-off();
+    callback research-ask();
     callback set-quiet(bool);
     callback set-family(string, string);
     callback next-quiet-hours();
@@ -119,6 +138,111 @@ export component InitiativeSettings inherits VerticalLayout {
                     variant: 1;
                     size: 0;
                     clicked => { InitiativeState.next-quiet-hours(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "Meeting briefs"; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; }
+                    Text {
+                        text: "Ten minutes before a meeting with other people in it, a card gathers your recent emails, notes, promises and files about them. The OS prepares it on this machine; nothing is sent anywhere and nothing opens on its own.";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                YSwitch {
+                    label: "Meeting briefs";
+                    on: InitiativeState.meeting-briefs;
+                    toggled => { InitiativeState.set-meeting-briefs(!InitiativeState.meeting-briefs); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "Brain"; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; }
+                    Text {
+                        text: "Once a minute, the OS looks at your calendar and your recently edited notes on this machine to know what your week holds. Nothing is sent anywhere. Off means neither is read. It never reads anything in Private mode.";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                YSwitch {
+                    label: "Brain";
+                    on: InitiativeState.brain;
+                    toggled => { InitiativeState.set-brain(!InitiativeState.brain); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "Prepare for what's next"; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; }
+                    Text {
+                        text: "When an event is about to start and a note you edited lately about it still has open items, the OS offers one quiet card with a reason, at most once per event. It counts toward the day's two interruptions, and past them it waits in your inbox. Nothing is sent for you.";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                YSwitch {
+                    label: "Prepare for what's next";
+                    on: InitiativeState.prepare;
+                    toggled => { InitiativeState.set-prepare(!InitiativeState.prepare); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "Prepare for me: research and first drafts"; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; }
+                    Text {
+                        text: "Off until you turn it on. When something is due within two days, the OS searches the web and reads a few pages (at most 6 sources), then leaves a folder with a summary and the list of sources and, by the kind of work, a first deck (a .ydeck file you can open in Presentation) or a shot list and a 60 second script. To write the drafts it sends that AI account (the one you chose) the item's title, its time, its calendar notes, the titles of the open items in the note linked to it (nothing else from that note) and the titles and times of other items coming up, along with a few lines from each page it read. It makes at most 2 preparations a day, each stopping at 12,000 tokens. Everything goes into one new folder, Documents/Prepared/<date>-<item>; no note is made. It never sends, posts, buys or deletes anything, and never changes your own files. Private mode or the Brain switch off stops it, also while it runs. An item's title is used as a web search, and the pages it reads are fetched from your computer, so a site may learn that you searched it. A deck is a file in that folder, not a change to one you have open.";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                YSwitch {
+                    label: "Prepare for me";
+                    on: InitiativeState.prepare-for-me;
+                    toggled => { InitiativeState.set-prepare-for-me(!InitiativeState.prepare-for-me); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: InitiativeState.research-on ? "Background research: on" : "Background research: off"; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; }
+                    Text {
+                        text: InitiativeState.research-on
+                            ? "The companion may search the web while you are not asking: your terms go to your own SearXNG when you turned it on, and otherwise to DuckDuckGo or Google through this desktop's own browser. A search you ask for in chat is never held back."
+                            : InitiativeState.research-declined
+                                ? "You said no. Nothing is searched in the background. Allow shows the card again."
+                                : "Nothing is searched in the background until you allow it, on a card that says what is sent and to whom.";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                YButton {
+                    label: InitiativeState.research-on ? "Turn off" : "Allow…";
+                    variant: 1;
+                    size: 0;
+                    clicked => { if (InitiativeState.research-on) { InitiativeState.research-off(); } else { InitiativeState.research-ask(); } }
                 }
             }
 

@@ -53,7 +53,7 @@ fn the_question_line_is_no_taller_than_the_room_kept_for_it() {
 #[test]
 fn the_composers_tallest_height_is_what_its_own_arithmetic_allows() {
     let composer = include_str!("../../../yantrik-ui-slint/ui/components/chat_composer.slint");
-    assert!(composer.contains("min(200px, input.preferred-height + 14px) + 72px"));
+    assert!(composer.contains("min(200px, input.content-height + 14px) + 72px"));
     assert!(composer.contains("bar-height-max: 272px"), "200 + 72");
 }
 

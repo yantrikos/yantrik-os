@@ -98,6 +98,7 @@ pub(crate) fn spawn(
     seq: u64,
     env: &[(String, String)],
     sealed: Option<&Sealed>,
+    reach: &[PathBuf],
     shared: Arc<Shared>,
 ) -> Result<Arc<Job>, String> {
     let limits = &shared.limits;
@@ -124,7 +125,7 @@ pub(crate) fn spawn(
             if let Some(why) = crate::sealed_disk::verdict(&s.workshop, &s.caps) {
                 return Err(format!("the command was not started: {why}."));
             }
-            Some(crate::seccomp::as_pipe().map_err(|e| format!("the command was not started: {e}"))?)
+            Some(yantrik_sandbox::seccomp::as_pipe().map_err(|e| format!("the command was not started: {e}"))?)
         }
         None => None,
     };
@@ -132,21 +133,24 @@ pub(crate) fn spawn(
     // A sealed command is the same wrapper inside the sandbox; one the sandbox cannot be built
     // for is not started at all.
     let mut walled = false;
+    let mut held = yantrik_ipc_contracts::home_paths::held::Held::default();
     let (program, args, env): (String, Vec<String>, Vec<(String, String)>) = match sealed {
         // Not sealed: the outside view, in which the workshops root does not exist (#1120).
         None => {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let home = yantrik_ipc_contracts::home_paths::outside_view::account_home().map_err(|e| format!("the command was not started: {e}"))?;
             let words = ["--noprofile", "--norc", "-c", WRAPPER, "bash", command].map(String::from);
-            let (program, args) = workshops::outside_command(&home, bash, &words).map_err(|e| format!("the command was not started: {e}"))?;
-            walled = program != bash;
-            (program, args, env.to_vec())
+            // The allow list every door uses (`view_env`): `--clearenv` and the short list, no deny list.
+            let env = yantrik_ipc_contracts::home_paths::view_env::allowed(env.iter().cloned(), &home, &[]);
+            let (program, args, kept) = workshops::outside_command_with(&home, &cwd, reach, &env, bash, &words).map_err(|e| format!("the command was not started: {e}"))?;
+            (walled, held) = (program != bash, kept);
+            (program, args, env)
         }
         Some(s) => {
             let spec = s.spec(bash, WRAPPER, command, &cwd, env).map_err(|e| format!("the command was not started: {e}"))?;
             (spec.program, spec.args, spec.env)
         }
     };
-    let child = job_sys::fork(program, args, env, cwd.clone(), write_fd, filter_fd, pts).map_err(|e| refuse("bash would not start", &e))?;
+    let child = job_sys::fork(program, args, env, cwd.clone(), write_fd, filter_fd, pts, held).map_err(|e| refuse("bash would not start", &e))?;
     // Ours closed, so the command's copy is the only writer.
     drop(pwd_write);
     drop(filter);
@@ -520,6 +524,16 @@ fn worker(
                     false => end,
                 };
                 let cwd_after = reported.unwrap_or_else(|| job.cwd.clone());
+                // The agent's directory is written before the end is published: whoever wakes on the
+                // end (a `run` returning, a `job` wait) goes straight on to ask `Jobs::directory`,
+                // and must find this command's answer there, not the one before it (#1229).
+                if job.sealed.is_none() {
+                    let mut dirs = lock(&shared.dirs);
+                    let newer = dirs.get(&job.agent).is_none_or(|(_, seq)| *seq < job.seq);
+                    if newer {
+                        dirs.insert(job.agent.clone(), (cwd_after.clone(), job.seq));
+                    }
+                }
                 {
                     let mut state = lock(&job.state);
                     state.end = Some(end);
@@ -529,13 +543,6 @@ fn worker(
                 }
                 job.waiting.store(false, Ordering::Release);
                 tracing::info!(agent = %job.agent, job = %job.id, ?end, "agent command ended");
-                if job.sealed.is_none() {
-                    let mut dirs = lock(&shared.dirs);
-                    let newer = dirs.get(&job.agent).is_none_or(|(_, seq)| *seq < job.seq);
-                    if newer {
-                        dirs.insert(job.agent.clone(), (cwd_after, job.seq));
-                    }
-                }
                 let sinks = shared.on_finish.read().unwrap_or_else(|e| e.into_inner()).clone();
                 if !sinks.is_empty() {
                     let answer = job.answer(&limits);

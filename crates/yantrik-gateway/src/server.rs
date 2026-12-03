@@ -40,6 +40,16 @@ pub trait Accounts: Send + Sync {
     /// account, key missing, vault locked).
     fn target(&self, account: &str, model: &str) -> Result<Target, Refusal>;
     fn private_mode(&self) -> bool;
+    /// What this account's model takes in one request ([`crate::fit`]). Unknown unless an
+    /// implementation says: a request is then sent as it is.
+    fn room(&self, _account: &str, _model: &str) -> crate::fit::Room {
+        crate::fit::Room::default()
+    }
+    /// What this model's account allows a day (tokens and requests, and where the day ends), from
+    /// the limits its tier publishes ([`crate::budget`]). Nothing unless an implementation says.
+    fn daily(&self, _account: &str, _model: &str) -> crate::budget::Daily {
+        crate::budget::Daily::default()
+    }
     /// The effort the person picked for this harness and model, applied when a request names
     /// none: so a harness that never reads the turn's options still thinks as hard as was picked.
     fn effort_for(&self, _harness: &str, _model: &str) -> Option<yantrik_ml::model_caps::Effort> {
@@ -57,6 +67,13 @@ pub trait Accounts: Send + Sync {
     fn private_lane(&self) -> Option<String> {
         None
     }
+    /// Whether a call whose account is down (unreachable, timed out, or a 5xx before the first
+    /// byte) may be answered by [`Self::private_lane`] instead: the person's setting "When my
+    /// account or the network is down, answer from my private model". Read at each call, and
+    /// again before the second send. Off unless an implementation says otherwise.
+    fn fall_to_lane(&self) -> bool {
+        false
+    }
 }
 
 pub struct Gateway {
@@ -72,6 +89,11 @@ pub struct Gateway {
     /// `<account>/<model>`: "`temperature` is deprecated for this model". The call goes again
     /// without it, once, and later calls to that model are sent none for as long as the gateway runs.
     pub params_refused: Arc<Mutex<std::collections::HashMap<String, Vec<&'static str>>>>,
+    /// Which accounts are known to be down ([`crate::health`]): a call for one that may fall goes
+    /// straight to the private lane.
+    pub health: Arc<crate::health::Health>,
+    /// Accounts held for what the person asks after an asked call met a 429 ([`crate::hold`]).
+    pub holds: Arc<crate::hold::Holds>,
 }
 
 /// How much of a refusing upstream's body is read to see which parameter it names. An error body
@@ -154,8 +176,8 @@ impl Gateway {
         let req = match read {
             Ok(r) => r,
             Err((status, why)) => {
-                let _ = write_json(&mut stream, status, &error_body("bad_request", why));
-                return;
+                let told = write_json(&mut stream, status, &error_body("bad_request", why));
+                return http::hang_up(&mut stream, told.is_ok());
             }
         };
         let _ = stream.set_read_timeout(None);
@@ -257,6 +279,12 @@ impl Gateway {
             ms: 0,
             lane_for: None,
             dropped: Vec::new(),
+            waited_ms: 0,
+            asked: None,
+            shrunk: None,
+            counted: None,
+            limit: None,
+            moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None,
         };
         let result = self.forward(grant, req, out, &mut call);
         if let Err(refusal) = result {
@@ -265,6 +293,7 @@ impl Gateway {
             let _ = write_json(out, refusal.status, &error_body(refusal.code, &refusal.message));
         }
         call.ms = started.elapsed().as_millis() as u64;
+        self.settle_day(&call);
         self.log.record(call);
     }
 
@@ -273,7 +302,7 @@ impl Gateway {
     /// key removed, Don't share or Private mode turned on), and a refusal now stops the resend. A
     /// call that now routes to another account or model is not sent either: it is not the call
     /// that was checked.
-    fn resolve_again(&self, grant: &Grant, asked: &str, target: &Target) -> Result<Target, Refusal> {
+    pub(crate) fn resolve_again(&self, grant: &Grant, asked: &str, target: &Target) -> Result<Target, Refusal> {
         let fresh = route_call(self.accounts.as_ref(), grant, asked, |_| {})?.target;
         if fresh.account != target.account || fresh.model != target.model {
             return Err(Refusal::new(
@@ -289,16 +318,36 @@ impl Gateway {
         let mut body: Value = serde_json::from_slice(&req.body)
             .map_err(|_| Refusal::new(400, "bad_request", "The request body is not JSON."))?;
         let named = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut named = named;
         let routed = route_call(self.accounts.as_ref(), grant, &named, |r| {
             call.account = r.account.clone();
             call.model = r.model.clone();
         })?;
-        let (asked, mut target) = (routed.asked, routed.target);
+        let to_lane = routed.lane_for.is_some();
+        let (mut asked, mut target) = (routed.asked, routed.target);
         if let Some(meant) = routed.lane_for {
             // The log keeps which model answered, and which account it was meant for.
             call.lane_for = Some(meant);
             call.account = target.account.clone();
             call.model = target.model.clone();
+        }
+        // What the companion started by itself is not sent to an account kept for what is asked.
+        call.asked = crate::asked::mark(req).map(str::to_string);
+        call.class = Some(self.holds.now.class_of(&grant.harness, grant.harness == crate::asked::COMPANION, call.asked.is_some()).as_str().into());
+        if let Some(refusal) = crate::asked::kept_for_asked(grant, call.asked.as_deref(), &target)
+            .or_else(|| crate::asked::held_for_asked(grant, call.asked.as_deref(), &target, &self.holds))
+            .or_else(|| self.share_refusal(grant, call.asked.as_deref(), &target))
+        {
+            return Err(refusal);
+        }
+        // Know before sending what the day can take: moved to a model with room, or refused at once.
+        if !to_lane {
+            if let Some((moved_to, sibling)) = self.day_gate(grant, &target, &body, call)? {
+                call.moved_from = Some(format!("{}/{}", target.account, target.model));
+                call.moved_why = Some("day".into());
+                (named, asked, target) = (moved_to.clone(), moved_to, sibling);
+                (call.account, call.model) = (target.account.clone(), target.model.clone());
+            }
         }
         if let Some(map) = body.as_object_mut() {
             if !map.contains_key("effort") && !map.contains_key("reasoning_effort") {
@@ -312,6 +361,8 @@ impl Gateway {
             target.reasoning = yantrik_ml::model_caps::Reasoning::None;
             target.efforts = Vec::new();
         }
+        // What a fall would send to the private lane, kept before this account's own rewriting.
+        let pristine = (!to_lane && self.can_move(&target)).then(|| body.clone());
         let effort = body::rewrite(&mut body, &target)?;
         call.effort = effort.map(|e| e.as_str().to_string());
         // What this model is known to refuse goes before the first send: from the model's caps, or
@@ -326,11 +377,20 @@ impl Gateway {
         if let Some(map) = body.as_object_mut() {
             note_dropped(call, body::fit_sampling_to_thinking(map));
         }
-        let bytes = serde_json::to_vec(&body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
-        let mut reply = self
-            .upstream
-            .chat(&target.base_url, target.key.as_deref(), &bytes)
-            .map_err(|u| Refusal::new(502, u.code, u.message))?;
+        // The one place the call is fitted to the account before it is sent (and once more on a 413).
+        let bytes = self.fit_before_send(grant, &named, &target, &mut body, call)?;
+        let sent = match pristine.as_ref().map(|p| self.skip_dead(grant, &named, &target, p, call)).transpose()?.flatten() {
+            Some(fall) => Err(fall),
+            None => Ok(self.upstream.chat(&target.base_url, target.key.as_deref(), &bytes)),
+        };
+        let mut reply = match sent {
+            Err(fall) => return self.finish_fall(fall, &target, out, call),
+            Ok(Ok(reply)) => reply,
+            Ok(Err(u)) => match pristine.as_ref().map(|p| self.fall(grant, &named, &target, p, call, crate::fall::Cause::unreachable())).transpose()?.flatten() {
+                Some(fall) => return self.finish_fall(fall, &target, out, call),
+                None => return Err(Refusal::new(502, u.code, u.message)),
+            },
+        };
         if reply.status == 400 {
             // The 400 arrives whole before any stream starts, so a streamed call is asked again the
             // same way. Its start is read to see what it refuses, and passed on as it was if not this.
@@ -381,12 +441,44 @@ impl Gateway {
                 tracing::info!(account = %target.account, "the account's server refused chat_template_kwargs; it is sent no switch from now on");
             }
         }
+        self.learn_from_reply(&target, &mut reply, call.rid);
+        if reply.status == 413 {
+            reply = match self.refit_after_413(grant, &named, &target, pristine.as_ref(), &mut body, call, reply)? {
+                crate::fit::Refit::Sent(r) => r,
+                crate::fit::Refit::Fell(fall) => return self.finish_fall(fall, &target, out, call),
+            };
+        }
+        // An answer that is not an outage means the account is back, whatever happens to the wait
+        // for a 429 that follows: a wait that is then refused must not leave it marked down.
+        if pristine.is_some() && !crate::fall::outage(reply.status) {
+            self.health.recovered(&target.account);
+        }
+        let reply = self.wait_out_429(grant, &named, &target, &body, self.resend_bad_tool_call(grant, &named, &target, &body, reply, call)?, call)?;
+        if let Some(p) = &pristine {
+            if crate::fall::outage(reply.status) || reply.status == 429 {
+                if let Some(fall) = self.fall(grant, &named, &target, p, call, crate::fall::Cause::answered(&reply))? {
+                    return self.finish_fall(fall, &target, out, call);
+                }
+            } else {
+                self.health.recovered(&target.account);
+            }
+        }
         call.status = reply.status;
         if !(200..300).contains(&reply.status) {
             call.outcome = format!("upstream_{}", reply.status);
         }
-        let _ = http::write_head(out, reply.status, &reply.content_type);
+        let answered = format!("{}/{}", target.account, target.model);
+        let said_shrunk = call.shrunk.map(crate::fit::shrunk_words);
+        // A call moved to another model of the account says which answered and which was asked for.
+        let mut extra: Vec<(&str, &str)> = vec![(crate::fall::ANSWERED_BY, &answered)]; // always: the model that answered, not the pick (#1407)
+        extra.extend(call.moved_from.as_deref().map(|from| (crate::fall::FELL_FROM, from)));
+        extra.extend(said_shrunk.as_deref().map(|s| (crate::fit::SHRUNK, s)));
+        let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
         pump(reply.body, out, call);
+        self.learn_spent(&target, call);
+        if pristine.is_some() {
+            crate::fall::say_cut(out, &reply.content_type, call);
+        }
         Ok(())
     }
 }
@@ -456,7 +548,7 @@ fn note_dropped(call: &mut Call, dropped: Vec<&'static str>) {
 }
 
 /// Copy the answer through as it arrives, counting the tokens it reports.
-fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &mut Call) {
+pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &mut Call) {
     let mut buf = [0u8; 16 * 1024];
     let mut tail = Vec::new();
     loop {

@@ -38,6 +38,7 @@ mod answering;
 mod ai_accounts;
 // The local model gateway on 127.0.0.1:7460, which forwards a mind's calls to those accounts.
 mod gateway;
+mod unasked;
 // The one picker for every mind, in the ask bar and the mind panel (#673).
 mod picker;
 mod activity_feed;
@@ -46,12 +47,23 @@ mod agents;
 mod ambient;
 mod app_context;
 mod approvals;
+mod invisible;
+mod invisible_tables;
 mod approval_wording;
+mod approval_answer;
+mod audit_store;
+mod control_gate_audit;
+mod unasked_audit;
+#[cfg(test)]
+mod approval_command_card_tests;
 mod approval_bounds;
+mod approval_whole;
 // NOTE: #[allow(dead_code)] required to avoid rustc 1.93.1 ICE in check_mod_deathness.
 #[allow(dead_code)]
 mod apps;
 mod bridge;
+mod brief_tick;
+mod worker_guard;
 /// Who is actually on the socket, as far as the kernel and `/proc` can say. See issue #43.
 mod caller_identity;
 mod companion_rpc;
@@ -69,13 +81,19 @@ mod power_status;
 mod control_network;
 mod caller_class;
 mod control_wifi_reconnect;
+mod control_location;
+mod control_research;
+mod control_web_search;
 mod control_mail;
+mod control_questions;
 mod control_power;
 mod control_installer;
 mod control_installer_consent;
 mod control_installer_target;
 mod control_levels;
 mod control_levels_actions;
+mod control_prepare;
+mod control_door;
 mod control_theme;
 /// The desktop's icons on the control surface: desktop_place, desktop_archive (#1030).
 mod control_bench;
@@ -89,6 +107,9 @@ mod wifi_reconnect;
 mod control_update;
 mod control_files;
 mod control_screen;
+/// The companion proves itself on request (#1291): the first run's three proofs, askable again.
+mod prove;
+mod control_prove;
 /// Screenshots and screen recording (design/capture-2026-10-15.md); `control_capture` is its
 /// surface, `wire::capture_bar` its bar.
 mod capture;
@@ -96,6 +117,8 @@ mod control_capture;
 /// The decision model, asked by the person's own surfaces (the browser's commitment check).
 mod control_decide;
 /// Private mode: the Mind off and nothing recorded, until the person turns it off.
+mod agenda_tick;
+mod briefing;
 mod private_mode;
 /// What the desktop knows about each channel a person can reach it from.
 mod channels;
@@ -104,10 +127,12 @@ mod private_freeze;
 /// Where a mind may take the Files screen, and what it may do with the folder there (#443).
 mod control_files_create;
 mod control_files_mind;
+mod control_window_titles;
 /// Whether a mind may paste the Files clipboard into the folder on screen (#443).
 mod control_files_paste;
 /// Agents' commands on the shell's surface: agent_run / agent_job / agent_input / agent_kill.
 mod control_agent_late;
+mod control_agent_reach;
 mod control_agent_terminal;
 mod control_workshop;
 mod workshop;
@@ -121,6 +146,8 @@ mod control_recipes;
 mod control_agents;
 mod control_workroom;
 mod control_mind_desk;
+// Y Anywhere's ask: Super+Y over a window, answered to yantrik-y alone (`ask_about_window`).
+mod control_ask_window;
 // The chat in one read, for the Yantrik terminal (`chat_view`).
 mod control_chat;
 // Which of the person's conversations a bridge's private reads count against (`taint_scope`,
@@ -130,6 +157,7 @@ mod control_taint_scope;
 mod control_approvals_test_state;
 mod jobs;
 mod cards;
+mod card_front;
 mod card_watch;
 mod clipboard;
 // NOTE: #[allow(dead_code)] required to avoid rustc 1.93.1 ICE in check_mod_deathness.
@@ -143,6 +171,8 @@ mod harness_catalogue;
 mod harness_install;
 // Hermes as the mind for a person who has not chosen one, until Yantrik Mind is ready.
 mod default_mind;
+#[cfg(test)]
+mod default_mind_screen_tests;
 mod config_store;
 mod models;
 mod focus;
@@ -158,8 +188,15 @@ mod lock;
 mod lock_wallpaper;
 mod memory_grants;
 mod markdown;
+mod markdown_blocks;
+mod markdown_lines;
+mod markdown_links;
 /// What the mind may do without being asked: plan / ask / auto / bypass / bypass_all. See its module doc.
 mod mind_mode;
+mod mind_mode_words;
+#[cfg(test)]
+mod mind_mode_set;
+mod secret_args;
 mod never_ask;
 mod taint_ask;
 /// The right edge of every screen: the answering mind, what is at work, what it did.
@@ -171,10 +208,14 @@ mod mind_desk;
 mod mind_identity;
 mod mind_view;
 mod mind_view_close;
+mod mind_view_closed;
 mod shell_view;
 mod control_files_cursor;
 mod control_files_make;
 mod mind_view_desk;
+mod mind_view_launched;
+mod mind_view_show;
+mod wlrctl_bounded;
 /// Whether the window a launch promised appeared, and where: `open_app`'s answer reads it back.
 mod mind_landing;
 mod app_glance;
@@ -182,6 +223,7 @@ mod app_glance;
 mod mind_agent_terminal;
 mod open_url;
 mod session_lock;
+mod session_notice;
 // The snap layouts: rc.xml's regions and keys, and the window menu, kept in step (tests only).
 mod snap_layouts;
 // The keyboard cheat sheet (Super+/), generated from rc.xml.
@@ -195,6 +237,8 @@ mod test_home;
 mod notifications;
 // The For you inbox: which mind notices show, which toast, and what their one button may open.
 mod notice_inbox;
+mod prepare_moment;
+mod prepare_work;
 // Where the harness host posts a mind's notice and reads the person's feedback on it.
 mod notice_desk;
 // The short "Sent by … · verified" line on a notification card.
@@ -223,6 +267,8 @@ mod taint_scope;
 mod telegram;
 mod terminal;
 mod terminal_window;
+mod toplevel_stack;
+mod window_ids;
 mod toplevel_watch;
 // The compositor's window list from the stream `toplevel_watch` follows, for `windows`.
 mod live_windows;
@@ -235,6 +281,8 @@ mod trail;
 // What protects the credential vault on this machine, and the honest answer when nothing does.
 mod vault_lane;
 mod vault_unlock;
+mod turn_now;
+mod turn_source;
 mod voice;
 mod dock_model;
 // NOTE: #[allow(dead_code)] required to avoid rustc 1.93.1 ICE in check_mod_deathness.
@@ -285,6 +333,7 @@ fn main() {
     // Load config
     let config_path = std::env::args().nth(1).map(PathBuf::from);
     let config = load_config(config_path.clone());
+    yantrik_companion::background_research::init(yantrik_companion::background_research::consent_is_current(config.background_research, config.background_research_offer), config_path.clone());
 
     // Propagate OAuth credentials from config to env vars (if not already set)
     if let Some(ref id) = config.connectors.google_client_id {

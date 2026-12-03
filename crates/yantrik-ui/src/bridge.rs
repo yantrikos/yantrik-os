@@ -104,6 +104,11 @@ pub enum CompanionCommand {
         /// Asked by a program on the companion's socket, not by the person: the turn's words
         /// count as untrusted, so a tool that would hand back a credential is refused.
         outside: bool,
+        /// Typed or spoken by the person (the Lens, the chat, voice, their own channel): the one
+        /// thing that makes a turn theirs. Set at those call sites and nowhere else, so every
+        /// other source (the startup brief, EXECUTE urges, automations, the shell's
+        /// `send_message`, a program on the socket) is unattended without anyone listing it.
+        person: bool,
     },
     /// Count a conversation turn — one that began with the person's words and was answered.
     ///
@@ -245,6 +250,8 @@ pub enum CompanionCommand {
     RenameUser { name: String },
     /// Rename the companion (persists to config).
     RenameCompanion { name: String },
+    /// A press on a meeting brief's card, kept in the prepared-items table across restarts.
+    MeetingBriefPress { id: String, press: yantrik_companion::meeting_brief::Press },
     /// Request a structured morning brief for the desktop card.
     GetMorningBrief {
         reply_tx: Sender<MorningBriefSnapshot>,
@@ -383,6 +390,8 @@ pub struct CompanionBridge {
     memory_db: String,
     /// The credential vault's own thread (`vault_lane`): vault calls never queue behind a turn.
     vault_lane: crate::vault_lane::VaultLane,
+    /// The meeting brief's own clock (`brief_tick`): it never waits on a turn.
+    brief_tick: crate::brief_tick::BriefTick,
     /// What a Remove cuts: the backend the companion runs on, held here as well as by the worker so
     /// the pressing thread can take it back without waiting for the turn the worker is in.
     llm_switch: Arc<yantrik_ml::LlmSwitch>,
@@ -420,6 +429,17 @@ impl CompanionHandle {
     /// turn that panicked comes back as [`AskError::Failed`] carrying the failure text, for
     /// the same reason: `Ok` from here is always a model's words.
     pub fn ask(&self, prompt: String, timeout: std::time::Duration) -> Result<String, AskError> {
+        self.ask_streaming(prompt, timeout, |_| {})
+    }
+
+    /// [`ask`](Self::ask), telling `progress` the answer so far each time it grows or is replaced.
+    /// The same turn and the same rules: `Ok` is always a model's words.
+    pub fn ask_streaming(
+        &self,
+        prompt: String,
+        timeout: std::time::Duration,
+        mut progress: impl FnMut(&str),
+    ) -> Result<String, AskError> {
         let (token_tx, token_rx) = crossbeam_channel::unbounded();
         // The worker sends whether a model produced the turn just before the end-of-turn
         // sentinel, so by the time the stream above is over this signal has arrived.
@@ -432,6 +452,7 @@ impl CompanionHandle {
                 model: Some(model_tx),
                 remote: false,
                 outside: true,
+                person: false,
             })
             .map_err(|_| AskError::Failed("companion worker is not running".to_string()))?;
 
@@ -453,6 +474,7 @@ impl CompanionHandle {
                     } else {
                         answer.push_str(&token);
                     }
+                    progress(&answer);
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                     return Err(AskError::Failed("companion timed out".to_string()))
@@ -577,6 +599,7 @@ impl CompanionHandle {
                 model: None,
                 remote: false,
                 outside: true,
+                person: false,
             })
             .map_err(|_| "companion worker is not running".to_string())?;
         Ok(receipt)
@@ -741,18 +764,19 @@ impl CompanionBridge {
         let decisions_w = decisions.clone();
         let memory_db = config.yantrikdb.db_path.clone();
         let vault_lane = crate::vault_lane::VaultLane::start(&memory_db);
+        let brief_tick = crate::brief_tick::BriefTick::start(memory_db.clone(), config.user_name.clone());
         let self_tx = cmd_tx.clone();
         let board_w = board.clone();
         let llm_switch = Arc::new(yantrik_ml::LlmSwitch::new());
         let switch_w = llm_switch.clone();
-        let worker_handle = std::thread::spawn(move || {
+        let worker_handle = crate::worker_guard::spawn_named("yos-companion", move || {
             worker_loop(config, cmd_rx, self_tx, ui_weak, online_w, bond_w, ambient_w, bus_w, board_w, decisions_w, switch_w);
         });
 
         Self {
             board,
             cmd_tx,
-            worker_handle: Some(worker_handle),
+            worker_handle,
             online,
             cached_bond_level,
             ambient,
@@ -763,6 +787,7 @@ impl CompanionBridge {
             private: AtomicBool::new(private),
             memory_db,
             vault_lane,
+            brief_tick,
             llm_switch,
         }
     }
@@ -784,24 +809,30 @@ impl CompanionBridge {
 
     /// Send a message and get a channel to receive streaming tokens.
     pub fn send_message(&self, text: String) -> Receiver<String> {
-        self.send_message_from(text, false)
+        self.send_with(text, false, None, false)
+    }
+
+    /// `send_message` for the person's own words (typed, spoken, or sent from their channel):
+    /// the turn is theirs, so it may use what only a person's turn may (`web_search`).
+    pub fn send_person_message(&self, text: String) -> Receiver<String> {
+        self.send_with(text, false, None, true)
     }
 
     /// `send_message_from`, also saying who served the turn ([`Served`]), sent just before
     /// `__DONE__`. Nothing arrives on it when the turn panicked. The first run's first success
     /// reads it (wire/onboarding.rs).
-    pub fn send_message_reporting(&self, text: String, remote: bool) -> (Receiver<String>, Receiver<Served>) {
+    pub fn send_message_reporting(&self, text: String, remote: bool, person: bool) -> (Receiver<String>, Receiver<Served>) {
         let (model_tx, model_rx) = crossbeam_channel::bounded(1);
-        (self.send_with(text, remote, Some(model_tx)), model_rx)
+        (self.send_with(text, remote, Some(model_tx), person), model_rx)
     }
 
     /// `send_message`, saying whether the person asked it from away from the machine: a remote
     /// turn's tools are held to `Safe`.
     pub fn send_message_from(&self, text: String, remote: bool) -> Receiver<String> {
-        self.send_with(text, remote, None)
+        self.send_with(text, remote, None, true)
     }
 
-    fn send_with(&self, text: String, remote: bool, model: Option<Sender<Served>>) -> Receiver<String> {
+    fn send_with(&self, text: String, remote: bool, model: Option<Sender<Served>>, person: bool) -> Receiver<String> {
         let (token_tx, token_rx) = crossbeam_channel::unbounded();
         if self
             .cmd_tx
@@ -812,6 +843,7 @@ impl CompanionBridge {
                 model,
                 remote,
                 outside: false,
+                person,
             })
             .is_err()
         {
@@ -971,7 +1003,7 @@ impl CompanionBridge {
     pub fn reload_llm(&self, provider_type: String, base_url: String, api_key: Option<String>, model: String) {
         // Mark online optimistically so UI shows correct status while reload happens
         self.online.store(true, Ordering::Relaxed);
-        crate::provider_handoff::companion::note_running();
+        crate::provider_handoff::companion::note_running_on(&provider_type);
         let _ = self.cmd_tx.send(CompanionCommand::ReloadLLM {
             provider_type,
             base_url,
@@ -997,6 +1029,7 @@ impl CompanionBridge {
 
     /// Rename the user at runtime (updates config + companion).
     pub fn rename_user(&self, name: String) {
+        self.brief_tick.rename(&name);
         let _ = self.cmd_tx.send(CompanionCommand::RenameUser { name });
     }
 
@@ -1008,6 +1041,11 @@ impl CompanionBridge {
     /// Get ambient intelligence state (sentiment, cognitive_load).
     pub fn ambient_state(&self) -> (f32, f32) {
         (self.ambient.sentiment(), self.ambient.cognitive_load())
+    }
+
+    /// Record what the person pressed on a meeting brief's card (at once, and via the worker).
+    pub fn meeting_brief_press(&self, id: String, press: yantrik_companion::meeting_brief::Press) {
+        crate::wire::meeting_brief_press::record(&self.memory_db, &self.cmd_tx, id, press);
     }
 
     /// Trigger a think cycle with current focus interruptibility and focus data.
@@ -1366,9 +1404,9 @@ fn worker_loop(
                 crate::recipes::record(&recipe_id, outcome.map(|a| a.message));
                 recipes_dirty = true;
             }
-            Ok(CompanionCommand::SendMessage { text, token_tx, job, model, remote, outside }) => {
+            Ok(CompanionCommand::SendMessage { text, token_tx, job, model, remote, outside, person }) => {
                 // From a phone, the turn reads and changes nothing (channels, P1).
-                companion.set_turn_ceiling(remote.then_some(yantrik_companion::tools::PermissionLevel::Safe));
+                companion.set_turn_ceiling(remote.then_some(yantrik_companion::tools::PermissionLevel::Safe).or_else(|| (!outside && !person).then_some(yantrik_companion::tools::PermissionLevel::Standard)));
                 companion.set_turn_outside(outside);
                 // A turn can create, run or change a recipe through its tools.
                 recipes_dirty = true;
@@ -1389,19 +1427,16 @@ fn worker_loop(
                 if let Some(id) = &job {
                     board.start(id);
                 }
-                // A system-generated prompt is not a person talking, and must not make the
-                // Synthesis Gate think somebody is. `wire::chat::dispatch` is bumped by a
-                // person typing; this arm also carries the startup brief, EXECUTE urges and
-                // the companion's own reflection prompts, so it bumps nothing.
-                // Nor is a program on the socket: its words are not the person's, so nothing below
-                // learns from them (commitments, resonance, threading, the events the desktop reads).
-                let is_system_generated = outside
-                    || text.contains("You just started up")
-                    || text.contains("EXECUTE ")
-                    || text.starts_with("Reflect naturally")
-                    || text.starts_with("Recall shared references");
+                // A system-generated prompt is not a person talking, and must not make the Synthesis
+                // Gate think somebody is: this arm also carries the startup brief, EXECUTE urges
+                // and reflection prompts, so it bumps nothing.
+                // Nor is a program on the socket: nothing below learns from its words (commitments,
+                // resonance, threading, the events the desktop reads). Only a turn a person started
+                // may search through the browser (`web_search`). Who started a turn is a fact the
+                // sender states (`person`), never read from the words.
+                let is_system_generated = outside || !person;
                 tracing::trace!(is_system_generated, "companion SendMessage");
-
+                let _person_turn = ((!is_system_generated).then(|| (yantrik_companion::background_research::person_turn(), crate::turn_source::the_persons_turn_begins(remote))), crate::unasked::brief_mark(&text, outside, person));
                 if !outside {
                     // Update ambient sentiment from user message
                     ambient.update_from_message(&text);
@@ -1567,13 +1602,7 @@ fn worker_loop(
                         );
                     }
                     Err(panic_info) => {
-                        let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
-                            s.to_string()
-                        } else if let Some(s) = panic_info.downcast_ref::<String>() {
-                            s.clone()
-                        } else {
-                            "unknown panic".to_string()
-                        };
+                        let msg = crate::worker_guard::panic_summary(panic_info.as_ref());
                         tracing::error!(
                             panic = %msg,
                             elapsed_ms = start.elapsed().as_millis(),
@@ -2011,12 +2040,16 @@ fn worker_loop(
                     }
                 }
             }
+            Ok(CompanionCommand::MeetingBriefPress { id, press }) => {
+                yantrik_companion::meeting_brief::press(&companion.db.conn(), &id, press, crate::wire::meeting_brief_press::now());
+            }
             Ok(CompanionCommand::Think { interruptibility, window_title, process_name, idle_seconds }) => {
                 // Update Context Cortex focus from system signals
                 if let Some(ref mut cortex) = companion.cortex {
                     cortex.update_focus(&companion.db.conn(), &window_title, &process_name, idle_seconds);
                 }
 
+                crate::agenda_tick::tick_all(&companion); // the agenda, then "Prepare for me" (#1416)
                 let db = &companion.db;
                 // Disable consolidation: yantrikdb-core's consolidate()
                 // hardcodes domain="general",source="user" on merged records,
@@ -2191,6 +2224,8 @@ fn worker_loop(
                     &yantrik_companion::trust_model::TrustEvent::DailyInteraction,
                 );
                 yantrik_companion::trust_model::TrustModel::apply_daily_decay(&companion.db.conn());
+
+                crate::brief_tick::tick_in_worker(companion.briefs_unavailable, &companion.config.user_name, || companion.db.conn());
 
                 let state = companion.build_state();
                 let mut urge_specs = companion.evaluate_instincts(&state);
@@ -2432,7 +2467,7 @@ fn worker_loop(
                     execute_urges.clear();
                 }
 
-                if !execute_urges.is_empty() {
+                if !execute_urges.is_empty() && !yantrik_ml::asked::skip_self_started("an urge from the think timer") {
                     let recent_msgs = companion.last_sent_messages(10).to_vec();
                     let bond = companion.bond_level();
 
@@ -2475,9 +2510,10 @@ fn worker_loop(
                             instruction = %instruction,
                             "Executing research urge"
                         );
-                        let resp = companion.handle_message(&instruction);
-                        let response_text = resp.message.trim().to_string();
-                        if !response_text.is_empty() && !is_nothing_response(&response_text) {
+                        // A panic in this turn is logged and the worker carries on; a failed turn says nothing.
+                        let response_text = crate::worker_guard::guarded("EXECUTE urge", || { let _own = yantrik_ml::asked::self_started(); companion.handle_unattended(&instruction) })
+                            .filter(|resp| resp.model_failure.is_none()).map(|resp| resp.message.trim().to_string()).unwrap_or_default();
+                        if !response_text.is_empty() && !crate::unasked::is_nothing_response(&response_text) {
                             let msg = yantrik_companion::types::ProactiveMessage {
                                 text: response_text,
                                 urge_ids: vec![exec_urge.cooldown_key.clone()],
@@ -2511,7 +2547,7 @@ fn worker_loop(
 
                 // Only run proactive engine if EXECUTE didn't already produce a message
                 if !execute_produced_message {
-                    companion.check_proactive();
+                    crate::worker_guard::guarded("proactive check", || companion.check_proactive());
                 }
 
                 // Deliver proactive message — Synthesis Gate + focus state + per-key cooldown
@@ -2796,7 +2832,7 @@ fn worker_loop(
                     None
                 } else {
                     let conn = companion.db.conn();
-                    yantrik_companion::task_queue::TaskQueue::next_task(&conn)
+                    yantrik_companion::task_queue::TaskQueue::next_task_among(&conn, yantrik_ml::asked::keeps_for_asked())
                 };
 
                 if over_budget {
@@ -2865,7 +2901,8 @@ fn worker_loop(
                         new_steps,
                     );
 
-                    let resp = companion.handle_message(&task_prompt);
+                    // A panic in this turn leaves the task for the next think to try again.
+                    let Some(resp) = crate::worker_guard::guarded("queued task", || { let _own = task.by_itself().then(yantrik_ml::asked::self_started); companion.handle_unattended(&task_prompt) }) else { continue };
                     let response_text = resp.message.trim().to_string();
 
                     // Check if task was completed
@@ -3108,28 +3145,6 @@ fn push_urges(companion: &CompanionService, ui_weak: &slint::Weak<App>) {
 }
 
 /// Map instinct names to Firelight theme colors.
-/// Check if an EXECUTE urge response is a "nothing found" message that should be suppressed.
-fn is_nothing_response(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let patterns = [
-        "no major news",
-        "nothing significant",
-        "nothing to share",
-        "nothing to report",
-        "nothing interesting",
-        "nothing noteworthy",
-        "no need for a full briefing",
-        "no breaking news",
-        "nothing earth-shattering",
-        "nothing genuinely",
-        "nothing stands out",
-        "no trending",
-        "nothing worth",
-        "no developments",
-    ];
-    patterns.iter().any(|p| lower.contains(p))
-}
-
 pub fn instinct_color(name: &str) -> slint::Color {
     match name {
         "check_in" => slint::Color::from_rgb_u8(0xD4, 0xA0, 0x3C),            // amber
@@ -3536,6 +3551,7 @@ impl CompanionBridge {
             private: AtomicBool::new(false),
             memory_db: memory_db.to_string(),
             vault_lane: crate::vault_lane::VaultLane::start(memory_db),
+            brief_tick: crate::brief_tick::BriefTick::idle(String::new()),
             llm_switch: Arc::new(yantrik_ml::LlmSwitch::new()),
         }
     }
@@ -3555,6 +3571,7 @@ impl CompanionBridge {
             model: None,
             remote: false,
             outside: false,
+            person: true,
         });
     }
 }
@@ -3772,5 +3789,76 @@ mod assistant_offline_notice_tests {
             src.contains("if !execute_suppression_logged"),
             "the EXECUTE suppression line is gated: once per outage, not once per think cycle (#30)"
         );
+    }
+}
+
+/// Who started a turn is what the sender says (`person`), not what the words look like (round 6).
+#[cfg(test)]
+mod person_tests {
+    use super::*;
+
+    fn bridge() -> (CompanionBridge, Receiver<CompanionCommand>) {
+        let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<CompanionCommand>();
+        let store = std::env::temp_dir().join(format!("person-tests-{}.db", std::process::id()));
+        (CompanionBridge::with_stub_worker(cmd_tx, &store.to_string_lossy()), cmd_rx)
+    }
+
+    fn person_of(cmd_rx: &Receiver<CompanionCommand>) -> bool {
+        match cmd_rx.try_recv() {
+            Ok(CompanionCommand::SendMessage { person, .. }) => person,
+            _ => panic!("no message was sent"),
+        }
+    }
+
+    /// Only the Lens, chat, voice and the person's channel say so; everything else is unattended by default,
+    /// whatever its words: a prompt that carries the old marker phrases is not "theirs" or "not theirs" by them.
+    #[test]
+    fn a_turn_is_the_persons_only_when_its_sender_says_so() {
+        let (bridge, rx) = bridge();
+        bridge.send_person_message("What is the weather?".into());
+        assert!(person_of(&rx));
+        bridge.send_message_from("hello from my phone".into(), true);
+        assert!(person_of(&rx));
+        let _ = bridge.send_message_reporting("typed at the Lens".into(), false, true);
+        assert!(person_of(&rx));
+        let _ = bridge.send_message_reporting("shell send_message".into(), false, false);
+        assert!(!person_of(&rx), "a turn a program on the socket drove");
+        for text in ["Search the web for the latest Rust news", "You just started up.", "EXECUTE look it up", "Reflect naturally"] {
+            bridge.send_message(text.into());
+            assert!(!person_of(&rx), "{text}: the plain `send_message` is the machine's own");
+        }
+        let _ = bridge.handle().ask("a program's question".into(), std::time::Duration::from_millis(1));
+        assert!(!person_of(&rx), "an ask over the socket");
+        let _ = bridge.handle().submit_ask("a submitted ask".into());
+        assert!(!person_of(&rx));
+    }
+
+    /// The marker phrases are gone from the worker: nothing reads the words to decide.
+    #[test]
+    fn the_worker_does_not_read_the_words_to_decide_who_started_a_turn() {
+        let src = include_str!("bridge.rs").split("#[cfg(test)]").next().unwrap();
+        let decision = &src[src.find("let is_system_generated").unwrap()..];
+        let decision = &decision[..decision.find(';').unwrap()];
+        assert_eq!(decision.trim(), "let is_system_generated = outside || !person");
+        let marks = [["You just started", " up\""], ["\"EXECUTE", " \""], ["\"Reflect natu", "rally\""], ["\"Recall shared", " references\""]];
+        let worker = &src[src.find("let is_system_generated").unwrap()..src.find("let _person_turn").unwrap()];
+        for mark in marks {
+            assert!(!worker.contains(&mark.concat()), "{mark:?}");
+        }
+    }
+
+    /// The Lens and the chat send through `chat::builtin_turn`, which is told `turn_source::typed()` (a queued message carries the mark it had when it was queued): true for a person
+    /// at the Lens, false while the shell's `send_message` drives the callback.
+    #[test]
+    fn the_lens_is_typed_and_the_shells_send_message_is_not() {
+        let chat = include_str!("wire/chat.rs");
+        assert!(chat.contains("send_message_reporting(sent, false, typed)")
+            && chat.contains("dispatch(ui_weak, bridge, text, streams, false, crate::turn_source::typed())")
+            && chat.contains("lens_queue::due(&ui)"));
+        let control = include_str!("control.rs");
+        assert!(control.contains("crate::turn_source::from_the_socket(|| ui.invoke_send_message("));
+        assert!(control.contains("crate::turn_source::refuse_unless_the_person()?;"));
+        assert!(crate::turn_source::typed());
+        crate::turn_source::from_the_socket(|| assert!(!crate::turn_source::typed()));
     }
 }

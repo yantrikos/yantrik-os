@@ -18,8 +18,16 @@ BINARY="$(apt-cache policy labwc | sed -n 's/^ *Candidate: //p')"
 [ -n "$BINARY" ] && [ "$BINARY" != "(none)" ] || { echo "no labwc in this system's apt sources" >&2; exit 1; }
 # Raised by one whenever debian-patches/ changes, so a machine with the last build installs the
 # new one (the updater installs a version it does not have). It still sorts below any later
-# Debian build: 0.8.3-1yantrik2 < 0.8.3-1+deb13u1.
-REVISION=2
+# Debian build: 0.8.3-1yantrik4 < 0.8.3-1+deb13u1.
+REVISION=9
+# Our patches, in the order debian-patches/series gives (the locator builds on the switcher's
+# shared launch and capture code). Every .patch there must be listed exactly once, so a patch is
+# never left out of a build, or applied twice, without failing it.
+mapfile -t PATCHES < <(grep -v '^[[:space:]]*\(#\|$\)' "$HERE/debian-patches/series")
+listed="$(printf '%s\n' "${PATCHES[@]}" | sort)"
+present="$(cd "$HERE/debian-patches" && ls -1 -- *.patch | sort)"
+[ "$listed" = "$present" ] && [ "$(printf '%s\n' "$listed" | uniq -d)" = "" ] || {
+  echo "debian-patches/series must list each .patch in debian-patches/ exactly once" >&2; exit 1; }
 OURS="${BINARY}yantrik${REVISION}"
 rm -rf "$WORK" && mkdir -p "$WORK" && cd "$WORK"
 apt-get source -qq labwc >/dev/null 2>&1
@@ -31,9 +39,9 @@ case "$BINARY" in
 esac
 # Debian ships labwc with no patches of its own, so the directory may not exist yet.
 mkdir -p debian/patches
-for p in "$HERE"/debian-patches/*.patch; do
-  cp "$p" debian/patches/
-  basename "$p" >> debian/patches/series
+for p in "${PATCHES[@]}"; do
+  cp "$HERE/debian-patches/$p" debian/patches/
+  printf '%s\n' "$p" >> debian/patches/series
 done
 # Apply our patches in the unpacked tree (dpkg-source applied Debian's own on unpack). --batch:
 # a patch that does not fit is a failed build, never a question.
@@ -51,7 +59,25 @@ STAMP="$(dpkg-parsechangelog -S Date)"
 {
   printf 'labwc (%s) trixie; urgency=medium\n\n' "$OURS"
   printf '  * Add an external window switcher renderer (zlabwc_window_switcher_renderer_v1)\n'
-  printf '    for Yantrik OS Alt+Tab (yantrikos/yantrik-os#872).\n\n'
+  printf '    for Yantrik OS Alt+Tab (yantrikos/yantrik-os#872).\n'
+  printf '  * Add a window locator (zyantrik_window_locator_v1) for Yantrik OS Y Anywhere:\n'
+  printf '    which window is at a point or focused, and a picture of it, for one\n'
+  printf '    launched client.\n'
+  printf '  * Locator (1yantrik4): its own connection is offered only an allow list of globals,\n'
+  printf '    and a window with no app id counts as private (yantrikos/yantrik-os#1459).\n'
+  printf '  * Locator (1yantrik5): YantrikLocate counts only from a keybind on a physical\n'
+  printf '    keyboard; xdg_wm_base is no longer offered to the locator client.\n'
+  printf '  * Locator (1yantrik6): a keybind released on another keyboard keeps the physical\n'
+  printf '    flag of the keyboard that pressed it; refusals are logged at most once a second.\n'
+  printf '  * Locator (1yantrik7): at answers with a window only when the button press that began\n'
+  printf '    the drag came from a physical pointer, not one made through the virtual-pointer\n'
+  printf '    manager; otherwise none/no_gesture, logged (yantrikos/yantrik-os#1466).\n'
+  printf '  * Locator (1yantrik8): protocol version 2 says why a gesture was refused: at answers\n'
+  printf '    none/not_physical for a drag that was not physical, and a refused event with\n'
+  printf '    virtual_keyboard follows YantrikLocate from a virtual keyboard. Version 1 clients\n'
+  printf '    get no_gesture as before; no window is named (yantrikos/yantrik-os#1479).\n'
+  printf '  * Locator (1yantrik9): the refused event has its own once-a-second timestamp, apart\n'
+  printf '    from the log of menu, mousebind and window-rule refusals (yantrikos/yantrik-os#1483).\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"
   cat debian/changelog
 } > debian/changelog.new

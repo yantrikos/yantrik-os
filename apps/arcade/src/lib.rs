@@ -50,6 +50,8 @@ mod intents;
 pub mod library;
 pub mod play;
 mod model;
+mod owner;
+mod pipe;
 mod persons_browser;
 pub mod spec;
 mod slow;

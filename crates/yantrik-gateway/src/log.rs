@@ -46,6 +46,69 @@ pub struct Call {
     /// (`temperature`): their names, never their values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dropped: Vec<String>,
+    /// Milliseconds the gateway waited, as asked, for the provider's named wait on a 429 before
+    /// sending the call again (`wait`); left out of the line when it did not wait.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waited_ms: u64,
+    /// `self` when the call carried the mark of the companion having started it by itself
+    /// (`yantrik_ml::asked`); left out of the line for a call somebody asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+    /// Set when the gateway cut earlier tool results down to fit the account ([`crate::fit`]):
+    /// how many and how many bytes, never what they said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrunk: Option<Shrunk>,
+    /// When an account refused the call as too large (413): the tokens it said it counted and the
+    /// limit it said it has, as numbers, where it stated them ([`crate::fit::counted_by`]); never
+    /// what it wrote around them, and left out of the line when it stated neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// When the gateway moved the call to another model of the account because the day could not
+    /// take it (`account`/`model` are then the model that answered): the `<account>/<model>` that
+    /// was asked for. A name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
+    /// Why it was moved, as a short code ([`moved_words`]): `day`, `limit`, `down`, `size`. Never
+    /// what the account said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_why: Option<String>,
+    /// When the account a call was moved to refused it and the call moved on once more: the
+    /// `<account>/<model>` that refused. A name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_via: Option<String>,
+    /// Set on the second try of a call the gateway sent again because the model's own tool call was
+    /// malformed (`model_tool_call`); the first try is its own row with the same `rid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resent_why: Option<String>,
+    /// Who the call was for, as the gateway derived it ([`crate::now::Class`]): `interactive`,
+    /// `asked` or `own`. A word only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+}
+
+/// A move's reason, in a few words, as the Lens says it after "moved from <model>:". An unknown
+/// code (a line another process appended) says nothing of its own.
+pub fn moved_words(why: &str) -> &'static str {
+    match why {
+        "day" => "today's allowance is spent",
+        "limit" => "it is rate-limited right now",
+        "down" => "it is not answering",
+        "size" => "the call was too large for it",
+        _ => "it could not take the call",
+    }
+}
+
+/// What a shrink took out of a call: counts only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shrunk {
+    pub results: u32,
+    pub bytes: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A key no other call has had, across restarts: the clock in nanoseconds, or one more than the last
@@ -90,7 +153,7 @@ impl CallLog {
         tracing::info!(
             harness = %call.harness, account = %call.account, model = %call.model, status = call.status,
             outcome = %call.outcome, prompt_tokens = call.prompt_tokens, completion_tokens = call.completion_tokens,
-            ms = call.ms, "gateway call"
+            ms = call.ms, waited_ms = call.waited_ms, shrunk_results = call.shrunk.map_or(0, |s| s.results), shrunk_bytes = call.shrunk.map_or(0, |s| s.bytes), asked = call.asked.as_deref().unwrap_or(""), class = call.class.as_deref().unwrap_or(""), "gateway call"
         );
         if let Some(path) = &self.path {
             if let Err(e) = append(path, &call) {
@@ -168,7 +231,7 @@ mod tests {
     use super::*;
 
     fn call(model: &str) -> Call {
-        Call { at: 1, rid: 0, harness: "pi".into(), account: "a".into(), model: model.into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new() }
+        Call { at: 1, rid: 0, harness: "pi".into(), account: "a".into(), model: model.into(), effort: None, status: 200, outcome: String::new(), prompt_tokens: 0, completion_tokens: 0, ms: 1, lane_for: None, dropped: Vec::new(), waited_ms: 0, asked: None, shrunk: None, counted: None, limit: None, moved_from: None, moved_why: None, moved_via: None, resent_why: None, class: None }
     }
 
     /// #1162 M1: each call has a key of its own, which survives the log's round trip.
