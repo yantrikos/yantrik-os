@@ -13,7 +13,9 @@ pub mod lines;
 pub mod links;
 pub mod parse;
 
-pub use blocks::{inline, number_markers, reply_blocks, reply_blocks_of, ReplyBlock};
+pub use blocks::{
+    inline, is_ordered_item, number_items, number_markers, reply_blocks, Numbered, ReplyBlock,
+};
 pub use parse::{parse_blocks, parse_blocks_with, strip_inline, styled, ParsedBlock};
 
 #[cfg(test)]

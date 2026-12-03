@@ -10,6 +10,13 @@ fn styles(text: &slint::StyledText) -> String {
     format!("{text:?}")
 }
 
+/// Every block of a reply, in order, its lists numbered.
+fn reply_blocks_of<C>(parsed: &[ParsedBlock<C>]) -> Vec<ReplyBlock> {
+    let mut out: Vec<ReplyBlock> = parsed.iter().flat_map(reply_blocks).collect();
+    number_items(&mut out);
+    out
+}
+
 const ANSWER: &str = "# Plan\n\nIt is **very** slow and `cargo` runs it.\n\n- one\n- two **bold**\n1. first\n2. second\n\n| Name | Size |\n|------|------|\n| a.txt | 4 KB |\n\n```\nlet x = 1;\n```";
 
 #[test]
@@ -120,4 +127,33 @@ fn numbers_carry_on_across_a_break_and_bullets_take_a_glyph_by_depth() {
 fn a_link_shows_where_it_goes() {
     let shown = links::show_link_targets("[Guide](https://docs.example.com/x)");
     assert!(shown.contains("(docs.example.com)"), "{shown}");
+}
+
+#[test]
+fn a_table_cell_that_opens_like_an_ordered_item_is_the_characters_it_is() {
+    for cell in ["1. Intro", "12) Setup", "3.\tTab"] {
+        assert!(is_ordered_item(cell), "{cell:?}");
+        let md = format!("| {cell} | b |\n|---|---|\n| {cell} | y |");
+        let blocks = reply_blocks_of(&parse_blocks(&md));
+        let table = blocks
+            .iter()
+            .find(|b| b.block_type == "table")
+            .expect("a table");
+        assert_eq!(
+            table.rows[1][0],
+            slint::StyledText::from_plain_text(cell),
+            "{cell:?} is not a list entry"
+        );
+    }
+    for cell in ["1.5 GB", "2024", "1.", "a 1. b", "-x"] {
+        assert!(!is_ordered_item(cell), "{cell:?}");
+    }
+}
+
+#[test]
+fn number_items_numbers_a_run_in_place() {
+    let mut blocks = reply_blocks_of(&parse_blocks("1. a\n2. b\n\n- c"));
+    number_items(&mut blocks);
+    let markers: Vec<&str> = blocks.iter().map(|b| b.marker.as_str()).collect();
+    assert_eq!(markers, vec!["1.", "2.", "\u{2022}"]);
 }

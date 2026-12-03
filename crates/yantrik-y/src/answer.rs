@@ -11,8 +11,22 @@ use crate::{BubbleView, ContentBlock, TableRow};
 /// The answer's area stops growing at this share of the output's height.
 const MOST_OF_OUTPUT: f32 = 0.6;
 
+/// `cell` as markdown that reads as the characters it is: a leading `#`, `>`, `-`, `+` or `*` is
+/// escaped, and so is the dot or bracket of an ordered item (`1\. `), which `\1.` would not.
+fn escaped(cell: &str) -> String {
+    if cell.starts_with(['#', '>', '-', '+', '*']) {
+        format!("\\{cell}")
+    } else if reply::is_ordered_item(cell) {
+        let digits = cell.chars().take_while(char::is_ascii_digit).count();
+        format!("{}\\{}", &cell[..digits], &cell[digits..])
+    } else {
+        cell.to_string()
+    }
+}
+
 /// A table at 300 px is not a grid: each row is a line, "first cell — the rest". The header row is
-/// bold. A first cell that opens like a list item or a heading keeps its characters.
+/// bold. Empty cells are dropped, so `| | a | b |` reads "a — b" and the column of a cell is not
+/// kept. A first cell that opens like a list item or a heading keeps its characters.
 fn table_lines<C>(block: &ParsedBlock<C>) -> Vec<ReplyBlock> {
     block
         .rows
@@ -22,20 +36,17 @@ fn table_lines<C>(block: &ParsedBlock<C>) -> Vec<ReplyBlock> {
             let mut cells = row.iter().map(String::as_str).filter(|c| !c.is_empty());
             let first = cells.next()?;
             let rest: Vec<&str> = cells.collect();
-            let mut line = if first.starts_with(['#', '>', '-', '+', '*']) {
-                format!("\\{first}")
+            let tail = if rest.is_empty() {
+                String::new()
             } else {
-                first.to_string()
+                format!(" \u{2014} {}", rest.join(" \u{b7} "))
             };
-            if !rest.is_empty() {
-                line.push_str(" \u{2014} ");
-                line.push_str(&rest.join(" \u{b7} "));
-            }
-            let (text, markdown) = if n == 0 {
-                let plain = reply::strip_inline(&line);
-                (plain.clone(), format!("**{plain}**"))
+            let text = reply::strip_inline(&format!("{first}{tail}"));
+            let line = format!("{}{tail}", escaped(first));
+            let markdown = if n == 0 {
+                format!("**{}**", reply::strip_inline(&line))
             } else {
-                (reply::strip_inline(&line), line)
+                line
             };
             Some(ReplyBlock {
                 block_type: "text".into(),
@@ -59,15 +70,7 @@ pub fn blocks_of(answer: &str) -> Vec<ReplyBlock> {
             out.extend(reply::reply_blocks(block));
         }
     }
-    let markers = reply::number_markers(
-        out.iter()
-            .map(|b| (b.block_type == "item").then_some((b.depth, b.marker.as_str()))),
-    );
-    for (block, marker) in out.iter_mut().zip(markers) {
-        if let Some(marker) = marker {
-            block.marker = marker;
-        }
-    }
+    reply::number_items(&mut out);
     out
 }
 

@@ -77,6 +77,7 @@ mod fonts;
 mod gesture;
 mod handlers;
 mod keys;
+mod links;
 mod locator;
 mod motion;
 mod names;
@@ -291,6 +292,7 @@ fn main() {
         .expect("the ask channel");
     let events = Rc::new(RefCell::new(VecDeque::new()));
     {
+        links::wire(&bubble_view, links::open_by_the_shell);
         let q = events.clone();
         bubble_view.on_close(move || q.borrow_mut().push_back(Ui::Close));
         let q = events.clone();

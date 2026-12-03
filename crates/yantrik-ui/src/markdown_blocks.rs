@@ -7,7 +7,7 @@
 use crate::markdown::ParsedBlock;
 use crate::{ContentBlock, TableRow};
 use slint::{ModelRc, VecModel};
-use yantrik_ui_kit::reply::{number_markers, reply_blocks, ReplyBlock};
+use yantrik_ui_kit::reply::{number_items, reply_blocks, Numbered, ReplyBlock};
 
 fn content_block(block: ReplyBlock) -> ContentBlock {
     ContentBlock {
@@ -42,17 +42,17 @@ pub fn content_blocks(parsed: Vec<ParsedBlock>) -> Vec<ContentBlock> {
     out
 }
 
-/// Numbers the numbered items in order, and gives each bullet its glyph by depth: see
-/// [`number_markers`], which holds the rule.
-pub fn number_lists(blocks: &mut [ContentBlock]) {
-    let markers = number_markers(
-        blocks
-            .iter()
-            .map(|b| (b.block_type == "item").then_some((b.depth as usize, b.marker.as_str()))),
-    );
-    for (block, marker) in blocks.iter_mut().zip(markers) {
-        if let Some(marker) = marker {
-            block.marker = marker.into();
-        }
+impl Numbered for ContentBlock {
+    fn item(&self) -> Option<(usize, &str)> {
+        (self.block_type == "item").then_some((self.depth as usize, self.marker.as_str()))
     }
+    fn set_marker(&mut self, marker: String) {
+        self.marker = marker.into();
+    }
+}
+
+/// Numbers the numbered items in order, and gives each bullet its glyph by depth: see
+/// [`number_items`], which holds the rule.
+pub fn number_lists(blocks: &mut [ContentBlock]) {
+    number_items(blocks);
 }

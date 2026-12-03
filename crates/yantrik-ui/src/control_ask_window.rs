@@ -7,6 +7,9 @@
 //!   file `yantrik-y` wrote, and starts a turn;
 //! - `ask_about_window_read` answers the turn so far.
 //!
+//! A third, `ask_about_window_open_link`, opens a link the person pressed in the answer
+//! (`control_ask_window_link`).
+//!
 //! # No action here looks at a window
 //!
 //! Neither action captures anything, asks the compositor anything or reads the screen. The only
@@ -104,7 +107,7 @@ pub(crate) fn only_the_locator(peer: Option<PeerCred>) -> Result<(), String> {
         .map_err(|why| format!("{why}. It answers the window locator's own ask, which only the person's Super+Y starts"))
 }
 
-fn caller_ok() -> Result<(), String> {
+pub(crate) fn caller_ok() -> Result<(), String> {
     if yantrik_app_runtime::control::agent_is_calling() {
         return Err(format!("{ASK} answers {PROGRAM} only, and an agent is calling"));
     }
@@ -313,7 +316,7 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
 }
 
 pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurface {
-    surface
+    let surface = surface
         .action(
             Action::new(
                 ASK,
@@ -337,7 +340,8 @@ pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurfa
                 caller_ok()?;
                 reading(args["turn"].as_str().unwrap_or(""))
             },
-        )
+        );
+    crate::control_ask_window_link::actions(surface)
 }
 
 #[cfg(test)]

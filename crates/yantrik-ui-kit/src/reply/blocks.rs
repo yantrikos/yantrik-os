@@ -40,10 +40,12 @@ pub fn inline(markdown: &str) -> StyledText {
 /// A table cell; the header row's are bold. A cell that is only a dash, or opens like a list item
 /// or a heading, is the characters it is: read as markdown a lone `-` is an empty bullet.
 fn table_cell(markdown: &str, header: bool) -> StyledText {
+    // A lone marker (`-`) is an empty bullet; a marker needs its space to open a bullet.
     let looks_like_block = markdown.starts_with(['#', '>'])
         || ["-", "+", "*"]
             .iter()
-            .any(|m| markdown == *m || markdown.starts_with(&format!("{m} ")));
+            .any(|m| markdown == *m || markdown.starts_with(&format!("{m} ")))
+        || is_ordered_item(markdown);
     if looks_like_block {
         StyledText::from_plain_text(markdown)
     } else if header && !markdown.is_empty() {
@@ -87,19 +89,42 @@ pub fn reply_blocks<C>(block: &ParsedBlock<C>) -> Vec<ReplyBlock> {
     }]
 }
 
-/// Every block of a reply, in order, its lists numbered.
-pub fn reply_blocks_of<C>(parsed: &[ParsedBlock<C>]) -> Vec<ReplyBlock> {
-    let mut out: Vec<ReplyBlock> = parsed.iter().flat_map(reply_blocks).collect();
-    let markers = number_markers(
-        out.iter()
-            .map(|b| (b.block_type == "item").then_some((b.depth, b.marker.as_str()))),
-    );
-    for (block, marker) in out.iter_mut().zip(markers) {
+/// A block that can be numbered: a view's own `ContentBlock` (the kit's Slint is generated per
+/// crate) or a [`ReplyBlock`].
+pub trait Numbered {
+    /// `Some((depth, marker as written))` for a list item, `None` for any other block.
+    fn item(&self) -> Option<(usize, &str)>;
+    fn set_marker(&mut self, marker: String);
+}
+
+impl Numbered for ReplyBlock {
+    fn item(&self) -> Option<(usize, &str)> {
+        (self.block_type == "item").then_some((self.depth, self.marker.as_str()))
+    }
+    fn set_marker(&mut self, marker: String) {
+        self.marker = marker;
+    }
+}
+
+/// Number the list items of a run of blocks in place: each `item` gets its number or its glyph by
+/// depth (see [`number_markers`], which holds the rule). The one numbering loop; the Lens's
+/// history, its live reply and the bubble all call it.
+pub fn number_items<B: Numbered>(blocks: &mut [B]) {
+    let markers = number_markers(blocks.iter().map(Numbered::item));
+    for (block, marker) in blocks.iter_mut().zip(markers) {
         if let Some(marker) = marker {
-            block.marker = marker;
+            block.set_marker(marker);
         }
     }
-    out
+}
+
+/// Whether `text` opens like an ordered list item (`1. `, `12) `): read as markdown it would be a
+/// list entry, not the characters it is.
+pub fn is_ordered_item(text: &str) -> bool {
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    digits > 0
+        && text[digits..].starts_with(['.', ')'])
+        && text[digits + 1..].starts_with(char::is_whitespace)
 }
 
 /// The markers of a run of blocks: for each, `Some((depth, marker as written))` when it is a list

@@ -7,6 +7,8 @@ import { Theme } from "theme.slint";
 import { ComposerField } from "../../yantrik-ui-kit/slint/composer_field.slint";
 import { AnswerView, ContentBlock, TableRow } from "answer.slint";
 export { ContentBlock, TableRow }
+// The global a link in the answer presses (`links.rs` wires it).
+export { ReplyActions } from "../../yantrik-ui-kit/slint/reply_actions.slint";
 
 // The seed: the Y at rest in the bottom-right corner, 64 px square and flush on the bottom edge.
 export component SeedView inherits Window {
