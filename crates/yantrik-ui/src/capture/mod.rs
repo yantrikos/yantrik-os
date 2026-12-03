@@ -3,7 +3,8 @@
 //!
 //! - [`grab`] takes the pixels (grim), for this and for `control_screen`'s text reading alike.
 //! - [`reader`] keeps the text reader running between readings, and ends it when it must go;
-//!   `reader_space` names its memory, and `reader_log` bounds what it says on stderr.
+//!   `reader_space` names its memory, `reader_log` bounds what it says, and `reader_minds`
+//!   ends it when the Minds the shell has attached change.
 //! - [`shot`] is a screenshot: the clean frame, the file, the clipboard.
 //! - [`recorder`] is a recording: wf-recorder in a transient user unit, stopped cleanly.
 //! - [`names`], [`encoder`] and [`disk`] are the small rules: what a file is called, which
@@ -24,6 +25,7 @@ pub mod names;
 pub mod notice;
 pub mod reader;
 mod reader_log;
+pub mod reader_minds;
 pub mod reader_space;
 pub mod recorder;
 pub mod shot;

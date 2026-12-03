@@ -131,6 +131,18 @@ fn a_rectangle_of_another_size_has_another_key() {
     assert_ne!(one.1, wider.1);
 }
 
+/// The same bytes cut into another shape are another line: the size is in the key, not just
+/// in what the pixels say.
+#[test]
+fn the_same_pixels_in_another_shape_have_another_key() {
+    let memory = Memory::default();
+    let rgb = vec![20u8; (WIDTH * HEIGHT * 3) as usize];
+    let (tall, wide) = (Bounds { x: 4, y: 4, w: 4, h: 6 }, Bounds { x: 4, y: 4, w: 6, h: 4 });
+    let (a, b) = (memory.line_key(&rgb, WIDTH, &tall), memory.line_key(&rgb, WIDTH, &wide));
+    assert_ne!(a.0, b.0);
+    assert_ne!(a.1, b.1);
+}
+
 /// Two hashes, with keys of their own, and a line is remembered only when both agree.
 #[test]
 fn a_line_needs_both_of_its_keys_to_be_remembered() {

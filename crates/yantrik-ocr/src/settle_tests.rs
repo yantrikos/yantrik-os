@@ -191,9 +191,42 @@ fn the_dot_of_an_i_in_large_type_stays_with_its_line() {
     // A body 16 rows tall, and a dot 4 × 4 standing 3 blank rows above it.
     write(&mut rgb, 10, 46, 20, 16, 1);
     fill(&mut rgb, 30, 39, 4, 4, PEN);
-    let line = settle(&rgb, WIDTH, HEIGHT, &Bounds { x: 8, y: 36, w: 163, h: 30 });
-    assert!(rows_of(&line).start <= 39, "the dot is part of the line, got {line:?}");
-    assert!(rows_of(&line).end >= 62);
+    let found = Bounds { x: 8, y: 36, w: 163, h: 30 };
+    let line = settle(&rgb, WIDTH, HEIGHT, &found);
+    // From two rows above the dot (it starts at 39) to two below the body (it ends at 62):
+    // settled onto the ink, not given back as found. A fixed three-row speck would call the
+    // four-row dot another line, and fall back to `found`.
+    assert_eq!(rows_of(&line), 37..64, "the dot is part of the line");
+    assert_ne!(line, found);
+}
+
+/// Specks that are not wholly inside what the finder found are the neighbours', not the line's.
+#[test]
+fn a_speck_that_is_not_wholly_inside_the_found_rectangle_is_not_the_lines() {
+    let mut rgb = paper();
+    write(&mut rgb, 10, 40, 20, 10, 1);
+    // Two rows of ink a row above the finder's rectangle, three above the letters.
+    fill(&mut rgb, 30, 35, 6, 2, PEN);
+    let found = Bounds { x: 8, y: 38, w: 163, h: 14 };
+    assert_eq!(rows_of(&settle(&rgb, WIDTH, HEIGHT, &found)), 38..52, "not reaching up to the ink above");
+    // And the same below: it starts inside the rectangle's air but ends past it.
+    let mut rgb = paper();
+    write(&mut rgb, 10, 40, 20, 10, 1);
+    fill(&mut rgb, 30, 53, 6, 3, PEN);
+    let found = Bounds { x: 8, y: 38, w: 163, h: 14 };
+    assert_eq!(rows_of(&settle(&rgb, WIDTH, HEIGHT, &found)), 38..52, "not reaching down to the ink below");
+}
+
+/// Ink that goes on to the edge of where the line is looked for has no edge of its own.
+#[test]
+fn ink_that_runs_on_past_where_it_is_looked_for_keeps_the_found_rectangle() {
+    let found = Bounds { x: 8, y: 38, w: 163, h: 14 };
+    let mut above = paper();
+    write(&mut above, 10, 30, 20, 20, 1);
+    assert_eq!(settle(&above, WIDTH, HEIGHT, &found), found, "ink past the top");
+    let mut below = paper();
+    write(&mut below, 10, 40, 20, 30, 1);
+    assert_eq!(settle(&below, WIDTH, HEIGHT, &found), found, "ink past the bottom");
 }
 
 #[test]

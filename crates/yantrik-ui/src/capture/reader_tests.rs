@@ -236,14 +236,137 @@ fn the_address_space_ceiling_is_set_in_the_reader() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), (READER_MEMORY / 1024).to_string());
 }
 
-/// The one-line hooks have no way to be run in a test; they are checked where they stand.
+/// The text of the function that starts at `signature` in `source`: up to the first `}` in the
+/// first column.
+fn body<'a>(source: &'a str, signature: &str) -> &'a str {
+    source.split(signature).nth(1).and_then(|rest| rest.split("\n}\n").next()).unwrap_or_else(|| panic!("{signature} is not in the source"))
+}
+
+/// The one-line hooks have no way to be run in a test; they are checked where they stand. The
+/// hook is the line at the top level of its function: not inside an `if`, whatever else the
+/// function has before it or around it.
+const HOOK: &str = "crate::capture::reader::forget();";
+
+fn at_top_level(function: &str) -> Option<usize> {
+    function.lines().position(|line| line.trim() == HOOK && line.starts_with("    ") && !line.starts_with("     "))
+}
+
 #[test]
-fn the_lock_and_private_mode_end_the_reader_when_they_go_on_and_off() {
-    let private = include_str!("../private_mode.rs");
-    let enforce = private.split("pub fn enforce").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("enforce");
-    let (hook, branch) = (enforce.find("crate::capture::reader::forget();"), enforce.find("if on {"));
-    assert!(hook.is_some() && hook < branch, "forget runs whether Private mode went on or off, not inside `if on`");
-    let lock = include_str!("../session_lock.rs");
-    let engage = lock.split("pub fn engage").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("engage");
-    assert!(engage.contains("crate::capture::reader::forget();"), "locking ends the reader");
+fn private_mode_ends_the_reader_whichever_way_it_goes() {
+    let enforce = body(include_str!("../private_mode.rs"), "pub fn enforce");
+    assert!(at_top_level(enforce).is_some(), "forget runs whether Private mode went on or off: at the top of `enforce`, not inside an `if`");
+}
+
+#[test]
+fn the_lock_ends_the_reader_before_it_can_return_early() {
+    let engage = body(include_str!("../session_lock.rs"), "pub fn engage");
+    let hook = at_top_level(engage).expect("locking ends the reader, at the top of `engage`");
+    let early = engage.lines().position(|line| line.contains("RUNNING.swap(")).expect("the early return");
+    assert!(hook < early, "a second lock, while a client runs, ends the reader too");
+}
+
+#[test]
+fn the_shells_own_lock_screen_is_noted_when_it_goes_up_and_when_it_goes_away() {
+    let callbacks = include_str!("../wire/callbacks.rs");
+    let up = &callbacks[callbacks.find("ui.on_lock_screen(").expect("the lock callback")..];
+    let up = up.split("\n    });\n").next().unwrap_or(up);
+    assert!(up.contains("crate::session_lock::screen_up();"), "the lock screen going up is noted");
+    assert!(body(callbacks, "\nfn unlocked(").contains("crate::session_lock::screen_down();"), "and going away");
+}
+
+#[test]
+fn the_minds_the_shell_lists_pass_through_the_note_of_who_is_attached() {
+    let publish = body(include_str!("../wire/harness.rs"), "\nfn publish(");
+    assert!(publish.contains("crate::capture::reader_minds::noted(host.list())"));
+}
+
+/// The lock, or Private mode, comes after the reader started and before its request is sent.
+#[test]
+fn a_forget_after_the_reader_started_ends_it_before_it_is_asked() {
+    let keeper = Keeper::default();
+    let epoch = keeper.epoch();
+    let asked = std::cell::Cell::new(false);
+    let command = || {
+        keeper.forget();
+        stand_in(ANSWERS)()
+    };
+    let err = keeper.ask_then(command, &look(), SOON, epoch, || asked.set(true)).unwrap_err();
+    assert!(err.contains("nothing was read"), "{err}");
+    assert!(!asked.get(), "the reader was not even asked what was on screen");
+    assert!(held(&keeper.kept).is_none() && held(&keeper.child).is_none(), "no reader was left");
+}
+
+/// What a reader says on its output is read whole and bounded.
+#[test]
+fn an_answer_line_longer_than_the_bound_is_dropped_and_the_answer_after_it_is_taken() {
+    let keeper = Keeper::default();
+    let junk = concat!("while read line; do ", take_id!(), r#" head -c 5000000 /dev/zero | tr '\0' x; echo; echo "{\"id\": $id, \"lines\": [], \"pid\": $$}"; done"#);
+    let answer = ask(&keeper, stand_in(junk), SOON).expect("the answer after the long line");
+    assert_eq!(answer["lines"], serde_json::json!([]));
+    keeper.forget();
+}
+
+#[test]
+fn a_line_past_the_bound_never_reaches_a_read() {
+    let (tx, rx) = waiting();
+    let long = "x".repeat(MOST_ANSWER + 1);
+    forward(std::io::Cursor::new(format!("{long}\nafter\n")), &tx);
+    drop(tx);
+    assert_eq!(rx.iter().collect::<Vec<_>>(), ["after"]);
+}
+
+/// A reader that talks without being asked cannot grow the shell: a few lines wait, and the
+/// rest wait in the reader's own pipe until a read takes them.
+#[test]
+fn what_nobody_takes_is_not_held_beyond_a_few_lines() {
+    let (tx, rx) = waiting();
+    let talking = std::thread::spawn(move || forward(std::io::Cursor::new("stray\n".repeat(1_000)), &tx));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!talking.is_finished(), "the rest is not taken in while nobody takes what is waiting");
+    assert_eq!(rx.try_iter().count(), WAITING_LINES);
+    // Taking them lets the rest through, and every one arrives.
+    let rest = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(2)).ok()).count();
+    assert_eq!(rest, 1_000 - WAITING_LINES);
+    assert!(talking.join().is_ok());
+}
+
+/// A reader that will not die (stuck in the kernel) must not hold up `forget`, which takes the
+/// same lock to signal it.
+#[test]
+fn ending_a_reader_that_will_not_die_neither_blocks_forget_nor_waits_for_ever() {
+    let started = start(stand_in("exec sleep 60")()).expect("a reader");
+    let child = Arc::clone(&started.child);
+    let ending = std::thread::spawn(move || {
+        let began = Instant::now();
+        // The signal is lost: the reader is as good as stuck.
+        end_with(started, |_| {});
+        began.elapsed()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let asked = Instant::now();
+    let _ = held(&child).kill();
+    assert!(asked.elapsed() < Duration::from_millis(100), "forget waited for the end to finish");
+    assert!(ending.join().is_ok());
+
+    // And with nothing to stop the wait but its own bound: it ends, and the reader is left to
+    // whoever collects it.
+    let started = start(stand_in("exec sleep 60")()).expect("a reader");
+    let child = Arc::clone(&started.child);
+    let began = Instant::now();
+    end_with(started, |_| {});
+    assert!(began.elapsed() < COLLECT_PAUSE * COLLECT_POLLS * 3, "the wait is bounded");
+    let _ = held(&child).kill();
+    let _ = held(&child).wait();
+}
+
+/// A reader reused for this read, that stops long after the request came, crashed on it: it
+/// is not asked the same again.
+#[test]
+fn a_reader_that_stops_long_after_the_request_is_not_tried_again() {
+    let keeper = Keeper::default();
+    let one_then_late = concat!("read line; ", take_id!(), r#" echo "{\"id\": $id, \"lines\": [], \"pid\": $$}"; read line; sleep 1.5; exit 0"#);
+    ask(&keeper, stand_in(one_then_late), SOON).expect("an answer");
+    let err = ask(&keeper, || unreachable!("a read that crashed its reader is not retried"), SOON).unwrap_err();
+    assert!(err.contains("stopped before it answered"), "{err}");
+    assert!(held(&keeper.kept).is_none());
 }

@@ -98,7 +98,7 @@ fn run() -> Result<Option<serde_json::Value>, String> {
             let rgb = image::open(&image).map_err(|e| format!("cannot read {}: {e}", image.display()))?.into_rgb8();
             let (width, height) = rgb.dimensions();
             // One look with a memory nothing is in: every line is read.
-            let mut reading = reading::look(&reader, &mut memory::Memory::default(), "", rgb.as_raw(), width, height)?;
+            let mut reading = reading::look(&reader, &mut memory::Memory::default(), "", true, rgb.as_raw(), width, height)?;
             // As it always was: from the start of the process, the models' loading included.
             reading.seconds = started.elapsed().as_secs_f64();
             Ok(Some(reading.to_json(max_lines)))

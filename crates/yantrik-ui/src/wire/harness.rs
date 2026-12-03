@@ -520,7 +520,7 @@ fn hand_over(host: &Host, chosen: &str, default_proven: bool) -> Option<Handover
 
 /// Put the current list of minds in front of the person.
 fn publish(ui: &App, host: &Host) {
-    let entries = host.list();
+    let entries = crate::capture::reader_minds::noted(host.list());
     let active = host.active_id();
 
     let rows: Vec<HarnessData> = entries

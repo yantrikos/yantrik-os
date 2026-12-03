@@ -1,0 +1,117 @@
+//! The reader's memory does not outlive the Minds it was kept for (#1256).
+//!
+//! Its memory is kept per caller, under the caller's name (`reader_space`): `mind:<name>`,
+//! `agent:<id>`, `companion`. A Mind that is attached under a name a detached Mind had used a
+//! moment before would start in that Mind's space, and could learn from the cost of a read what
+//! the other had read. So when the Minds the shell has attached change, or the one answering
+//! for the companion does, the reader is ended and with it everything it remembers.
+//!
+//! Nothing new watches for this. The shell lists its Minds every couple of seconds for the
+//! picker (`wire::harness::publish`); that list passes through [`noted`] on its way.
+
+use std::sync::Mutex;
+
+use yantrik_harness::Entry;
+
+use super::reader::{self, Keeper};
+
+/// Which Minds are attached, by id and name, and which answers: what a name in the memory can
+/// have stood for. Not what they say about themselves (their detail line changes with the
+/// model).
+type Roster = Vec<(String, String, bool)>;
+
+/// The roster as the last list left it.
+struct Minds {
+    last: Mutex<Option<Roster>>,
+}
+
+static MINDS: Minds = Minds {
+    last: Mutex::new(None),
+};
+
+impl Minds {
+    /// Take note of the roster now. When it is not the one before (the first is only taken
+    /// down: nothing was kept for a roster nobody had seen), `keeper` forgets.
+    fn note(&self, now: &[Entry], keeper: &Keeper) {
+        let mut now: Roster = now
+            .iter()
+            .map(|e| (e.id.clone(), e.name.clone(), e.active))
+            .collect();
+        now.sort();
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref().is_some_and(|before| *before != now) {
+            keeper.forget();
+        }
+        *last = Some(now);
+    }
+}
+
+/// The Minds the shell lists, passed through: the reader forgets if they are not the ones it
+/// last saw.
+pub fn noted(entries: Vec<Entry>) -> Vec<Entry> {
+    MINDS.note(&entries, reader::keeper());
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mind(id: &str, name: &str, active: bool) -> Entry {
+        Entry {
+            id: id.into(),
+            name: name.into(),
+            detail: None,
+            builtin: false,
+            active,
+            capabilities: Default::default(),
+            pid: None,
+            shared: false,
+            takes_turns: true,
+            says_id: id.into(),
+        }
+    }
+
+    fn roster(active: &str) -> Vec<Entry> {
+        vec![
+            mind("companion", "Yantrik Mind", active == "companion"),
+            mind("hermes", "Hermes Agent", active == "hermes"),
+        ]
+    }
+
+    #[test]
+    fn the_reader_forgets_when_the_minds_change_and_not_when_they_do_not() {
+        let (minds, keeper) = (
+            Minds {
+                last: Mutex::new(None),
+            },
+            Keeper::default(),
+        );
+        minds.note(&roster("companion"), &keeper);
+        assert_eq!(keeper.epoch(), 0, "the first list is only taken down");
+        minds.note(&roster("companion"), &keeper);
+        let mut again = roster("companion");
+        again[0].detail = Some("a model, said another way".into());
+        again.reverse();
+        minds.note(&again, &keeper);
+        assert_eq!(
+            keeper.epoch(),
+            0,
+            "the same Minds, in another order, saying another thing about themselves"
+        );
+
+        minds.note(&roster("hermes"), &keeper);
+        assert_eq!(keeper.epoch(), 1, "another Mind answers for the companion");
+        minds.note(&roster("hermes")[..1], &keeper);
+        assert_eq!(keeper.epoch(), 2, "one is detached");
+        let mut renamed = roster("hermes");
+        renamed.truncate(1);
+        renamed.push(mind("hermes", "Another Name", false));
+        minds.note(&renamed, &keeper);
+        assert_eq!(
+            keeper.epoch(),
+            3,
+            "one attached under a name a detached one had"
+        );
+    }
+}

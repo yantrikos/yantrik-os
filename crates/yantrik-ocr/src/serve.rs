@@ -9,6 +9,8 @@
 //! ```text
 //! {"id": 7, "image": "/run/user/1000/yantrik-read-1.ppm", "space": "desktop", "max_lines": 300}
 //! → {"id":7,"width":1280,"height":800,"seconds":0.4,"lines":[…],"clipped":false,"cost":{…}}
+//! {"id": 9, "image": "/run/user/1000/yantrik-read-2.ppm", "remember": false}
+//! → a look that neither uses nor adds to the memory (a caller with no name of its own)
 //! {"id": 8, "forget": true}
 //! → {"id":8,"forgot":true}
 //! ```
@@ -46,7 +48,7 @@ const UNNAMED: &str = "";
 /// One line of input, understood.
 #[derive(Debug, PartialEq)]
 pub enum Request {
-    Look { image: PathBuf, space: String, max_lines: usize },
+    Look { image: PathBuf, space: String, max_lines: usize, remember: bool },
     /// Drop everything remembered, without ending the reader. The shell ends the process
     /// instead; this is for tools and the bench, which want a cold memory and warm models.
     Forget,
@@ -78,6 +80,8 @@ fn understand(json: &serde_json::Value) -> Result<Request, String> {
         image: PathBuf::from(image),
         space: json["space"].as_str().unwrap_or(UNNAMED).to_string(),
         max_lines: json["max_lines"].as_u64().map_or(usize::MAX, |n| n as usize),
+        // Remembering is the default; only an explicit `false` turns it off.
+        remember: json["remember"] != false,
     })
 }
 
@@ -87,10 +91,10 @@ fn answer(reader: &Reader, memory: &mut Memory, request: Request) -> Result<serd
             memory.forget();
             Ok(serde_json::json!({ "forgot": true }))
         }
-        Request::Look { image, space, max_lines } => {
+        Request::Look { image, space, max_lines, remember } => {
             let rgb = image::open(&image).map_err(|e| format!("cannot read {}: {e}", image.display()))?.into_rgb8();
             let (width, height) = rgb.dimensions();
-            reading::look(reader, memory, &space, rgb.as_raw(), width, height).map(|reading| reading.to_json(max_lines))
+            reading::look(reader, memory, &space, remember, rgb.as_raw(), width, height).map(|reading| reading.to_json(max_lines))
         }
     }
 }
@@ -159,9 +163,11 @@ mod tests {
     #[test]
     fn a_look_names_its_image_and_may_name_its_display_and_a_limit() {
         let look = request(r#"{"image": "/run/user/1000/yantrik-read-1.ppm", "space": "desktop", "max_lines": 300}"#);
-        assert_eq!(look, Ok(Request::Look { image: "/run/user/1000/yantrik-read-1.ppm".into(), space: "desktop".into(), max_lines: 300 }));
+        assert_eq!(look, Ok(Request::Look { image: "/run/user/1000/yantrik-read-1.ppm".into(), space: "desktop".into(), max_lines: 300, remember: true }));
         let bare = request(r#"{"image": "/tmp/x.png"}"#);
-        assert_eq!(bare, Ok(Request::Look { image: "/tmp/x.png".into(), space: String::new(), max_lines: usize::MAX }));
+        assert_eq!(bare, Ok(Request::Look { image: "/tmp/x.png".into(), space: String::new(), max_lines: usize::MAX, remember: true }));
+        let none = request(r#"{"image": "/tmp/x.png", "remember": false}"#);
+        assert_eq!(none, Ok(Request::Look { image: "/tmp/x.png".into(), space: String::new(), max_lines: usize::MAX, remember: false }));
     }
 
     #[test]
@@ -231,6 +237,28 @@ mod tests {
             }, |_| Ok(serde_json::json!({})));
         });
         assert!(hear.recv_timeout(Duration::from_secs(5)).is_ok(), "nothing asked for 300 ms: it leaves");
+        drop(keep_open);
+        assert!(serving.join().is_ok());
+    }
+
+    /// A look that takes longer than the idle time is not a reason to leave in the middle of it.
+    #[test]
+    fn a_reader_does_not_leave_while_it_is_answering() {
+        let (keep_open, input) = mpsc::channel();
+        let (left, hear) = mpsc::channel();
+        let serving = std::thread::spawn(move || {
+            run(std::io::BufReader::new(Open(input)), std::io::sink(), Duration::from_millis(300), move || {
+                let _ = left.send(());
+            }, |_| {
+                std::thread::sleep(Duration::from_millis(1200));
+                Ok(serde_json::json!({}))
+            });
+        });
+        for byte in b"{\"forget\": true}\n" {
+            assert!(keep_open.send(*byte).is_ok());
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(hear.try_recv().is_err(), "left in the middle of a look");
         drop(keep_open);
         assert!(serving.join().is_ok());
     }

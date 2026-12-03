@@ -34,13 +34,14 @@
 //! time) whether another Mind's app showed exactly that line earlier. So the memory is kept
 //! per caller, and the caller is the one the shell resolved on the dispatch thread, before the
 //! read is handed off. What it still leaks: the same caller can learn what *it* had read
-//! before, which it was told then. A Mind and the person never share one, and an agent whose
-//! token was not believed, or a Mind with no name, has a space of its own that no named
-//! caller shares.
+//! before, which it was told then. A Mind and the person never share one. An agent whose token
+//! was not believed, or a Mind with no name, cannot be told from another such caller, so it has
+//! no memory at all: its reads are sent with `"remember": false`, and the reader neither
+//! answers them from what it holds nor keeps what they saw.
 //!
-//! The shell's state rule already refuses every act while the desktop is locked, so neither can
-//! read a locked screen (the lock screen itself, captured, says only the time and whose it is —
-//! but "nothing is read while locked" is the rule worth being able to state).
+//! The shell's state rule already refuses every act while the shell's lock screen is up, so
+//! neither can read a locked screen; the reads check it themselves too (`refuse_while_closed`),
+//! because a lock that comes while a read waits must still stop it.
 //!
 //! labwc 0.8 tells no client where a window is, and grim 1.4 captures an output or a rectangle,
 //! not a window. So a reading is of the whole display (or a rectangle of it), overlapping
@@ -137,20 +138,32 @@ fn ocr_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/opt/yantrik/bin/yantrik-ocr"))
 }
 
-/// Who is calling, as the memory's key. Read on the dispatch thread: nowhere else has the
-/// caller in scope.
-fn caller_now() -> String {
-    use crate::mind_view::{requester_now, Requester};
-    if let Some(who) = crate::mind_identity::identity_now() {
-        return who.key();
+/// Who is calling, as the memory's key, and whether the reader may remember for them at all:
+/// only a caller the shell can name has a memory of its own. Read on the dispatch thread:
+/// nowhere else has the caller in scope.
+fn caller_now() -> (String, bool) {
+    caller_of(crate::mind_identity::identity_now(), crate::mind_view::requester_now)
+}
+
+fn caller_of(identity: Option<crate::mind_identity::Identity>, requester: impl FnOnce() -> crate::mind_view::Requester) -> (String, bool) {
+    use crate::mind_view::Requester;
+    if let Some(who) = identity {
+        return (who.key(), true);
     }
-    match requester_now() {
-        Requester::Person => "person".to_string(),
-        Requester::Mind(_) => "unnamed-mind".to_string(),
+    match requester() {
+        Requester::Person => ("person".to_string(), true),
+        // Not told apart from any other Mind the shell cannot name: it shares nothing, so it
+        // keeps nothing.
+        Requester::Mind(_) => ("unnamed-mind".to_string(), false),
     }
 }
 
-/// Nothing is read for a person who is private or whose screen is locked, and no answer is
+/// What the reader is sent for one look.
+fn look_request(image: &std::path::Path, space: &str, remember: bool) -> serde_json::Value {
+    serde_json::json!({ "image": image.to_string_lossy(), "space": space, "max_lines": MAX_LINES, "remember": remember })
+}
+
+/// Nothing is read while Private mode is on or the shell's lock screen is up, and no answer is
 /// let out after either began.
 fn refuse_while_closed() -> Result<(), String> {
     if crate::private_mode::is_on() {
@@ -164,7 +177,7 @@ fn refuse_while_closed() -> Result<(), String> {
 
 /// Capture `display` (or a rectangle of it) and read its text, into `space` of the reader's
 /// memory. `epoch` is the reader's, as it was when the read was asked for. Blocking: seconds.
-fn read(display: Display, region: Option<String>, space: String, epoch: u64) -> Result<serde_json::Value, String> {
+fn read(display: Display, region: Option<String>, space: String, remember: bool, epoch: u64) -> Result<serde_json::Value, String> {
     let _turn = Turn::take()?;
     refuse_while_closed()?;
     let bin = ocr_bin();
@@ -183,7 +196,7 @@ fn read(display: Display, region: Option<String>, space: String, epoch: u64) -> 
     grab::grab(display, region.as_deref(), grab::Format::Ppm, false, &capture.0)?;
 
     // The space is the display and the caller: one never remembers for another.
-    let request = serde_json::json!({ "image": capture.0.to_string_lossy(), "space": space, "max_lines": MAX_LINES });
+    let request = look_request(&capture.0, &space, remember);
     let mut read = reader::ask(&bin, &request, READ_LIMIT, epoch)?;
     refuse_while_closed()?;
     let lines = read["lines"].as_array().cloned().unwrap_or_default();
@@ -218,9 +231,10 @@ fn answer(display: Display, args: &serde_json::Value) -> Result<serde_json::Valu
     // Both are taken here, on the dispatch thread, before the read is handed off: the caller is
     // in scope only here, and a lock or Private mode that comes while the read waits for a
     // worker, or for `grim`, must still end it.
-    let space = space(display.name(), &caller_now());
+    let (who, remember) = caller_now();
+    let space = space(display.name(), &who);
     let epoch = reader::epoch();
-    let work = move || read(display, region, space, epoch);
+    let work = move || read(display, region, space, remember, epoch);
     control::answer_later(work)
         .map(|()| serde_json::json!({ "answering": "off the UI thread" }))
         .or_else(|work| work())
@@ -298,6 +312,32 @@ mod tests {
         for taken in ["caller_now()", "reader::epoch()"] {
             assert!(body.find(taken).is_some_and(|at| at < handed_off), "{taken} must come before answer_later");
         }
+    }
+
+    #[test]
+    fn a_caller_the_shell_cannot_name_has_no_memory() {
+        use crate::mind_identity::Identity;
+        use crate::mind_view::Requester;
+        let unnamed = caller_of(None, || Requester::Mind("a mind".into()));
+        assert!(!unnamed.1, "an unbelieved token, or a mind with no name, remembers nothing");
+        let sent = look_request(std::path::Path::new("/x.ppm"), "mind_view/unnamed-mind", unnamed.1);
+        assert_eq!(sent["remember"], false);
+        for named in [caller_of(Some(Identity::Mind("Hermes".into())), || unreachable!("named")), caller_of(Some(Identity::Agent("a1".into())), || unreachable!("named")), caller_of(Some(Identity::Companion), || unreachable!("named")), caller_of(None, || Requester::Person)] {
+            assert!(named.1, "{}", named.0);
+            assert_eq!(look_request(std::path::Path::new("/x.ppm"), &named.0, named.1)["remember"], true);
+        }
+    }
+
+    /// Both checks are in the read: before anything is captured, and again once the reader has
+    /// answered, so a lock or Private mode that came during the read lets nothing out.
+    #[test]
+    fn a_read_checks_for_the_lock_and_private_mode_before_and_after_the_reader() {
+        let source = include_str!("control_screen.rs");
+        let body = source.split("fn read(display").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("read");
+        let (grab, ask) = (body.find("grab::grab(").expect("grab"), body.find("reader::ask(").expect("ask"));
+        let checks: Vec<_> = body.match_indices("refuse_while_closed()?;").map(|(at, _)| at).collect();
+        assert_eq!(checks.len(), 2, "{checks:?}");
+        assert!(checks[0] < grab && grab < ask && ask < checks[1], "once before the capture, once after the answer");
     }
 
     #[test]

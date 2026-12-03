@@ -22,18 +22,21 @@
 //! - **Not mute.** What the reader says on its standard error is logged line by line (bounded,
 //!   `reader_log`), and the last line is part of the error when it stops. What it reads off the
 //!   screen is never logged.
+//! - **Not let loose on the shell's memory either.** What it says on its standard output is read
+//!   a whole line at a time, up to a bound (a longer line is dropped), and no more than a few
+//!   lines wait for a read to take them: past that the reader waits, in its pipe.
 //! - **Not confused.** Each request carries an id and an answer is taken only with that id, so
 //!   a stray line on its output is never the answer to the next read.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use super::reader_log::each_line;
+use super::reader_log::{each_line, each_whole_line};
 
 /// Address space the reader may take. It needs a few hundred MB for a desktop; this is the
 /// ceiling that keeps a pathological image from taking the session with it.
@@ -42,6 +45,24 @@ const READER_MEMORY: u64 = 3 << 30;
 /// How long the reader stays without being asked, in seconds. It is told this, and keeps to it
 /// itself: the shell does not have to be alive to end it.
 const IDLE_SECS: &str = "120";
+
+/// The longest line the reader may answer with. An answer is one line of at most a few hundred
+/// lines of text; this is far above that, and a line past it is dropped, not held.
+const MOST_ANSWER: usize = 4 << 20;
+
+/// Lines of its output waiting for a read to take them. When they are not taken (nobody is
+/// reading between reads) the reader's output backs up in its pipe, and it waits.
+const WAITING_LINES: usize = 8;
+
+/// A reader that stops this soon after it was sent a request was most likely leaving as the
+/// request came (its idle time ran out). One that stops later has crashed on this request, and
+/// would again.
+const LEFT_AS_ASKED: Duration = Duration::from_secs(1);
+
+/// How many times, and how far apart, an ended reader is looked at before it is left to
+/// [`listen`] to collect.
+const COLLECT_POLLS: u32 = 300;
+const COLLECT_PAUSE: Duration = Duration::from_millis(10);
 
 /// One running reader.
 struct Kept {
@@ -104,7 +125,7 @@ fn start(mut cmd: Command) -> Result<Kept, String> {
         return Err("the text reader started with nothing to talk to it through".into());
     };
     let child = Arc::new(Mutex::new(child));
-    let (tx, answers) = mpsc::channel();
+    let (tx, answers) = waiting();
     // Ends when the reader's output closes, which is when the reader has gone. Then it collects
     // the reader, so one that left by itself is not a zombie until the next read.
     let reaped = Arc::clone(&child);
@@ -122,19 +143,25 @@ fn start(mut cmd: Command) -> Result<Kept, String> {
     Ok(Kept { child, requests, answers, said, said_all })
 }
 
-fn listen(out: std::process::ChildStdout, tx: &Sender<String>, child: &Mutex<Child>) {
-    for line in BufReader::new(out).lines() {
-        let Ok(line) = line else { break };
-        if tx.send(line).is_err() {
-            break;
-        }
-    }
+fn listen(out: std::process::ChildStdout, tx: &SyncSender<String>, child: &Mutex<Child>) {
+    forward(out, tx);
     for _ in 0..200 {
         if !matches!(held(child).try_wait(), Ok(None)) {
             return;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// The way its lines wait for a read: a few, and no more.
+fn waiting() -> (SyncSender<String>, Receiver<String>) {
+    mpsc::sync_channel(WAITING_LINES)
+}
+
+/// Pass the reader's output on, a line at a time, as fast as it is taken. Whole lines only, and
+/// bounded: a longer one is dropped whole.
+fn forward(out: impl Read, tx: &SyncSender<String>) {
+    each_whole_line(BufReader::new(out), MOST_ANSWER, |line| tx.send(line).is_ok());
 }
 
 fn log(err: std::process::ChildStderr, last: &Mutex<String>, done: &Sender<()>) {
@@ -147,10 +174,22 @@ fn log(err: std::process::ChildStderr, last: &Mutex<String>, done: &Sender<()>) 
 
 /// End a reader and collect it. Its memory of what was on screen goes with it.
 fn end(kept: Kept) -> String {
-    {
-        let mut child = held(&kept.child);
+    end_with(kept, |child| {
         let _ = child.kill();
-        let _ = child.wait();
+    })
+}
+
+/// [`end`], with the ending given. The signal goes under the child's lock; waiting for it to
+/// take effect does not, so [`Keeper::forget`], which takes the same lock, is not held up by
+/// a reader that will not die (one stuck in the kernel). Waiting is bounded: past it,
+/// [`listen`] collects the reader when its output closes.
+fn end_with(kept: Kept, kill: impl FnOnce(&mut Child)) -> String {
+    kill(&mut held(&kept.child));
+    for _ in 0..COLLECT_POLLS {
+        if !matches!(held(&kept.child).try_wait(), Ok(None)) {
+            break;
+        }
+        std::thread::sleep(COLLECT_PAUSE);
     }
     // It has said all it will once its end of the pipe is closed. A grandchild could hold that
     // open, so not for long.
@@ -160,7 +199,8 @@ fn end(kept: Kept) -> String {
 }
 
 /// Why a read failed, and whether a reader that was already running when it was asked is the
-/// likely reason (it left in the instant between the shell looking and the request arriving).
+/// likely reason (it left in the instant between the shell looking and the request arriving:
+/// it stopped within [`LEFT_AS_ASKED`] of the request).
 struct Failed {
     why: String,
     retry: bool,
@@ -242,7 +282,7 @@ impl Keeper {
         request["id"] = id.into();
         let sent = writeln!(reader.requests, "{request}").and_then(|()| reader.requests.flush());
         let answer = match sent {
-            Ok(()) => wait_for(reader, id, limit),
+            Ok(()) => wait_for(reader, id, limit, Instant::now()),
             Err(e) => Err((format!("the text reader would not take the request: {e}"), reused)),
         };
         let answer = match answer {
@@ -288,19 +328,26 @@ impl Keeper {
 }
 
 /// The answer with this `id`, from the reader's lines: anything else it said is dropped.
-fn wait_for(reader: &Kept, id: u64, limit: Duration) -> Result<serde_json::Value, (String, bool)> {
+/// `sent` is when the request was written. A reader that stops answers with whether it did so
+/// as the request came ([`LEFT_AS_ASKED`]), which is what makes another try worth it.
+fn wait_for(reader: &Kept, id: u64, limit: Duration, sent: Instant) -> Result<serde_json::Value, (String, bool)> {
     let deadline = Instant::now() + limit;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let line = reader.answers.recv_timeout(left).map_err(|why| match why {
             RecvTimeoutError::Timeout => (format!("the text reader did not finish in {} s", limit.as_secs()), false),
-            RecvTimeoutError::Disconnected => ("the text reader stopped before it answered".to_string(), true),
+            RecvTimeoutError::Disconnected => ("the text reader stopped before it answered".to_string(), sent.elapsed() < LEFT_AS_ASKED),
         })?;
         match serde_json::from_str::<serde_json::Value>(&line) {
             Ok(answer) if answer["id"].as_u64() == Some(id) => return Ok(answer),
             _ => {}
         }
     }
+}
+
+/// The desktop's reader itself, for what has to tell it to forget (`reader_minds`).
+pub fn keeper() -> &'static Keeper {
+    &READER
 }
 
 /// The epoch of the desktop's reader: take it when a read is asked for.
