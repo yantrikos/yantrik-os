@@ -16,7 +16,7 @@ export component AskWindowAlwaysList inherits VerticalLayout {
     if AskWindowAlwaysState.rows.length > 0 : Text {
         text: "Y Anywhere sends what it reads in these programs to your online model without asking:";
         color: Theme.text-secondary;
-        font-size: 12px;
+        font-size: Theme.fs-caption;
         wrap: word-wrap;
     }
     for row in AskWindowAlwaysState.rows : HorizontalLayout {
@@ -24,7 +24,7 @@ export component AskWindowAlwaysList inherits VerticalLayout {
         Text {
             text: row.app + " \u{b7} " + row.exe;
             color: Theme.text-primary;
-            font-size: 13px;
+            font-size: Theme.fs-caption;
             overflow: elide;
             vertical-alignment: center;
             horizontal-stretch: 1;
