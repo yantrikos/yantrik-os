@@ -26,7 +26,15 @@
 # new one up. It counts toward the loop limit like any other exit, which a person replacing
 # the binary five times in two minutes can live with.
 #
+# The session's end is the other half (#1504). systemd stops the session unit by sending SIGTERM to
+# everything in it at once, so the compositor and Chromium died together: Chromium lost its
+# display mid-write, never recorded a clean exit, and on the next first open said "Chromium didn't
+# shut down correctly. Restore pages?". yantrik-session now holds the compositor until `quit-apps`
+# has asked the person's browser to close (SIGTERM, which Chromium answers by saving and exiting)
+# and waited a grace period for it.
+#
 #   yantrik-shell [config]    the session's shell, supervised
+#   yantrik-shell quit-apps   ask the person's browser to close, and wait for it (the session's end)
 #   yantrik-shell selftest    offline checks against fake shells; no display needed
 set -u
 
@@ -50,6 +58,33 @@ display_gone() {
     *) sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$WAYLAND_DISPLAY" ;;
   esac
   [ ! -S "$sock" ]
+}
+
+# Programs that keep state a hard stop would lose, by process name (as `pgrep -x` reads it).
+QUIT_NAMES="${YANTRIK_QUIT_NAMES:-chromium}"
+QUIT_GRACE_SECS="${YANTRIK_QUIT_GRACE_SECS:-8}"
+
+# SIGTERM to this account's copies of those programs, then wait for them to go: up to the grace
+# period, in tenths of a second. Never SIGKILL: a browser that is still there at the end is left to
+# the session's own stop, which is no worse than before. Always returns 0.
+quit_apps() {
+  pids=""
+  for name in $QUIT_NAMES; do
+    pids="$pids $(pgrep -u "$(id -u)" -x "$name" 2>/dev/null)"
+  done
+  pids=$(echo $pids)
+  [ -n "$pids" ] || return 0
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  ticks=$((QUIT_GRACE_SECS * 10))
+  while [ "$ticks" -gt 0 ]; do
+    left=""
+    for p in $pids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+    [ -n "$left" ] || return 0
+    sleep 0.1
+    ticks=$((ticks - 1))
+  done
+  return 0
 }
 
 supervise() {
@@ -158,6 +193,54 @@ FAKE
   printf '143\n0\n' >"$root/codes"
   run 2 5; check "a shell killed on purpose comes back" 2 0 $?
 
+  # 5. The session's end: a program that saves on SIGTERM is asked, not killed, and waited for.
+  #    The fake takes a moment to "save", then writes its clean-exit mark and exits.
+  cat >"$root/browser" <<'FAKE'
+#!/bin/sh
+dir="$(dirname "$0")"
+trap 'sleep 1; echo clean >"$dir/exit-state"; exit 0' TERM
+echo up >"$dir/up"
+while :; do sleep 0.1; done
+FAKE
+  chmod +x "$root/browser"
+  ln -s "$root/browser" "$root/fakebrowser"
+  "$root/fakebrowser" &
+  bpid=$!
+  while [ ! -e "$root/up" ]; do sleep 0.05; done
+  YANTRIK_QUIT_NAMES=fakebrowser YANTRIK_QUIT_GRACE_SECS=5 sh "$0" quit-apps
+  if [ "$(cat "$root/exit-state" 2>/dev/null)" = clean ] && ! kill -0 "$bpid" 2>/dev/null; then
+    echo "  ok    quit-apps lets a browser finish saving and exit before it returns"
+  else
+    echo "  FAIL  quit-apps returned before the browser had exited cleanly"
+    fails=$((fails + 1))
+  fi
+  # Nothing of that name running: returns at once, status 0.
+  YANTRIK_QUIT_NAMES=no-such-program-here YANTRIK_QUIT_GRACE_SECS=5 sh "$0" quit-apps
+  if [ $? -eq 0 ]; then echo "  ok    quit-apps with no browser running is a no-op"
+  else echo "  FAIL  quit-apps failed with nothing to quit"; fails=$((fails + 1)); fi
+  # A program that ignores SIGTERM is waited for only the grace period, then left alone (no SIGKILL).
+  cat >"$root/stubborn" <<'FAKE'
+#!/bin/sh
+trap '' TERM
+echo up >"$(dirname "$0")/up2"
+while :; do sleep 0.1; done
+FAKE
+  chmod +x "$root/stubborn"
+  ln -s "$root/stubborn" "$root/fakestubborn"
+  "$root/fakestubborn" &
+  spid=$!
+  while [ ! -e "$root/up2" ]; do sleep 0.05; done
+  t0=$(date +%s)
+  YANTRIK_QUIT_NAMES=fakestubborn YANTRIK_QUIT_GRACE_SECS=1 sh "$0" quit-apps
+  t1=$(date +%s)
+  if [ $((t1 - t0)) -le 3 ] && kill -0 "$spid" 2>/dev/null; then
+    echo "  ok    quit-apps gives up after the grace period and never kills"
+  else
+    echo "  FAIL  quit-apps did not respect the grace period"
+    fails=$((fails + 1))
+  fi
+  kill -KILL "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+
   if [ "$fails" -eq 0 ]; then
     echo "all selftest checks passed"
     return 0
@@ -168,5 +251,6 @@ FAKE
 
 case "${1:-}" in
   selftest) selftest ;;
+  quit-apps) quit_apps ;;
   *) supervise "$@" ;;
 esac

@@ -476,6 +476,19 @@ sudo sh "$SCRIPT_DIR/stage-chromium-policy.sh" "$ROOTFS" "$SCRIPT_DIR/chromium-m
     || fail "stage-chromium-policy.sh failed — Chromium would call home on its own"
 ok "Installed Chromium's no-phone-home policy"
 
+# ── The browser opens as ours: no distribution bookmarks or first-run defaults (#1504) ──
+# Debian's chromium can carry its own first-run files (master_preferences / initial_preferences,
+# initial_bookmarks.html) that put the distribution's links in the bookmarks bar. We ship none of
+# them; the policy above says the same on every start, this removes the source. -f: most builds
+# have none of these, and that is the good case.
+for f in etc/chromium/master_preferences etc/chromium/initial_preferences etc/chromium/initial_bookmarks.html \
+         usr/lib/chromium/master_preferences usr/lib/chromium/initial_preferences usr/lib/chromium/initial_bookmarks.html \
+         usr/share/chromium/initial_bookmarks.html; do
+    if sudo test -e "$ROOTFS/$f"; then echo "   - removed distribution first-run file /$f"; fi
+    sudo rm -f "$ROOTFS/$f"
+done
+ok "No distribution bookmarks or first-run preferences in Chromium"
+
 # ── The installed boot menu's terminal is its ground, not black ──
 # Between Enter and the kernel GRUB shows its terminal window, which gfxterm fills black unless
 # told otherwise: a black rectangle over the menu for about 3 s (#820, the OVMF film). update-grub

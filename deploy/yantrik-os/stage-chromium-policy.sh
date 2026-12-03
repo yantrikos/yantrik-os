@@ -101,9 +101,22 @@ selftest() {
     python3 -I - "$here/chromium-managed-policy.json" <<'PY' || fail "the shipped policy has a key not checked against Chromium"
 import json, sys
 known = {"GenAILocalFoundationalModelSettings", "BackgroundModeEnabled", "MetricsReportingEnabled",
-         "UrlKeyedAnonymizedDataCollectionEnabled", "SyncDisabled"}
-extra = set(json.load(open(sys.argv[1]))) - known
-sys.exit("unchecked keys: %s" % sorted(extra) if extra else 0)
+         "UrlKeyedAnonymizedDataCollectionEnabled", "SyncDisabled",
+         # The browser looks like ours on first open (#1504).
+         "BookmarkBarEnabled", "ManagedBookmarks", "BrowserColorScheme", "BrowserThemeColor",
+         "NewTabPageLocation", "HomepageIsNewTabPage", "RestoreOnStartup",
+         "DefaultBrowserSettingEnabled", "PromotionalTabsEnabled"}
+want = {"BookmarkBarEnabled": False, "ManagedBookmarks": [], "BrowserColorScheme": "dark",
+        "HomepageIsNewTabPage": True, "RestoreOnStartup": 5}
+d = json.load(open(sys.argv[1]))
+extra = set(d) - known
+missing = [k for k, v in want.items() if k not in d or d[k] != v]
+for k in ("BrowserThemeColor", "NewTabPageLocation"):
+    if not isinstance(d.get(k), str) or not d[k]:
+        missing.append(k)
+if not str(d.get("NewTabPageLocation", "")).startswith("https://"):
+    missing.append("NewTabPageLocation(https)")
+sys.exit("unchecked keys: %s" % sorted(extra) if extra else ("missing or wrong: %s" % missing if missing else 0))
 PY
     # Folders that are not ours are refused, and nothing is written through them.
     mkdir -p "$t/l/etc/chromium/policies" "$t/l/elsewhere"

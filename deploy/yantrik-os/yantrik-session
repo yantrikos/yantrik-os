@@ -139,5 +139,25 @@ else
   # never a mystery: before the exec below, stderr is the unit's, so this line is in the journal.
   echo "yantrik-session: setpriv is missing or refused; the desktop starts with the capabilities it was given (#548)" >&2
 fi
+# The compositor is not exec'd: systemd stops this unit with SIGTERM to the whole cgroup at once, and
+# a Chromium whose display vanishes under it exits unclean and greets the next first open with
+# "Restore pages?" (#1504). The unit sends SIGTERM to this script alone (KillMode=mixed); it asks the
+# browser to close and waits (yantrik-shell quit-apps), and only then stops the compositor.
 # shellcheck disable=SC2086  # CONF is a flag and its value, or nothing; CAPS is a command and flags, or nothing
-exec $CAPS labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml'   >>"$LOG" 2>&1
+$CAPS labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml'   >>"$LOG" 2>&1 &
+LABWC=$!
+stopping=0
+end_session() {
+  stopping=1
+  /opt/yantrik/bin/yantrik-shell quit-apps >>"$LOG" 2>&1 || true
+  kill -TERM "$LABWC" 2>/dev/null || true
+}
+trap end_session TERM INT HUP
+# `wait` returns early when a trapped signal arrives; wait again until the compositor itself is gone.
+while :; do
+  wait "$LABWC"
+  status=$?
+  kill -0 "$LABWC" 2>/dev/null || break
+done
+[ "$stopping" = 1 ] && exit 0
+exit "$status"
