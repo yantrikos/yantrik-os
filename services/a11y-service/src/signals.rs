@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use zbus::zvariant::{ObjectPath, Value};
 
+use crate::barrier::{self, Barrier, Catching};
 use crate::limits;
 use crate::screen::Key;
 
@@ -74,6 +75,9 @@ pub struct Tally {
     /// Window signals the reader has queued that the watcher has not yet acted on: learned,
     /// kept for asking again, or dropped. While any is outstanding the model is not whole.
     pub unlearned: AtomicU64,
+    /// The reader is behind the bus: what it has not yet read is counted nowhere. Set by the
+    /// reader, cleared only when it yields the barrier's return (`barrier`).
+    pub behind: AtomicBool,
 }
 
 /// The application root, and the registry's own root, live at this path on every connection.
@@ -201,11 +205,35 @@ pub fn parse(message: &zbus::Message) -> Option<Raw> {
     }
 }
 
+/// Waits for the next message, and says whether it was already there.
+struct Timed(zbus::blocking::MessageIterator);
+
+impl Iterator for Timed {
+    type Item = (zbus::Result<zbus::Message>, bool);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let from = std::time::Instant::now();
+        let message = self.0.next()?;
+        Some((message, from.elapsed() < barrier::TIGHT))
+    }
+}
+
 /// Read the bus until it closes, handing each sorted signal to the watcher without ever waiting
 /// for it. Returning drops the sender, which is how the watcher learns the stream ended.
-pub fn read(messages: zbus::blocking::MessageIterator, raw: SyncSender<Raw>, tally: Arc<Tally>) {
-    for message in messages {
+pub fn read(messages: zbus::blocking::MessageIterator, connection: zbus::blocking::Connection, raw: SyncSender<Raw>, tally: Arc<Tally>) {
+    let Ok(barrier) = Barrier::start(connection) else { return };
+    drive(Timed(messages), &mut || barrier.ping(), raw, tally);
+}
+
+/// The loop of [`read`], with the clock and the barrier given.
+pub(crate) fn drive(messages: impl Iterator<Item = (zbus::Result<zbus::Message>, bool)>, ping: barrier::Ping<'_>, raw: SyncSender<Raw>, tally: Arc<Tally>) {
+    // A new connection starts from nothing: the listing that follows is the first look.
+    tally.behind.store(false, Ordering::SeqCst);
+    let mut catching = Catching::default();
+    for (message, tight) in messages {
         let Ok(message) = message else { break };
+        catching.read(tight, &tally, &mut *ping);
+        catching.yielded(&message, &tally, &mut *ping);
         let Some(sorted) = parse(&message) else { continue };
         // Counted before it is sent, so the watcher cannot act on it before it is counted.
         let window = sorted.is_window();
@@ -220,6 +248,7 @@ pub fn read(messages: zbus::blocking::MessageIterator, raw: SyncSender<Raw>, tal
                 }
                 tally.dropped.fetch_add(1, Ordering::Relaxed);
                 tally.overflowed.store(true, Ordering::Relaxed);
+                catching.dropped(&tally, &mut *ping);
             }
             Err(TrySendError::Disconnected(_)) => return,
         }

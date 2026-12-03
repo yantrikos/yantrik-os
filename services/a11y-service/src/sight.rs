@@ -122,10 +122,11 @@ impl Sight {
         Arc::clone(&self.meters.signals)
     }
 
-    /// Whether a window signal the reader has queued is not yet acted on. Whatever the model
-    /// says of being whole, it is not while one is (#1257 round 10, P3).
+    /// Whether a window signal the reader has queued is not yet acted on, or the reader is behind
+    /// the bus (#1257 rounds 10 and 12, P3).
+    /// Whatever the model says of being whole, it is not while either holds.
     fn window_signals_waiting(&self) -> bool {
-        self.meters.signals.unlearned.load(Ordering::SeqCst) > 0
+        self.meters.signals.unlearned.load(Ordering::SeqCst) > 0 || self.meters.signals.behind.load(Ordering::SeqCst)
     }
 
     /// The watcher has acted on one window signal.

@@ -50,6 +50,7 @@
 
 mod asking;
 mod atspi;
+mod barrier;
 mod budget;
 mod completeness;
 mod handles;
