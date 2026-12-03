@@ -3,7 +3,7 @@
 # it, and leave nothing running. The scratch instance has its own runtime directory, so it takes
 # no lock and no socket the desktop's own service uses.
 #
-# Put a11y-service, sight-bench.py and sight-demo-app.py in $SIGHT_BENCH_DIR (default
+# Put a11y-service, sight-bench.py, sight-gate.py, sight-hostile-peer.py and sight-demo-app.py in $SIGHT_BENCH_DIR (default
 # $XDG_RUNTIME_DIR/sight-demo, which only the caller can write to) first. The report is
 # $SIGHT_BENCH_DIR/report.json. Needs python3 with GTK 3 (python3-gi) and wlrctl, and a session
 # with the accessibility bus on.
@@ -24,6 +24,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$SESSION/bus
 
 BIN=${1:-a11y-service}
 OUT=${2:-report.json}
+MODE=${3:-}   # --gate: run the VM gate instead of the timing report (see README.md)
 # The scratch service reads Private mode from a home of its own, so the bench can turn it on and
 # off without touching the person's.
 SCRATCH_HOME=$D/home
@@ -42,6 +43,14 @@ trap cleanup EXIT
 for _ in $(seq 1 50); do [ -S "$RT/yantrik/a11y.sock" ] && break; sleep 0.1; done
 [ -S "$RT/yantrik/a11y.sock" ] || { echo "no socket"; cat "$D/service.log"; exit 1; }
 sleep 2
+
+if [ "$MODE" = "--gate" ]; then
+  XDG_RUNTIME_DIR=$SESSION WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} \
+    python3 "$D/sight-bench.py" --gate "$RT/yantrik/a11y.sock" "$D/sight-demo-app.py" "$SVC" 2> "$D/bench.err"
+  RC=$?
+  kill "$SVC" 2>/dev/null; wait "$SVC" 2>/dev/null
+  exit "$RC"
+fi
 
 XDG_RUNTIME_DIR=$SESSION WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} \
   python3 "$D/sight-bench.py" "$RT/yantrik/a11y.sock" "$D/sight-demo-app.py" "$SVC" > "$D/$OUT" 2> "$D/bench.err"

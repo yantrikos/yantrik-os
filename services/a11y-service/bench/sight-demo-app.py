@@ -45,13 +45,38 @@ class Demo(Gtk.Window):
             stamp("burst-end")
         return False
 
-    def keystrokes(self, left):
-        # One character per 90 ms, the way a person types.
+    def keystrokes(self, left, every=90):
+        # One character per `every` ms (90 by default), the way a person types.
         self.password.set_text(self.password.get_text() + "x")
         if left > 1:
-            GLib.timeout_add(90, self.keystrokes, left - 1)
+            GLib.timeout_add(every, self.keystrokes, left - 1, every)
         else:
             stamp("password-end")
+        return False
+
+    def typing(self, left, every):
+        # The same in the ordinary text field (the gate's typing checks).
+        self.entry.set_text(self.entry.get_text() + "x")
+        if left > 1:
+            GLib.timeout_add(every, self.typing, left - 1, every)
+        else:
+            stamp("typing-end")
+        return False
+
+    def churn(self, left):
+        # Open and close a dialog of the demo's own, `left` times, 25 ms apart.
+        if self.dialog is not None:
+            self.dialog.destroy()
+            self.dialog = None
+        else:
+            self.dialog = Gtk.MessageDialog(transient_for=self, modal=False, message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK, text="churn")
+            self.dialog.set_title("sight-demo: Churn")
+            self.dialog.show_all()
+            left -= 1
+        if left > 0 or self.dialog is not None:
+            GLib.timeout_add(25, self.churn, left)
+        else:
+            stamp("churn-end")
         return False
 
     def do(self, line):
@@ -64,7 +89,15 @@ class Demo(Gtk.Window):
             self.password.grab_focus()
         elif command == "type-password":
             stamp("password-start")
-            self.keystrokes(int(arg))
+            count, _, every = arg.partition(" ")
+            self.keystrokes(int(count), int(every or 90))
+        elif command == "type-text":
+            stamp("typing-start")
+            count, _, every = arg.partition(" ")
+            self.typing(int(count), int(every or 300))
+        elif command == "churn":
+            stamp("churn-start")
+            self.churn(int(arg))
         elif command == "title-long":
             stamp("title-long")
             self.set_title("sight-demo: " + "long " * 600)

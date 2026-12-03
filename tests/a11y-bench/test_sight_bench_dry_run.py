@@ -181,6 +181,22 @@ class Bench(unittest.TestCase):
         self.assertIn("refused", done.stdout, done.stderr)
         self.assertFalse(self.log.exists(), "and wlrctl was never run")
 
+    def test_the_gate_dry_run_lists_its_checks_and_runs_nothing(self):
+        """`--gate --dry-run` needs no service, bus or display, and starts no process."""
+        done = subprocess.run([sys.executable, str(BENCH), "--gate", "--dry-run"], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = done.stdout.splitlines()
+        for wanted in ("R3", "R6d", "P1", "H1r7", "H2", "M1", "H26", "DEP"):
+            self.assertTrue(any(l.startswith(f"CHECK {wanted} ") for l in lines), wanted)
+        self.assertEqual(lines[-1], "GATE DRY RUN (nothing was run)")
+        self.assertFalse(self.log.exists(), "wlrctl was never run")
+
+    def test_the_gate_refuses_to_run_without_the_scratch_privacy_file(self):
+        """It never reads or writes a person's own Private mode: no scratch file, no run."""
+        done = subprocess.run([sys.executable, str(BENCH), "--gate", str(self.sock), str(self.app), str(os.getpid())], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("SIGHT_PRIVACY_FILE", done.stderr + done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,10 @@
 usage: sight-bench.py <a11y.sock> <sight-demo-app.py> <service pid>
 Prints one JSON report on stdout.
 
+       sight-bench.py --gate [--dry-run] <a11y.sock> <sight-demo-app.py> <service pid>
+The VM gate (sight-gate.py): PASS, FAIL or SKIP per check, then GATE PASS or GATE FAIL, and a
+non-zero exit on any FAIL. `--gate --dry-run` lists the checks and needs no arguments.
+
 The bench acts on, names and records only the demo's own windows (`sight-demo: ...`, two of
 them, started by the demo process): it switches between them with `wlrctl` and never gives it a
 target that is not `title:sight-demo...`. Everything else on the screen, the person's windows
@@ -17,7 +21,19 @@ import sys
 import threading
 import time
 
-SOCK, APP, PID = sys.argv[1], sys.argv[2], int(sys.argv[3])
+FLAGS = [a for a in sys.argv[1:] if a.startswith("--")]
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+GATE = "--gate" in FLAGS
+if GATE and "--dry-run" in FLAGS:
+    # Lists the checks and runs none of them: no service, no bus, no display.
+    import importlib.util
+
+    _spec = importlib.util.spec_from_file_location("sight_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sight-gate.py"))
+    _gate = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_gate)
+    if __name__ == "__main__":
+        sys.exit(_gate.run_gate(None, True))
+SOCK, APP, PID = ARGS[0], ARGS[1], int(ARGS[2])
 # A dry run is against a stub service with no accessibility bus: it skips what needs one.
 DRY_RUN = bool(os.environ.get("SIGHT_BENCH_DRY_RUN"))
 TICK = os.sysconf("SC_CLK_TCK")
@@ -433,5 +449,15 @@ def main():
     print(json.dumps(report, indent=1))
 
 
+def gate():
+    import importlib.util
+    import types
+
+    spec = importlib.util.spec_from_file_location("sight_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sight-gate.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.run_gate(types.SimpleNamespace(**globals()), False)
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(gate()) if GATE else main()
