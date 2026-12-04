@@ -139,5 +139,52 @@ else
   # never a mystery: before the exec below, stderr is the unit's, so this line is in the journal.
   echo "yantrik-session: setpriv is missing or refused; the desktop starts with the capabilities it was given (#548)" >&2
 fi
+# The compositor is not exec'd: systemd stops this unit with SIGTERM to the whole cgroup at once, and
+# a Chromium whose display vanishes under it exits unclean and greets the next first open with
+# "Restore pages?" (#1504). The unit sends SIGTERM to this script alone (KillMode=mixed); it asks the
+# browser to close and waits (yantrik-shell quit-apps), and only then stops the compositor.
+#
+# session-tail begin (the selftest runs this section against a fake compositor)
+# The log is opened once, here: it is not reopened at the session's end through whatever is there then.
+exec 4>>"$LOG"
+# The trap comes first, so a TERM during start-up is a clean stop and not a kill of the script.
+LABWC=""
+stopping=0
+end_session() {
+  [ "$stopping" = 1 ] && return 0   # a second TERM changes nothing
+  stopping=1
+  /opt/yantrik/bin/yantrik-shell quit-apps >&4 2>&1 || true
+  # `|| true`: a compositor that is already gone makes this kill fail, and as the last command of an
+  # AND-list under set -e that would end the script with 1 and fire the fallback unit.
+  [ -n "$LABWC" ] && kill -TERM "$LABWC" 2>/dev/null || true
+  return 0
+}
+trap end_session TERM INT HUP
+# A `&` job in a non-interactive shell starts with SIGINT and SIGQUIT ignored and stdin on /dev/null, and
+# both survive exec into the whole desktop. Stdin goes back to what this script was given (fd 3), and
+# the two signals to their defaults.
+exec 3<&0
 # shellcheck disable=SC2086  # CONF is a flag and its value, or nothing; CAPS is a command and flags, or nothing
-exec $CAPS labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml'   >>"$LOG" 2>&1
+if [ "$stopping" != 1 ]; then
+  $CAPS env --default-signal=INT,QUIT labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml' <&3 3<&- >&4 2>&1 4>&- &
+  LABWC=$!
+  # A TERM that came between the check and the start.
+  [ "$stopping" = 1 ] && kill -TERM "$LABWC" 2>/dev/null || true
+fi
+status=0
+if [ -n "$LABWC" ]; then
+  # `wait` returns early (143) when a trapped signal arrives, and is a bare failing command under
+  # set -e; take its status instead of dying on it, and wait again until the compositor is gone.
+  while :; do
+    wait "$LABWC" || status=$?
+    kill -0 "$LABWC" 2>/dev/null || break
+  done
+fi
+# The unit is KillMode=mixed: after this script exits, systemd sends SIGKILL to what is left, with no
+# SIGTERM first. So on every way out (a stop, or the compositor ending by itself) the rest of the
+# session (the shell, its helpers, the person's other programs) is asked to stop here, and given a few
+# seconds (8 s for the browser + the compositor + 3 s stays inside TimeoutStopSec=20).
+/opt/yantrik/bin/yantrik-shell term-rest >&4 2>&1 || true
+[ "$stopping" != 1 ] || exit 0
+exit "$status"
+# session-tail end
