@@ -5623,7 +5623,11 @@ cmd_selftest() {
   chromium_try() { (PREFIX="$cp" SHARE_DIR="$cp/share" BIN_DIR="$cp/bin" ROOT_FILES="$cp/bin/yantrik-root-files.sha256" \
                     UPDATE_STATE_DIR="$cp/update-state" CHROMIUM_ROOT="$cr" ROOT_UID="$(id -u)" PATH="$cr/stub:$PATH"
                     sudo() { [ "$1" = -n ] && shift; [ "$1" = true ] && return 0; echo "$*" >> "$cp/sudo.log"
-                             if [ "$1" = sh ] && [ "$2" = -c ]; then shift; sh "$@"; elif [ "$1" = sh ] && { [ "$3" = "$cr" ] || [ "$3" = --live ]; }; then shift; sh "$@"; else return 1; fi; }
+                             if [ "$1" = sh ] && [ "$2" = -c ]; then shift; sh "$@"; elif [ "$1" = sh ] && [ "$3" = --live ]; then
+                               # never the real /: a --live call must carry the scratch root and the fake chroot
+                               [ -n "${YANTRIK_LIVE_ROOT:-}" ] && [ -n "${YANTRIK_CHROOT:-}" ] || { echo "REFUSED: --live without the scratch root" >> "$cp/sudo.log"; return 1; }
+                               shift; sh "$@"
+                             elif [ "$1" = sh ] && [ "$3" = "$cr" ]; then shift; sh "$@"; else return 1; fi; }
                     reconcile_chromium_policy 2>&1; reconcile_chromium_flags 2>&1; reconcile_chromium_firstrun 2>&1); }
   chromium_try >/dev/null
   is "reconcile puts the Chromium policy in place, and leaves a person's own alone" "yes|yes" \
@@ -5676,13 +5680,33 @@ exec "$@"
 FAKE
   chmod +x "$cp/chroot"
   mkdir -p "$cr/etc/chromium" "$cr/usr/lib/chromium"; printf 'dist\n' > "$cr/etc/chromium/master_preferences"
+  # the chromium package's conffile list, as dpkg-query would print it, for the file as the package ships it
+  printf '#!/bin/sh\ncat "%s/conffiles"\n' "$cr" > "$cr/stub/dpkg-query"; chmod +x "$cr/stub/dpkg-query"
+  printf ' /etc/chromium/master_preferences %s\n' "$(printf 'dist\n' | md5sum | cut -d' ' -f1)" > "$cr/conffiles"
   fout="$(YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try)"
   is "a first-run file on the machine is not there after reconcile" "no" "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)"
   is "  ... the person's own policy is still there" "yes" "$(grep -q HomepageLocation "$cr/etc/chromium/policies/managed/mine.json" && echo yes || echo no)"
+  # A person's own initial_preferences (not the package's content) is left alone, update after update.
+  printf 'mine\n' > "$cr/etc/chromium/initial_preferences"
+  YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try >/dev/null; YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try >/dev/null
+  is "a person's own initial_preferences survives two updates, and is not archived" "mine|0" \
+    "$(cat "$cr/etc/chromium/initial_preferences" 2>/dev/null)|$(find "$cr/etc/chromium" -name 'initial_preferences.yantrik-archived-*' | wc -l | tr -d ' ')"
+  rm -f "$cr/etc/chromium/initial_preferences"
+  # A changed script is not run: with the scratch root named, a script that DID run would take the file
+  # away, so this can fail. sudo.log shows no --live call at all.
   printf 'dist\n' > "$cr/etc/chromium/master_preferences"; printf '# x\n' >> "$cp/share/chromium/disable-chromium-firstrun.sh"
-  fout="$(YANTRIK_LIVE_ROOT="$cr" chromium_try)"
+  rm -f "$cp/sudo.log"
+  fout="$(YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try)"
   is "a first-run script that is not what the build shipped is not run" "yes" "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)"
-  cp "$here/disable-chromium-firstrun.sh" "$cp/share/chromium/disable-chromium-firstrun.sh"; rm -f "$cr/etc/chromium/master_preferences"
+  is "  ... and no --live call was made" "0" "$(grep -c -e '--live' "$cp/sudo.log" 2>/dev/null | tr -d ' ')"
+  cp "$here/disable-chromium-firstrun.sh" "$cp/share/chromium/disable-chromium-firstrun.sh"
+  # not root's alone: a script a group could write is refused even with the right content
+  chmod 0664 "$cp/share/chromium/disable-chromium-firstrun.sh"; rm -f "$cp/sudo.log"
+  fout="$(YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try)"
+  is "a first-run script a group could write is not run" "yes|0" \
+    "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)|$(grep -c -e '--live' "$cp/sudo.log" 2>/dev/null | tr -d ' ')"
+  t "  ... and the refusal is said" "refusing" "$fout"
+  chmod 0644 "$cp/share/chromium/disable-chromium-firstrun.sh"; rm -f "$cr/etc/chromium/master_preferences"
   rm -f "$cr/etc/chromium.d"; mv "$cr/etc/chromium.d.real" "$cr/etc/chromium.d"
   # No Chromium on the machine (no /etc/chromium, no chromium program): nothing is made.
   if ! command -v chromium >/dev/null 2>&1; then
