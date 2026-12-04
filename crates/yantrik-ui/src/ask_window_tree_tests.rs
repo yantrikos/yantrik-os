@@ -30,7 +30,7 @@ fn tree() -> Value {
 }
 
 /// A fake world, with a count of every call that touched a11y, the card or the store.
-struct World {
+pub(super) struct World {
     private_mode: bool,
     list: Vec<String>,
     uid: Option<u32>,
@@ -38,7 +38,7 @@ struct World {
     now: Result<Value, String>,
     describe: Result<Value, String>,
     model: Model,
-    always: Vec<String>,
+    always: Vec<(String, String)>,
     answer: Answer,
     a11y_calls: Cell<u32>,
     asked: Cell<u32>,
@@ -46,6 +46,8 @@ struct World {
     panic_on_a11y: bool,
     exe: String,
     root: Option<String>,
+    mnt: Option<String>,
+    own_mnt: Option<String>,
     /// What `windows` and `now` say from the second call on (the proof made again after the card).
     later_windows: Option<Value>,
     later_now: Option<Value>,
@@ -54,7 +56,7 @@ struct World {
     offered_always: Cell<Option<bool>>,
 }
 
-fn world() -> World {
+pub(super) fn world() -> World {
     World {
         private_mode: false,
         list: vec!["yantrik-vault".into(), "keepassxc".into()],
@@ -71,6 +73,8 @@ fn world() -> World {
         panic_on_a11y: false,
         exe: EXE.to_string(),
         root: Some("/".into()),
+        mnt: Some("mnt:[4026531832]".into()),
+        own_mnt: Some("mnt:[4026531832]".into()),
         later_windows: None,
         later_now: None,
         calls: (Cell::new(0), Cell::new(0)),
@@ -78,7 +82,7 @@ fn world() -> World {
     }
 }
 
-fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
+pub(super) fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
     let touch = || {
         assert!(!w.panic_on_a11y, "a11y was called before the never-read rules");
         w.a11y_calls.set(w.a11y_calls.get() + 1);
@@ -86,6 +90,7 @@ fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
     let uid_of = |_: i32| w.uid;
     let exe_of = |_: i32| Some(w.exe.clone());
     let root_of = |_: i32| w.root.clone();
+    let mnt_of = |_: i32| w.mnt.clone();
     let windows = || {
         touch();
         w.calls.0.set(w.calls.0.get() + 1);
@@ -104,7 +109,7 @@ fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
     };
     let describe = |_: &str| { touch(); w.describe.clone() };
     let model = || w.model.clone();
-    let always = |exe: &str| w.always.iter().any(|a| a == exe);
+    let always = |exe: &str, app: &str| w.always.iter().any(|(e, a)| e == exe && a == app);
     let ask = |_: &str, standing: bool| { w.asked.set(w.asked.get() + 1); w.offered_always.set(Some(standing)); w.answer };
     let remember = |exe: &str, app: &str| w.remembered.borrow_mut().push((exe.into(), app.into()));
     read_foreign(app, title, pid, &Env {
@@ -114,6 +119,8 @@ fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
         uid_of: &uid_of,
         exe_of: &exe_of,
         root_of: &root_of,
+        mnt_of: &mnt_of,
+        own_mnt: w.own_mnt.clone(),
         windows: &windows,
         now: &now,
         describe: &describe,
@@ -122,6 +129,11 @@ fn read(w: &World, app: &str, title: &str, pid: i32) -> Reading {
         ask: &ask,
         remember: &remember,
     })
+}
+
+/// Where an ordinary program of the person's own runs: this shell's root and mount namespace.
+pub(super) fn here() -> Place<'static> {
+    Place { root: Some("/"), mnt: Some("mnt:[4026531832]"), own_mnt: Some("mnt:[4026531832]") }
 }
 
 fn is_tree(r: &Reading) -> bool {
@@ -257,26 +269,33 @@ fn an_unanswered_card_answers_from_the_title_and_says_so() {
 }
 
 #[test]
-fn always_is_keyed_by_the_program_and_not_the_app_id() {
+fn always_is_keyed_by_the_pair_of_program_and_app_id() {
     let mut w = world();
     w.model = Model::Online("Groq".into());
     w.answer = Answer::Always;
     let r = read(&w, "notepad", "todo.txt", PID);
     assert_eq!(r.card(), "always");
     assert_eq!(*w.remembered.borrow(), vec![(EXE.to_string(), "notepad".to_string())]);
-    // Asked once; now the person's file has the program, and a renamed app id is still "always".
+    // Asked once; now the person's file has the pair, and the same program under the same id is "always".
     let mut again = world();
     again.model = Model::Online("Groq".into());
-    again.always = vec![EXE.to_string()];
+    again.always = vec![(EXE.to_string(), "notepad".to_string())];
     again.answer = Answer::Local;
-    let renamed = read(&again, "a-totally-different-id", "todo.txt", PID);
-    assert_eq!(renamed.card(), "always");
-    assert!(is_tree(&renamed));
+    let same = read(&again, "notepad", "todo.txt", PID);
+    assert_eq!(same.card(), "always");
+    assert!(is_tree(&same));
     assert_eq!(again.asked.get(), 0);
-    // The app id as a key does nothing: another program is asked.
+    // The same program under another app id is not covered (N3): it is asked.
+    let mut renamed = world();
+    renamed.model = Model::Online("Groq".into());
+    renamed.always = vec![(EXE.to_string(), "notepad".to_string())];
+    renamed.answer = Answer::Local;
+    assert_eq!(read(&renamed, "a-totally-different-id", "todo.txt", PID), Reading::TitleBecause(Why::KeptLocal));
+    assert_eq!(renamed.asked.get(), 1);
+    // The app id alone as a key does nothing: another program is asked.
     let mut other = world();
     other.model = Model::Online("Groq".into());
-    other.always = vec!["notepad".to_string()];
+    other.always = vec![("/usr/bin/other".to_string(), "notepad".to_string())];
     other.answer = Answer::Local;
     assert_eq!(read(&other, "notepad", "todo.txt", PID), Reading::TitleBecause(Why::KeptLocal));
 }
@@ -298,10 +317,10 @@ fn the_tree_is_fenced_and_bounded_like_a_surface() {
 fn only_a_title_only_window_with_no_surface_goes_on_to_the_tree() {
     let surface = Reading::Surface { surface: "calendar".into(), headline: "h".into(), state: "s".into() };
     let never = || panic!("no card for a window that is not read through its tree");
-    assert_eq!(after_surface(surface.clone(), "notepad", "t", 1, &never), surface);
-    assert_eq!(after_surface(Reading::Refused("pid"), "notepad", "t", 1, &never), Reading::Refused("pid"));
+    assert_eq!(after_surface(surface.clone(), "notepad", "t", 1, &never, &|_| true), surface);
+    assert_eq!(after_surface(Reading::Refused("pid"), "notepad", "t", 1, &never, &|_| true), Reading::Refused("pid"));
     // A Yantrik app whose describe failed stays the title: its window is not "foreign".
-    assert_eq!(after_surface(Reading::TitleOnly, "yantrik-calendar", "t", 1, &never), Reading::TitleOnly);
+    assert_eq!(after_surface(Reading::TitleOnly, "yantrik-calendar", "t", 1, &never, &|_| true), Reading::TitleOnly);
 }
 
 #[test]
@@ -342,18 +361,24 @@ fn the_always_list_is_the_persons_own_file_keyed_by_program() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ask-window-always.json");
-    assert!(!has_in(&path, EXE));
+    assert!(!has_in(&path, EXE, "Notes"));
+    add_in(&path, EXE, "Notes").unwrap();
     add_in(&path, EXE, "Notes").unwrap();
     add_in(&path, EXE, "Renamed").unwrap();
-    assert_eq!(load_in(&path).len(), 1, "one entry per program");
-    assert!(has_in(&path, EXE) && !has_in(&path, "Notes") && !has_in(&path, ""));
+    assert_eq!(load_in(&path).len(), 2, "one entry per pair of program and app id");
+    assert!(has_in(&path, EXE, "Notes") && has_in(&path, EXE, "Renamed"));
+    assert!(!has_in(&path, EXE, "Other") && !has_in(&path, "Notes", "Notes") && !has_in(&path, "", "Notes") && !has_in(&path, EXE, ""));
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     add_in(&path, "relative/path", "x").unwrap();
-    assert_eq!(load_in(&path).len(), 1, "only an absolute program path is a key");
-    remove_in(&path, EXE).unwrap();
-    assert!(!has_in(&path, EXE));
+    add_in(&path, "/usr/bin/x", "").unwrap();
+    assert_eq!(load_in(&path).len(), 2, "only an absolute program path with an app id is a key");
+    remove_in(&path, EXE, "Notes").unwrap();
+    assert!(!has_in(&path, EXE, "Notes") && has_in(&path, EXE, "Renamed"), "one pair, not every entry of the program");
+    // An old entry with no app id covers nothing.
+    std::fs::write(&path, r#"{"programs":[{"exe":"/usr/bin/notepad-thing","app":""},{"exe":"/usr/bin/notepad-thing"}]}"#).unwrap();
+    assert!(load_in(&path).is_empty());
     std::fs::write(&path, "not json").unwrap();
-    assert!(!has_in(&path, EXE), "a file that cannot be read says no one");
+    assert!(!has_in(&path, EXE, "Notes"), "a file that cannot be read says no one");
 }
 
 #[test]
@@ -430,14 +455,16 @@ fn always_is_neither_offered_nor_kept_for_a_runtime_or_a_launcher() {
         "/usr/bin/flatpak-spawn", "/tmp/.mount_x/AppRun", "/bin/sh", "/usr/bin/bash", "/usr/bin/env", "/usr/bin/dash",
         "/usr/bin/Python3", "/opt/app/electron", "/usr/bin/notepad (deleted)", "relative/notepad",
     ] {
-        assert!(!standing_ok(exe, Some("/")), "{exe}");
+        assert!(!standing_ok(exe, &here()), "{exe}");
     }
     for exe in ["/usr/bin/meld-real", "/usr/bin/notepad-thing", "/usr/bin/shotwell", "/usr/bin/environment-app", "/usr/bin/nodal"] {
-        assert!(standing_ok(exe, Some("/")), "{exe}");
+        assert!(standing_ok(exe, &here()), "{exe}");
     }
-    // Another mount namespace, or one that cannot be read.
-    assert!(!standing_ok("/usr/bin/notepad-thing", Some("/proc/1234/root")));
-    assert!(!standing_ok("/usr/bin/notepad-thing", None));
+    // A chroot, or a root that cannot be read.
+    let at = |root, mnt, own| Place { root, mnt, own_mnt: own };
+    let ns = Some("mnt:[4026531832]");
+    assert!(!standing_ok("/usr/bin/notepad-thing", &at(Some("/proc/1234/root"), ns, ns)));
+    assert!(!standing_ok("/usr/bin/notepad-thing", &at(None, ns, ns)));
 
     // In the flow: the card is told "Always" is not on offer, an "Always" answer keeps nothing, and
     // a stored entry for the runtime is not believed.
@@ -451,7 +478,7 @@ fn always_is_neither_offered_nor_kept_for_a_runtime_or_a_launcher() {
     let mut stored = world();
     stored.model = Model::Online("Groq".into());
     stored.exe = "/usr/bin/python3".into();
-    stored.always = vec!["/usr/bin/python3".into()];
+    stored.always = vec![("/usr/bin/python3".into(), "meld".into())];
     stored.answer = Answer::Local;
     assert_eq!(read(&stored, "meld", "todo.txt", PID), Reading::TitleBecause(Why::KeptLocal));
     // Another mount namespace.
@@ -505,3 +532,6 @@ fn the_account_is_the_effective_uid_of_the_status_file() {
         assert_eq!(effective_uid(bad), None, "{bad:?}");
     }
 }
+
+#[path = "ask_window_tree_round3_tests.rs"]
+mod round3;

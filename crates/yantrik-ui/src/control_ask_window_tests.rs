@@ -325,7 +325,10 @@ fn turns_are_read_as_they_grow_and_bounded() {
         .contains("No mind"));
     assert!(reading("nope").is_err());
     for _ in 0..(KEEP_TURNS * 2) {
-        begin(&new_id());
+        let id = new_id();
+        if begin(&id) {
+            finish(&id, Ok("x".into()));
+        }
     }
     assert!(with_turns(|t| t.len()) <= KEEP_TURNS);
 }
@@ -379,6 +382,7 @@ fn an_error_never_leaves_text_as_the_answer() {
     begin("t-mid");
     progress("t-mid", "Sorry, I'm offline right now.");
     assert_eq!(reading("t-mid").unwrap()["text"], "");
+    finish("t-mid", Err(AskError::NoModel));
     begin("t-ok");
     progress("t-ok", "part");
     assert_eq!(reading("t-ok").unwrap()["text"], "");

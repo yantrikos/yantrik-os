@@ -100,7 +100,11 @@ pub(crate) fn answer_of(outcome: Option<(Outcome, String)>) -> Option<Answer> {
 /// The buttons are the shell's two: "Just this once" and "Keep it here". The card's third
 /// choice, "Always for {App}", needs a button the shell's card does not have yet; the program is
 /// kept (`ask_window_always`) when an answer says [`Answer::Always`].
-pub(crate) fn ask_live(app: &str, provider: &str, exe: &str, standing: bool) -> Answer {
+///
+/// `card_up` is told the card's id once it is up, and answers whether the turn is still wanted
+/// (`control_ask_window::card_up`): a turn cancelled before its card was raised gets the card
+/// withdrawn at once, and a turn cancelled later has it withdrawn by the cancel (N1).
+pub(crate) fn ask_live(app: &str, provider: &str, exe: &str, standing: bool, card_up: &dyn Fn(&str) -> bool) -> Answer {
     // The third button, "Always for {App}", is the next change: it is offered only when `standing`.
     let _ = standing;
     let (title, body) = words(app, provider);
@@ -133,14 +137,26 @@ pub(crate) fn ask_live(app: &str, provider: &str, exe: &str, standing: bool) -> 
     ) else {
         return Answer::Unanswered;
     };
+    if !card_up(&card.id) {
+        approvals::stored::withdraw(&card.id);
+        return Answer::Unanswered;
+    }
+    wait_for(&card.id, CARD_WITHIN)
+}
+
+/// Wait up to `within` for the card `id` to be answered. At the time-out the card is taken back,
+/// so it cannot be pressed after the question has gone: until it expired on its own (two minutes)
+/// "Just this once" would do nothing, and the card would say it did (review of #1513, N6).
+pub(crate) fn wait_for(id: &str, within: Duration) -> Answer {
     let started = Instant::now();
     loop {
-        if let Some(answer) = answer_of(approvals::outcome(&card.id)) {
+        if let Some(answer) = answer_of(approvals::outcome(id)) {
             return answer;
         }
-        if started.elapsed() >= CARD_WITHIN {
+        if started.elapsed() >= within {
+            approvals::stored::withdraw(id);
             return Answer::Unanswered;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }

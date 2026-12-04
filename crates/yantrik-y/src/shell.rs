@@ -288,6 +288,18 @@ pub fn open_link(url: &str) -> Result<(), String> {
     act("ask_about_window_open_link", link_args(url)).map(|_| ())
 }
 
+/// The arguments of `ask_about_window_cancel`.
+pub fn cancel_args(turn: &str) -> serde_json::Value {
+    serde_json::json!({ "turn": turn })
+}
+
+/// Tell the shell the bubble is gone (closed, or asked again) or gave up waiting: it stops the turn
+/// and takes back its card, so nothing is sent for nobody. Best effort: an error is not shown, since
+/// there is no bubble to show it in.
+pub fn cancel(turn: &str) {
+    let _ = act("ask_about_window_cancel", cancel_args(turn));
+}
+
 /// The answer so far.
 pub fn read(turn: &str) -> Result<Reading, String> {
     act("ask_about_window_read", serde_json::json!({ "turn": turn })).map(|r| reading_of(&r))

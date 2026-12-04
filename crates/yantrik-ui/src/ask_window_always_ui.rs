@@ -23,8 +23,8 @@ pub fn wire(ui: &App) {
         }
     });
     let weak = ui.as_weak();
-    ui.global::<AskWindowAlwaysState>().on_remove(move |exe| {
-        if let Err(e) = crate::ask_window_always::remove(exe.as_str()) {
+    ui.global::<AskWindowAlwaysState>().on_remove(move |exe, app| {
+        if let Err(e) = crate::ask_window_always::remove(exe.as_str(), app.as_str()) {
             tracing::warn!(reason = %e, "a program could not be taken off the Always list");
         }
         if let Some(ui) = weak.upgrade() {

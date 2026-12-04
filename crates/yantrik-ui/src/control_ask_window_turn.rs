@@ -13,27 +13,43 @@
 use crate::ask_window_reading::Reading;
 use crate::bridge::AskError;
 use crate::control_ask_window::{finish, note, scoped};
+use crate::control_ask_window_cancel::{alive, card_up};
 
 /// What the turn's note says while the person's card is up.
 pub(crate) const WAITING: &str = "Waiting for your answer on the card\u{2026}";
 
 /// Begin the turn `id` on a thread of its own and answer the caller at once.
-pub(crate) fn start<R, A, M>(id: &str, read: R, audit: A, run: M) -> serde_json::Value
+///
+/// The turn is skipped, with nothing audited and nothing sent, before the audit line and again
+/// before the model, once it is cancelled or its record is gone (review of #1513, N1). `private`
+/// is asked just before the model: Private mode switched on while the card was up stops the turn
+/// there (N5).
+pub(crate) fn start<R, A, M, P>(id: &str, read: R, private: P, audit: A, run: M) -> serde_json::Value
 where
-    R: FnOnce(&dyn Fn()) -> Reading + Send + 'static,
+    R: FnOnce(&dyn Fn(), &dyn Fn(&str) -> bool) -> Reading + Send + 'static,
+    P: FnOnce() -> bool + Send + 'static,
     A: FnOnce(&Reading) -> Result<(), String> + Send + 'static,
     M: FnOnce(&Reading) -> Result<String, AskError> + Send + 'static,
 {
     let turn = id.to_string();
     std::thread::spawn(move || {
-        let reading = read(&|| note(&turn, WAITING));
-        note(&turn, "");
-        if let Err(why) = audit(&reading) {
+        let reading = read(&|| note(&turn, WAITING), &|card| card_up(&turn, card));
+        if !alive(&turn) {
+            return;
+        }
+        note(&turn, "");        if let Err(why) = audit(&reading) {
             // The turn does not start without its audit line.
             finish(&turn, Err(AskError::Failed(format!("nothing was looked at: {why}"))));
             return;
         }
         scoped(&turn, &reading);
+        if !alive(&turn) {
+            return;
+        }
+        if private() {
+            finish(&turn, Err(AskError::Failed(crate::private_mode::PAUSED.into())));
+            return;
+        }
         let result = run(&reading);
         finish(&turn, result);
     });

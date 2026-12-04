@@ -65,7 +65,7 @@ const MOST_QUESTION: usize = 600;
 const MOST_TITLE: usize = 300;
 const MOST_APP: usize = 200;
 const TURN_WITHIN: Duration = Duration::from_secs(150);
-const KEEP_TURNS: usize = 8;
+pub(crate) const KEEP_TURNS: usize = 8;
 const KEEP_FINISHED: Duration = Duration::from_secs(120);
 const PNG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 /// What a route that cannot read the picture is told, and says.
@@ -204,27 +204,31 @@ fn read_plain_file(path: &Path, uid: u32) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-struct Turn {
+pub(crate) struct Turn {
     /// The model's words: set only when the turn ends `Ok`, never while it streams.
     text: String,
     /// What has streamed so far. Not shown: the worker says whether a model served the turn only
     /// after the last token, so until then these words may be the offline responder's.
-    pending: String,
-    done: bool,
-    note: String,
+    pub(crate) pending: String,
+    pub(crate) done: bool,
+    pub(crate) note: String,
     /// What the shell read of the window, once it has read it: (`sees`, `scope`, fields left out).
     read: Option<(&'static str, &'static str, usize)>,
     at: Instant,
+    /// The bubble closed or went stale: nothing more is read, asked or sent for this turn (N1).
+    pub(crate) cancelled: bool,
+    /// The online card this turn has put up, so a cancel can take it back.
+    pub(crate) card: Option<String>,
 }
 
 static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
 
-fn with_turns<R>(f: impl FnOnce(&mut HashMap<String, Turn>) -> R) -> R {
+pub(crate) fn with_turns<R>(f: impl FnOnce(&mut HashMap<String, Turn>) -> R) -> R {
     let mut guard = TURNS.lock().unwrap_or_else(|p| p.into_inner());
     f(guard.get_or_insert_with(HashMap::new))
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -237,32 +241,50 @@ fn new_id() -> String {
     )
 }
 
-/// Begin a turn's record, forgetting finished turns past their time and the oldest past [`KEEP_TURNS`].
-pub(crate) fn begin(id: &str) {
-    with_turns(|turns| {
-        turns.retain(|_, t| !t.done || t.at.elapsed() < KEEP_FINISHED);
-        while turns.len() >= KEEP_TURNS {
-            let Some(oldest) = turns
-                .iter()
-                .min_by_key(|(_, t)| t.at)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            turns.remove(&oldest);
+/// Make room for one more record: forget finished turns past their time, then the oldest finished
+/// one while the table is full. A turn still in flight is never evicted: when every record is one,
+/// there is no room (`false`), since an evicted turn would run with nobody to read it (review of
+/// #1513, N1).
+pub(crate) fn make_room(turns: &mut HashMap<String, Turn>) -> bool {
+    turns.retain(|_, t| !t.done || t.at.elapsed() < KEEP_FINISHED);
+    while turns.len() >= KEEP_TURNS {
+        let Some(oldest) = turns
+            .iter()
+            .filter(|(_, t)| t.done)
+            .min_by_key(|(_, t)| t.at)
+            .map(|(k, _)| k.clone())
+        else {
+            return false;
+        };
+        turns.remove(&oldest);
+    }
+    true
+}
+
+impl Turn {
+    pub(crate) fn new() -> Self {
+        Turn {
+            text: String::new(),
+            pending: String::new(),
+            done: false,
+            note: String::new(),
+            read: None,
+            at: Instant::now(),
+            cancelled: false,
+            card: None,
         }
-        turns.insert(
-            id.to_string(),
-            Turn {
-                text: String::new(),
-                pending: String::new(),
-                done: false,
-                note: String::new(),
-                read: None,
-                at: Instant::now(),
-            },
-        );
-    });
+    }
+}
+
+/// Begin a turn's record. `false`: the table is full of turns in flight, and the ask is refused.
+pub(crate) fn begin(id: &str) -> bool {
+    with_turns(|turns| {
+        if !make_room(turns) {
+            return false;
+        }
+        turns.insert(id.to_string(), Turn::new());
+        true
+    })
 }
 
 fn progress(id: &str, text: &str) {
@@ -491,7 +513,9 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         .unwrap_or(0);
     let gesture = gesture_of(args["gesture"].as_str().unwrap_or(""));
     let id = new_id();
-    begin(&id);
+    if !begin(&id) {
+        return Err("too many questions are being answered at once; try again in a moment".into());
+    }
     // Everything slow (the read, the person's card, the audit line, the model) runs on the turn's
     // thread: the caller is answered at once, whatever the card and a11y take.
     let (worker, turn) = (handle.clone(), id.clone());
@@ -499,7 +523,8 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
     let chars = question.chars().count();
     Ok(crate::control_ask_window_turn::start(
         &id,
-        move |waiting| read_window_live(&read_app, &read_title, window_pid, waiting),
+        move |waiting, card_up| read_window_live(&read_app, &read_title, window_pid, waiting, card_up),
+        crate::private_mode::is_on,
         {
             let (app, title) = (app.clone(), title.clone());
             move |reading| {
@@ -544,7 +569,7 @@ pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurfa
                 reading(args["turn"].as_str().unwrap_or(""))
             },
         );
-    crate::control_ask_window_link::actions(surface)
+    crate::control_ask_window_cancel::actions(crate::control_ask_window_link::actions(surface))
 }
 
 #[cfg(test)]

@@ -63,7 +63,9 @@ pub fn other_connections(root_conn: &str, children: &[Reference]) -> Vec<String>
 
 /// The children the walk may descend into: those on the root's own connection, and those on
 /// another connection whose process (`pids`, the bus's own word) is the root's. A pid the bus
-/// would not give (0) is nobody's. The count is of those left out, and counts toward `cut`
+/// would not give (0) is nobody's. Another connection is followed only by its unique name
+/// (`:1.42`): a well-known name resolves to whoever owns it at that moment, and the walk's later
+/// calls would go to whoever owns it then (review of #1513, N7). The count is of those left out, and counts toward `cut`
 /// (review of #1513, H3).
 pub fn walkable(
     root_conn: &str,
@@ -76,7 +78,7 @@ pub fn walkable(
         .into_iter()
         .filter(|c| {
             c.0 == root_conn
-                || (root_pid != 0 && pids.get(&c.0).copied() == Some(root_pid))
+                || (c.0.starts_with(':') && root_pid != 0 && pids.get(&c.0).copied() == Some(root_pid))
         })
         .collect();
     let skipped = total - kept.len();

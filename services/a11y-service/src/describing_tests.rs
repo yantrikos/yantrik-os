@@ -103,3 +103,16 @@ fn the_bus_code_uses_both_checks() {
     let windows_of = &src[src.find("async fn windows_of(").unwrap()..src.find("pub async fn window(").unwrap()];
     assert!(windows_of.contains("own_windows(&app_ref.0, children)") && windows_of.contains("windows_failed = foreign > 0"));
 }
+
+#[test]
+fn a_well_known_name_is_not_followed_even_with_the_roots_pid() {
+    // N7: a well-known name resolves to whoever owns it at that moment; the walk's later calls
+    // would go to whoever owns it then. Only a unique name (`:…`) is followed.
+    let named = at("org.example.Reader", "/a/1");
+    let pids = HashMap::from([("org.example.Reader".to_string(), 100u32)]);
+    assert_eq!(walkable(":1.7", 100, vec![named.clone()], &pids), (Vec::new(), 1));
+    // The same pid on a unique name is followed.
+    let unique = at(":1.8", "/a/1");
+    let pids = HashMap::from([(":1.8".to_string(), 100u32)]);
+    assert_eq!(walkable(":1.7", 100, vec![unique.clone()], &pids), (vec![unique], 0));
+}

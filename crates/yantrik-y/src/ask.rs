@@ -113,9 +113,11 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
         loop {
             std::thread::sleep(EVERY);
             if stale() {
+                shell::cancel(&turn);
                 return;
             }
             if started.elapsed() > PATIENCE {
+                shell::cancel(&turn);
                 let _ = tx.send(Msg::Failed(generation, "That took too long.".into()));
                 return;
             }
@@ -160,6 +162,17 @@ mod tests {
             "Private mode is read before the worker starts"
         );
         assert!(submit[gate..start].contains("close_bubble()"));
+    }
+
+    #[test]
+    fn a_stale_or_given_up_ask_tells_the_shell_to_stop_the_turn() {
+        // N1: the shell must not send for a bubble that is gone.
+        let src = include_str!("ask.rs");
+        let body = &src[src.find("let started = Instant::now();").unwrap()..src.find("#[cfg(test)]").unwrap()];
+        let (stale, patience) = (body.find("if stale()").unwrap(), body.find("if started.elapsed() > PATIENCE").unwrap());
+        assert!(body[stale..patience].contains("shell::cancel(&turn)"), "stale");
+        assert!(body[patience..].split("match shell::read").next().unwrap().contains("shell::cancel(&turn)"), "patience");
+        assert_eq!(shell::cancel_args("w1"), serde_json::json!({ "turn": "w1" }));
     }
 
     #[test]

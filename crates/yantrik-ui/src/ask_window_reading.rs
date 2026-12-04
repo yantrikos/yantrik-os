@@ -391,7 +391,7 @@ pub(crate) fn within<T: Send + 'static>(
 
 /// The reading for a window of `app` (client `pid`), the whole of it, the surface lookup included,
 /// inside [`DESCRIBE_WITHIN`] and [`MOST_AT_ONCE`]. Anything that does not finish is the title.
-pub(crate) fn read_window_live(app: &str, title: &str, pid: i32, waiting: &dyn Fn()) -> Reading {
+pub(crate) fn read_window_live(app: &str, title: &str, pid: i32, waiting: &dyn Fn(), card_up: &dyn Fn(&str) -> bool) -> Reading {
     let first = read_window_in(
         yantrik_ipc_transport::server::socket_dir(),
         app,
@@ -400,7 +400,7 @@ pub(crate) fn read_window_live(app: &str, title: &str, pid: i32, waiting: &dyn F
         DESCRIBE_WITHIN,
     );
     // The tree has its own bounds (and waits for the person's card), so it is not inside the 2 s.
-    crate::ask_window_tree::after_surface(first, app, title, pid, waiting)
+    crate::ask_window_tree::after_surface(first, app, title, pid, waiting, card_up)
 }
 
 /// [`read_window_live`], for the sockets in `dir`, with the slots and the limit the caller names.

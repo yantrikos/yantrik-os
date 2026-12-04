@@ -46,19 +46,24 @@ pub(crate) struct Env<'a> {
     pub uid_of: &'a dyn Fn(i32) -> Option<u32>,
     /// `/proc/<pid>/exe`.
     pub exe_of: &'a dyn Fn(i32) -> Option<String>,
-    /// Where `/proc/<pid>/root` points (`/` unless the program runs in another mount namespace).
+    /// Where `/proc/<pid>/root` points (`/` unless the program is chrooted: a `pivot_root` into
+    /// another mount namespace also reads `/`, so the namespace is compared as well).
     pub root_of: &'a dyn Fn(i32) -> Option<String>,
+    /// `readlink /proc/<pid>/ns/mnt` (`mnt:[4026531832]`): the program's mount namespace.
+    pub mnt_of: &'a dyn Fn(i32) -> Option<String>,
+    /// The same link for this shell's own process.
+    pub own_mnt: Option<String>,
     pub windows: &'a dyn Fn() -> Result<Value, String>,
     pub now: &'a dyn Fn() -> Result<Value, String>,
     pub describe: &'a dyn Fn(&str) -> Result<Value, String>,
     /// The model that answers the turn.
     pub model: &'a dyn Fn() -> Model,
-    /// Whether the person chose "Always" for this program.
-    pub always: &'a dyn Fn(&str) -> bool,
+    /// Whether the person chose "Always" for this program (`exe`) under this app id.
+    pub always: &'a dyn Fn(&str, &str) -> bool,
     /// Put the card to the person and wait for it. The flag: whether "Always" may be offered for
     /// this program ([`standing_ok`]).
     pub ask: &'a dyn Fn(&str, bool) -> Answer,
-    /// Keep "Always" for this program.
+    /// Keep "Always" for this program and app id: the pair is the key.
     pub remember: &'a dyn Fn(&str, &str),
 }
 
@@ -92,31 +97,58 @@ pub(crate) fn prove(windows: &Value, now: &Value, pid: i32, title: &str) -> Opti
     (now["front"]["id"].as_str() == Some(id)).then(|| Proved { id: id.to_string() })
 }
 
-/// Programs whose executable is a runtime or a launcher, not the app: "Always" for one of them
-/// would be "Always" for every program it runs (review of #1513, M2).
-const RUNTIMES: &[&str] = &[
-    "python", "perl", "ruby", "node", "nodejs", "deno", "bun", "java", "javaw", "php", "lua", "luajit",
+/// Programs whose executable is a runtime, a launcher, a toolkit shell or a browser, not the app:
+/// "Always" for one of them would be "Always" for every program or page it runs (review of #1513,
+/// M2 and N3). The name is matched whole, or up to its first digit, dash or dot.
+pub(crate) const RUNTIMES: &[&str] = &[
+    "python", "pypy", "perl", "ruby", "node", "nodejs", "deno", "bun", "java", "javaw", "php", "lua", "luajit",
     "mono", "dotnet", "electron", "wine", "wine64", "wine-preloader", "wineserver", "bwrap",
     "flatpak-spawn", "flatpak", "AppRun", "sh", "bash", "dash", "zsh", "fish", "ash", "ksh", "csh", "tcsh",
     "env", "xdg-open", "gjs", "guile", "racket", "qemu", "proot", "firejail", "toybox", "busybox",
     "ld.so", "ld-linux", "ld-linux-x86-64",
+    // Toolkit shells and other interpreters that host scripts or pages.
+    "wish", "tclsh", "qml", "qmlscene", "beam", "erl", "julia", "rscript", "pwsh", "sbcl",
+    // Emulators and translators.
+    "box64", "box86", "fex",
+    // Dialog tools that every script uses.
+    "zenity", "yad", "kdialog",
+    // Browsers, which host every site and every installed web app.
+    "chrome", "chromium", "firefox", "msedge", "brave", "vivaldi", "opera",
 ];
 
-/// Whether "Always" may be offered or kept for the program at `exe`, running with `root`: not a
-/// runtime or a launcher by name (python3, java, wine64, bwrap, AppRun, sh, ...), not a deleted
-/// or replaced file, and not in another mount namespace, where the same path is another file.
-pub(crate) fn standing_ok(exe: &str, root: Option<&str>) -> bool {
-    if root != Some("/") || exe.ends_with(" (deleted)") || !exe.starts_with('/') {
+/// Whether `lower` (a lower-case program name) is one of [`RUNTIMES`]: whole, up to its first
+/// digit or dash, as a name that starts with it and a dash or dot, an emulator's own family
+/// (`fex*`), or any name that has an interpreter in it (`mypython`, `x86_64-linux-gnu-python3`).
+fn is_runtime(lower: &str) -> bool {
+    let stem: String = lower.chars().take_while(|c| c.is_ascii_alphabetic() || *c == '_').collect();
+    lower.contains("python")
+        || lower.contains("pypy")
+        || lower.starts_with("fex")
+        || RUNTIMES.iter().any(|r| {
+            let r = r.to_ascii_lowercase();
+            lower == r || stem == r || lower.starts_with(&format!("{r}-")) || lower.starts_with(&format!("{r}."))
+        })
+}
+
+/// Where a program runs: what `/proc/<pid>/root` and `/proc/<pid>/ns/mnt` say, and this process's
+/// own mount namespace. `None` is unreadable, which is not standing.
+pub(crate) struct Place<'a> {
+    pub root: Option<&'a str>,
+    pub mnt: Option<&'a str>,
+    pub own_mnt: Option<&'a str>,
+}
+
+/// Whether "Always" may be offered or kept for the program at `exe`: not a runtime or a launcher by
+/// name ([`is_runtime`]), not a deleted or replaced file, and in this shell's own mount namespace.
+/// A `pivot_root` (bwrap, podman, Flatpak, snap) leaves `/proc/<pid>/root` reading `/`, so the
+/// namespace itself is compared (review of #1513, N2); `root` still catches a chroot.
+pub(crate) fn standing_ok(exe: &str, at: &Place) -> bool {
+    let same_namespace = matches!((at.mnt, at.own_mnt), (Some(a), Some(b)) if a == b);
+    if at.root != Some("/") || !same_namespace || exe.ends_with(" (deleted)") || !exe.starts_with('/') {
         return false;
     }
     let base = exe.rsplit('/').next().unwrap_or(exe);
-    let lower = base.to_ascii_lowercase();
-    // `python3.12`, `wine64-preloader`, `java-17`, `node20`: the name up to the first digit or dash.
-    let stem: String = lower.chars().take_while(|c| c.is_ascii_alphabetic() || *c == '_').collect();
-    !RUNTIMES.iter().any(|r| {
-        let r = r.to_ascii_lowercase();
-        lower == r || stem == r || lower.starts_with(&format!("{r}-")) || lower.starts_with(&format!("{r}."))
-    })
+    !is_runtime(&base.to_ascii_lowercase())
 }
 
 /// The account a process runs as: the effective uid, the second number on the `Uid:` line of
@@ -157,7 +189,9 @@ pub(crate) fn shape(reply: &Value, card: &'static str, app: &str) -> Option<Read
         summary,
         // The service's flag, or this side's own cut: a tree shortened here is not whole either
         // (review of #1513, M1).
-        cut: reply["cut"].as_bool().unwrap_or(true) || elements_text.len() < joined.len(),
+        // `cap` adds its own "(cut here: …)" line, so a cut text can be longer than what it cut:
+        // compare the text itself, and the bound (review of #1513, N4).
+        cut: reply["cut"].as_bool().unwrap_or(true) || joined.len() > MOST_STATE || elements_text != joined,
         elements_text,
         secrets_left_out: reply["secrets_left_out"].as_u64().unwrap_or(0) as usize,
         card,
@@ -192,10 +226,13 @@ pub(crate) fn read_foreign(app: &str, title: &str, pid: i32, env: &Env) -> Readi
         return Reading::TitleBecause(Why::NotProved);
     };
     // "Always" is for a program that is itself the app, in this mount namespace.
-    let standing = standing_ok(&exe, (env.root_of)(pid).as_deref());
+    // An app id of "" would make the pair no better than the program alone.
+    let (root, mnt) = ((env.root_of)(pid), (env.mnt_of)(pid));
+    let place = Place { root: root.as_deref(), mnt: mnt.as_deref(), own_mnt: env.own_mnt.as_deref() };
+    let standing = standing_ok(&exe, &place) && !app.trim().is_empty();
     let card = match (env.model)() {
         Model::Local => "not asked",
-        Model::Online(_) if standing && (env.always)(&exe) => "always",
+        Model::Online(_) if standing && (env.always)(&exe, app) => "always",
         Model::Online(_) => match (env.ask)(&exe, standing) {
             Answer::Always if standing => {
                 (env.remember)(&exe, app);
@@ -248,11 +285,11 @@ pub(crate) fn tree_part(reading: &Reading, nonce: &str) -> (&'static str, String
 
 /// The tree after the surface gave `first`: only a window with no surface and a title-only
 /// answer goes on to the tree. The real bus, account, program and card.
-pub(crate) fn after_surface(first: Reading, app: &str, title: &str, pid: i32, waiting: &dyn Fn()) -> Reading {
+pub(crate) fn after_surface(first: Reading, app: &str, title: &str, pid: i32, waiting: &dyn Fn(), card_up: &dyn Fn(&str) -> bool) -> Reading {
     if first != Reading::TitleOnly || crate::ask_window_reading::surface_name(app).is_some() {
         return first;
     }
-    live(app, title, pid, waiting)
+    live(app, title, pid, waiting, card_up)
 }
 
 const ASK_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
@@ -265,10 +302,11 @@ fn call(method: &str, params: Value, within: std::time::Duration) -> Result<Valu
         .map_err(|e| e.message)
 }
 
-fn live(app: &str, title: &str, pid: i32, waiting: &dyn Fn()) -> Reading {
+fn live(app: &str, title: &str, pid: i32, waiting: &dyn Fn(), card_up: &dyn Fn(&str) -> bool) -> Reading {
     let private = crate::ask_window_reading::private_apps();
     let uid_of = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|s| effective_uid(&s));
     let root_of = |pid: i32| std::fs::read_link(format!("/proc/{pid}/root")).ok().map(|p| p.to_string_lossy().to_string());
+    let mnt_of = |pid: i32| std::fs::read_link(format!("/proc/{pid}/ns/mnt")).ok().map(|p| p.to_string_lossy().to_string());
     let provider = std::cell::RefCell::new(String::new());
     let model = || {
         let m = crate::ask_window_card::model_live();
@@ -284,6 +322,8 @@ fn live(app: &str, title: &str, pid: i32, waiting: &dyn Fn()) -> Reading {
         uid_of: &uid_of,
         exe_of: &yantrik_ipc_transport::owner::exe_of,
         root_of: &root_of,
+        mnt_of: &mnt_of,
+        own_mnt: mnt_of(std::process::id() as i32),
         windows: &|| call("a11y.windows", serde_json::json!({}), ASK_WITHIN),
         now: &|| call("a11y.now", serde_json::json!({}), ASK_WITHIN),
         describe: &|id| call("a11y.describe", serde_json::json!({ "window": id }), DESCRIBE_WITHIN),
@@ -291,7 +331,7 @@ fn live(app: &str, title: &str, pid: i32, waiting: &dyn Fn()) -> Reading {
         always: &crate::ask_window_always::has,
         ask: &|exe, standing| {
             waiting();
-            crate::ask_window_card::ask_live(app, &provider.borrow(), exe, standing)
+            crate::ask_window_card::ask_live(app, &provider.borrow(), exe, standing, card_up)
         },
         remember: &crate::ask_window_always::add,
     };
