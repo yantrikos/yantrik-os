@@ -101,7 +101,7 @@ fn an_always_for_a_browser_app_covers_neither_the_browser_nor_other_apps() {
 /// A reply whose elements join to exactly `n` bytes: 80 lines of 100, then one of the rest.
 fn reply_of(n: usize) -> Value {
     let line = |len: usize| json!({ "role": "text", "name": "n".repeat(len - "text: ".len()) });
-    let last = n - (80 * 100 + 80) - 1;
+    let last = n - (80 * 100 + 80);
     let mut elements: Vec<Value> = (0..80).map(|_| line(100)).collect();
     elements.push(line(last));
     json!({ "summary": "s", "elements": elements, "secrets_left_out": 0, "cut": false })
