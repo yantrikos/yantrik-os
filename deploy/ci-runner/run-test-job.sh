@@ -26,4 +26,12 @@ rustc --version | grep -q '^rustc 1.92.0 '
 # step finds everything built. Tests run at -j 4 as well.
 cargo build --workspace --exclude yantrik-ui --exclude yantrik-ui-slint --locked --lib --bins --tests --examples -j 4
 cargo build --workspace --locked --lib --bins --tests --examples -j 1
-cargo test --workspace --locked -j 4 --no-fail-fast
+df -h /tmp / || true
+status=0
+cargo test --workspace --locked -j 4 --no-fail-fast || status=$?
+# #1516 diagnostic: what the test run left in the temp dir, and how full it is.
+df -h /tmp / || true
+du -sh /tmp 2>/dev/null || true
+du -s /tmp/* 2>/dev/null | sort -n | tail -15 || true
+ls /tmp | sed -E 's/[0-9]+/N/g' | sort | uniq -c | sort -n | tail -15 || true
+exit "$status"
