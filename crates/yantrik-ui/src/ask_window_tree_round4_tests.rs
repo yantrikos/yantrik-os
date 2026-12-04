@@ -31,6 +31,43 @@ fn a_terminal_is_never_offered_always() {
 }
 
 #[test]
+fn the_terminals_by_the_program_and_app_id_that_own_their_windows_are_never_offered_always() {
+    // S1: the (exe, app id) pairs that really own the windows, not the launchers.
+    let pairs = [
+        ("/usr/libexec/gnome-terminal-server", "org.gnome.Terminal"),
+        ("/usr/bin/ptyxis", "org.gnome.Ptyxis"),
+        ("/usr/bin/kgx", "org.gnome.Console"),
+        ("/usr/bin/ghostty", "com.mitchellh.ghostty"),
+        ("/usr/bin/blackbox", "com.raggesilver.BlackBox"),
+        ("/usr/bin/wezterm-gui", "org.wezfurlong.wezterm"),
+        ("/usr/bin/st", "st-256color"),
+        ("/usr/bin/urxvtd", "urxvt"),
+        ("/usr/bin/mate-terminal", "mate-terminal"),
+        ("/usr/bin/lxterminal", "lxterminal"),
+        ("/usr/bin/qterminal", "qterminal"),
+        ("/usr/bin/sakura", "sakura"),
+        ("/usr/bin/terminology", "terminology"),
+        ("/usr/bin/guake", "guake"),
+    ];
+    for (exe, app) in pairs {
+        assert!(!standing_ok(exe, &here()), "{exe}");
+        let mut w = world();
+        w.model = Model::Online("Groq".into());
+        w.exe = exe.into();
+        w.answer = Answer::Always;
+        let r = read(&w, app, "todo.txt", PID);
+        assert_eq!((w.offered_always.get(), r.card()), (Some(false), "once"), "{exe} {app}");
+        assert!(w.remembered.borrow().is_empty(), "{exe}");
+    }
+    // The card says why for each of them.
+    assert!(crate::ask_window_card::words("org.gnome.Terminal", "Groq").1.contains("passwords and keys"));
+    // Not a terminal: a name that only starts with one, with no dash.
+    for exe in ["/usr/bin/stellarium", "/usr/bin/consolation", "/usr/bin/kittyhawk"] {
+        assert!(standing_ok(exe, &here()), "{exe}");
+    }
+}
+
+#[test]
 fn the_browsers_and_runtimes_the_review_listed_are_not_standing() {
     // R6.
     let missed = [

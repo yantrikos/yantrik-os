@@ -111,10 +111,7 @@ fn a_read_that_panics_leaves_the_turn_done() {
     assert!(!r["note"].as_str().unwrap().is_empty(), "it says why");
 }
 
-#[test]
-fn a_press_that_lands_as_the_card_is_taken_back_is_honoured() {
-    let _turns = crate::control_ask_window::turns_serial();
-    // R7: the card is pressed between the last poll and the withdraw.
+fn a_card(n: &str) -> String {
     let asked = approvals::Asked {
         app: "shell",
         action: "ask_about_window",
@@ -129,17 +126,33 @@ fn a_press_that_lands_as_the_card_is_taken_back_is_honoured() {
         exe: String::new(),
         ..Default::default()
     };
-    let card = approvals::request(
-        "Y Anywhere",
-        verified,
-        asked,
-        serde_json::json!({ "n": new_id() }),
-    )
-    .unwrap()
-    .id;
-    let answer = crate::ask_window_card::wait_for(&card, Duration::from_secs(30), &|| {
-        approvals::grant(&card).unwrap();
-        false
+    approvals::request("Y Anywhere", verified, asked, serde_json::json!({ "n": n }))
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_press_that_lands_as_the_card_is_taken_back_is_honoured() {
+    let _turns = crate::control_ask_window::turns_serial();
+    // R7: the card is pressed after the last look and before the time-out's withdraw. `wanted` is
+    // asked on every tick, the time-out's included, so pressing there lands in that gap.
+    let card = a_card(&new_id());
+    let answer = crate::ask_window_card::wait_for(&card, Duration::ZERO, &|| {
+        let _ = approvals::grant(&card);
+        true
     });
     assert_eq!(answer, crate::ask_window_card::Answer::Once);
+}
+
+#[test]
+fn a_press_for_a_turn_that_lost_its_reader_reads_nothing() {
+    let _turns = crate::control_ask_window::turns_serial();
+    // S2: the reader is gone; a press that lands as the card is taken back is not an answer
+    // anybody will read, so the window is not described for it.
+    let card = a_card(&new_id());
+    let answer = crate::ask_window_card::wait_for(&card, Duration::from_secs(30), &|| {
+        let _ = approvals::grant(&card);
+        false
+    });
+    assert_eq!(answer, crate::ask_window_card::Answer::Unanswered);
 }

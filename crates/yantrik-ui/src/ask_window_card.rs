@@ -63,14 +63,20 @@ pub(crate) fn model_live() -> Model {
     }
 }
 
-/// Programs that can show passwords and keys on their own screen.
+/// Programs that can show passwords and keys on their own screen. `app` is an exe basename, an app
+/// id or a name: its last dot segment is matched, whole or as `{terminal}-…` (`wezterm-gui`,
+/// `st-256color`, `gnome-terminal-server`). Being broad only takes "Always" away (review S1).
 pub(crate) fn is_terminal(app: &str) -> bool {
     const TERMINALS: &[&str] = &[
-        "foot", "footclient", "alacritty", "kitty", "xterm", "urxvt", "wezterm", "konsole",
-        "gnome-terminal", "xfce4-terminal", "terminator", "tilix", "st", "yantrik-terminal",
+        "foot", "footclient", "alacritty", "kitty", "xterm", "urxvt", "urxvtd", "wezterm",
+        "konsole", "gnome-terminal", "terminal", "xfce4-terminal", "terminator", "tilix", "st",
+        "yantrik-terminal", "ptyxis", "ptyxis-agent", "kgx", "console", "ghostty", "blackbox",
+        "mate-terminal", "lxterminal", "qterminal", "sakura", "terminology", "guake", "tilda",
+        "yakuake", "cool-retro-term", "contour", "rio", "deepin-terminal",
     ];
     let app = app.trim().to_lowercase();
-    TERMINALS.iter().any(|t| app == *t || app.ends_with(&format!(".{t}")))
+    let last = app.rsplit('.').next().unwrap_or(&app);
+    TERMINALS.iter().any(|t| last == *t || last.strip_prefix(t).is_some_and(|rest| rest.starts_with('-')))
 }
 
 /// The card's title and the sentence under it, as the issue words them.
@@ -147,16 +153,19 @@ pub(crate) fn ask_live(app: &str, provider: &str, exe: &str, standing: bool, car
 /// Wait up to `within` for the card `id` to be answered. At the time-out, or once `wanted` says the
 /// turn has lost its reader (R1), the card is taken back, so it cannot be pressed after the question
 /// has gone: until it expired on its own (two minutes) "Just this once" would do nothing, and the
-/// card would say it did (review of #1513, N6). A press that lands as the card is taken back is
-/// the person's answer, and is honoured (R7).
+/// card would say it did (review of #1513, N6). A press that lands as the card is taken back at the
+/// time-out is the person's answer, and is honoured (R7); a press for a turn that has lost its
+/// reader is not, since nobody would read the answer (S2).
 pub(crate) fn wait_for(id: &str, within: Duration, wanted: &dyn Fn() -> bool) -> Answer {
     let started = Instant::now();
     loop {
         if let Some(answer) = answer_of(approvals::outcome(id)) {
             return answer;
         }
-        if started.elapsed() >= within || !wanted() {
-            if !approvals::stored::withdraw(id) {
+        let still_wanted = wanted();
+        let timed_out = started.elapsed() >= within;
+        if timed_out || !still_wanted {
+            if !approvals::stored::withdraw(id) && still_wanted {
                 return answer_of(approvals::outcome(id)).unwrap_or(Answer::Unanswered);
             }
             return Answer::Unanswered;
