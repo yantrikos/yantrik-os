@@ -354,14 +354,13 @@ export component App inherits Window {
     // Below this width a pinned panel floats over the screen instead of taking its room, so a
     // compact display keeps its working area.
     property <bool> mind-panel-docks: root.width >= 1100px;
-    // How wide the panel is drawn: the pane (304), the look (304 and 12 of air), or the strip.
+    // How wide the panel is drawn: the pane (304), the look (304 and 12 of air), or nothing: a
+    // folded panel draws nothing, and the gold Y tile in the dock opens it.
     // Shared with the approval card's corner, which keeps clear of it.
-    out property <length> mind-panel-width: root.mind-panel-peeking ? 316px : root.mind-panel-open ? 304px : 40px;
-    // The room it takes: the pane when pinned, the strip when folded, and nothing when hidden or
-    // only looked at.
+    out property <length> mind-panel-width: root.mind-panel-peeking ? 316px : root.mind-panel-open ? 304px : 0px;
+    // The room it takes: the pane when pinned and docked, and nothing otherwise.
     property <length> mind-panel-reserve: !root.mind-panel-shown || !root.mind-panel-kept ? 0px
-        : root.mind-panel-pinned && root.mind-panel-docks ? 304px
-        : root.mind-panel-pinned ? 0px : 40px;
+        : root.mind-panel-pinned && root.mind-panel-docks ? 304px : 0px;
     // The desktop's own overlays use the right edge too — the Lens docks there — so the panel
     // steps out of the way while one is up rather than drawing over it. Its room is kept, so
     // nothing underneath moves.
@@ -1767,6 +1766,7 @@ export component App inherits Window {
             ai-privacy-clicked => { root.ai-quick-switcher-open = !root.ai-quick-switcher-open; }
             active-harness-id: root.active-harness-id;
             active-harness-name: root.active-harness-name;
+            assistant-name: root.assistant-display-name;
             // The Minds panel, under the chip; Settings → Minds is its gear.
             active-mind-clicked => {
                 root.minds-panel-open = !root.minds-panel-open;
@@ -3162,8 +3162,6 @@ export component App inherits Window {
                 root.mind-menu-confirming = false;
                 root.mind-menu-audit-open = false;
             }
-            // The mark opens the Lens, where the companion's dot beside it used to.
-            anchor-clicked => { root.lens-open = !root.lens-open; root.open-lens(); }
             // The network mark opens its own popover and puts the other panels away, so one
             // bar panel is up at a time; the battery's and Quick Settings' doors do the same the
             // other way.
@@ -3223,8 +3221,8 @@ export component App inherits Window {
                 y: 0;
                 width: 100%;
                 height: parent.height;
-                // The answering mind by name, as the status bar has it.
-                mind-label: root.active-harness-name == "" || root.active-harness-name == "no mind" ? "Your mind" : root.active-harness-name;
+                // The assistant's one name: the same one the ask field and the panel use.
+                mind-label: root.assistant-display-name;
                 buttons: root.dock-buttons;
                 windows: root.dock-windows;
                 reveal-index: root.dock-reveal-index;
@@ -3268,6 +3266,10 @@ export component App inherits Window {
                 // opening brings the window forward over whatever app is in front.
                 cards-waiting: root.cards-pending;
                 open-companion => {
+                    // A panel the person folded draws nothing: this tile is how it comes back.
+                    if (root.mind-panel-shown && !root.mind-panel-open) {
+                        MindPanelState.set-expanded(root.current-screen == 1 ? "desktop" : "elsewhere", true);
+                    }
                     if (!root.lens-open) {
                         if (root.current-screen != 1) {
                             root.current-screen = 1;
@@ -3309,7 +3311,6 @@ export component App inherits Window {
             open: root.mind-panel-open;
             peeking: root.mind-panel-peeking;
             agent-mode: root.agent-mode;
-            ambient-interval-ms: root.ambient-interval-ms;
             // The chip's own data, not a copy of it: the panel and the status bar cannot disagree.
             mode: root.mind-mode;
             mode-label: root.mind-mode-label;

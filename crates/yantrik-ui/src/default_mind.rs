@@ -575,7 +575,8 @@ mod tests {
         let menu = read("components/mind_mode_menu.slint");
         assert!(menu.contains("\"Turn every mind off and record nothing, until you end it.\""), "\"the Mind\" read as Yantrik Mind");
         assert!(!menu.contains("\"The Mind is off") && !menu.contains("\"Turn the Mind off"));
-        assert!(read("app.slint").contains("mind-label: root.active-harness-name"), "the dock names the mind that answers");
+        assert!(read("app.slint").contains("mind-label: root.assistant-display-name;"), "the dock says the assistant's one name");
+        assert!(!read("components/desktop_home.slint").contains("your mind") && !read("components/grounded_dock.slint").contains("Your mind"), "no \"your mind\" fallback: it is Yantrik");
     }
 
     #[test]

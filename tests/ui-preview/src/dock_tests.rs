@@ -43,14 +43,17 @@ const CAP: u32 = (MAX_W - 2 * PAD - (2 * BUTTON + 1 + 2 * GAP) - 2 * (PAGER + GA
 // Centre x of app button i (Apps is slot 0, so the first app is i = 0), given the bar's first
 // column l: the border, the padding, i + 1 slots, half a button.
 fn btn_x(l: u32, i: u32) -> u32 { l + BORDER + PAD + SLOT * (i + 1) + BUTTON / 2 }
-// Centre x of the mind button after Apps and five apps: six slots, the divider and its gap.
-fn mind_x(l: u32) -> u32 { l + BORDER + PAD + SLOT * 6 + 1 + GAP + BUTTON / 2 }
+// Centre x of the assistant's gold Y tile, the last button, after Apps and five apps: six slots, the divider and its gap.
+fn presence_x(l: u32) -> u32 { l + BORDER + PAD + SLOT * 6 + 1 + GAP + BUTTON / 2 }
 // First x of the apps on a paged dock: Apps, then the back page button and its gap.
 fn paged_apps_x(l: u32) -> u32 { l + BORDER + PAD + SLOT + PAGER + GAP }
 
 // Theme.dock-bar and Theme.needs-you, dark mode.
 const BAR: (u8, u8, u8) = (0x10, 0x14, 0x17);
 const AMBER: (u8, u8, u8) = (0xE7, 0xB5, 0x67);
+// Theme.presence (the gold Y) and Theme.mind (the teal ring it replaces), dark mode.
+const PRESENCE: (u8, u8, u8) = (0xE4, 0xB3, 0x68);
+const TEAL: (u8, u8, u8) = (0x69, 0xC8, 0xBC);
 const WHITE: (u8, u8, u8) = (0xFF, 0xFF, 0xFF); // Theme.dock-marker, dark mode
 
 fn save(pixels: &Pixels, path: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -327,23 +330,29 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     let closed = draw();
     assert_eq!(count(&closed, (term as u32 - 150, term as u32 + 150, zone_top, zone_bottom), (0x15, 0x1A, 0x1E)), 0, "Escape puts the list away");
 
-    // ── 4. A mind needs the person ──
+    // ── 4. The gold Y tile, and a card waiting for the person ──
     mv(w, 5.0, 300.0);
     let calm = draw();
-    let mind = mind_x(l); // centre of the mind button
-    let zone = (mind - 30, mind + 30, DOCK_TOP, H);
-    assert_eq!(count_within(&calm, zone, AMBER, 24), 0, "no amber in the dock while no mind is waiting");
+    let presence = presence_x(l); // centre of the gold Y tile
+    let zone = (presence - 30, presence + 30, DOCK_TOP, H);
+    // The tile is the gold Y mark (Theme.presence) and has no teal ring (#1517).
+    let mark = (presence - 17, presence + 17, BTN_TOP + 9, BTN_TOP + 43);
+    assert!(count_within(&calm, mark, PRESENCE, 24) > 150, "the dock ends with the gold Y");
+    assert_eq!(count_within(&calm, zone, TEAL, 24), 0, "no teal ring in the dock");
+    // The needs-you dot is the button's top-right corner, clear of the mark; the gold Y is nearly
+    // the amber's colour, so the dot is looked for there and nowhere on the mark.
+    let dot_zone = (presence + 18, presence + 26, BTN_TOP, BTN_TOP + 12);
+    assert_eq!(count_within(&calm, dot_zone, AMBER, 24), 0, "no amber dot while nothing is waiting");
     ui.set_cards_pending(2);
     let needs = draw();
-    save(&needs, &out("dock-needs-you.png"))?;
-    let dot = count_within(&needs, zone, AMBER, 24);
-    assert!((12..=40).contains(&dot), "one 6px amber dot on the mind button: {dot} pixels");
+    let dot = count_within(&needs, dot_zone, AMBER, 24);
+    assert!((12..=40).contains(&dot), "one 6px amber dot on the gold Y tile: {dot} pixels");
     // (The Notes tile is itself a yellow-orange, so "nowhere else" means nothing new elsewhere.)
-    let elsewhere = |p: &Pixels| count_within(p, (0, mind - 30, DOCK_TOP, H), AMBER, 24) + count_within(p, (mind + 30, W, DOCK_TOP, H), AMBER, 24);
+    let elsewhere = |p: &Pixels| count_within(p, (0, presence - 30, DOCK_TOP, H), AMBER, 24) + count_within(p, (presence + 30, W, DOCK_TOP, H), AMBER, 24);
     assert_eq!(elsewhere(&needs), elsewhere(&calm), "and nothing else in the dock turned amber");
     save(&needs, &out("dock-needs-you.png"))?;
     ui.set_cards_pending(0);
-    assert_eq!(count_within(&draw(), zone, AMBER, 24), 0, "answered: the dot goes");
+    assert_eq!(count_within(&draw(), dot_zone, AMBER, 24), 0, "answered: the dot goes");
 
     // And at rest again, nothing hovered, no list: still no frames.
     let mut redraws = 0;
@@ -358,6 +367,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 
     ui.hide()?;
     assert!(soft.is_empty(), "failed: {soft:?}");
-    println!("PASS: the dock is grounded, centred and as wide as its buttons (405px for 5 apps, capped at 880px with 12 of 20 and a page button); the running marker is in the bar's padding under the tile, which is unchanged; focus is a raised fill; a closed app launches, one window activates, several open the list; the hover label and window list open after 500ms and 250ms and a click on a row activates; the wheel and reveal turn pages; one amber dot on the mind button, and 0 redraws at rest");
+    println!("PASS: the dock is grounded, centred and as wide as its buttons (405px for 5 apps, capped at 880px with 12 of 20 and a page button); the running marker is in the bar's padding under the tile, which is unchanged; focus is a raised fill; a closed app launches, one window activates, several open the list; the hover label and window list open after 500ms and 250ms and a click on a row activates; the wheel and reveal turn pages; the gold Y tile ends the dock, with no teal ring; one amber dot on it, and 0 redraws at rest");
     Ok(())
 }

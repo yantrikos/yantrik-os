@@ -1,7 +1,7 @@
-// Y Anywhere (#1459): the seed, the grey line and the bubble. Three small surfaces of their own;
+// Y Anywhere (#1459): the grey line and the bubble. Two small surfaces of their own;
 // none is drawn inside another program's window. main.rs sets the properties and paints.
 //
-// Gold is the Y's and only the Y's: the pin and the seed's mark. The chips and the answer use the
+// Gold is the Y's and only the Y's: the bubble's pin; the dock's Y tile takes the same `Theme.presence`. The chips and the answer use the
 // system's own colours.
 import { Theme } from "theme.slint";
 import { ComposerField } from "../../yantrik-ui-kit/slint/composer_field.slint";
@@ -9,121 +9,6 @@ import { AnswerView, ContentBlock, TableRow } from "answer.slint";
 export { ContentBlock, TableRow }
 // The global a link in the answer presses (`links.rs` wires it).
 export { ReplyActions } from "../../yantrik-ui-kit/slint/reply_actions.slint";
-
-// The seed: the Y at rest in the bottom-right corner, 64 px square and flush on the bottom edge.
-export component SeedView inherits Window {
-    width: 64px;
-    height: 64px;
-    background: transparent;
-    default-font-family: Theme.font-ui;
-    Rectangle {
-        x: 6px;
-        y: 6px;
-        width: 52px;
-        height: 52px;
-        border-radius: 14px;
-        background: Theme.bg-surface;
-        border-width: 1px;
-        border-color: Theme.glass-border;
-        Image {
-            source: @image-url("../../../brand/yantrik-mark.svg");
-            width: 40px;
-            height: 40px;
-        }
-    }
-}
-
-// The Y as it is carried: the seed's tile, the one gold mark.
-component YTile inherits Rectangle {
-    width: 48px;
-    height: 48px;
-    border-radius: 13px;
-    background: Theme.bg-surface;
-    border-width: 1px;
-    border-color: Theme.glass-border;
-    Image {
-        source: @image-url("../../../brand/yantrik-mark.svg");
-        width: 34px;
-        height: 34px;
-    }
-}
-
-// The drag's overlay: the whole output, transparent, while the button is held. It draws the Y at
-// the cursor, the soft-blue halo (the system accent, never gold or amber) on the window under it
-// and one line saying what that is. Nothing else, and no picture.
-export component DragView inherits Window {
-    // The cursor, and the window under it, in this surface's own pixels.
-    in property <length> cursor-x;
-    in property <length> cursor-y;
-    in property <bool> halo-on;
-    in property <bool> halo-private;
-    in property <length> halo-x;
-    in property <length> halo-y;
-    in property <length> halo-w;
-    in property <length> halo-h;
-    in property <string> label;
-    background: transparent;
-    default-font-family: Theme.font-ui;
-
-    if root.halo-on: Rectangle {
-        x: root.halo-x - 3px;
-        y: root.halo-y - 3px;
-        width: root.halo-w + 6px;
-        height: root.halo-h + 6px;
-        border-radius: 10px;
-        border-width: 3px;
-        border-color: root.halo-private ? Theme.text-dim : Theme.accent;
-        background: (root.halo-private ? Theme.text-dim : Theme.accent).transparentize(0.86);
-    }
-    if root.label != "": Rectangle {
-        // Under the Y, kept on the screen.
-        width: min(label-text.preferred-width + 24px, root.width - 16px);
-        height: 30px;
-        x: max(8px, min(root.cursor-x - self.width / 2, root.width - self.width - 8px));
-        y: min(root.cursor-y + 34px, root.height - 38px);
-        border-radius: 15px;
-        background: Theme.bg-surface;
-        border-width: 1px;
-        border-color: root.halo-private ? Theme.glass-border : Theme.accent;
-        label-text := Text {
-            text: root.label;
-            color: root.halo-private ? Theme.text-dim : Theme.text-primary;
-            font-size: 13px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-    }
-    YTile {
-        x: root.cursor-x - 24px;
-        y: root.cursor-y - 24px;
-    }
-}
-
-// The landing: the Y on its way to where it lands, 96 px square, and the gold ripple once it has.
-// It takes no pointer and no keyboard.
-export component LandView inherits Window {
-    // 0..1 while the ripple runs, else -1.
-    in property <float> ripple: -1;
-    width: 96px;
-    height: 96px;
-    background: transparent;
-    default-font-family: Theme.font-ui;
-    if root.ripple >= 0: Rectangle {
-        width: (48px + 44px * root.ripple);
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: self.width / 2;
-        border-width: 2px;
-        border-color: #E4B368;
-        opacity: 1.0 - root.ripple;
-    }
-    YTile {
-        x: 24px;
-        y: 24px;
-    }
-}
 
 // One grey line, for a window that is private: nothing was captured.
 export component NoticeView inherits Window {
@@ -297,7 +182,7 @@ export component BubbleView inherits Window {
         width: 20px;
         height: 20px;
         border-radius: 10px;
-        background: #E4B368;
+        background: Theme.presence;
         border-width: 2px;
         border-color: #17202B;
     }

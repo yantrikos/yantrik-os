@@ -387,7 +387,7 @@ pub fn identity(verified: &Verified) -> Identity {
         return Identity { fact: format!("{head}{terminal} \u{b7} name matches {mind}"), tag: "not verified" };
     }
     let fact = if !mind.is_empty() {
-        format!("{head} \u{b7} the attached mind {mind}")
+        format!("{head} \u{b7} the helper {mind}")
     } else if verified.from_terminal {
         format!("{head} \u{b7} from a terminal")
     } else {

@@ -255,19 +255,25 @@ mod tests {
         assert!(src.contains(r#"root.list-count == 1 ? "1 window""#));
     }
 
-    /// The mind is not an app, so its button is not a tile: the ring in the mind's teal on no
-    /// fill, at most a 1px teal edge, where it was a solid teal tile beside the app tiles.
+    /// The assistant is the last item in the dock, after the divider: the gold Y tile (#1517). It is
+    /// the brand mark in `Theme.presence`, with no teal ring, and it carries the assistant's one
+    /// name as its label.
     #[test]
-    fn the_mind_button_is_a_glyph_not_a_tile() {
+    fn the_assistant_is_the_gold_y_tile_with_its_one_name() {
         let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui/components/grounded_dock.slint")).unwrap();
-        let mind = &src[src.find("// ── The mind ──").expect("the mind button")..];
-        let mind = &mind[..mind.find("// ── Show desktop ──").expect("the next section")];
-        assert!(mind.contains("DockBtn {"), "the same button as an app's, so the same hit area and label");
-        assert!(mind.contains("width: Theme.dock-icon;") && mind.contains("height: Theme.dock-icon;"), "the same footprint as a tile");
-        assert!(mind.contains("background: transparent;"), "no fill");
-        assert!(mind.contains("border-width: 1px;") && !mind.contains("border-width: 2px"), "at most a 1px edge");
-        assert!(mind.contains("Theme.mind :") && mind.contains("commands: Icons.companion;"), "the ring in the mind's teal");
-        assert!(!mind.contains("background: root.companion-online"), "not a teal tile");
+        let at = src.find("// ── The assistant ──").expect("the assistant tile");
+        assert!(src[..at].contains("// ── Divider ──"), "after the divider");
+        let tile = &src[at..];
+        let tile = &tile[..tile.find("// ── Show desktop ──").expect("the next section")];
+        assert!(tile.contains("DockBtn {"), "the same button as an app's, so the same hit area and label");
+        assert!(tile.contains("Theme.presence") && tile.contains("YantrikMark {"), "the gold Y mark");
+        assert!(!tile.contains("Theme.mind") && !tile.contains("Icons.companion") && !tile.contains("border-width"), "no teal ring");
+        assert!(tile.contains("needs-you: root.cards-waiting > 0;"), "the amber dot is DockBtn's, as before");
+        assert!(tile.contains("name: root.cards-waiting > 0 ? root.mind-label"), "the name is the label and the accessible name");
+        assert!(tile.contains("clicked => { root.close-list(); root.open-companion(); }"), "a click opens the panel");
+        assert!(!src.contains("Your mind"), "no second name");
+        let app = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui/app.slint")).unwrap();
+        assert!(app.contains("mind-label: root.assistant-display-name;"), "the dock says the assistant's name, not the harness's");
     }
 
     fn win(title: &str, app: &str) -> Win {

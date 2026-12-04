@@ -6,13 +6,9 @@
 //! Nothing on the control surface can press that key: this program offers no way to look at a
 //! window except the person's own keypress, and a Mind calling the shell cannot make one.
 //!
-//! The Y can also be dragged onto a window (phase 3, `drag.rs`, `gesture.rs`): the seed is pressed,
-//! a transparent overlay of ours is up for as long as the button is held, and the drop takes the
-//! same path as the key.
-//!
-//! What it draws are three small surfaces of its own, never inside another program's window:
-//! the seed (the Y at rest in the bottom-right corner), one grey line, and the bubble anchored to
-//! the window it is about. It never calls a model: the question and the picture go to the shell
+//! What it draws are two small surfaces of its own, never inside another program's window:
+//! one grey line, and the bubble anchored to the window it is about. The Y's one place on screen
+//! is the gold tile in the dock (#1517); there is no Y at rest in a corner. It never calls a model: the question and the picture go to the shell
 //! (`shell.rs`), which owns the Mind turn, and the answer comes back to be drawn.
 //!
 //! It loads no code or configuration from the person's folder: the environment is cut to what
@@ -71,15 +67,12 @@ mod app;
 mod ask;
 #[cfg(test)]
 mod bubble_tests;
-mod drag;
 mod flow;
 mod fonts;
-mod gesture;
 mod handlers;
 mod keys;
 mod links;
 mod locator;
-mod motion;
 mod names;
 mod output;
 mod panel;
@@ -100,8 +93,7 @@ const KEEP: &[&str] = &[
     "XDG_RUNTIME_DIR",
     "YANTRIK_Y_DEBUG",
 ];
-/// The seed's tile, and the bubble's and the line's size, as drawn.
-const SEED: u32 = 64;
+/// The bubble's and the line's size, as drawn.
 const BUBBLE: (u32, u32) = (360, 340);
 const LINE: (u32, u32) = (300, 44);
 /// The grey line stays this long.
@@ -192,33 +184,15 @@ struct App {
     /// The serial of the press in progress, for its timeout.
     press: u32,
     loop_handle: LoopHandle<'static, App>,
-    seed: Option<Panel>,
     line: Option<Panel>,
     line_gen: u64,
-    /// A refusal that came during a drag or landing: its line is shown after the landing.
-    pending_line: Option<&'static str>,
     bubble: Option<Bubble>,
     /// When the bubble last had input; the one idle timer reads it.
     last_input: Instant,
     /// The bubble's one idle timer, while a bubble is open.
     idle_timer: Option<RegistrationToken>,
-    /// The drag: its overlay while the button is held, and what it has asked.
-    drag: drag::Held<Panel>,
-    drag_gen: u64,
-    drag_cursor: (i32, i32),
-    /// When the seed lost the pointer during a held drag.
-    drag_left: Option<Instant>,
-    geo: gesture::DragGeo,
-    /// The output the seed is on, once the compositor has said.
-    seed_output: Option<wl_output::WlOutput>,
-    landing: Option<gesture::Landing>,
-    land_gen: u64,
-    /// The seed, the line, the bubble, the drag's overlay and the landing.
-    windows: [Rc<MinimalSoftwareWindow>; 5],
-    drag_view: DragView,
-    land_view: LandView,
-    /// Kept alive: its window is the seed's.
-    _seed_view: SeedView,
+    /// The line and the bubble.
+    windows: [Rc<MinimalSoftwareWindow>; 2],
     line_view: NoticeView,
     bubble_view: BubbleView,
     /// The modifiers the compositor last said are held.
@@ -245,25 +219,16 @@ fn main() {
     }
     scrub_environment();
     fonts::prepare();
-    let windows: [Rc<MinimalSoftwareWindow>; 5] =
+    let windows: [Rc<MinimalSoftwareWindow>; 2] =
         std::array::from_fn(|_| MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer));
     slint::platform::set_platform(Box::new(panel::Windows(RefCell::new(
         windows.iter().cloned().collect(),
     ))))
     .expect("one platform");
     // Made in the order the windows were queued.
-    let seed_view = SeedView::new().expect("the seed");
     let line_view = NoticeView::new().expect("the line");
     let bubble_view = BubbleView::new().expect("the bubble");
-    let drag_view = DragView::new().expect("the drag's overlay");
-    let land_view = LandView::new().expect("the landing");
-    for shown in [
-        seed_view.show(),
-        line_view.show(),
-        bubble_view.show(),
-        drag_view.show(),
-        land_view.show(),
-    ] {
+    for shown in [line_view.show(), bubble_view.show()] {
         shown.ok();
     }
 
@@ -321,23 +286,10 @@ fn main() {
         flow: Flow::default(),
         press: 0,
         loop_handle: event_loop.handle(),
-        seed: None,
         line: None,
         line_gen: 0,
-        pending_line: None,
         bubble: None,
-        drag: drag::Held::default(),
-        drag_gen: 0,
-        drag_cursor: (0, 0),
-        drag_left: None,
-        geo: Default::default(),
-        seed_output: None,
-        landing: None,
-        land_gen: 0,
         windows: windows.clone(),
-        drag_view,
-        land_view,
-        _seed_view: seed_view,
         line_view,
         bubble_view,
         mods: keys::Mods::default(),
@@ -348,16 +300,6 @@ fn main() {
         tx,
         runtime,
     };
-    // The seed rests in the bottom-right corner from the start. On the overlay layer: the shell's
-    // desktop is kept always on top, which labwc draws above the top layer.
-    app.seed = Some(Panel::new(
-        &app.compositor,
-        &app.layer_shell,
-        &qh,
-        windows[0].clone(),
-        None,
-        &panel::seed_placement(SEED),
-    ));
     WaylandSource::new(conn, queue)
         .insert(event_loop.handle())
         .expect("the Wayland source");

@@ -1483,7 +1483,7 @@ mod approvals_tests {
     /// carry it beside the claim without mixing them, and that is what these tests check.
     fn verified() -> Verified {
         Verified {
-            line: "python -m hermes_cli.main gateway (pid 696) \u{b7} the attached mind".into(),
+            line: "python -m hermes_cli.main gateway (pid 696) \u{b7} a helper".into(),
             exe: "/home/pranab/hermes-agent/venv/bin/python".into(),
             pid: 696,
             attached_mind: "Hermes Agent".into(),

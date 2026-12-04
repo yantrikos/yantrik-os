@@ -265,7 +265,7 @@ export component ModelPicker inherits Rectangle {
             max-label: root.tight ? 64px : root.lean ? 84px : root.compact ? 72px : 150px;
             dot: root.lean && root.status-words != "";
             dot-color: root.status-color;
-            a11y: "Mind: " + root.mind-label + (root.lean && root.status-words != "" ? ", " + root.status-words : "") + ". Choose who answers.";
+            a11y: "Answering: " + root.mind-label + (root.lean && root.status-words != "" ? ", " + root.status-words : "") + ". Choose who answers.";
             clicked => { root.opened("mind"); mind-menu.show(); }
         }
         model-chip := Chip {
@@ -484,7 +484,7 @@ export component ModelPicker inherits Rectangle {
                     }
                 }
                 Text {
-                    text: "Hand a file to the mind, or drop one on the ask bar.";
+                    text: "Hand a file over, or drop one on the ask bar.";
                     color: Theme.text-dim;
                     font-size: Theme.fs-caption;
                 }

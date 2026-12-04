@@ -273,6 +273,12 @@ export global Theme {
     // half of the rule: a response from the person is pending.
     out property <color> mind:              ThemeMode.dark ? #69c8bc : #1d7a70;
 
+    // ─── Presence gold ────────────────────────────────────────────
+    // The assistant's own mark: the gold Y (brand/yantrik-mark.svg) at the right end of the dock
+    // and on the Y bubble. It is not `needs-you` (a person's answer is pending) and not the
+    // accent. Fixed across themes, like the brand mark.
+    out property <color> presence:          #E4B368;
+
     // ─── Cyan palette ─────────────────────────────────────────────
     // The same crisp cyan as the default accent: most of what reads "cyan" here is the accent
     // written before AccentPreset existed, and the two must not drift apart.
@@ -632,7 +638,7 @@ export global Theme {
     out property <length> dock-desk-strip: 12px;   // the show-desktop corner
     out property <length> dock-divider-inset: 8px;
     out property <length> dock-check: 16px;
-    out property <float> dock-mind-glyph-ratio: 0.6;
+    out property <float> dock-presence-mark-ratio: 0.72;
     out property <length> dock-label-gap: 8px;   // a label or a list opens this far above the dock
     // Delays, written out in grounded_dock.slint too: the idle-window test reads a Timer's rate from its
     // text and cannot resolve a token.

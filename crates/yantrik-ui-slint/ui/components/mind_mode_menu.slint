@@ -248,7 +248,7 @@ export component MindModeMenu inherits Rectangle {
             Text {
                 height: 96px;
                 text: "Bypass asks before what can't be undone, sending mail, typing into web pages and the rest of the always-asked list; commands run unasked. Full bypass: nothing will ask, including those, except an app opened in Mind View, which keeps asking. "
-                    + "Something a Mind reads can steer it. Everything is recorded. "
+                    + "Something it reads can steer it. Everything is recorded. "
                     + "Ceiling (" + root.ceiling + ") holds.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
@@ -282,7 +282,7 @@ export component MindModeMenu inherits Rectangle {
 
             Text {
                 height: 16px;
-                text: "What the mind may do without asking";
+                text: "What it may do without asking";
                 color: Theme.text-dim;
                 font-size: Theme.fs-micro;
                 font-weight: 600;
@@ -537,7 +537,7 @@ export component MindModeMenu inherits Rectangle {
                         overflow: elide;
                     }
                     Text {
-                        text: root.mind-view-on ? "in Mind View" : "on my desktop";
+                        text: root.mind-view-on ? "in its own window" : "on my desktop";
                         color: root.mind-view-on ? Theme.accent : Theme.text-primary;
                         font-size: Theme.fs-caption;
                         font-weight: 600;
@@ -576,7 +576,7 @@ export component MindModeMenu inherits Rectangle {
                     padding-left: Theme.sp-2;
                     padding-right: Theme.sp-2;
                     Text {
-                        text: "Show what the Mind is doing";
+                        text: "Show what it is doing";
                         color: Theme.text-primary;
                         font-size: Theme.fs-caption;
                         font-weight: 500;

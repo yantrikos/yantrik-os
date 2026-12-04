@@ -35,6 +35,7 @@
 import { YShadow } from "y_shadow.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
+import { YantrikMark } from "yantrik_mark.slint";
 import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { YWheelArea } from "y_wheel.slint";
@@ -217,7 +218,7 @@ export component GroundedDock inherits Rectangle {
     in property <string> launcher-label: "Apps";
     // The mind that answers, by name (app.slint binds it). Never a mind by default: the nightly
     // may ship without Yantrik Mind, and a button named after a mind that is not there is a lie.
-    in property <string> mind-label: "Your mind";
+    in property <string> mind-label: "Yantrik";
     // Cards waiting for the person, from every mind (card_watch.rs). Any: the amber dot.
     in property <int> cards-waiting: 0;
     in property <bool> companion-online: true;
@@ -553,34 +554,31 @@ export component GroundedDock inherits Rectangle {
                 }
             }
 
-            // ── The mind ──
+            // ── The assistant ──
+            //
+            // One presence: the gold Y tile, last in the dock after the divider. The Y is the
+            // brand mark (brand/yantrik-mark.svg), in `Theme.presence`; there is no ring. Its
+            // label is the assistant's one name (`assistant-display-name`), shown on hover. The
+            // amber needs-you dot is DockBtn's, unchanged. A mind that cannot be reached dims
+            // the tile rather than a gold that lies. Same 48px footprint as an app tile.
             DockBtn {
                 name: root.cards-waiting > 0 ? root.mind-label + ", " + root.cards-waiting + " waiting for you" : root.mind-label;
                 needs-you: root.cards-waiting > 0;
                 clicked => { root.close-list(); root.open-companion(); }
                 wheel(n) => { root.page-by(n); }
-                attention(on) => { root.attend(on, "mind", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label, 0, self.anchor-x); }
-                // The mind is not an app, so it is not a tile: the ring glyph in the mind's teal on
-                // no fill, inside a 1px teal circle, where every app is a filled rounded square.
-                // The one place teal appears in the dock. A mind that cannot be reached is grey
-                // rather than a teal that lies. Same 48px footprint as a tile; the 52px button
-                // around it is the hit area.
+                attention(on) => { root.attend(on, "presence", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label, 0, self.anchor-x); }
                 Rectangle {
                     width: Theme.dock-icon;
                     height: Theme.dock-icon;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    border-radius: self.width / 2;
-                    background: transparent;
-                    border-width: 1px;
-                    border-color: root.companion-online ? Theme.mind : Theme.dock-raised-line;
-                    Icon {
-                        commands: Icons.companion;
-                        size: Theme.dock-icon * Theme.dock-mind-glyph-ratio;
-                        tint: root.companion-online ? Theme.mind : Theme.text-dim;
-                        thickness: 1.8px;
+                    border-radius: Theme.r-md;
+                    background: Theme.presence.with-alpha(root.companion-online ? 0.16 : 0.06);
+                    YantrikMark {
+                        mark-size: Theme.dock-icon * Theme.dock-presence-mark-ratio;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
+                        opacity: root.companion-online ? 1.0 : 0.4;
                     }
                 }
             }

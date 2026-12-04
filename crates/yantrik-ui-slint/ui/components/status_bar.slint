@@ -20,7 +20,6 @@
 import { YIndicator } from "y_indicator.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icon.slint";
-import { YantrikMark } from "yantrik_mark.slint";
 import { NetworkIndicator } from "bar/network_indicator.slint";
 import { BatteryIndicator } from "bar/battery_indicator.slint";
 import { SoundIndicator } from "bar/sound_indicator.slint";
@@ -53,7 +52,6 @@ export component StatusBar inherits Rectangle {
     // Approval cards waiting, wherever they are drawn — the corner card's included.
     in property <int> minds-approvals: 0;
     callback minds-clicked();
-    callback anchor-clicked();
 
     // #30: the one visible line about an assistant with no model. Non-empty only while the
     // backend is unreachable; its click goes to Settings → AI. Set from Rust
@@ -128,21 +126,6 @@ export component StatusBar inherits Rectangle {
         spacing: Theme.bar-gap;
         alignment: start;
 
-        // The mark opens the Lens, where the dot beside it used to.
-        Rectangle {
-            width: Theme.h-regular;
-            YantrikMark {
-                mark-size: 20px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.anchor-clicked(); }
-            }
-            accessible-role: button;
-            accessible-label: "Yantrik";
-        }
         // Only when something needs the person: an approval card waiting, or a mind's request. An
         // idle "Minds" beside the bar's "Mind ·" permission chip said the noun twice and told
         // nobody anything (art direction, 20 Oct 2026, A). Agents is in the launcher.
@@ -159,7 +142,7 @@ export component StatusBar inherits Rectangle {
             YBarChip {
                 text: WorkingState.text;
                 dot: Theme.mind-teal;
-                opens: "Mind View";
+                opens: "its window";
                 clicked => { WorkingState.pressed(); }
             }
         }
