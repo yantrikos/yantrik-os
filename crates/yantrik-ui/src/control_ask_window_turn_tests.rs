@@ -12,6 +12,7 @@ fn state(id: &str) -> serde_json::Value {
 
 #[test]
 fn the_handler_returns_at_once_whatever_the_card_and_a11y_take() {
+    let _turns = crate::control_ask_window::turns_serial();
     let id = "turn-slow";
     crate::control_ask_window::begin(id);
     let (release, held) = mpsc::channel::<()>();
@@ -28,17 +29,31 @@ fn the_handler_returns_at_once_whatever_the_card_and_a11y_take() {
         |_| Ok(()),
         |_| Ok("done".into()),
     );
-    assert!(started.elapsed() < CALLERS_TIMEOUT / 8, "the handler waited for the read: {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < CALLERS_TIMEOUT / 8,
+        "the handler waited for the read: {:?}",
+        started.elapsed()
+    );
     assert_eq!(reply["turn"], id);
     assert_eq!(reply["sees"], "pending");
-    assert!(reply.get("scope").is_none(), "no scope line before the read has finished");
+    assert!(
+        reply.get("scope").is_none(),
+        "no scope line before the read has finished"
+    );
     // While it waits, the caller's polls see the card's progress, and no answer.
     let deadline = Instant::now() + Duration::from_secs(5);
     while state(id)["note"] != WAITING && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     let waiting = state(id);
-    assert_eq!((waiting["note"].as_str(), waiting["done"].as_bool(), waiting["text"].as_str()), (Some(WAITING), Some(false), Some("")));
+    assert_eq!(
+        (
+            waiting["note"].as_str(),
+            waiting["done"].as_bool(),
+            waiting["text"].as_str()
+        ),
+        (Some(WAITING), Some(false), Some(""))
+    );
     assert!(waiting.get("scope").is_none());
     // The person answers; the turn goes on, and the scope comes with its first progress.
     release.send(()).unwrap();
@@ -47,13 +62,21 @@ fn the_handler_returns_at_once_whatever_the_card_and_a11y_take() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let done = state(id);
-    assert_eq!((done["done"].as_bool(), done["text"].as_str(), done["note"].as_str()), (Some(true), Some("done"), Some("")));
+    assert_eq!(
+        (
+            done["done"].as_bool(),
+            done["text"].as_str(),
+            done["note"].as_str()
+        ),
+        (Some(true), Some("done"), Some(""))
+    );
     assert_eq!(done["scope"], "not_proved");
     assert_eq!(done["sees"], "title");
 }
 
 #[test]
 fn a_turn_without_its_audit_line_does_not_start() {
+    let _turns = crate::control_ask_window::turns_serial();
     let id = "turn-unaudited";
     crate::control_ask_window::begin(id);
     let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -79,12 +102,19 @@ fn a_turn_without_its_audit_line_does_not_start() {
 
 #[test]
 fn the_real_handler_reads_nothing_before_it_answers() {
+    let _turns = crate::control_ask_window::turns_serial();
     // `ask` must not call the read itself: it hands the read to `start`.
     let src = include_str!("control_ask_window.rs");
     let ask = &src[src.find("fn ask(handle").unwrap()..src.find("pub fn actions(").unwrap()];
     assert!(ask.contains("control_ask_window_turn::start("));
-    let (call, hand_over) = (ask.find("read_window_live(").unwrap(), ask.find("control_ask_window_turn::start(").unwrap());
-    assert!(hand_over < call, "the read sits inside the closure given to `start`");
+    let (call, hand_over) = (
+        ask.find("read_window_live(").unwrap(),
+        ask.find("control_ask_window_turn::start(").unwrap(),
+    );
+    assert!(
+        hand_over < call,
+        "the read sits inside the closure given to `start`"
+    );
 }
 
 type Flag = std::sync::Arc<std::sync::atomic::AtomicBool>;
@@ -136,16 +166,25 @@ fn blocked(id: &'static str, private: bool) -> (mpsc::Sender<()>, Flag, Flag) {
 
 #[test]
 fn a_turn_cancelled_while_the_read_blocks_never_audits_or_runs() {
+    let _turns = crate::control_ask_window::turns_serial();
     // N1.
     let (release, audited, ran) = blocked("turn-cancelled-mid-read", false);
-    assert!(crate::control_ask_window_cancel::cancel("turn-cancelled-mid-read"));
+    assert!(crate::control_ask_window_cancel::cancel(
+        "turn-cancelled-mid-read"
+    ));
     release.send(()).unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    assert!(!is(&audited) && !is(&ran), "audited: {}, ran: {}", is(&audited), is(&ran));
+    assert!(
+        !is(&audited) && !is(&ran),
+        "audited: {}, ran: {}",
+        is(&audited),
+        is(&ran)
+    );
 }
 
 #[test]
 fn a_turn_evicted_mid_read_never_audits_or_runs() {
+    let _turns = crate::control_ask_window::turns_serial();
     // N1: a record forgotten while the read blocks.
     let (release, audited, ran) = blocked("turn-evicted-mid-read", false);
     crate::control_ask_window::with_turns(|t| t.remove("turn-evicted-mid-read"));
@@ -156,6 +195,7 @@ fn a_turn_evicted_mid_read_never_audits_or_runs() {
 
 #[test]
 fn a_turn_cancelled_after_the_audit_never_runs() {
+    let _turns = crate::control_ask_window::turns_serial();
     // N1: again before the model.
     let id = "turn-cancelled-after-audit";
     crate::control_ask_window::begin(id);
@@ -185,13 +225,19 @@ fn a_turn_cancelled_after_the_audit_never_runs() {
 
 #[test]
 fn private_mode_switched_on_while_the_card_is_up_stops_the_turn_before_the_model() {
+    let _turns = crate::control_ask_window::turns_serial();
     // N5.
     let (release, audited, ran) = blocked("turn-went-private", true);
     release.send(()).unwrap();
-    wait_until("the turn finished", || state("turn-went-private")["done"] == true);
+    wait_until("the turn finished", || {
+        state("turn-went-private")["done"] == true
+    });
     assert!(is(&audited), "the line is written before the check");
     assert!(!is(&ran), "the model was not called");
-    assert_eq!(state("turn-went-private")["note"], crate::private_mode::PAUSED);
+    assert_eq!(
+        state("turn-went-private")["note"],
+        crate::private_mode::PAUSED
+    );
     assert_eq!(state("turn-went-private")["text"], "");
     // And with Private mode off the same turn runs.
     let (release, _, ran) = blocked("turn-not-private", false);
@@ -201,10 +247,17 @@ fn private_mode_switched_on_while_the_card_is_up_stops_the_turn_before_the_model
 
 #[test]
 fn the_real_handler_hands_the_turn_the_private_check() {
+    let _turns = crate::control_ask_window::turns_serial();
     let src = include_str!("control_ask_window.rs");
     let ask = &src[src.find("fn ask(handle").unwrap()..src.find("pub fn actions(").unwrap()];
     assert!(ask.contains("crate::private_mode::is_on,"));
     let turn = include_str!("control_ask_window_turn.rs");
-    let (check, run) = (turn.find("if private()").unwrap(), turn.find("let result = run(").unwrap());
-    assert!(check < run, "Private mode is read before the model is called");
+    let (check, run) = (
+        turn.find("if private()").unwrap(),
+        turn.find("let result = run(").unwrap(),
+    );
+    assert!(
+        check < run,
+        "Private mode is read before the model is called"
+    );
 }

@@ -580,3 +580,11 @@ pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurfa
 #[cfg(test)]
 #[path = "control_ask_window_tests.rs"]
 mod tests;
+
+/// The turns table is process-wide and holds 8: a test that begins turns holds this, so another
+/// test's `begin` cannot evict its finished turn or fill the table under it.
+#[cfg(test)]
+pub(crate) fn turns_serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+}
