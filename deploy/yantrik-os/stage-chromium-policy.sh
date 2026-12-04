@@ -150,12 +150,15 @@ known = {"GenAILocalFoundationalModelSettings", "BackgroundModeEnabled", "Metric
          "UrlKeyedAnonymizedDataCollectionEnabled", "SyncDisabled",
          # The browser looks like ours on first open (#1504).
          "BookmarkBarEnabled", "ManagedBookmarks", "BrowserThemeColor",
-         "RestoreOnStartup", "DefaultBrowserSettingEnabled"}
-want = {"BookmarkBarEnabled": False, "ManagedBookmarks": [], "RestoreOnStartup": 5}
-# Left unset on purpose: the new tab is Chromium's own local page, so nothing is fetched before the
-# person types (no NewTabPageLocation, no HomepageIsNewTabPage); not a policy at all (BrowserColorScheme);
-# deprecated (PromotionalTabsEnabled).
-absent = ("NewTabPageLocation", "HomepageIsNewTabPage", "BrowserColorScheme", "PromotionalTabsEnabled")
+         "RestoreOnStartup", "DefaultBrowserSettingEnabled", "NewTabPageLocation"}
+want = {"BookmarkBarEnabled": False, "ManagedBookmarks": [], "RestoreOnStartup": 5,
+        "NewTabPageLocation": "chrome://new-tab-page/"}
+# NewTabPageLocation is the local new-tab page itself (chrome://new-tab-page/, not chrome://newtab, which
+# Chromium rewrites to the search engine's remote page). It is set because a profile started before
+# this policy holds DuckDuckGo's chrome_newtab URL from master_preferences, in a tracked pref we must
+# not edit; the policy overrides it without touching the person's search engine. Left unset on
+# purpose: HomepageIsNewTabPage; not a policy at all (BrowserColorScheme); deprecated (PromotionalTabsEnabled).
+absent = ("HomepageIsNewTabPage", "BrowserColorScheme", "PromotionalTabsEnabled")
 d = json.load(open(sys.argv[1]))
 problems = []
 if set(d) - known: problems.append("unknown key(s): %s" % sorted(set(d) - known))
