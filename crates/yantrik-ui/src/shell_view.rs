@@ -115,6 +115,7 @@ mod tests {
             ("control_ask_window_cancel_tests.rs", include_str!("control_ask_window_cancel_tests.rs")),
             ("control_ask_window_link.rs", include_str!("control_ask_window_link.rs")),
             ("control_ask_window_link_tests.rs", include_str!("control_ask_window_link_tests.rs")),
+            ("control_ask_window_poll_tests.rs", include_str!("control_ask_window_poll_tests.rs")),
             ("control_ask_window_turn.rs", include_str!("control_ask_window_turn.rs")),
             ("control_ask_window_turn_tests.rs", include_str!("control_ask_window_turn_tests.rs")),
             ("control_bench.rs", include_str!("control_bench.rs")),
