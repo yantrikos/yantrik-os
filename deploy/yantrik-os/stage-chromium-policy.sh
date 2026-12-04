@@ -152,9 +152,11 @@ known = {"GenAILocalFoundationalModelSettings", "BackgroundModeEnabled", "Metric
          "BookmarkBarEnabled", "ManagedBookmarks", "BrowserThemeColor",
          "RestoreOnStartup", "DefaultBrowserSettingEnabled", "NewTabPageLocation"}
 want = {"BookmarkBarEnabled": False, "ManagedBookmarks": [], "RestoreOnStartup": 5,
-        "NewTabPageLocation": "chrome://new-tab-page/"}
-# NewTabPageLocation is the local new-tab page itself (chrome://new-tab-page/, not chrome://newtab, which
-# Chromium rewrites to the search engine's remote page). It is set because a profile started before
+        "NewTabPageLocation": "chrome://new-tab-page-third-party/"}
+# NewTabPageLocation is Chromium's plain local new-tab page (chrome://new-tab-page-third-party/; not
+# chrome://newtab, which Chromium rewrites to the search engine's remote page, and not
+# chrome://new-tab-page/, Google's page with its logo, search box and links, seen on a test VM on 4 Dec
+# while the engine was DuckDuckGo). It is set because a profile started before
 # this policy holds DuckDuckGo's chrome_newtab URL from master_preferences, in a tracked pref we must
 # not edit; the policy overrides it without touching the person's search engine. Left unset on
 # purpose: HomepageIsNewTabPage; not a policy at all (BrowserColorScheme); deprecated (PromotionalTabsEnabled).

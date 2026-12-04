@@ -7,7 +7,7 @@
   "BookmarkBarEnabled": false,
   "ManagedBookmarks": [],
   "BrowserThemeColor": "#14161a",
-  "NewTabPageLocation": "chrome://new-tab-page/",
+  "NewTabPageLocation": "chrome://new-tab-page-third-party/",
   "RestoreOnStartup": 5,
   "DefaultBrowserSettingEnabled": false
 }

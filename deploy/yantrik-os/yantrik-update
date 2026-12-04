@@ -5704,7 +5704,7 @@ FAKE
   printf '{"X":1}\n' > "$pol"; sha256sum "$pol" | cut -d' ' -f1 >> "$mk"
   is "an older version of ours is upgraded" "yes" "$(chromium_try >/dev/null; cmp -s "$cp/old.json" "$pol" && echo yes || echo no)"
   is "the upgraded policy sets the local new-tab page, so a profile started before it gets it too" "yes" \
-    "$(grep -q '"NewTabPageLocation": "chrome://new-tab-page/"' "$pol" && echo yes || echo no)"
+    "$(grep -q '"NewTabPageLocation": "chrome://new-tab-page-third-party/"' "$pol" && echo yes || echo no)"
   # A fresh machine whose marker is missing and file is missing: installed. One with the file already
   # in place (an image built with it): recorded, so a later deletion is respected.
   rm -f "$pol" "$mk"
