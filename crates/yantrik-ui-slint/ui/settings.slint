@@ -2705,7 +2705,6 @@ export component SettingsScreen inherits Rectangle {
                                         clicked => {
                                             root.save-provider(prov-name-input.text, root.selected-preset == "" ? "custom" : root.selected-preset,
                                                 prov-url-input.text, prov-key-input.text, "bearer", root.provider-form-model);
-                                            if(!root.save-error){root.provider-panel-open = false;}
                                         }
                                         Rectangle {
                                             border-radius: Theme.r-md;
