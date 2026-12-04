@@ -27,7 +27,7 @@ FLAGS_DIR=etc/chromium.d
 FLAGS_NAME=yantrik
 # The one line the flags file may hold besides comments and blank lines: the wrapper sources the file
 # as shell, as the person, for every Chromium the machine starts.
-FLAGS_LINE='export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode"'
+FLAGS_LINE='export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode --hide-crash-restore-bubble"'
 
 # A folder this script may write into: a real folder (not a link), owned by whoever runs it (root,
 # on every machine and in every build; the caller's own account only in a non-root test run), and
@@ -171,8 +171,9 @@ PY
     # the one line, and nothing else (D).
     [ "$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$here/chromium-flags.conf")" = "$FLAGS_LINE" ] \
         || fail "chromium-flags.conf holds something other than the one dark-UI line"
+    grep -q -e '--hide-crash-restore-bubble' "$here/chromium-flags.conf" || fail "the shipped flags do not hide the crash-restore bubble"
     flags_ok "$here/chromium-flags.conf" || fail "the shipped flags file is not accepted by the installer"
-    for bad in 'echo hi' 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode" # x' '. /tmp/x'; do
+    for bad in 'echo hi' 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --force-dark-mode --hide-crash-restore-bubble" # x' '. /tmp/x'; do
         { cat "$here/chromium-flags.conf"; printf '%s\n' "$bad"; } > "$t/bad.conf"
         if flags_ok "$t/bad.conf"; then fail "a flags file with an extra line ($bad) was accepted"; fi
     done

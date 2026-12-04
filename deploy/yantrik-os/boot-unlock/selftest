@@ -585,13 +585,18 @@ check "a second TERM while the session is stopping changes nothing" \
 check "a TERM between the compositor's start and its pid being known still stops the compositor" \
     'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/mid.sh" "s/^  LABWC=\$!.*/  kill -TERM \$\$; LABWC=\$!/"; PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/mid.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && grep -q labwc-term "$TAIL/order"'
 # The live check on a real compositor, when there is one: SIGINT and SIGQUIT are not ignored (bits 1 and
-# 2 of SigIgn, so Ctrl-C works in a terminal on the desktop) and no descriptor 3 or 4 leaked in. The
+# 2 of SigIgn, so Ctrl-C works in a terminal on the desktop) and none of the script's own descriptors
+# (the saved stdin, the log: a pipe or a file) at 3 or 4. labwc's own fd 3 and 4 are anon_inodes
+# (wlroots' eventpoll and eventfd) or sockets, and those pass. The
 # function is held against a process that ignores INT, so a check that cannot fail is caught.
 labwc_ok() {   # labwc_ok PID
     [ -r "/proc/$1/fd" ] || return 1   # another account's descriptors cannot be read: that is not "none there"
     s=$(grep '^SigIgn:' "/proc/$1/status" 2>/dev/null | tr -d '\t ' | cut -d: -f2) || return 1
     [ -n "$s" ] && [ $(( 0x$s & 6 )) = 0 ] || return 1
-    [ ! -e "/proc/$1/fd/3" ] && [ ! -e "/proc/$1/fd/4" ]
+    for n in 3 4; do
+        [ -e "/proc/$1/fd/$n" ] || continue
+        case "$(readlink "/proc/$1/fd/$n" 2>/dev/null)" in anon_inode:*|socket:*|/dev/dri/*) ;; *) return 1 ;; esac
+    done
 }
 sleep 30 & ign=$!   # a `&` job in a non-interactive shell starts with INT and QUIT ignored
 sleep 0.2
@@ -599,7 +604,13 @@ env --default-signal=INT,QUIT sleep 30 & dflt=$!
 sleep 0.2
 check "the live-compositor check refuses a process that ignores SIGINT, and passes one that does not" \
     '! labwc_ok $ign && labwc_ok $dflt'
-kill -KILL $ign $dflt 2>/dev/null; wait $ign $dflt 2>/dev/null
+mkfifo "$T/leak.fifo"   # a leaked descriptor is a file or a pipe at 3; labwc-like anon_inode ones at 3 and 4 are not
+env --default-signal=INT,QUIT sleep 30 3<>"$T/leak.fifo" & leak=$!
+env --default-signal=INT,QUIT python3 -I -c 'import os,select,time; e=select.epoll(); f=os.eventfd(0); os.dup2(e.fileno(),3); os.dup2(f,4); time.sleep(30)' & wl=$!
+sleep 0.5
+check "the live-compositor check fails a script's file or pipe at fd 3, and passes labwc-like anon_inode descriptors at 3 and 4" \
+    '! labwc_ok $leak && labwc_ok $wl'
+kill -KILL $ign $dflt $leak $wl 2>/dev/null; wait $ign $dflt $leak $wl 2>/dev/null
 # a process whose descriptors this runner cannot read (another account's, as a non-root runner) must not pass
 if [ "$(id -u)" != 0 ] && [ -d /proc/1/fd ] && [ ! -r /proc/1/fd ]; then
     check "the live-compositor check does not pass a process whose descriptors it cannot read" '! labwc_ok 1'

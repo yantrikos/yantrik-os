@@ -371,6 +371,7 @@ mkdir -p "$ROOT/share/chromium"
 cp "$SCRIPT_DIR/chromium-managed-policy.json" "$ROOT/share/chromium/yantrik-no-phone-home.json"
 cp "$SCRIPT_DIR/chromium-flags.conf" "$ROOT/share/chromium/yantrik-chromium-flags.conf"
 cp "$SCRIPT_DIR/stage-chromium-policy.sh" "$ROOT/share/chromium/stage-chromium-policy.sh"
+cp "$SCRIPT_DIR/disable-chromium-firstrun.sh" "$ROOT/share/chromium/disable-chromium-firstrun.sh"
 # Where a short container image name resolves (#401): Docker Hub, as with docker, so the Container
 # Manager's Pull of "nginx" works on podman. Installed into /etc/containers/registries.conf.d by
 # the image and by `yantrik-update reconcile`.

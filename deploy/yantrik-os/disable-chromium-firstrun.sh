@@ -4,38 +4,62 @@
 # ═══════════════════════════════════════════════════════════════════════════════════════
 #
 #   sh disable-chromium-firstrun.sh ROOTFS     (as root; the ISO build runs it under sudo)
+#   sh disable-chromium-firstrun.sh --live     (as root, on the running machine: `yantrik-update` runs it)
 #   sh disable-chromium-firstrun.sh selftest
 #
 # Debian's chromium can carry first-run files (master_preferences / initial_preferences,
 # initial_bookmarks.html) that put the distribution's links in the bookmarks bar. We ship none of
 # them (the managed policy says the same on every start). Most builds have none, which is fine.
-#   /etc/...  conffiles of the package: removed. dpkg does not bring back a conffile the admin
-#             deleted, and diverting a conffile renames a path dpkg tracks, which it handles badly.
+#   /etc/...  conffiles of the package: moved aside to NAME.yantrik-archived-DATE (not deleted: it is
+#             the person's machine). dpkg does not bring back a conffile the admin removed, and
+#             diverting a conffile renames a path dpkg tracks, which it handles badly.
 #   /usr/...  owned by the package: a plain rm would be undone by the next chromium upgrade, so each
 #             is diverted (dpkg-divert --local --rename), and an upgrade writes it to the diverted
 #             name. After the divert, --truename must name the diverted path: if it does not, the
 #             build fails, and the file is never removed in silence.
+# --live is the same on the machine's own root. A file whose folder is a link (or not a folder) is
+# left alone and said so: the machine's links are somebody's arrangement, and are never followed.
 set -eu
 
 ETC_FILES="etc/chromium/master_preferences etc/chromium/initial_preferences etc/chromium/initial_bookmarks.html"
 USR_FILES="usr/lib/chromium/master_preferences usr/lib/chromium/initial_preferences usr/lib/chromium/initial_bookmarks.html usr/share/chromium/initial_bookmarks.html"
 
+# On the live machine only: the file's folder must be a real folder, not a link.
+live_dir_ok() {
+    [ -n "$live" ] || return 0
+    d="$(dirname "$1")"
+    { [ -d "$d" ] && [ ! -L "$d" ]; } && return 0
+    echo "disable-chromium-firstrun: $d is not a plain folder; $1 left alone" >&2
+    return 1
+}
+
 disable_firstrun() {
-    root="${1%/}"
-    # never the machine we are running on: ROOTFS must not resolve to /
-    [ "$(realpath -- "${root:-/}")" != / ] || { echo "disable-chromium-firstrun: refusing: ROOTFS resolves to /" >&2; return 1; }
+    live="" stamp="$(date +%Y%m%d)"
+    if [ "$1" = --live ]; then
+        [ "$(id -u)" = 0 ] || [ -n "${YANTRIK_CHROOT:-}" ] || { echo "disable-chromium-firstrun: --live needs root" >&2; return 1; }
+        live=1 root="${YANTRIK_LIVE_ROOT:-}"
+    else
+        root="${1%/}"
+        # never the machine we are running on: ROOTFS must not resolve to /
+        [ "$(realpath -- "${root:-/}")" != / ] || { echo "disable-chromium-firstrun: refusing: ROOTFS resolves to /" >&2; return 1; }
+    fi
     # a variable only so the selftest can name a fake chroot
     CHROOT="${YANTRIK_CHROOT:-chroot}"
+    [ -z "$live" ] || [ -n "${YANTRIK_CHROOT:-}" ] || root=/   # chroot / is the machine itself
     for f in $ETC_FILES; do
         if [ -e "$root/$f" ] || [ -L "$root/$f" ]; then
-            echo "   - removing distribution first-run file /$f"
+            live_dir_ok "$root/$f" || continue
+            dest="/$f.yantrik-archived-$stamp"
+            [ ! -e "$root$dest" ] && [ ! -L "$root$dest" ] || dest="$dest.$$"
+            echo "   - moving distribution first-run file /$f aside to $dest"
             # inside the chroot, so a link in the rootfs resolves within it and never to the host
-            "$CHROOT" "$root" rm -f "/$f" \
-                || { echo "disable-chromium-firstrun: could not remove /$f" >&2; return 1; }
+            "$CHROOT" "$root" mv -f -- "/$f" "$dest" \
+                || { echo "disable-chromium-firstrun: could not move /$f aside" >&2; return 1; }
         fi
     done
     for f in $USR_FILES; do
         if [ -e "$root/$f" ] || [ -L "$root/$f" ]; then
+            live_dir_ok "$root/$f" || continue
             echo "   - disabling distribution first-run file /$f"
             "$CHROOT" "$root" dpkg-divert --local --rename --divert "/$f.yantrik-disabled" --add "/$f" >/dev/null \
                 || { echo "disable-chromium-firstrun: could not divert /$f" >&2; return 1; }
@@ -56,11 +80,13 @@ selftest() {
     cat > "$t/chroot" <<'FAKE'
 #!/bin/sh
 root="$1"; shift
-if [ "$1" = rm ]; then
+if [ "$1" = rm ] || [ "$1" = mv ]; then
     # like the real chroot: an absolute link in the rootfs resolves inside the rootfs
     exec python3 -I -c '
 import os,sys
 root,path=sys.argv[1],sys.argv[4]
+mv=sys.argv[2]=="mv"
+if mv: path=sys.argv[5]
 def res(p,depth=0):
     cur=root
     for c in [x for x in p.split("/") if x]:
@@ -72,7 +98,9 @@ def res(p,depth=0):
     return cur
 d=res(os.path.dirname(path))
 f=os.path.join(d,os.path.basename(path))
-if os.path.lexists(f): os.unlink(f)
+if mv:
+    dd=res(os.path.dirname(sys.argv[6])); os.rename(f, os.path.join(dd,os.path.basename(sys.argv[6])))
+elif os.path.lexists(f): os.unlink(f)
 ' "$root" "$@"
 fi
 [ "$1" = dpkg-divert ] || exit 99
@@ -97,7 +125,8 @@ FAKE
     YANTRIK_CHROOT="$t/chroot" disable_firstrun "$r" >/dev/null || fail "a normal run failed"
     for f in $ETC_FILES; do
         [ ! -e "$r/$f" ] || fail "/$f is still there"
-        [ ! -e "$r/$f.yantrik-disabled" ] || fail "/$f was diverted, not removed (a conffile)"
+        [ ! -e "$r/$f.yantrik-disabled" ] || fail "/$f was diverted, not moved aside (a conffile)"
+        [ "$(find "$(dirname "$r/$f")" -name "$(basename "$f").yantrik-archived-*" | wc -l)" = 1 ] || fail "/$f was not archived under a dated name"
     done
     for f in $USR_FILES; do
         [ ! -e "$r/$f" ] || fail "/$f is still there"
@@ -127,6 +156,18 @@ FAKE
     rm -rf "$t/h/rootfs/etc/chromium"; ln -s "$t/h/host/etc/chromium" "$t/h/rootfs/etc/chromium"
     YANTRIK_CHROOT="$t/chroot" disable_firstrun "$t/h/rootfs" >/dev/null 2>&1 || true
     [ -f "$t/h/host/etc/chromium/master_preferences" ] || fail "a link out of the rootfs let the removal delete a host file"
+    # --live: the same on the machine's own root (a scratch one here). The files are archived with their
+    # content kept; a second run has nothing to do; a folder that is a link is not followed.
+    mk l; r="$t/l/rootfs"
+    YANTRIK_LIVE_ROOT="$r" YANTRIK_CHROOT="$t/chroot" disable_firstrun --live >/dev/null || fail "a live run failed"
+    [ ! -e "$r/etc/chromium/master_preferences" ] && [ "$(cat "$r"/etc/chromium/master_preferences.yantrik-archived-* | head -n 1)" = x ] || fail "a live run did not archive the file with its content"
+    [ -f "$r/etc/chromium/policies/managed/mine.json" ] || fail "a live run touched a person's policy"
+    YANTRIK_LIVE_ROOT="$r" YANTRIK_CHROOT="$t/chroot" disable_firstrun --live >/dev/null || fail "a second live run failed"
+    [ "$(find "$r/etc/chromium" -maxdepth 1 -name '*archived*' | wc -l)" = 3 ] || fail "a second live run archived again"
+    mk m; mkdir -p "$t/m/host/etc/chromium"; echo keep > "$t/m/host/etc/chromium/master_preferences"
+    rm -rf "$t/m/rootfs/etc/chromium"; ln -s "$t/m/host/etc/chromium" "$t/m/rootfs/etc/chromium"
+    YANTRIK_LIVE_ROOT="$t/m/rootfs" YANTRIK_CHROOT="$t/chroot" disable_firstrun --live >/dev/null 2>&1 || true
+    [ -f "$t/m/host/etc/chromium/master_preferences" ] && [ "$(ls "$t/m/host/etc/chromium")" = master_preferences ] || fail "--live followed a folder that is a link"
     # ROOTFS that resolves to / (or a link to it) is refused
     if YANTRIK_CHROOT="$t/chroot" disable_firstrun / >/dev/null 2>&1; then fail "ROOTFS=/ was accepted"; fi
     ln -s / "$t/rootlink"
@@ -138,7 +179,7 @@ FAKE
 
 case "${1:-}" in
     selftest) selftest ;;
-    ""|-h|--help) echo "usage: disable-chromium-firstrun.sh ROOTFS | selftest" >&2; exit 2 ;;
+    ""|-h|--help) echo "usage: disable-chromium-firstrun.sh ROOTFS | --live | selftest" >&2; exit 2 ;;
     *) [ $# -eq 1 ] || { echo "usage: disable-chromium-firstrun.sh ROOTFS" >&2; exit 2; }
        disable_firstrun "$1" ;;
 esac

@@ -899,6 +899,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_sysctl || true
     reconcile_chromium_policy || true
     reconcile_chromium_flags || true
+    reconcile_chromium_firstrun || true
     reconcile_serial_console || true
     reconcile_registries || true
     reconcile_podman_socket || true
@@ -2755,6 +2756,31 @@ reconcile_chromium_flags() {
     info "Chromium flags in place: $dest"
   else
     warn "could not install $dest (${out:-no sudo here}); Chromium opens with the light UI"
+  fi
+}
+
+# Debian's chromium can carry first-run files (master_preferences, initial_bookmarks.html) that give a
+# new profile the distribution's bookmarks and DuckDuckGo's remote new-tab page. The ISO build takes
+# them away; a machine that was updated, not installed, still has them (#1504). The same script does
+# it on the live root: /etc files are moved aside (dated, content kept), /usr files diverted. Only
+# when one is there to take, and a bundle from before the script existed has none and does nothing.
+reconcile_chromium_firstrun() {
+  local dir="$PREFIX/share/chromium" script="$PREFIX/share/chromium/disable-chromium-firstrun.sh" r="${CHROMIUM_ROOT%/}" f found="" out
+  [ -d "$dir" ] && [ -e "$script" ] || return 0
+  for f in etc/chromium/master_preferences etc/chromium/initial_preferences etc/chromium/initial_bookmarks.html \
+           usr/lib/chromium/master_preferences usr/lib/chromium/initial_preferences usr/lib/chromium/initial_bookmarks.html \
+           usr/share/chromium/initial_bookmarks.html; do
+    if [ -e "$r/$f" ] || [ -L "$r/$f" ]; then found=1; break; fi
+  done
+  [ -n "$found" ] || return 0
+  if ! root_file_ok chromium/disable-chromium-firstrun.sh "$script"; then
+    warn "refusing $script: not root's alone, or not what this build ships"
+    return 0
+  fi
+  if out="$(sudo -n sh "$script" --live 2>&1)"; then
+    info "Chromium's distribution first-run files put aside; a new profile opens as ours"
+  else
+    warn "could not put Chromium's first-run files aside (${out:-no sudo here}); a new profile may open with the distribution's bookmarks and new-tab page"
   fi
 }
 
@@ -5058,6 +5084,7 @@ cmd_reconcile() {
   reconcile_sysctl
   reconcile_chromium_policy
   reconcile_chromium_flags
+  reconcile_chromium_firstrun
   reconcile_serial_console
   reconcile_sudo_rule
   reconcile_minds
@@ -5587,6 +5614,7 @@ cmd_selftest() {
   cp "$here/stage-chromium-policy.sh" "$cp/share/chromium/stage-chromium-policy.sh"
   cp "$here/chromium-managed-policy.json" "$cp/share/chromium/yantrik-no-phone-home.json"
   cp "$here/chromium-flags.conf" "$cp/share/chromium/yantrik-chromium-flags.conf"
+  cp "$here/disable-chromium-firstrun.sh" "$cp/share/chromium/disable-chromium-firstrun.sh"
   printf '#!/bin/sh\n' > "$cr/stub/chromium"; chmod +x "$cr/stub/chromium"
   printf '{"HomepageLocation":"x"}\n' > "$cr/etc/chromium/policies/managed/mine.json"
   (cd "$cp/share" && sha256sum chromium/*) > "$cp/bin/yantrik-root-files.sha256"
@@ -5595,8 +5623,8 @@ cmd_selftest() {
   chromium_try() { (PREFIX="$cp" SHARE_DIR="$cp/share" BIN_DIR="$cp/bin" ROOT_FILES="$cp/bin/yantrik-root-files.sha256" \
                     UPDATE_STATE_DIR="$cp/update-state" CHROMIUM_ROOT="$cr" ROOT_UID="$(id -u)" PATH="$cr/stub:$PATH"
                     sudo() { [ "$1" = -n ] && shift; [ "$1" = true ] && return 0; echo "$*" >> "$cp/sudo.log"
-                             if [ "$1" = sh ] && [ "$2" = -c ]; then shift; sh "$@"; elif [ "$1" = sh ] && [ "$3" = "$cr" ]; then shift; sh "$@"; else return 1; fi; }
-                    reconcile_chromium_policy 2>&1; reconcile_chromium_flags 2>&1); }
+                             if [ "$1" = sh ] && [ "$2" = -c ]; then shift; sh "$@"; elif [ "$1" = sh ] && { [ "$3" = "$cr" ] || [ "$3" = --live ]; }; then shift; sh "$@"; else return 1; fi; }
+                    reconcile_chromium_policy 2>&1; reconcile_chromium_flags 2>&1; reconcile_chromium_firstrun 2>&1); }
   chromium_try >/dev/null
   is "reconcile puts the Chromium policy in place, and leaves a person's own alone" "yes|yes" \
     "$(cmp -s "$cp/share/chromium/yantrik-no-phone-home.json" "$pol" && echo yes || echo no)|$(grep -q HomepageLocation "$cr/etc/chromium/policies/managed/mine.json" && echo yes || echo no)"
@@ -5638,6 +5666,23 @@ cmd_selftest() {
   fout="$(chromium_try)"
   is "a flags folder that is a link is not written through" "0|yes" "$(ls -A "$cp/elsewhere" | wc -l | tr -d ' ')|$([ -L "$cr/etc/chromium.d" ] && echo yes || echo no)"
   t "  ... and the refusal is said" "could not install" "$fout"
+  # An updated machine's first-run files (#1504): put aside through the script the bundle ships, with
+  # the content kept; the person's own policy stays; a bundle with a changed script is refused.
+  cat > "$cp/chroot" <<'FAKE'
+#!/bin/sh
+r="$1"; shift
+for x; do case "$x" in /*) x="$r$x" ;; esac; set -- "$@" "$x"; shift; done
+exec "$@"
+FAKE
+  chmod +x "$cp/chroot"
+  mkdir -p "$cr/etc/chromium" "$cr/usr/lib/chromium"; printf 'dist\n' > "$cr/etc/chromium/master_preferences"
+  fout="$(YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try)"
+  is "a first-run file on the machine is not there after reconcile" "no" "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)"
+  is "  ... the person's own policy is still there" "yes" "$(grep -q HomepageLocation "$cr/etc/chromium/policies/managed/mine.json" && echo yes || echo no)"
+  printf 'dist\n' > "$cr/etc/chromium/master_preferences"; printf '# x\n' >> "$cp/share/chromium/disable-chromium-firstrun.sh"
+  fout="$(YANTRIK_LIVE_ROOT="$cr" chromium_try)"
+  is "a first-run script that is not what the build shipped is not run" "yes" "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)"
+  cp "$here/disable-chromium-firstrun.sh" "$cp/share/chromium/disable-chromium-firstrun.sh"; rm -f "$cr/etc/chromium/master_preferences"
   rm -f "$cr/etc/chromium.d"; mv "$cr/etc/chromium.d.real" "$cr/etc/chromium.d"
   # No Chromium on the machine (no /etc/chromium, no chromium program): nothing is made.
   if ! command -v chromium >/dev/null 2>&1; then
