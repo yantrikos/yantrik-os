@@ -33,6 +33,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     wire_submit(ui, ctx);
     wire_dismiss(ui);
     wire_settings_button(ui);
+    crate::ask_window_always_ui::wire(ui);
     poll_for_requests(ui, ctx);
 }
 

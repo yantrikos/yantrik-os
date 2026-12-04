@@ -239,6 +239,9 @@ pub enum Via {
     Refused { code: String, message: String },
 }
 
+/// What `destination()` says when the words certainly stay here.
+pub(crate) const STAYS_HERE: &str = "Stays on this machine";
+
 impl RunsOn {
     /// "Ollama Cloud · deepseek-v4.1-flash"; "provider not reported · deepseek-v4.1-flash";
     /// "Nothing set up" when the companion has no address.
@@ -279,6 +282,13 @@ impl RunsOn {
         } else {
             place
         }
+    }
+
+    /// Whether this model certainly stays on this machine: the one line `destination()` says
+    /// "Stays on this machine" for. Anything else, "Runs in this process" with a fallback included,
+    /// may send the words elsewhere. Ask this, never the display summary.
+    pub fn stays_here(&self) -> bool {
+        self.destination().starts_with(STAYS_HERE)
     }
 
     /// Where words typed to this mind go, for the row above the chat composer's Send:
@@ -323,7 +333,7 @@ impl RunsOn {
         let said = match (&self.backend, &self.provider) {
             // The CLI sends to Anthropic whatever address config.yaml also holds.
             (Backend::ClaudeCli, _) => to("Anthropic (Claude CLI)".to_string()),
-            (Backend::InProcess, _) if self.fallback.is_none() => "Stays on this machine".to_string(),
+            (Backend::InProcess, _) if self.fallback.is_none() => STAYS_HERE.to_string(),
             (Backend::InProcess, _) => "Runs in this process".to_string(),
             _ if self.set_in == SetIn::Nowhere => return String::new(),
             (_, ProviderRef::NotReported) => return String::new(),

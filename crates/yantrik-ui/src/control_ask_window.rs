@@ -53,6 +53,7 @@ use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
 use yantrik_ipc_transport::server::PeerCred;
 
 use crate::ask_window_reading::{defang, read_window_live, Reading};
+use crate::ask_window_tree::tree_part;
 use crate::bridge::{AskError, CompanionHandle};
 
 const PROGRAM: &str = "yantrik-y";
@@ -64,7 +65,7 @@ const MOST_QUESTION: usize = 600;
 const MOST_TITLE: usize = 300;
 const MOST_APP: usize = 200;
 const TURN_WITHIN: Duration = Duration::from_secs(150);
-const KEEP_TURNS: usize = 8;
+pub(crate) const KEEP_TURNS: usize = 8;
 const KEEP_FINISHED: Duration = Duration::from_secs(120);
 const PNG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 /// What a route that cannot read the picture is told, and says.
@@ -110,12 +111,15 @@ pub(crate) fn prompt(
     reading: &Reading,
     nonce: &str,
 ) -> String {
-    let (seen, state) = match reading {
+    let (seen, state): (&str, String) = match reading {
         Reading::Surface { headline, state, .. } => (
             "This is the window's own state, reported by the app. It is the only thing you know about the window's contents: answer only from it.",
             format!("<state-{nonce}>\nheadline: {}\n{}\n</state-{nonce}>\n", defang(headline), defang(state)),
         ),
-        Reading::TitleOnly | Reading::Refused(_) => (TITLE_ONLY, String::new()),
+        Reading::Tree { .. } => tree_part(reading, nonce),
+        Reading::TitleOnly | Reading::TitleBecause(_) | Reading::Refused(_) => {
+            (TITLE_ONLY, String::new())
+        }
     };
     let (app, title) = (defang(app), defang(title));
     format!(
@@ -200,25 +204,34 @@ fn read_plain_file(path: &Path, uid: u32) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-struct Turn {
+pub(crate) struct Turn {
     /// The model's words: set only when the turn ends `Ok`, never while it streams.
     text: String,
     /// What has streamed so far. Not shown: the worker says whether a model served the turn only
     /// after the last token, so until then these words may be the offline responder's.
-    pending: String,
-    done: bool,
-    note: String,
+    pub(crate) pending: String,
+    pub(crate) done: bool,
+    pub(crate) note: String,
+    /// What the shell read of the window, once it has read it: (`sees`, `scope`, fields left out).
+    read: Option<(&'static str, &'static str, usize)>,
     at: Instant,
+    /// The bubble closed or went stale: nothing more is read, asked or sent for this turn (N1).
+    pub(crate) cancelled: bool,
+    /// The online card this turn has put up, so a cancel can take it back.
+    pub(crate) card: Option<String>,
+    /// When the caller last asked how the turn was going. A turn nobody polls any more is not
+    /// wanted (review of #1513, R1): `yantrik-y` polls every 150 ms.
+    pub(crate) last_polled: Instant,
 }
 
 static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
 
-fn with_turns<R>(f: impl FnOnce(&mut HashMap<String, Turn>) -> R) -> R {
+pub(crate) fn with_turns<R>(f: impl FnOnce(&mut HashMap<String, Turn>) -> R) -> R {
     let mut guard = TURNS.lock().unwrap_or_else(|p| p.into_inner());
     f(guard.get_or_insert_with(HashMap::new))
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -231,31 +244,51 @@ fn new_id() -> String {
     )
 }
 
-/// Begin a turn's record, forgetting finished turns past their time and the oldest past [`KEEP_TURNS`].
-fn begin(id: &str) {
-    with_turns(|turns| {
-        turns.retain(|_, t| !t.done || t.at.elapsed() < KEEP_FINISHED);
-        while turns.len() >= KEEP_TURNS {
-            let Some(oldest) = turns
-                .iter()
-                .min_by_key(|(_, t)| t.at)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            turns.remove(&oldest);
+/// Make room for one more record: forget finished turns past their time, then the oldest finished
+/// one while the table is full. A turn still in flight is never evicted: when every record is one,
+/// there is no room (`false`), since an evicted turn would run with nobody to read it (review of
+/// #1513, N1).
+pub(crate) fn make_room(turns: &mut HashMap<String, Turn>) -> bool {
+    turns.retain(|_, t| !t.done || t.at.elapsed() < KEEP_FINISHED);
+    while turns.len() >= KEEP_TURNS {
+        let Some(oldest) = turns
+            .iter()
+            .filter(|(_, t)| t.done)
+            .min_by_key(|(_, t)| t.at)
+            .map(|(k, _)| k.clone())
+        else {
+            return false;
+        };
+        turns.remove(&oldest);
+    }
+    true
+}
+
+impl Turn {
+    pub(crate) fn new() -> Self {
+        Turn {
+            text: String::new(),
+            pending: String::new(),
+            done: false,
+            note: String::new(),
+            read: None,
+            at: Instant::now(),
+            cancelled: false,
+            card: None,
+            last_polled: Instant::now(),
         }
-        turns.insert(
-            id.to_string(),
-            Turn {
-                text: String::new(),
-                pending: String::new(),
-                done: false,
-                note: String::new(),
-                at: Instant::now(),
-            },
-        );
-    });
+    }
+}
+
+/// Begin a turn's record. `false`: the table is full of turns in flight, and the ask is refused.
+pub(crate) fn begin(id: &str) -> bool {
+    with_turns(|turns| {
+        if !make_room(turns) {
+            return false;
+        }
+        turns.insert(id.to_string(), Turn::new());
+        true
+    })
 }
 
 fn progress(id: &str, text: &str) {
@@ -266,7 +299,7 @@ fn progress(id: &str, text: &str) {
     });
 }
 
-fn finish(id: &str, result: Result<String, AskError>) {
+pub(crate) fn finish(id: &str, result: Result<String, AskError>) {
     with_turns(|t| {
         let Some(turn) = t.get_mut(id) else { return };
         turn.done = true;
@@ -287,10 +320,42 @@ fn finish(id: &str, result: Result<String, AskError>) {
     });
 }
 
+/// The progress line of a turn that has not started to answer ("Waiting for your answer on the card…").
+pub(crate) fn note(id: &str, line: &str) {
+    with_turns(|t| {
+        if let Some(turn) = t.get_mut(id).filter(|t| !t.done) {
+            turn.note = line.to_string();
+        }
+    });
+}
+
+/// What the window's reading was: the scope line comes with the turn's first progress.
+pub(crate) fn scoped(id: &str, reading: &Reading) {
+    with_turns(|t| {
+        if let Some(turn) = t.get_mut(id) {
+            turn.read = Some((reading.sees(), reading.scope(), reading.secrets_left_out()));
+        }
+    });
+}
+
+pub(crate) fn read_turn(id: &str) -> Result<serde_json::Value, String> {
+    reading(id)
+}
+
 fn reading(id: &str) -> Result<serde_json::Value, String> {
     with_turns(|t| {
-        t.get(id)
-            .map(|t| serde_json::json!({ "text": t.text, "done": t.done, "note": t.note }))
+        t.get_mut(id)
+            .map(|t| {
+                t.last_polled = Instant::now();
+                let mut r = serde_json::json!({ "text": t.text, "done": t.done, "note": t.note });
+                // Not before the read has finished: until then the bubble says it is looking.
+                if let Some((sees, scope, secrets)) = t.read {
+                    r["sees"] = sees.into();
+                    r["scope"] = scope.into();
+                    r["secrets_left_out"] = secrets.into();
+                }
+                r
+            })
             .ok_or_else(|| {
                 "there is no such turn (it finished and was forgotten, or never began)".to_string()
             })
@@ -320,7 +385,8 @@ pub(crate) fn audit_record(
 ) -> (serde_json::Value, String) {
     let (surface, state_bytes) = match reading {
         Reading::Surface { surface, state, .. } => (Some(surface.as_str()), Some(state.len())),
-        Reading::TitleOnly | Reading::Refused(_) => (None, None),
+        Reading::Tree { elements_text, .. } => (None, Some(elements_text.len())),
+        Reading::TitleOnly | Reading::TitleBecause(_) | Reading::Refused(_) => (None, None),
     };
     let refused = match reading {
         Reading::Refused(by) => Some(*by),
@@ -337,7 +403,11 @@ pub(crate) fn audit_record(
         "state_bytes": state_bytes,
         "window_pid": window_pid,
         // State is read only from a process that is the window's own client, so a state read is a match.
-        "pid_matched": surface.is_some(),
+        "pid_matched": surface.is_some() || reading.pid_matched(),
+        // The tree's part of the line (#1511): never any of its text.
+        "secrets_left_out": reading.secrets_left_out(),
+        "cut": matches!(reading, Reading::Tree { cut: true, .. }),
+        "card": reading.card(),
         // Which check turned the state away, when one did: "pid", "program" or "user".
         "refused": refused,
         "question_chars": question_chars,
@@ -350,6 +420,9 @@ pub(crate) fn audit_record(
         outcome.push_str(&format!(
             "; the {surface} app's own state was given to the Mind for this turn"
         ));
+    }
+    if matches!(reading, Reading::Tree { .. }) {
+        outcome.push_str("; the window's accessibility tree was given to the Mind for this turn");
     }
     (args, outcome)
 }
@@ -440,33 +513,38 @@ fn ask(handle: &CompanionHandle, args: &serde_json::Value) -> Result<serde_json:
         .as_i64()
         .and_then(|p| i32::try_from(p).ok())
         .unwrap_or(0);
-    let reading = read_window_live(&app, window_pid);
     let pid = yantrik_app_runtime::control::caller()
         .map(|c| c.pid)
         .unwrap_or(0);
     let gesture = gesture_of(args["gesture"].as_str().unwrap_or(""));
-    audit(
-        &app,
-        &title,
-        gesture,
-        question.chars().count(),
-        picture.as_deref(),
-        &reading,
-        (window_pid, pid),
-    )
-    .map_err(|e| format!("nothing was looked at: {e}"))?;
-    // Held for this turn only; nothing here reads it (see the module's note).
-    drop(picture);
     let id = new_id();
-    begin(&id);
+    if !begin(&id) {
+        return Err("too many questions are being answered at once; try again in a moment".into());
+    }
+    // Everything slow (the read, the person's card, the audit line, the model) runs on the turn's
+    // thread: the caller is answered at once, whatever the card and a11y take.
     let (worker, turn) = (handle.clone(), id.clone());
-    let said = prompt(&question, &app, &title, &reading, &marks);
-    std::thread::spawn(move || {
-        // No tool at all: the words in it are another program's (`taint::mark_closed`).
-        let result = worker.ask_closed_streaming(said, TURN_WITHIN, |text| progress(&turn, text));
-        finish(&turn, result);
-    });
-    Ok(serde_json::json!({ "turn": id, "sees": reading.sees() }))
+    let (read_app, read_title) = (app.clone(), title.clone());
+    let chars = question.chars().count();
+    Ok(crate::control_ask_window_turn::start(
+        &id,
+        move |waiting, card_up| read_window_live(&read_app, &read_title, window_pid, waiting, card_up),
+        crate::private_mode::is_on,
+        {
+            let (app, title) = (app.clone(), title.clone());
+            move |reading| {
+                let written = audit(&app, &title, gesture, chars, picture.as_deref(), reading, (window_pid, pid));
+                // Held for this turn only; nothing here reads it (see the module's note).
+                drop(picture);
+                written
+            }
+        },
+        move |reading| {
+            let said = prompt(&question, &app, &title, reading, &marks);
+            // No tool at all: the words in it are another program's (`taint::mark_closed`).
+            worker.ask_closed_streaming(said, TURN_WITHIN, |text| progress(&turn, text))
+        },
+    ))
 }
 
 pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurface {
@@ -496,9 +574,17 @@ pub fn actions(surface: ControlSurface, handle: CompanionHandle) -> ControlSurfa
                 reading(args["turn"].as_str().unwrap_or(""))
             },
         );
-    crate::control_ask_window_link::actions(surface)
+    crate::control_ask_window_cancel::actions(crate::control_ask_window_link::actions(surface))
 }
 
 #[cfg(test)]
 #[path = "control_ask_window_tests.rs"]
 mod tests;
+
+/// The turns table is process-wide and holds 8: a test that begins turns holds this, so another
+/// test's `begin` cannot evict its finished turn or fill the table under it.
+#[cfg(test)]
+pub(crate) fn turns_serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+}
