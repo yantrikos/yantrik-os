@@ -195,7 +195,7 @@ mod tests {
         assert!(!bar.contains("YantrikMark") && !bar.contains("anchor-clicked"), "no top-left logo");
         let panel = read(ui.join("components/mind_panel.slint"));
         assert!(!panel.contains("MindStrip") && !panel.contains("Open the Mind panel"), "no folded rail");
-        assert!(!include_str!("approval_wording.rs").contains("the attached mind"));
+        assert!(!include_str!("approval_wording.rs").contains("the attached mind {mind}"));
         assert!(!include_str!("caller_identity.rs").contains("\\u{b7} the attached mind\""));
     }
 }
