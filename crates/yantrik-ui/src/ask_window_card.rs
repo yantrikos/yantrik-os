@@ -141,20 +141,24 @@ pub(crate) fn ask_live(app: &str, provider: &str, exe: &str, standing: bool, car
         approvals::stored::withdraw(&card.id);
         return Answer::Unanswered;
     }
-    wait_for(&card.id, CARD_WITHIN)
+    wait_for(&card.id, CARD_WITHIN, &|| card_up(""))
 }
 
-/// Wait up to `within` for the card `id` to be answered. At the time-out the card is taken back,
-/// so it cannot be pressed after the question has gone: until it expired on its own (two minutes)
-/// "Just this once" would do nothing, and the card would say it did (review of #1513, N6).
-pub(crate) fn wait_for(id: &str, within: Duration) -> Answer {
+/// Wait up to `within` for the card `id` to be answered. At the time-out, or once `wanted` says the
+/// turn has lost its reader (R1), the card is taken back, so it cannot be pressed after the question
+/// has gone: until it expired on its own (two minutes) "Just this once" would do nothing, and the
+/// card would say it did (review of #1513, N6). A press that lands as the card is taken back is
+/// the person's answer, and is honoured (R7).
+pub(crate) fn wait_for(id: &str, within: Duration, wanted: &dyn Fn() -> bool) -> Answer {
     let started = Instant::now();
     loop {
         if let Some(answer) = answer_of(approvals::outcome(id)) {
             return answer;
         }
-        if started.elapsed() >= within {
-            approvals::stored::withdraw(id);
+        if started.elapsed() >= within || !wanted() {
+            if !approvals::stored::withdraw(id) {
+                return answer_of(approvals::outcome(id)).unwrap_or(Answer::Unanswered);
+            }
             return Answer::Unanswered;
         }
         std::thread::sleep(Duration::from_millis(50));

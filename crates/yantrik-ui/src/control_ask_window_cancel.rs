@@ -20,17 +20,29 @@ use crate::control_ask_window::{caller_ok, with_turns};
 
 pub(crate) const CANCEL: &str = "ask_about_window_cancel";
 
-/// Whether the turn `id` is still wanted: its record exists and has not been cancelled.
+/// How long a turn is wanted without a poll. `yantrik-y` polls every 150 ms, so a turn nobody has
+/// asked about for this long has lost its reader (a failed read, a crash, a kill): review of #1513, R1.
+pub(crate) const POLL_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the turn `id` is still wanted: its record exists, has not been cancelled, and has been
+/// polled within [`POLL_WITHIN`].
 pub(crate) fn alive(id: &str) -> bool {
-    with_turns(|t| t.get(id).is_some_and(|t| !t.cancelled))
+    with_turns(|t| t.get(id).is_some_and(|t| wanted(t)))
 }
 
-/// The turn `id` has put up the card `card`. Whether the turn is still wanted: a `false` means the
-/// caller must take the card back at once (the cancel came before the card was raised).
+fn wanted(t: &crate::control_ask_window::Turn) -> bool {
+    !t.cancelled && t.last_polled.elapsed() < POLL_WITHIN
+}
+
+/// The turn `id` has put up the card `card`, or (with an empty `card`) is asking whether it is
+/// still wanted, as its card's wait does on every tick. Whether the turn is still wanted: a `false`
+/// means the caller must take the card back at once.
 pub(crate) fn card_up(id: &str, card: &str) -> bool {
     with_turns(|t| match t.get_mut(id) {
-        Some(turn) if !turn.cancelled => {
-            turn.card = Some(card.to_string());
+        Some(turn) if wanted(turn) => {
+            if !card.is_empty() {
+                turn.card = Some(card.to_string());
+            }
             true
         }
         _ => false,
@@ -73,3 +85,7 @@ pub(crate) fn actions(surface: ControlSurface) -> ControlSurface {
 #[cfg(test)]
 #[path = "control_ask_window_cancel_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "control_ask_window_poll_tests.rs"]
+mod poll_tests;

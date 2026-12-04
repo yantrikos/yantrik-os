@@ -12,11 +12,27 @@
 
 use crate::ask_window_reading::Reading;
 use crate::bridge::AskError;
-use crate::control_ask_window::{finish, note, scoped};
-use crate::control_ask_window_cancel::{alive, card_up};
+use crate::control_ask_window::{finish, note, scoped, with_turns};
+use crate::control_ask_window_cancel::{alive, cancel, card_up};
 
 /// What the turn's note says while the person's card is up.
 pub(crate) const WAITING: &str = "Waiting for your answer on the card\u{2026}";
+
+/// Whatever way the turn's thread ends, even a panic, the turn is finished: its slot is not held
+/// until the shell restarts (review of #1513, R2). A turn already finished is left as it is.
+struct Ends(String);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let open = with_turns(|t| t.get(&self.0).is_some_and(|t| !t.done));
+        if open {
+            finish(
+                &self.0,
+                Err(AskError::Failed("the answer stopped unexpectedly".into())),
+            );
+        }
+    }
+}
 
 /// Begin the turn `id` on a thread of its own and answer the caller at once.
 ///
@@ -24,7 +40,13 @@ pub(crate) const WAITING: &str = "Waiting for your answer on the card\u{2026}";
 /// before the model, once it is cancelled or its record is gone (review of #1513, N1). `private`
 /// is asked just before the model: Private mode switched on while the card was up stops the turn
 /// there (N5).
-pub(crate) fn start<R, A, M, P>(id: &str, read: R, private: P, audit: A, run: M) -> serde_json::Value
+pub(crate) fn start<R, A, M, P>(
+    id: &str,
+    read: R,
+    private: P,
+    audit: A,
+    run: M,
+) -> serde_json::Value
 where
     R: FnOnce(&dyn Fn(), &dyn Fn(&str) -> bool) -> Reading + Send + 'static,
     P: FnOnce() -> bool + Send + 'static,
@@ -33,21 +55,31 @@ where
 {
     let turn = id.to_string();
     std::thread::spawn(move || {
+        let _ends = Ends(turn.clone());
         let reading = read(&|| note(&turn, WAITING), &|card| card_up(&turn, card));
         if !alive(&turn) {
+            cancel(&turn);
             return;
         }
-        note(&turn, "");        if let Err(why) = audit(&reading) {
+        note(&turn, "");
+        if let Err(why) = audit(&reading) {
             // The turn does not start without its audit line.
-            finish(&turn, Err(AskError::Failed(format!("nothing was looked at: {why}"))));
+            finish(
+                &turn,
+                Err(AskError::Failed(format!("nothing was looked at: {why}"))),
+            );
             return;
         }
         scoped(&turn, &reading);
         if !alive(&turn) {
+            cancel(&turn);
             return;
         }
         if private() {
-            finish(&turn, Err(AskError::Failed(crate::private_mode::PAUSED.into())));
+            finish(
+                &turn,
+                Err(AskError::Failed(crate::private_mode::PAUSED.into())),
+            );
             return;
         }
         let result = run(&reading);

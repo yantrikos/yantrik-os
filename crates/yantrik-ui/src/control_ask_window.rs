@@ -219,6 +219,9 @@ pub(crate) struct Turn {
     pub(crate) cancelled: bool,
     /// The online card this turn has put up, so a cancel can take it back.
     pub(crate) card: Option<String>,
+    /// When the caller last asked how the turn was going. A turn nobody polls any more is not
+    /// wanted (review of #1513, R1): `yantrik-y` polls every 150 ms.
+    pub(crate) last_polled: Instant,
 }
 
 static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
@@ -272,6 +275,7 @@ impl Turn {
             at: Instant::now(),
             cancelled: false,
             card: None,
+            last_polled: Instant::now(),
         }
     }
 }
@@ -340,8 +344,9 @@ pub(crate) fn read_turn(id: &str) -> Result<serde_json::Value, String> {
 
 fn reading(id: &str) -> Result<serde_json::Value, String> {
     with_turns(|t| {
-        t.get(id)
+        t.get_mut(id)
             .map(|t| {
+                t.last_polled = Instant::now();
                 let mut r = serde_json::json!({ "text": t.text, "done": t.done, "note": t.note });
                 // Not before the read has finished: until then the bubble says it is looking.
                 if let Some((sees, scope, secrets)) = t.read {

@@ -98,10 +98,10 @@ fn an_always_for_a_browser_app_covers_neither_the_browser_nor_other_apps() {
     assert_eq!(*ok.remembered.borrow(), vec![(EXE.to_string(), "notepad".to_string())]);
 }
 
-/// A reply whose elements join to exactly `n` bytes: 80 lines of 100, then one of the rest.
-fn reply_of(n: usize) -> Value {
+/// A reply of 81 elements: 80 lines of 100 bytes and a last line of `last` bytes. Joined with the
+/// 80 newlines between them they are `8180 + last` bytes.
+fn reply_of(last: usize) -> Value {
     let line = |len: usize| json!({ "role": "text", "name": "n".repeat(len - "text: ".len()) });
-    let last = n - (80 * 100 + 80);
     let mut elements: Vec<Value> = (0..80).map(|_| line(100)).collect();
     elements.push(line(last));
     json!({ "summary": "s", "elements": elements, "secrets_left_out": 0, "cut": false })
@@ -109,14 +109,18 @@ fn reply_of(n: usize) -> Value {
 
 #[test]
 fn a_text_just_over_the_bound_is_a_cut_tree() {
-    // N4: `cap` appends a line of its own, so the cut text can be longer than the whole.
-    for n in [MOST_STATE - 50, MOST_STATE - 1, MOST_STATE] {
-        let Some(Reading::Tree { cut, .. }) = shape(&reply_of(n), "not asked", "a") else { panic!("{n}") };
-        assert!(!cut, "{n} bytes fit");
+    // N4 / R3: `cap` appends a line of its own (about 47 bytes), so for a short last line the cut
+    // text is not shorter than the whole. Only the byte count tells it was cut.
+    for last in [7, 12] {
+        let Some(Reading::Tree { cut, .. }) = shape(&reply_of(last), "not asked", "a") else { panic!("{last}") };
+        assert!(!cut, "{} bytes fit", 8180 + last);
     }
-    for n in [MOST_STATE + 1, MOST_STATE + 5, MOST_STATE + 20, MOST_STATE + 60] {
-        let Some(Reading::Tree { cut, elements_text, .. }) = shape(&reply_of(n), "not asked", "a") else { panic!("{n}") };
-        assert!(cut, "{n} bytes do not fit, and the text says: {}", elements_text.len());
+    for last in [13, 14, 20, 30] {
+        let joined = 8180 + last;
+        assert!(joined > MOST_STATE);
+        let Some(Reading::Tree { cut, elements_text, .. }) = shape(&reply_of(last), "not asked", "a") else { panic!("{last}") };
+        assert!(elements_text.len() >= joined, "{joined} bytes: the text is {}, so it sits in the band", elements_text.len());
+        assert!(cut, "{joined} bytes do not fit, though the text is no shorter ({})", elements_text.len());
     }
 }
 

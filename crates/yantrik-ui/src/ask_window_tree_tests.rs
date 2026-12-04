@@ -535,3 +535,5 @@ fn the_account_is_the_effective_uid_of_the_status_file() {
 
 #[path = "ask_window_tree_round3_tests.rs"]
 mod round3;
+#[path = "ask_window_tree_round4_tests.rs"]
+mod round4;

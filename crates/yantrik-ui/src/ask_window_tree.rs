@@ -114,6 +114,9 @@ pub(crate) const RUNTIMES: &[&str] = &[
     "zenity", "yad", "kdialog",
     // Browsers, which host every site and every installed web app.
     "chrome", "chromium", "firefox", "msedge", "brave", "vivaldi", "opera",
+    "librewolf", "waterfox", "floorp", "zen", "thorium", "epiphany", "falkon", "konqueror", "yandex_browser",
+    // More runtimes and emulators that host other people's programs.
+    "nw", "love", "godot", "r", "octave", "wasmtime", "wasmer", "retroarch", "dosbox",
 ];
 
 /// Whether `lower` (a lower-case program name) is one of [`RUNTIMES`]: whole, up to its first
@@ -148,7 +151,8 @@ pub(crate) fn standing_ok(exe: &str, at: &Place) -> bool {
         return false;
     }
     let base = exe.rsplit('/').next().unwrap_or(exe);
-    !is_runtime(&base.to_ascii_lowercase())
+    // A terminal shows whatever is on its screen: passwords, keys, `.env` files (R5).
+    !is_runtime(&base.to_ascii_lowercase()) && !crate::ask_window_card::is_terminal(base)
 }
 
 /// The account a process runs as: the effective uid, the second number on the `Uid:` line of
@@ -229,7 +233,7 @@ pub(crate) fn read_foreign(app: &str, title: &str, pid: i32, env: &Env) -> Readi
     // An app id of "" would make the pair no better than the program alone.
     let (root, mnt) = ((env.root_of)(pid), (env.mnt_of)(pid));
     let place = Place { root: root.as_deref(), mnt: mnt.as_deref(), own_mnt: env.own_mnt.as_deref() };
-    let standing = standing_ok(&exe, &place) && !app.trim().is_empty();
+    let standing = standing_ok(&exe, &place) && !app.trim().is_empty() && !crate::ask_window_card::is_terminal(app);
     let card = match (env.model)() {
         Model::Local => "not asked",
         Model::Online(_) if standing && (env.always)(&exe, app) => "always",

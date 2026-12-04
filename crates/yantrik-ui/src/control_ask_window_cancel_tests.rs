@@ -45,9 +45,25 @@ fn a_cancel_before_the_card_is_raised_withdraws_it_when_it_is() {
     let card = raise();
     assert!(!card_up(&id, &card), "the caller is told the turn is gone");
     assert!(!alive(&id));
-    // `ask_live` then withdraws it at once.
-    approvals::stored::withdraw(&card);
-    assert_eq!(approvals::outcome(&card).unwrap().0, Outcome::Withdrawn);
+}
+
+#[test]
+fn ask_live_for_a_turn_that_is_gone_withdraws_its_card_at_once() {
+    // R4: the real `ask_live`, against the real store. Only a call with a card id says "gone"; a
+    // bare poll says "wanted", so it is the check made right after the card is raised that answers.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let gone = |card: &str| {
+        seen.borrow_mut().push(card.to_string());
+        card.is_empty()
+    };
+    let started = std::time::Instant::now();
+    let answer = crate::ask_window_card::ask_live("notepad", "Groq", "/usr/bin/notepad-thing", false, &gone);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "it waited for the card: {:?}", started.elapsed());
+    assert_eq!(answer, crate::ask_window_card::Answer::Unanswered);
+    let id = seen.borrow()[0].clone();
+    assert!(!id.is_empty());
+    assert_eq!(approvals::outcome(&id).unwrap().0, Outcome::Withdrawn);
+    assert!(approvals::grant(&id).is_err(), "a card of a turn that is gone cannot be pressed");
 }
 
 #[test]
@@ -89,14 +105,14 @@ fn the_cancel_action_judges_the_caller_first_and_is_registered() {
 fn a_card_that_times_out_is_withdrawn() {
     // N6: after `within`, the card is gone and cannot be pressed.
     let card = raise();
-    let answer = crate::ask_window_card::wait_for(&card, std::time::Duration::from_millis(120));
+    let answer = crate::ask_window_card::wait_for(&card, std::time::Duration::from_millis(120), &|| true);
     assert_eq!(answer, crate::ask_window_card::Answer::Unanswered);
     assert_eq!(approvals::outcome(&card).unwrap().0, Outcome::Withdrawn);
     assert!(approvals::grant(&card).is_err(), "pressing a timed-out card does nothing");
     // A card answered in time is the person's answer, and stays so.
     let pressed = raise();
     approvals::grant(&pressed).unwrap();
-    assert_eq!(crate::ask_window_card::wait_for(&pressed, std::time::Duration::from_millis(120)), crate::ask_window_card::Answer::Once);
+    assert_eq!(crate::ask_window_card::wait_for(&pressed, std::time::Duration::from_millis(120), &|| true), crate::ask_window_card::Answer::Once);
     assert!(!approvals::stored::withdraw(&pressed), "an answered card is not withdrawn");
     assert_eq!(approvals::outcome(&pressed).unwrap().0, Outcome::Allowed);
 }

@@ -110,6 +110,8 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
         };
         let started = Instant::now();
         let mut sent: Option<Sees> = None;
+        // Every way out of the loop but a finished turn cancels it (review of #1513, R1).
+        let mut ends = CancelUnlessDone { turn: &turn, done: false };
         loop {
             std::thread::sleep(EVERY);
             if stale() {
@@ -129,6 +131,7 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
                         let _ = tx.send(Msg::Sees(generation, sees));
                     }
                     let done = reading.done;
+                    ends.done = done;
                     if tx.send(Msg::Reading(generation, reading)).is_err() || done {
                         return;
                     }
@@ -140,6 +143,22 @@ pub fn start(ask: Ask, current: Arc<AtomicU64>, tx: Sender<Msg>) {
             }
         }
     });
+}
+
+/// Cancels the shell's turn when the poll loop is left without the turn having finished: a failed
+/// read, a closed channel, or a panic. A crash or a kill cannot run this; the shell stops wanting a
+/// turn nobody polls (`POLL_WITHIN`).
+struct CancelUnlessDone<'a> {
+    turn: &'a str,
+    done: bool,
+}
+
+impl Drop for CancelUnlessDone<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            shell::cancel(self.turn);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +192,22 @@ mod tests {
         assert!(body[stale..patience].contains("shell::cancel(&turn)"), "stale");
         assert!(body[patience..].split("match shell::read").next().unwrap().contains("shell::cancel(&turn)"), "patience");
         assert_eq!(shell::cancel_args("w1"), serde_json::json!({ "turn": "w1" }));
+    }
+
+    #[test]
+    fn every_way_out_of_the_poll_loop_but_a_finished_turn_cancels() {
+        // R1: the guard is made before the loop, is disarmed only by `done`, and cancels on drop.
+        let src = include_str!("ask.rs");
+        let end = src.find("#[cfg(test)]").unwrap();
+        let body = &src[src.find("let started = Instant::now();").unwrap()..end];
+        let (guard, looped) = (body.find("CancelUnlessDone {").unwrap(), body.find("loop {").unwrap());
+        assert!(guard < looped, "armed before the first poll");
+        assert!(body.contains("ends.done = done;"));
+        assert_eq!(body.matches("ends.done =").count(), 1, "only a finished turn disarms it");
+        let drop_body = &src[src.find("impl Drop for CancelUnlessDone").unwrap()..end];
+        assert!(drop_body.contains("if !self.done") && drop_body.contains("shell::cancel(self.turn)"));
+        // Every `return` in the loop is either after the guard (cancelling on drop) or `done`.
+        assert!(body[looped..].matches("return;").count() >= 4);
     }
 
     #[test]
