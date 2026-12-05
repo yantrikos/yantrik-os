@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from gateway.platforms.base import MessageEvent, SendResult
 
 from . import desktop
+from .clean import repair
 from .question import Card as _Card, without_skip_hint as _without_skip_hint
 
 logger = logging.getLogger(__name__)
@@ -117,6 +118,8 @@ class QuestionsMixin:
         out an hour later (VM 541, 14 Oct 2026). A typed number or text resolves the question as it
         does in the base, through the gateway's text intercept.
         """
+        question = repair(question)
+        choices = [repair(str(c)) for c in choices] if choices else choices
         text = f"❓ {question}"
         if choices:
             numbered = [f"{i}. {choice}" for i, choice in enumerate(choices, start=1)]
