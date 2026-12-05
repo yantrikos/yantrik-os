@@ -224,8 +224,7 @@ pub fn tick(ui: &App) {
     }
     // The desktop's one true line (#1524): one sentence about the most pressing card.
     let line = with_mirror(|m| {
-        let all: Vec<&Notification> = m.all().collect();
-        crate::one_line::line(all.iter().copied(), now)
+        crate::one_line::line(m.all(), now)
     }).unwrap_or_else(crate::one_line::Line::nothing);
     paint_line(ui, &line);
     if state.get_more() != more as i32 {

@@ -203,11 +203,12 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz) -> Line {
 }
 
 /// The whole step: the card to draw, or "Nothing needs you right now."
-pub fn line<'a>(items: impl Iterator<Item = &'a Notification> + Clone, now: DateTime<Utc>) -> Line {
+pub fn line<'a>(items: impl IntoIterator<Item = &'a Notification>, now: DateTime<Utc>) -> Line {
     let tz = Local;
-    match pick(items.clone(), now, &tz) {
+    let items: Vec<&'a Notification> = items.into_iter().collect();
+    match pick(items.iter().copied(), now, &tz) {
         Some(top) => {
-            let waiting = items.filter(|n| !n.read && notice_inbox::live(n, now)).count();
+            let waiting = items.iter().filter(|n| !n.read && notice_inbox::live(n, now)).count();
             compose(top, waiting.saturating_sub(1), &tz)
         }
         None => Line::nothing(),
