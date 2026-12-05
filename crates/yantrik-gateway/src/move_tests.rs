@@ -17,21 +17,29 @@ use crate::server::{Accounts, Gateway, ModelInfo};
 use crate::tests::{request, Fake};
 use crate::tokens::{mint, Grant, Tokens};
 
-const GROQ: &str = "cloud/gpt-oss-120b";
-const KILO: &str = "elsewhere/kilo-m";
+pub(crate) const GROQ: &str = "cloud/gpt-oss-120b";
+pub(crate) const KILO: &str = "elsewhere/kilo-m";
 const SPENT: &str = "Rate limit reached for model `m` on tokens per day (TPD): Limit 200000, Used 199500, Requested 4193. Please try again in 14m30.8s.";
 
 /// Groq (`cloud`) and Kilo (`elsewhere`), each with a daily limit, and the home lane.
-struct Pair {
+pub(crate) struct Pair {
     inner: Switch,
     kilo_sharing: Sharing,
     kilo_tools: bool,
     with_kilo: bool,
     /// OVH (`typed`), listed before Kilo: whether it is a tight account, when the person has it.
     ovh: Option<bool>,
+    /// What `auto_switch` answers: the person asked for a spent day to be switched past by itself.
+    pub(crate) auto: bool,
 }
 
 impl Accounts for Pair {
+    fn auto_switch(&self, _harness: &str) -> bool {
+        self.auto
+    }
+    fn asks_the_person(&self) -> bool {
+        !self.auto
+    }
     fn models(&self) -> Vec<ModelInfo> {
         let mut all = self.inner.models();
         if self.ovh.is_some() {
@@ -84,11 +92,16 @@ impl Accounts for Pair {
     }
 }
 
-fn rig_with(kilo_sharing: Sharing, kilo_tools: bool, with_kilo: bool) -> Rig {
+pub(crate) fn rig_with(kilo_sharing: Sharing, kilo_tools: bool, with_kilo: bool) -> Rig {
     rig_ovh(kilo_sharing, kilo_tools, with_kilo, None)
 }
 
-fn rig_ovh(kilo_sharing: Sharing, kilo_tools: bool, with_kilo: bool, ovh: Option<bool>) -> Rig {
+pub(crate) fn rig_ovh(kilo_sharing: Sharing, kilo_tools: bool, with_kilo: bool, ovh: Option<bool>) -> Rig {
+    rig_asking(kilo_sharing, kilo_tools, with_kilo, ovh, true, crate::cards::HOLD_FOR)
+}
+
+/// The same, with whether the person asked for automatic switches, and how long a held call waits for them.
+pub(crate) fn rig_asking(kilo_sharing: Sharing, kilo_tools: bool, with_kilo: bool, ovh: Option<bool>, auto: bool, hold: std::time::Duration) -> Rig {
     let tokens = Arc::new(Tokens::in_memory());
     let (pi, mind, companion) = (mint().unwrap(), mint().unwrap(), mint().unwrap());
     tokens.register(&pi, Grant { harness: "pi".into(), private_context: false }).unwrap();
@@ -106,13 +119,13 @@ fn rig_ovh(kilo_sharing: Sharing, kilo_tools: bool, with_kilo: bool, ovh: Option
     };
     let g = Gateway {
         tokens,
-        accounts: Arc::new(Pair { inner: switch, kilo_sharing, kilo_tools, with_kilo, ovh }),
+        accounts: Arc::new(Pair { inner: switch, kilo_sharing, kilo_tools, with_kilo, ovh, auto }),
         upstream: up.clone(),
         log: Arc::new(CallLog::in_memory()),
         template_refused: Default::default(),
         params_refused: Default::default(),
         health: Arc::new(Health::with_clock(clock.clone())),
-        holds: Arc::new(Holds::with_budget(clock.clone(), Budget::in_memory())),
+        holds: Arc::new(Holds::with_budget(clock.clone(), Budget::in_memory()).with_cards(crate::cards::Cards::holding(hold))),
     };
     Rig { g, up, fall: Arc::new(AtomicBool::new(false)), clock, pi, mind, companion }
 }
@@ -121,7 +134,7 @@ fn rig() -> Rig {
     rig_with(Sharing::Share, true, true)
 }
 
-fn ask(r: &Rig, token: &str, extra: Value, mark: bool) -> Raw {
+pub(crate) fn ask(r: &Rig, token: &str, extra: Value, mark: bool) -> Raw {
     let mut body = json!({"model": GROQ, "messages": [{"role": "user", "content": "hi"}]});
     body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let mut req = request("POST", "/v1/chat/completions", Some(token), body);
@@ -131,12 +144,12 @@ fn ask(r: &Rig, token: &str, extra: Value, mark: bool) -> Raw {
     raw(&r.g, &req)
 }
 
-fn last(r: &Rig) -> Call {
+pub(crate) fn last(r: &Rig) -> Call {
     r.g.log.recent().pop().unwrap()
 }
 
 /// `key`'s day used up to within 10 tokens of its limit.
-fn spend(r: &Rig, rid: u64, key: &str, limit: u64) {
+pub(crate) fn spend(r: &Rig, rid: u64, key: &str, limit: u64) {
     r.g.holds.day.reserve(rid, key, DayEnd::UtcMidnight, limit - 10, false);
 }
 
@@ -160,7 +173,7 @@ fn groq_spent_for_the_day_and_kilo_with_room_is_answered_by_kilo_before_anything
     assert_eq!(r.up.count("cloud"), 0);
     assert_eq!(r.up.count("elsewhere"), 1);
     assert_eq!(r.up.bodies.lock().unwrap()[0].1["model"], "kilo-m");
-    assert_eq!(last(&r).moved_why.as_deref(), Some("day"));
+    assert_eq!(last(&r).moved_why.as_deref(), Some("auto"));
 }
 
 #[test]
@@ -170,7 +183,7 @@ fn an_account_that_says_the_day_is_spent_moves_the_call_before_the_first_byte() 
     let a = ask(&r, &r.pi, json!({}), false);
     said_moved(&a, &r);
     assert_eq!((r.up.count("cloud"), r.up.count("elsewhere")), (1, 1));
-    assert_eq!(last(&r).moved_why.as_deref(), Some("day"));
+    assert_eq!(last(&r).moved_why.as_deref(), Some("day"), "an upstream 429 moves as it always did");
     assert!(!r.g.health.is_down("cloud"), "an account that is spent is not down");
 }
 

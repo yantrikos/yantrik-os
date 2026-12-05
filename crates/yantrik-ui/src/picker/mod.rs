@@ -250,7 +250,13 @@ pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> statu
         builtin_runs_on: mind.builtin_runs_on.clone(),
         unlocking: ai_accounts::reading_after_unlock(),
     };
-    status::judge(&input)
+    let mut judged = status::judge(&input);
+    if let Some(a) = input.answer.as_ref().filter(|_| judged.state == "connected") {
+        if let Some(line) = crate::gateway::quiet_line(&a.account_id, &a.account, &a.model) {
+            judged.words = format!("{} · {line}", judged.words);
+        }
+    }
+    judged
 }
 
 /// The sentence for a pick that has gone, while the default pick answers in its place.

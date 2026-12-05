@@ -1348,7 +1348,7 @@ fn publish_lens_questions(ui: &App) {
             })
             .collect()
     });
-    if let Some(model) = crate::models::changed(ui.get_lens_questions(), questions) {
+    if let Some(model) = crate::models::changed(ui.get_lens_questions(), crate::gateway::card::with_cards(questions)) {
         ui.set_lens_questions(model);
     }
 }
@@ -1464,7 +1464,7 @@ fn question_of(q: &crate::agents::model::Question, key: String) -> AgentItemData
 /// *Erase* lets a mind's `redact` act.
 pub fn answer_question(agent: &str, request: &str, answer: &str, pressed: bool) {
     let answer = answer.trim();
-    if answer.is_empty() {
+    if answer.is_empty() || crate::gateway::card::answered(request, answer) {
         return;
     }
     let id = AgentId(agent.to_string());

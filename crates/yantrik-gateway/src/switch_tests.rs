@@ -1,0 +1,181 @@
+//! A spent day, asked of the person (#1532): the options in their order, the privacy rule, the held
+//! call going on with the same request, and what is chosen by itself.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::cards::Choice;
+use crate::fall_tests::Rig;
+use crate::move_tests::{ask, last, rig_asking, spend, GROQ, KILO};
+use crate::policy::Sharing;
+use crate::spent::{auto_allowed, first_auto, quiet_line, rank, Kind, SpentOption};
+
+fn option(id: &str, kind: Kind, local: bool, room: Option<u64>, order: usize) -> SpentOption {
+    SpentOption { id: id.into(), provider: id.into(), kind, local, room, order }
+}
+
+/// A gateway whose person is asked first, holding a call for `hold`.
+fn asking(hold: Duration) -> Arc<Rig> {
+    Arc::new(rig_asking(Sharing::Share, true, true, Some(false), false, hold))
+}
+
+/// Answers the first card that opens with `choose`, from another thread, as the shell would.
+fn answer_when_asked(r: &Arc<Rig>, choose: impl FnOnce(&crate::cards::Card) -> Choice + Send + 'static) -> std::thread::JoinHandle<Result<(), &'static str>> {
+    let r = r.clone();
+    std::thread::spawn(move || {
+        for _ in 0..500 {
+            if let Some(card) = r.g.holds.cards.pending().pop() {
+                return r.g.holds.cards.choose(card.id, choose(&card));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Err("no card opened")
+    })
+}
+
+#[test]
+fn the_options_are_ranked_own_first_then_free_with_the_most_room_then_paid() {
+    let ranked = rank(vec![
+        option("paid/m", Kind::Paid, false, None, 0),
+        option("small/m", Kind::Free, false, Some(5_000), 1),
+        option("big/m", Kind::Free, false, Some(90_000), 2),
+        option("home/m", Kind::Own, true, None, 3),
+    ]);
+    let ids: Vec<&str> = ranked.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, ["home/m", "big/m", "small/m", "paid/m"]);
+}
+
+#[test]
+fn a_switch_is_automatic_only_between_accounts_off_this_computer() {
+    assert!(auto_allowed(false, false));
+    assert!(!auto_allowed(true, false), "never from a local model to a cloud one");
+    assert!(!auto_allowed(false, true), "onto this computer is the person's choice each time");
+    let options = [option("home/m", Kind::Own, true, None, 0), option("cloud/m", Kind::Free, false, Some(1), 1)];
+    assert_eq!(first_auto(false, &options).map(|o| o.id.as_str()), Some("cloud/m"));
+    assert_eq!(first_auto(true, &options), None);
+}
+
+#[test]
+fn the_words_name_no_key_and_say_where_the_answer_goes() {
+    let free = option("typed/ovh-m", Kind::Free, false, Some(90_000), 0);
+    let words = free.words(9_000);
+    assert_eq!(words, "typed/ovh-m · leaves this computer · room for about 10 more like this");
+    assert!(option("home/m", Kind::Own, true, None, 0).words(9_000).contains("stays on this computer or network"));
+    assert!(option("p/m", Kind::Paid, false, None, 0).words(1).ends_with("uses your paid account"));
+}
+
+#[test]
+fn the_chip_says_nothing_until_four_fifths_of_the_day_is_used() {
+    assert_eq!(quiet_line("Groq (free)", Some((150_000, 200_000)), None, 0), None);
+    assert_eq!(quiet_line("Groq (free)", Some((170_000, 200_000)), Some((40, 1_000)), 40), Some("Groq (free): about 7 questions left today".into()));
+    assert_eq!(quiet_line("Groq (free)", Some((200_000, 200_000)), None, 10), None, "spent is the card's business");
+}
+
+#[test]
+fn a_spent_day_holds_the_call_and_the_choice_sends_the_same_request_on() {
+    let r = asking(Duration::from_secs(5));
+    spend(&r, 1, "cloud", 200_000);
+    let chosen = answer_when_asked(&r, |card| {
+        assert_eq!(card.provider, "Groq (free)");
+        Choice::Switch { model: KILO.into(), auto: false }
+    });
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(chosen.join().unwrap(), Ok(()));
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(a.header("x-yantrik-answered-by").as_deref(), Some(KILO));
+    assert_eq!((r.up.count("cloud"), r.up.count("elsewhere")), (0, 1), "Groq was never sent to");
+    let sent = r.up.bodies.lock().unwrap()[0].1.clone();
+    assert_eq!(sent["messages"][0]["content"], "hi", "the same request, in full");
+    let row = last(&r);
+    assert_eq!((row.moved_why.as_deref(), row.moved_from.as_deref()), (Some("chosen"), Some(GROQ)));
+}
+
+#[test]
+fn the_card_offers_what_can_take_the_call_and_not_what_cannot() {
+    // Kilo is set to Don't share and the call carries private context: it is not offered. A model
+    // without tools is not offered to a call with tools.
+    let r = Arc::new(rig_asking(Sharing::Off, true, true, None, false, Duration::from_millis(200)));
+    spend(&r, 1, "cloud", 200_000);
+    let a = ask(&r, &r.mind, json!({}), false);
+    assert_eq!(a.status, 429, "{}", a.body);
+    assert!(!a.body.contains(KILO), "an account set to Don't share is not offered a private conversation: {}", a.body);
+    let r = Arc::new(rig_asking(Sharing::Share, false, true, None, false, Duration::from_millis(200)));
+    spend(&r, 1, "cloud", 200_000);
+    let tools = json!({"tools": [{"type": "function", "function": {"name": "f", "parameters": {}}}]});
+    let a = ask(&r, &r.pi, tools, false);
+    assert_eq!(a.status, 429);
+    assert!(!a.body.contains(KILO), "a model with no tools is not offered: {}", a.body);
+}
+
+#[test]
+fn waiting_or_no_answer_lets_the_call_go_with_the_options_in_the_refusal() {
+    let r = asking(Duration::from_millis(150));
+    spend(&r, 1, "cloud", 200_000);
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(a.status, 429, "{}", a.body);
+    let body: serde_json::Value = serde_json::from_str(&a.body).unwrap();
+    let options = body["error"]["yantrik"]["quota_spent"]["options"].as_array().unwrap();
+    assert!(options.iter().any(|o| o["model"] == KILO && o["leaves_computer"] == true), "{body}");
+    assert!(!a.body.contains("sk-") && !a.body.contains("https://"), "no key or address in what a harness reads: {}", a.body);
+    assert_eq!(r.up.count("elsewhere"), 0, "nothing was sent on without an answer");
+    assert!(r.g.holds.cards.pending().is_empty(), "a card let go is not left open");
+    // Waiting is an answer too.
+    let r = asking(Duration::from_secs(5));
+    spend(&r, 1, "cloud", 200_000);
+    let waiting = answer_when_asked(&r, |_| Choice::Wait);
+    assert_eq!(ask(&r, &r.pi, json!({}), false).status, 429);
+    assert_eq!(waiting.join().unwrap(), Ok(()));
+}
+
+#[test]
+fn only_a_model_the_card_offered_can_be_chosen_and_never_an_automatic_cross_privacy_switch() {
+    let r = asking(Duration::from_secs(5));
+    spend(&r, 1, "cloud", 200_000);
+    let answered = answer_when_asked(&r, |card| {
+        // Their own model is on the card, first, and it leaves nothing.
+        assert_eq!(card.options[0].id, "home/qwen3:8b");
+        assert!(card.options[0].local);
+        Choice::Switch { model: KILO.into(), auto: true }
+    });
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(answered.join().unwrap(), Ok(()), "a cloud to cloud switch may be automatic");
+    assert_eq!(a.status, 200, "{}", a.body);
+    // The card refuses what it did not offer, and an automatic switch onto or off this computer.
+    let cards = crate::cards::Cards::holding(Duration::from_millis(300));
+    let card = crate::cards::Card { id: 0, harness: "pi".into(), provider: "Groq".into(), from_local: false, resets_in: Duration::ZERO, need: 1, options: vec![option("home/m", Kind::Own, true, None, 0), option("c/m", Kind::Free, false, Some(9), 1)] };
+    std::thread::scope(|s| {
+        s.spawn(|| assert_eq!(cards.ask(card.clone()), Some(Choice::Switch { model: "c/m".into(), auto: false })));
+        let id = loop {
+            if let Some(c) = cards.pending().pop() {
+                break c.id;
+            }
+        };
+        assert!(cards.choose(id, Choice::Switch { model: "nowhere/m".into(), auto: false }).is_err());
+        assert!(cards.choose(id, Choice::Switch { model: "home/m".into(), auto: true }).is_err(), "onto this computer is asked each time");
+        assert_eq!(cards.choose(id, Choice::Switch { model: "c/m".into(), auto: false }), Ok(()));
+        assert!(cards.choose(id, Choice::Wait).is_err(), "a card is answered once");
+    });
+}
+
+#[test]
+fn what_the_person_asked_to_be_automatic_switches_without_a_card_between_cloud_accounts() {
+    let r = Arc::new(rig_asking(Sharing::Share, true, true, None, true, Duration::from_millis(100)));
+    spend(&r, 1, "cloud", 200_000);
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!(a.header("x-yantrik-answered-by").as_deref(), Some(KILO));
+    assert_eq!(last(&r).moved_why.as_deref(), Some("auto"));
+    assert!(r.g.holds.cards.pending().is_empty(), "no card for an automatic switch");
+}
+
+#[test]
+fn the_companions_own_calls_never_ask_and_never_move() {
+    let r = asking(Duration::from_millis(100));
+    spend(&r, 1, "cloud", 200_000);
+    let a = ask(&r, &r.companion, json!({}), true);
+    assert_eq!(a.status, 429);
+    assert!(r.g.holds.cards.pending().is_empty());
+    assert_eq!(r.up.count("elsewhere"), 0);
+}

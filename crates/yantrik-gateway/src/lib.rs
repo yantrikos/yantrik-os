@@ -45,6 +45,10 @@ pub mod server;
 pub mod tokens;
 pub mod upstream;
 mod day;
+pub mod cards;
+pub mod spent;
+mod switch;
+mod usage;
 mod fall;
 mod resend;
 mod thinking;
@@ -72,6 +76,8 @@ mod refusal_tests;
 mod resend_tests;
 #[cfg(test)]
 mod toolcall_tests;
+#[cfg(test)]
+mod switch_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

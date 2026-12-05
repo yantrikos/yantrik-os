@@ -18,6 +18,8 @@ use crate::route;
 use crate::tokens::{Grant, Tokens};
 use crate::upstream::Upstream;
 
+pub use crate::usage::usage;
+
 /// One model the gateway can route to. No key.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelInfo {
@@ -72,6 +74,18 @@ pub trait Accounts: Send + Sync {
     /// account or the network is down, answer from my private model". Read at each call, and
     /// again before the second send. Off unless an implementation says otherwise.
     fn fall_to_lane(&self) -> bool {
+        false
+    }
+    /// Whether this harness's person asked for a spent day to be switched past by itself ("Do this
+    /// automatically next time"). Only between accounts that are both off this computer; every
+    /// other switch is asked on the card. On unless an implementation says otherwise, so a gateway
+    /// with nobody to ask carries on as it always has.
+    fn auto_switch(&self, _harness: &str) -> bool {
+        true
+    }
+    /// Whether a person is there to be asked where to carry on (the desktop is). A gateway without
+    /// one refuses a spent day at once instead of holding the call.
+    fn asks_the_person(&self) -> bool {
         false
     }
 }
@@ -290,7 +304,7 @@ impl Gateway {
         if let Err(refusal) = result {
             call.status = refusal.status;
             call.outcome = refusal.code.to_string();
-            let _ = write_json(out, refusal.status, &error_body(refusal.code, &refusal.message));
+            let _ = write_json(out, refusal.status, &refusal.body());
         }
         call.ms = started.elapsed().as_millis() as u64;
         self.settle_day(&call);
@@ -344,7 +358,7 @@ impl Gateway {
         if !to_lane {
             if let Some((moved_to, sibling)) = self.day_gate(grant, &target, &body, call)? {
                 call.moved_from = Some(format!("{}/{}", target.account, target.model));
-                call.moved_why = Some("day".into());
+                call.moved_why.get_or_insert_with(|| "day".into());
                 (named, asked, target) = (moved_to.clone(), moved_to, sibling);
                 (call.account, call.model) = (target.account.clone(), target.model.clone());
             }
@@ -576,23 +590,6 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
         call.prompt_tokens = p;
         call.completion_tokens = c;
     }
-}
-
-/// The last `usage` an answer reports: a JSON body, or the data lines of a stream.
-pub fn usage(bytes: &[u8]) -> Option<(u64, u64)> {
-    let text = String::from_utf8_lossy(bytes);
-    let read = |v: &Value| {
-        let u = v.get("usage")?;
-        Some((u.get("prompt_tokens")?.as_u64().unwrap_or(0), u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0)))
-    };
-    if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
-        return read(&v);
-    }
-    text.lines()
-        .rev()
-        .filter_map(|l| l.trim().strip_prefix("data:"))
-        .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-        .find_map(|v| read(&v))
 }
 
 fn now() -> i64 {

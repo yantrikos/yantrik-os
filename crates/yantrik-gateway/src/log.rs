@@ -96,6 +96,8 @@ pub fn moved_words(why: &str) -> &'static str {
         "limit" => "it is rate-limited right now",
         "down" => "it is not answering",
         "size" => "the call was too large for it",
+        "chosen" => "today's free use ran out and you chose to carry on here",
+        "auto" => "today's free use ran out and you asked for this switch to be automatic",
         _ => "it could not take the call",
     }
 }

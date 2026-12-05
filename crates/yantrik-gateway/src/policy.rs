@@ -94,11 +94,30 @@ pub struct Refusal {
     pub status: u16,
     pub code: &'static str,
     pub message: String,
+    /// What a harness may read beside the words: the options a spent day offered ([`crate::spent::detail`]).
+    pub detail: Option<serde_json::Value>,
 }
 
 impl Refusal {
     pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Refusal {
-        Refusal { status, code, message: message.into() }
+        Refusal { status, code, message: message.into(), detail: None }
+    }
+
+    /// The reply body: the gateway's error, with `detail` beside it when there is some.
+    pub fn body(&self) -> serde_json::Value {
+        let mut body = crate::http::error_body(self.code, &self.message);
+        if let (Some(extra), Some(error)) = (&self.detail, body["error"].as_object_mut()) {
+            error.insert("yantrik".into(), extra.clone());
+        }
+        body
+    }
+
+    /// This refusal with the options a spent day offered, when there were any.
+    pub fn with_options(mut self, options: &[crate::spent::SpentOption], need: u64, resets_in_secs: u64) -> Refusal {
+        if !options.is_empty() {
+            self.detail = Some(crate::spent::detail(options, need, resets_in_secs));
+        }
+        self
     }
 }
 
