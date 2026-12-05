@@ -19,12 +19,12 @@ import { YButton } from "y_button.slint";
 import { YKeycap } from "y_keycap.slint";
 import { YShadow } from "y_shadow.slint";
 import { UrgeCardData, GlanceCard } from "glance_card.slint";
-import { InboxState } from "for_you.slint";
+import { OneTrueLine } from "one_true_line.slint";
 
 export component DesktopHome inherits Rectangle {
     // The machine's desk rather than a person's: adds suggestions, drops recents and the mind line.
     in property <bool> agent-mode: false;
-    in property <string> greeting;
+    in property <string> clock;
     in property <string> date;
     in property <string> mind-name;
     in property <bool> online;
@@ -91,105 +91,9 @@ export component DesktopHome inherits Rectangle {
             spacing: 12px;
             padding: 4px;
 
-            // Straight on the wallpaper, so it wears the wallpaper label's shadow (Theme.label-shadow):
-            // a copy of itself 1px lower in black keeps white legible over the photograph's light parts.
-            Rectangle {
-                // 12px more under the greeting than between the field and its Continue row: the
-                // greeting is a line of its own, the two under it are one group.
-                height: greeting.preferred-height + 12px;
-                Text {
-                    x: 0;
-                    y: 1px;
-                    width: parent.width;
-                    text: root.greeting;
-                    font-size: Theme.fs-greeting;
-                    font-family: Theme.font-display;
-                    font-weight: 500;
-                    color: Theme.label-shadow;
-                    overflow: elide;
-                }
-                greeting := Text {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    text: root.greeting;
-                    font-size: Theme.fs-greeting;
-                    font-family: Theme.font-display;
-                    font-weight: 500;
-                    color: Theme.label-on-wallpaper;
-                    overflow: elide;
-                }
-            }
-
-            // The "prepare" moment, kept here until it is opened, dismissed or its event starts:
-            // a toast is gone in seconds, and a person who looked away must still find it.
-            if InboxState.has-moment : VerticalLayout {
-                spacing: 6px;
-                property <bool> why-open: false;
-                Text {
-                    text: InboxState.moment.title;
-                    font-size: Theme.fs-reading;
-                    font-weight: 600;
-                    color: Theme.label-on-wallpaper;
-                    wrap: word-wrap;
-                }
-                if InboxState.moment.body != "" : Text {
-                    text: InboxState.moment.body;
-                    font-size: Theme.fs-body;
-                    color: Theme.label-on-wallpaper;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: Theme.sp-1;
-                    if InboxState.moment.action-label != "" : YButton {
-                        label: InboxState.moment.action-label;
-                        variant: 1;
-                        size: 1;
-                        clicked => { InboxState.open-action(InboxState.moment.id); }
-                    }
-                    if InboxState.moment.ask-label != "" : YButton {
-                        label: InboxState.moment.ask-label;
-                        variant: 1;
-                        size: 1;
-                        clicked => { InboxState.ask-action(InboxState.moment.id); }
-                    }
-                    if InboxState.moment.folder-label != "" : YButton {
-                        label: InboxState.moment.folder-label;
-                        variant: 1;
-                        size: 1;
-                        clicked => { InboxState.more-action(InboxState.moment.id, "open_folder"); }
-                    }
-                    YButton {
-                        label: "Not now";
-                        variant: 1;
-                        size: 1;
-                        clicked => { InboxState.feedback(InboxState.moment.id, "not_now"); }
-                    }
-                }
-                // Why it came, and the way to throw the drafts away, are a step further in.
-                YButton {
-                    label: why-open ? "Hide" : "Why you got this";
-                    variant: 1;
-                    size: 1;
-                    clicked => { why-open = !why-open; }
-                }
-                if why-open : Text {
-                    text: InboxState.moment.why;
-                    font-size: Theme.fs-body;
-                    color: Theme.label-on-wallpaper;
-                    wrap: word-wrap;
-                }
-                if why-open && InboxState.moment.discard-label != "" : HorizontalLayout {
-                    alignment: start;
-                    YButton {
-                        label: InboxState.moment.discard-label;
-                        variant: 1;
-                        size: 1;
-                        clicked => { InboxState.more-action(InboxState.moment.id, "discard_prepared"); }
-                    }
-                }
-            }
+            // The one true line (one_true_line.slint) is declared after the Flickable (above it, and hit first), so its gold tick
+            // can hang left of the spine; this row only keeps its room in the flow.
+            Rectangle { height: line.block-height + 16px; }
 
             // The ask field. Its shadow is drawn above, outside the Flickable.
             ask-row := Rectangle {
@@ -333,5 +237,14 @@ export component DesktopHome inherits Rectangle {
                 YButton { label: "Connect a mind"; variant: 1; size: 1; clicked => { root.configure-mind(); } }
             }
         }
+    }
+
+    // Declared after the Flickable on purpose: a later sibling is hit first, so the buttons get
+    // their clicks and the full-size Flickable does not take the press.
+    line := OneTrueLine {
+        x: 0; y: 0;
+        width: root.width;
+        clock: root.clock;
+        date: root.date;
     }
 }
