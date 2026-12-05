@@ -69,14 +69,9 @@ pub fn refuse_off_minds_display(app_id: &str) -> String {
 /// The refusal for a start of the app `app_id` on a display that `for_mind` says is, or is not, a
 /// Mind's. An app that lives in Mind View is refused anywhere else; every other app is refused
 /// there ([`start_refusal`]).
-///
-/// A `viewable` app ([`crate::app::App::VIEWABLE`]) may be drawn for a Mind as a window; that is
-/// only the plain start. A `--service` start drawn for a Mind stays refused ([`start_refusal`]).
-pub fn start_refusal_for(app_id: &str, for_mind: bool, on_minds_display: bool, viewable: bool) -> Option<String> {
+pub fn start_refusal_for(app_id: &str, for_mind: bool, on_minds_display: bool) -> Option<String> {
     if on_minds_display {
         (!for_mind).then(|| refuse_off_minds_display(app_id))
-    } else if viewable {
-        None
     } else {
         start_refusal(app_id, for_mind)
     }
@@ -102,20 +97,11 @@ mod tests {
     /// there, is refused everywhere else (#1023).
     #[test]
     fn the_desk_starts_in_mind_view_and_other_apps_do_not() {
-        assert!(start_refusal_for("notes", true, false, false).is_some(), "an app of the person's, on a Mind's display");
-        assert!(start_refusal_for("notes", false, false, false).is_none());
-        assert_eq!(start_refusal_for("mind-desk", true, true, false), None, "the desk, in Mind View");
-        let said = start_refusal_for("mind-desk", false, true, false).expect("the desk, on the person's desktop");
+        assert!(start_refusal_for("notes", true, false).is_some(), "an app of the person's, on a Mind's display");
+        assert!(start_refusal_for("notes", false, false).is_none());
+        assert_eq!(start_refusal_for("mind-desk", true, true), None, "the desk, in Mind View");
+        let said = start_refusal_for("mind-desk", false, true).expect("the desk, on the person's desktop");
         assert_eq!(said, "Mind Desk runs inside Mind View only, and is not started on the person's desktop.");
-    }
-
-    /// A viewable app (Weather) runs when drawn for a Mind; the same launch of any other app is
-    /// refused, and a viewable app is still never the Mind-display instance of a person's launch.
-    #[test]
-    fn a_viewable_app_runs_for_a_mind_and_another_does_not() {
-        assert_eq!(start_refusal_for("weather", true, false, true), None);
-        assert!(start_refusal_for("notes", true, false, false).is_some());
-        assert!(start_refusal("weather", true).is_some(), "a service start for a Mind stays refused");
     }
 
     #[test]

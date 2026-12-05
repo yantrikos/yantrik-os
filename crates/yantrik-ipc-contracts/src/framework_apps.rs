@@ -24,18 +24,12 @@ const fn app(program: &'static str, id: &'static str, name: &'static str) -> Fra
     FrameworkApp { program, id, name, viewable: false, takes_secret: false }
 }
 
-/// An app a Mind may open in its view: [`FrameworkApp::viewable`].
-const fn viewable_app(program: &'static str, id: &'static str, name: &'static str) -> FrameworkApp {
-    FrameworkApp { program, id, name, viewable: true, takes_secret: false }
-}
-
 /// An app whose window can show a secret: see [`FrameworkApp::takes_secret`].
 const fn secret_app(program: &'static str, id: &'static str, name: &'static str) -> FrameworkApp {
     FrameworkApp { program, id, name, viewable: false, takes_secret: true }
 }
 
-/// Every app of the framework. Under step 1 of design #978 none is viewable; Weather is the one
-/// exception (#1523).
+/// Every app of the framework. None is viewable under step 1 of design #978.
 pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     app("yantrik-arcade", "arcade", "Arcade"),
     app("yantrik-calendar", "calendar", "Calendar"),
@@ -55,7 +49,7 @@ pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     app("yantrik-system-monitor", "system-monitor", "System Monitor"),
     app("yantrik-terminal", "terminal", "Terminal"),
     app("yantrik-text-editor", "editor", "Editor"),
-    viewable_app("yantrik-weather", "weather", "Weather"),
+    app("yantrik-weather", "weather", "Weather"),
 ];
 
 /// The app of the framework that `program` (a name, or a path to it) is.

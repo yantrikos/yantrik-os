@@ -90,10 +90,6 @@ fn launching_an_external_app_is_refused_and_ours_opens() {
     assert!(may_launch("notes", &installed()).unwrap_err().contains("cannot open in your view"));
     assert!(may_launch("terminal", &installed()).unwrap_err().contains("cannot open in your view"));
     assert!(may_launch("browser", &installed()).is_ok());
-    // Weather is the one app a mind may open (#1523): by id, by program, and by its entry.
-    assert!(may_launch("weather", &[]).is_ok());
-    assert!(may_launch("yantrik-weather", &[]).is_ok());
-    assert!(may_launch("weather", &[entry("yantrik-weather", "/opt/yantrik/bin/yantrik-weather")]).is_ok());
     assert!(may_launch("files", &installed()).is_ok(), "a screen of the shell has no entry");
 }
 
@@ -170,10 +166,10 @@ fn a_minds_open_app_of_a_framework_app_is_refused_with_the_next_step() {
     );
 }
 
-/// Every app of the framework that is not viewable (all but Weather, #1523) is refused, with or without a catalogue entry to name it.
+/// Every app of the framework is refused, with or without a catalogue entry to name it.
 #[test]
 fn every_framework_app_is_refused_to_a_mind() {
-    for a in framework::FRAMEWORK_APPS.iter().filter(|a| !a.viewable) {
+    for a in framework::FRAMEWORK_APPS {
         for name in [a.id, a.program] {
             let err = may_launch(name, &[]).expect_err(name);
             assert!(err.ends_with(&format!("use its actions and os_describe {} instead.", a.id)), "{name}: {err}");

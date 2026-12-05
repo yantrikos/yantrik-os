@@ -74,6 +74,12 @@ class AnchoredTests(unittest.TestCase):
                      "the bug shows Ã© for é", "Ã©’s"):
             self.assertEqual(clean_mod.clean(text), text)
 
+    def test_accent_then_two_punctuation_marks_is_not_a_cjk_character(self):
+        for text in ("“He called it ‘the café’”", "She said “meet at the café…”", "“José’s café”—then",
+                     "Ich heiße ‘André’” ok", "‘Café’”"):
+            self.assertEqual(clean_mod.clean(text), text)
+        self.assertEqual(clean_mod.repair("Zürich’s â€” price"), "Zürich’s — price")
+
     def test_the_leftover_keeps_its_own_characters(self):
         garbled = "—".encode("utf-8").decode("cp1252", "ignore")
         self.assertEqual(clean_mod.repair("â€”’x"), "—’x")

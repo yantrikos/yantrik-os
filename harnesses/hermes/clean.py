@@ -21,6 +21,13 @@ _CONT = "\u0080-¿" + re.escape(_CP1252)
 _LATIN1 = re.compile("[à-ô][" + _CONT + "]{2,3}")
 
 
+def _is_garbled_kind(ch: str) -> bool:
+    """A character Hermes really garbles: punctuation, arrows and symbols, VS16, emoji. Anything
+    else (CJK, say) is far likelier correct text such as "café’”" than a repaired character."""
+    code = ord(ch)
+    return 0x2000 <= code <= 0x206F or 0x2190 <= code <= 0x2BFF or code == 0xFE0F or code >= 0x1F000
+
+
 def _byte_of(ch: str) -> int:
     code = ord(ch)
     return code if code < 0x100 else ch.encode("cp1252")[0]
@@ -41,6 +48,8 @@ def repair(text: str) -> str:
                 fixed = raw[:used].decode("utf-8")
             except UnicodeDecodeError:
                 continue
+            if not all(_is_garbled_kind(c) for c in fixed):
+                return run
             return fixed + run[used:]
         return run
 

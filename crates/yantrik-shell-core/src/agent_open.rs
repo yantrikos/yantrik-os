@@ -114,9 +114,6 @@ pub fn may_launch(name: &str, installed: &[DesktopEntry]) -> Result<(), String> 
             return Err(CLOSED_TO_AGENTS.to_string());
         }
         if is_yantrik_app(e) {
-            if framework::gives_minds_a_window(&e.app_id) {
-                continue;
-            }
             return Err(no_window_for_minds(&e.app_id, installed));
         }
         if e.exec != "__builtin__" && !program(e).starts_with("yantrik-") {
@@ -128,9 +125,6 @@ pub fn may_launch(name: &str, installed: &[DesktopEntry]) -> Result<(), String> 
     }
     // An app of the framework by its surface id or program, with no catalogue entry to say so.
     if let Some(app) = framework::FRAMEWORK_APPS.iter().find(|a| canon(a.id) == bare || canon(a.program) == want) {
-        if app.viewable {
-            return Ok(());
-        }
         return Err(no_window_for_minds(app.program, installed));
     }
     Ok(())

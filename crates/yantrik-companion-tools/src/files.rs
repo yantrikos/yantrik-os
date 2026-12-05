@@ -248,7 +248,7 @@ impl Tool for SearchFilesTool {
         search_dir(&expanded, &query_lower, pattern, 0, 3, &mut names, &mut matches);
 
         // Names first, so a folder or file named for the query is never cut by the 20 below.
-        let mut all: Vec<(String, usize, String)> = names.into_iter().map(|n| (n, 0, String::new())).collect();
+        let mut all = names;
         all.append(&mut matches);
         let mut matches = all;
 
@@ -280,7 +280,7 @@ fn search_dir(
     pattern: &str,
     depth: usize,
     max_depth: usize,
-    names: &mut Vec<String>,
+    names: &mut Vec<(String, usize, String)>,
     matches: &mut Vec<(String, usize, String)>,
 ) {
     if depth > max_depth || names.len() + matches.len() >= 100 {
@@ -311,7 +311,7 @@ fn search_dir(
             if names.len() + matches.len() >= 100 {
                 return;
             }
-            names.push(path.to_string_lossy().to_string());
+            names.push((path.to_string_lossy().to_string(), 0, String::new()));
         }
 
         if path.is_dir() {
@@ -331,9 +331,13 @@ fn search_dir(
                 for (i, line) in content.lines().enumerate() {
                     if line.to_lowercase().contains(query) {
                         let display_path = path.to_string_lossy().to_string();
-                        // A file whose name and contents both match is one match, by its lines.
-                        names.retain(|n| *n != display_path);
                         let trimmed = if line.len() > 120 { &line[..line.floor_char_boundary(120)] } else { line };
+                        // A file whose name and contents both match keeps its place among the
+                        // names, with its first matching line; it is counted once.
+                        if let Some(own) = names.iter_mut().find(|n| n.0 == display_path) {
+                            *own = (display_path, i + 1, trimmed.to_string());
+                            break;
+                        }
                         matches.push((display_path, i + 1, trimmed.to_string()));
                         if names.len() + matches.len() >= 100 {
                             return;
@@ -578,8 +582,10 @@ mod link_tests {
         let (mut names, mut matches) = (Vec::new(), Vec::new());
         super::search_dir(&root.to_string_lossy(), "irrigation", "*", 0, 3, &mut names, &mut matches);
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(names.len(), 2, "both folders: {names:?}");
-        assert!(!names.iter().any(|n| n.ends_with("irrigation.txt")), "counted once, by its lines");
-        assert_eq!(matches.iter().filter(|m| m.0.ends_with("irrigation.txt")).count(), 1);
+        assert_eq!(names.len(), 3, "both folders and the file: {names:?}");
+        let own: Vec<_> = names.iter().filter(|n| n.0.ends_with("irrigation.txt")).collect();
+        assert_eq!(own.len(), 1, "kept among the names: {names:?}");
+        assert_eq!(own[0].1, 1, "with its first matching line: {own:?}");
+        assert!(!matches.iter().any(|m| m.0.ends_with("irrigation.txt")), "counted once");
     }
 }
