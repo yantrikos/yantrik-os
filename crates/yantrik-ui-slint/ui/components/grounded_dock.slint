@@ -138,10 +138,10 @@ component DockBtn inherits Rectangle {
         }
     }
 
-    // A mind needs the person. The one amber thing in the dock.
+    // A mind needs the person: the one Ember dot, 6px, centred under the tile, never on it.
     if root.needs-you : Rectangle {
-        x: parent.width - self.width - 2px;
-        y: 2px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height + Theme.dock-icon) / 2 + 1px;
         width: Theme.dock-dot;
         height: Theme.dock-dot;
         border-radius: Theme.dock-dot / 2;
@@ -559,7 +559,7 @@ export component GroundedDock inherits Rectangle {
             // One presence: the gold Y tile, last in the dock after the divider. The Y is the
             // brand mark (brand/yantrik-mark.svg), in `Theme.presence`; there is no ring. Its
             // label is the assistant's one name (`assistant-display-name`), shown on hover. The
-            // amber needs-you dot is DockBtn's, unchanged. A mind that cannot be reached dims
+            // Ember needs-you dot is DockBtn's, unchanged. A mind that cannot be reached dims
             // the tile rather than a gold that lies. Same 48px footprint as an app tile.
             DockBtn {
                 name: root.cards-waiting > 0 ? root.mind-label + ", " + root.cards-waiting + " waiting for you" : root.mind-label;
