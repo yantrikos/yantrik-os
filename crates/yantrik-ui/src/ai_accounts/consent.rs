@@ -42,8 +42,9 @@ impl Consent {
     /// free tier that may train on what it is sent is never Share (the free card promises nothing
     /// of the person's goes there): it keeps personal things on this computer instead.
     pub fn sharing_for(&self, account: &Account) -> Sharing {
+        // On this machine or the local network: Share unless the person said otherwise for it.
         if account.local {
-            return Sharing::Share;
+            return self.sharing.get(&account.id).copied().unwrap_or(Sharing::Share);
         }
         let chosen = self.sharing.get(&account.id).copied().or(self.default).unwrap_or(Sharing::Off);
         if account.trains_on_prompts && chosen == Sharing::Share {

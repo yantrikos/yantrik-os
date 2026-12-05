@@ -106,8 +106,8 @@ fn apply_form_as(store: &mut ProviderStore, editing: &str, new_id: &str, form: F
         e.base_url = form.base_url;
         match form.api_key {
             Some(k) => e.api_key = Some(k),
-            // The key was saved for another host: it is dropped, from the file and the vault.
-            None if !follows => {
+            // The key was saved for another host, or "No key needed" was chosen: it is dropped, from the file and the vault.
+            None if !follows || form.auth_type == "none" => {
                 e.api_key = None;
                 e.api_key_ref = None;
                 e.unmigrated_key = None;

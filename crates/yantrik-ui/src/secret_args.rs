@@ -3,8 +3,8 @@
 //!
 //! One function, [`masked`], for the two places the shell writes arguments down after the fact: the
 //! audit's line and its side file (`mind_mode::record_checked`) and the mode menu's rows, which are
-//! the line's own. **Never the approval card**: the person sees what they are asked about, whatever
-//! the caller says about it (`approval_whole::rows` does not call this).
+//! the line's own. **Not the approval card**: the person sees what they are asked about, whatever
+//! the caller says about it; the card hides only a provider's key (`for_card`).
 //!
 //! What is secret in the record: an argument named like one (a password, a token, a key), and the
 //! `text` or `value` of a call that says `secret: true`. The browser's driver refuses `secret: true`
@@ -40,6 +40,14 @@ pub(crate) fn hidden(value: &Value) -> String {
 pub(crate) fn masked(args: &Value) -> Value {
     let Some(map) = args.as_object() else { return args.clone() };
     Value::Object(map.iter().map(|(k, v)| (k.clone(), if secret_in(map, k) { Value::String(hidden(v)) } else { v.clone() })).collect())
+}
+
+/// `args` for the approval card: only a provider's key is hidden there (`add_provider`'s `api_key`),
+/// because a card shows the person what they are asked about and a key is not that. Every other
+/// argument, a `password` among them, is shown as it is.
+pub(crate) fn for_card(args: &Value) -> Value {
+    let Some(map) = args.as_object() else { return args.clone() };
+    Value::Object(map.iter().map(|(k, v)| (k.clone(), if k == "api_key" { Value::String(hidden(v)) } else { v.clone() })).collect())
 }
 
 #[cfg(test)]
@@ -84,5 +92,14 @@ mod tests {
         assert!(menu.contains(&tag), "{menu}");
         let full: Value = serde_json::from_str(line).unwrap();
         assert!(full["args_full"]["text"].as_str().unwrap().contains(&tag.replace('\u{2026}', "\\u2026")) || full["args_full"]["text"].as_str().unwrap().contains(&tag), "{line}");
+    }
+
+    #[test]
+    fn the_card_hides_a_providers_key_and_nothing_else() {
+        let shown = for_card(&json!({ "name": "Home", "api_key": "sk-card-key", "password": "kept-shown" }));
+        assert!(!shown.to_string().contains("sk-card-key"), "{shown}");
+        assert_eq!((shown["name"].as_str(), shown["password"].as_str()), (Some("Home"), Some("kept-shown")));
+        let card = crate::approval_whole::rows("shell", "add_provider", "sensitive", "", &json!({ "api_key": "sk-card-key" }), false, false).join(" ");
+        assert!(!card.contains("sk-card-key"), "{card}");
     }
 }

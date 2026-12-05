@@ -51,7 +51,7 @@ impl PreferenceFile {
         }
         let current = read(&self.path)?;
         if current != self.baseline {
-            return Err("Preferences changed on disk. Changes in this session were not saved; restart the shell to reload the file.".into());
+            return Err("Preferences changed on disk. Changes in this session were not saved; try again.".into());
         }
         let mut existing = match current.as_deref() {
             Some(s) => serde_yaml::from_str::<serde_yaml::Mapping>(s).map_err(|_| {
@@ -107,6 +107,40 @@ pub fn load(path: impl AsRef<Path>) -> Result<Option<String>, String> {
     }
     Ok(files[path].baseline.clone())
 }
+/// What [`refresh_if`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// The file is as it was held.
+    Same,
+    /// Something else changed it and the new text was taken in.
+    Changed,
+    /// Something else changed it and the new text was refused: it is kept on disk untouched, and
+    /// a save is refused until it is mended or put back.
+    Refused,
+}
+
+/// Read the file again, when something other than this process changed it (a hand edit, the
+/// installer, a restore). The held copy moves to the new text only when `ok` accepts it, so a
+/// half-finished edit is never taken for the file as it was and written over by the next save.
+/// Without this the held copy stays the one loaded at start: a changed file is not seen, and every
+/// save is refused until the shell restarts (#1530).
+pub fn refresh_if(path: impl AsRef<Path>, ok: impl Fn(&str) -> bool) -> Result<Seen, String> {
+    let path = path.as_ref();
+    let mut files = FILES.get_or_init(Default::default).lock().map_err(|_| "Preference store unavailable")?;
+    let Some(file) = files.get_mut(path) else {
+        files.insert(path.to_owned(), PreferenceFile::open(path.to_owned())?);
+        return Ok(Seen::Same);
+    };
+    let disk = read(path)?;
+    if disk == file.baseline {
+        return Ok(Seen::Same);
+    }
+    if disk.as_deref().is_some_and(|text| !ok(text)) {
+        return Ok(Seen::Refused);
+    }
+    file.baseline = disk;
+    Ok(Seen::Changed)
+}
 pub fn save(path: impl AsRef<Path>, yaml: &str) -> Result<(), String> {
     let path = path.as_ref();
     let _ = load(path)?;
@@ -141,4 +175,34 @@ pub fn search_categories(query: &str) -> Vec<i32> {
         .filter(|(_, s)| words.iter().all(|word| s.contains(word)))
         .map(|(i, _)| i as i32)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_changed_from_outside_is_seen_and_then_saves_again() {
+        let dir = std::env::temp_dir().join(format!("yantrik-config-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("providers.yaml");
+        std::fs::write(&path, "entries: []\n").unwrap();
+        assert_eq!(load(&path).unwrap().as_deref(), Some("entries: []\n"));
+        assert_eq!(refresh_if(&path, |_| true), Ok(Seen::Same), "nothing changed");
+        std::fs::write(&path, "entries:\n- id: a\n").unwrap();
+        let refused = save(&path, "entries: []\n").unwrap_err();
+        assert!(refused.starts_with("Preferences changed on disk"), "{refused}");
+        std::fs::write(&path, "broken").unwrap();
+        assert_eq!(refresh_if(&path, |t| t.starts_with("entries")), Ok(Seen::Refused), "a mistake is not taken for the file");
+        assert!(save(&path, "entries: []
+").is_err(), "and a save does not write over it");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken");
+        std::fs::write(&path, "entries:
+- id: a
+").unwrap();
+        assert_eq!(refresh_if(&path, |_| true), Ok(Seen::Changed), "the outside change is taken in");
+        assert_eq!(load(&path).unwrap().as_deref(), Some("entries:\n- id: a\n"));
+        save(&path, "entries: []\n").unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

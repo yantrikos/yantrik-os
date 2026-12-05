@@ -1,0 +1,520 @@
+// Settings → AI → Add / Edit Provider: the panel over the page. Pick a provider, give its address,
+// a key if it takes one, connect, choose or type a model, and say whether helpers may use it.
+// It was inline in settings.slint; the property names are kept so that file only binds them.
+// The choices that have no place in the Settings component live in `ProviderForm`.
+
+import { Theme } from "theme.slint";
+import { AppIdentity } from "components/app_color.slint";
+import { YInput } from "components/y_input.slint";
+import { ListView } from "std-widgets.slint";
+import { ProviderPresetGroup } from "provider_presets.slint";
+import { ProviderForm } from "provider_form.slint";
+
+export component AddProviderPanel inherits Rectangle {
+    in-out property <bool> provider-panel-open;
+    in-out property <string> editing-provider-id;
+    in-out property <string> selected-preset;
+    in-out property <string> provider-form-name;
+    in-out property <string> provider-form-url;
+    in-out property <string> provider-form-model;
+    in-out property <bool> provider-form-connected;
+    in-out property <string> provider-test-result;
+    in property <bool> provider-form-host-changed;
+    in property <[string]> provider-form-models;
+    in property <int> provider-form-model-total;
+    in property <[ProviderPresetGroup]> provider-presets;
+    callback connect-provider(string, string, string);
+    callback save-provider(string, string, string, string, string, string);
+    callback provider-preset-selected(string);
+    callback provider-url-changed(string);
+    callback provider-model-search(string);
+
+    width: 100%;
+    height: 100%;
+    background: Theme.overlay-backdrop;
+
+    TouchArea {
+        clicked => { root.provider-panel-open = false; root.editing-provider-id = ""; }
+    }
+
+    Rectangle {
+        x: (parent.width - 480px) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 480px;
+        height: min(620px, parent.height - 40px);
+        background: Theme.bg-deep;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.accent-dim;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: Theme.overlay-backdrop;
+        clip: true;
+
+        // Block clicks from propagating to backdrop
+        TouchArea {}
+
+        // Scrolls when the panel is taller than the window. It had no viewport
+        // height, so it never did — and with the catalogue's 39 presets the
+        // form under the grid was off the bottom with no way to reach it.
+        Flickable {
+            width: 100%;
+            height: 100%;
+            viewport-height: provider-panel-layout.preferred-height;
+        provider-panel-layout := VerticalLayout {
+            width: parent.width;
+            padding: Theme.sp-6;
+            spacing: Theme.sp-4;
+
+            // Title
+            Text {
+                text: root.editing-provider-id == "" ? "Add Provider" : "Edit Provider";
+                color: Theme.text-primary;
+                font-size: Theme.fs-headline;
+                font-weight: 700;
+            }
+
+            // Two steps. First the provider, from the grid; once one is
+            // chosen the grid folds to a line naming it, with Change, and the
+            // form takes its place — nothing to scroll past to reach Connect.
+            // Editing a saved provider starts at the second step: its preset
+            // is chosen already.
+            if root.selected-preset == "" : Text {
+                text: "Choose a provider, or Custom for any OpenAI-compatible address:";
+                color: Theme.text-secondary;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+            }
+
+            if root.selected-preset != "" : HorizontalLayout {
+                spacing: Theme.sp-2;
+                Rectangle {
+                    height: 32px;
+                    width: chosen-label.preferred-width + Theme.sp-6;
+                    border-radius: Theme.r-md;
+                    background: Theme.accent-dim;
+                    border-width: 1px;
+                    border-color: AppIdentity.accent;
+                    chosen-label := Text {
+                        text: root.selected-preset == "custom" ? "Custom"
+                            : root.provider-form-name != "" ? root.provider-form-name
+                            : root.selected-preset;
+                        // Primary text on the tint: the accent on its own dim
+                        // tint read as teal on teal.
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-caption;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.editing-provider-id == "" : TouchArea {
+                    width: change-label.preferred-width + Theme.sp-4;
+                    height: 32px;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.selected-preset = "";
+                        root.provider-form-connected = false;
+                        root.provider-test-result = "";
+                    }
+                    change-label := Text {
+                        text: "Change";
+                        color: parent.has-hover ? AppIdentity.accent : Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            // Preset buttons — categorized grid
+            if root.selected-preset == "" : VerticalLayout {
+                spacing: Theme.sp-3;
+
+                // Groups and rows come from the provider catalogue (Rust),
+                // five cells to a row, short rows padded with blank cells.
+                for group in root.provider-presets : VerticalLayout {
+                    spacing: Theme.sp-3;
+                    Text {
+                        text: group.title;
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-micro;
+                        font-weight: 600;
+                        letter-spacing: 2px;
+                    }
+                    for row in group.rows : HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        for p in row.items : TouchArea {
+                            horizontal-stretch: 1;
+                            height: 32px;
+                            enabled: p.id != "";
+                            clicked => { root.selected-preset = p.id; root.provider-preset-selected(p.id); prov-url-input.focus(); }
+                            if p.id != "" : Rectangle {
+                                border-radius: Theme.r-md;
+                                background: root.selected-preset == p.id ? Theme.accent-dim : Theme.hover-fill;
+                                border-width: 1px;
+                                border-color: root.selected-preset == p.id ? AppIdentity.accent : Theme.border-subtle;
+                                Text {
+                                    text: p.label;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-caption;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Custom
+                TouchArea {
+                    height: 32px;
+                    clicked => { root.selected-preset = "custom"; root.provider-preset-selected("custom"); prov-url-input.focus(); }
+                    Rectangle {
+                        border-radius: Theme.r-md;
+                        background: root.selected-preset == "custom" ? Theme.accent-dim : Theme.hover-fill;
+                        border-width: 1px;
+                        border-color: root.selected-preset == "custom" ? AppIdentity.accent : Theme.border-subtle;
+                        Text {
+                            text: "Custom";
+                            color: root.selected-preset == "custom" ? AppIdentity.accent : Theme.text-primary;
+                            font-size: Theme.fs-caption;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            // Form fields
+            VerticalLayout {
+                spacing: Theme.sp-3;
+
+                // Name
+                VerticalLayout {
+                    spacing: Theme.sp-1;
+                    Text {
+                        text: "Name";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                    }
+                    Rectangle {
+                        height: 36px;
+                        border-radius: Theme.r-md;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        clip: true;
+                        prov-name-input := TextInput {
+                            text <=> root.provider-form-name; init => { self.focus(); }
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-body;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Base URL
+                VerticalLayout {
+                    spacing: Theme.sp-1;
+                    Text {
+                        text: "Base URL";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                    }
+                    Rectangle {
+                        height: 36px;
+                        border-radius: Theme.r-md;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        clip: true;
+                        prov-url-input := TextInput {
+                            text <=> root.provider-form-url;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-body;
+                            vertical-alignment: center;
+                            edited => { root.provider-form-connected = false; root.provider-test-result = ""; root.provider-url-changed(self.text); }
+                        }
+                    }
+                }
+
+                // API Key
+                VerticalLayout {
+                    spacing: Theme.sp-1;
+                    Text {
+                        text: "API Key";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                    }
+                    Rectangle {
+                        height: 36px;
+                        border-radius: Theme.r-md;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        clip: true;
+                        prov-key-input := TextInput {
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-body;
+                            vertical-alignment: center;
+                            input-type: password; read-only: ProviderForm.no-key;
+                            edited => { root.provider-form-connected = false; root.provider-test-result = ""; }
+                        }
+                        if ProviderForm.no-key : Text { text: "No key: nothing is sent as one"; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; } if !ProviderForm.no-key && prov-key-input.text == "" && root.editing-provider-id != "" : Text {
+                            // A saved key stays with the address it was saved for: a new
+                            // host has to be given its key, never handed the old one.
+                            text: root.provider-form-host-changed
+                                ? "New address: enter its key. The saved key stays with the old one."
+                                : "Saved key kept unless you type a new one";
+                            color: root.provider-form-host-changed ? Theme.amber : Theme.text-dim;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                            opacity: root.provider-form-host-changed ? 1.0 : 0.6;
+                        }
+                    }
+                }
+            }
+
+            // No key needed: a local or LAN address that takes none. Nothing is sent as a key.
+            if ProviderForm.key-optional : TouchArea {
+                height: 24px;
+                mouse-cursor: pointer;
+                clicked => {
+                    ProviderForm.no-key = !ProviderForm.no-key;
+                    root.provider-form-connected = false;
+                    root.provider-test-result = "";
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Rectangle {
+                        width: 16px; height: 16px; y: 4px;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: ProviderForm.no-key ? AppIdentity.accent : Theme.border-subtle;
+                        background: ProviderForm.no-key ? AppIdentity.accent : transparent;
+                    }
+                    Text { text: "No key needed"; color: Theme.text-primary; font-size: Theme.fs-caption; vertical-alignment: center; }
+                }
+            }
+
+            // Who may use it, shown before Save. A private address starts on: it is the person's
+            // own machine, and adding it is the consent. A cloud provider keeps the default.
+            if ProviderForm.share-note != "" : VerticalLayout {
+                spacing: Theme.sp-1;
+                TouchArea {
+                    height: 24px;
+                    mouse-cursor: pointer;
+                    clicked => { ProviderForm.share = !ProviderForm.share; }
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        Rectangle {
+                            width: 16px; height: 16px; y: 4px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: ProviderForm.share ? AppIdentity.accent : Theme.border-subtle;
+                            background: ProviderForm.share ? AppIdentity.accent : transparent;
+                        }
+                        Text { text: "Let my helpers use it"; color: Theme.text-primary; font-size: Theme.fs-caption; vertical-alignment: center; }
+                    }
+                }
+                Text { text: ProviderForm.share-note; color: Theme.text-dim; font-size: Theme.fs-caption; wrap: word-wrap; }
+            }
+
+            // Connect's answer: how many models, or what went wrong
+            if root.provider-test-result != "" : Rectangle {
+                height: result-txt.preferred-height + 12px;
+                border-radius: Theme.r-sm;
+                background: root.provider-test-result == "success" ? Theme.color-success-dim
+                          : root.provider-test-result == "testing" ? Theme.tint-amber
+                          : Theme.color-danger-dim;
+                result-txt := Text {
+                    x: Theme.sp-3;
+                    width: parent.width - Theme.sp-6;
+                    text: root.provider-test-result == "success" ? "Connected: " + root.provider-form-model-total + " models"
+                        : root.provider-test-result == "testing" ? "Connecting and listing models..."
+                        : root.provider-test-result;
+                    color: root.provider-test-result == "success" ? Theme.color-success
+                         : root.provider-test-result == "testing" ? Theme.amber
+                         : Theme.color-emotional;
+                    font-size: Theme.fs-caption;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Model: picked from what the provider listed
+            if root.provider-form-model-total > 0 : VerticalLayout {
+                spacing: Theme.sp-2;
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Text {
+                        text: "Model";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.provider-form-model;
+                        color: AppIdentity.accent;
+                        font-size: Theme.fs-caption;
+                        font-weight: 600;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+                // Many models (OpenRouter lists hundreds): search them.
+                if root.provider-form-model-total > 8 : YInput {
+                    mode: 1;
+                    placeholder: "Search " + root.provider-form-model-total + " models";
+                    edited(text) => { root.provider-model-search(text); }
+                }
+                if root.provider-form-models.length > 0 : Rectangle {
+                    height: min(root.provider-form-models.length * 30px, 180px);
+                    border-radius: Theme.r-md;
+                    background: Theme.bg-input;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+                    ListView {
+                        for m in root.provider-form-models : TouchArea {
+                            height: 30px;
+                            clicked => { root.provider-form-model = m; }
+                            Rectangle {
+                                background: root.provider-form-model == m ? Theme.accent-dim
+                                          : parent.has-hover ? Theme.hover-fill : transparent;
+                                Text {
+                                    x: Theme.sp-3;
+                                    width: parent.width - Theme.sp-6;
+                                    text: m;
+                                    color: root.provider-form-model == m ? AppIdentity.accent : Theme.text-primary;
+                                    font-size: Theme.fs-caption;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.provider-form-models.length == 0 : Text {
+                    text: "No listed model matches.";
+                    color: Theme.text-dim;
+                    font-size: Theme.fs-caption;
+                }
+            }
+
+            // The list did not come, or has not been asked for: the model can be typed.
+            if root.provider-form-model-total == 0 : VerticalLayout {
+                spacing: Theme.sp-1;
+                Text { text: "Model"; color: Theme.text-secondary; font-size: Theme.fs-caption; }
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.r-md;
+                    background: Theme.bg-input;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+                    prov-model-input := TextInput {
+                        text <=> root.provider-form-model;
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-body;
+                        vertical-alignment: center;
+                    }
+                    if root.provider-form-model == "" : Text {
+                        text: "A model name you know (optional)";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-caption;
+                        vertical-alignment: center;
+                        opacity: 0.6;
+                    }
+                }
+            }
+
+            // Save works without Connect, but says what that means.
+            if !root.provider-form-connected && root.provider-test-result == ""
+                && (prov-key-input.text != "" || root.provider-form-url != "") : Text {
+                text: prov-key-input.text != ""
+                    ? "This key is untested. Connect checks it and lists the models to pick from."
+                    : "Not connected yet. Connect lists the models to pick from.";
+                color: Theme.amber;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+            }
+
+            // Action buttons
+            HorizontalLayout {
+                spacing: Theme.sp-3;
+                alignment: end;
+
+                // Connect: check the key and list the models
+                TouchArea {
+                    width: test-new-txt.preferred-width + 24px;
+                    height: 36px;
+                    clicked => {
+                        root.connect-provider(root.selected-preset, prov-url-input.text, ProviderForm.no-key ? "" : prov-key-input.text);
+                    }
+                    Rectangle {
+                        border-radius: Theme.r-md;
+                        background: Theme.hover-fill;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        test-new-txt := Text {
+                            text: "Connect";
+                            color: Theme.accent;
+                            font-size: Theme.fs-body;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Cancel
+                TouchArea {
+                    width: cancel-txt.preferred-width + 24px;
+                    height: 36px;
+                    clicked => { root.provider-panel-open = false; root.editing-provider-id = ""; }
+                    Rectangle {
+                        border-radius: Theme.r-md;
+                        background: Theme.hover-fill;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        cancel-txt := Text {
+                            text: "Cancel";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-body;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Save
+                TouchArea {
+                    width: save-txt.preferred-width + 24px;
+                    height: 36px;
+                    clicked => {
+                        root.save-provider(prov-name-input.text, root.selected-preset == "" ? "custom" : root.selected-preset,
+                            prov-url-input.text, ProviderForm.no-key ? "" : prov-key-input.text, ProviderForm.no-key ? "none" : "bearer", root.provider-form-model);
+                    }
+                    Rectangle {
+                        border-radius: Theme.r-md;
+                        background: Theme.accent;
+                        border-width: 1px;
+                        border-color: Theme.accent-light;
+                        save-txt := Text {
+                            text: "Save";
+                            color: Theme.text-on-accent;
+                            font-size: Theme.fs-body;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+        } // Flickable
+    }
+}
