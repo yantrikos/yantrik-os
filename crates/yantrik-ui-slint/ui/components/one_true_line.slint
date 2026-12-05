@@ -45,13 +45,15 @@ export component OneTrueLine inherits Rectangle {
 
     height: root.block-height;
 
-    // The scrim: from about 55% of the wallpaper's darkest tone at the top left to nothing.
+    // The scrim: about 55% of the wallpaper's darkest tone behind the words, fading to nothing in
+    // every direction. A round fade centred on the block, clear well before the square's sides, so
+    // no edge of it is ever drawn (a rectangle's linear fade left a hard bottom and right edge).
     Rectangle {
-        x: -root.sentence-x - 48px;
-        y: -48px;
-        width: 760px + root.sentence-x + 48px;
-        height: root.block-height + 96px;
-        background: @linear-gradient(135deg, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 55%, OneLineTokens.scrim-end 100%);
+        width: 1400px;
+        height: 1400px;
+        x: root.sentence-x + 300px - self.width / 2;
+        y: root.block-height / 2 - self.height / 2;
+        background: @radial-gradient(circle, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 30%, OneLineTokens.scrim-end 60%);
     }
 
     clock-text := Text {
