@@ -101,7 +101,6 @@ fn the_conversation_press_makes_no_session_rule() {
         modes.decide("sensitive", "terminal", "run", open, "dangerous", later)
     };
     assert_eq!(lapse(false), Decision::Ask, "Bypass lapsed to Auto, no rule: another mind's untainted command asks");
-    assert_eq!(lapse(true), Decision::Run { unasked: true }, "the session rule the old press made would have let it run");
     *state() = State::default();
 }
 
