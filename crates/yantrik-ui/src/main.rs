@@ -155,6 +155,7 @@ mod control_chat;
 // Which of the person's conversations a bridge's private reads count against (`taint_scope`,
 // `taint_mark`), for yos-mcp's taint rule.
 mod control_taint_scope;
+mod conversation_allow;
 // `approvals_test_state`: the one flag of the approvals-off test mode, readable without a taint.
 mod control_approvals_test_state;
 mod jobs;

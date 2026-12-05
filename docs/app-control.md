@@ -153,6 +153,20 @@ be caught.
   protects the machine is that the bridge a harness launches runs outside any mind's namespace. The live
   instance's installer (`deploy/live/director/setup-director.sh`) writes it.
 
+**One answer per conversation, in plain Bypass (#1521).** The scope is a conversation, named by the
+shell from what it can establish about the caller (`conversation_allow.rs`): the Lens chat with a mind
+is `<harness>:main@<scope id>` (the person's + changes it), another agent's own conversation is its
+agent id, and a gateway's token (`hermes:gateway`) is placed by the harness's open **turn**, which is
+also where its taint ends: the next turn starts clean. Between turns, and for a bridge with no token,
+the shell cannot place the call: the bridge keeps what it has read and no answer is offered. In plain
+`bypass`, a tainted *command* (`agent_run`, `terminal.run`, `send_input`, `agent_input`, anything
+declared open-ended) asks once; the card's "Allow for this session" is also the answer for the rest of
+that conversation, and later tainted commands there run unasked, each audited with its whole arguments.
+It ends with the conversation, when the mode leaves plain Bypass, or at a restart, and is kept nowhere
+on disk. Hand-offs, tainted new web addresses, always-asked actions and what cannot be undone ask every
+time as before; `ask`, `auto` and full bypass are unchanged. The bridge reads the shell's word
+(`conversation_allowed` on `taint_scope`) per call and keeps no answer of its own.
+
 Only the person's **+** in the Lens clears a scope, marks only add, an unreadable record is tainted,
 and no tool lets a mind clear its own taint. None of this is in the decision table
 (`mind_mode::decide`, `mind-mode-vectors.json`): it is the bridge's.

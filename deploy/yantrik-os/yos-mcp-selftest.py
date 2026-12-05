@@ -2187,7 +2187,7 @@ with tempfile.TemporaryDirectory() as d:
     paired = [by for by in others.values() if len(by) == 2]
     # The browser's rows are the only ones with no pair: six tools in each mode.
     check("every case is generated both ways, so the axis is a real one",
-          len(paired) * 2 + 6 * len(module.MODES) + len(decision_d) == len(vectors),
+          len(paired) * 2 + 6 * len(module.MODES) + len(decision_d) + sum(str(v.get("id")).startswith("decision-1521/") for v in vectors) == len(vectors),
           (len(paired), len(decision_d), len(vectors)))
     moved = [by for by in paired if by[False] != by[True]]
     check("and it changes the answer somewhere: %d cells turn on the app's own sentence"
