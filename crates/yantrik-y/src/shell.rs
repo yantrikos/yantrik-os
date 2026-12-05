@@ -411,10 +411,10 @@ mod tests {
             "app",
             &"t".repeat(900),
             Some((Path::new("/run/user/1/yantrik-y-1.png"), "ab12")),
-            Gesture::Drag,
+            Gesture::SuperY,
             4242,
         );
-        assert_eq!(args["gesture"], "drag");
+        assert_eq!(args["gesture"], "Super+Y");
         assert_eq!(
             args["pid"], 4242,
             "the window's client pid goes to the shell"

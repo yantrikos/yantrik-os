@@ -714,7 +714,7 @@ export component AgentSession inherits Rectangle {
                 horizontal-alignment: center;
             }
             Text {
-                text: "Start one with New agent. A request you make in the Lens shows up here as a run once it does work, with every call it makes as a card; plain conversation stays in the chat.";
+                text: "Start one with New agent. A request you make in the chat shows up here as a run once it does work, with every call it makes as a card; plain conversation stays in the chat.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 wrap: word-wrap;
@@ -809,7 +809,7 @@ export component AgentDetailsColumn inherits Rectangle {
                 clicked => { reach-toggle.open = !reach-toggle.open; }
             }
         }
-        DetailRow { label: "Mind"; value: AgentsState.details.mind; }
+        DetailRow { label: "Helper"; value: AgentsState.details.mind; }
         DetailRow { label: "Model"; value: AgentsState.details.model; }
         DetailRow { label: "Since"; value: AgentsState.details.since; }
         DetailRow { label: "Turns"; value: AgentsState.details.turns; }

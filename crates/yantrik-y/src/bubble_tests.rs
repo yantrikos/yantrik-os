@@ -416,7 +416,6 @@ fn every_way_a_bubble_ends_clears_the_draft_and_a_new_one_starts_empty() {
     assert!(clear < focus);
     let all = [
         include_str!("app.rs"),
-        include_str!("gesture.rs"),
         include_str!("handlers.rs"),
     ];
     assert!(all

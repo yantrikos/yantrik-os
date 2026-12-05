@@ -199,6 +199,8 @@ export component DesktopScreen inherits Rectangle {
 
     in property <string> active-harness-id: "";
     in property <string> active-harness-name: "";
+    // The assistant's one name (the person's, or "Yantrik"): the ask field says it.
+    in property <string> assistant-name: "Yantrik";
     callback active-mind-clicked();
 
     // Callbacks
@@ -316,7 +318,7 @@ export component DesktopScreen inherits Rectangle {
             agent-mode: root.agent-mode;
             greeting: root.greeting-text;
             date: root.date-text;
-            mind-name: root.active-harness-name;
+            mind-name: root.assistant-name;
             online: root.companion-online;
             pins: root.dock-items;
             has-continue: BenchState.has-continue;

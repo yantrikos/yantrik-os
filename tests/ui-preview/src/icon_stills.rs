@@ -50,6 +50,7 @@ fn dock_button(id: &str, label: &str, icon: bool, i: usize) -> DockButton {
         pinned: i < 8,
         running: i == 1 || i == 2 || i >= 8,
         focused: i == 1,
+        minimized: false,
         windows: if i == 2 { 3 } else { 1 },
         title: format!("{label} window").into(),
     }

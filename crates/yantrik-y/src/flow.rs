@@ -31,7 +31,6 @@ pub struct Located {
 pub enum Gesture {
     #[default]
     SuperY,
-    Drag,
 }
 
 impl Gesture {
@@ -39,7 +38,6 @@ impl Gesture {
     pub fn as_arg(self) -> &'static str {
         match self {
             Gesture::SuperY => "Super+Y",
-            Gesture::Drag => "drag",
         }
     }
 }
@@ -113,24 +111,7 @@ impl Flow {
         self.begin_capture(w)
     }
 
-    /// The person let go of the Y over this window. From here on it is the path Super+Y takes:
-    /// `Capture`, then the picture, then `Bubble`. The compositor answers the capture of an `at`
-    /// window only after the release, which is now.
-    pub fn dropped(&mut self, w: Located, private_mode: bool) -> Vec<Step> {
-        self.phase = Phase::Idle;
-        self.gesture = Gesture::Drag;
-        if private_mode {
-            return vec![Step::Refuse(PRIVATE_MODE_LINE)];
-        }
-        self.begin_capture(w)
-    }
-
-    /// A drag began (or ended without a drop): whatever a press was waiting for is stale.
-    pub fn reset(&mut self) {
-        self.phase = Phase::Idle;
-    }
-
-    /// The one place a located window becomes a capture, for either gesture.
+    /// The one place a located window becomes a capture, 
     fn begin_capture(&mut self, w: Located) -> Vec<Step> {
         // The desktop shell has no app id: a window that cannot say what it is is held back too.
         if w.private || w.app.is_empty() {
@@ -356,52 +337,6 @@ mod tests {
             vec![Step::Bubble(win(7, false), pic(), Gesture::SuperY)]
         );
         assert!(!f.busy());
-    }
-
-    /// Both gestures end in the same steps: a drop is `Capture`, then `Bubble`, as Super+Y is,
-    /// and only the gesture the audit line names differs.
-    #[test]
-    fn a_drop_takes_the_same_path_as_super_y() {
-        let mut keyed = Flow::default();
-        keyed.armed(false);
-        let by_key = keyed.window(1, win(7, false));
-        let mut dragged = Flow::default();
-        let by_drag = dragged.dropped(win(7, false), false);
-        assert_eq!(by_key, by_drag, "the same capture step");
-        assert_eq!(
-            dragged.picture(7, pic()),
-            vec![Step::Bubble(win(7, false), pic(), Gesture::Drag)]
-        );
-        assert_eq!(Gesture::Drag.as_arg(), "drag");
-        assert_eq!(Gesture::SuperY.as_arg(), "Super+Y");
-        // The next press of the key is Super+Y again.
-        dragged.armed(false);
-        dragged.window(1, win(7, false));
-        assert_eq!(
-            dragged.picture(7, pic())[0],
-            Step::Bubble(win(7, false), pic(), Gesture::SuperY)
-        );
-    }
-
-    #[test]
-    fn a_drop_on_a_private_window_or_in_private_mode_captures_nothing() {
-        let mut f = Flow::default();
-        assert_eq!(
-            f.dropped(win(7, true), false),
-            vec![Step::Refuse(PRIVATE_LINE)]
-        );
-        assert!(f.picture(7, pic()).is_empty());
-        assert_eq!(
-            f.dropped(win(7, false), true),
-            vec![Step::Refuse(PRIVATE_MODE_LINE)]
-        );
-        assert!(!f.busy());
-        // The compositor's own answer while the button is still held is a line, not a bubble.
-        f.dropped(win(7, false), false);
-        assert_eq!(
-            f.capture_failed(7, CaptureFailure::from_code(6)),
-            vec![Step::Refuse("Let go of the Y first, then I'll look.")]
-        );
     }
 
     #[test]

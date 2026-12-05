@@ -85,7 +85,7 @@ impl CallerIdentity {
         // a script whose name only matches a mind keeps the note.
         let from_terminal = !self.attached_by_pid && self.via_shell;
         let note = match (&self.shown_mind, self.attached_by_pid) {
-            (Some(_), true) => " \u{b7} the attached mind",
+            (Some(_), true) => " \u{b7} a helper",
             // Short, because the program's label is what gets cut to make room for it.
             (Some(_), false) => " \u{b7} name match, not verified",
             (None, _) => "",
@@ -467,7 +467,7 @@ mod caller_identity_tests {
         let who = identify(chain, &by_pid);
         assert!(who.attached_by_pid);
         assert!(!who.line().starts_with("a program started from a terminal"), "{}", who.line());
-        assert!(who.line().ends_with("the attached mind"), "{}", who.line());
+        assert!(who.line().ends_with("a helper"), "{}", who.line());
     }
 
     /// Security review of #648, M2: "agent" is a kind of program, and `ssh-agent`, `gpg-agent`
@@ -738,7 +738,7 @@ mod caller_identity_tests {
         );
         assert_eq!(who.attached_mind.as_deref(), Some("Pi"));
         assert_eq!(mismatch("Pi 1.0", &who, &minds), "");
-        assert!(who.line().contains("the attached mind"), "{}", who.line());
+        assert!(who.line().contains("a helper"), "{}", who.line());
 
         // An unrelated process claiming the name is still called out: no descent, and a name
         // this short cannot match anything by accident — which is the point of keeping the

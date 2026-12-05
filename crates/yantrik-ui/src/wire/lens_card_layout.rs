@@ -60,7 +60,7 @@ fn the_composers_tallest_height_is_what_its_own_arithmetic_allows() {
 /// Sensitive and standard used to share the amber edge.
 #[test]
 fn the_edge_and_heading_tell_the_grades_apart() {
-    assert!(LENS.contains("root.data.grade == \"sensitive\" ? Theme.chat-needs-you : Theme.chat-border"), "standard is neutral, sensitive amber");
+    assert!(LENS.contains("root.data.grade == \"sensitive\" ? Theme.grade-sensitive : Theme.chat-border"), "standard is neutral, sensitive amber (its own token, not Ember)");
     assert!(LENS.contains("border-color: root.grade-edge;"));
     assert!(LENS.contains("\"Sensitive\"") && LENS.contains("\"Dangerous\""), "the heading names the grade");
 }

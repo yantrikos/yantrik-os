@@ -167,4 +167,54 @@ mod tests {
         let row = &row[..row.find("Machine").unwrap_or(row.len())];
         assert!(row.contains("text: act.what") && row.contains("wrap: word-wrap"), "a long sentence wraps rather than being cut");
     }
+
+    /// #1517: the assistant has one name and one place. These strings were read on screen as a
+    /// second name ("Mind", "Mind View", "the Lens", "the attached mind"); each now says the
+    /// assistant's name or plain words, and the folded rail, the corner Y and the top-left logo
+    /// are gone.
+    #[test]
+    fn the_assistant_is_never_called_mind_lens_or_attached_mind_in_the_known_strings() {
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui");
+        let kit = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-kit/slint");
+        let read = |p: std::path::PathBuf| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+        for (file, gone) in [
+            ("components/mind_panel.slint", "\"Mind not known yet\""),
+            ("components/status_bar.slint", "opens: \"Mind View\""),
+            ("components/mind_mode_menu.slint", "\"in Mind View\""),
+            ("components/mind_mode_menu.slint", "\"Show what the Mind is doing\""),
+            ("memory_browser.slint", "\"What the Mind remembers"),
+            ("agents.slint", "in the Lens shows"),
+            ("agents.slint", "label: \"Mind\""),
+            ("agents_start.slint", "text: \"Mind\";"),
+            ("components/ai_accounts_card.slint", "every Mind that uses"),
+        ] {
+            assert!(!read(ui.join(file)).contains(gone), "{file} still says {gone}");
+        }
+        assert!(!read(kit.join("model_picker.slint")).contains("a11y: \"Mind: \""));
+        let bar = read(ui.join("components/status_bar.slint"));
+        assert!(!bar.contains("YantrikMark") && !bar.contains("anchor-clicked"), "no top-left logo");
+        let panel = read(ui.join("components/mind_panel.slint"));
+        assert!(!panel.contains("MindStrip") && !panel.contains("Open the Mind panel"), "no folded rail");
+        assert!(!include_str!("approval_wording.rs").contains("the attached mind {mind}"));
+        assert!(!include_str!("caller_identity.rs").contains("\\u{b7} the attached mind\""));
+    }
+
+    /// The gold tile's click unfolds the panel on the screen the person lands on: navigate to the
+    /// desktop first, then unfold the desktop's key; in focus mode, where the pinned state is forced
+    /// off, bring it up as the floating look.
+    #[test]
+    fn the_tile_click_navigates_then_unfolds_the_desktop_panel() {
+        let app = include_str!("../../yantrik-ui-slint/ui/app.slint");
+        let body = &app[app.find("open-companion => {").expect("the handler")..];
+        let body = &body[..body.find("show-desktop =>").expect("the next handler")];
+        let nav = body.find("root.navigate(1);").expect("navigates to the desktop");
+        let unfold = body.find(r#"MindPanelState.set-expanded("desktop", true);"#).expect("unfolds the desktop's key");
+        assert!(nav < unfold, "navigate first, then unfold the destination's key");
+        assert!(!body.contains(r#""elsewhere""#), "never the key of the screen being left");
+        let kept = body.find("if (root.mind-panel-kept)").expect("only a kept panel is touched");
+        assert!(kept < unfold, "set-expanded sits inside the kept guard");
+        let focus = body.find("root.focus-mode && !root.lens-open").expect("peek only on the opening click");
+        assert!(focus > unfold && body[focus..].contains("MindPanelState.peek = true;"), "focus mode shows the floating look");
+        assert!(focus < body.find("root.lens-open = !root.lens-open;").expect("the toggle"), "peek is decided before the toggle");
+    }
 }

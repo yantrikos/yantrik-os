@@ -56,10 +56,9 @@ export component DesktopHome inherits Rectangle {
 
     property <int> columns: max(2, min(6, floor((self.width - 48px) / 104px)));
     // The box says where its words go: it opens the chat with the mind that answers, and that
-    // mind may be an online model. The answering mind by name; "your mind" until the harness host
-    // has said who is answering, never a mind that may not be on this machine.
+    // mind may be an online model. The assistant's one name, "Yantrik" when it has none.
     property <string> ask-words: "Ask "
-        + (root.mind-name == "" || root.mind-name == "no mind" ? "your mind" : root.mind-name) + "…";
+        + (root.mind-name == "" ? "Yantrik" : root.mind-name) + "…";
 
     // The ask field's shadow (a picture, so a VM draws it too: y_shadow.slint). Out here and not
     // beside the field, because the Flickable below clips what it holds to its own box, and a

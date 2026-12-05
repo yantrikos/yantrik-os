@@ -54,6 +54,7 @@ fn running(id: &str, label: &str, windows: i32) -> DockButton {
         pinned: false,
         running: true,
         focused: false,
+        minimized: false,
         windows,
         title: format!("{label} window").into(),
     }

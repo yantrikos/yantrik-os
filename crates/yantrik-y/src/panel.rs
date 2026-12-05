@@ -108,32 +108,13 @@ fn layer_name(l: Layer) -> &'static str {
 
 /// The width of the dock's Show-desktop strip (`desk` in `grounded_dock.slint`), which is
 /// `Theme.dock-desk-strip` in `yantrik-design-tokens/slint/theme.slint`. A Rust copy: the tokens
-/// are Slint-only. The seed must not cover it.
+/// are Slint-only. The grey line keeps clear of it.
 pub const DESK_STRIP: i32 = 12;
-
-/// The seed: the very bottom-right corner. On the overlay layer, because the shell's desktop is
-/// kept always on top and labwc draws that above the top layer; exclusive zone -1 so it ignores
-/// other surfaces' zones and sits flush with the edge.
-///
-/// Its right margin is the dock's Show-desktop strip, so the seed sits just left of it and that
-/// corner stays clickable.
-pub fn seed_placement(size: u32) -> Placement {
-    Placement {
-        namespace: "yantrik-y-seed",
-        layer: Layer::Overlay,
-        anchor: Anchor::BOTTOM | Anchor::RIGHT,
-        margin: (0, DESK_STRIP, 0, 0),
-        size: (size, size),
-        keyboard: KeyboardInteractivity::None,
-        zone: -1,
-        takes_pointer: true,
-    }
-}
 
 /// How far the grey line is from the bottom edge.
 pub const LINE_BOTTOM: i32 = 10;
 
-/// The widest the line panel grows (the room between the dock and the seed), and the room its text keeps on both sides.
+/// The widest the line panel grows, and the room its text keeps on both sides.
 pub const LINE_MOST_W: u32 = 300;
 const LINE_PAD: u32 = 14;
 /// The width one character of the 14 px interface face is given: wide, so a line is never clipped.
@@ -157,50 +138,18 @@ pub fn line_size_for(text: &str) -> Option<(u32, u32)> {
     (rows <= 2).then_some((LINE_MOST_W, 2 * LINE_ROW_H + LINE_ROOM))
 }
 
-/// The grey line, left of the seed and inside the bottom dock band (64 px), below the floor of the
-/// approval cards. Overlay for the same reason as the seed. The zone is -1, like the seed's: with
-/// 0 the dock's own zone pushes the line up by the dock's height, and its margins would no longer
-/// count from the screen's edge.
-pub fn line_placement(size: (u32, u32), seed: u32) -> Placement {
+/// The grey line, in the bottom-right corner beside the Show-desktop strip and inside the bottom
+/// dock band (64 px), below the floor of the approval cards. On the overlay layer, because the
+/// shell's desktop is kept always on top and labwc draws that above the top layer. The zone is -1:
+/// with 0 the dock's own zone pushes the line up by the dock's height, and its margins would no
+/// longer count from the screen's edge.
+pub fn line_placement(size: (u32, u32)) -> Placement {
     Placement {
         namespace: "yantrik-y-line",
         layer: Layer::Overlay,
         anchor: Anchor::BOTTOM | Anchor::RIGHT,
-        margin: (0, DESK_STRIP + seed as i32 + 8, LINE_BOTTOM, 0),
+        margin: (0, DESK_STRIP + 8, LINE_BOTTOM, 0),
         size,
-        keyboard: KeyboardInteractivity::None,
-        zone: -1,
-        takes_pointer: false,
-    }
-}
-
-/// The drag's overlay: the whole output, transparent, on the overlay layer so it is over everything
-/// the person drags across. It never takes the keyboard (an approval card keeps it) or the pointer (an empty input region: it only
-/// draws, and a card under it stays clickable whatever state the drag is in), ignores other
-/// surfaces' zones (-1: it covers the dock too), and exists only while the button is held.
-pub fn drag_placement() -> Placement {
-    Placement {
-        namespace: "yantrik-y-drag",
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        margin: (0, 0, 0, 0),
-        size: (0, 0),
-        keyboard: KeyboardInteractivity::None,
-        zone: -1,
-        takes_pointer: false,
-    }
-}
-
-/// The landing: a small surface that carries the Y to where it lands, for 420 ms. It takes no
-/// pointer and no keyboard, so nothing under it is covered, and it is gone when it has landed.
-/// `top` and `left` are output-relative (the surface is anchored to the top-left, zone -1).
-pub fn landing_placement(top: i32, left: i32) -> Placement {
-    Placement {
-        namespace: "yantrik-y-land",
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::LEFT,
-        margin: (top, 0, 0, left),
-        size: (crate::motion::LAND, crate::motion::LAND),
         keyboard: KeyboardInteractivity::None,
         zone: -1,
         takes_pointer: false,
@@ -261,11 +210,6 @@ impl Panel {
     /// Whether a frame has been put on the surface yet.
     pub fn is_drawn(&self) -> bool {
         self.shown.is_some()
-    }
-
-    /// Move a surface anchored top-left to `top`, `left` (output-relative); the next draw commits it.
-    pub fn move_to(&self, top: i32, left: i32) {
-        self.layer.set_margin(top, 0, 0, left);
     }
 
     /// Ask for another size (and top margin): the compositor answers with a configure of that size,
@@ -350,16 +294,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seed_and_line_are_on_the_overlay_and_the_seed_ignores_zones() {
-        let seed = seed_placement(64);
-        assert_eq!(seed.layer, Layer::Overlay);
-        assert_eq!(seed.zone, -1);
-        assert_eq!(
-            seed.margin,
-            (0, DESK_STRIP, 0, 0),
-            "just left of Show desktop"
-        );
-        let line = line_placement((200, 40), 64);
+    fn the_line_is_on_the_overlay_and_ignores_zones() {
+        let line = line_placement((200, 40));
         assert_eq!(line.layer, Layer::Overlay);
         assert_eq!(line.zone, -1, "the dock's zone must not push the line up");
     }
@@ -376,7 +312,7 @@ mod tests {
     #[test]
     fn the_line_is_inside_the_bottom_band_whatever_the_dock_claims() {
         let (h, dock) = (768, 64);
-        let line = line_placement(LINE_SIZE, 64);
+        let line = line_placement(LINE_SIZE);
         let top = top_edge(h, &line, dock);
         assert_eq!(top, h - LINE_BOTTOM - LINE_SIZE.1 as i32);
         assert!(
@@ -385,55 +321,27 @@ mod tests {
         );
         // The mistake this guards against: with zone 0 the dock pushes it up by its own height
         // (the 541 machine test saw H-118).
-        let mut pushed = line_placement(LINE_SIZE, 64);
+        let mut pushed = line_placement(LINE_SIZE);
         pushed.zone = 0;
         assert_eq!(top_edge(h, &pushed, dock), h - 118);
-        // The seed, flush with the bottom, is where its margin says whatever the dock claims.
-        let seed = seed_placement(64);
-        assert_eq!(top_edge(h, &seed, dock), h - 64);
-        // Both surfaces ignore zones, so neither is placed by anything but its own margins.
-        assert!(line.zone < 0 && seed.zone < 0);
-    }
-
-    #[test]
-    fn the_drag_overlay_covers_the_output_and_takes_no_keyboard() {
-        let d = drag_placement();
-        assert_eq!(d.layer, Layer::Overlay);
-        assert_eq!(d.zone, -1);
-        assert_eq!(d.keyboard, KeyboardInteractivity::None);
-        assert_eq!(d.anchor, Anchor::all());
-        assert_eq!(d.size, (0, 0), "stretched to the output");
-        assert_eq!(d.margin, (0, 0, 0, 0));
-        assert!(
-            !d.takes_pointer,
-            "the overlay only draws: an empty input region"
-        );
-        let l = landing_placement(10, 20);
-        assert!(
-            !l.takes_pointer,
-            "the landing never covers what is under it"
-        );
-        assert_eq!(l.keyboard, KeyboardInteractivity::None);
-        assert_eq!(l.margin, (10, 0, 0, 20));
+        // The line ignores zones, so it is placed by nothing but its own margins.
+        assert!(line.zone < 0);
     }
 
     const LINE_SIZE: (u32, u32) = (300, 44);
 
     #[test]
-    fn the_longest_line_fits_in_the_band_left_of_the_seed() {
+    fn the_longest_line_fits_in_the_bottom_band() {
         let lines = [
             crate::flow::PRIVATE_LINE,
             crate::flow::PRIVATE_MODE_LINE,
             crate::flow::NOTHING_LINE,
-            crate::drag::WALLPAPER_LINE,
-            crate::drag::LOST_HOLD_LINE,
-            crate::drag::NOT_PHYSICAL_LINE,
+            crate::refusal::NOT_PHYSICAL_LINE,
             "Let go of the Y first, then I'll look.",
             "Private mode is on, so I won't look at this window.",
             "The compositor didn't answer.",
             "I couldn't tell where the screen is.",
         ];
-        let seed = 64u32;
         for l in lines {
             let (w, h) = line_size_for(l).unwrap_or_else(|| panic!("no room for {l:?}"));
             assert!(w <= 300 && w <= LINE_MOST_W, "{l:?} is over the 300 px cap");
@@ -441,15 +349,15 @@ mod tests {
                 w >= l.chars().count() as u32 * LINE_CHAR_W / 2 + 2 * LINE_PAD,
                 "{l:?}"
             );
-            let p = line_placement((w, h), seed);
+            let p = line_placement((w, h));
             assert!(h as i32 + p.margin.2 <= 64, "{l:?} is over the 64 px band");
-            // Left of the seed, on the narrowest output the Y runs on.
+            // Inside the narrowest output the Y runs on.
             assert!(w as i32 + p.margin.1 <= 1024, "{l:?}");
         }
-        // The wallpaper line is the one that was clipped at 300 wide.
-        let wall = line_size_for(crate::drag::WALLPAPER_LINE).unwrap();
-        assert_eq!(wall.0, 300, "the wallpaper line wraps at the 300 px cap");
-        assert!(wall.1 >= 2 * LINE_ROW_H);
+        // A line of about forty words' length wraps at the 300 px cap and grows to two rows.
+        let long = line_size_for(&"word ".repeat(10)[..49]).unwrap();
+        assert_eq!(long.0, 300, "a long line wraps at the 300 px cap");
+        assert!(long.1 >= 2 * LINE_ROW_H);
         // Past one row it wraps to two and grows; past two it is refused.
         let two = "word ".repeat(80);
         assert_eq!(line_size_for(&two[..55]).map(|s| s.0), Some(LINE_MOST_W));
@@ -458,24 +366,19 @@ mod tests {
     }
 
     #[test]
-    fn the_line_sits_in_the_bottom_band_left_of_the_seed() {
-        let (seed_size, line_size, h, w) = (64i32, (300u32, 44u32), 768i32, 1280i32);
-        let seed = seed_placement(seed_size as u32);
-        let line = line_placement(line_size, seed_size as u32);
+    fn the_line_sits_in_the_bottom_band_clear_of_the_desk_strip() {
+        let (line_size, h, w) = ((300u32, 44u32), 768i32, 1280i32);
+        let line = line_placement(line_size);
         let top_edge = h - line.margin.2 - line_size.1 as i32;
         assert!(
             top_edge >= h - 64,
             "line top {top_edge} is above the bottom 64 px"
         );
         assert!(line.margin.2 >= 0);
-        // Right edge of the line is left of the seed's left edge; both fit on a 1280 output.
-        let seed_left = w - seed.margin.1 - seed_size;
+        // Its right edge is left of the Show-desktop strip, and it fits on a 1280 output.
         let line_right = w - line.margin.1;
-        assert!(line_right <= seed_left, "{line_right} vs {seed_left}");
+        assert!(line_right <= w - DESK_STRIP, "{line_right}");
         assert!(line_right - line_size.0 as i32 >= 0);
-        // The seed leaves the Show-desktop strip free, and is still flush with the bottom.
-        assert_eq!(seed.margin.1, DESK_STRIP);
-        assert_eq!(seed.margin.2, 0);
     }
 
     #[test]

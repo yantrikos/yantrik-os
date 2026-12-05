@@ -30,8 +30,6 @@ impl App {
                 // A new press closes whatever the last one opened.
                 self.close_bubble();
                 self.close_line("a new press");
-                self.pending_line = None;
-                self.landing = None;
                 let steps = self
                     .flow
                     .armed(yantrik_ipc_transport::privacy::is_private());
@@ -96,26 +94,10 @@ impl App {
                     "locate: window {id} app={label} {width}x{height} private={}",
                     private || located.app.is_empty()
                 ));
-                if serial & drag::SERIAL_BIT != 0 {
-                    // The answer to an `at` of the drag, not to a press of the key.
-                    self.drag_answer(serial, Some(located), drag::NoneKind::Other);
-                    self.draw_drag();
-                    return;
-                }
                 self.flow.window(serial, located)
             }
             zl::Event::None { serial, reason } => {
                 info(format_args!("locate: none, reason {reason:?}"));
-                if serial & drag::SERIAL_BIT != 0 {
-                    let kind = match reason {
-                        WEnum::Value(zl::NoneReason::Locked) => drag::NoneKind::Locked,
-                        WEnum::Value(zl::NoneReason::NotPhysical) => drag::NoneKind::NotPhysical,
-                        _ => drag::NoneKind::Other,
-                    };
-                    self.drag_answer(serial, None, kind);
-                    self.draw_drag();
-                    return;
-                }
                 self.flow.none(serial)
             }
             zl::Event::Picture {
@@ -175,7 +157,7 @@ impl App {
         let _ = self.conn.flush();
     }
 
-    /// Show a line now: the one way a line is opened from anywhere (a refusal, a landing, a step).
+    /// Show a line now: the one way a line is opened from anywhere (a refusal, a step).
     pub(crate) fn show_line(&mut self, line: &str) {
         self.open_line(line);
         let _ = self.conn.flush();
@@ -202,7 +184,7 @@ impl App {
         }
     }
 
-    /// The grey line, bottom-right above the seed, for three seconds.
+    /// The grey line, bottom-right, for three seconds.
     pub(crate) fn open_line(&mut self, line: &str) {
         // One line at a time: an earlier one is closed first, and its timer no longer counts.
         self.close_line("replaced by a new line");
@@ -220,9 +202,9 @@ impl App {
             &self.compositor,
             &self.layer_shell,
             &self.qh,
-            self.windows[1].clone(),
+            self.windows[0].clone(),
             None,
-            &panel::line_placement(size, SEED),
+            &panel::line_placement(size),
         );
         self.line = Some(panel);
         self.line_gen += 1;
@@ -264,7 +246,7 @@ impl App {
             &self.compositor,
             &self.layer_shell,
             &self.qh,
-            self.windows[2].clone(),
+            self.windows[1].clone(),
             output.as_ref(),
             &panel::bubble_placement((y, 0, 0, x), BUBBLE),
         );
@@ -447,7 +429,7 @@ impl App {
     /// A key for the bubble's input: Escape closes it, and everything else goes into Slint's
     /// window, which edits the real input and calls `submit` on Enter.
     pub(crate) fn key(&mut self, event: &KeyEvent, phase: keys::Phase) {
-        if self.drag_key(event) || self.bubble.is_none() {
+        if self.bubble.is_none() {
             return;
         }
         self.touch();
@@ -484,10 +466,6 @@ impl App {
     pub(crate) fn pointer_event(&mut self, event: &PointerEvent) {
         // Linux's BTN_LEFT: the only button that presses anything here.
         const LEFT: u32 = 0x110;
-        // The seed and the drag's overlay are the drag's; the bubble is the bubble's.
-        if self.drag_pointer(event) {
-            return;
-        }
         if !self
             .bubble
             .as_ref()
@@ -569,7 +547,7 @@ mod tests {
     }
 
     /// No surface of this program takes the keyboard exclusively (the bubble is on demand, the
-    /// seed and the line take none): a grab would send what the person types in their own windows
+    /// the line takes none): a grab would send what the person types in their own windows
     /// to the bubble.
     #[test]
     fn nothing_here_takes_the_keyboard_exclusively() {

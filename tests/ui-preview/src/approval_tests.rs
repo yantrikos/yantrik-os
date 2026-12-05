@@ -57,6 +57,8 @@ pub(crate) fn card(summary: &str) -> ApprovalRequest {
         confirm_label: "Allow once".into(),
         decline_label: "".into(),
         destructive: false,
+        command: "".into(),
+        open_ended: false,
         what: "Runs: recipe: builtin_formation_council; inputs: {\"question\": \"attack the plan to ship 0.4 on Friday\"}".into(),
         exactly: "recipe: builtin_formation_council; inputs: {\"question\": \"attack the plan to ship 0.4 on Friday\"}".into(),
         undo: "".into(),

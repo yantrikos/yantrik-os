@@ -318,6 +318,8 @@ fn agents_row_and_card(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Bo
         confirm_label: "Allow once".into(),
         decline_label: "".into(),
         destructive: false,
+        command: "".into(),
+        open_ended: false,
         what: "Acts on: folder: release".into(),
         exactly: "folder: release".into(),
         undo: "".into(),
