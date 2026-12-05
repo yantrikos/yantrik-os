@@ -6,7 +6,6 @@
 import { Theme } from "theme.slint";
 import { AppIdentity } from "components/app_color.slint";
 import { YInput } from "components/y_input.slint";
-import { ListView } from "std-widgets.slint";
 import { ProviderPresetGroup } from "provider_presets.slint";
 import { ProviderForm } from "provider_form.slint";
 
@@ -377,7 +376,10 @@ export component AddProviderPanel inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.border-subtle;
                     clip: true;
-                    ListView {
+                    // A plain scroll of the listed models: the kit's look, not Slint's stock ListView.
+                    Flickable {
+                        viewport-height: root.provider-form-models.length * 30px;
+                        VerticalLayout {
                         for m in root.provider-form-models : TouchArea {
                             height: 30px;
                             clicked => { root.provider-form-model = m; }
@@ -394,6 +396,7 @@ export component AddProviderPanel inherits Rectangle {
                                     overflow: elide;
                                 }
                             }
+                        }
                         }
                     }
                 }
