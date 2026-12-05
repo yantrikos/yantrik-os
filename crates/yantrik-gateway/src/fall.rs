@@ -163,7 +163,12 @@ impl Gateway {
     /// The account failed before the first byte: remember it as down and answer from the lane.
     /// `None` when this call may not fall; the caller then fails as it always did.
     pub(crate) fn fall(&self, grant: &crate::tokens::Grant, asked: &str, target: &Target, pristine: &Value, call: &mut Call, cause: Cause) -> Result<Option<Fall>, Refusal> {
-        let Some(to) = self.fall_target(grant, asked, call.asked.as_deref(), target, cause.need, pristine, cause.status != Some(429))? else { return Ok(None) };
+        let to = if cause.status == Some(429) {
+            self.after_429(grant, target, pristine, call, &cause)
+        } else {
+            self.fall_target(grant, asked, call.asked.as_deref(), target, cause.need, pristine, true)?
+        };
+        let Some(to) = to else { return Ok(None) };
         if cause.remembered() {
             self.health.failed(&target.account, cause.retry_after);
         }
@@ -180,7 +185,7 @@ impl Gateway {
         let failed = format!("{}/{}", to.1.account, to.1.model);
         let account = to.1.account.clone();
         match self.answer_once(grant, target, to, pristine, call, cause) {
-            Err(first) if account_move => {
+            Err(first) if account_move && !matches!(call.moved_why.as_deref(), Some(crate::switch::CHOSEN | crate::switch::AUTO)) => {
                 self.holds.refuse(&account, None);
                 let need = cause.need.unwrap_or_else(|| crate::day::needed(pristine));
                 let Some((id, next)) = self.model_with_room(grant, target, need, pristine, call.asked.as_deref(), false) else { return Err(first) };
@@ -194,7 +199,7 @@ impl Gateway {
     }
 
     /// The call as the new model takes it (its own effort words and parameters), sent once.
-    fn answer_once(&self, grant: &crate::tokens::Grant, target: &Target, to: (String, Target, bool), pristine: &Value, call: &mut Call, cause: Cause) -> Result<Fall, Refusal> {
+    pub(crate) fn answer_once(&self, grant: &crate::tokens::Grant, target: &Target, to: (String, Target, bool), pristine: &Value, call: &mut Call, cause: Cause) -> Result<Fall, Refusal> {
         let (_, lane, account_move) = to;
         let asked_id = format!("{}/{}", target.account, target.model);
         let day_spent = {
@@ -246,7 +251,7 @@ impl Gateway {
             Ok(reply) if !outage(reply.status) && !(account_move && reply.status == 429) => {
                 if account_move {
                     call.moved_from = Some(asked_id);
-                    call.moved_why = Some(cause.why(day_spent).into());
+                    call.moved_why.get_or_insert_with(|| cause.why(day_spent).into());
                 } else {
                     call.lane_for = Some(asked_id);
                 }
