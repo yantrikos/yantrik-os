@@ -156,4 +156,19 @@ mod tests {
         assert!(!list_failed_words(&ListError::KeyRefused).contains("type one"), "a refused key is not fixed by typing a model");
         assert!(!list_failed_words(&ListError::Unreachable { host: "h".into() }).contains("type one"));
     }
+
+    #[test]
+    fn a_broken_providers_file_is_named_and_left_byte_for_byte() {
+        let dir = tmp("broken");
+        let (file, consent_file) = (dir.join("providers.yaml"), dir.join("ai-accounts.json"));
+        let broken = "entries: [this is: not: a list";
+        std::fs::write(&file, broken).unwrap();
+        let at = file.to_str().unwrap().to_string();
+        let providers = Arc::new(Mutex::new(ProviderStore::default()));
+        let why = save_and_share(&providers, "", lan_form("m"), None, None, &mut |s| s.save_at(&at), &consent_file).unwrap_err();
+        assert_eq!(why, crate::provider_live::BROKEN);
+        assert!(why.contains("has a mistake") && !why.contains("try again"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

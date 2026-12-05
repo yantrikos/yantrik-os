@@ -35,6 +35,29 @@ pub(crate) fn live() -> Option<Arc<Mutex<ProviderStore>>> {
     LIVE.get().cloned()
 }
 
+/// What a save says when the file on disk has a mistake in it.
+pub(crate) const BROKEN: &str = "providers.yaml was edited and has a mistake, so nothing was saved and the file was left as it is. Fix it or put it back, then save again.";
+
+/// Whether the text is a providers file: a list under `entries` and no other top-level key (a
+/// mistyped `entrie:` would otherwise parse as an empty list and empty the picker).
+pub(crate) fn parses(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return true;
+    }
+    match serde_yaml::from_str::<serde_yaml::Value>(text) {
+        Ok(serde_yaml::Value::Mapping(m)) => m.keys().all(|k| k.as_str() == Some("entries")) && serde_yaml::from_str::<ProviderStore>(text).is_ok(),
+        _ => false,
+    }
+}
+
+/// Ok unless the file on disk has a mistake in it: then [`BROKEN`], and the file is not touched.
+pub(crate) fn intact(path: &str) -> Result<(), String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if !parses(&text) => Err(BROKEN.into()),
+        _ => Ok(()),
+    }
+}
+
 fn same(a: &ProviderStore, b: &ProviderStore) -> bool {
     serde_yaml::to_string(a).ok() == serde_yaml::to_string(b).ok()
 }
@@ -53,7 +76,6 @@ pub(crate) fn take_in(live: &mut ProviderStore, disk: ProviderStore) -> bool {
 /// does not parse is left alone: the list is not emptied because of a typo.
 pub(crate) fn sync_at(live: &Mutex<ProviderStore>, path: &str) -> bool {
     let Ok(mut held) = live.lock() else { return false };
-    let parses = |text: &str| serde_yaml::from_str::<ProviderStore>(text).is_ok();
     match crate::config_store::refresh_if(path, parses) {
         Ok(Seen::Changed) => WARNED.store(false, Ordering::SeqCst),
         Ok(Seen::Same) => return false,
@@ -162,13 +184,28 @@ mod tests {
         std::fs::write(&path, "entries: [this is: not: a list").unwrap();
         assert!(!sync_at(&live, &at));
         assert_eq!(live.lock().unwrap().entries.len(), 1, "the list is kept");
-        assert!(edited.save_at(&at).is_err(), "a save does not write over a half-made edit");
+        assert_eq!(edited.save_at(&at).unwrap_err(), BROKEN, "a save says what is wrong and does not write over a half-made edit");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "entries: [this is: not: a list");
         // Mended, a save from the shell is accepted again.
         edited.entries.push(entry("second"));
         std::fs::write(&path, serde_yaml::to_string(&edited).unwrap()).unwrap();
         assert!(sync_at(&live, &at));
         edited.save_at(&at).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_with_another_top_level_key_is_refused_with_the_same_sentence() {
+        assert!(parses("entries: []\n") && parses(""));
+        assert!(!parses("entrie: []\n") && !parses("entries: []\nextra: 1\n") && !parses("- a\n"));
+        let dir = std::env::temp_dir().join(format!("yantrik-provider-typo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("providers.yaml");
+        std::fs::write(&path, "entrie: []\n").unwrap();
+        let at = path.to_str().unwrap();
+        assert_eq!(intact(at).unwrap_err(), BROKEN);
+        assert_eq!(ProviderStore::default().save_at(at).unwrap_err(), BROKEN);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "entrie: []\n");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

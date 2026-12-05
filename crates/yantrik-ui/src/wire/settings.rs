@@ -1299,9 +1299,9 @@ impl ProviderStore {
     }
 
     pub(crate) fn save_at(&mut self, path: &str) -> Result<(), String> {
+        crate::provider_live::intact(path)?; // a file with a mistake in it: say so before the vault is touched
         if self.has_unkept_keys() {
-            let vault = crate::provider_vault::current().ok_or("The credential vault is not ready yet. Try again in a moment.")?;
-            self.keep_keys(&*vault).map_err(|e| e.to_string())?;
+            self.keep_keys(&*crate::provider_vault::current().ok_or("The credential vault is not ready yet. Try again in a moment.")?).map_err(|e| e.to_string())?;
         }
         validate_file::<Self>(path).and_then(|()| {
             serde_yaml::to_string(self)
