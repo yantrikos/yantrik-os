@@ -76,7 +76,7 @@ pub(crate) fn card(summary: &str) -> ApprovalRequest {
         // The shell explains nothing per call, so the card is exactly what it was (#137).
         explained: "".into(),
         warning: "".into(),
-        can_session: true,
+        can_session: true, conversation: false,
         decision: "".into(),
         record: "".into(),
         age_text: "Expires in 2 min, then declined".into(),
@@ -94,7 +94,7 @@ fn roomy_card(sentence: &str) -> ApprovalRequest {
     ApprovalRequest {
         purpose: "End a running process by PID.".into(),
         explained: sentence.into(),
-        can_session: false,
+        can_session: false, conversation: false,
         ..card(RUN_RECIPE_SUMMARY)
     }
 }

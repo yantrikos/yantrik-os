@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from gateway.platforms.base import SendResult
 
 from . import desktop, reset_recall
+from .clean import clean, repair
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ class OutputMixin:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         turn = self._ledger.route(chat_id, self._carried.get(reply_to or "", reply_to))
+        content = content if _is_status(content, metadata) else clean(content)
         if reset_recall.is_reset_notice(content, bool((metadata or {}).get("_interim_send"))):
             # Said plainly, and the next message carries the recent conversation (#1519).
             self._thread.after_reset()
@@ -173,7 +175,7 @@ class OutputMixin:
         if quiet is not None:
             await self._status(quiet, content)
             return SendResult(success=True, message_id=message_id)
-        edited = self._ledger.edited(message_id, content)
+        edited = self._ledger.edited(message_id, clean(content))
         if edited is None:
             return SendResult(success=False, error="that turn is closed")
         turn, delta = edited
@@ -183,7 +185,7 @@ class OutputMixin:
 
     async def _status(self, turn: desktop.Turn, content: str) -> None:
         """Hermes's heartbeat, as what the desktop shows beside the answer: how long, nothing more."""
-        line = (content.strip().splitlines() or [""])[0].lstrip(STATUS_MARK).strip()
+        line = (repair(content).strip().splitlines() or [""])[0].lstrip(STATUS_MARK).strip()
         text = " — ".join(line.split(" — ")[:2])
         if not self._session or not text:
             return
