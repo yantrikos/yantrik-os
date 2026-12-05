@@ -33,6 +33,8 @@ pub struct Moved {
     /// The model that was asked for, as the provider names it.
     pub from: String,
     pub why: &'static str,
+    /// Switched by itself because the person asked for that: the line says how to undo it.
+    pub automatic: bool,
 }
 
 impl Moved {
@@ -41,7 +43,7 @@ impl Moved {
     pub fn of(c: &Call) -> Option<Moved> {
         let from = c.moved_from.as_deref()?;
         let model = from.split_once('/').map_or(from, |(_, m)| m);
-        Some(Moved { from: yantrik_harness::host::detail::shown_detail(model)?, why: yantrik_gateway::log::moved_words(c.moved_why.as_deref().unwrap_or("")) })
+        Some(Moved { from: yantrik_harness::host::detail::shown_detail(model)?, why: yantrik_gateway::log::moved_words(c.moved_why.as_deref().unwrap_or("")), automatic: c.moved_why.as_deref() == Some(yantrik_gateway::switch::AUTO) })
     }
 
     /// "(moved from gpt-oss-20b: today's allowance is spent)".
