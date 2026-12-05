@@ -282,6 +282,19 @@ fn turn_with(key: &str, what: Option<&str>) -> Scope {
     s.turns[at].1.clone()
 }
 
+/// A non-Lens turn of `harness`'s `main` is over once the Lens conversation is being answered: the
+/// mind still holds what it read, so those reads join the Lens scope (as `mine`, #1522 E).
+pub fn fold_turns(harness: &str) {
+    let prefix = format!("{harness}:gateway@turn-");
+    let reads: Vec<String> = {
+        let mut s = state();
+        s.turns.iter_mut().filter(|(k, _)| k.starts_with(&prefix)).flat_map(|(_, sc)| std::mem::take(&mut sc.read)).collect()
+    };
+    for r in reads {
+        taint_scope::mark(harness, &r);
+    }
+}
+
 /// The shell's own record, for a gateway caller in a turn: has this turn read private state?
 pub fn caller_turn_has_read_private() -> bool {
     caller_key().is_some_and(|key| key_has_read(&key))
@@ -290,7 +303,10 @@ pub fn caller_turn_has_read_private() -> bool {
 /// Has the conversation named by `key` read private state, by its own record?
 pub fn key_has_read(key: &str) -> bool {
     match lens_harness(key) {
-        Some(harness) => !taint_scope::current(harness).read.is_empty(),
+        Some(harness) => {
+            fold_turns(harness);
+            !taint_scope::current(harness).read.is_empty()
+        }
         None => key.contains(":gateway@turn-") && !turn_scope(key).read.is_empty(),
     }
 }
@@ -319,6 +335,9 @@ pub fn own_answer(why: &str, mark: Option<&str>) -> serde_json::Value {
 /// turn follows its own (`kind: turn`). `kind` lets the bridge tell moving between the two inside
 /// one chat from the person's +, which is the only thing that clears the Lens scope for good.
 pub fn followed(harness: &str, key: &str, mark: Option<&str>, allowed: bool) -> serde_json::Value {
+    if lens_harness(key).is_some() {
+        fold_turns(harness);
+    }
     let (scope, kind) = match (lens_harness(key).is_some(), mark) {
         (true, Some(read)) => (taint_scope::mark(harness, read), "lens"),
         (true, None) => (taint_scope::current(harness), "lens"),

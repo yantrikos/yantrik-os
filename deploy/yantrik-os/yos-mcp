@@ -1753,10 +1753,10 @@ def adopt_scope(result, marked=None):
             # is single-use, so its id is.
             if _SCOPE["kind"] == "turn":
                 _LEFT.add(_SCOPE["id"])
-            _SAW_PRIVATE[:] = list(read) + [r for r in dict.fromkeys(_UNMARKED) if r not in read]
+            mine = [r for r in dict.fromkeys(_SAW_PRIVATE) if r not in read] if (kind == "lens" and _SCOPE["kind"] == "turn") else []  # #1522 E
+            _SAW_PRIVATE[:] = list(read) + mine + [r for r in dict.fromkeys(_UNMARKED) if r not in read and r not in mine]
             _VISITED.clear()
             _SCOPE["id"], _SCOPE["kind"] = scope, kind
-            mine = []
         elif _SCOPE["id"] is not None and scope != _SCOPE["id"] and begun == "person":
             # The person pressed + in the Lens: a conversation that has read nothing yet — or
             # only what the desktop holds for it, if another bridge has already read into it.

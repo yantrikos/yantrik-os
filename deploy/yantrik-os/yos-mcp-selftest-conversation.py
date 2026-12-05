@@ -241,6 +241,24 @@ try:
 finally:
     mcp.shell_call = _was
 
+# ── Finding E (#1522): a turn's reads join the Lens scope on the way back ─────────────────────
+fresh_bridge()
+sh = FakeShell("bypass").talk("hermes:gateway@turn-7-1")
+read_private(sh)
+check("a phone turn read something", mcp._SAW_PRIVATE == ["os_describe"], mcp._SAW_PRIVATE)
+sh.talk("hermes:main@lens9")
+sh.reads["hermes:main@lens9"] = []
+mcp.sync_scope.__globals__["shell_call"], _was = sh.call, mcp.shell_call
+try:
+    mcp.sync_scope()
+    check("in the next Lens turn the phone turn's read is still held", mcp._SAW_PRIVATE == ["os_describe"], mcp._SAW_PRIVATE)
+    check("and the shell's Lens scope now holds it", sh.reads["hermes:main@lens9"] == ["os_describe"], sh.reads)
+    before = len(sh.cards)
+    drive(sh, "shell", "new_agent", {"mind": "pi", "task": "x"}, purpose="Start an agent.")
+    check("a hand-off asks in that Lens turn", len(sh.cards) == before + 1, sh.cards)
+finally:
+    mcp.shell_call = _was
+
 # ── The shell is the one that says ───────────────────────────────────────────────────────────
 src = open(os.path.join(HERE, "yos-mcp")).read()
 check("the bridge keeps no answer of its own: it reads the shell's word per call",

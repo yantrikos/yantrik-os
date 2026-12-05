@@ -119,3 +119,26 @@ fn the_sentence_is_under_the_buttons_and_wraps() {
     let row = std::fs::read_to_string(ui.join("session_allow_row.slint")).unwrap();
     assert!(row.contains("if !root.conversation : Text"), "the row keeps no sentence on a conversation card");
 }
+
+/// Finding E: a phone turn of the same `main` reads private state; in the next Lens turn the mind
+/// still holds it, so hand-offs and a new web address still ask.
+#[test]
+fn a_phone_turns_reads_join_the_lens_scope_in_the_next_lens_turn() {
+    let _g = serial();
+    let h = "gwr4e";
+    let lens = || "scope-r4e".to_string();
+    let phone_key = active_turn_in(h, &[row(h, AgentState::Thinking, 5, 0, Some(phone()))], lens).unwrap();
+    assert_eq!(phone_key, "gwr4e:gateway@turn-1000-5");
+    assert_eq!(followed(h, &phone_key, Some("os_describe"), false)["kind"], "turn");
+    assert!(key_has_read(&phone_key));
+
+    let key = active_turn_in(h, &[row(h, AgentState::Thinking, 6, 0, Some(Origin::desk()))], lens).unwrap();
+    assert_eq!(key, "gwr4e:main@scope-r4e");
+    assert!(key_has_read(&key), "the Lens turn reads what the phone turn read");
+    for (app, action) in [("shell", "new_agent"), ("shell", "send_to_agent"), ("browser", "go")] {
+        let got = crate::taint_ask::resolve_in(Decision::Run { unasked: false }, false, None, key_has_read(&key), app, action, "", false);
+        assert_eq!(got, Decision::Ask, "{app}.{action} asks in the Lens turn after a tainted phone turn");
+    }
+    assert_eq!(followed(h, &key, None, false)["read"], serde_json::json!(["os_describe"]));
+    assert!(!key_has_read(&phone_key), "the turn's reads moved to the Lens scope");
+}
