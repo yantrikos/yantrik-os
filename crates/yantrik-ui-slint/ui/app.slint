@@ -3273,9 +3273,9 @@ export component App inherits Window {
                         }
                         root.app-grid-open = false;
                     }
-                    // A folded panel draws nothing; this brings it back on the desktop. Focus mode: the look.
-                    MindPanelState.set-expanded("desktop", true);
-                    if (root.focus-mode) { MindPanelState.peek = true; }
+                    // A kept, folded panel comes back on the desktop; peek (focus mode) only on the opening click.
+                    if (root.mind-panel-kept) { MindPanelState.set-expanded("desktop", true);
+                        if (root.focus-mode && !root.lens-open) { MindPanelState.peek = true; } }
                     root.lens-open = !root.lens-open;
                     root.open-lens();
                 }

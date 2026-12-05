@@ -211,7 +211,10 @@ mod tests {
         let unfold = body.find(r#"MindPanelState.set-expanded("desktop", true);"#).expect("unfolds the desktop's key");
         assert!(nav < unfold, "navigate first, then unfold the destination's key");
         assert!(!body.contains(r#""elsewhere""#), "never the key of the screen being left");
-        let focus = body.find("root.focus-mode").expect("focus mode is handled");
+        let kept = body.find("if (root.mind-panel-kept)").expect("only a kept panel is touched");
+        assert!(kept < unfold, "set-expanded sits inside the kept guard");
+        let focus = body.find("root.focus-mode && !root.lens-open").expect("peek only on the opening click");
         assert!(focus > unfold && body[focus..].contains("MindPanelState.peek = true;"), "focus mode shows the floating look");
+        assert!(focus < body.find("root.lens-open = !root.lens-open;").expect("the toggle"), "peek is decided before the toggle");
     }
 }

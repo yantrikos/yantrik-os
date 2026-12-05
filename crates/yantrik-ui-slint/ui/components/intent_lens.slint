@@ -195,9 +195,9 @@ export component ApprovalCard inherits Rectangle {
     // request was amber the grade was only in the small print and the cue was gone (review of
     // #580). Tokens only, so the colour system can restyle them.
     property <color> grade-edge: root.data.grade == "dangerous" ? Theme.color-danger
-        : root.data.grade == "sensitive" ? Theme.chat-needs-you : Theme.chat-border;
+        : root.data.grade == "sensitive" ? Theme.grade-sensitive : Theme.chat-border;
     property <color> grade-ink: root.data.grade == "dangerous" ? Theme.color-danger
-        : root.data.grade == "sensitive" ? Theme.chat-needs-you : Theme.chat-text;
+        : root.data.grade == "sensitive" ? Theme.grade-sensitive : Theme.chat-text;
     property <string> grade-label: root.data.grade == "dangerous" ? "Dangerous"
         : root.data.grade == "sensitive" ? "Sensitive" : "";
 
