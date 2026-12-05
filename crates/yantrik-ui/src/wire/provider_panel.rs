@@ -19,11 +19,13 @@ use crate::bridge::CompanionBridge;
 use crate::wire::provider_catalogue::{self, auth_type_for, default_model_for, provider_preset};
 use crate::wire::provider_models::{check_key, list_is_public, list_models, pick_model, KeyCheck, ListedModel};
 use crate::wire::settings::{
-    push_providers_to_ui, ProviderStore, ProviderStoreEntry,
+    ProviderStore, ProviderStoreEntry,
 };
 use crate::App;
 
+mod add;
 mod save;
+pub(crate) use add::save_and_share;
 pub(crate) use save::{key_follows, save_form_with, Form};
 
 /// What the last Connect listed, for the search box to filter.
@@ -37,6 +39,8 @@ struct Listing {
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStore>>) {
+    crate::provider_live::install(providers.clone());
+    crate::provider_live::watch(ui, ctx.bridge.clone(), providers.clone());
     let listing = Arc::new(Mutex::new(Listing::default()));
     provider_catalogue::push_presets(ui);
 
@@ -53,6 +57,7 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
         ui.set_settings_provider_form_url(url.into());
         ui.set_settings_provider_form_model(SharedString::default());
         ui.set_settings_provider_test_result(SharedString::default());
+        add::on_preset(&ui, preset.as_str(), url);
     });
 
     // Add Provider: a clean form.
@@ -61,8 +66,7 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
     ui.on_add_provider(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         clear_models(&ui, &l);
-        ui.set_settings_provider_form_model(SharedString::default());
-        ui.set_settings_provider_test_result(SharedString::default());
+        add::reset(&ui);
     });
 
     // Connect: check the key and fetch the list in one request.
@@ -90,6 +94,9 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
     ui.on_provider_url_changed(move |url| {
         let Some(ui) = ui_weak.upgrade() else { return };
         let editing = ui.get_settings_editing_provider_id().to_string();
+        if editing.is_empty() {
+            add::notes_for(&ui, &url);
+        }
         let moved = ps_url
             .lock()
             .ok()
@@ -115,6 +122,7 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
         ui.set_settings_provider_form_host_changed(false);
         ui.set_settings_provider_form_model(entry.model.clone().into());
         ui.set_settings_provider_panel_open(true);
+        add::for_edit(&ui);
         // The key field stays empty; an empty field means "keep the saved key".
         start_connect(&ui, &l, &ps, &entry.provider_type, &entry.base_url, None);
     });
@@ -125,9 +133,25 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
     let bridge = ctx.bridge.clone();
     ui.on_save_provider(move |name, ptype, url, key, auth, model| {
         let Some(ui) = ui_weak.upgrade() else { return };
+        // The same check an agent's `add_provider` gets.
+        if let Err(why) = crate::ai_accounts::added::check_address(url.as_str()) {
+            tracing::warn!(%why, "provider not saved");
+            ui.set_settings_provider_test_result(why.into());
+            return;
+        }
         let ptype = if ptype.is_empty() { "custom".to_string() } else { ptype.to_string() };
         // A known provider's auth comes from the catalogue, not the form.
-        let auth = if ProviderDescriptor::by_id(&ptype).is_some() { auth_type_for(&ptype).to_string() } else { auth.to_string() };
+        // "No key needed" (auth "none") is the person's own choice and wins; otherwise a known
+        // provider's auth comes from the catalogue.
+        let auth = if auth.as_str() == "none" {
+            "none".to_string()
+        } else if ProviderDescriptor::by_id(&ptype).is_some() {
+            auth_type_for(&ptype).to_string()
+        } else {
+            auth.to_string()
+        };
+        let g = ui.global::<crate::ProviderForm>();
+        let share = (editing_is_new(&ui) && !g.get_share_note().is_empty()).then(|| g.get_share());
         let editing = ui.get_settings_editing_provider_id().to_string();
         let form = Form {
             name: name.to_string(),
@@ -140,7 +164,10 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
         // The vault is asked on a thread of its own, and the list is not locked while it is.
         let (ps, weak, bridge) = (ps.clone(), ui.as_weak(), bridge.clone());
         std::thread::spawn(move || {
-            let outcome = save_form_with(&ps, &editing, form, crate::provider_vault::current(), &mut |s| s.save());
+            // A file changed from outside since it was read is taken in first, so this save is not
+            // refused for it (#1530).
+            crate::provider_live::sync(&ps);
+            let outcome = save_and_share(&ps, &editing, form, share, crate::provider_vault::current(), &mut |s| s.save(), &crate::ai_accounts::consent::path());
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let saved = match outcome {
@@ -148,6 +175,9 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
                     // The panel stays open with the reason; it closes only once the provider is
                     // saved. Closing on the press hid every failure (a shut vault said nothing).
                     Err(sentence) => {
+                        // The reason is written down too: a refusal that showed only in a panel
+                        // that had closed left nothing to find (4 Dec). No key is in it.
+                        tracing::warn!(reason = %sentence, edited = !editing.is_empty(), "provider not saved");
                         ui.set_settings_provider_test_result(sentence.into());
                         return;
                     }
@@ -162,10 +192,8 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
                     "Saving provider"
                 );
                 ui.set_settings_editing_provider_id(SharedString::default());
-                if let Ok(store) = ps.lock() {
-                    push_providers_to_ui(&ui, &store);
-                    crate::wire::ai_status::refresh(&ui, &store);
-                }
+                // Drawn, and the accounts and the picker refreshed: usable at once.
+                crate::provider_live::applied(&ui, &ps, &bridge);
                 if saved.is_primary {
                     if !saved.model.is_empty() {
                         ui.set_settings_llm_api_model(saved.model.clone().into());
@@ -307,6 +335,10 @@ fn tell(ui: &App) -> impl FnOnce(crate::provider_vault::KeyError, &ProviderStore
     }
 }
 
+fn editing_is_new(ui: &App) -> bool {
+    ui.get_settings_editing_provider_id().is_empty()
+}
+
 fn clear_models(ui: &App, listing: &Arc<Mutex<Listing>>) {
     GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut l) = listing.lock() {
@@ -407,7 +439,7 @@ fn start_connect(
                         l.models = models;
                     }
                 }
-                Err(e) => ui.set_settings_provider_test_result(e.to_string().into()),
+                Err(e) => ui.set_settings_provider_test_result(add::list_failed_words(&e).into()),
             }
         });
     });
@@ -519,7 +551,7 @@ mod tests {
     fn the_add_provider_panel_closes_only_once_the_provider_is_saved() {
         // A save runs on a thread. The panel used to close on the press, so a failure (a shut
         // vault, a vault that did not answer) was written into a panel nobody could see any more.
-        let slint = include_str!("../../../yantrik-ui-slint/ui/settings.slint");
+        let slint = include_str!("../../../yantrik-ui-slint/ui/add_provider_panel.slint");
         let press = &slint[slint.find("root.save-provider(prov-name-input.text").unwrap()..];
         let press = &press[..press.find('}').unwrap()];
         assert!(!press.contains("provider-panel-open"), "Save must not close the panel itself: {press}");

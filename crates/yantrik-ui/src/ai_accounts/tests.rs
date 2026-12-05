@@ -176,7 +176,10 @@ fn private_context_is_off_for_every_account_until_the_person_chooses() {
     assert_eq!(c.sharing_for(&cloud), Sharing::Lane, "a choice already made stays");
     assert_eq!(c.sharing_for(&saved_account("openai", false, false)), Sharing::Share, "agreed at onboarding: the rest share");
     assert_eq!(c.sharing_for(&saved_account("free-kilo", false, true)), Sharing::Lane, "a tier that may train is never shared with");
-    assert_eq!(c.sharing_for(&saved_account("home", true, false)), Sharing::Share, "a local account: nothing leaves");
+    let at = |id: &str, url: &str| super::account::Account { base_url: url.into(), ..saved_account(id, true, false) };
+    assert_eq!(c.sharing_for(&at("home", "http://192.168.1.20:8080/v1")), Sharing::Share, "a private literal: nothing leaves");
+    assert_eq!(c.sharing_for(&at("box", "http://nas.local:8080/v1")), Sharing::Off, ".local with no entry is not shared");
+    assert_eq!(c.sharing_for(&at("meta", "http://169.254.169.254/v1")), Sharing::Off, "169.254 with no entry is not shared");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -257,4 +260,20 @@ fn each_account_is_listed_with_its_providers_own_key_header() {
     assert_eq!(super::keys::auth_for(&of("openai"), Some(KEY)), "bearer");
     assert_eq!(super::keys::auth_for(&of("custom"), Some(KEY)), "bearer", "a custom address is assumed bearer");
     assert_eq!(super::keys::auth_for(&of("anthropic"), None), "none");
+}
+
+#[test]
+fn a_local_account_the_person_said_no_to_is_off() {
+    use super::consent::{self, Sharing};
+    let dir = std::env::temp_dir().join(format!("ai-consent-local-off-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ai-accounts.json");
+    let home = super::account::Account { base_url: "http://192.168.1.20:8080/v1".into(), ..saved_account("home", true, false) };
+    assert_eq!(consent::load(&path).sharing_for(&home), Sharing::Share);
+    consent::set(&path, "home", Sharing::Off).unwrap();
+    assert_eq!(consent::load(&path).sharing_for(&home), Sharing::Off, "an explicit Off holds on a local account");
+    let box_ = super::account::Account { base_url: "http://nas.local/v1".into(), ..saved_account("box", true, false) };
+    consent::set(&path, "box", Sharing::Share).unwrap();
+    assert_eq!(consent::load(&path).sharing_for(&box_), Sharing::Share, "and an explicit Share holds");
+    let _ = std::fs::remove_dir_all(&dir);
 }

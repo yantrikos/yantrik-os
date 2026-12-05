@@ -57,7 +57,7 @@ const NEVER_FROM_A_PHONE: &[(&str, &str)] = &[
     ("shell", "new_agent"),
     ("shell", "send_to_agent"),
     // Where a mind's words (and key) go: never on a code the provider itself may be able to read.
-    ("shell", "assign_provider"), ("shell", "revert_provider"), ("shell", "set_harness_llm"),
+    ("shell", "assign_provider"), ("shell", "revert_provider"), ("shell", "set_harness_llm"), ("shell", "add_provider"),
 ];
 
 fn never_from_a_phone(app: &str, action: &str) -> bool {
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn what_runs_commands_as_the_person_never_takes_a_code() {
-        assert!(never_from_a_phone("shell", "agent_run") && never_from_a_phone("Terminal", "type"));
+        assert!(never_from_a_phone("shell", "agent_run") && never_from_a_phone("Terminal", "type") && never_from_a_phone("shell", "add_provider"));
         assert!(!never_from_a_phone("notes", "new_note") && !never_from_a_phone("shell", "open_app"));
         assert!(is_card_answer("ALLOW 123456") && is_card_answer("deny 000000"));
         assert!(!is_card_answer("allow me to explain") && !is_card_answer("allow 12345"));
