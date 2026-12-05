@@ -223,7 +223,10 @@ pub fn tick(ui: &App) {
         state.set_cards(ModelRc::new(VecModel::from(cards)));
     }
     // The desktop's one true line (#1524): one sentence about the most pressing card.
-    let line = with_mirror(|m| crate::one_line::line(m.all(), now)).unwrap_or_else(crate::one_line::Line::nothing);
+    let line = with_mirror(|m| {
+        let all: Vec<&Notification> = m.all().collect();
+        crate::one_line::line(all.iter().copied(), now)
+    }).unwrap_or_else(crate::one_line::Line::nothing);
     paint_line(ui, &line);
     if state.get_more() != more as i32 {
         state.set_more(more as i32);
