@@ -33,7 +33,11 @@ pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refu
     // keeps the answer's room; only the others have effort lowered to what the budget can hold.
     let applied = asked.map(|e| {
         let e = clamp(e, &target.efforts);
-        if effort_params(target.reasoning, e).min_max_tokens.is_some() { e } else { crate::thinking::fit_effort(e, budget) }
+        let fitted = if effort_params(target.reasoning, e).min_max_tokens.is_some() { e } else { crate::thinking::fit_effort(e, budget) };
+        if fitted != e {
+            tracing::info!(account = %target.account, asked = e.as_str(), now = fitted.as_str(), max_tokens = ?budget, "thinking lowered so the answer keeps half of the output budget");
+        }
+        fitted
     });
     if let Some(effort) = applied {
         let p = effort_params(target.reasoning, effort);

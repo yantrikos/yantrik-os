@@ -33,10 +33,30 @@ pub fn too_small(need: u64, room: &Room) -> bool {
     need > 0 && !room.takes(need)
 }
 
-/// The picker's words for a model that is too small, naming the harness.
+/// 12000 as "12,000".
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The picker's words for a model that is too small, naming the harness. A provider's cap that is a
+/// per-minute one says so.
 pub fn too_small_words(harness: &str, need: u64, room: &Room) -> String {
     let cap = room.per_request().unwrap_or(0);
-    format!("Too small for {harness}: its first request is about {need} tokens and this model's provider takes {cap} at a time.")
+    let per = if room.per_minute == Some(cap) { "a minute" } else { "at a time" };
+    format!("Too small for {harness}: its first request is about {} tokens and this model's provider takes at most {} tokens {per}.", grouped(need), grouped(cap))
+}
+
+/// What the person is told when every model they may use is too small for `harness`.
+pub fn nothing_fits_words(harness: &str, need: u64) -> String {
+    format!("None of your models can take {harness}'s requests (about {} tokens each). Add a larger model or provider, or it will fail on its first message.", grouped(need))
 }
 
 /// The first of `models` (in the order given) that takes `need`, `None` when none does.
@@ -47,9 +67,7 @@ pub fn first_that_fits<'a>(need: u64, models: &'a [(String, Room)]) -> Option<&'
 /// What a harness's card says before its first message when no model fits: `None` when one does
 /// (or the harness declares no need).
 pub fn card_warning(harness: &str, need: u64, models: &[(String, Room)]) -> Option<String> {
-    (need > 0 && first_that_fits(need, models).is_none()).then(|| {
-        format!("None of your models can take {harness}'s requests (about {need} tokens each). Add a larger model or provider, or it will fail on its first message.")
-    })
+    (need > 0 && first_that_fits(need, models).is_none()).then(|| nothing_fits_words(harness, need))
 }
 
 /// Every model the person has, with what its provider takes in one request.
@@ -115,10 +133,12 @@ mod tests {
     fn the_card_warns_only_when_nothing_fits() {
         let small = vec![("free-groq/a".to_string(), room(Some(8_000), None))];
         let warned = card_warning("Hermes", 12_000, &small).unwrap();
-        assert!(warned.contains("Hermes") && warned.contains("12000"));
+        assert!(warned.contains("Hermes") && warned.contains("12,000"));
         assert_eq!(card_warning("Hermes", 12_000, &[("x/y".to_string(), Room::default())]), None);
         assert_eq!(card_warning("Hermes", 0, &small), None);
-        assert!(too_small_words("Hermes", 12_000, &small[0].1).starts_with("Too small for Hermes"));
+        let said = too_small_words("Hermes", 12_000, &small[0].1);
+        assert!(said.starts_with("Too small for Hermes") && said.contains("about 12,000 tokens") && said.contains("at most 8,000 tokens a minute"), "{said}");
+        assert!(too_small_words("Hermes", 12_000, &room(None, Some(8_192))).ends_with("8,192 tokens at a time."));
     }
 
     #[test]

@@ -43,13 +43,16 @@ pub(crate) enum Start {
     /// The pick is offered by no account any more, so the default pick answers instead. Said, never
     /// silent ([`crate::answering::gone_words`]).
     Fallback { asked: String, using: String },
+    /// The pick (or the default) is too small for this harness's first request, so the first model
+    /// that fits answers instead; `why` is the plain sentence, never silent (#1519).
+    TooSmall { asked: String, using: String, why: String },
 }
 
 impl Start {
     /// The model that answers, `<account>/<model>`.
     pub(crate) fn model(&self) -> &str {
         match self {
-            Start::Picked(m) | Start::Fallback { using: m, .. } => m,
+            Start::Picked(m) | Start::Fallback { using: m, .. } | Start::TooSmall { using: m, .. } => m,
         }
     }
 }
@@ -83,48 +86,62 @@ pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
             "There are no models yet: add an account under AI & Intelligence (or switch on a free one), then press Use Yantrik models again.".into(),
         ));
     }
+    let name = crate::answering::mind_name(harness);
+    let need = crate::harness_request::request_need(harness);
+    let accounts = crate::ai_accounts::accounts();
+    let room_of = |m: &str| catalogue.find(m).and_then(|cm| accounts.iter().find(|a| a.id == cm.account).map(|a| crate::gateway::accounts::room_for(a, &cm.model)));
+    // The sentence when a model's provider takes fewer tokens a request than this harness sends first:
+    // its first request would fail with a 413 and the harness would reset its session.
+    let small = |m: &str| room_of(m).filter(|r| crate::harness_request::too_small(need, r)).map(|r| crate::harness_request::too_small_words(&name, need, &r));
+    // The first model that may hear the harness's words and takes its first request. Err: every model
+    // it may use is too small (the sentence says so), or none may be used at all (`None`).
     let first_usable = || {
-        let accounts = crate::ai_accounts::accounts();
         let allowed = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
-        // A model whose provider takes fewer tokens a request than this harness sends first is
-        // never the default for it (#1519): its first request would fail with a 413.
-        let need = crate::harness_request::request_need(harness);
-        catalogue
-            .models()
-            .find(|m| {
-                accounts.iter().any(|a| {
-                    a.id == m.account
-                        && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off
-                        && !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model))
-                })
+        let mut skipped = false;
+        let found = catalogue.models().find(|m| {
+            accounts.iter().any(|a| {
+                let usable = a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off;
+                let fits = !usable || !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model));
+                skipped |= usable && !fits;
+                usable && fits
             })
-            .map(|m| m.id.clone())
+        });
+        found.map(|m| m.id.clone()).ok_or_else(|| skipped.then(|| crate::harness_request::nothing_fits_words(&name, need)))
     };
-    choose(harness, crate::picker::remembered_model(harness), crate::picker::default_model(), |m| catalogue.find(m).is_some(), first_usable)
+    choose(harness, crate::picker::remembered_model(harness), crate::picker::default_model(), |m| catalogue.find(m).is_some(), small, first_usable)
 }
 
 /// [`starting_model`] over what it reads: the mind's pick, the default pick, which models some
-/// account offers, and (for a mind that never picked) the first model it may use.
+/// account offers, which are too small for the harness (with the sentence), and the first model it
+/// may use. A pick or default that is too small is treated like one that has gone, with its own words.
 fn choose(
     harness: &str,
     asked: Option<String>,
     default: Option<String>,
     offered: impl Fn(&str) -> bool,
-    first_usable: impl FnOnce() -> Option<String>,
+    small: impl Fn(&str) -> Option<String>,
+    first_usable: impl FnOnce() -> Result<String, Option<String>>,
 ) -> Result<Start, Unpicked> {
     let Some(asked) = asked else {
         // Nothing was picked, so nothing is being swapped: the first model it may use answers.
-        return first_usable().map(Start::Picked).ok_or_else(|| {
-            Unpicked::Nothing(format!(
-                "{harness} remembers things about you, and no account may hear them yet. Set up a private lane, or allow sharing in AI & Intelligence → AI accounts, then try again."
-            ))
+        return first_usable().map(Start::Picked).map_err(|fits_none| {
+            Unpicked::Nothing(fits_none.unwrap_or_else(|| {
+                format!("{harness} remembers things about you, and no account may hear them yet. Set up a private lane, or allow sharing in AI & Intelligence → AI accounts, then try again.")
+            }))
         });
     };
     if offered(&asked) {
-        return Ok(Start::Picked(asked));
+        let Some(why) = small(&asked) else { return Ok(Start::Picked(asked)) };
+        return match first_usable() {
+            Ok(using) => Ok(Start::TooSmall { asked, using, why }),
+            Err(_) => Err(Unpicked::Nothing(why)),
+        };
     }
     match default.filter(|d| offered(d)) {
-        Some(using) => Ok(Start::Fallback { asked, using }),
+        Some(using) => match small(&using) {
+            None => Ok(Start::Fallback { asked, using }),
+            Some(why) => first_usable().map(|using| Start::Fallback { asked, using }).map_err(|_| Unpicked::Nothing(why)),
+        },
         None => Err(Unpicked::Gone { asked }),
     }
 }
@@ -512,33 +529,61 @@ mod tests {
     use super::{choose, Start, Unpicked};
 
     fn offered(m: &str) -> bool {
-        matches!(m, "aig/qwen3.8:27b" | "ollama-cloud/deepseek-v4.1-flash")
+        matches!(m, "aig/qwen3.8:27b" | "ollama-cloud/deepseek-v4.1-flash" | "free-groq/openai/gpt-oss-20b")
     }
     fn some(m: &str) -> Option<String> {
         Some(m.to_string())
     }
+    fn none_small(_: &str) -> Option<String> {
+        None
+    }
+    fn groq_small(m: &str) -> Option<String> {
+        m.starts_with("free-groq/").then(|| "Too small for Hermes: test.".to_string())
+    }
 
     #[test]
     fn a_pick_that_is_offered_answers_and_a_dead_one_falls_to_the_default_not_to_the_first_usable() {
-        let first = || some("ollama-cloud/deepseek-v4.1-flash");
-        assert_eq!(choose("hermes", some("aig/qwen3.8:27b"), some("ollama-cloud/deepseek-v4.1-flash"), offered, first), Ok(Start::Picked("aig/qwen3.8:27b".into())));
-        let dead = choose("hermes", some("included-model/qwen3.5:27b"), some("aig/qwen3.8:27b"), offered, first).unwrap();
+        let first = || Ok("ollama-cloud/deepseek-v4.1-flash".to_string());
+        assert_eq!(choose("hermes", some("aig/qwen3.8:27b"), some("ollama-cloud/deepseek-v4.1-flash"), offered, none_small, first), Ok(Start::Picked("aig/qwen3.8:27b".into())));
+        let dead = choose("hermes", some("included-model/qwen3.5:27b"), some("aig/qwen3.8:27b"), offered, none_small, first).unwrap();
         assert_eq!(dead, Start::Fallback { asked: "included-model/qwen3.5:27b".into(), using: "aig/qwen3.8:27b".into() });
         assert_eq!(dead.model(), "aig/qwen3.8:27b", "the default answers, though another model is listed first");
     }
 
     #[test]
     fn a_dead_pick_with_no_usable_default_stops_instead_of_choosing() {
-        let first = || -> Option<String> { panic!("the first usable model is never chosen for a pick that has gone") };
+        let first = || -> Result<String, Option<String>> { panic!("the first usable model is never chosen for a pick that has gone") };
         let gone = Err(Unpicked::Gone { asked: "included-model/qwen3.5:27b".into() });
-        assert_eq!(choose("hermes", some("included-model/qwen3.5:27b"), None, offered, first), gone);
-        assert_eq!(choose("hermes", some("included-model/qwen3.5:27b"), some("also/gone"), offered, first), gone);
+        assert_eq!(choose("hermes", some("included-model/qwen3.5:27b"), None, offered, none_small, first), gone);
+        assert_eq!(choose("hermes", some("included-model/qwen3.5:27b"), some("also/gone"), offered, none_small, first), gone);
     }
 
     #[test]
     fn a_mind_that_never_picked_gets_the_first_model_it_may_use_or_is_told_why_not() {
-        assert_eq!(choose("hermes", None, None, offered, || some("aig/qwen3.8:27b")), Ok(Start::Picked("aig/qwen3.8:27b".into())));
-        let Err(Unpicked::Nothing(why)) = choose("hermes", None, None, offered, || None) else { panic!("a sentence was expected") };
+        assert_eq!(choose("hermes", None, None, offered, none_small, || Ok("aig/qwen3.8:27b".into())), Ok(Start::Picked("aig/qwen3.8:27b".into())));
+        let Err(Unpicked::Nothing(why)) = choose("hermes", None, None, offered, none_small, || Err(None)) else { panic!("a sentence was expected") };
         assert!(why.starts_with("hermes remembers things about you"), "{why}");
+    }
+
+    #[test]
+    fn when_every_usable_model_is_too_small_the_sentence_says_so_not_that_sharing_is_off() {
+        let Err(Unpicked::Nothing(why)) = choose("hermes", None, None, offered, groq_small, || Err(Some("None of your models can take Hermes's requests.".into()))) else { panic!() };
+        assert!(why.starts_with("None of your models can take Hermes"), "{why}");
+        assert!(!why.contains("remembers things"));
+    }
+
+    #[test]
+    fn onboardings_pick_for_every_mind_never_starts_hermes_on_a_model_too_small_for_it() {
+        // 4 Dec: onboarding picked free-groq/openai/gpt-oss-20b for every mind.
+        let groq = "free-groq/openai/gpt-oss-20b";
+        let started = choose("hermes", some(groq), some(groq), offered, groq_small, || Ok("aig/qwen3.8:27b".into())).unwrap();
+        assert_eq!(started.model(), "aig/qwen3.8:27b");
+        assert!(matches!(&started, Start::TooSmall { asked, why, .. } if asked == groq && why.starts_with("Too small for Hermes")), "{started:?}");
+        // A dead pick whose default is the too-small model is no better.
+        let dead = choose("hermes", some("gone/x"), some(groq), offered, groq_small, || Ok("aig/qwen3.8:27b".into())).unwrap();
+        assert_eq!(dead.model(), "aig/qwen3.8:27b");
+        // Nothing else fits: refused with the too-small words, never started on it.
+        let Err(Unpicked::Nothing(why)) = choose("hermes", some(groq), some(groq), offered, groq_small, || Err(None)) else { panic!() };
+        assert!(why.starts_with("Too small for Hermes"), "{why}");
     }
 }

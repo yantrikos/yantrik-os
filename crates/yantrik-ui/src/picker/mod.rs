@@ -146,6 +146,11 @@ fn minds_seen() -> Vec<MindSeen> {
     out
 }
 
+/// `id` as the menu sees it (`choose_model` applies the picker's own rule to it).
+pub fn mind_seen(id: &str) -> Option<MindSeen> {
+    minds_seen().into_iter().find(|m| m.id == id)
+}
+
 fn active(minds: &[MindSeen]) -> Option<&MindSeen> {
     minds.iter().find(|m| m.active)
 }
@@ -256,6 +261,7 @@ fn fallback_words(mind: &MindSeen) -> Option<String> {
     let asks_picked = crate::answering::asked_for(&crate::wire::harness_provider::home_dir(), &mind.id) == yantrik_gateway::PICKED;
     match (mind.on_gateway && asks_picked).then(|| starting_model(&mind.id)) {
         Some(Ok(Start::Fallback { asked, using })) => Some(crate::answering::gone_words(&mind.name, &asked, Some(&using))),
+        Some(Ok(Start::TooSmall { using, why, .. })) => Some(format!("{why} {} is using {} instead.", mind.name, crate::answering::display_model(&using))),
         _ => None,
     }
 }

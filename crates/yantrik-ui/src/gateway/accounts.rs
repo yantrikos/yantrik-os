@@ -128,6 +128,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         match starting_model(harness) {
             Ok(start) => Ok(start.model().to_string()),
             Err(gone @ Unpicked::Gone { .. }) => Err(Refusal::new(404, "pick_gone", gone.words(harness))),
+            Err(Unpicked::Nothing(words)) if words.starts_with("Too small for") || words.starts_with("None of your models") => Err(Refusal::new(413, "pick_too_small", words)),
             Err(Unpicked::Nothing(_)) => Err(yantrik_gateway::server::no_pick()),
         }
     }

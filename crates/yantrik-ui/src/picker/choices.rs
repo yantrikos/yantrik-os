@@ -29,8 +29,8 @@ pub struct MindChoice {
 pub struct Choices {
     /// The one model picked, `<account>/<model>`, or "" for none yet.
     pub model: String,
-    /// By harness id. A mind's own `model` here is from before the pick was one for every mind,
-    /// and holds only until the next pick.
+    /// By harness id. A mind's own `model` here (`choose_model`) is kept when the model is next
+    /// picked for every mind: that pick moves only the minds that were never given their own.
     pub minds: BTreeMap<String, MindChoice>,
     /// Newest first.
     pub recent: Vec<String>,
@@ -45,13 +45,11 @@ impl Choices {
         c
     }
 
-    /// Every mind answers with `model` from now on (picked in the picker while `_mind` was
-    /// showing); it goes to the front of the recent list.
+    /// Every mind without a model of its own answers with `model` from now on (picked in the picker
+    /// while `_mind` was showing); a mind given its own keeps it. It goes to the front of the
+    /// recent list.
     pub fn pick_model(&mut self, _mind: &str, model: &str) {
         self.model = model.to_string();
-        for c in self.minds.values_mut() {
-            c.model.clear();
-        }
         self.recent.retain(|m| m != model);
         self.recent.insert(0, model.to_string());
         self.recent.truncate(RECENT * 2);
@@ -96,16 +94,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_pick_changes_the_model_for_every_mind_at_once() {
+    fn one_pick_changes_the_model_for_every_mind_without_its_own() {
         let mut c = Choices::default();
-        // From before: a mind with a model of its own.
         c.minds.insert("hermes".into(), MindChoice { model: "old/m".into(), effort: "high".into() });
         assert_eq!(c.of("hermes").model, "old/m");
         assert_eq!(c.of("pi").model, "");
         c.pick_model("mind", "groq/gpt-oss-120b");
-        for mind in ["mind", "hermes", "pi", "openclaw", "companion"] {
+        for mind in ["mind", "pi", "openclaw", "companion"] {
             assert_eq!(c.of(mind).model, "groq/gpt-oss-120b", "{mind}");
         }
+        assert_eq!(c.of("hermes").model, "old/m", "a mind given its own model keeps it");
         assert_eq!(c.of("hermes").effort, "high", "effort stays each mind's own");
         assert_eq!(c.recent[0], "groq/gpt-oss-120b");
     }

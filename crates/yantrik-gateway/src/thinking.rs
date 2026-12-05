@@ -22,6 +22,8 @@ use crate::upstream::Reply;
 
 /// The most of a reply read to see whether it holds an answer.
 const PEEK: u64 = 2 * 1024 * 1024;
+/// Set on a call's `rid` to give the first try its own place in the ledgers beside the second.
+const FIRST_TRY: u64 = 1 << 62;
 /// What the second try is logged with.
 pub(crate) const EMPTY_ANSWER: &str = "empty_answer";
 
@@ -55,7 +57,9 @@ pub fn is_empty_answer(reply: &Value) -> bool {
     let Some(choice) = reply["choices"].get(0) else { return false };
     let text = choice["message"]["content"].as_str().unwrap_or("").trim();
     let calls = choice["message"]["tool_calls"].as_array().is_some_and(|c| !c.is_empty());
-    text.is_empty() && !calls && choice["finish_reason"] == "length"
+    // A provider that ran tools upstream (Groq's compound models) did something before it stopped.
+    let ran = choice["message"]["executed_tools"].as_array().is_some_and(|c| !c.is_empty());
+    text.is_empty() && !calls && !ran && choice["finish_reason"] == "length"
 }
 
 /// Put `body`'s thinking at the lowest effort for `reasoning`, in the provider's own words. `false`
@@ -105,6 +109,20 @@ impl Gateway {
         tracing::info!(account = %target.account, "thinking took the whole output budget and left no answer; sending the call once more at the lowest effort");
         let mut first = call.clone();
         first.outcome = EMPTY_ANSWER.into();
+        // The first try was billed in full, a whole output budget of thinking among it: counted in the
+        // minute's and the day's ledgers before the second is sent, as its own entry under this call.
+        if let Some((prompt, completion)) = crate::server::usage(&raw) {
+            first.prompt_tokens = prompt;
+            first.completion_tokens = completion;
+            let (key, spent) = (format!("{}/{}", target.account, target.model), prompt + completion);
+            self.holds.spend(&key, call.rid | FIRST_TRY, spent);
+            let daily = self.accounts.daily(&target.account, &target.model);
+            if !daily.is_none() {
+                let itself = crate::asked::by_itself(grant, call.asked.as_deref());
+                self.holds.day.reserve(call.rid | FIRST_TRY, &daily.key(&target.account, &target.model), daily.end, spent, itself);
+                self.holds.day.settle(call.rid | FIRST_TRY, Some(spent));
+            }
+        }
         self.log.record(first);
         call.resent_why = Some(EMPTY_ANSWER.into());
         call.effort = Some(Effort::Easy.as_str().into());
@@ -140,6 +158,8 @@ mod tests {
         let stopped = json!({"choices":[{"message":{"content":""},"finish_reason":"stop"}]});
         assert!(!is_empty_answer(&stopped), "an empty stop is not the budget running out");
         assert!(!is_empty_answer(&json!({})));
+        let ran = json!({"choices":[{"message":{"content":"","executed_tools":[{"type":"search"}]},"finish_reason":"length"}]});
+        assert!(!is_empty_answer(&ran), "a tool ran upstream: not sent again");
     }
 
     #[test]

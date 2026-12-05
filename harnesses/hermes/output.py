@@ -117,7 +117,7 @@ class OutputMixin:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         turn = self._ledger.route(chat_id, self._carried.get(reply_to or "", reply_to))
-        if reset_recall.is_reset_notice(content):
+        if reset_recall.is_reset_notice(content, bool((metadata or {}).get("_interim_send"))):
             # Said plainly, and the next message carries the recent conversation (#1519).
             self._thread.after_reset()
             content = reset_recall.plain_notice(content)
@@ -229,6 +229,7 @@ class OutputMixin:
             return not_here
         turn = self._asking(chat_id)
         reply = await slash_confirm.resolve(session_key, confirm_id, "once")
+        self._thread.clear()  # a new conversation: none of the old one is carried into it
         logger.info("[yantrik] /%s confirmed for the person, who sent it from the desktop", command)
         if turn is not None:
             # Hermes may answer with something other than text (an ephemeral reply), which
