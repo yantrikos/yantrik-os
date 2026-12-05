@@ -111,11 +111,13 @@ mod tests {
         assert!(FRAMEWORK_APPS.iter().all(|a| a.program.starts_with("yantrik-") && !a.program.contains("mpv")));
     }
 
-    /// Step 1 of #978: no app is viewable, so no Mind has a window of a framework app.
+    /// Step 1 of #978: no app is viewable but Weather (#1523), which has no files and no secrets.
     #[test]
-    fn no_app_is_viewable_yet() {
-        assert!(FRAMEWORK_APPS.iter().all(|a| !a.viewable));
+    fn only_weather_is_viewable() {
+        let open: Vec<_> = FRAMEWORK_APPS.iter().filter(|a| a.viewable).map(|a| a.id).collect();
+        assert_eq!(open, ["weather"]);
         assert!(!gives_minds_a_window("yantrik-notes"));
+        assert!(gives_minds_a_window("yantrik-weather"));
     }
 
     /// The `.desktop` file of each app names the surface the registry says, and its `Name=` is

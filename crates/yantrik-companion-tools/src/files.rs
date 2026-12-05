@@ -213,12 +213,12 @@ impl Tool for SearchFilesTool {
             "type": "function",
             "function": {
                 "name": "search_files",
-                "description": "Search file contents by plain text in a directory",
+                "description": "Find files and folders by name, and search file contents, for plain text in a directory",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "Directory to search"},
-                        "query": {"type": "string", "description": "Text to find (case-insensitive)"},
+                        "query": {"type": "string", "description": "Text to find in a name or in contents (case-insensitive)"},
                         "pattern": {"type": "string", "description": "Glob filter (e.g. *.txt)"}
                     },
                     "required": ["path", "query"]
@@ -253,6 +253,10 @@ impl Tool for SearchFilesTool {
             matches.truncate(20);
             let mut result = format!("Found {} match(es) for '{query}':\n", count);
             for (file, line_num, line) in &matches {
+                if *line_num == 0 {
+                    result.push_str(&format!("  {file} (name matches)\n"));
+                    continue;
+                }
                 result.push_str(&format!("  {}:{}: {}\n", file, line_num, line));
             }
             if count > 20 {
@@ -292,6 +296,12 @@ fn search_dir(
             || yantrik_ipc_contracts::home_paths::is_protected(&path)
         {
             continue;
+        }
+
+        // A name that holds the query is a match on its own, folder or file (#1523): "find the
+        // file with irrigation in its name" is not a question about contents.
+        if !name.starts_with('.') && name.to_lowercase().contains(query) && (pattern == "*" || path.is_dir() || glob_match(pattern, &name)) {
+            matches.push((path.to_string_lossy().to_string(), 0, String::new()));
         }
 
         if path.is_dir() {
@@ -538,5 +548,20 @@ mod link_tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(matches.len(), 1, "{matches:?}");
         assert!(matches[0].2.contains("of its own"), "{matches:?}");
+    }
+
+    /// `search_files` finds a folder or file by its name, every one of them (#1523).
+    #[test]
+    fn search_files_finds_every_name_match_folders_included() {
+        let root = std::env::temp_dir().join(format!("yantrik-search-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["Prepared/2026-11-30-irrigation", "Prepared/2026-12-01-Irrigation", "Prepared/other"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let mut matches = Vec::new();
+        super::search_dir(&root.to_string_lossy(), "irrigation", "*", 0, 3, &mut matches);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(matches.len(), 2, "{matches:?}");
+        assert!(matches.iter().all(|m| m.1 == 0));
     }
 }

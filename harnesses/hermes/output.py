@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from gateway.platforms.base import SendResult
 
 from . import desktop
+from .clean import clean
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ class OutputMixin:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         turn = self._ledger.route(chat_id, self._carried.get(reply_to or "", reply_to))
+        content = content if _is_status(content, metadata) else clean(content)
         if _is_status(content, metadata):
             # Kept out of the answer, and given an id so Hermes edits it rather than sending anew.
             # With no turn open (a question asked, its answer not yet sent) there is no one to tell.
@@ -164,7 +166,7 @@ class OutputMixin:
         if quiet is not None:
             await self._status(quiet, content)
             return SendResult(success=True, message_id=message_id)
-        edited = self._ledger.edited(message_id, content)
+        edited = self._ledger.edited(message_id, clean(content))
         if edited is None:
             return SendResult(success=False, error="that turn is closed")
         turn, delta = edited

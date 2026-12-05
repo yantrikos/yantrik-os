@@ -58,6 +58,8 @@ impl App for Weather {
     type Command = Command;
     type Settings = Prefs;
     const ID: &'static str = "weather";
+    // Weather reads a forecast: no files, no secrets. The first app a Mind may open (#1523).
+    const VIEWABLE: bool = true;
 
     fn model(boot: &Boot<Prefs>) -> Result<Model, Startup> {
         Ok(Model {

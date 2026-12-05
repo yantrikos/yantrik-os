@@ -393,7 +393,7 @@ pub fn openable_with(
         describe_declared(&mut entry, surface);
         // An app of the framework answers whether or not it is open: asking it starts it, with no
         // window, and a Mind cannot open it in its view (#978 step 1).
-        if yantrik_shell_core::framework::by_id(&surface.id).is_some() {
+        if yantrik_shell_core::framework::by_id(&surface.id).is_some_and(|a| !a.viewable) {
             entry["on_demand"] = serde_json::Value::Bool(true);
         }
         listed.push(entry);
