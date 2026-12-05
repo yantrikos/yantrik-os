@@ -205,27 +205,103 @@ fn an_upstream_429_before_any_text_holds_the_call_and_the_choice_resends_it() {
     assert_eq!(r.up.count("elsewhere"), 0);
 }
 
+const TEXT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}
+
+";
+const TOOL: &str = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"a\\\":\"}}]}}]}
+
+";
+const DAY_EVENT: &str = "data: {\"error\":{\"message\":\"Rate limit reached on tokens per day (TPD)\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}
+
+";
+const MINUTE_EVENT: &str = "data: {\"error\":{\"message\":\"Rate limit reached on tokens per minute (TPM)\",\"type\":\"rate_limit_error\"}}
+
+";
+const BOTH: [&str; 2] = [TEXT, DAY_EVENT];
+
+fn stream(parts: &[&str]) -> &'static str {
+    Box::leak(parts.concat().into_boxed_str())
+}
+
 #[test]
-fn a_stream_cut_after_some_text_is_carried_on_with_that_text_as_context() {
+fn a_stream_that_says_the_day_is_spent_after_some_text_is_carried_on_with_that_text_as_context() {
     let r = asking(Duration::from_secs(5));
-    r.up.set("cloud", &[Out::Cut]);
+    r.up.set("cloud", &[Out::Events(stream(&BOTH))]);
     let chosen = answer_when_asked(&r, |_| Choice::Switch { model: KILO.into(), auto: false });
     let a = ask(&r, &r.pi, json!({"stream": true}), false);
     assert_eq!(chosen.join().unwrap(), Ok(()));
     assert_eq!(a.status, 200, "{}", a.body);
     let (first, second) = (a.body.find("\"par\"").expect("the text already streamed is kept"), a.body.find("from elsewhere").expect("and the answer goes on"));
     assert!(first < second, "one continuous answer: {}", a.body);
-    assert!(!a.body.contains("stream_cut"), "no error for a stream that was carried on: {}", a.body);
+    assert!(!a.body.contains("rate_limit") && !a.body.contains("stream_cut"), "the refusal is not shown: {}", a.body);
     let sent = r.up.bodies.lock().unwrap().iter().find(|(h, _)| *h == "elsewhere").unwrap().1.clone();
     let messages = sent["messages"].as_array().unwrap();
     assert_eq!((messages[0]["content"].as_str(), messages[1]["role"].as_str(), messages[1]["content"].as_str()), (Some("hi"), Some("assistant"), Some("par")));
     assert_eq!(last(&r).moved_why.as_deref(), Some("chosen"));
-    // Nobody answers: the stream ends as it always did, with its one sentence.
-    let r = asking(Duration::from_millis(100));
+    // What account A really spent on the part it gave is in its day, not given back as nothing.
+    assert!(r.g.holds.day.today("cloud", crate::budget::DayEnd::UtcMidnight).tokens > 0);
+}
+
+#[test]
+fn only_a_day_that_is_spent_opens_the_card_never_a_cut_a_server_error_or_a_minutes_limit() {
+    // A connection cut after some text ends as it always did, with its one sentence, and nobody is asked.
+    let r = asking(Duration::from_secs(5));
     r.up.set("cloud", &[Out::Cut]);
     let a = ask(&r, &r.pi, json!({"stream": true}), false);
-    assert!(a.body.contains("stream_cut"), "{}", a.body);
+    assert!(a.body.contains("stream_cut") && a.body.contains("\"par\""), "{}", a.body);
     assert_eq!(r.up.count("elsewhere"), 0);
+    assert!(r.g.holds.cards.pending().is_empty());
+    // A rate-limit event that names a minute: shown as it came, no card.
+    let r = asking(Duration::from_secs(5));
+    r.up.set("cloud", &[Out::Events(stream(&[TEXT, MINUTE_EVENT]))]);
+    let a = ask(&r, &r.pi, json!({"stream": true}), false);
+    assert!(a.body.contains("per minute"), "{}", a.body);
+    assert_eq!(r.up.count("elsewhere"), 0);
+    // A 429 that names a short wait is waited out, then told plainly, with no card and no move.
+    let r = asking(Duration::from_secs(5));
+    r.up.set("cloud", &[Out::Busy(429, 30)]);
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(a.status, 429, "{}", a.body);
+    assert!(a.body.contains("trying again in 30 s"), "{}", a.body);
+    assert!(!a.body.contains("quota_spent") && !a.body.contains("for today"), "{}", a.body);
+    assert_eq!(r.up.count("elsewhere"), 0);
+    assert!(r.g.holds.cards.pending().is_empty());
+    // A server error is an outage, not a spent day: nobody is asked about today's free use.
+    let r = asking(Duration::from_secs(5));
+    r.up.set("cloud", &[Out::Status(503)]);
+    let _ = ask(&r, &r.pi, json!({}), false);
+    assert!(r.g.holds.cards.pending().is_empty());
+}
+
+#[test]
+fn a_stream_with_a_tool_call_begun_is_never_carried_on() {
+    let r = asking(Duration::from_millis(200));
+    r.up.set("cloud", &[Out::Events(stream(&[TEXT, TOOL, DAY_EVENT]))]);
+    let a = ask(&r, &r.pi, json!({"stream": true}), false);
+    assert!(a.body.contains("tool_calls") && a.body.contains("rate_limit"), "passed through as it was: {}", a.body);
+    assert_eq!(r.up.count("elsewhere"), 0);
+    assert!(r.g.holds.cards.pending().is_empty(), "no card for what cannot be carried on");
+}
+
+#[test]
+fn an_automatic_switch_never_picks_a_paid_account_or_one_with_no_known_day() {
+    use crate::move_tests::rig_ovh;
+    // Groq spent; OVH (no daily limit, so paid) comes first in the person's list, Kilo (free) after.
+    let r = rig_ovh(Sharing::Share, true, true, Some(false));
+    spend(&r, 1, "cloud", 200_000);
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!((r.up.count("typed"), r.up.count("elsewhere")), (0, 1), "the free account, not the paid one");
+    assert_eq!(last(&r).moved_why.as_deref(), Some("auto"));
+    // With only the paid one left, nothing is switched by itself.
+    let r = rig_ovh(Sharing::Share, true, false, Some(false));
+    spend(&r, 1, "cloud", 200_000);
+    assert_eq!(ask(&r, &r.pi, json!({}), false).status, 429);
+    assert_eq!(r.up.count("typed"), 0);
+    // The card's own button is a free account with a known day, and a paid choice is never automatic.
+    let paid = option("typed/ovh-m", Kind::Paid, false, None, 0);
+    assert!(!crate::spent::auto_option(false, &paid));
+    assert_eq!(first_auto(false, &[paid.clone()]), None);
 }
 
 #[test]

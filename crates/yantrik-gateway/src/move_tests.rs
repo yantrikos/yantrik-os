@@ -183,7 +183,7 @@ fn an_account_that_says_the_day_is_spent_moves_the_call_before_the_first_byte() 
     let a = ask(&r, &r.pi, json!({}), false);
     said_moved(&a, &r);
     assert_eq!((r.up.count("cloud"), r.up.count("elsewhere")), (1, 1));
-    assert_eq!(last(&r).moved_why.as_deref(), Some("day"), "an upstream 429 moves as it always did");
+    assert_eq!(last(&r).moved_why.as_deref(), Some("auto"), "an upstream 429 that says the day is spent moves by the same rule as the day gate");
     assert!(!r.g.health.is_down("cloud"), "an account that is spent is not down");
 }
 
@@ -298,17 +298,12 @@ fn groq_spent_with_a_tight_account_listed_first_and_kilo_roomy_kilo_answers() {
 }
 
 #[test]
-fn a_tight_account_is_still_used_when_it_is_the_only_one_with_room() {
+fn an_account_with_no_known_day_is_never_switched_to_by_itself_even_when_it_is_the_only_one() {
+    // OVH publishes no daily limit here, so it may cost money: the person chooses it on the card.
     let r = rig_ovh(Sharing::Share, true, false, Some(true));
     spend(&r, 1, "cloud", 200_000);
-    let a = ask(&r, &r.pi, json!({}), false);
-    assert_eq!(a.status, 200, "{}", a.body);
-    assert_eq!(a.header("x-yantrik-answered-by").as_deref(), Some(OVH));
-    // And with Kilo's day spent too.
-    let r = rig_ovh(Sharing::Share, true, true, Some(true));
-    spend(&r, 1, "cloud", 200_000);
-    spend(&r, 2, "elsewhere", 150_000);
-    assert_eq!(ask(&r, &r.pi, json!({}), false).header("x-yantrik-answered-by").as_deref(), Some(OVH));
+    assert_eq!(ask(&r, &r.pi, json!({}), false).status, 429);
+    assert_eq!(r.up.count("typed"), 0);
 }
 
 #[test]

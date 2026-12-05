@@ -1464,7 +1464,7 @@ fn question_of(q: &crate::agents::model::Question, key: String) -> AgentItemData
 /// *Erase* lets a mind's `redact` act.
 pub fn answer_question(agent: &str, request: &str, answer: &str, pressed: bool) {
     let answer = answer.trim();
-    if answer.is_empty() || crate::gateway::card::answered(request, answer) {
+    if answer.is_empty() || crate::gateway::card::answered(agent, request, answer) {
         return;
     }
     let id = AgentId(agent.to_string());

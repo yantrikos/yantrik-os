@@ -131,14 +131,20 @@ pub(crate) fn pressed_in_for_you(id: &str, slot: usize) -> bool {
             all.iter().filter(|(_, p)| matches!(p, Press::Switch { auto: false, .. })).nth(slot)
         };
         if let Some((label, _)) = label {
-            answered(id, label);
+            answered("", id, label);
         }
     }
     true
 }
 
 /// A press on a card's button. `true` when `request` was a spent-quota card's, answered or not.
-pub(crate) fn answered(request: &str, label: &str) -> bool {
+/// Only a card the shell drew is one: it has no agent. A mind's own question that takes a
+/// `quota-` id (the harness picks its ids) is the mind's, answered as the mind's, and never turns
+/// a card's choice or a setting.
+pub(crate) fn answered(agent: &str, request: &str, label: &str) -> bool {
+    if !agent.is_empty() {
+        return false;
+    }
     let Some(id) = request.strip_prefix(PREFIX).and_then(|n| n.parse::<u64>().ok()) else { return false };
     let Some(card) = super::pending_cards().into_iter().find(|c| c.id == id) else { return true };
     let at = clock_words(now(), card.resets_in);
@@ -227,7 +233,8 @@ mod tests {
 
     #[test]
     fn a_press_on_something_that_is_not_a_quota_card_is_left_to_the_mind() {
-        assert!(!answered("q-describe-1", "Yes"));
-        assert!(answered("quota-999", "Wait until 7:00 pm"), "a card that is gone is still not a mind's question");
+        assert!(!answered("pi", "q-describe-1", "Yes"));
+        assert!(answered("", "quota-999", "Wait until 7:00 pm"), "a card that is gone is still not a mind's question");
+        assert!(!answered("hermes", "quota-999", "Switch automatically from now on"), "a mind's question that borrows the id is the mind's");
     }
 }

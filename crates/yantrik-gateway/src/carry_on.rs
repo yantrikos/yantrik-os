@@ -30,6 +30,8 @@ pub(crate) struct Seen {
     pub cut: Option<Vec<u8>>,
     /// The stream's own end (`[DONE]`) was written.
     pub done: bool,
+    /// A tool call had started: a half call is never carried on by another model.
+    pub tools: bool,
 }
 
 /// Whether an event's JSON is an error that means the account's allowance is spent.
@@ -40,19 +42,21 @@ fn says_spent(v: &Value) -> bool {
 }
 
 /// The text a complete event adds, and whether it is the end or a spent-allowance error.
-fn read_event(event: &str) -> (String, bool, bool) {
-    let (mut text, mut done, mut spent) = (String::new(), false, false);
+fn read_event(event: &str) -> (String, bool, bool, bool) {
+    let (mut text, mut done, mut spent, mut tools) = (String::new(), false, false, false);
     for data in event.lines().filter_map(|l| l.strip_prefix("data:")).map(str::trim) {
         if data == "[DONE]" {
             done = true;
         } else if let Ok(v) = serde_json::from_str::<Value>(data) {
             spent |= says_spent(&v);
-            if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+            let delta = &v["choices"][0]["delta"];
+            tools |= !delta["tool_calls"].is_null() || !delta["function_call"].is_null();
+            if let Some(t) = delta["content"].as_str() {
                 text.push_str(t);
             }
         }
     }
-    (text, done, spent)
+    (text, done, spent, tools)
 }
 
 /// Copy an event stream through event by event, keeping its text.
@@ -74,7 +78,7 @@ fn pump_events(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &mut 
         // Complete events only: the last, unfinished one waits for the rest of it.
         let Some(end) = text.rfind("\n\n").map(|i| i + 2) else { continue };
         for event in text[..end].split("\n\n").filter(|e| !e.trim().is_empty()) {
-            let (added, done, spent) = read_event(event);
+            let (added, done, spent, tools) = read_event(event);
             if spent {
                 seen.refused = Some(format!("{event}\n\n").into_bytes());
                 pending.clear();
@@ -87,6 +91,7 @@ fn pump_events(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &mut 
             }
             seen.text.push_str(&added);
             seen.done |= done;
+            seen.tools |= tools;
             tail.extend_from_slice(bytes.as_bytes());
             if tail.len() > 64 * 1024 {
                 tail.drain(..tail.len() - 32 * 1024);
@@ -125,7 +130,14 @@ impl Gateway {
         };
         let seen = pump_events(reply.body, out, call);
         let held = seen.refused.clone().or_else(|| seen.cut.clone());
-        if (seen.refused.is_none() && seen.cut.is_none()) || seen.done {
+        // Only a refusal that says the day is spent is carried on, and only when no tool call had
+        // started. A cut connection or a per-minute limit ends as it always did: the person is not
+        // told their free use for today is spent when it is not.
+        let spent = seen.refused.as_ref().is_some_and(|e| self.day_is_spent(target, None, &String::from_utf8_lossy(e)));
+        if !spent || seen.done || seen.tools {
+            if let Some(rest) = seen.refused.as_ref().or(seen.cut.as_ref()) {
+                let _ = out.write_all(rest).and_then(|_| out.flush());
+            }
             return;
         }
         let body = continued(pristine, &seen.text);
@@ -141,7 +153,10 @@ impl Gateway {
             self.answer_once(grant, target, (id, to, true), &body, call, cause).ok()
         });
         match carried {
-            Some(fall) if (200..300).contains(&fall.reply.status) => crate::server::pump(fall.reply.body, out, call),
+            Some(fall) if (200..300).contains(&fall.reply.status) => {
+                self.record_partial_spend(target, pristine, &seen.text, call);
+                crate::server::pump(fall.reply.body, out, call)
+            }
             _ => {
                 // Nobody to carry on: what the account said or the cut left, as it would have gone.
                 if let Some(rest) = held {
@@ -154,19 +169,50 @@ impl Gateway {
         }
     }
 
-    /// The spent allowance after the send, before any byte: the options, held for the person's
-    /// choice, or the automatic switch they asked for. `None` when it stays with the account.
+    /// Whether the refusal means today's allowance is spent, not a busy minute or a broken
+    /// connection: the account has a known day limit, and the ledger says it cannot take another
+    /// call, or the provider's own retry time is longer than a call waits ([`crate::wait::BUDGET`]),
+    /// or its words name the day. A per-minute limit is waited out, as before.
+    pub(crate) fn day_is_spent(&self, target: &Target, retry_after: Option<Duration>, said: &str) -> bool {
+        let daily = self.accounts.daily(&target.account, &target.model);
+        if daily.is_none() {
+            return false;
+        }
+        let said = said.to_ascii_lowercase();
+        !daily.takes(&self.today_of(target, &daily), crate::day::MIN_ANSWER)
+            || retry_after.is_some_and(|d| d > crate::wait::BUDGET)
+            || ["per day", "tpd", "rpd", "daily", "quota"].iter().any(|k| said.contains(k))
+    }
+
+    /// The tokens the account that ran out really spent on the part of the answer it gave, added to
+    /// its day (the move gave back the estimate): the prompt and what was streamed.
+    fn record_partial_spend(&self, target: &Target, pristine: &Value, text: &str, call: &Call) {
+        let daily = self.accounts.daily(&target.account, &target.model);
+        if daily.is_none() {
+            return;
+        }
+        let tokens = crate::fit::estimate(pristine).saturating_add(text.len() as u64 / 4);
+        let rid = crate::log::new_rid();
+        let itself = crate::asked::by_itself(&Grant { harness: call.harness.clone(), private_context: false }, call.asked.as_deref());
+        self.holds.day.reserve(rid, &daily.key(&target.account, &target.model), daily.end, tokens, itself);
+        self.holds.day.settle(rid, Some(tokens));
+    }
+
+    /// A 429 after the send, before any byte. When the day is spent: the options held for the
+    /// person's choice, or the automatic switch they asked for. Any other 429 (a minute's limit)
+    /// is not "spent": a gateway with nobody to ask moves it as it always did, the desktop leaves
+    /// it with the account, and the caller is told how long to wait.
     pub(crate) fn after_429(&self, grant: &Grant, target: &Target, pristine: &Value, call: &mut Call, cause: &Cause) -> Option<(String, Target, bool)> {
         let need = cause.need.unwrap_or_else(|| crate::day::needed(pristine));
         let mark = call.asked.clone();
-        if !self.accounts.asks_the_person() {
+        if !self.day_is_spent(target, cause.retry_after, "") {
+            if self.accounts.asks_the_person() {
+                return None;
+            }
             return self.model_with_room(grant, target, need, pristine, mark.as_deref(), false).map(|(i, t)| (i, t, true));
         }
         let daily = self.accounts.daily(&target.account, &target.model);
-        let mut today = self.today_of(target, &daily);
-        if daily.is_none() {
-            today.resets_in = cause.retry_after.unwrap_or(Duration::from_secs(60));
-        }
+        let today = self.today_of(target, &daily);
         let moved = self.move_on(grant, target, need, pristine, call, &daily, &today).ok()?;
         Some((moved.0, moved.1, true))
     }

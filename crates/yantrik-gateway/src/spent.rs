@@ -67,9 +67,16 @@ pub fn auto_allowed(from_local: bool, to_local: bool) -> bool {
     !from_local && !to_local
 }
 
+/// Whether `o` may be switched to without asking: off this computer like the account it leaves,
+/// and a free account with a known daily limit. A paid account, or one whose day is not known, is
+/// never switched to by itself: it costs money or may, so the person chooses it on the card.
+pub fn auto_option(from_local: bool, o: &SpentOption) -> bool {
+    auto_allowed(from_local, o.local) && o.kind == Kind::Free
+}
+
 /// The first option the gateway may switch to without asking, when there is one.
 pub fn first_auto(from_local: bool, options: &[SpentOption]) -> Option<&SpentOption> {
-    options.iter().find(|o| auto_allowed(from_local, o.local))
+    options.iter().find(|o| auto_option(from_local, o))
 }
 
 /// The structured part of a refusal the person was not there to answer: what the card showed, so a

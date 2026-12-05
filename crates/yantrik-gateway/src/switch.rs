@@ -12,7 +12,7 @@ use crate::log::Call;
 use crate::policy::Target;
 use crate::route;
 use crate::server::Gateway;
-use crate::spent::{rank, Kind, SpentOption};
+use crate::spent::{first_auto, rank, Kind, SpentOption};
 use crate::tokens::Grant;
 
 /// The `moved_why` of a switch the person chose on the card.
@@ -56,15 +56,21 @@ impl Gateway {
         if crate::asked::by_itself(grant, mark) {
             return Err(Vec::new());
         }
-        // Only a person who asked for it is switched without being asked, and only between
-        // accounts that are both off this computer.
-        if self.accounts.auto_switch(&grant.harness) && crate::spent::auto_allowed(target.local, false) {
-            if let Some(moved) = self.model_with_room(grant, target, need, body, mark, false) {
+        let options = self.spent_options(grant, target, need, body, mark);
+        // Only a person who asked for it is switched without being asked, by the rule the card's
+        // own button follows ([`crate::spent::first_auto`]): a free account with room, off this
+        // computer like the one it leaves. Never a paid account, never one with no known day.
+        if self.accounts.auto_switch(&grant.harness) {
+            let chosen = first_auto(target.local, &options).and_then(|o| {
+                let r = route::parse(&o.id)?;
+                let t = self.accounts.target(&r.account, &r.model).ok()?;
+                self.resolve_again(grant, &o.id, &t).ok().map(|t| (o.id.clone(), t))
+            });
+            if let Some(moved) = chosen {
                 call.moved_why = Some(AUTO.into());
                 return Ok(moved);
             }
         }
-        let options = self.spent_options(grant, target, need, body, mark);
         if options.is_empty() || !self.accounts.asks_the_person() {
             return Err(options);
         }

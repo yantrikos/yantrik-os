@@ -6,7 +6,7 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::spent::{auto_allowed, SpentOption};
+use crate::spent::{auto_option, SpentOption};
 
 /// How long a held request waits for the person. A couple of minutes: a harness's own client gives
 /// up on a silent connection soon after.
@@ -83,8 +83,8 @@ impl Cards {
         let slot = state.open.iter_mut().find(|o| o.card.id == id && o.choice.is_none()).ok_or("that question is no longer waiting")?;
         if let Choice::Switch { model, auto } = &choice {
             let option = slot.card.options.iter().find(|o| &o.id == model).ok_or("that model was not offered")?;
-            if *auto && !auto_allowed(slot.card.from_local, option.local) {
-                return Err("a switch that leaves this computer, or goes onto it, is asked each time");
+            if *auto && !auto_option(slot.card.from_local, option) {
+                return Err("a switch onto this computer, or to an account that may cost money, is asked each time");
             }
         }
         slot.choice = Some(choice);
