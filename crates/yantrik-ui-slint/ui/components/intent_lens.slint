@@ -139,7 +139,7 @@ export struct ApprovalRequest {
     // about — and false while the card carries an `explained` sentence (#137): that sentence
     // explained ONE call, and the session rule would stand in for every later one. Decided in
     // approvals.rs from the UNCLIPPED purpose.
-    can-session: bool,
+    can-session: bool, conversation: bool, // conversation: a tainted command's card in plain Bypass (#1521)
     // The action runs whatever it is given (a command): its card shows the command whole in a
     // scrolling box, and puts "for this session" first (#1353).
     open-ended: bool,
@@ -904,7 +904,7 @@ export component ApprovalCard inherits Rectangle {
             // either. A click is the only way to answer. The press guard in card_watch.rs and
             // the tests in control_approvals.rs still apply to what the click does.
             if root.data.can-session && root.data.open-ended : SessionAllowRow {
-                app: root.data.app; action: root.data.action; ready: card.allow-ready; prominent: true;
+                app: root.data.app; action: root.data.action; ready: card.allow-ready; prominent: true; conversation: root.data.conversation;
                 pressed => { root.allow-session(); }
             }
 

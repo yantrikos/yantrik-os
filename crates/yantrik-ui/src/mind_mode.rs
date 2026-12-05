@@ -787,7 +787,7 @@ impl Modes {
         now: Instant,
         started_unix: u64,
     ) {
-        self.lapse(now);
+        if self.lapse(now) { crate::conversation_allow::clear(); }
         // Whatever the clock did a moment ago, the person is at the keyboard choosing a mode
         // right now and the menu in front of them says which. Announcing "the mind is back in
         // Ask mode" over the top of somebody who has just pressed Plan would be telling them

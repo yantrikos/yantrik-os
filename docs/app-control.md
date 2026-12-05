@@ -156,16 +156,27 @@ be caught.
 **One answer per conversation, in plain Bypass (#1521).** The scope is a conversation, named by the
 shell from what it can establish about the caller (`conversation_allow.rs`): the Lens chat with a mind
 is `<harness>:main@<scope id>` (the person's + changes it), another agent's own conversation is its
-agent id, and a gateway's token (`hermes:gateway`) is placed by the harness's open **turn**, which is
-also where its taint ends: the next turn starts clean. Between turns, and for a bridge with no token,
-the shell cannot place the call: the bridge keeps what it has read and no answer is offered. In plain
-`bypass`, a tainted *command* (`agent_run`, `terminal.run`, `send_input`, `agent_input`, anything
-declared open-ended) asks once; the card's "Allow for this session" is also the answer for the rest of
-that conversation, and later tainted commands there run unasked, each audited with its whole arguments.
-It ends with the conversation, when the mode leaves plain Bypass, or at a restart, and is kept nowhere
-on disk. Hand-offs, tainted new web addresses, always-asked actions and what cannot be undone ask every
+agent id, and a gateway's token (`hermes:gateway`) is placed by the harness's open **turn**. While
+that turn is the person's Lens chat it is the Lens conversation, `<harness>:main@<scope id>`, so what
+was read stays read from one turn to the next and only + clears it. A turn that does not come from the
+Lens is its own conversation, numbered by turns *started* (a message queued behind it does not end it),
+and the next such turn starts clean. Between turns, and for a bridge with no token, the shell cannot
+place the call: the bridge keeps what it has read and no answer is offered. In plain `bypass`, a
+tainted *command* (`agent_run`, `terminal.run`, `send_input`, `agent_input`, anything declared
+open-ended) asks once. Its card offers "Allow commands for the rest of this conversation", with the
+line "Commands it runs in this conversation won't ask again until Bypass ends. Commands can reach the
+internet."; every other card keeps "Allow <action> for this session". That press is the answer for the
+rest of that conversation, and later tainted commands there run unasked, each audited with its whole
+arguments. It ends with the conversation, when the mode leaves plain Bypass (including a lapse folded
+into the next choice of Bypass), when Private mode turns on, or at a restart, and is kept nowhere on
+disk. A repeat of a card never moves the conversation it was raised for. Hand-offs, tainted new web addresses, always-asked actions and what cannot be undone ask every
 time as before; `ask`, `auto` and full bypass are unchanged. The bridge reads the shell's word
 (`conversation_allowed` on `taint_scope`) per call and keeps no answer of its own.
+
+**Known limit (accepted 5 Dec 2026, #1521).** While a Lens turn of a Hermes mind is open, other work on
+the same gateway (a background job, a scheduled task, another chat surface) shares that turn's key, its
+answer and its reset. This holds in plain Bypass only, and every command is audited. A follow-up will
+give each Hermes session its own identity.
 
 Only the person's **+** in the Lens clears a scope, marks only add, an unreadable record is tainted,
 and no tool lets a mind clear its own taint. None of this is in the decision table

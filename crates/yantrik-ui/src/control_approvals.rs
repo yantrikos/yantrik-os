@@ -304,8 +304,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 )?;
 
                 // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
-                crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
                 if asked.fresh {
+                    crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
                     crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
                 }
 
@@ -1876,7 +1876,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         explained: explained.into(),
         // Less what the undo row already says (approval_wording::warning_beside).
         warning: warning.into(),
-        can_session: card.can_session,
+        can_session: card.can_session, conversation: crate::conversation_allow::offered(&card.id),
         open_ended,
         command,
         decision: match card.status {

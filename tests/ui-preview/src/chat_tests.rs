@@ -102,7 +102,7 @@ fn approval(decision: &str, record: &str, decided_at: &str) -> ApprovalRequest {
         purpose: "Move files or folders to another place.".into(),
         grade: "sensitive".into(),
         args: lines(&["from: ~/Pictures/2024", "to: ~/Pictures/By date"]),
-        can_session: true,
+        can_session: true, conversation: false,
         decision: decision.into(),
         record: record.into(),
         identity: "Caller process confirmed: node \u{b7} PID 4242 \u{b7} the attached mind pi".into(),

@@ -112,7 +112,7 @@ pub(crate) fn delete_card() -> ApprovalRequest {
         target: "".into(),
         explained: "".into(),
         warning: "".into(),
-        can_session: false,
+        can_session: false, conversation: false,
         decision: "".into(),
         record: "".into(),
         age_text: "Expires in 2 min, then declined".into(),

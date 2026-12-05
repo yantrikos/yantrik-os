@@ -597,7 +597,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         target: "".into(),
         explained: "".into(),
         warning: "".into(),
-        can_session: false,
+        can_session: false, conversation: false,
         decision: "".into(),
         record: "".into(),
         age_text: "Expires in 2 min, then declined".into(),
