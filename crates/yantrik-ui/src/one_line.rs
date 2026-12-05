@@ -244,7 +244,7 @@ mod tests {
                 action: None,
                 ask: None,
                 more: vec![],
-                harness: NoticeHarness { id: if notice_id.starts_with("mind") { "mind".into() } else { notice::OS_HARNESS.into() }, ..Default::default() },
+                harness: NoticeHarness { id: if notice_id == "ask-1" { "mind".into() } else { notice::OS_HARNESS.into() }, ..Default::default() },
                 granted: Attention::Interrupt,
                 grant_reason: GrantReason::Granted,
                 held_until: None,
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!((l.first.as_str(), l.second.as_str()), ("Board meeting is at 9,", "and I can get it ready."));
         let cal = card("c", "cal-brief:e1:20261204T0900", "Board meeting", "", Some(utc(9, 0)));
         assert_eq!(compose(&cal, 0, &tz).first, "Board meeting is at 9.");
-        let mut ask = card("a", "mind-1", "Pick a launch date", "", None);
+        let mut ask = card("a", "ask-1", "Pick a launch date", "", None);
         ask.sender = None;
         ask.notice.as_mut().unwrap().ask = Some(NoticeAction { label: "Ask".into(), kind: ActionKind::AskMind, reference: "x".into() });
         let l = compose(&ask, 0, &tz);
@@ -325,7 +325,7 @@ mod tests {
         let late = card("late", "cal-brief:a:20261204T1400", "Late", "", Some(utc(14, 0)));
         let soon = card("soon", "cal-brief:b:20261204T0900", "Soon", "", Some(utc(9, 0)));
         let tomorrow = card("tmrw", "cal-brief:c:20261205T0800", "Tomorrow", "", Some(utc(9, 0) + chrono::Duration::days(1)));
-        let newest = card("newest", "mind-9", "Newest", "", None);
+        let newest = card("newest", "ask-1", "Newest", "", None);
         let items = [late, soon, tomorrow, newest];
         assert_eq!(pick(items.iter(), now, &tz).unwrap().id, "soon");
         assert_eq!(pick(items[2..].iter(), now, &tz).unwrap().id, "newest");
