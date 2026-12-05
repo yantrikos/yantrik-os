@@ -13,6 +13,7 @@
 // holds the contrast. The words are made by plain code (crates/yantrik-ui/src/one_line.rs).
 import { Theme } from "theme.slint";
 import { YButton } from "y_button.slint";
+import { OneLineTokens } from "../../../yantrik-design-tokens/slint/one_line_tokens.slint";
 
 export global OneLineState {
     in property <string> id;
@@ -37,7 +38,7 @@ export component OneTrueLine inherits Rectangle {
     out property <length> block-height: buttons.y + 40px;
 
     property <length> clause-max: 640px;
-    property <length> leading: 46px;
+    property <length> leading: OneLineTokens.leading;
     property <length> sentence-x: 26px;
     property <bool> two-rows: OneLineState.second != "" && clause-1.preferred-width <= root.clause-max && clause-2.preferred-width <= root.clause-max;
     property <length> sentence-h: root.two-rows ? 2 * root.leading : wrapped.preferred-height;
@@ -50,7 +51,7 @@ export component OneTrueLine inherits Rectangle {
         y: -48px;
         width: 760px + root.sentence-x + 48px;
         height: root.block-height + 96px;
-        background: @linear-gradient(135deg, #0a0f148c 0%, #0a0f1457 55%, #0a0f1400 100%);
+        background: @linear-gradient(135deg, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 55%, OneLineTokens.scrim-end 100%);
     }
 
     clock-text := Text {
@@ -58,7 +59,7 @@ export component OneTrueLine inherits Rectangle {
         y: 12px;
         text: root.clock;
         font-family: Theme.font-display;
-        font-size: 44px;
+        font-size: Theme.fs-greeting;
         font-weight: 400;
         color: Theme.label-on-wallpaper;
     }
@@ -68,42 +69,42 @@ export component OneTrueLine inherits Rectangle {
         y: clock-text.y + 28px;
         text: root.date;
         font-family: Theme.font-ui;
-        font-size: 16px;
+        font-size: OneLineTokens.fs-line-sub;
         font-weight: 600;
         color: Theme.label-on-wallpaper;
     }
 
     // Measuring only: each clause on one row, never drawn.
-    clause-1 := Text { visible: false; text: OneLineState.first; font-family: Theme.font-display; font-size: 38px; font-weight: 600; }
+    clause-1 := Text { visible: false; text: OneLineState.first; font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; }
     wrapped := Text {
         visible: false; width: root.clause-max; wrap: word-wrap;
         text: OneLineState.second == "" ? OneLineState.first : OneLineState.first + " " + OneLineState.second;
-        font-family: Theme.font-display; font-size: 38px; font-weight: 600;
+        font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600;
     }
-    clause-2 := Text { visible: false; text: OneLineState.second; font-family: Theme.font-display; font-size: 38px; font-weight: 600; }
+    clause-2 := Text { visible: false; text: OneLineState.second; font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; }
 
     sentence := Rectangle {
         x: 0;
         y: clock-text.y + 52px + 48px;
         height: root.sentence-h;
         // Pi's words: 24 px left of the sentence.
-        Rectangle { x: -24px - 2px; width: 2px; height: parent.height; background: #E4B368; }
+        Rectangle { x: -24px - 2px; width: 2px; height: parent.height; background: OneLineTokens.pi-gold; }
         if root.two-rows : Text {
             y: 0; x: 0;
             text: OneLineState.first;
-            font-family: Theme.font-display; font-size: 38px; font-weight: 600; color: Theme.label-on-wallpaper;
+            font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; color: Theme.label-on-wallpaper;
         }
         if root.two-rows : Text {
             y: root.leading; x: 0;
             text: OneLineState.second;
-            font-family: Theme.font-display; font-size: 38px; font-weight: 600; color: Theme.label-on-wallpaper;
+            font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; color: Theme.label-on-wallpaper;
         }
         if !root.two-rows : Text {
             x: 0; y: 0;
             width: root.clause-max;
             text: OneLineState.second == "" ? OneLineState.first : OneLineState.first + " " + OneLineState.second;
             wrap: word-wrap;
-            font-family: Theme.font-display; font-size: 38px; font-weight: 600; color: Theme.label-on-wallpaper;
+            font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; color: Theme.label-on-wallpaper;
         }
     }
 
@@ -114,7 +115,7 @@ export component OneTrueLine inherits Rectangle {
         text: OneLineState.did;
         wrap: word-wrap;
         font-family: Theme.font-ui;
-        font-size: 16px;
+        font-size: OneLineTokens.fs-line-sub;
         color: Theme.label-on-wallpaper.with-alpha(0.85);
     }
 
