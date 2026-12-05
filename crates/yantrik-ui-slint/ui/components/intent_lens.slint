@@ -347,31 +347,25 @@ export component ApprovalCard inherits Rectangle {
 
         // ── Never taller than its host allows, and the buttons always inside it ──
         //
-        // Fourth review of #639: at 800×600 the largest card a request may make put its buttons
-        // under the window's edge — a card nobody can answer, held in front by card_watch until it
-        // expires. Whatever the size, Decline and Allow are pinned at the foot, and everything
-        // above them gets the room that is left (`above-room`).
+        // Fourth review of #639: at 800×600 the largest card put its buttons under the window's
+        // edge, a card nobody could answer. Decline and Allow are pinned at the foot, and
+        // everything above gets the room that is left (`above-room`).
         //
-        // Three cases. Everything fits: nothing scrolls and Allow is live at once. The pinned lines
-        // fit and the middle does not: the middle scrolls, as it always has, and Allow is live —
-        // every argument the grant binds is on screen. Even the pinned lines do not fit: all of it
-        // scrolls as one, and Allow stays disabled until that scroll has been to its end, so the
-        // person has had every argument in view before they can allow it (`allow-ready`). Decline
-        // is always live.
+        // Three cases. Everything fits: nothing scrolls, Allow is live at once. The pinned lines
+        // fit and the middle does not: the middle scrolls and Allow is live (every argument the
+        // grant binds is on screen). Even the pinned lines do not fit: all of it scrolls as one and
+        // Allow stays disabled until that scroll has reached its end (`allow-ready`). Decline is
+        // always live.
         property <length> above-room: max(0px, root.height-limit - decide.preferred-height
             - 2 * Theme.sp-2 - Theme.sp-2 - (root.data.open-ended ? root.cmd-height + Theme.sp-2 : 0px));
-        // Measured on the pinned lines alone — the middle is what yields — so whether the card
-        // overflows never depends on how tall the middle is drawn.
+        // Measured on the pinned lines alone (the middle yields), not on how tall the middle is drawn.
         property <bool> overflowing: pinned-floor.preferred-height + changes.preferred-height
             + 2 * Theme.sp-2 > self.above-room + 0.5px;
-        // What the gate checks, and all it checks: that the section above the buttons has been at
-        // its end at least once for this request id. A fling or a dragged scrollbar reaches the
-        // end as surely as reading does; it proves every line was put in view, not that it was
-        // read. And only a click on this card's own Allow reaches `allow()`, the one path to
-        // `approval-allow` / `on_approval_allow` in the shell: nothing else on the card, and
-        // nothing a caller sends, can press it.
-        // A command's own box holds Allow until its whole command has been in view, whether or
-        // not Details is open: the box is pinned, and reports for itself (`CommandBox`).
+        // What the gate checks, and all it checks: the section above the buttons has been at its end
+        // at least once for this request id (a fling reaches it as surely as reading: every line was
+        // put in view, not read). Only a click on this card's own Allow reaches `allow()`, the one
+        // path to `on_approval_allow` in the shell: nothing a caller sends can press it.
+        // A command's own box holds Allow until its whole command has been in view (`CommandBox`).
         property <bool> allow-ready: (!self.overflowing || root.read-id == root.data.id)
             && (!root.data.open-ended || root.cmd-ready-id == root.data.id);
         // A new request in this card starts at its top, however far the last one was scrolled.
@@ -893,16 +887,13 @@ export component ApprovalCard inherits Rectangle {
                 spacing: Theme.sp-2;
 
             // Decline first, outlined; then the affirmative (sign-off item 1). For what cannot be
-            // undone, or is graded dangerous, it is the kit's filled red with the red's own ink,
-            // and it says the action — "Delete event" — in words taken from the app's published
-            // action, never from the caller's purpose (approval_wording::confirm_label). For
-            // anything else it is "Allow once" on the neutral primary fill. The look says which
-            // button is the action, and never chooses for the person.
+            // undone, or is graded dangerous, it is the kit's filled red with the red's own ink and
+            // says the action in words from the app's published action, never the caller's purpose
+            // (approval_wording::confirm_label); else "Allow once" on the neutral primary fill.
             //
-            // Both are `pointer-only`: neither takes keyboard focus, so nothing is focused when
-            // the card appears, Tab cannot land on them and Enter or Space can never press
-            // either. A click is the only way to answer. The press guard in card_watch.rs and
-            // the tests in control_approvals.rs still apply to what the click does.
+            // Both are `pointer-only`: neither takes keyboard focus, so Tab cannot land on them and
+            // Enter or Space can never press either. A click is the only way to answer. The press
+            // guard in card_watch.rs and the tests in control_approvals.rs still apply.
             if root.data.can-session && root.data.open-ended : SessionAllowRow {
                 app: root.data.app; action: root.data.action; ready: card.allow-ready; prominent: true; conversation: root.data.conversation;
                 pressed => { root.allow-session(); }
@@ -931,6 +922,15 @@ export component ApprovalCard inherits Rectangle {
                     horizontal-stretch: 1;
                     clicked => { root.allow(); }
                 }
+            }
+
+            // What the conversation button grants, UNDER the buttons, wrapped and never elided (#1522, B).
+            if root.data.can-session && root.data.open-ended && root.data.conversation : Text {
+                text: "Commands it runs in this conversation won't ask again until Bypass ends. Commands can reach the internet.";
+                color: Theme.text-dim;
+                font-size: Theme.fs-micro;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
 
             if root.data.can-session && !root.data.open-ended : SessionAllowRow {

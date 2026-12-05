@@ -787,11 +787,11 @@ impl Modes {
         now: Instant,
         started_unix: u64,
     ) {
-        if self.lapse(now) { crate::conversation_allow::clear(); }
-        // Whatever the clock did a moment ago, the person is at the keyboard choosing a mode
-        // right now and the menu in front of them says which. Announcing "the mind is back in
-        // Ask mode" over the top of somebody who has just pressed Plan would be telling them
-        // something that is no longer true.
+        if self.lapse(now) {
+            crate::conversation_allow::clear();
+        }
+        // The person is at the keyboard choosing a mode right now: announcing "the mind is back in
+        // Ask mode" over somebody who has just pressed Plan would tell them something no longer true.
         self.lapsed = None;
         // Down is down: the standing answers given at a looser mode go with it. Up keeps them —
         // a person loosening the mode has not taken anything back.

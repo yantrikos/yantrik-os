@@ -1666,7 +1666,7 @@ def taint_off_declared(environ=None, marker=TAINT_MARKER, root=0, uid_map=UID_MA
 
 TAINT_OFF = taint_off_declared()
 # The desktop's id for the conversation `_SAW_PRIVATE` belongs to; None until it has said.
-_SCOPE = {"id": None}
+_SCOPE = {"id": None, "kind": None}
 # Calls run on threads of their own, so the scope and what it read change together or not at all.
 _SCOPE_LOCK = threading.Lock()
 # Reads the desktop has not yet said it holds (a mark that failed or is on its way). Kept through
@@ -1743,7 +1743,21 @@ def adopt_scope(result, marked=None):
             return
         if marked is not None and marked in read and marked in _UNMARKED:
             _UNMARKED.remove(marked)
-        if _SCOPE["id"] is not None and scope != _SCOPE["id"] and begun == "person":
+        kind = result.get("kind") if result.get("kind") in ("lens", "turn") else None
+        if (_SCOPE["id"] is not None and scope != _SCOPE["id"] and kind is not None
+                and _SCOPE["kind"] is not None and kind != _SCOPE["kind"]):
+            # Inside one chat, the desktop moved this bridge between the Lens conversation and a
+            # turn of its own (a gateway's turn that is not the Lens's, or the reverse): not the
+            # person's +. What the desktop holds for the scope entered is what is read there; the
+            # Lens scope is never left for good, so the way back to it still works. A turn's scope
+            # is single-use, so its id is.
+            if _SCOPE["kind"] == "turn":
+                _LEFT.add(_SCOPE["id"])
+            _SAW_PRIVATE[:] = list(read) + [r for r in dict.fromkeys(_UNMARKED) if r not in read]
+            _VISITED.clear()
+            _SCOPE["id"], _SCOPE["kind"] = scope, kind
+            mine = []
+        elif _SCOPE["id"] is not None and scope != _SCOPE["id"] and begun == "person":
             # The person pressed + in the Lens: a conversation that has read nothing yet — or
             # only what the desktop holds for it, if another bridge has already read into it.
             # A read the desktop never confirmed (its mark failed or has not been answered yet)
@@ -1753,7 +1767,7 @@ def adopt_scope(result, marked=None):
             mine = [r for r in dict.fromkeys(_UNMARKED) if r not in read]
             _SAW_PRIVATE[:] = list(read) + mine
             _VISITED.clear()
-            _SCOPE["id"] = scope
+            _SCOPE["id"], _SCOPE["kind"] = scope, kind
         else:
             # The same conversation, a first answer, or a change the person did not make (a record
             # that went missing): what the desktop holds is added, and what only this bridge holds
@@ -1762,7 +1776,7 @@ def adopt_scope(result, marked=None):
                 _LEFT.add(_SCOPE["id"])
             mine = [r for r in dict.fromkeys(_SAW_PRIVATE) if r not in read]
             _SAW_PRIVATE.extend([r for r in dict.fromkeys(read) if r not in _SAW_PRIVATE])
-            _SCOPE["id"] = scope
+            _SCOPE["id"], _SCOPE["kind"] = scope, kind
     for r in mine:
         again, _ = shell_call("taint_mark", {"read": r}, timeout=SCOPE_CALL_TIMEOUT)
         confirmed = _scope_answer(again)

@@ -70,6 +70,7 @@ class FakeShell:
 
     def scope(self, key):
         return {"follows": True, "scope": ("%032x" % abs(hash(key)))[:32], "begun": "person",
+                "kind": "turn" if "@turn-" in key else "lens",
                 "read": list(self.reads[key]),
                 "conversation_allowed": self.mode == "bypass" and key in self.answered}
 
@@ -110,6 +111,7 @@ def fresh_bridge():
         mcp._UNMARKED[:] = []
         mcp._LEFT.clear()
         mcp._SCOPE["id"] = None
+        mcp._SCOPE["kind"] = None
         mcp._LENS["follows"] = None
     mcp._VISITED.clear()
 
@@ -216,6 +218,28 @@ check("vectors: a tainted new_agent asks both before and after", expect("bypass"
 check("vectors: ask and auto ignore the answer", all(expect(m, a, True) == expect(m, a, False) for m in ("ask", "auto") for a in ("agent_run", "new_agent")))
 check("vectors: so do plan and full bypass", all(expect(m, a, True) == expect(m, a, False) for m in ("plan", "bypass_all") for a in ("agent_run", "new_agent")))
 check("vectors: every cell is there", len(rows) == 5 * 4 * 2 * 2, len(rows))
+
+# ── Finding A (#1522): moving between the Lens conversation and a turn of its own is not a + ──
+fresh_bridge()
+sh = FakeShell("bypass").talk("hermes:main@lens1")
+read_private(sh)
+check("the Lens conversation read something", mcp._SAW_PRIVATE == ["os_describe"], mcp._SAW_PRIVATE)
+lens_id = mcp._SCOPE["id"]
+sh.talk("hermes:gateway@turn-5-1")
+mcp.sync_scope.__globals__["shell_call"], _was = sh.call, mcp.shell_call
+try:
+    mcp.sync_scope()
+    check("a turn that is not the Lens's starts with nothing read", mcp._SAW_PRIVATE == [], mcp._SAW_PRIVATE)
+    check("the Lens scope is not left for good", lens_id not in mcp._LEFT, mcp._LEFT)
+    sh.talk("hermes:main@lens1")
+    mcp.sync_scope()
+    check("back in the Lens conversation, what it read is read again", mcp._SAW_PRIVATE == ["os_describe"], mcp._SAW_PRIVATE)
+    check("and the bridge follows the Lens scope again", mcp._SCOPE["id"] == lens_id, mcp._SCOPE)
+    sh.talk("hermes:main@lens2")
+    mcp.sync_scope()
+    check("the person's + (Lens to Lens) still clears", mcp._SAW_PRIVATE == [] and lens_id in mcp._LEFT, (mcp._SAW_PRIVATE, mcp._LEFT))
+finally:
+    mcp.shell_call = _was
 
 # ── The shell is the one that says ───────────────────────────────────────────────────────────
 src = open(os.path.join(HERE, "yos-mcp")).read()

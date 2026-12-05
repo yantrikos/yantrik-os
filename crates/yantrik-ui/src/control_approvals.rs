@@ -1478,9 +1478,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             return;
         }
         let card = approvals::card(&id);
-        // The press can only come from a card that offered the rule, but the press and the paint
-        // are not the same moment. A card that offers no standing yes (an explained one, #137)
-        // gets the one action the person said yes to and no rule, whatever button reached here.
+        // Press and paint are not one moment: a card with no standing yes (explained, #137) gets one action, no rule.
         if card.as_ref().is_some_and(|card| !card.can_session) {
             match approvals::grant(&id) {
                 Ok(()) => tracing::info!(request = %id, "allowed once: this card offers no session rule"),
@@ -1491,10 +1489,11 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             }
             return;
         }
-        match approvals::grant_for_session(&id) {
+        // On a conversation card the press is that answer ONLY, no session rule (#1522, B): the rule covers every mind.
+        let conversation = match approvals::grant_for_session(&id) {
             Ok(()) => {
                 tracing::info!(request = %id, "a person allowed one action for this session");
-                crate::conversation_allow::answered(&id);
+                crate::conversation_allow::answered(&id)
             }
             Err(e) => {
                 tracing::info!(request = %id, reason = %e, "Allow for this session did not apply");
@@ -1503,9 +1502,9 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
                 }
                 return;
             }
-        }
+        };
         // Never for one of the four questions (#1313, M1): a rule would answer every later plan unasked.
-        if let Some(card) = card.filter(|c| !crate::approval_whole::is_question(&c.app, &c.action)) {
+        if let Some(card) = card.filter(|c| !conversation && !crate::approval_whole::is_question(&c.app, &c.action)) {
             if let Err(e) =
                 // `said`, not `purpose`: the app's own sentence, whole, which the caller cannot
                 // leave out and the card's bound cannot cut (#504).
@@ -1818,7 +1817,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         what: changes.what.into(),
         exactly: changes.exactly.into(),
         undo: changes.undo.into(),
-        id: card.id.into(),
+        id: card.id.clone().into(),
         // Which of the person's agents asked — from its token, never its words — so the card
         // names it wherever it is drawn (design decision 4). Empty for a caller that is no agent.
         agent: card.verified.agent.clone().into(),
@@ -1876,7 +1875,8 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         explained: explained.into(),
         // Less what the undo row already says (approval_wording::warning_beside).
         warning: warning.into(),
-        can_session: card.can_session, conversation: crate::conversation_allow::offered(&card.id),
+        can_session: card.can_session,
+        conversation: crate::conversation_allow::offered(&card.id),
         open_ended,
         command,
         decision: match card.status {

@@ -16,18 +16,23 @@
 //!   surface, which does not begin a scope, does not.
 //! - **A conversation of its own** (`<harness>:<c-id>`: `new_agent`, a second Pi conversation): the
 //!   agent id itself, which lives as long as that conversation.
-//! - **A gateway's own token** (`hermes:gateway`): one bridge serves every turn of the mind. While a
-//!   turn from the Lens chat is open (the host has one in flight, and the agents store's open turn
-//!   on `<harness>:main` is the person's chat), the call is the Lens conversation: the same key as
-//!   `main`, `<harness>:main@<taint scope id>`, which only the person's + changes, so what the chat
-//!   read stays read from one turn to the next. A turn that does not come from the Lens (a
-//!   scheduled desk turn, a phone) is its own conversation, `<harness>:gateway@turn-<attach>-<n>`,
-//!   where `n` counts turns STARTED (turns sent less those still waiting), never the queued count,
-//!   so a message queued behind a turn does not end it. That turn is where its taint scope ends
-//!   ([`turn_scope`]). Between turns (a scheduled job, a background task) the shell cannot place the
-//!   call: no key, no answer to keep, and the bridge keeps whatever it has read (fail closed).
-//!   Known limit, accepted for now (#1521): while a Lens turn is open, other work on the same
-//!   gateway shares its key, its answer and its reset, in plain Bypass only, all audited.
+//! - **A gateway's own token** (`hermes:gateway`): one bridge serves every turn of the mind. While
+//!   the host's turn in flight came from the Lens (`AgentEntry::origin`, the in-flight assignment's
+//!   channel `lens`, known the moment the harness takes the turn, never the agents store's open turn,
+//!   which a queued follow-up gets only with its first chunk), the call is the Lens conversation: the
+//!   same key as `main`, `<harness>:main@<taint scope id>`, which only the person's + changes, so
+//!   what the chat read stays read from one turn to the next. A turn that does not come from the Lens
+//!   (a scheduled desk turn, a phone) is its own conversation, `<harness>:gateway@turn-<attach>-<n>`,
+//!   where `n` counts turns STARTED (turns sent less those still waiting), never the queued count, so
+//!   a message queued behind a turn does not end it. That turn is where its taint scope ends
+//!   ([`turn_scope`]). The shell tells the bridge which it is (`kind`: `lens` or `turn`), so that
+//!   moving between them inside one chat is not taken for the person's + (which is the only thing
+//!   that clears the Lens scope for good). Between turns (a scheduled job, a background task) the
+//!   shell cannot place the call: no key, no answer to keep, and the bridge keeps whatever it has
+//!   read (fail closed).
+//!   Known limit, accepted by the owner (#1521, 5 Dec 2026): while in plain Bypass, other work on
+//!   the same Hermes gateway shares the Lens conversation's answer, given in any earlier turn, until
+//!   + or Bypass ends. All of it is audited.
 //! - **A bridge with no token**: unplaced. No key, so the card offers no conversation answer there.
 //!
 //! # The answer
@@ -83,16 +88,21 @@ pub fn key_for(
     }
 }
 
-/// The gateway harness's turn in flight, as the host counts it: its `main` agent has one open.
-/// `None` between turns, and when the host is not running.
+/// The gateway harness's turn in flight, as the host counts it. `None` between turns, and when
+/// the host is not running.
 fn active_turn(harness: &str) -> Option<String> {
+    let rows = crate::wire::harness::host()?.agents();
+    active_turn_in(harness, &rows, || taint_scope::current(harness).id)
+}
+
+/// [`active_turn`] from the host's rows. A turn is the Lens chat's when the HOST says it came from
+/// the Lens: the in-flight assignment's origin, known the moment the harness takes the turn. Never
+/// the agents store's open turn, which a queued follow-up gets only with its first chunk (#1522, A).
+pub fn active_turn_in(harness: &str, rows: &[yantrik_harness::AgentEntry], lens_scope: impl FnOnce() -> String) -> Option<String> {
     let main = format!("{harness}:main");
-    let agent = crate::wire::harness::host()?.agents().into_iter().find(|a| a.id.0 == main)?;
-    let id = crate::agents::AgentId::new(harness, crate::agents::AgentId::MAIN);
-    let lens = crate::agents::store()
-        .read(|s| s.agent(&id).and_then(|a| a.open_turn()).is_some_and(|t| t.origin == crate::agents::model::TurnOrigin::Chat))
-        .then(|| taint_scope::current(harness).id);
-    turn_key(harness, &agent.state, agent.started, agent.turns, agent.queued, lens)
+    let a = rows.iter().find(|a| a.id.0 == main)?;
+    let lens = a.origin.as_ref().is_some_and(|o| o.channel == "lens").then(lens_scope);
+    turn_key(harness, &a.state, a.started, a.turns, a.queued, lens)
 }
 
 /// The turn's key, from the host's row. Only a turn that is open counts: one still waiting for its
@@ -201,16 +211,21 @@ fn note_pending(id: &str, key: String) {
 
 /// The person pressed "Allow for this session" on card `id`. **UI only**: called from that
 /// callback and nowhere else; a test reads the source to keep it so.
-pub fn answered(id: &str) {
-    answered_in(crate::mind_mode::current(), id);
+///
+/// Returns whether the card offered the conversation's answer. If so the press is that answer and
+/// nothing more: the caller makes no session rule for it (#1522, B), which would cover every mind
+/// and outlast Bypass, neither of which the card says. That holds if the mode left Bypass between
+/// paint and press: then the press answers nothing, and grants the one action.
+pub fn answered(id: &str) -> bool {
+    answered_in(crate::mind_mode::current(), id)
 }
 
-fn answered_in(mode: Mode, id: &str) {
+fn answered_in(mode: Mode, id: &str) -> bool {
     let mut s = state();
-    let Some(at) = s.pending.iter().position(|(i, _)| i == id) else { return };
+    let Some(at) = s.pending.iter().position(|(i, _)| i == id) else { return false };
     let (_, key) = s.pending.remove(at).expect("position was just found");
     if mode != Mode::Bypass {
-        return;
+        return true;
     }
     if !s.allowed.contains(&key) {
         s.allowed.push_back(key.clone());
@@ -219,6 +234,7 @@ fn answered_in(mode: Mode, id: &str) {
         }
     }
     tracing::info!(conversation = %key, "a person allowed the rest of this conversation's tainted commands");
+    true
 }
 
 /// Called wherever the mode is settled (`mind_mode::audit_cleared`, after every set, lowering and
@@ -268,10 +284,14 @@ fn turn_with(key: &str, what: Option<&str>) -> Scope {
 
 /// The shell's own record, for a gateway caller in a turn: has this turn read private state?
 pub fn caller_turn_has_read_private() -> bool {
-    let Some(key) = caller_key() else { return false };
-    match lens_harness(&key) {
+    caller_key().is_some_and(|key| key_has_read(&key))
+}
+
+/// Has the conversation named by `key` read private state, by its own record?
+pub fn key_has_read(key: &str) -> bool {
+    match lens_harness(key) {
         Some(harness) => !taint_scope::current(harness).read.is_empty(),
-        None => key.contains(":gateway@turn-") && !turn_scope(&key).read.is_empty(),
+        None => key.contains(":gateway@turn-") && !turn_scope(key).read.is_empty(),
     }
 }
 
@@ -289,31 +309,26 @@ pub fn own_answer(why: &str, mark: Option<&str>) -> serde_json::Value {
         return serde_json::json!({ "follows": false, "said": why, "conversation_allowed": allowed });
     }
     match caller_key() {
-        // A turn from the Lens chat is the chat's conversation: it follows the Lens's scope, which
-        // only the person's + changes, so the reads of one turn are still read in the next.
-        Some(key) if lens_harness(&key).is_some() => {
-            let harness = agent.harness();
-            let scope = match mark {
-                Some(read) => taint_scope::mark(harness, read),
-                None => taint_scope::current(harness),
-            };
-            serde_json::json!({
-                "follows": true, "harness": harness, "scope": scope.id, "begun": scope.begun.as_str(),
-                "read": scope.read, "conversation_allowed": allowed,
-            })
-        }
-        Some(key) => {
-            let scope = match mark {
-                Some(read) => turn_mark(&key, read),
-                None => turn_scope(&key),
-            };
-            serde_json::json!({
-                "follows": true, "harness": agent.harness(), "scope": scope.id, "begun": scope.begun.as_str(),
-                "read": scope.read, "conversation_allowed": allowed,
-            })
-        }
+        Some(key) => followed(agent.harness(), &key, mark, allowed),
         None => serde_json::json!({ "follows": "unclear", "said": BETWEEN_TURNS, "conversation_allowed": false }),
     }
+}
+
+/// A gateway call placed in `key`. A turn of the Lens chat follows the Lens's scope, which only the
+/// person's + changes, so one turn's reads are still read in the next (`kind: lens`); any other
+/// turn follows its own (`kind: turn`). `kind` lets the bridge tell moving between the two inside
+/// one chat from the person's +, which is the only thing that clears the Lens scope for good.
+pub fn followed(harness: &str, key: &str, mark: Option<&str>, allowed: bool) -> serde_json::Value {
+    let (scope, kind) = match (lens_harness(key).is_some(), mark) {
+        (true, Some(read)) => (taint_scope::mark(harness, read), "lens"),
+        (true, None) => (taint_scope::current(harness), "lens"),
+        (false, Some(read)) => (turn_mark(key, read), "turn"),
+        (false, None) => (turn_scope(key), "turn"),
+    };
+    serde_json::json!({
+        "follows": true, "harness": harness, "scope": scope.id, "begun": scope.begun.as_str(),
+        "read": scope.read, "conversation_allowed": allowed, "kind": kind,
+    })
 }
 
 const BETWEEN_TURNS: &str = "No turn of this mind is open, so the desktop cannot say which conversation this call belongs to: a scheduled job, a background task or another chat. Whatever this bridge has read it keeps.";
@@ -365,32 +380,6 @@ mod tests {
             assert_eq!(turn_key("hermes", &idle, started, 3, 0, None), None, "{idle:?}: no turn is open");
         }
         assert_eq!(key_for("hermes", "gateway", || unreachable!(), || None), None, "between turns the shell cannot place it");
-    }
-
-    /// Finding 1 (#1522): a Lens chat of a gateway mind is ONE conversation across its turns, the
-    /// Lens's own scope, which only the person's + changes. Hand-offs and new addresses are asked
-    /// from the taint, so the taint must still be there in turn N+1 (the decision-table rows in
-    /// `taint_ask` and the vectors say those ask once it is).
-    #[test]
-    fn a_lens_chat_of_a_gateway_keeps_one_conversation_across_its_turns() {
-        let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let lens = || Some("scope-aa".to_string());
-        let turn_n = turn_key("hermes", &AgentState::Thinking, started, 3, 0, lens());
-        let turn_n1 = turn_key("hermes", &AgentState::Thinking, started, 4, 0, lens());
-        assert_eq!(turn_n.as_deref(), Some("hermes:main@scope-aa"), "the chat's own key, as `main` has it");
-        assert_eq!(turn_n, turn_n1, "the next turn of the same chat is the same conversation");
-        assert_eq!(turn_n, key_for("hermes", "main", || "scope-aa".into(), || None), "the same key the shell gives the mind's `main`");
-        let after_plus = turn_key("hermes", &AgentState::Thinking, started, 5, 0, Some("scope-bb".into()));
-        assert_ne!(turn_n, after_plus, "the person's + is the one thing that starts it again");
-        assert_eq!(lens_harness(turn_n.as_deref().unwrap()), Some("hermes"));
-        assert_eq!(lens_harness("hermes:gateway@turn-1-1"), None, "a turn that is not the Lens's has its own scope");
-        // What the chat read is held by the Lens's scope, so turn N+1 sees it; a hand-off is then
-        // a tainted one, which `taint_ask` keeps asked in every mode, answer or none.
-        taint_scope::mark("gwtest-lens", "os_describe");
-        assert!(!taint_scope::current("gwtest-lens").read.is_empty(), "turn N+1 reads what turn N read");
-        for hand_off in [("shell", "new_agent"), ("shell", "send_to_agent"), ("shell", "send_message"), ("browser", "go")] {
-            assert!(card_key(Mode::Bypass, true, hand_off.0, hand_off.1, "", false).is_none(), "{hand_off:?} still asks after the answer");
-        }
     }
 
     /// Finding 2: the key counts turns started, so a message queued during a turn is not a new one.
@@ -489,7 +478,7 @@ mod tests {
         assert!(!offered("req-w1"), "and once answered it offers nothing more");
         clear();
         let row = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui/components/session_allow_row.slint")).unwrap();
-        assert!(row.contains(BUTTON) && row.contains(COVERS), "the row draws the words this module names");
+        assert!(row.contains(BUTTON) && !row.contains(COVERS), "the row draws the button; the card draws the sentence under its buttons");
         assert!(row.contains("root.conversation ?"), "and only when the card says so");
         assert!(row.contains(" for this session\""), "the old wording stays for every other card");
         assert!(BUTTON.starts_with("Allow commands for the rest of this conversation"));
@@ -520,7 +509,7 @@ mod tests {
         let _g = serial();
         let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mind_mode.rs")).unwrap();
         let body = src.split("pub(crate) fn person_set_mode(").nth(1).unwrap().split("self.lapsed = None;").next().unwrap();
-        assert!(body.contains("if self.lapse(now) { crate::conversation_allow::clear(); }"), "the fold clears");
+        assert!(body.split_whitespace().collect::<String>().contains("ifself.lapse(now){crate::conversation_allow::clear();}"), "the fold clears");
         clear();
         let mut modes = crate::mind_mode::Modes::default();
         let t0 = std::time::Instant::now();
@@ -568,3 +557,7 @@ mod tests {
         assert_eq!(callers, vec!["control_approvals.rs"], "the card's press, and nothing on the control surface");
     }
 }
+
+#[cfg(test)]
+#[path = "conversation_allow_gateway_tests.rs"]
+mod gateway_tests;

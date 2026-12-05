@@ -66,8 +66,10 @@ export component SessionAllowRow inherits VerticalLayout {
             overflow: elide;
         }
     }
-    Text {
-        text: root.conversation ? "Commands it runs in this conversation won't ask again until Bypass ends. Commands can reach the internet." : "covers every mind and caller, until restart or the mode is lowered to ask or plan";
+    // The conversation card's sentence is not here: the card draws it UNDER its buttons, wrapped
+    // (`intent_lens.slint`, `conversation_allow::COVERS`).
+    if !root.conversation : Text {
+        text: "covers every mind and caller, until restart or the mode is lowered to ask or plan";
         color: Theme.text-dim;
         font-size: Theme.fs-micro;
         horizontal-alignment: center;
