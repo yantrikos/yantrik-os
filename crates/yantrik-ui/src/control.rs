@@ -486,7 +486,7 @@ pub fn publish(
     let refresh_catalogue = ctx.installed_apps.clone();
     // `start_app`: an app of the framework started on demand with no window, for an agent.
     let (start_app, start_app_handler) = crate::wire::app_service::action(ctx.installed_apps.clone());
-    // `revert_provider` and `choose_model`: a harness's settings put back, and its model chosen.
+    // `revert_provider` and `set_harness_llm`: a harness's settings put back, and its model chosen.
     let (revert_provider, revert_provider_handler) = crate::control_harness_model::revert_provider();
     let (choose_model, choose_model_handler) = crate::control_harness_model::choose_model();
     let describe = {

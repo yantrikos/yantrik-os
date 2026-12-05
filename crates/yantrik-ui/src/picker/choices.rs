@@ -29,7 +29,7 @@ pub struct MindChoice {
 pub struct Choices {
     /// The one model picked, `<account>/<model>`, or "" for none yet.
     pub model: String,
-    /// By harness id. A mind's own `model` here (`choose_model`) is kept when the model is next
+    /// By harness id. A mind's own `model` here (`set_harness_llm`) is kept when the model is next
     /// picked for every mind: that pick moves only the minds that were never given their own.
     pub minds: BTreeMap<String, MindChoice>,
     /// Newest first.
@@ -45,17 +45,21 @@ impl Choices {
         c
     }
 
-    /// Every mind without a model of its own answers with `model` from now on (picked in the picker
-    /// while `_mind` was showing); a mind given its own keeps it. It goes to the front of the
-    /// recent list.
-    pub fn pick_model(&mut self, _mind: &str, model: &str) {
+    /// Every mind without a model of its own answers with `model` from now on. Picked while `mind`
+    /// was showing, that mind's own model is replaced too (the person's pick wins over an agent's
+    /// earlier one); "" is for every mind at once, and leaves every mind's own model alone. It goes
+    /// to the front of the recent list.
+    pub fn pick_model(&mut self, mind: &str, model: &str) {
+        if let Some(c) = self.minds.get_mut(mind) {
+            c.model.clear();
+        }
         self.model = model.to_string();
         self.recent.retain(|m| m != model);
         self.recent.insert(0, model.to_string());
         self.recent.truncate(RECENT * 2);
     }
 
-    /// `mind` alone answers with `model` from now on (`choose_model`): its own pick, kept in
+    /// `mind` alone answers with `model` from now on (`set_harness_llm`): its own pick, kept in
     /// `picker.json` beside the one every mind follows, which it leaves as it was. "" puts the mind
     /// back on the one pick. It goes to the front of the recent list when it is a model.
     pub fn pick_model_for(&mut self, mind: &str, model: &str) {
@@ -106,6 +110,20 @@ mod tests {
         assert_eq!(c.of("hermes").model, "old/m", "a mind given its own model keeps it");
         assert_eq!(c.of("hermes").effort, "high", "effort stays each mind's own");
         assert_eq!(c.recent[0], "groq/gpt-oss-120b");
+    }
+
+    #[test]
+    fn the_pick_for_the_mind_on_screen_replaces_its_own_model_and_a_pick_for_all_keeps_it() {
+        let mut c = Choices::default();
+        c.pick_model_for("hermes", "aig/qwen3.8:27b");
+        c.pick_model_for("pi", "old/m");
+        c.pick_model("hermes", "groq/gpt-oss-120b");
+        assert_eq!(c.of("hermes").model, "groq/gpt-oss-120b", "the person's pick wins over the mind's own");
+        assert_eq!(c.of("pi").model, "old/m", "another mind's own model stays");
+        c.pick_model_for("hermes", "aig/qwen3.8:27b");
+        c.pick_model("", "free/x");
+        assert_eq!(c.of("hermes").model, "aig/qwen3.8:27b", "a pick for every mind keeps per-mind choices");
+        assert_eq!(c.of("pi").model, "old/m");
     }
 
     #[test]

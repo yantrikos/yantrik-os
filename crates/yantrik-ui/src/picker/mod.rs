@@ -97,7 +97,7 @@ pub fn pick_for_every_mind(model: &str) -> Result<(), String> {
 }
 
 /// Pick `model` (`<account>/<model>`) for `mind` alone, kept across restarts: the one place a
-/// mind's own model is chosen, for the panel and for the `choose_model` action. `describe shell` and
+/// mind's own model is chosen, for the panel and for the `set_harness_llm` action. `describe shell` and
 /// the panel both read it back through `answering`, so they say the same model.
 pub fn pick_for_mind(mind: &str, model: &str) -> Result<(), String> {
     let mut c = lock(&CHOICES);
@@ -146,7 +146,7 @@ fn minds_seen() -> Vec<MindSeen> {
     out
 }
 
-/// `id` as the menu sees it (`choose_model` applies the picker's own rule to it).
+/// `id` as the menu sees it (`set_harness_llm` applies the picker's own rule to it).
 pub fn mind_seen(id: &str) -> Option<MindSeen> {
     minds_seen().into_iter().find(|m| m.id == id)
 }

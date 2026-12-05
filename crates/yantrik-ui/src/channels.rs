@@ -57,7 +57,7 @@ const NEVER_FROM_A_PHONE: &[(&str, &str)] = &[
     ("shell", "new_agent"),
     ("shell", "send_to_agent"),
     // Where a mind's words (and key) go: never on a code the provider itself may be able to read.
-    ("shell", "assign_provider"), ("shell", "revert_provider"), ("shell", "choose_model"),
+    ("shell", "assign_provider"), ("shell", "revert_provider"), ("shell", "set_harness_llm"),
 ];
 
 fn never_from_a_phone(app: &str, action: &str) -> bool {

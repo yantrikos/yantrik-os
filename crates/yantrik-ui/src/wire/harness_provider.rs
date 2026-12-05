@@ -62,6 +62,8 @@ impl Start {
 pub(crate) enum Unpicked {
     /// Nothing to pick from, or nothing it may use: the sentence says what to do.
     Nothing(String),
+    /// Every model that could answer is too small for this harness's first request: the sentence.
+    TooSmall(String),
     /// The pick is offered by no account any more, and there is no default pick to use instead.
     Gone { asked: String },
 }
@@ -70,7 +72,7 @@ impl Unpicked {
     /// The sentence for the person, who is told which mind it is about.
     pub(crate) fn words(&self, harness: &str) -> String {
         match self {
-            Unpicked::Nothing(why) => why.clone(),
+            Unpicked::Nothing(why) | Unpicked::TooSmall(why) => why.clone(),
             Unpicked::Gone { asked } => crate::answering::gone_words(&crate::answering::mind_name(harness), asked, None),
         }
     }
@@ -78,7 +80,8 @@ impl Unpicked {
 
 /// What `"model": "picked"` means for `harness` now. A pick no account offers falls to the default
 /// pick (the one every mind follows) and never to "the first model that works"; with no default
-/// either it stops ([`Unpicked::Gone`]).
+/// either it stops ([`Unpicked::Gone`]). The one exception is a pick too small for the harness: it
+/// falls to the first model that fits, and says so ([`Start::TooSmall`]).
 pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
     let catalogue = crate::ai_accounts::catalogue();
     if catalogue.models().next().is_none() {
@@ -93,14 +96,15 @@ pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
     // The sentence when a model's provider takes fewer tokens a request than this harness sends first:
     // its first request would fail with a 413 and the harness would reset its session.
     let small = |m: &str| room_of(m).filter(|r| crate::harness_request::too_small(need, r)).map(|r| crate::harness_request::too_small_words(&name, need, &r));
-    // The first model that may hear the harness's words and takes its first request. Err: every model
+    // The first model that may hear the harness's words (on this computer only, in private mode) and takes its first request. Err: every model
     // it may use is too small (the sentence says so), or none may be used at all (`None`).
     let first_usable = || {
         let allowed = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
+        let private = crate::private_mode::is_on();
         let mut skipped = false;
         let found = catalogue.models().find(|m| {
             accounts.iter().any(|a| {
-                let usable = a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off;
+                let usable = a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off && (a.local || !private);
                 let fits = !usable || !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model));
                 skipped |= usable && !fits;
                 usable && fits
@@ -125,22 +129,23 @@ fn choose(
     let Some(asked) = asked else {
         // Nothing was picked, so nothing is being swapped: the first model it may use answers.
         return first_usable().map(Start::Picked).map_err(|fits_none| {
-            Unpicked::Nothing(fits_none.unwrap_or_else(|| {
-                format!("{harness} remembers things about you, and no account may hear them yet. Set up a private lane, or allow sharing in AI & Intelligence → AI accounts, then try again.")
-            }))
+            match fits_none {
+                Some(words) => Unpicked::TooSmall(words),
+                None => Unpicked::Nothing(format!("{harness} remembers things about you, and no account may hear them yet. Set up a private lane, or allow sharing in AI & Intelligence → AI accounts, then try again.")),
+            }
         });
     };
     if offered(&asked) {
         let Some(why) = small(&asked) else { return Ok(Start::Picked(asked)) };
         return match first_usable() {
             Ok(using) => Ok(Start::TooSmall { asked, using, why }),
-            Err(_) => Err(Unpicked::Nothing(why)),
+            Err(_) => Err(Unpicked::TooSmall(why)),
         };
     }
     match default.filter(|d| offered(d)) {
         Some(using) => match small(&using) {
             None => Ok(Start::Fallback { asked, using }),
-            Some(why) => first_usable().map(|using| Start::Fallback { asked, using }).map_err(|_| Unpicked::Nothing(why)),
+            Some(why) => first_usable().map(|using| Start::Fallback { asked, using }).map_err(|_| Unpicked::TooSmall(why)),
         },
         None => Err(Unpicked::Gone { asked }),
     }
@@ -567,7 +572,7 @@ mod tests {
 
     #[test]
     fn when_every_usable_model_is_too_small_the_sentence_says_so_not_that_sharing_is_off() {
-        let Err(Unpicked::Nothing(why)) = choose("hermes", None, None, offered, groq_small, || Err(Some("None of your models can take Hermes's requests.".into()))) else { panic!() };
+        let Err(Unpicked::TooSmall(why)) = choose("hermes", None, None, offered, groq_small, || Err(Some("None of your models can take Hermes's requests.".into()))) else { panic!() };
         assert!(why.starts_with("None of your models can take Hermes"), "{why}");
         assert!(!why.contains("remembers things"));
     }
@@ -583,7 +588,7 @@ mod tests {
         let dead = choose("hermes", some("gone/x"), some(groq), offered, groq_small, || Ok("aig/qwen3.8:27b".into())).unwrap();
         assert_eq!(dead.model(), "aig/qwen3.8:27b");
         // Nothing else fits: refused with the too-small words, never started on it.
-        let Err(Unpicked::Nothing(why)) = choose("hermes", some(groq), some(groq), offered, groq_small, || Err(None)) else { panic!() };
+        let Err(Unpicked::TooSmall(why)) = choose("hermes", some(groq), some(groq), offered, groq_small, || Err(None)) else { panic!() };
         assert!(why.starts_with("Too small for Hermes"), "{why}");
     }
 }

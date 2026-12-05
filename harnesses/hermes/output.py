@@ -121,7 +121,10 @@ class OutputMixin:
             # Said plainly, and the next message carries the recent conversation (#1519).
             self._thread.after_reset()
             content = reset_recall.plain_notice(content)
-        elif not _is_status(content, metadata):
+        elif turn is not None and not _is_status(content, metadata):
+            # Only an answer to a question the person asked. A scheduled job's or a background
+            # process's result (no turn open) may have read what this conversation never did, and
+            # must not reach a later model input through the thread.
             self._thread.heard("hermes", content)
         if _is_status(content, metadata):
             # Kept out of the answer, and given an id so Hermes edits it rather than sending anew.

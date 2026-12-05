@@ -1,4 +1,4 @@
-//! `choose_model`: an agent picks the model one harness answers with (#1519), as the panel's picker
+//! `set_harness_llm`: an agent picks the model one harness answers with (#1519), as the panel's picker
 //! does. Sensitive like `assign_provider`: it decides where a mind's words go, so the person answers
 //! a card naming the harness and the model first. And `revert_provider`, moved here from control.rs.
 
@@ -45,7 +45,7 @@ fn plan(harness: &str, model: &str) -> Result<(String, String), String> {
 }
 
 pub(crate) fn choose_model() -> (Action, impl Fn(&Value) -> Result<Value, String> + 'static) {
-    let action = Action::new("choose_model", "Choose the model one harness answers with, as the model picker does; it keeps the choice across restarts")
+    let action = Action::new("set_harness_llm", "Choose the model one harness answers with, as the model picker does; it keeps the choice across restarts")
         .risk("sensitive")
         .explain(|args| {
             let (h, m) = (args["harness"].as_str().unwrap_or_default().trim(), args["model"].as_str().unwrap_or_default().trim());
