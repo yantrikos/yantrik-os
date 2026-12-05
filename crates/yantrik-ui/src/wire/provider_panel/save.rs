@@ -56,7 +56,12 @@ pub(crate) fn save_form_with(
         }
     }
     if let Err(why) = save(&mut store) {
+        // A new entry's typed key is not left behind in the vault with nothing referring to it.
+        let new_entry = !before.entries.iter().any(|e| e.id == id);
         *store = before;
+        if let (true, Some(_), Some(vault)) = (new_entry, &typed, vault.as_deref()) {
+            let _ = vault.remove(&crate::provider_vault::vault_id(&id));
+        }
         return Err(format!("Not saved: {why}"));
     }
     let saved = store.entries.iter().find(|e| e.id == id).cloned().ok_or_else(busy)?;
