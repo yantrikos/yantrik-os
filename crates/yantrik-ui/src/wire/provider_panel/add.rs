@@ -166,9 +166,44 @@ mod tests {
         let at = file.to_str().unwrap().to_string();
         let providers = Arc::new(Mutex::new(ProviderStore::default()));
         let why = save_and_share(&providers, "", lan_form("m"), None, None, &mut |s| s.save_at(&at), &consent_file).unwrap_err();
-        assert_eq!(why, crate::provider_live::BROKEN);
+        assert_eq!(why, format!("Not saved: {}", crate::provider_live::BROKEN));
         assert!(why.contains("has a mistake") && !why.contains("try again"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A vault that remembers every id written to it, so a test can see what was left behind.
+    #[derive(Default)]
+    struct Kept(Mutex<std::collections::HashMap<String, String>>, Mutex<Vec<String>>);
+
+    impl crate::provider_vault::KeyVault for Kept {
+        fn store(&self, id: &str, value: &str) -> Result<(), crate::provider_vault::VaultError> {
+            self.1.lock().unwrap().push(id.to_string());
+            self.0.lock().unwrap().insert(id.to_string(), value.to_string());
+            Ok(())
+        }
+        fn value(&self, id: &str) -> Result<Option<String>, crate::provider_vault::VaultError> {
+            Ok(self.0.lock().unwrap().get(id).cloned())
+        }
+        fn remove(&self, id: &str) -> Result<(), crate::provider_vault::VaultError> {
+            self.0.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_refused_save_leaves_no_key_behind_in_the_vault() {
+        let dir = tmp("orphan");
+        let vault = Arc::new(Kept::default());
+        let providers = Arc::new(Mutex::new(ProviderStore::default()));
+        let form = Form { api_key: Some("sk-typed".into()), auth_type: "bearer".into(), ..lan_form("m") };
+        let mut refuse = |_: &mut ProviderStore| Err::<(), String>("the file has a mistake".into());
+        let why = save_and_share(&providers, "", form, None, Some(vault.clone()), &mut refuse, &dir.join("ai-accounts.json"))
+            .unwrap_err();
+        assert!(why.starts_with("Not saved: "));
+        assert!(providers.lock().unwrap().entries.is_empty());
+        assert!(!vault.1.lock().unwrap().is_empty(), "the key was written before the save, as the flow does");
+        assert!(vault.0.lock().unwrap().is_empty(), "a key was left in the vault after a refused save");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
