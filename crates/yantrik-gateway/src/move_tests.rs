@@ -307,24 +307,21 @@ fn an_account_with_no_known_day_is_never_switched_to_by_itself_even_when_it_is_t
 }
 
 #[test]
-fn an_account_that_refused_is_not_moved_to_while_it_is_held_and_the_call_goes_to_the_next_one() {
-    // Groq is down; OVH (not tight, no day limit, so the most room) is tried first and refuses.
+fn an_account_that_refused_is_not_moved_to_while_it_is_held_and_never_hands_the_call_to_a_paid_one() {
+    // Groq is down; Kilo (free) is tried and refuses. OVH (no known day, so paid) is never tried.
     let r = rig_ovh(Sharing::Share, true, true, Some(false));
     r.up.set("cloud", &[Out::Down]);
-    r.up.set("typed", &[Out::Said(429, "{}")]);
+    r.up.set("elsewhere", &[Out::Said(429, "{}")]);
     let a = ask(&r, &r.pi, json!({}), false);
-    said_moved(&a, &r);
-    let row = last(&r);
-    assert_eq!(row.moved_via.as_deref(), Some(OVH), "both names are logged: {row:?}");
-    assert_eq!(r.up.count("typed"), 1);
-    // The next call of the turn skips OVH while it is held.
-    let b = ask(&r, &r.pi, json!({}), false);
-    assert_eq!(b.status, 200, "{}", b.body);
-    assert_eq!(r.up.count("typed"), 1, "not asked again while it refuses");
-    assert!(r.g.holds.refusing("typed").is_some());
-    // When OVH's window is over it is eligible again.
+    assert_ne!(a.status, 200, "{}", a.body);
+    assert_eq!((r.up.count("elsewhere"), r.up.count("typed")), (1, 0));
+    // The next call of the turn skips Kilo while it is held.
+    let _ = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(r.up.count("elsewhere"), 1, "not asked again while it refuses");
+    assert!(r.g.holds.refusing("elsewhere").is_some());
+    // When its window is over it is eligible again.
     r.clock.advance(std::time::Duration::from_secs(61));
-    assert!(r.g.holds.refusing("typed").is_none());
+    assert!(r.g.holds.refusing("elsewhere").is_none());
 }
 
 #[test]

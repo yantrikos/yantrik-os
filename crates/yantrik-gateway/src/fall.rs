@@ -185,7 +185,7 @@ impl Gateway {
         let failed = format!("{}/{}", to.1.account, to.1.model);
         let account = to.1.account.clone();
         match self.answer_once(grant, target, to, pristine, call, cause) {
-            Err(first) if account_move => {
+            Err(first) if account_move && !matches!(call.moved_why.as_deref(), Some(crate::switch::CHOSEN | crate::switch::AUTO)) => {
                 self.holds.refuse(&account, None);
                 let need = cause.need.unwrap_or_else(|| crate::day::needed(pristine));
                 let Some((id, next)) = self.model_with_room(grant, target, need, pristine, call.asked.as_deref(), false) else { return Err(first) };

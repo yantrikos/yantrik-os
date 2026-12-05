@@ -170,7 +170,12 @@ impl Gateway {
             if same_account {
                 return Some((m.id.clone(), other));
             }
-            let room = if daily.is_none() { u64::MAX } else { daily.tokens_left(&today).unwrap_or(u64::MAX) };
+            // Never by itself to an account that may cost money or whose day is not known: those
+            // are offered on the card, with their cost, and chosen by the person ([`crate::spent`]).
+            if daily.is_none() {
+                continue;
+            }
+            let room = daily.tokens_left(&today).unwrap_or(u64::MAX);
             fit.push((other.tight, room, order, m.id.clone(), other));
         }
         // Not a tight account (a few requests a minute or a day cannot carry an agent's turn) unless

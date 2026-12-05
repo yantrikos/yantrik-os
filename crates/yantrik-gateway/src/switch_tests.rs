@@ -311,3 +311,64 @@ fn the_partial_answer_is_added_as_context_and_nothing_when_none_was_streamed() {
     assert_eq!(continued(&body, "")["messages"].as_array().unwrap().len(), 1);
     assert_eq!(continued(&body, "abc")["messages"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn after_a_chosen_or_automatic_switch_a_refusal_from_the_new_account_never_moves_the_call_to_a_paid_one() {
+    use crate::move_tests::rig_ovh;
+    // Asked: Kilo chosen on the card, then Kilo answers 429; OVH (no known day, so paid) is listed first.
+    let r = Arc::new(rig_asking(Sharing::Share, true, true, Some(false), false, Duration::from_secs(5)));
+    spend(&r, 1, "cloud", 200_000);
+    r.up.set("elsewhere", &[Out::Said(429, SPENT_429)]);
+    let chosen = answer_when_asked(&r, |_| Choice::Switch { model: KILO.into(), auto: false });
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(chosen.join().unwrap(), Ok(()));
+    assert_ne!(a.status, 200, "{}", a.body);
+    assert_eq!((r.up.count("typed"), r.up.count("elsewhere")), (0, 1), "the paid account was never tried");
+    // Automatic: the same.
+    let r = rig_ovh(Sharing::Share, true, true, Some(false));
+    spend(&r, 1, "cloud", 200_000);
+    r.up.set("elsewhere", &[Out::Said(429, SPENT_429)]);
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_ne!(a.status, 200, "{}", a.body);
+    assert_eq!((r.up.count("typed"), r.up.count("elsewhere")), (0, 1));
+}
+
+#[test]
+fn an_outage_moves_to_a_free_account_with_room_and_never_to_a_paid_one() {
+    use crate::move_tests::rig_ovh;
+    // Groq answers 503; OVH (paid, listed first) and Kilo (free, with room): Kilo.
+    let r = rig_ovh(Sharing::Share, true, true, Some(false));
+    r.up.set("cloud", &[Out::Status(503)]);
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert_eq!((r.up.count("typed"), r.up.count("elsewhere")), (0, 1));
+    // Only the paid one left: no move, and the person is told plainly.
+    let r = rig_ovh(Sharing::Share, true, false, Some(false));
+    r.up.set("cloud", &[Out::Status(503)]);
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_ne!(a.status, 200, "{}", a.body);
+    assert_eq!(r.up.count("typed"), 0, "a paid account is only ever the person's choice");
+}
+
+#[test]
+fn a_refusal_that_names_a_minute_is_not_a_spent_day_and_one_that_names_the_day_is() {
+    let r = asking(Duration::from_millis(50));
+    let t = r.g.accounts.target("cloud", "gpt-oss-120b").unwrap();
+    let gemini = "You exceeded your current quota, please check your plan. Quota exceeded for metric: generate_content_free_tier_requests, limit: 15 per minute";
+    let openrouter = "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day";
+    assert!(!r.g.day_is_spent(&t, None, gemini), "a per-minute quota is a minute");
+    assert!(!r.g.day_is_spent(&t, None, "Rate limit reached on requests per minute (RPM)"));
+    assert!(r.g.day_is_spent(&t, None, openrouter));
+    assert!(r.g.day_is_spent(&t, None, "Quota exceeded: per-day limit"));
+}
+
+#[test]
+fn the_partial_spend_is_credited_to_the_account_that_ran_out_even_when_the_carry_on_fails() {
+    let r = asking(Duration::from_secs(5));
+    r.up.set("cloud", &[Out::Events(stream(&BOTH))]);
+    r.up.set("elsewhere", &[Out::Status(503)]);
+    let chosen = answer_when_asked(&r, |_| Choice::Switch { model: KILO.into(), auto: false });
+    let _ = ask(&r, &r.pi, json!({"stream": true}), false);
+    assert_eq!(chosen.join().unwrap(), Ok(()));
+    assert!(r.g.holds.day.today("cloud", crate::budget::DayEnd::UtcMidnight).tokens > 0, "what it spent is counted");
+}

@@ -150,13 +150,14 @@ impl Gateway {
         let carried = moved.and_then(|(id, to)| {
             call.outcome.clear();
             let cause = Cause { status: Some(429), retry_after: None, need: None };
-            self.answer_once(grant, target, (id, to, true), &body, call, cause).ok()
+            let answered = self.answer_once(grant, target, (id, to, true), &body, call, cause);
+            // The move gave back the estimate: what the account really spent on its part stays, whether
+            // or not the next one answers.
+            self.record_partial_spend(target, pristine, &seen.text, call);
+            answered.ok()
         });
         match carried {
-            Some(fall) if (200..300).contains(&fall.reply.status) => {
-                self.record_partial_spend(target, pristine, &seen.text, call);
-                crate::server::pump(fall.reply.body, out, call)
-            }
+            Some(fall) if (200..300).contains(&fall.reply.status) => crate::server::pump(fall.reply.body, out, call),
             _ => {
                 // Nobody to carry on: what the account said or the cut left, as it would have gone.
                 if let Some(rest) = held {
@@ -179,9 +180,11 @@ impl Gateway {
             return false;
         }
         let said = said.to_ascii_lowercase();
+        // Words about a minute are about a minute, whatever else they say ("quota ... per minute").
+        let minute = ["per minute", "per-minute", "rpm", "tpm"].iter().any(|k| said.contains(k));
         !daily.takes(&self.today_of(target, &daily), crate::day::MIN_ANSWER)
             || retry_after.is_some_and(|d| d > crate::wait::BUDGET)
-            || ["per day", "tpd", "rpd", "daily", "quota"].iter().any(|k| said.contains(k))
+            || (!minute && ["per day", "per-day", "tpd", "rpd", "daily", "quota"].iter().any(|k| said.contains(k)))
     }
 
     /// The tokens the account that ran out really spent on the part of the answer it gave, added to
