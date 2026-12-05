@@ -88,6 +88,7 @@ mod control_add_provider;
 mod control_mail;
 mod control_questions;
 mod control_power;
+mod control_harness_model;
 mod control_installer;
 mod control_installer_consent;
 mod control_installer_target;
@@ -172,6 +173,7 @@ mod filebrowser;
 mod fileops;
 // What minds this machine could have, before any of them is running.
 mod harness_catalogue;
+mod harness_request;
 mod harness_install;
 // Hermes as the mind for a person who has not chosen one, until Yantrik Mind is ready.
 mod default_mind;

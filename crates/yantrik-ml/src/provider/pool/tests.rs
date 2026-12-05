@@ -297,3 +297,11 @@ fn a_turn_is_private_unless_its_caller_says_otherwise() {
     let shareable = Need { shareable: true, ..Need::default() };
     assert!(trainers.pick(&shareable, NOON).is_ok());
 }
+
+#[test]
+fn a_room_takes_a_request_only_when_its_published_cap_allows() {
+    use super::tiers::Room;
+    let groq = Room { per_minute: Some(8_000), context: Some(131_072), requests_per_minute: None };
+    assert!(groq.takes(8_000) && !groq.takes(8_001));
+    assert!(Room::default().takes(u64::MAX), "an unknown room is never held against a request");
+}

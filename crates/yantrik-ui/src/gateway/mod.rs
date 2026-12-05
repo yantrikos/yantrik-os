@@ -8,7 +8,7 @@
 //! It lives as long as the shell does: a mind's call while the shell restarts fails, and the
 //! harness says so, the same as its turn would.
 
-mod accounts;
+pub(crate) mod accounts;
 
 pub(crate) use accounts::{room_of, sharing};
 

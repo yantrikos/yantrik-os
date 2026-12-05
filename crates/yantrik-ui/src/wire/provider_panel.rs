@@ -133,6 +133,12 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
     let bridge = ctx.bridge.clone();
     ui.on_save_provider(move |name, ptype, url, key, auth, model| {
         let Some(ui) = ui_weak.upgrade() else { return };
+        // The same check an agent's `add_provider` gets.
+        if let Err(why) = crate::ai_accounts::added::check_address(url.as_str()) {
+            tracing::warn!(%why, "provider not saved");
+            ui.set_settings_provider_test_result(why.into());
+            return;
+        }
         let ptype = if ptype.is_empty() { "custom".to_string() } else { ptype.to_string() };
         // A known provider's auth comes from the catalogue, not the form.
         // "No key needed" (auth "none") is the person's own choice and wins; otherwise a known

@@ -82,7 +82,8 @@ impl Gateway {
             false
         };
         if !failed {
-            return Ok(reply);
+            // Not malformed: it may still have no answer because thinking took the budget.
+            return self.retry_empty_answer(grant, asked, target, body, reply, call);
         }
         let fresh = self.resolve_again(grant, asked, target)?;
         let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;

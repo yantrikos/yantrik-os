@@ -3,6 +3,7 @@
 //! dialog and the agents' `add_provider` both go through [`save_and_share`].
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use slint::{ComponentHandle, SharedString};
@@ -13,6 +14,8 @@ use crate::wire::provider_catalogue::is_local_runtime;
 use crate::wire::provider_models::ListError;
 use crate::wire::settings::{ProviderStore, ProviderStoreEntry};
 use crate::{App, ProviderForm};
+
+static STARTED_SHARED: AtomicBool = AtomicBool::new(false);
 
 /// Each opening of Add Provider starts with nothing in it: no name, address, model, chosen preset,
 /// result line, or choice left over from the last time.
@@ -29,7 +32,6 @@ pub(super) fn reset(ui: &App) {
     g.set_key_optional(false);
     g.set_no_key(false);
     g.set_share(false);
-    g.set_share_fixed(false);
     g.set_share_note(SharedString::default());
 }
 
@@ -55,11 +57,13 @@ pub(super) fn for_edit(ui: &App) {
 /// by typing on.
 pub(super) fn notes_for(ui: &App, url: &str) {
     let g = ui.global::<ProviderForm>();
-    let (share, fixed) = added::initial(url, &consent::load(&consent::path()));
-    let moved = fixed != g.get_share_fixed() || g.get_share_note().is_empty();
+    let share = added::initial(url, &consent::load(&consent::path()));
+    // The person's own tick stays while they type on: it moves only when the address changes
+    // from one that starts shared to one that does not, or back.
+    let flipped = STARTED_SHARED.swap(share, Ordering::SeqCst) != share;
+    let first = g.get_share_note().is_empty();
     g.set_share_note(added::note(url).into());
-    g.set_share_fixed(fixed);
-    if moved {
+    if flipped || first {
         g.set_share(share);
     }
 }
@@ -88,7 +92,7 @@ pub(crate) fn save_and_share(
     let url = form.base_url.clone();
     let saved = save_form_with(providers, editing, form, vault, save)?;
     if editing.is_empty() {
-        let share = share.unwrap_or_else(|| added::initial(&url, &consent::load(consent_path)).0);
+        let share = share.unwrap_or_else(|| added::initial(&url, &consent::load(consent_path)));
         let entries = providers.lock().map(|s| s.entries.clone()).unwrap_or_default();
         if let Err(why) = added::record(consent_path, &entries, &saved.id, share) {
             tracing::warn!(%why, "who may use a new provider was not recorded");

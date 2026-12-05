@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.platforms.base import SendResult
 
-from . import desktop
+from . import desktop, reset_recall
 from .clean import clean, repair
 
 logger = logging.getLogger(__name__)
@@ -119,6 +119,15 @@ class OutputMixin:
     ) -> SendResult:
         turn = self._ledger.route(chat_id, self._carried.get(reply_to or "", reply_to))
         content = content if _is_status(content, metadata) else clean(content)
+        if reset_recall.is_reset_notice(content, bool((metadata or {}).get("_interim_send"))):
+            # Said plainly, and the next message carries the recent conversation (#1519).
+            self._thread.after_reset()
+            content = reset_recall.plain_notice(content)
+        elif turn is not None and not _is_status(content, metadata):
+            # Only an answer to a question the person asked. A scheduled job's or a background
+            # process's result (no turn open) may have read what this conversation never did, and
+            # must not reach a later model input through the thread.
+            self._thread.heard("hermes", content)
         if _is_status(content, metadata):
             # Kept out of the answer, and given an id so Hermes edits it rather than sending anew.
             # With no turn open (a question asked, its answer not yet sent) there is no one to tell.
@@ -225,6 +234,7 @@ class OutputMixin:
             return not_here
         turn = self._asking(chat_id)
         reply = await slash_confirm.resolve(session_key, confirm_id, "once")
+        self._thread.clear()  # a new conversation: none of the old one is carried into it
         logger.info("[yantrik] /%s confirmed for the person, who sent it from the desktop", command)
         if turn is not None:
             # Hermes may answer with something other than text (an ephemeral reply), which

@@ -3,8 +3,8 @@
 //!
 //! One function, [`masked`], for the two places the shell writes arguments down after the fact: the
 //! audit's line and its side file (`mind_mode::record_checked`) and the mode menu's rows, which are
-//! the line's own. **Never the approval card**: the person sees what they are asked about, whatever
-//! the caller says about it (`approval_whole::rows` does not call this).
+//! the line's own. **Not the approval card**: the person sees what they are asked about, whatever
+//! the caller says about it; the card hides only a provider's key (`for_card`).
 //!
 //! What is secret in the record: an argument named like one (a password, a token, a key), and the
 //! `text` or `value` of a call that says `secret: true`. The browser's driver refuses `secret: true`

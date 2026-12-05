@@ -485,6 +485,9 @@ pub fn publish(
     // `start_app`: an app of the framework started on demand with no window, for an agent.
     let (start_app, start_app_handler) = crate::wire::app_service::action(ctx.installed_apps.clone());
     let (add_provider, add_provider_handler) = crate::control_add_provider::add_provider(ui.as_weak(), ctx.bridge.clone());
+    // `revert_provider` and `set_harness_llm`: a harness's settings put back, and its model chosen.
+    let (revert_provider, revert_provider_handler) = crate::control_harness_model::revert_provider();
+    let (choose_model, choose_model_handler) = crate::control_harness_model::choose_model();
     let describe = {
         let weak = ui.as_weak();
         move || {
@@ -1692,22 +1695,8 @@ pub fn publish(
                 Ok(serde_json::json!({ "assigned": harness, "provider": provider, "did": card }))
             },
         )
-        .action(
-            // Sensitive for the same reason: it rewrites a harness's settings file (back to the
-            // person's own) and restarts it.
-            Action::new(
-                "revert_provider",
-                "Put back a harness's own settings, undoing assign_provider",
-            )
-            .risk("sensitive")
-            .explain(|args| crate::wire::harness_provider::explain_revert(args["harness"].as_str().unwrap_or_default().trim()))
-            .arg(Param::text("harness").describe("Harness id with can_revert_provider")),
-            move |args| {
-                let harness = args["harness"].as_str().unwrap_or_default().trim().to_string();
-                let note = crate::wire::harness_provider::revert(&harness)?;
-                Ok(serde_json::json!({ "reverted": harness, "note": note }))
-            },
-        )
+        .action(revert_provider, revert_provider_handler)
+        .action(choose_model, choose_model_handler)
         .action(
             // Standard: it opens a window and nothing else. The harness's own setup runs in a
             // terminal the person types into, and nothing changes on this machine unless they

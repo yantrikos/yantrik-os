@@ -7,16 +7,21 @@
 //! for such a change every couple of seconds, takes it in, and tells the picker and the Providers
 //! page; [`sync`] does the same just before a save, so a save never runs against a stale copy.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use slint::ComponentHandle;
 
 use crate::bridge::CompanionBridge;
+use crate::config_store::Seen;
 use crate::wire::settings::{providers_path, push_providers_to_ui, ProviderStore};
 use crate::App;
 
 static LIVE: OnceLock<Arc<Mutex<ProviderStore>>> = OnceLock::new();
+
+/// A file that does not parse has been said so once.
+static WARNED: AtomicBool = AtomicBool::new(false);
 
 const EVERY: Duration = Duration::from_secs(2);
 
@@ -48,31 +53,29 @@ pub(crate) fn take_in(live: &mut ProviderStore, disk: ProviderStore) -> bool {
 /// does not parse is left alone: the list is not emptied because of a typo.
 pub(crate) fn sync_at(live: &Mutex<ProviderStore>, path: &str) -> bool {
     let Ok(mut held) = live.lock() else { return false };
-    match crate::config_store::refresh(path) {
-        Ok(true) => {}
-        Ok(false) => return false,
+    let parses = |text: &str| serde_yaml::from_str::<ProviderStore>(text).is_ok();
+    match crate::config_store::refresh_if(path, parses) {
+        Ok(Seen::Changed) => WARNED.store(false, Ordering::SeqCst),
+        Ok(Seen::Same) => return false,
+        Ok(Seen::Refused) => {
+            // The file stays as the person left it, and is not written over until it is mended.
+            if !WARNED.swap(true, Ordering::SeqCst) {
+                tracing::warn!("providers.yaml was edited and does not parse; it is left as it is until it is fixed");
+            }
+            return false;
+        }
         Err(why) => {
             tracing::warn!(%why, "providers.yaml could not be read again");
             return false;
         }
     }
-    let text = match crate::config_store::load(path) {
-        Ok(text) => text.unwrap_or_default(),
-        Err(_) => return false,
-    };
-    match serde_yaml::from_str::<ProviderStore>(&text) {
-        Ok(disk) => {
-            let changed = take_in(&mut held, disk);
-            if changed {
-                tracing::info!(providers = held.entries.len(), "providers.yaml changed outside the shell; taken in");
-            }
-            changed
-        }
-        Err(_) => {
-            tracing::warn!("providers.yaml changed but does not parse; the list in use is kept");
-            false
-        }
+    let text = crate::config_store::load(path).ok().flatten().unwrap_or_default();
+    let Ok(disk) = serde_yaml::from_str::<ProviderStore>(&text) else { return false };
+    let changed = take_in(&mut held, disk);
+    if changed {
+        tracing::info!(providers = held.entries.len(), "providers.yaml changed outside the shell; taken in");
     }
+    changed
 }
 
 /// [`sync_at`] on the real file.
@@ -159,7 +162,9 @@ mod tests {
         std::fs::write(&path, "entries: [this is: not: a list").unwrap();
         assert!(!sync_at(&live, &at));
         assert_eq!(live.lock().unwrap().entries.len(), 1, "the list is kept");
-        // And a save from the shell is accepted again afterwards.
+        assert!(edited.save_at(&at).is_err(), "a save does not write over a half-made edit");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "entries: [this is: not: a list");
+        // Mended, a save from the shell is accepted again.
         edited.entries.push(entry("second"));
         std::fs::write(&path, serde_yaml::to_string(&edited).unwrap()).unwrap();
         assert!(sync_at(&live, &at));

@@ -532,7 +532,7 @@ fn a_read_that_began_before_a_removal_does_not_write_the_key_back() {
 }
 
 fn mind_on_the_gateway() -> crate::picker::menu::MindSeen {
-    crate::picker::menu::MindSeen { id: "lens".into(), name: "Lens".into(), attached: true, active: true, state: String::new(), on_gateway: true, private_context: true, builtin_runs_on: None }
+    crate::picker::menu::MindSeen { id: "lens".into(), name: "Lens".into(), attached: true, active: true, state: String::new(), on_gateway: true, private_context: true, builtin_runs_on: None, request_need: 0 }
 }
 
 /// What the picker and the panel would show for the mind now (`status_now`, less the gateway's

@@ -303,8 +303,7 @@ export component AddProviderPanel inherits Rectangle {
                 spacing: Theme.sp-1;
                 TouchArea {
                     height: 24px;
-                    enabled: !ProviderForm.share-fixed;
-                    mouse-cursor: ProviderForm.share-fixed ? default : pointer;
+                    mouse-cursor: pointer;
                     clicked => { ProviderForm.share = !ProviderForm.share; }
                     HorizontalLayout {
                         spacing: Theme.sp-2;
@@ -314,7 +313,6 @@ export component AddProviderPanel inherits Rectangle {
                             border-width: 1px;
                             border-color: ProviderForm.share ? AppIdentity.accent : Theme.border-subtle;
                             background: ProviderForm.share ? AppIdentity.accent : transparent;
-                            opacity: ProviderForm.share-fixed ? 0.6 : 1.0;
                         }
                         Text { text: "Let my helpers use it"; color: Theme.text-primary; font-size: Theme.fs-caption; vertical-alignment: center; }
                     }

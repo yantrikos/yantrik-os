@@ -15,7 +15,7 @@ use crate::wire::provider_models::ListedModel;
 use crate::wire::settings::ProviderStoreEntry;
 
 pub(super) fn mind(id: &str, on_gateway: bool, private_context: bool) -> MindSeen {
-    MindSeen { id: id.into(), name: id.to_uppercase(), attached: true, active: true, state: String::new(), on_gateway, private_context, builtin_runs_on: None }
+    MindSeen { id: id.into(), name: id.to_uppercase(), attached: true, active: true, state: String::new(), on_gateway, private_context, builtin_runs_on: None, request_need: 0 }
 }
 
 pub(super) fn fixture() -> (Catalogue, Vec<crate::ai_accounts::account::Account>) {
