@@ -1,0 +1,148 @@
+// The desktop's one true line (#1524, item 8 of #1504): the clock and date, one sentence about the
+// most pressing thing, what Pi did, and the buttons. Nothing else; the photograph is the rest.
+//
+// Laid out on the 8 px grid, left-aligned on the spine (the home's x, 96 px at 1280x800):
+//   clock  44 px Barlow 400, top at y 12 (the home sits at y 52, so the clock is at y ~ 64)
+//   date   16 px Inter 600, on the clock's baseline
+//   line   38/46 px Barlow 600 white, 48 px under the clock; two clauses, one per row, when both
+//          fit 640 px (measured at render); else one block that wraps
+//   tick   2 px wide, 24 px left of the sentence, the sentence's height, gold #E4B368 = "Pi's words"
+//   did    16 px Inter at 85% white
+//   buttons 16 px below
+// No drop-shadow (a test VM draws none, and Slint has no text-shadow): a scrim behind the block
+// holds the contrast. The words are made by plain code (crates/yantrik-ui/src/one_line.rs).
+import { Theme } from "theme.slint";
+import { YButton } from "y_button.slint";
+import { OneLineTokens } from "../../../yantrik-design-tokens/slint/one_line_tokens.slint";
+
+export global OneLineState {
+    in property <string> id;
+    in property <string> first;
+    in property <string> second;
+    in property <string> did;
+    // The primary button's words and what it presses: "open_folder", "open" or "ask"; "" for none.
+    in property <string> show-label;
+    in property <string> show;
+    // Live cards waiting besides this one.
+    in property <int> more: 0;
+    callback show-me(string, string);
+    callback not-now(string);
+    callback open-list();
+}
+
+export component OneTrueLine inherits Rectangle {
+    in property <string> clock;
+    in property <string> date;
+
+    // Where the home puts its first row: it reads this, so the ask field starts under the block.
+    out property <length> block-height: buttons.y + 40px;
+
+    property <length> clause-max: 640px;
+    property <length> leading: OneLineTokens.leading;
+    property <length> sentence-x: 26px;
+    property <bool> two-rows: OneLineState.second != "" && clause-1.preferred-width <= root.clause-max && clause-2.preferred-width <= root.clause-max;
+    property <length> sentence-h: root.two-rows ? 2 * root.leading : wrapped.preferred-height;
+
+    height: root.block-height;
+
+    // The scrim: from about 55% of the wallpaper's darkest tone at the top left to nothing.
+    Rectangle {
+        x: -root.sentence-x - 48px;
+        y: -48px;
+        width: 760px + root.sentence-x + 48px;
+        height: root.block-height + 96px;
+        background: @linear-gradient(135deg, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 55%, OneLineTokens.scrim-end 100%);
+    }
+
+    clock-text := Text {
+        x: 0;
+        y: 12px;
+        text: root.clock;
+        font-family: Theme.font-display;
+        font-size: Theme.fs-greeting;
+        font-weight: 400;
+        color: Theme.label-on-wallpaper;
+    }
+    Text {
+        x: clock-text.preferred-width + 16px;
+        // Same baseline: the 44 px line box is taller than the 16 px one by about 22 px.
+        y: clock-text.y + 28px;
+        text: root.date;
+        font-family: Theme.font-ui;
+        font-size: OneLineTokens.fs-line-sub;
+        font-weight: 600;
+        color: Theme.label-on-wallpaper;
+    }
+
+    // Measuring only: each clause on one row, never drawn.
+    clause-1 := Text { visible: false; text: OneLineState.first; font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; }
+    wrapped := Text {
+        visible: false; width: root.clause-max; wrap: word-wrap;
+        text: OneLineState.second == "" ? OneLineState.first : OneLineState.first + " " + OneLineState.second;
+        font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600;
+    }
+    clause-2 := Text { visible: false; text: OneLineState.second; font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; }
+
+    sentence := Rectangle {
+        x: 0;
+        y: clock-text.y + 52px + 48px;
+        height: root.sentence-h;
+        // Pi's words: 24 px left of the sentence.
+        Rectangle { x: -24px - 2px; width: 2px; height: parent.height; background: OneLineTokens.pi-gold; }
+        if root.two-rows : Text {
+            y: 0; x: 0;
+            text: OneLineState.first;
+            font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; color: Theme.label-on-wallpaper;
+        }
+        if root.two-rows : Text {
+            y: root.leading; x: 0;
+            text: OneLineState.second;
+            font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; color: Theme.label-on-wallpaper;
+        }
+        if !root.two-rows : Text {
+            x: 0; y: 0;
+            width: root.clause-max;
+            text: OneLineState.second == "" ? OneLineState.first : OneLineState.first + " " + OneLineState.second;
+            wrap: word-wrap;
+            font-family: Theme.font-display; font-size: OneLineTokens.fs-line; font-weight: 600; color: Theme.label-on-wallpaper;
+        }
+    }
+
+    did-line := Text {
+        x: 0;
+        y: sentence.y + root.sentence-h + 16px;
+        width: root.clause-max;
+        text: OneLineState.did;
+        wrap: word-wrap;
+        font-family: Theme.font-ui;
+        font-size: OneLineTokens.fs-line-sub;
+        color: Theme.label-on-wallpaper.with-alpha(0.85);
+    }
+
+    buttons := HorizontalLayout {
+        x: 0;
+        y: did-line.y + (OneLineState.did == "" ? 0px : did-line.preferred-height) + 16px;
+        height: 40px;
+        spacing: 8px;
+        alignment: start;
+        // "Nothing needs you right now." has no buttons.
+        if OneLineState.id != "" && OneLineState.show-label != "" : YButton {
+            label: OneLineState.show-label;
+            variant: 0;
+            size: 2;
+            clicked => { OneLineState.show-me(OneLineState.id, OneLineState.show); }
+        }
+        if OneLineState.id != "" : YButton {
+            label: "Not now";
+            variant: 1;
+            size: 2;
+            clicked => { OneLineState.not-now(OneLineState.id); }
+        }
+        if OneLineState.id != "" && OneLineState.more > 0 : YButton {
+            label: OneLineState.more + " more waiting";
+            variant: 2;
+            size: 2;
+            clicked => { OneLineState.open-list(); }
+        }
+    }
+}
