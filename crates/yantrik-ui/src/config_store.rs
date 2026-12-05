@@ -107,6 +107,22 @@ pub fn load(path: impl AsRef<Path>) -> Result<Option<String>, String> {
     }
     Ok(files[path].baseline.clone())
 }
+/// Read the file again, when something other than this process changed it (a hand edit, the
+/// installer, a restore). Returns whether it differed from what was held. Without this the held
+/// copy stays the one loaded at start: a changed file is not seen, and every save is refused with
+/// "Preferences changed on disk" until the shell restarts (#1530).
+pub fn refresh(path: impl AsRef<Path>) -> Result<bool, String> {
+    let path = path.as_ref();
+    let mut files = FILES.get_or_init(Default::default).lock().map_err(|_| "Preference store unavailable")?;
+    let Some(file) = files.get_mut(path) else {
+        files.insert(path.to_owned(), PreferenceFile::open(path.to_owned())?);
+        return Ok(false);
+    };
+    let disk = read(path)?;
+    let changed = disk != file.baseline;
+    file.baseline = disk;
+    Ok(changed)
+}
 pub fn save(path: impl AsRef<Path>, yaml: &str) -> Result<(), String> {
     let path = path.as_ref();
     let _ = load(path)?;
@@ -141,4 +157,26 @@ pub fn search_categories(query: &str) -> Vec<i32> {
         .filter(|(_, s)| words.iter().all(|word| s.contains(word)))
         .map(|(i, _)| i as i32)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_changed_from_outside_is_seen_and_then_saves_again() {
+        let dir = std::env::temp_dir().join(format!("yantrik-config-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("providers.yaml");
+        std::fs::write(&path, "entries: []\n").unwrap();
+        assert_eq!(load(&path).unwrap().as_deref(), Some("entries: []\n"));
+        assert_eq!(refresh(&path), Ok(false), "nothing changed");
+        std::fs::write(&path, "entries:\n- id: a\n").unwrap();
+        let refused = save(&path, "entries: []\n").unwrap_err();
+        assert!(refused.starts_with("Preferences changed on disk"), "{refused}");
+        assert_eq!(refresh(&path), Ok(true), "the outside change is taken in");
+        assert_eq!(load(&path).unwrap().as_deref(), Some("entries:\n- id: a\n"));
+        save(&path, "entries: []\n").unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

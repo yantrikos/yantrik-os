@@ -1202,7 +1202,7 @@ pub fn load_theme_preference() -> bool {
 // Provider Store — YAML-persisted provider list
 // ──────────────────────────────────────────────────────────────
 
-fn providers_path() -> String {
+pub(crate) fn providers_path() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
     format!("{}/.config/yantrik/providers.yaml", home)
 }

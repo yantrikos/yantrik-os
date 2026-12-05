@@ -479,13 +479,12 @@ pub fn publish(
     crate::private_mode::enforce(private, &ctx.bridge);
     crate::private_mode::watch();
 
-    // The catalogue, not a copy of it. The control surface answers from the same live list
-    // the launcher shows, so an app installed a moment ago is launchable by name without
-    // restarting the shell — which is what `accepted: true` ought to mean.
+    // The catalogue, not a copy: an app installed a moment ago is launchable by name, no restart.
     let installed = ctx.installed_apps.clone();
     let refresh_catalogue = ctx.installed_apps.clone();
     // `start_app`: an app of the framework started on demand with no window, for an agent.
     let (start_app, start_app_handler) = crate::wire::app_service::action(ctx.installed_apps.clone());
+    let (add_provider, add_provider_handler) = crate::control_add_provider::add_provider(ui.as_weak(), ctx.bridge.clone());
     let describe = {
         let weak = ui.as_weak();
         move || {
@@ -1301,6 +1300,7 @@ pub fn publish(
             },
         )
         .action(start_app, start_app_handler)
+        .action(add_provider, add_provider_handler)
         .action(
             // The launcher rescans when it opens; this is the same thing without a person
             // having to open it. An agent that installs a package and then wants to run it

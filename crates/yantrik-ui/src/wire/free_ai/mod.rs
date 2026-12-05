@@ -156,8 +156,38 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let x = w.clone();
     g.on_chip_pressed(move || x.chip());
 
+    // The card was first drawn while the shell was still locked; it is drawn again when the vault
+    // opens, and when the screen locks it again.
+    let x = w.clone();
+    let redraw: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let y = x.clone();
+        let _ = slint::invoke_from_event_loop(move || y.render());
+    });
+    watch_vault(redraw.clone());
+    let _ = REDRAW.set(redraw);
+
     w.render();
     w.refresh();
+}
+
+static REDRAW: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Draw the card again, from any thread: the screen locked, so the vault is shut.
+pub fn redraw() {
+    if let Some(f) = REDRAW.get() {
+        f();
+    }
+}
+
+/// Draw the card again each time the vault opens. Nothing here subscribed before, so the card kept
+/// saying "Unlock the credential vault" and its buttons stayed off after sign-in.
+fn watch_vault(redraw: Arc<dyn Fn() + Send + Sync>) {
+    yantrik_foundation::vault::opening::on_open(move || redraw());
+}
+
+/// Whether the card says the vault is locked: it is protected by a passphrase and not open now.
+pub(crate) fn vault_locked(status: &crate::vault_unlock::Status) -> bool {
+    status.protected && !status.unlocked
 }
 
 impl Wiring {
@@ -184,7 +214,7 @@ impl Wiring {
         g.set_next_name(card.next_name.into());
         g.set_chip_label(card.chip_label.into());
         g.set_chip_value_id(card.chip_value_id.into());
-        g.set_vault_locked(status.protected && !status.unlocked);
+        g.set_vault_locked(vault_locked(&status));
     }
 
     /// Read which values are kept from the vault, off the UI thread, then draw.
@@ -403,5 +433,33 @@ mod card_source_tests {
             let field = line.split(':').next().unwrap().trim();
             assert!(!field.contains("key") && !field.contains("secret") && !field.contains("token"), "FreeAiRow has a field {field}");
         }
+    }
+}
+
+#[cfg(test)]
+mod vault_banner_tests {
+    use super::*;
+    use crate::vault_unlock::Status;
+
+    fn status(protected: bool, unlocked: bool) -> Status {
+        Status { protected, unlocked, why: None }
+    }
+
+    #[test]
+    fn the_banner_is_for_a_protected_vault_that_is_shut() {
+        assert!(vault_locked(&status(true, false)));
+        assert!(!vault_locked(&status(true, true)), "open after sign-in: no banner");
+        assert!(!vault_locked(&status(false, false)), "nothing to unlock");
+    }
+
+    #[test]
+    fn the_card_is_drawn_again_when_the_vault_opens() {
+        let drawn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let d = drawn.clone();
+        watch_vault(Arc::new(move || {
+            d.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        crate::provider_vault::opened();
+        assert!(drawn.load(std::sync::atomic::Ordering::SeqCst) >= 1);
     }
 }
