@@ -198,4 +198,20 @@ mod tests {
         assert!(!include_str!("approval_wording.rs").contains("the attached mind {mind}"));
         assert!(!include_str!("caller_identity.rs").contains("\\u{b7} the attached mind\""));
     }
+
+    /// The gold tile's click unfolds the panel on the screen the person lands on: navigate to the
+    /// desktop first, then unfold the desktop's key; in focus mode, where the pinned state is forced
+    /// off, bring it up as the floating look.
+    #[test]
+    fn the_tile_click_navigates_then_unfolds_the_desktop_panel() {
+        let app = include_str!("../../yantrik-ui-slint/ui/app.slint");
+        let body = &app[app.find("open-companion => {").expect("the handler")..];
+        let body = &body[..body.find("show-desktop =>").expect("the next handler")];
+        let nav = body.find("root.navigate(1);").expect("navigates to the desktop");
+        let unfold = body.find(r#"MindPanelState.set-expanded("desktop", true);"#).expect("unfolds the desktop's key");
+        assert!(nav < unfold, "navigate first, then unfold the destination's key");
+        assert!(!body.contains(r#""elsewhere""#), "never the key of the screen being left");
+        let focus = body.find("root.focus-mode").expect("focus mode is handled");
+        assert!(focus > unfold && body[focus..].contains("MindPanelState.peek = true;"), "focus mode shows the floating look");
+    }
 }

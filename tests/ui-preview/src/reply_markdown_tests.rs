@@ -71,7 +71,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         move |text, id| {
             copied.borrow_mut().push(text.to_string());
             // Answer as the shell does once the copy is done.
-            let actions = ui.unwrap().global::<ReplyActions>();
+            let ui = ui.unwrap();
+            let actions = ui.global::<ReplyActions>();
             actions.set_done_ok(true);
             actions.set_done_id(id);
         }

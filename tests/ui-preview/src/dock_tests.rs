@@ -93,6 +93,7 @@ fn button(app: &str, label: &str, running: bool, focused: bool, windows: i32) ->
         pinned: true,
         running,
         focused,
+        minimized: false,
         windows,
         title: format!("{label} window").into(),
     }

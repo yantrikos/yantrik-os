@@ -583,6 +583,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         confirm_label: "Allow once".into(),
         decline_label: "".into(),
         destructive: false,
+        command: "".into(),
+        open_ended: false,
         what: "Moves: from: ~/Pictures/copy of a.jpg; to: ~/.local/share/Trash".into(),
         exactly: "from: ~/Pictures/copy of a.jpg; to: ~/.local/share/Trash".into(),
         undo: "".into(),

@@ -3266,10 +3266,6 @@ export component App inherits Window {
                 // opening brings the window forward over whatever app is in front.
                 cards-waiting: root.cards-pending;
                 open-companion => {
-                    // A panel the person folded draws nothing: this tile is how it comes back.
-                    if (root.mind-panel-shown && !root.mind-panel-open) {
-                        MindPanelState.set-expanded(root.current-screen == 1 ? "desktop" : "elsewhere", true);
-                    }
                     if (!root.lens-open) {
                         if (root.current-screen != 1) {
                             root.current-screen = 1;
@@ -3277,6 +3273,9 @@ export component App inherits Window {
                         }
                         root.app-grid-open = false;
                     }
+                    // A folded panel draws nothing; this brings it back on the desktop. Focus mode: the look.
+                    MindPanelState.set-expanded("desktop", true);
+                    if (root.focus-mode) { MindPanelState.peek = true; }
                     root.lens-open = !root.lens-open;
                     root.open-lens();
                 }
