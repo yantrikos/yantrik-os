@@ -36,9 +36,6 @@ fn parse(args: &Value) -> Result<Request, String> {
         return Err("`name` is needed: a short name for the provider, as it should be listed".into());
     }
     added::check_address(base_url).map_err(|why| format!("`base_url`: {why}"))?;
-    if base_url.contains(['{', '?', '#']) {
-        return Err("`base_url` must be the address alone, with no braces, query or fragment".into());
-    }
     let key = Some(text(args, "api_key")).filter(|k| !k.is_empty()).map(str::to_string);
     Ok(Request { name: name.into(), base_url: base_url.into(), key, model: text(args, "model").into(), share: args["share"].as_bool() })
 }
@@ -56,7 +53,7 @@ fn explain(args: &Value) -> String {
     let key = if r.key.is_some() { "A key is given with it; it is kept in the credential vault." } else { "No key is given." };
     let model = if r.model.is_empty() { String::new() } else { format!(" on model `{}`", r.model) };
     format!(
-        "Add the AI provider `{}` at {address}{model}, for every helper to use. It is {}. {}{leaves} {key}",
+        "Add the AI provider `{}` at {address}{model}, listed for your helpers to pick. It is {}. {}{leaves} {key}",
         r.name,
         added::place_words(&r.base_url),
         added::sharing_words(share),

@@ -38,6 +38,9 @@ pub fn check_address(base_url: &str) -> Result<(), &'static str> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("The address must start with http:// or https://.");
     }
+    if url.contains(['{', '?', '#']) {
+        return Err("The address must be the address alone, with no braces, query or fragment.");
+    }
     let authority = url.split_once("://").map_or("", |(_, r)| r.split(['/', '\\', '?', '#']).next().unwrap_or(""));
     if authority.contains('@') || yantrik_app_runtime::place::address_of(url).is_empty() {
         return Err("That address holds sign-in details or marks that hide where it goes. Give the address alone, and the key in the key field.");
@@ -152,7 +155,7 @@ mod tests {
     #[test]
     fn one_check_refuses_an_address_that_hides_where_it_goes() {
         assert!(check_address("http://192.168.1.5:8080/v1").is_ok());
-        for bad in ["http://evil.example\\@192.168.1.5/v1", "https://u:k@a.example/v1", "ftp://a/v1", "192.168.1.5", "http://"] {
+        for bad in ["http://evil.example\\@192.168.1.5/v1", "https://u:k@a.example/v1", "ftp://a/v1", "192.168.1.5", "http://", "http://10.0.0.5/v1?x=1", "http://10.0.0.5/v1#a", "http://10.0.0.5/{v1}"] {
             assert!(check_address(bad).is_err(), "{bad}");
         }
         assert!(!is_private("http://evil.example\\@192.168.1.5/v1"), "not private either");

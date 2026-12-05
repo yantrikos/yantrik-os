@@ -42,9 +42,11 @@ impl Consent {
     /// free tier that may train on what it is sent is never Share (the free card promises nothing
     /// of the person's goes there): it keeps personal things on this computer instead.
     pub fn sharing_for(&self, account: &Account) -> Sharing {
-        // On this machine or the local network: Share unless the person said otherwise for it.
+        // On this machine or a private-network address: what the person said for it, else Share when
+        // the address starts shared (`added::starts_shared`: not `.local`, not 169.254/16), else Off.
         if account.local {
-            return self.sharing.get(&account.id).copied().unwrap_or(Sharing::Share);
+            let starts = if super::added::starts_shared(&account.base_url) { Sharing::Share } else { Sharing::Off };
+            return self.sharing.get(&account.id).copied().unwrap_or(starts);
         }
         let chosen = self.sharing.get(&account.id).copied().or(self.default).unwrap_or(Sharing::Off);
         if account.trains_on_prompts && chosen == Sharing::Share {
