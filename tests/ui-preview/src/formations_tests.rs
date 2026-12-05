@@ -333,7 +333,7 @@ fn agents_row_and_card(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Bo
         target: "".into(),
         explained: "".into(),
         warning: "".into(),
-        can_session: false,
+        can_session: false, conversation: false,
         decision: "".into(),
         record: "".into(),
         age_text: "Expires in 2 min, then declined".into(),

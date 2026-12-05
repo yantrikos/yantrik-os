@@ -109,8 +109,7 @@ thread_local! {
 /// A turn handed to a harness and not yet closed by it.
 struct Flight {
     conversation: String,
-    /// Where its chunks go. `None` once the desktop has stopped waiting for it — the person
-    /// stopped the agent, or nobody is listening — though the harness has not closed it yet.
+    /// Where its chunks go. `None` once the desktop has stopped waiting for it, though the harness has not closed it.
     tx: Option<Sender<Chunk>>,
     /// When the desktop stopped waiting.
     abandoned: Option<Instant>,
@@ -118,10 +117,11 @@ struct Flight {
     gone: Gone,
     /// Whether that line has been written for this turn.
     drop_logged: bool,
-    /// What the harness said after nobody was listening, kept (capped) so the answer is not lost
-    /// silently: see [`Host::with_late_answer`]. Never logged.
+    /// What the harness said after nobody was listening, kept (capped), never logged: see [`Host::with_late_answer`].
     late: String,
     calls: HashMap<String, Call>,
+    /// Where the turn came from (#1521).
+    origin: Option<protocol::Origin>,
 }
 
 /// Why a turn's chunks have nowhere to go.
@@ -178,6 +178,7 @@ impl Flight {
             drop_logged: false,
             late: String::new(),
             calls: HashMap::new(),
+            origin: None,
         }
     }
 
@@ -595,7 +596,7 @@ pub struct Entry {
 pub enum AgentState {
     /// Nothing is asked of it.
     Idle,
-    /// A turn is waiting — behind the one in flight, or for the harness's next poll.
+    /// A turn is waiting: behind the one in flight, or for the harness's next poll.
     Queued,
     /// A turn is in flight and no tool call is open: the mind is thinking or writing.
     Thinking,
@@ -614,20 +615,20 @@ pub enum TurnEnd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentEntry {
     pub id: AgentId,
-    /// The harness it runs on, by id and by the name a person reads.
+    /// The harness it runs on: id, and the name a person reads.
     pub harness: String,
     pub harness_name: String,
-    /// Whether that harness holds more than one conversation. When it does not, this is its only
-    /// agent, and the view says so ("Hermes holds one conversation at a time").
+    /// Whether that harness holds more than one conversation; when not, this is its only agent.
     pub conversations: bool,
     pub state: AgentState,
     pub started: SystemTime,
     /// Turns sent to it, including the one in flight and any waiting.
     pub turns: u32,
-    /// Turns waiting behind the one it is on — the one in flight, or, when nothing is, the one
-    /// its harness will collect next.
+    /// Turns waiting behind the one it is on (when nothing is in flight, the one to be collected next).
     pub queued: usize,
     pub last: Option<TurnEnd>,
+    /// Where the turn in flight came from, known when the harness takes it, before any output.
+    pub origin: Option<protocol::Origin>,
 }
 
 /// What became of the events harnesses sent, since the shell started.
@@ -1215,6 +1216,7 @@ impl Host {
                     turns: agent.turns,
                     queued: if flights.is_empty() { queued.saturating_sub(1) } else { queued },
                     last: agent.last.clone(),
+                    origin: flights.iter().find_map(|f| f.origin.clone()),
                 });
             }
         }
@@ -1982,17 +1984,15 @@ impl Host {
                         .unwrap_or_default();
                 }
                 assignment.memory_credential = memory_credential;
-                // What the desktop has to tell this agent rides on the turn that reaches its mind,
-                // taken here rather than when the turn was queued, so a note that arrived while
-                // the turn waited still goes with it.
+                // Notes for this agent ride on the turn that reaches its mind, taken here so one that
+                // arrived while the turn waited still goes with it.
                 if !answered_by_the_harness(&assignment.text) {
                     if let Some(agent) = harness.agents.get_mut(&assignment.conversation) {
                         assignment.context = with_notes(assignment.context.take(), agent.take_notes());
                     }
                 }
-                harness
-                    .in_flight
-                    .insert(assignment.turn_id, Flight::new(assignment.conversation.clone(), tx));
+                let flight = Flight { origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
+                harness.in_flight.insert(assignment.turn_id, flight);
                 // The turn becomes a run when a harness takes it, owned by the session that did.
                 let (run, who, session) = (assignment.turn_id, harness.announced.id.clone(), harness.session.clone());
                 self.record("start", run, |s| s.start(run, &who, &assignment.conversation, &session));

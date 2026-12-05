@@ -35,6 +35,9 @@ export component SessionAllowRow inherits VerticalLayout {
     // False while Allow is held back until the whole request has been in view.
     in property <bool> ready;
     in property <bool> prominent;
+    // A tainted command's card in plain Bypass (#1521): the press answers for the rest of the
+    // conversation, and the card says so in these words (`conversation_allow::BUTTON`, `COVERS`).
+    in property <bool> conversation;
     callback pressed();
     spacing: Theme.sp-1;
 
@@ -54,7 +57,7 @@ export component SessionAllowRow inherits VerticalLayout {
             clicked => { root.pressed(); }
         }
         Text {
-            text: "Allow " + root.app + "." + root.action + " for this session";
+            text: root.conversation ? "Allow commands for the rest of this conversation" : "Allow " + root.app + "." + root.action + " for this session";
             color: root.prominent ? Theme.text-primary : Theme.text-dim;
             font-size: Theme.fs-caption;
             horizontal-alignment: center;
@@ -63,7 +66,9 @@ export component SessionAllowRow inherits VerticalLayout {
             overflow: elide;
         }
     }
-    Text {
+    // The conversation card's sentence is not here: the card draws it UNDER its buttons, wrapped
+    // (`intent_lens.slint`, `conversation_allow::COVERS`).
+    if !root.conversation : Text {
         text: "covers every mind and caller, until restart or the mode is lowered to ask or plan";
         color: Theme.text-dim;
         font-size: Theme.fs-micro;

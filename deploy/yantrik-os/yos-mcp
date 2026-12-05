@@ -1558,20 +1558,14 @@ def ambiguous(pair):
 # has none to spend. The moment it reads app state, machine events or machine audio, putting
 # data into a page stops being free.
 #
-# Scope is the person's conversation, as the DESKTOP counts it, not this process (a gateway-shaped
-# harness such as Hermes keeps one bridge across every Lens "+ new conversation", so one calendar read
-# tainted every later one: E.REF1, VM 541, 15 Oct 2026). The desktop keeps the scope
-# (`crates/yantrik-ui/src/taint_scope.rs`): one per harness's Lens conversation, begun only by the
-# person's + there, kept on disk, read here over the shell's own surface and never from the mind.
-# Every private read is marked to it and read back before every guarded decision (`sync_scope`). A
-# desktop that cannot say (down, older, a token not believed, a caller it cannot place) is the SAME
-# scope: nothing is cleared on a failure.
-#
-# Only a bridge the desktop ATTRIBUTES to the Lens conversation follows it: `follows: true` goes to a
-# believed `<harness>:main` token alone. A sub-agent's, a role's and every tokenless bridge (Hermes's,
-# OpenClaw's: the gateway's, serving cron jobs and background tasks too) hears `follows: false` and
-# keeps its taint for as long as it runs; following the Lens there would let the person's + clear a
-# background session that read private state (security review of #817, design point 1).
+# Scope is the person's conversation, as the DESKTOP counts it, not this process (E.REF1, VM 541,
+# 15 Oct 2026: one Hermes bridge across every Lens "+ new conversation"). The desktop keeps it
+# (`taint_scope.rs`, `conversation_allow.rs`), read here over the shell's own surface, never from the
+# mind, and read back before every guarded decision (`sync_scope`). A desktop that cannot say is the
+# SAME scope: nothing is cleared on a failure. `follows: true` goes to a believed `<harness>:main`
+# token (cleared only by the person's + in the Lens) and, since #1521, to a gateway token's open TURN
+# (`hermes:gateway`: the next turn starts clean; between turns the answer is unclear and nothing is
+# cleared). A sub-agent's own conversation and a tokenless bridge hear `follows: false`.
 #
 # There is deliberately NO tool to clear the taint: a caller that can untaint itself is not constrained.
 #
@@ -1628,6 +1622,7 @@ SCREEN_READS = {("shell", "read_screen"), ("shell", "read_mind_view"),
 PRIVATE_ACT_SURFACES = {"calendar"}
 
 _SAW_PRIVATE = []          # what tainted this conversation, in order, for the refusal message
+_CALL = threading.local()  # per decision: `allowed`, the shell's word that the conversation was answered
 # `YOS_MCP_NO_TAINT=1` turns the taint off only on a machine that declares it holds no person's data: a
 # root-owned marker file. The variable alone is not enough, since anything that starts this bridge can
 # set it. Missing, or not as strict as below: the taint stays on. Not proof against a process that starts
@@ -1670,24 +1665,19 @@ def taint_off_declared(environ=None, marker=TAINT_MARKER, root=0, uid_map=UID_MA
 
 
 TAINT_OFF = taint_off_declared()
-# The desktop's id for the conversation `_SAW_PRIVATE` belongs to. None until the desktop has
-# said, which is the process — the scope this bridge always had.
-_SCOPE = {"id": None}
-# Calls are answered on threads of their own (a card waiting does not stop the rest), so the
-# scope and what it read change together or not at all.
+# The desktop's id for the conversation `_SAW_PRIVATE` belongs to; None until it has said.
+_SCOPE = {"id": None, "kind": None}
+# Calls run on threads of their own, so the scope and what it read change together or not at all.
 _SCOPE_LOCK = threading.Lock()
-# Reads made here that the desktop has not yet said it holds: a mark that failed, or one still on
-# its way. Kept through the person's +, because nothing says which side of the press they fell on.
+# Reads the desktop has not yet said it holds (a mark that failed or is on its way). Kept through
+# the person's +, because nothing says which side of the press they fell on.
 _UNMARKED = []
 # Scopes this bridge has moved on from. A late answer naming one is stale, and is not adopted.
 _LEFT = set()
-# Whether the desktop has attributed this bridge to the Lens conversation: None until it has
-# answered, True for `follows: true`, False once it has said `follows: false`. False is for the
-# bridge's whole life: a bridge the desktop has called a caller of its own (a gateway's, shared by
-# sessions the person's + is not about) is never cleared by the Lens, whatever is said later.
+# Whether the desktop follows this bridge's conversation: None until it has answered, True for
+# `follows: true`, False once it has said `follows: false`, and False is for the bridge's whole life.
 _LENS = {"follows": None}
-# A read of the scope is on the way to a decision the mind is waiting for, so it gets a few
-# seconds rather than SHELL_CALL_TIMEOUT. One that runs out is the same scope (fail closed).
+# A scope read gets a few seconds, not SHELL_CALL_TIMEOUT; one that runs out is the same scope.
 SCOPE_CALL_TIMEOUT = 5
 # What the person is told to do for a clean scope, in the refusal and on the card. True: it is
 # the one thing that starts one.
@@ -1753,7 +1743,21 @@ def adopt_scope(result, marked=None):
             return
         if marked is not None and marked in read and marked in _UNMARKED:
             _UNMARKED.remove(marked)
-        if _SCOPE["id"] is not None and scope != _SCOPE["id"] and begun == "person":
+        kind = result.get("kind") if result.get("kind") in ("lens", "turn") else None
+        if (_SCOPE["id"] is not None and scope != _SCOPE["id"] and kind is not None
+                and _SCOPE["kind"] is not None and kind != _SCOPE["kind"]):
+            # Inside one chat, the desktop moved this bridge between the Lens conversation and a
+            # turn of its own (a gateway's turn that is not the Lens's, or the reverse): not the
+            # person's +. What the desktop holds for the scope entered is what is read there; the
+            # Lens scope is never left for good, so the way back to it still works. A turn's scope
+            # is single-use, so its id is.
+            if _SCOPE["kind"] == "turn":
+                _LEFT.add(_SCOPE["id"])
+            mine = [r for r in dict.fromkeys(_SAW_PRIVATE) if r not in read] if (kind == "lens" and _SCOPE["kind"] == "turn") else []  # #1522 E
+            _SAW_PRIVATE[:] = list(read) + mine + [r for r in dict.fromkeys(_UNMARKED) if r not in read and r not in mine]
+            _VISITED.clear()
+            _SCOPE["id"], _SCOPE["kind"] = scope, kind
+        elif _SCOPE["id"] is not None and scope != _SCOPE["id"] and begun == "person":
             # The person pressed + in the Lens: a conversation that has read nothing yet — or
             # only what the desktop holds for it, if another bridge has already read into it.
             # A read the desktop never confirmed (its mark failed or has not been answered yet)
@@ -1763,7 +1767,7 @@ def adopt_scope(result, marked=None):
             mine = [r for r in dict.fromkeys(_UNMARKED) if r not in read]
             _SAW_PRIVATE[:] = list(read) + mine
             _VISITED.clear()
-            _SCOPE["id"] = scope
+            _SCOPE["id"], _SCOPE["kind"] = scope, kind
         else:
             # The same conversation, a first answer, or a change the person did not make (a record
             # that went missing): what the desktop holds is added, and what only this bridge holds
@@ -1772,7 +1776,7 @@ def adopt_scope(result, marked=None):
                 _LEFT.add(_SCOPE["id"])
             mine = [r for r in dict.fromkeys(_SAW_PRIVATE) if r not in read]
             _SAW_PRIVATE.extend([r for r in dict.fromkeys(read) if r not in _SAW_PRIVATE])
-            _SCOPE["id"] = scope
+            _SCOPE["id"], _SCOPE["kind"] = scope, kind
     for r in mine:
         again, _ = shell_call("taint_mark", {"read": r}, timeout=SCOPE_CALL_TIMEOUT)
         confirmed = _scope_answer(again)
@@ -1788,6 +1792,8 @@ def sync_scope():
         return
     result, _ = shell_call("taint_scope", {}, timeout=SCOPE_CALL_TIMEOUT)
     adopt_scope(result)
+    # The shell's word (#1521) that this conversation was answered "the rest of it", per call and per thread.
+    _CALL.allowed = isinstance(result, dict) and result.get("conversation_allowed") is True
 
 
 def saw_private(what):
@@ -2418,7 +2424,7 @@ def open_ended(purpose):
 
 
 def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool="os_act",
-           runs_anything=False, standing=(), tainted=False, declared=False):
+           runs_anything=False, standing=(), tainted=False, declared=False, conversation_allowed=False):
     """Run it, ask about it, or refuse it — the whole table, as one pure function.
 
     Returns `(verdict, detail)`:
@@ -2440,7 +2446,9 @@ def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool
     state: a `run` becomes `ask` whatever a rule covers. `declared` is an action whose own sentence says
     the person allows each call on a card (`ALWAYS_ASKS`): the same. In `bypass_all`, which asks nothing
     (#1353, decision D, and the owner's "any approvals" on #1357), either one runs, unasked and so
-    written down. Refusals (plan, the ceiling) stand.
+    written down. Refusals (plan, the ceiling) stand. `conversation_allowed` is the person's one answer
+    for this conversation, given in plain `bypass` (#1521): its tainted COMMANDS then run, written down.
+    A hand-off, an address, what cannot be undone and `declared` stay asked; no other mode reads it.
 
     `why` is written to be relayed to a person as it stands. Order is the security argument: the
     machine's ceiling is consulted FIRST, so no mode reaches past the owner's standing policy, and
@@ -2551,6 +2559,9 @@ def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool
     # A card even where the mode, a rule or a standing rule says run; full bypass asks nothing, so
     # there the same call runs and is written down.
     if (tainted or declared) and verdict == "run":
+        command = ((app, action) in COMMANDS or runs_anything) and (app, action) not in HANDOFFS
+        if mode == "bypass" and conversation_allowed and command and not declared:
+            return "run", True
         return ("run", True) if mode == "bypass_all" else ("ask", None)
     return verdict, detail
 
@@ -2580,6 +2591,7 @@ def decide_outcome(vector):
         standing=[tuple(rule) for rule in vector.get("standing_rules") or []],
         tainted=bool(vector.get("tainted")),
         declared=bool(vector.get("always_asks")),
+        conversation_allowed=bool(vector.get("conversation_allowed")),
     )
     if verdict == "run":
         return "run_logged" if detail else "run"
@@ -2891,7 +2903,9 @@ def guard_act(args):
     cannot_undo = unrecoverable(purpose)
     runs_anything = open_ended(purpose)
     cap = CEILING if CEILING_SET else None
+    _CALL.allowed = False
     private = carries_private(app, action, runs_anything, args, purpose)
+    conv_ok = bool(private) and mode == "bypass" and _CALL.allowed and not sink_address(app, action, args, purpose)[0]
     # Declared by the action itself: asked in every mode but full bypass, as a tainted sink is.
     declared = always_asks(purpose) or (not private and always_asked(surface_name(app), action) and taint_refusal(*outbound_of({"name": "os_act"}, args)) is None)
     if declared and mode != "bypass_all" and not private:
@@ -2904,7 +2918,7 @@ def guard_act(args):
     # vectors do not cover. See `decide`; `CEILING` is only a cap when somebody set it.
     verdict, detail = decide(level, app, action, cannot_undo, mode, rules, machine, cap=cap,
                              runs_anything=runs_anything, standing=standing,
-                             tainted=bool(private) or audited, declared=declared)
+                             tainted=bool(private) or audited, declared=declared, conversation_allowed=conv_ok)
 
     if verdict.startswith("refuse"):
         return join(unreadable, detail), None, None, None

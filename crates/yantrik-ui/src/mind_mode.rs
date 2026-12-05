@@ -197,7 +197,7 @@ impl Mode {
             Mode::Plan => "Look, don't touch. It can read anything and change nothing.",
             Mode::Ask => "It asks you before anything that could matter.",
             Mode::Auto => "It gets on with things. You are still asked about the destructive ones, and once per session before it runs commands.",
-            Mode::Bypass => "It does not ask, except before anything an app marks as impossible to undo, such as a purchase or a calendar delete, and before sending mail, typing into web pages and the rest of the always-asked list. Commands run unasked and are written to the audit log.",
+            Mode::Bypass => "It does not ask, except before anything an app marks as impossible to undo, such as a purchase or a calendar delete, and before sending mail, typing into web pages and the rest of the always-asked list. Commands run unasked and are written to the audit log. Once a conversation has read something private, its first command asks once, and your answer covers the rest of that conversation.",
             Mode::BypassAll => "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded. An app opened in Mind View still fails closed, so it keeps asking.",
         }
     }
@@ -787,11 +787,11 @@ impl Modes {
         now: Instant,
         started_unix: u64,
     ) {
-        self.lapse(now);
-        // Whatever the clock did a moment ago, the person is at the keyboard choosing a mode
-        // right now and the menu in front of them says which. Announcing "the mind is back in
-        // Ask mode" over the top of somebody who has just pressed Plan would be telling them
-        // something that is no longer true.
+        if self.lapse(now) {
+            crate::conversation_allow::clear();
+        }
+        // The person is at the keyboard choosing a mode right now: announcing "the mind is back in
+        // Ask mode" over somebody who has just pressed Plan would tell them something no longer true.
         self.lapsed = None;
         // Down is down: the standing answers given at a looser mode go with it. Up keeps them —
         // a person loosening the mode has not taken anything back.
@@ -1191,7 +1191,7 @@ pub fn lapse() -> bool {
 fn audit_cleared() {
     let (cleared, now_in) = {
         let mut guard = locked();
-        (guard.take_unaudited(), guard.mode(Instant::now()))
+        (guard.take_unaudited(), crate::conversation_allow::keep_if_bypass(guard.mode(Instant::now())))
     };
     if cleared.is_empty() {
         return;

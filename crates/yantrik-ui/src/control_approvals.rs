@@ -227,7 +227,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     _ if held_from_phone && !full_bypass => crate::mind_mode::Decision::Ask,
                     other => other,
                 };
-                let decision = crate::taint_ask::resolve(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose);
+                let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::conversation_allow::allowed_now());
                 match decision {
                     // The same sentence the bridge relays, from the same function, so a mind
                     // that reached the shell directly and one that came through the bridge hear
@@ -286,10 +286,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // the store exactly as the caller sent it, because the grant is bound to those
                 // bytes and this line must never become one more thing approved beside them.
                 let target = target_line(&parsed, &naming);
-                // And the app's sentence about this one call, with these arguments (#137) —
-                // empty for an app that explains nothing per call, and then the card is exactly
-                // what it was. Display only, like the naming line: `parsed` reaches the store
-                // untouched and the grant binds to those bytes, never to a sentence about them.
+                // And the app's sentence about this one call (#137): display only, like the naming
+                // line; `parsed` reaches the store untouched and the grant binds to those bytes.
                 let asked = approvals::request(
                     &requester,
                     verified,
@@ -305,9 +303,9 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     parsed,
                 )?;
 
-                // To the phone, when an agent answering a turn from it raised it: once, when it
-                // first appears, never again for a repeat of the same request.
+                // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
                 if asked.fresh {
+                    crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
                     crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
                 }
 
@@ -1468,11 +1466,10 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
 
     // "Allow for this session" — one click that does two things, in this order.
     //
-    // The grant first, because that is what the caller waiting on the socket needs and it is
-    // the half that cannot be got any other way. Then the rule, which is what stops the same
-    // question coming back. If the rule is refused — the published grade or purpose changed
-    // between the paint and the press — the person still got the one action they pressed for,
-    // and the refusal is logged rather than silently swallowed.
+    // The grant first: the caller waiting on the socket needs it. Then the rule, which stops the same
+    // question coming back; if it is refused (the grade or purpose changed between paint and press)
+    // the person still got the action they pressed for, and the refusal is logged. On a tainted
+    // command's card in plain Bypass the press also answers for the conversation (#1521).
     let session_ui = ui.as_weak();
     ui.on_approval_allow_session(move |id| {
         let id = id.to_string();
@@ -1481,9 +1478,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             return;
         }
         let card = approvals::card(&id);
-        // The press can only come from a card that offered the rule, but the press and the paint
-        // are not the same moment. A card that offers no standing yes (an explained one, #137)
-        // gets the one action the person said yes to and no rule, whatever button reached here.
+        // Press and paint are not one moment: a card with no standing yes (explained, #137) gets one action, no rule.
         if card.as_ref().is_some_and(|card| !card.can_session) {
             match approvals::grant(&id) {
                 Ok(()) => tracing::info!(request = %id, "allowed once: this card offers no session rule"),
@@ -1494,8 +1489,12 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             }
             return;
         }
-        match approvals::grant_for_session(&id) {
-            Ok(()) => tracing::info!(request = %id, "a person allowed one action for this session"),
+        // On a conversation card the press is that answer ONLY, no session rule (#1522, B): the rule covers every mind.
+        let conversation = match approvals::grant_for_session(&id) {
+            Ok(()) => {
+                tracing::info!(request = %id, "a person allowed one action for this session");
+                crate::conversation_allow::answered(&id)
+            }
             Err(e) => {
                 tracing::info!(request = %id, reason = %e, "Allow for this session did not apply");
                 if let Some(ui) = session_ui.upgrade() {
@@ -1503,9 +1502,9 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
                 }
                 return;
             }
-        }
+        };
         // Never for one of the four questions (#1313, M1): a rule would answer every later plan unasked.
-        if let Some(card) = card.filter(|c| !crate::approval_whole::is_question(&c.app, &c.action)) {
+        if let Some(card) = card.filter(|c| !conversation && !crate::approval_whole::is_question(&c.app, &c.action)) {
             if let Err(e) =
                 // `said`, not `purpose`: the app's own sentence, whole, which the caller cannot
                 // leave out and the card's bound cannot cut (#504).
@@ -1818,7 +1817,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         what: changes.what.into(),
         exactly: changes.exactly.into(),
         undo: changes.undo.into(),
-        id: card.id.into(),
+        id: card.id.clone().into(),
         // Which of the person's agents asked — from its token, never its words — so the card
         // names it wherever it is drawn (design decision 4). Empty for a caller that is no agent.
         agent: card.verified.agent.clone().into(),
@@ -1877,6 +1876,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         // Less what the undo row already says (approval_wording::warning_beside).
         warning: warning.into(),
         can_session: card.can_session,
+        conversation: crate::conversation_allow::offered(&card.id),
         open_ended,
         command,
         decision: match card.status {
