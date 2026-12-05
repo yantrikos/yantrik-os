@@ -89,7 +89,7 @@ impl DayLine {
 }
 
 impl Gateway {
-    fn today_of(&self, target: &Target, daily: &Daily) -> Today {
+    pub(crate) fn today_of(&self, target: &Target, daily: &Daily) -> Today {
         self.holds.day.today(&daily.key(&target.account, &target.model), daily.end)
     }
 

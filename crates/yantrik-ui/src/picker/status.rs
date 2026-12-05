@@ -32,6 +32,8 @@ pub enum Fix {
     Retry,
     /// Open the model menu: the pick has gone (the chip itself opens it).
     PickAgain,
+    /// The last call was switched by itself (#1532): go back to asking each time.
+    AskNextTime,
 }
 
 impl Fix {
@@ -44,6 +46,7 @@ impl Fix {
             Fix::TurnOn => "Turn on",
             Fix::Retry => "Try again",
             Fix::PickAgain => "Pick again",
+            Fix::AskNextTime => "Ask me next time",
         }
     }
 }

@@ -179,3 +179,59 @@ fn the_companions_own_calls_never_ask_and_never_move() {
     assert!(r.g.holds.cards.pending().is_empty());
     assert_eq!(r.up.count("elsewhere"), 0);
 }
+
+use crate::fall_tests::Out;
+
+const SPENT_429: &str = "Rate limit reached for model `m` on tokens per day (TPD): Limit 200000, Used 199500, Requested 4193.";
+
+#[test]
+fn an_upstream_429_before_any_text_holds_the_call_and_the_choice_resends_it() {
+    let r = asking(Duration::from_secs(5));
+    r.up.set("cloud", &[Out::Said(429, SPENT_429)]);
+    let chosen = answer_when_asked(&r, |_| Choice::Switch { model: KILO.into(), auto: false });
+    let a = ask(&r, &r.pi, json!({}), false);
+    assert_eq!(chosen.join().unwrap(), Ok(()));
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert!(a.body.contains("from elsewhere"), "{}", a.body);
+    assert_eq!((r.up.count("cloud"), r.up.count("elsewhere")), (1, 1));
+    let sent = r.up.bodies.lock().unwrap().iter().find(|(h, _)| *h == "elsewhere").unwrap().1.clone();
+    assert_eq!(sent["messages"][0]["content"], "hi", "the same request");
+    assert_eq!(sent["messages"].as_array().unwrap().len(), 1, "nothing was streamed, so nothing is added");
+    assert_eq!(last(&r).moved_why.as_deref(), Some("chosen"));
+    // Without an answer in time the 429 goes to the harness as it always did.
+    let r = asking(Duration::from_millis(100));
+    r.up.set("cloud", &[Out::Said(429, SPENT_429)]);
+    assert_eq!(ask(&r, &r.pi, json!({}), false).status, 429);
+    assert_eq!(r.up.count("elsewhere"), 0);
+}
+
+#[test]
+fn a_stream_cut_after_some_text_is_carried_on_with_that_text_as_context() {
+    let r = asking(Duration::from_secs(5));
+    r.up.set("cloud", &[Out::Cut]);
+    let chosen = answer_when_asked(&r, |_| Choice::Switch { model: KILO.into(), auto: false });
+    let a = ask(&r, &r.pi, json!({"stream": true}), false);
+    assert_eq!(chosen.join().unwrap(), Ok(()));
+    assert_eq!(a.status, 200, "{}", a.body);
+    let (first, second) = (a.body.find("\"par\"").expect("the text already streamed is kept"), a.body.find("from elsewhere").expect("and the answer goes on"));
+    assert!(first < second, "one continuous answer: {}", a.body);
+    assert!(!a.body.contains("stream_cut"), "no error for a stream that was carried on: {}", a.body);
+    let sent = r.up.bodies.lock().unwrap().iter().find(|(h, _)| *h == "elsewhere").unwrap().1.clone();
+    let messages = sent["messages"].as_array().unwrap();
+    assert_eq!((messages[0]["content"].as_str(), messages[1]["role"].as_str(), messages[1]["content"].as_str()), (Some("hi"), Some("assistant"), Some("par")));
+    assert_eq!(last(&r).moved_why.as_deref(), Some("chosen"));
+    // Nobody answers: the stream ends as it always did, with its one sentence.
+    let r = asking(Duration::from_millis(100));
+    r.up.set("cloud", &[Out::Cut]);
+    let a = ask(&r, &r.pi, json!({"stream": true}), false);
+    assert!(a.body.contains("stream_cut"), "{}", a.body);
+    assert_eq!(r.up.count("elsewhere"), 0);
+}
+
+#[test]
+fn the_partial_answer_is_added_as_context_and_nothing_when_none_was_streamed() {
+    use crate::carry_on::continued;
+    let body = json!({"messages": [{"role": "user", "content": "hi"}]});
+    assert_eq!(continued(&body, "")["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(continued(&body, "abc")["messages"].as_array().unwrap().len(), 3);
+}

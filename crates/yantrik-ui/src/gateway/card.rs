@@ -89,6 +89,54 @@ pub(crate) fn with_cards(mut questions: Vec<crate::QuestionRequest>) -> Vec<crat
     questions
 }
 
+/// The cards the Lens is not showing, as For you cards (#1532): a mind that is not on screen, or
+/// the panel closed, so a held call is never waiting on a question nobody can see. Up to three
+/// models take the card's first three buttons and the wait the last.
+pub(crate) fn for_you_cards(active: &str, lens_open: bool) -> Vec<crate::NoticeCardData> {
+    let mut out = Vec::new();
+    for card in super::pending_cards().into_iter().filter(|c| !(c.harness == active && lens_open)) {
+        let at = clock_words(now(), card.resets_in);
+        let all = buttons(&card, &at);
+        let model = |i: usize| all.iter().filter(|(_, p)| matches!(p, Press::Switch { auto: false, .. })).nth(i).map(|(l, _)| l.clone()).unwrap_or_default();
+        let wait = all.iter().find(|(_, p)| *p == Press::Wait).map(|(l, _)| l.clone()).unwrap_or_default();
+        let name = crate::picker::mind_seen(&card.harness).map(|m| m.name).unwrap_or_else(|| card.harness.clone());
+        out.push(crate::NoticeCardData {
+            id: format!("{PREFIX}{}", card.id).into(),
+            title: format!("{name}'s answer is waiting on you").into(),
+            body: prompt(&card).into(),
+            why: "Its free use for today ran out while it was answering. The answer is held for about two minutes and carries on where you choose.".into(),
+            sender: name.into(),
+            family: "Models".into(),
+            action_label: model(0).into(),
+            ask_label: model(1).into(),
+            folder_label: model(2).into(),
+            discard_label: wait.into(),
+            interrupt: false,
+            unread: true,
+            note: "".into(),
+        });
+    }
+    out
+}
+
+/// A press on one of a For you card's four buttons (`slot` 0 to 2 the models, 3 the wait). `true`
+/// when `id` was a spent-quota card's.
+pub(crate) fn pressed_in_for_you(id: &str, slot: usize) -> bool {
+    let Some(n) = id.strip_prefix(PREFIX).and_then(|n| n.parse::<u64>().ok()) else { return false };
+    if let Some(card) = super::pending_cards().into_iter().find(|c| c.id == n) {
+        let all = buttons(&card, &clock_words(now(), card.resets_in));
+        let label = if slot == 3 {
+            all.iter().find(|(_, p)| *p == Press::Wait)
+        } else {
+            all.iter().filter(|(_, p)| matches!(p, Press::Switch { auto: false, .. })).nth(slot)
+        };
+        if let Some((label, _)) = label {
+            answered(id, label);
+        }
+    }
+    true
+}
+
 /// A press on a card's button. `true` when `request` was a spent-quota card's, answered or not.
 pub(crate) fn answered(request: &str, label: &str) -> bool {
     let Some(id) = request.strip_prefix(PREFIX).and_then(|n| n.parse::<u64>().ok()) else { return false };
@@ -169,6 +217,12 @@ mod tests {
         let words = clock_words(1_764_000_000, Duration::from_secs(7_200));
         assert!(words.ends_with("am") || words.ends_with("pm"), "{words}");
         assert!(words.contains(':'), "{words}");
+    }
+
+    #[test]
+    fn a_press_on_a_for_you_card_that_is_not_ours_is_left_alone_and_one_that_is_gone_is_taken() {
+        assert!(!pressed_in_for_you("notice-12", 0));
+        assert!(pressed_in_for_you("quota-424242", 3), "gone: still not a store notice");
     }
 
     #[test]

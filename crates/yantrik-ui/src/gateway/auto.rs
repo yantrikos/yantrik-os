@@ -41,9 +41,23 @@ pub(crate) fn set(mind: &str, on_now: bool) {
     }
 }
 
+/// The minds listed in Settings, `(id, name, on)`.
+pub(crate) fn rows(minds: &[(String, String)]) -> Vec<(String, String, bool)> {
+    minds.iter().map(|(id, name)| (id.clone(), name.clone(), is_on(id))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_lists_each_mind_with_its_switch_and_a_toggle_turns_it_off_again() {
+        let minds = vec![("hermes-row-mind".to_string(), "Hermes".to_string()), ("pi-row-mind".to_string(), "Pi".to_string())];
+        set("hermes-row-mind", true);
+        assert_eq!(rows(&minds), [("hermes-row-mind".into(), "Hermes".into(), true), ("pi-row-mind".into(), "Pi".into(), false)]);
+        set("hermes-row-mind", false);
+        assert!(rows(&minds).iter().all(|r| !r.2), "off again: asked each time");
+    }
 
     #[test]
     fn it_is_per_mind_and_can_be_turned_off_again() {

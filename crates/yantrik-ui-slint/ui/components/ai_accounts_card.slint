@@ -24,6 +24,13 @@ export struct AiAccountRow {
     is-lane: bool,         // a local account that keeps personal things now
 }
 
+// One mind and whether a spent day is switched past for it without asking (#1532).
+export struct AutoSwitchRow {
+    mind: string,
+    name: string,
+    on: bool,
+}
+
 // One of the three choices, as a line the person presses.
 component Choice inherits Rectangle {
     in property <string> text;
@@ -58,6 +65,9 @@ export global AiAccountsState {
     in-out property <string> summary;      // "4 accounts · 63 models"
     in-out property <bool> refreshing;
     in-out property <string> lane;         // where personal things are kept on this computer
+    in-out property <[AutoSwitchRow]> auto-switch;
+    // Switch past a spent free day by itself for this mind, or ask each time.
+    callback set-auto-switch(string, bool);
     callback refresh();
     // The person's choice for an account: "share", "lane" or "off".
     callback set-sharing(string, string);
@@ -188,6 +198,20 @@ export component AiAccountsCard inherits Rectangle {
             wrap: word-wrap;
         }
         for r in AiAccountsState.rows : Row { item: r; }
+        if AiAccountsState.auto-switch.length > 0 : VerticalLayout {
+            spacing: 0px;
+            Text {
+                text: "When a free account's use for the day runs out";
+                color: Theme.text-primary;
+                font-size: Theme.fs-caption;
+                font-weight: 600;
+            }
+            for m in AiAccountsState.auto-switch : Choice {
+                text: m.on ? m.name + ": switch to another cloud account by itself (anything else is asked)" : m.name + ": ask me each time";
+                chosen: m.on;
+                pressed => { AiAccountsState.set-auto-switch(m.mind, !m.on); }
+            }
+        }
         if AiAccountsState.rows.length == 0 : Text {
             text: "No accounts yet. Add a provider below, or switch on a free one.";
             color: Theme.text-secondary;

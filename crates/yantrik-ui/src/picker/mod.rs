@@ -120,6 +120,11 @@ fn companion_runs_on() -> String {
 }
 
 /// Every mind the menu knows: the attached ones from the host, the rest from the Harnesses list.
+/// `(id, name)` of the minds that answer from Yantrik models: the ones a spent day is switched for.
+pub(crate) fn minds_on_gateway() -> Vec<(String, String)> {
+    minds_seen().into_iter().filter(|m| m.on_gateway).map(|m| (m.id, m.name)).collect()
+}
+
 fn minds_seen() -> Vec<MindSeen> {
     let home = home();
     let entries = crate::wire::harness::host().map(|h| h.list()).unwrap_or_default();
@@ -251,6 +256,9 @@ pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> statu
         unlocking: ai_accounts::reading_after_unlock(),
     };
     let mut judged = status::judge(&input);
+    if input.answer.as_ref().is_some_and(|a| a.moved.as_ref().is_some_and(|m| m.automatic)) && judged.state == "connected" {
+        judged.fix = Fix::AskNextTime;
+    }
     if let Some(a) = input.answer.as_ref().filter(|_| judged.state == "connected") {
         if let Some(line) = crate::gateway::quiet_line(&a.account_id, &a.account, &a.model) {
             judged.words = format!("{} · {line}", judged.words);
@@ -492,6 +500,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             }
             Fix::AddKey | Fix::Allow | Fix::TurnOn => open_settings(&ui, AI_SECTION),
             Fix::Retry => probe::forget(),
+            // Back to asking each time, for the mind on screen.
+            Fix::AskNextTime => crate::gateway::auto::set(&crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default(), false),
             // The chip opens the model menu itself.
             Fix::PickAgain | Fix::None => {}
         }

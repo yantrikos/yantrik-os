@@ -8,7 +8,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::ai_accounts::{self, account::{Account, Source}, consent::{self, Consent, Sharing}, models::Listing, store::Catalogue};
 use crate::app_context::AppContext;
-use crate::{AiAccountRow, AiAccountsState, App};
+use crate::{AiAccountRow, AiAccountsState, App, AutoSwitchRow};
 
 /// One row, as words.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +185,9 @@ fn render(ui: &App) {
         })
         .collect();
     g.set_rows(ModelRc::new(VecModel::from(items)));
+    let minds: Vec<(String, String)> = crate::picker::minds_on_gateway();
+    let auto: Vec<AutoSwitchRow> = crate::gateway::auto::rows(&minds).into_iter().map(|(mind, name, on)| AutoSwitchRow { mind: mind.into(), name: name.into(), on }).collect();
+    g.set_auto_switch(ModelRc::new(VecModel::from(auto)));
     g.set_summary(summary.into());
     g.set_lane(lane_words(&ai_accounts::catalogue(), &ai_accounts::accounts(), &ai_accounts::consent::load(&ai_accounts::consent::path())).into());
 }
@@ -228,6 +231,13 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // A mind on the gateway may now be refused, or sent again: the composer's line says so.
         crate::wire::runs_on_card::publish(&ui);
         render(&ui);
+    });
+    let weak = ui.as_weak();
+    g.on_set_auto_switch(move |mind, on| {
+        crate::gateway::auto::set(&mind, on);
+        if let Some(ui) = weak.upgrade() {
+            render(&ui);
+        }
     });
     let weak = ui.as_weak();
     g.on_use_as_lane(move |model| {

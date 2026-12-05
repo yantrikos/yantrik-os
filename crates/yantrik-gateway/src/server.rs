@@ -488,10 +488,11 @@ impl Gateway {
         extra.extend(call.moved_from.as_deref().map(|from| (crate::fall::FELL_FROM, from)));
         extra.extend(said_shrunk.as_deref().map(|s| (crate::fit::SHRUNK, s)));
         let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
-        pump(reply.body, out, call);
+        let content_type = reply.content_type.clone();
+        self.pump_continuing(grant, &target, pristine.as_ref(), reply, out, call);
         self.learn_spent(&target, call);
         if pristine.is_some() {
-            crate::fall::say_cut(out, &reply.content_type, call);
+            crate::fall::say_cut(out, &content_type, call);
         }
         Ok(())
     }
