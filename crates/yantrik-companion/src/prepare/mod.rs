@@ -172,6 +172,8 @@ pub struct Report {
     pub missing: Vec<String>,
     /// Why no web source was kept ("the search failed: …"), when none was.
     pub no_sources: Option<String>,
+    /// How many of the sources' pages were read in full.
+    pub read: usize,
 }
 
 /// What came of asking for an item to be prepared.
@@ -316,6 +318,7 @@ pub fn run(
         refused: Vec::new(),
         missing: Vec::new(),
         no_sources: None,
+        read: 0,
     };
     let finish = |door: &Door<'_>, report: &mut Report, meter: &Meter, parts: &[&str]| {
         report.tokens = meter.used;
@@ -389,6 +392,7 @@ pub fn run(
             }
         }
     }
+    report.read = read;
     if read > 0 {
         step(&format!("read {read} source{}", if read == 1 { "" } else { "s" }));
     }

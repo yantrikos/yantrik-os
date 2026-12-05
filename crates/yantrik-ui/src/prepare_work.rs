@@ -282,7 +282,7 @@ fn why_words(title: &str) -> String {
 /// test reads back.
 fn result_params(item_id: &str, title: &str, r: &Report) -> Value {
     let has_summary = r.files.iter().any(|f| f == "summary.md");
-    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing)
+    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), r.read, has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing)
 }
 
 /// The card for what a job left: one per item. Nothing is posted when it left nothing.
@@ -377,6 +377,7 @@ mod tests {
             refused: Vec::new(),
             missing: vec!["no web sources: the search failed".into()],
             no_sources: Some("the search failed".into()),
+            read: 0,
         };
         let p = result_params("calendar:abc-123", "X", &r);
         assert_eq!(p["item_id"], "abc-123");
