@@ -128,6 +128,7 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         match starting_model(harness) {
             Ok(start) => Ok(start.model().to_string()),
             Err(gone @ Unpicked::Gone { .. }) => Err(Refusal::new(404, "pick_gone", gone.words(harness))),
+            Err(Unpicked::TooSmall(words)) => Err(Refusal::new(413, "pick_too_small", words)),
             Err(Unpicked::Nothing(_)) => Err(yantrik_gateway::server::no_pick()),
         }
     }
@@ -192,9 +193,13 @@ mod tests {
 /// gateway (to fit a call) and a harness's handoff (to tell it the room) use.
 pub(crate) fn room_of(account: &str, model: &str) -> yantrik_gateway::Room {
     let accounts = ai_accounts::accounts();
-    let tier = accounts
-        .iter()
-        .find(|a| a.id == account && a.source == ai_accounts::account::Source::Free)
-        .and_then(|a| yantrik_ml::provider::pool::tiers::tier(&a.provider_type));
+    accounts.iter().find(|a| a.id == account).map(|a| room_for(a, model)).unwrap_or_default()
+}
+
+/// The same, for an account already in hand (pure: what the picker marks "too small" is decided by this).
+pub(crate) fn room_for(account: &ai_accounts::account::Account, model: &str) -> yantrik_gateway::Room {
+    let tier = (account.source == ai_accounts::account::Source::Free)
+        .then(|| yantrik_ml::provider::pool::tiers::tier(&account.provider_type))
+        .flatten();
     yantrik_gateway::Room::of_tier(tier, model)
 }

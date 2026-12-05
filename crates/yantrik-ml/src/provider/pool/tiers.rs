@@ -299,6 +299,14 @@ pub struct Room {
 }
 
 impl Room {
+    /// Whether one request of `need` tokens can be taken here. A room that does not say how much it
+    /// takes is not held against the request (`true`): only a published cap rules a model out.
+    pub fn takes(&self, need: u64) -> bool {
+        self.per_request().is_none_or(|cap| cap >= need)
+    }
+}
+
+impl Room {
     /// The most tokens one request may carry: the smaller of what is known.
     pub fn per_request(&self) -> Option<u64> {
         match (self.per_minute, self.context) {
