@@ -47,6 +47,7 @@ pub mod upstream;
 mod day;
 mod fall;
 mod resend;
+mod thinking;
 mod wait;
 
 #[cfg(test)]

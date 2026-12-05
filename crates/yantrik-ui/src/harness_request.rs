@@ -1,0 +1,131 @@
+//! How large a request each harness sends first, and which models cannot take it (#1519).
+//!
+//! A harness declares `request_tokens` in its manifest (its system prompt plus its tool list).
+//! A model whose provider takes fewer tokens per request is *too small* for it: the first
+//! request fails with a 413 and the harness resets its session. So such a model is never chosen
+//! for the harness by default, the picker marks it, and the harness's card says so before the
+//! first message when nothing fits.
+//!
+//! Pure except [`request_need`], which reads the staged manifest.
+
+use serde::Deserialize;
+
+use yantrik_gateway::Room;
+
+use crate::harness_catalogue::{read_manifests, roots};
+
+#[derive(Deserialize, Default)]
+struct Need {
+    #[serde(default)]
+    request_tokens: u64,
+}
+
+/// The request size `id` declares in its manifest, 0 when it declares none.
+pub fn request_need(id: &str) -> u64 {
+    let Some(manifest) = read_manifests(&roots()).remove(id) else { return 0 };
+    let Ok(text) = std::fs::read_to_string(manifest.dir.join(crate::harness_catalogue::MANIFEST)) else { return 0 };
+    serde_yaml::from_str::<Need>(&text).map(|n| n.request_tokens).unwrap_or(0)
+}
+
+/// Whether a model whose room is `room` cannot take a harness's request of `need` tokens.
+/// An unknown room is not held against it, and neither is a harness that declares no need.
+pub fn too_small(need: u64, room: &Room) -> bool {
+    need > 0 && !room.takes(need)
+}
+
+/// The picker's words for a model that is too small, naming the harness.
+pub fn too_small_words(harness: &str, need: u64, room: &Room) -> String {
+    let cap = room.per_request().unwrap_or(0);
+    format!("Too small for {harness}: its first request is about {need} tokens and this model's provider takes {cap} at a time.")
+}
+
+/// The first of `models` (in the order given) that takes `need`, `None` when none does.
+pub fn first_that_fits<'a>(need: u64, models: &'a [(String, Room)]) -> Option<&'a str> {
+    models.iter().find(|(_, room)| !too_small(need, room)).map(|(id, _)| id.as_str())
+}
+
+/// What a harness's card says before its first message when no model fits: `None` when one does
+/// (or the harness declares no need).
+pub fn card_warning(harness: &str, need: u64, models: &[(String, Room)]) -> Option<String> {
+    (need > 0 && first_that_fits(need, models).is_none()).then(|| {
+        format!("None of your models can take {harness}'s requests (about {need} tokens each). Add a larger model or provider, or it will fail on its first message.")
+    })
+}
+
+/// Every model the person has, with what its provider takes in one request.
+fn models_with_room() -> Vec<(String, Room)> {
+    let accounts = crate::ai_accounts::accounts();
+    crate::ai_accounts::catalogue()
+        .models()
+        .filter_map(|m| accounts.iter().find(|a| a.id == m.account).map(|a| (m.id.clone(), crate::gateway::accounts::room_for(a, &m.model))))
+        .collect()
+}
+
+/// A Settings → Minds row, with the warning in its `need` line when the harness declares a request
+/// size and no model the person has can take it: said before the first message, not after a 413.
+pub fn warned(mut row: crate::harness_catalogue::Row) -> crate::harness_catalogue::Row {
+    let need = request_need(&row.id);
+    if need == 0 {
+        return row;
+    }
+    let models = models_with_room();
+    if models.is_empty() {
+        return row; // no model at all is a different, louder message
+    }
+    if let Some(words) = card_warning(&row.name, need, &models) {
+        row.need = if row.need.is_empty() { words } else { format!("{} {words}", row.need) };
+    }
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(per_minute: Option<u64>, context: Option<u64>) -> Room {
+        Room { per_minute, context, requests_per_minute: None }
+    }
+
+    #[test]
+    fn a_published_cap_below_the_need_rules_a_model_out() {
+        let groq = room(Some(8_000), Some(131_072));
+        assert!(too_small(12_000, &groq), "Groq free: 8,000 a request is below Hermes's 12,000");
+        assert!(!too_small(6_000, &groq));
+        assert!(!too_small(0, &groq), "no declared need: nothing is too small");
+    }
+
+    #[test]
+    fn an_unknown_room_is_not_held_against_a_model() {
+        assert!(!too_small(12_000, &Room::default()), "a private gateway publishes no cap");
+        assert!(!too_small(12_000, &room(None, Some(131_072))));
+        assert!(too_small(12_000, &room(None, Some(8_192))), "a small context window is a cap too");
+    }
+
+    #[test]
+    fn the_default_skips_models_that_are_too_small() {
+        let models = vec![
+            ("free-groq/openai/gpt-oss-20b".to_string(), room(Some(8_000), Some(131_072))),
+            ("home/qwen3.8:27b".to_string(), Room::default()),
+        ];
+        assert_eq!(first_that_fits(12_000, &models), Some("home/qwen3.8:27b"));
+        assert_eq!(first_that_fits(0, &models), Some("free-groq/openai/gpt-oss-20b"));
+    }
+
+    #[test]
+    fn the_card_warns_only_when_nothing_fits() {
+        let small = vec![("free-groq/a".to_string(), room(Some(8_000), None))];
+        let warned = card_warning("Hermes", 12_000, &small).unwrap();
+        assert!(warned.contains("Hermes") && warned.contains("12000"));
+        assert_eq!(card_warning("Hermes", 12_000, &[("x/y".to_string(), Room::default())]), None);
+        assert_eq!(card_warning("Hermes", 0, &small), None);
+        assert!(too_small_words("Hermes", 12_000, &small[0].1).starts_with("Too small for Hermes"));
+    }
+
+    #[test]
+    fn hermes_declares_a_need_above_groqs_free_cap() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../harnesses/hermes/harness.yaml")).unwrap();
+        let need = serde_yaml::from_str::<Need>(&text).unwrap().request_tokens;
+        let groq = yantrik_ml::provider::pool::tiers::tier("groq").unwrap();
+        assert!(need > groq.tokens_per_minute().unwrap(), "{need}");
+    }
+}

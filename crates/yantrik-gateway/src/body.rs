@@ -27,7 +27,14 @@ pub fn rewrite(body: &mut Value, target: &Target) -> Result<Option<Effort>, Refu
     let map = body.as_object_mut().ok_or_else(|| Refusal::new(400, "bad_request", "The request body must be a JSON object."))?;
     map.insert("model".into(), Value::String(target.model.clone()));
     let asked = take_effort(map);
-    let applied = asked.map(|e| clamp(e, &target.efforts));
+    // Thinking never takes the whole output budget: some of it is kept for the answer (#1519).
+    let budget = crate::thinking::budget_of(map);
+    // A provider whose mapping raises `max_tokens` to hold the thinking (Anthropic's budget) already
+    // keeps the answer's room; only the others have effort lowered to what the budget can hold.
+    let applied = asked.map(|e| {
+        let e = clamp(e, &target.efforts);
+        if effort_params(target.reasoning, e).min_max_tokens.is_some() { e } else { crate::thinking::fit_effort(e, budget) }
+    });
     if let Some(effort) = applied {
         let p = effort_params(target.reasoning, effort);
         for (k, v) in p.set {

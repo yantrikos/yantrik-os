@@ -623,7 +623,7 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
                     row.provider_line = line;
                 }
             }
-            row
+            crate::harness_request::warned(row)
         })
         .map(|row| HarnessRowData {
             details: harness_details(&row.id, &row.detail, &row.docs, &super::runs_on_card::row_details(&runs_on, &row.id)).into(),

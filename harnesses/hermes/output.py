@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.platforms.base import SendResult
 
-from . import desktop
+from . import desktop, reset_recall
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +117,12 @@ class OutputMixin:
         metadata: Optional[Dict[str, Any]] = None,
     ) -> SendResult:
         turn = self._ledger.route(chat_id, self._carried.get(reply_to or "", reply_to))
+        if reset_recall.is_reset_notice(content):
+            # Said plainly, and the next message carries the recent conversation (#1519).
+            self._thread.after_reset()
+            content = reset_recall.plain_notice(content)
+        elif not _is_status(content, metadata):
+            self._thread.heard("hermes", content)
         if _is_status(content, metadata):
             # Kept out of the answer, and given an id so Hermes edits it rather than sending anew.
             # With no turn open (a question asked, its answer not yet sent) there is no one to tell.

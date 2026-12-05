@@ -28,6 +28,8 @@ mod tests;
 mod tests_blocked;
 #[cfg(test)]
 mod tests_gone;
+#[cfg(test)]
+mod tests_small;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -94,6 +96,18 @@ pub fn pick_for_every_mind(model: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Pick `model` (`<account>/<model>`) for `mind` alone, kept across restarts: the one place a
+/// mind's own model is chosen, for the panel and for the `choose_model` action. `describe shell` and
+/// the panel both read it back through `answering`, so they say the same model.
+pub fn pick_for_mind(mind: &str, model: &str) -> Result<(), String> {
+    let mut c = lock(&CHOICES);
+    c.pick_model_for(mind, model);
+    choices::save(&choices::path(), &c)?;
+    drop(c);
+    std::thread::spawn(crate::wire::harness_provider::pick_changed);
+    Ok(())
+}
+
 /// What the built-in companion runs on, from the same resolution the chat composer's line and
 /// the AI page use (`runs_on`, over `ai_status`'s companion): "" when nothing is set up.
 fn companion_runs_on() -> String {
@@ -118,6 +132,7 @@ fn minds_seen() -> Vec<MindSeen> {
         on_gateway: crate::provider_handoff::uses_gateway(&home, id),
         private_context: crate::provider_handoff::adapter_for(id).map(|a| a.private_context()).unwrap_or(true),
         builtin_runs_on: builtin.then(companion_runs_on),
+        request_need: crate::harness_request::request_need(id),
     };
     let mut out: Vec<MindSeen> = entries.iter().map(|e| seen(&e.id, &e.name, true, e.active, String::new(), e.builtin)).collect();
     for row in crate::wire::harness::catalogue_for_describe().as_array().into_iter().flatten() {

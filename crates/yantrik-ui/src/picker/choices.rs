@@ -57,6 +57,18 @@ impl Choices {
         self.recent.truncate(RECENT * 2);
     }
 
+    /// `mind` alone answers with `model` from now on (`choose_model`): its own pick, kept in
+    /// `picker.json` beside the one every mind follows, which it leaves as it was. "" puts the mind
+    /// back on the one pick. It goes to the front of the recent list when it is a model.
+    pub fn pick_model_for(&mut self, mind: &str, model: &str) {
+        self.minds.entry(mind.to_string()).or_default().model = model.to_string();
+        if !model.is_empty() {
+            self.recent.retain(|m| m != model);
+            self.recent.insert(0, model.to_string());
+            self.recent.truncate(RECENT * 2);
+        }
+    }
+
     pub fn pick_effort(&mut self, mind: &str, effort: &str) {
         self.minds.entry(mind.to_string()).or_default().effort = effort.to_string();
     }
@@ -96,5 +108,23 @@ mod tests {
         }
         assert_eq!(c.of("hermes").effort, "high", "effort stays each mind's own");
         assert_eq!(c.recent[0], "groq/gpt-oss-120b");
+    }
+
+    #[test]
+    fn a_mind_can_have_a_model_of_its_own_that_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("yantrik-choices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("picker.json");
+        let mut c = Choices::default();
+        c.pick_model("", "free-groq/openai/gpt-oss-20b");
+        c.pick_model_for("hermes", "aig/qwen3.8:27b");
+        assert_eq!(c.of("hermes").model, "aig/qwen3.8:27b");
+        assert_eq!(c.of("pi").model, "free-groq/openai/gpt-oss-20b", "the others keep the one pick");
+        std::fs::write(&file, serde_json::to_string(&c).unwrap()).unwrap();
+        let back = load(&file);
+        assert_eq!(back.of("hermes").model, "aig/qwen3.8:27b", "read again after a restart");
+        c.pick_model_for("hermes", "");
+        assert_eq!(c.of("hermes").model, "free-groq/openai/gpt-oss-20b", "empty puts it back on the one pick");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

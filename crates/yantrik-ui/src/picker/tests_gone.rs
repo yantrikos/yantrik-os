@@ -134,7 +134,7 @@ fn said() -> Said {
     on_a_small_stack("main", || {
         let host = crate::wire::harness::host().expect("the host");
         let detail = host.list().into_iter().find(|e| e.id == MIND).and_then(|e| e.detail).unwrap_or_default();
-        let mind = MindSeen { id: MIND.into(), name: NAME.into(), attached: true, active: true, state: String::new(), on_gateway: true, private_context: true, builtin_runs_on: None };
+        let mind = MindSeen { id: MIND.into(), name: NAME.into(), attached: true, active: true, state: String::new(), on_gateway: true, private_context: true, builtin_runs_on: None, request_need: 0 };
         // `status_now`, but for the gateway that is not listening under test: its other inputs.
         let (answer, refusal) = match crate::answering::answering(MIND) {
             Ok(a) => (Some(a), None),

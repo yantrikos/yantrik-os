@@ -86,9 +86,18 @@ pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
     let first_usable = || {
         let accounts = crate::ai_accounts::accounts();
         let allowed = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
+        // A model whose provider takes fewer tokens a request than this harness sends first is
+        // never the default for it (#1519): its first request would fail with a 413.
+        let need = crate::harness_request::request_need(harness);
         catalogue
             .models()
-            .find(|m| accounts.iter().any(|a| a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off))
+            .find(|m| {
+                accounts.iter().any(|a| {
+                    a.id == m.account
+                        && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off
+                        && !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model))
+                })
+            })
             .map(|m| m.id.clone())
     };
     choose(harness, crate::picker::remembered_model(harness), crate::picker::default_model(), |m| catalogue.find(m).is_some(), first_usable)

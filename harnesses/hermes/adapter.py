@@ -46,6 +46,7 @@ from gateway.session import build_session_key
 
 from . import bridge_token, desktop, gateway_model
 from .steering import PLATFORM_HINT
+from .reset_recall import Thread, yantrikdb_recall
 from .question import Card as _Card  # noqa: F401  (named in a type comment)
 from .output import CONFIRMED_BY_ASKING, OutputMixin  # noqa: F401
 from .questions import QuestionsMixin, _approval_pending, _question_pending
@@ -156,6 +157,8 @@ class YantrikAdapter(QuestionsMixin, OutputMixin, BasePlatformAdapter):
         # the desktop's protocol has no way to say something unasked, so it is shown, labelled, at
         # the top of the next reply instead of being thrown away.
         self._late: List[Tuple[datetime, str]] = []
+        # The recent conversation, made up for after a session reset (reset_recall.py).
+        self._thread = Thread(recall=yantrikdb_recall(HARNESS_ID))
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────────────────────
 
@@ -343,6 +346,8 @@ class YantrikAdapter(QuestionsMixin, OutputMixin, BasePlatformAdapter):
         turn_id = str(assignment["turn_id"])
         self._refresh_detail_soon()
         text = str(assignment.get("text") or "")
+        self._thread.heard("person", text)
+        text = self._thread.preface(text)
         source = self.build_source(
             chat_id=CHAT_ID,
             chat_name="Yantrik desktop",
