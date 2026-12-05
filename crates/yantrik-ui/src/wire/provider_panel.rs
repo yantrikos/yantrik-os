@@ -145,11 +145,15 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
                 let Some(ui) = weak.upgrade() else { return };
                 let saved = match outcome {
                     Ok(saved) => saved,
+                    // The panel stays open with the reason; it closes only once the provider is
+                    // saved. Closing on the press hid every failure (a shut vault said nothing).
                     Err(sentence) => {
                         ui.set_settings_provider_test_result(sentence.into());
                         return;
                     }
                 };
+                ui.set_settings_provider_panel_open(false);
+                ui.set_settings_provider_test_result(SharedString::default());
                 tracing::info!(
                     provider_type = %saved.provider_type,
                     model = %saved.model,
@@ -509,5 +513,20 @@ mod tests {
         assert_eq!(edited.model, "anthropic/claude-sonnet-5-5");
         assert_eq!(edited.api_key.as_deref(), Some("sk-or-1"));
         assert!(!edited.is_primary, "an edit does not choose it for the companion either");
+    }
+
+    #[test]
+    fn the_add_provider_panel_closes_only_once_the_provider_is_saved() {
+        // A save runs on a thread. The panel used to close on the press, so a failure (a shut
+        // vault, a vault that did not answer) was written into a panel nobody could see any more.
+        let slint = include_str!("../../../yantrik-ui-slint/ui/settings.slint");
+        let press = &slint[slint.find("root.save-provider(prov-name-input.text").unwrap()..];
+        let press = &press[..press.find('}').unwrap()];
+        assert!(!press.contains("provider-panel-open"), "Save must not close the panel itself: {press}");
+        let src = include_str!("provider_panel.rs");
+        let handler = &src[src.find("ui.on_save_provider(").unwrap()..];
+        let (failed, saved) = handler.split_at(handler.find("ui.set_settings_provider_panel_open(false)").unwrap());
+        assert!(failed.contains("Err(sentence)") && failed.contains("return;"), "a failure returns before the close");
+        assert!(saved.len() > 0);
     }
 }
