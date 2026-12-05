@@ -314,7 +314,7 @@ export component DesktopScreen inherits Rectangle {
             height: root.agent-mode ? max(0px, parent.height - self.y - Theme.taskbar-height - 24px)
                                     : min(self.content-height, max(0px, parent.height - self.y - Theme.taskbar-height - 24px));
             agent-mode: root.agent-mode;
-            greeting: root.greeting-text;
+            clock: root.clock-text;
             date: root.date-text;
             mind-name: root.active-harness-name;
             online: root.companion-online;

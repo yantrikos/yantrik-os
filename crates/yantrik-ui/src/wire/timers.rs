@@ -47,7 +47,7 @@ fn wire_clock(ui: &App, user_name: &str) {
 fn tick_clock(ui_weak: slint::Weak<App>, name: String) {
     let Some(ui) = ui_weak.upgrade() else { return };
     ui.set_clock_text(app_context::current_time_hhmm().into());
-    ui.set_date_text(app_context::current_date_short().into());
+    ui.set_date_text(app_context::current_date_long().into());
     ui.set_greeting_text(format!("{}, {}", app_context::time_of_day_greeting(), name).into());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     Timer::single_shot(until_next_minute(now), move || tick_clock(ui_weak, name));

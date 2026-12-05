@@ -14,7 +14,7 @@ use yantrik_ipc_contracts::notifications::{Notification, NOTICE_FEEDBACK, NOTICE
 
 use super::notifications::{act, act_retrying, resync, with_mirror, SILENT_SCREENS};
 use crate::notice_inbox::{self, Opening, Screen, Toast};
-use crate::{App, InboxState, NoticeCardData, ToastData};
+use crate::{App, InboxState, NoticeCardData, OneLineState, ToastData};
 use yantrik_companion::agenda::prepare::Outcome;
 
 thread_local! {
@@ -68,6 +68,32 @@ pub fn wire(ui: &App) {
             return;
         };
         give_feedback(&ui, id.as_str(), kind);
+    });
+
+    // The desktop's one true line: Show me, Not now, "{n} more waiting".
+    let line = ui.global::<OneLineState>();
+    let weak = ui.as_weak();
+    line.on_show_me(move |id, how| {
+        let Some(ui) = weak.upgrade() else { return };
+        match how.as_str() {
+            "open_folder" => more_action(&ui, id.as_str(), "open_folder"),
+            "open" => open_action(&ui, id.as_str()),
+            "ask" => ask_action(&ui, id.as_str()),
+            _ => {}
+        }
+    });
+    let weak = ui.as_weak();
+    line.on_not_now(move |id| {
+        if let Some(ui) = weak.upgrade() {
+            give_feedback(&ui, id.as_str(), FeedbackKind::NotNow);
+        }
+    });
+    let weak = ui.as_weak();
+    line.on_open_list(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_current_screen(9);
+            ui.invoke_navigate(9);
+        }
     });
 
     let weak = ui.as_weak();
@@ -196,17 +222,26 @@ pub fn tick(ui: &App) {
     if changed {
         state.set_cards(ModelRc::new(VecModel::from(cards)));
     }
-    // The line under the desktop's greeting: the "prepare" moment, until it is opened, dismissed
-    // or the event starts. It is drawn from the same card, so its buttons are the card's.
-    let moment = with_mirror(|m| notice_inbox::waiting_moment(m.all(), now).map(card)).flatten();
-    if state.get_has_moment() != moment.is_some() || state.get_moment() != moment.clone().unwrap_or_default() {
-        state.set_has_moment(moment.is_some());
-        state.set_moment(moment.unwrap_or_default());
-    }
+    // The desktop's one true line (#1524): one sentence about the most pressing card.
+    let line = with_mirror(|m| crate::one_line::line(m.all(), now)).unwrap_or_else(crate::one_line::Line::nothing);
+    paint_line(ui, &line);
     if state.get_more() != more as i32 {
         state.set_more(more as i32);
     }
     crate::wire::initiative::refresh(ui);
+}
+
+/// Hand the line to the desktop, touching a property only when it changed.
+fn paint_line(ui: &App, l: &crate::one_line::Line) {
+    let g = ui.global::<OneLineState>();
+    let (id, first, second, did, label, show) = (l.id.as_str(), l.first.as_str(), l.second.as_str(), l.did.as_str(), l.show_label.as_str(), l.show.as_str());
+    if g.get_id() != id { g.set_id(id.into()); }
+    if g.get_first() != first { g.set_first(first.into()); }
+    if g.get_second() != second { g.set_second(second.into()); }
+    if g.get_did() != did { g.set_did(did.into()); }
+    if g.get_show_label() != label { g.set_show_label(label.into()); }
+    if g.get_show() != show { g.set_show(show.into()); }
+    if g.get_more() != l.more as i32 { g.set_more(l.more as i32); }
 }
 
 /// One card as the section draws it. Plain text all the way: the words are a mind's.
