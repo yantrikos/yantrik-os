@@ -15,60 +15,64 @@ import re
 # The characters bytes 0x80-0x9f are in Windows-1252, which is what a "Latin-1" read often is.
 _CP1252 = "".join(bytes([b]).decode("cp1252", "ignore") for b in range(0x80, 0xA0))
 _CONT = "\u0080-¿" + re.escape(_CP1252)
-_LATIN1 = re.compile("[Â-ô][" + _CONT + "]+")
+# The lead byte of a 3- or 4-byte UTF-8 character (0xE0-0xF4), then its continuation bytes. A
+# 2-byte character is never repaired: its Latin-1 reading is also real text ("Ã©" quoted in an
+# answer about encodings, "Ö’s"), and emoji, quotes and dashes are all 3 or 4 bytes.
+_LATIN1 = re.compile("[à-ô][" + _CONT + "]{2,3}")
 
 
-def _bytes_of(run: str) -> bytes:
-    out = bytearray()
-    for ch in run:
-        code = ord(ch)
-        if code < 0x100:
-            out.append(code)
-        else:
-            out.extend(ch.encode("cp1252"))
-    return bytes(out)
+def _byte_of(ch: str) -> int:
+    code = ord(ch)
+    return code if code < 0x100 else ch.encode("cp1252")[0]
 
 
 def repair(text: str) -> str:
-    """`text` with each run of UTF-8 read as Latin-1 turned back into what it was."""
+    """`text` with each 3- or 4-byte UTF-8 character that was read as Latin-1 put back."""
 
     def fix(match: "re.Match[str]") -> str:
         run = match.group(0)
         try:
-            raw = _bytes_of(run)
-        except UnicodeEncodeError:
+            raw = bytes(_byte_of(ch) for ch in run)
+        except (UnicodeEncodeError, IndexError):
             return run
-        # Take the longest prefix that is whole characters, so a run that swallowed a following
-        # accented letter still repairs the emoji before it.
-        for end in range(len(raw), 1, -1):
+        # The longest prefix that is one whole character; what is left is the original characters.
+        for used in range(len(run), 2, -1):
             try:
-                fixed = raw[:end].decode("utf-8")
+                fixed = raw[:used].decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            return fixed + raw[end:].decode("latin-1")
+            return fixed + run[used:]
         return run
 
     return _LATIN1.sub(fix, text) if _LATIN1.search(text) else text
 
 
-# A tool or skill name, which is Hermes's internals: never part of an answer.
-_TOOL = re.compile(
-    r"mcp__\w+|\btool_search\b|\bReading skill\b|\bskill_view\b|\bskills_list\b|\bexecute_code\b"
-    r"|\bsession_search\b|\bterminal:|\bprocess:|\bsearching tools\b",
-    re.IGNORECASE,
+def _pictograph_end(line: str) -> int:
+    """Where the pictograph that starts `line` ends (0 if it starts with none)."""
+    i = len(line) - len(line.lstrip())
+    start = i
+    while i < len(line):
+        ch = line[i]
+        if ord(ch) >= 0x2190 and not ch.isalnum() and ch not in "—–‘’“”•…":
+            i += 1
+        else:
+            break
+    return i if i > start else 0
+
+
+# Hermes's tool-progress line is a pictograph, a space, then the tool's own identifier at once, or
+# "Reading skill <slug>" and nothing else. Words like "terminal:" or "process:" are ordinary in an
+# answer and are never taken as progress.
+_PROGRESS = re.compile(
+    r"\s+(?:(?:mcp__\w+|tool_search|tool_describe|skill_view|skills_list|execute_code|session_search)\b"
+    r"|Reading skill\s+[\w.]*[-_/][\w./-]*\W*$)"
 )
 
 
-def _starts_with_pictograph(line: str) -> bool:
-    for ch in line.lstrip():
-        code = ord(ch)
-        return code >= 0x2190 and not ch.isalnum() and ch not in "—–‘’“”•…"
-    return False
-
-
 def is_progress(line: str) -> bool:
-    """Hermes's one-line tool progress: a pictograph, then a tool or skill name."""
-    return _starts_with_pictograph(line) and bool(_TOOL.search(line))
+    """Hermes's one-line tool progress: a pictograph, then a tool or skill identifier."""
+    end = _pictograph_end(line)
+    return bool(end) and bool(_PROGRESS.match(line, end))
 
 
 def clean(text: str) -> str:

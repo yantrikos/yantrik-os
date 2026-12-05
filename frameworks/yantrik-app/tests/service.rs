@@ -420,7 +420,7 @@ fn a_service_start_drawn_for_a_mind_exits_without_claiming() {
 #[test]
 fn a_person_on_another_display_opens_every_framework_app_and_a_mind_on_its_seat_is_refused() {
     use yantrik_app::for_mind::drawn_for_mind_in;
-    use yantrik_app::service::start_refusal;
+    use yantrik_app::service::{start_refusal, start_refusal_for};
     use yantrik_ipc_contracts::framework_apps::FRAMEWORK_APPS;
     use yantrik_ipc_contracts::mind_view_displays::Known;
     let known = Known { person: Some("wayland-1".into()), minds: vec!["wayland-2".into()] };
@@ -428,12 +428,20 @@ fn a_person_on_another_display_opens_every_framework_app_and_a_mind_on_its_seat_
         let person = drawn_for_mind_in(None, Some("wayland-1"), &known);
         assert_eq!(start_refusal(app.id, person), None, "{}", app.id);
         let mind = drawn_for_mind_in(None, Some("wayland-2"), &known);
+        // A `--service` start drawn for a Mind is refused for every app, Weather included.
         assert_eq!(
             start_refusal(app.id, mind).as_deref(),
             Some(format!("{} cannot open in your view; use its actions and os_describe {} instead.", app.name, app.id).as_str()),
             "{}",
             app.id
         );
+        // A plain start drawn for a Mind runs only for the app that is viewable: Weather.
+        let plain = start_refusal_for(app.id, mind, false, app.viewable);
+        if app.id == "weather" {
+            assert_eq!(plain, None, "weather opens for a Mind");
+        } else {
+            assert!(plain.is_some(), "{} is refused for a Mind", app.id);
+        }
     }
 }
 

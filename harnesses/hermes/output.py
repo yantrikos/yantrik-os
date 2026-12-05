@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from gateway.platforms.base import SendResult
 
 from . import desktop
-from .clean import clean
+from .clean import clean, repair
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ class OutputMixin:
 
     async def _status(self, turn: desktop.Turn, content: str) -> None:
         """Hermes's heartbeat, as what the desktop shows beside the answer: how long, nothing more."""
-        line = (content.strip().splitlines() or [""])[0].lstrip(STATUS_MARK).strip()
+        line = (repair(content).strip().splitlines() or [""])[0].lstrip(STATUS_MARK).strip()
         text = " — ".join(line.split(" — ")[:2])
         if not self._session or not text:
             return

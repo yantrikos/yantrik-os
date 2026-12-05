@@ -28,7 +28,7 @@ PROGRESS = [
 
 class CleanTests(unittest.TestCase):
     def test_latin1_read_emoji_are_repaired(self):
-        for want in ("📖 done", "⚙️ done", "Searching tools · terminal"):
+        for want in ("📖 done", "⚙️ done", "it’s fine — ok"):
             self.assertEqual(clean_mod.repair(want.encode("utf-8").decode("latin-1")), want)
         # The Windows-1252 reading of the same bytes (what a Latin-1 terminal shows): "âš™ï¸".
         self.assertEqual(clean_mod.repair("\u00e2\u0161\u2122\u00ef\u00b8\u008f done"), "⚙️ done")
@@ -44,6 +44,40 @@ class CleanTests(unittest.TestCase):
     def test_a_progress_line_is_taken_out_even_garbled(self):
         garbled = "\n".join(p.encode("utf-8").decode("latin-1") for p in PROGRESS[:1])
         self.assertEqual(clean_mod.clean(garbled + "\nDone ✅"), "Done ✅")
+
+
+NOT_PROGRESS = [
+    "🖥️ Terminal: open it from the dock",
+    "⚙️ Process: Weather fetches a forecast",
+    "📋 Next step in the process: open Settings",
+    "💡 Tip: open the terminal: press Ctrl+Alt+T",
+    "✓ Opened the terminal: it is ready",
+    "→ process: restart the service",
+    "⚠️ That process: stopped at 3 pm",
+    "✅ Reading skill levels improved",
+    "📂 Searching tools and folders",
+]
+
+
+class AnchoredTests(unittest.TestCase):
+    def test_real_answer_lines_are_never_dropped(self):
+        for line in NOT_PROGRESS:
+            self.assertFalse(clean_mod.is_progress(line), line)
+            self.assertEqual(clean_mod.clean(line + "\n"), line + "\n")
+
+    def test_every_progress_form_is_dropped(self):
+        for line in PROGRESS + ["🧠 skill_view yantrik-os-apps", "📚 skills_list", "🐍 execute_code", "🔎 session_search: x", "🧰 tool_describe os_act"]:
+            self.assertTrue(clean_mod.is_progress(line), line)
+
+    def test_correct_accents_and_quoted_mojibake_are_left_alone(self):
+        for text in ("Café déjà vu", "José’s naïve™", "Ö’s", "SPÄ…", "×°", "10×€5", "Ð”", "Ü•",
+                     "the bug shows Ã© for é", "Ã©’s"):
+            self.assertEqual(clean_mod.clean(text), text)
+
+    def test_the_leftover_keeps_its_own_characters(self):
+        garbled = "—".encode("utf-8").decode("cp1252", "ignore")
+        self.assertEqual(clean_mod.repair("â€”’x"), "—’x")
+        self.assertEqual(clean_mod.repair(garbled), "—")
 
 
 class ReplyTests(base.AdapterCase):
