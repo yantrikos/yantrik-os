@@ -18,6 +18,8 @@ pub mod mind_door;
 /// What a mind may call at a door, enforced in front of the service's handler (#411).
 pub mod door_methods;
 pub mod owner;
+#[cfg(all(test, unix))]
+mod dead_socket;
 /// Whether an accepted peer is the Mind, decided once at accept (#1176).
 #[cfg(unix)]
 pub mod peer_unit;
