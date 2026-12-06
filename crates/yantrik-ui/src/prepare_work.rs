@@ -334,7 +334,7 @@ pub fn discard_folder(reference: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use yantrik_companion::agenda::senses::{gather_senses, CalEvent};
+    use yantrik_companion::agenda::senses::{gather_senses, CalEvent, NoteInfo};
     use yantrik_ipc_contracts::notifications::opt_in::set_prepare_for_me;
     use yantrik_ipc_contracts::notifications::notice::Initiative;
 
@@ -351,7 +351,9 @@ mod tests {
             let db = yantrikdb_core::YantrikDB::new(":memory:", 384).unwrap();
             let now = Local::now().timestamp() as f64;
             let ev = CalEvent { id: "e1".into(), title: "Record the demo".into(), start: now + 5.0 * 3600.0 };
-            gather_senses(&db.conn(), now, Some(&[ev]), Some(&[])).unwrap();
+            // An event is prepared for only when a note with open items is about it.
+            let note = NoteInfo::new("demo.md", "Demo", now - 3600.0, &["Write the demo script".to_string()]);
+            gather_senses(&db.conn(), now, Some(&[ev]), Some(&[note])).unwrap();
             let started = Mutex::new(Vec::new());
             pass(&db, &|item, _, _, _| {
                 started.lock().unwrap().push(item.title);

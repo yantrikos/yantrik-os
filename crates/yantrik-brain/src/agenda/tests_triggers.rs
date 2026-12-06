@@ -56,3 +56,11 @@ fn a_bare_appointment_gets_no_job() {
     gather_senses(&c, T0, Some(&[ev("e1", "Dentist", T0 + 20.0 * HOUR)]), Some(&done)).unwrap();
     assert!(triggers(&c, T0, ON, 5).unwrap().is_empty());
 }
+
+#[test]
+fn one_shared_word_links_a_note_to_its_event() {
+    let c = mem();
+    let notes = [NoteInfo::new("demo.md", "Demo", T0 - HOUR, &["Write the demo script".to_string()])];
+    gather_senses(&c, T0, Some(&[ev("e1", "Record the demo", T0 + 5.0 * HOUR)]), Some(&notes)).unwrap();
+    assert_eq!(triggers(&c, T0, ON, 5).unwrap().len(), 1);
+}
