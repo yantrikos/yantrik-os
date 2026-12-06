@@ -111,6 +111,7 @@ pub const ENTRIES: &[Entry] = &[
     other(Data, "runs.db", "shell harness run store"),
     other(Data, "taint-scopes.json", "shell"),
     other(Data, "mind-audit.jsonl", "shell"),
+    other(Data, "receipts", "shell receipts: what Y did, private (0600), its own folder (#1545)"),
     other(Data, "last-brief", "shell"),
     other(Data, "workshops", "the Minds' workshops (root-made, the person's session cannot see inside)"),
     other(Data, "mind-view-browser", "shell (a browser profile) (S)"),
