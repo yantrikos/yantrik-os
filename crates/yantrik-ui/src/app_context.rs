@@ -589,6 +589,14 @@ pub fn current_date_text() -> String {
 
 /// Short date for the status bar: "Thu 4 Sep". The long form belongs on the lock screen,
 /// where it is the only thing to read; on a 32px bar it is three words too many.
+/// "Friday 4 December": the date beside the desktop's clock.
+pub fn current_date_long() -> String {
+    let (_, _, _, wday, mon, mday) = local_time();
+    let day = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][wday as usize];
+    let month = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][mon as usize];
+    format!("{day} {mday} {month}")
+}
+
 pub fn current_date_short() -> String {
     let (_, _, _, wday, mon, mday) = local_time();
     let day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][wday as usize];

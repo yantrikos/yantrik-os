@@ -243,6 +243,7 @@ mod test_home;
 mod notifications;
 // The For you inbox: which mind notices show, which toast, and what their one button may open.
 mod notice_inbox;
+mod one_line;
 mod prepare_moment;
 mod prepare_work;
 // Where the harness host posts a mind's notice and reads the person's feedback on it.

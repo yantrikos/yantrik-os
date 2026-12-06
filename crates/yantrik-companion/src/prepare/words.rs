@@ -47,12 +47,14 @@ pub fn card_title(task: &str) -> String {
     }
 }
 
-/// "6 sources gathered. The summary isn't written yet." The second sentence only when it is true.
-pub fn card_body(sources: usize, has_summary: bool) -> String {
+/// "6 sources gathered, 6 read. The summary isn't written yet." The read count is the receipt the
+/// desktop's one true line reads back, so it is stated only as counted; the last sentence only when
+/// it is true.
+pub fn card_body(sources: usize, read: usize, has_summary: bool) -> String {
     let first = match sources {
         0 => "No sources were found.".to_string(),
-        1 => "1 source gathered.".to_string(),
-        n => format!("{n} sources gathered."),
+        1 => format!("1 source gathered, {} read.", read.min(1)),
+        n => format!("{n} sources gathered, {} read.", read.min(n)),
     };
     if has_summary {
         first
@@ -120,17 +122,17 @@ mod tests {
     #[test]
     fn the_second_sentence_only_when_there_is_no_summary() {
         assert_eq!(
-            card_body(6, false),
-            "6 sources gathered. The summary isn\u{2019}t written yet."
+            card_body(6, 6, false),
+            "6 sources gathered, 6 read. The summary isn\u{2019}t written yet."
         );
-        assert_eq!(card_body(6, true), "6 sources gathered.");
-        assert_eq!(card_body(1, true), "1 source gathered.");
+        assert_eq!(card_body(6, 4, true), "6 sources gathered, 4 read.");
+        assert_eq!(card_body(1, 1, true), "1 source gathered, 1 read.");
     }
 
     #[test]
     fn no_path_and_no_labels() {
         for (n, s) in [(0, false), (3, true), (6, false)] {
-            let b = card_body(n, s);
+            let b = card_body(n, n, s);
             assert!(
                 !b.contains('/') && !b.contains("Not done") && !b.contains(':'),
                 "{b}"
