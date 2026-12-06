@@ -534,9 +534,9 @@ mod tests {
         assert!(err.to_string().contains("another instance owns") && err.to_string().contains("app-first"), "{err}");
         assert!(UnixStream::connect(&live).is_ok(), "the running one still has its name");
 
-        // A socket file whose process is gone: bound, then the listener dropped.
+        // A socket file whose process is gone: bound, never listening.
         let dead = dir.join("app-gone.sock");
-        drop(UnixListener::bind(&dead).unwrap());
+        crate::dead_socket::bind_without_listening(&dead);
         assert!(dead.exists());
         assert_eq!(who_holds(&dead, CLAIM_PING), Holder::Nobody);
         claim(&dead).expect("a dead socket is removed");
