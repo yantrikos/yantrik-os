@@ -252,7 +252,8 @@ fn golden() -> impl Iterator<Item = &'static Golden> {
 fn the_action_table_is_the_one_notes_always_published() {
     let mut table = Intents::<Notes>::new();
     Notes::intents(&mut table);
-    let specs = table.specs();
+    // The shell's alone (`take_back_note`, #1545) is not one of the actions Notes always published.
+    let specs: Vec<_> = table.specs().into_iter().filter(|s| !s.shell_only).collect();
     let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     let before: Vec<&str> = golden().map(|g| g.name).collect();
     assert_eq!(names, before, "the same actions, in the same order, and 8d's after them");
