@@ -87,23 +87,26 @@ pub fn vault_value(bridge: &CompanionBridge, id: &str) -> Option<String> {
 /// Read the accounts again and ask each for its models, off the UI thread. An account whose key
 /// could not be read because the vault was shut is listed again when the vault opens, once.
 pub fn refresh(bridge: Arc<CompanionBridge>) {
-    if !claim() {
+    if !claim_or_ask_again() {
         // A listing is running and may have read what was shared before this change: it lists
         // again when it ends. Until then its stale list can stand; the gateway's check at each
         // call holds meanwhile.
-        AGAIN.store(true, Ordering::SeqCst);
         return;
     }
     let _ = std::thread::Builder::new().name("ai-accounts".into()).spawn(move || {
         let mut waits = rebuild(&bridge);
-        while AGAIN.swap(false, Ordering::SeqCst) && claim() {
+        // The wait for the vault is queued before the slot is freed, so a listing that is seen to
+        // be over has already queued it (`wait_idle_for_test` relies on that).
+        while again_or_release(|| {
+            if waits && !WAITING_FOR_THE_VAULT.swap(true, Ordering::SeqCst) {
+                let bridge = bridge.clone();
+                crate::provider_vault::after_open(move || {
+                    WAITING_FOR_THE_VAULT.store(false, Ordering::SeqCst);
+                    refresh(bridge);
+                });
+            }
+        }) {
             waits |= rebuild(&bridge);
-        }
-        if waits && !WAITING_FOR_THE_VAULT.swap(true, Ordering::SeqCst) {
-            crate::provider_vault::after_open(move || {
-                WAITING_FOR_THE_VAULT.store(false, Ordering::SeqCst);
-                refresh(bridge);
-            });
         }
     });
 }
@@ -136,6 +139,9 @@ pub fn refresh_now(bridge: &CompanionBridge) {
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = rebuild(bridge);
+    while again_or_release(|| {}) {
+        let _ = rebuild(bridge);
+    }
 }
 
 /// Take the one refresh slot; false when a refresh is already running.
@@ -146,6 +152,33 @@ fn claim() -> bool {
     }
     *busy = true;
     true
+}
+
+/// [`claim`], and when the slot is taken, leave a note for its holder to list again. Both under
+/// the slot's lock, so a holder that is just finishing either sees the note or has already freed
+/// the slot for this caller: a request is never lost between the two.
+fn claim_or_ask_again() -> bool {
+    let mut busy = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+    if *busy {
+        AGAIN.store(true, Ordering::SeqCst);
+        return false;
+    }
+    *busy = true;
+    true
+}
+
+/// The end of a listing: true when another was asked for meanwhile (the slot stays held and the
+/// caller lists again), else `finishing` runs and the slot is freed. One step under the lock, so
+/// there is no moment at which the slot is free and a listing is still to begin, or still to
+/// finish ([`wait_idle_for_test`] relies on that).
+fn again_or_release(finishing: impl FnOnce()) -> bool {
+    let mut busy = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+    if AGAIN.swap(false, Ordering::SeqCst) {
+        return true;
+    }
+    finishing();
+    *busy = false;
+    false
 }
 
 /// List every account again. True when some account's key could not be read from the vault.
@@ -172,7 +205,6 @@ fn rebuild(bridge: &CompanionBridge) -> bool {
     }
     tracing::info!(accounts = catalogue.accounts.len(), models = catalogue.models().count(), "AI accounts listed");
     install(list, catalogue);
-    *REFRESHING.lock().unwrap_or_else(|e| e.into_inner()) = false;
     waits.into_iter().any(|w| w)
 }
 
@@ -185,6 +217,12 @@ pub(crate) fn install(list: Vec<Account>, catalogue: Catalogue) {
     for f in LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         f();
     }
+}
+
+/// Tests only: no wait for the vault is pending, after its job was dropped from the queue.
+#[cfg(test)]
+pub(crate) fn forget_vault_wait_for_test() {
+    WAITING_FOR_THE_VAULT.store(false, Ordering::SeqCst);
 }
 
 /// Wait until no listing is running or waiting to run again.

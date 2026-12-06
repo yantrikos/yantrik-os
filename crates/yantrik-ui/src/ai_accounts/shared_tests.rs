@@ -148,6 +148,9 @@ struct Fixture {
     told: crossbeam_channel::Receiver<CompanionCommand>,
     db: std::path::PathBuf,
     _vault: std::sync::MutexGuard<'static, ()>,
+    /// The list of what waits for the vault to open: a listing with the vault shut queues a wait
+    /// on it, and the tests of the vault's opening count and run that list (#1516).
+    _queue: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Fixture {
@@ -155,6 +158,7 @@ impl Fixture {
         // The lock first: the stop state is process-wide, and a test between `stop_llm` and its
         // assert must not have it cleared by one that is only starting.
         let vault = crate::vault_unlock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = crate::provider_vault::deferred_queue_turn();
         crate::provider_handoff::companion::note_on_saved(None);
         crate::provider_handoff::companion::note_running_on("api");
         yantrikdb_core::vault::lock();
@@ -168,7 +172,7 @@ impl Fixture {
         for id in values() {
             assert!(bridge.provider_keys(Op::Store { id: id.into(), value: FAKE_KEY.into() }, std::time::Duration::from_secs(5)).is_ok());
         }
-        Fixture { bridge, told, db, _vault: vault }
+        Fixture { bridge, told, db, _vault: vault, _queue: queue }
     }
 
     /// What every place that changes what is shared calls, and the listing it starts, waited for.
@@ -181,6 +185,9 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         crate::provider_handoff::companion::note_on_saved(None);
+        // What this test's listings queued for the vault's opening is not for the next test.
+        yantrik_foundation::vault::opening::forget_waiting();
+        aa::forget_vault_wait_for_test();
         let _ = std::fs::remove_file(&self.db);
     }
 }
