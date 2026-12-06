@@ -112,8 +112,9 @@ mod tests {
         let mut command = Command::new("sleep");
         command.arg("60");
         die_with_parent(&mut command);
-        let child = command.spawn().unwrap();
+        let mut child = command.spawn().unwrap();
         std::fs::write(pid_file, child.id().to_string()).unwrap();
         std::thread::sleep(Duration::from_secs(60));
+        let _ = child.wait();
     }
 }
