@@ -155,7 +155,8 @@ const DAY_KEYS: &[&str] = &["day_shown", "events_on_day_grid"];
 fn the_eleven_actions_are_published_as_they_were() {
     let mut table = Intents::<Calendar>::new();
     Calendar::intents(&mut table);
-    let specs = table.specs();
+    // The shell's alone (`take_back_event`, #1545) is not one of the eleven.
+    let specs: Vec<_> = table.specs().into_iter().filter(|a| !a.shell_only).collect();
     let names: Vec<&str> = specs.iter().map(|a| a.name.as_str()).collect();
     let before: Vec<&str> = BEFORE.iter().map(|g| g.name).collect();
     assert_eq!(names, before, "the same actions, in the same order");
