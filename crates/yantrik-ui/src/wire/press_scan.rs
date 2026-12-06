@@ -199,6 +199,9 @@ fn repository() -> PathBuf {
 /// scanned, and nor are dev- or build-dependencies.
 fn linked_sources() -> Vec<PathBuf> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    // `cargo` reads `HOME`, and a test that has set `HOME` to a folder of its own has no toolchain
+    // there: `rustup` begins to install one, and this fails (#1516).
+    let _home = crate::test_home::hold_home();
     let out = std::process::Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))

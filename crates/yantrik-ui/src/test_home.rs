@@ -8,6 +8,13 @@ use std::sync::{Mutex, MutexGuard};
 
 static HOME_LOCK: Mutex<()> = Mutex::new(());
 
+/// Take the `HOME` lock without changing `HOME`: for a test that starts a program which reads it
+/// (`cargo` through `rustup` does, and finds no toolchain under another test's temporary home), so
+/// no test has a different `HOME` while it runs.
+pub(crate) fn hold_home() -> MutexGuard<'static, ()> {
+    HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) struct Home {
     dir: PathBuf,
     made: bool,
