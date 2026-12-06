@@ -1696,7 +1696,8 @@ pub fn record_checked(mode: &str, requester: &str, verified: &approvals::Verifie
     };
     if let Ok(mut list) = audit().lock() {
         list.push(entry.clone());
-        list.drain(..list.len().saturating_sub(AUDIT_MEMORY));
+        let over = list.len().saturating_sub(AUDIT_MEMORY);
+        list.drain(..over);
     }
     let written = crate::audit_store::append(&entry, &crate::secret_args::masked(args), std::path::Path::new(&audit_path()));
     match &written {
