@@ -396,10 +396,10 @@ fn main() {
 
     // Anything in this process that needs an on-demand service can now start it directly.
     //
-    // An app is a separate process and asks the shell over `app.act start_service`, which is
-    // dispatched onto this thread. The companion is not: it runs on a worker thread here, and
-    // that round trip would leave the process only to come back in and queue behind whatever the
-    // compositor is doing. The manager is the same one the rail reads, so a service started this
+    // An app is a separate process and asks the shell over `app.act start_service`, which runs
+    // on a thread of the IPC server's blocking pool, not this one. The companion is not: it runs
+    // on a worker thread here, and that round trip would leave the process only to come back in
+    // and queue behind whatever the compositor is doing. The manager is the same one the rail reads, so a service started this
     // way is never described as stopped.
     {
         let starter = service_manager.clone();

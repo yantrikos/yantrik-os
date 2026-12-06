@@ -5,9 +5,9 @@
 //! one per start, before every spawn site shared this.
 //!
 //! `PR_SET_PDEATHSIG` asks the kernel to signal the child when its parent *thread* exits (not
-//! the process), so call this for a child spawned from a thread that lives as long as the
-//! process: a watcher, a service manager, a pool worker. A short-lived thread would take the
-//! child with it when it ends.
+//! the process), so call this for a child spawned from a thread that never exits: main, or a
+//! dedicated watcher or spawner thread. Not tokio's blocking pool, whose idle threads exit after
+//! ten seconds, and not a thread made per call: either takes the child with it when it ends.
 
 use std::process::Command;
 

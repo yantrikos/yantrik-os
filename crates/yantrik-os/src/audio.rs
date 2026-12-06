@@ -357,7 +357,7 @@ mod tests {
         let mut shell = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "audio::tests::watcher_shell", "--ignored", "--test-threads=1"])
             .env("PATH", path)
-            .env(PID_FILE, "1")
+            .env(PID_FILE, "set")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
