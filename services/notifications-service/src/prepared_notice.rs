@@ -38,6 +38,8 @@ pub struct Done {
     pub missing: String,
     /// When the event starts, in Unix seconds: the card is useful until then.
     pub starts_at: Option<i64>,
+    /// The event's own title, as the calendar has it; the line says this.
+    pub subject: Option<String>,
 }
 
 impl Done {
@@ -57,7 +59,8 @@ impl Done {
         let body: String = text("body").chars().filter(|c| !c.is_control()).take(300).collect();
         let missing: String = text("missing").chars().filter(|c| !c.is_control()).take(300).collect();
         let starts_at = params["starts_at"].as_i64().filter(|t| *t > 0);
-        Ok(Done { item_id, line, body, folder, summary: params["summary"].as_bool().unwrap_or(false), why, missing, starts_at })
+        let subject = Some(text("subject")).filter(|s| !s.is_empty());
+        Ok(Done { item_id, line, body, folder, summary: params["summary"].as_bool().unwrap_or(false), why, missing, starts_at, subject })
     }
 }
 
@@ -87,6 +90,9 @@ pub fn announce(store: &Store, done: &Done, now: DateTime<Local>) -> serde_json:
     // Past the event's start the card is no use: it leaves the line then, and the line says the time.
     if let Some(start) = done.starts_at.and_then(|t| DateTime::<Utc>::from_timestamp(t, 0)) {
         notice["useful_until"] = start.to_rfc3339().into();
+    }
+    if let Some(subject) = &done.subject {
+        notice["subject"] = subject.as_str().into();
     }
     if done.summary {
         notice["action"] = serde_json::json!({ "kind": "open_summary", "ref": format!("{}/summary.md", done.folder.trim_end_matches('/')), "label": "Open summary" });
@@ -118,6 +124,7 @@ mod tests {
             why: "You turned on Prepare for me, and this is due soon.".into(),
             missing: String::new(),
             starts_at: Some(1_800_000_000),
+            subject: Some("Record the demo video".into()),
         }
     }
 
@@ -159,6 +166,7 @@ mod tests {
         assert_eq!(more, [(ActionKind::OpenFolder, "Show me"), (ActionKind::DiscardPrepared, "Discard")]);
         assert!(notice.more.iter().all(|a| a.reference == done().folder));
         assert_eq!(title, "Ready for your demo video");
+        assert_eq!(notice.subject.as_deref(), Some("Record the demo video"), "the line says the event's title, not the card's");
         let shown = format!("{title} {}", body);
         assert!(!shown.contains('/') && !shown.contains("Not done"), "no path, no log words: {shown}");
         assert!(!format!("{notice:?}").to_lowercase().contains("note"), "the card never mentions a note");
@@ -182,6 +190,7 @@ mod tests {
             "You turned on Prepare for me.",
             &["no web sources: the search was not allowed".to_string()],
             None,
+            "",
         );
         let d = Done::parse(&params).expect("the service takes what the shell sends");
         assert_eq!(d.item_id, "4f1c-22ab");

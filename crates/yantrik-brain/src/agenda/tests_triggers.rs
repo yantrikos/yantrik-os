@@ -9,7 +9,7 @@ use super::triggers::{triggers, Why};
 const ON: Switches = Switches { private: false, enabled: true };
 
 fn ev(id: &str, title: &str, start: f64) -> CalEvent {
-    CalEvent { id: id.into(), title: title.into(), start }
+    CalEvent { id: id.into(), title: title.into(), start, others: 0 }
 }
 
 #[test]
@@ -63,4 +63,17 @@ fn one_shared_word_links_a_note_to_its_event() {
     let notes = [NoteInfo::new("demo.md", "Demo", T0 - HOUR, &["Write the demo script".to_string()])];
     gather_senses(&c, T0, Some(&[ev("e1", "Record the demo", T0 + 5.0 * HOUR)]), Some(&notes)).unwrap();
     assert_eq!(triggers(&c, T0, ON, 5).unwrap().len(), 1);
+}
+
+#[test]
+fn an_event_with_another_person_on_it_still_gets_a_job() {
+    let c = mem();
+    let mut with_guest = ev("e1", "Lunch with Sam", T0 + 20.0 * HOUR);
+    with_guest.others = 1;
+    gather_senses(&c, T0, Some(&[with_guest, ev("e2", "Dentist", T0 + 21.0 * HOUR)]), Some(&[])).unwrap();
+    let got = triggers(&c, T0, ON, 5).unwrap();
+    assert_eq!(got.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Lunch with Sam"], "the dentist has no one else");
+    // The guest leaves the invitation: the next pass takes the job away.
+    gather_senses(&c, T0, Some(&[ev("e1", "Lunch with Sam", T0 + 20.0 * HOUR)]), Some(&[])).unwrap();
+    assert!(triggers(&c, T0, ON, 5).unwrap().is_empty());
 }

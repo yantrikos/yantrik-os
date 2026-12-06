@@ -58,6 +58,11 @@ impl LastOpened {
 /// slug's words without the day. Any other name is its own.
 fn readable_title(target: &Target, title: &str) -> String {
     let Some(slug) = dated_slug(title) else { return title.to_string() };
+    // A dated file ("2026-11-26-notes.md") is a file's name; only a folder is a day and a slug.
+    let is_folder = matches!(target, Target::File { path } if Path::new(path).is_dir() || !Path::new(path).exists());
+    if !is_folder {
+        return title.to_string();
+    }
     if let Target::File { path } = target {
         let heading = std::fs::read_to_string(Path::new(path).join("summary.md")).ok().and_then(|text| {
             text.lines().find_map(|l| l.strip_prefix("# ").map(|h| h.trim().to_string()).filter(|h| !h.is_empty()))
@@ -72,11 +77,11 @@ fn readable_title(target: &Target, title: &str) -> String {
 }
 
 /// `record-the-demo` from `2026-11-26-record-the-demo`; `None` for a name with no day and slug
-/// (a dated file such as `2026-11-26.md` is a name).
+/// (a dated file such as `2026-11-26.md` is a name). Whatever the slug holds ("v1.2") it is kept.
 fn dated_slug(name: &str) -> Option<&str> {
     let b = name.as_bytes();
     let day = b.len() > 11 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && b[5..7].iter().all(u8::is_ascii_digit) && b[7] == b'-' && b[8..10].iter().all(u8::is_ascii_digit) && b[10] == b'-';
-    (day && !name.contains(['.', ' '])).then(|| &name[11..])
+    day.then(|| &name[11..])
 }
 
 fn clip(s: &str) -> String {
@@ -87,7 +92,10 @@ fn clip(s: &str) -> String {
 pub fn load(path: &Path) -> Option<LastOpened> {
     let mut text = String::new();
     std::fs::File::open(path).ok()?.take(MAX_BYTES).read_to_string(&mut text).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut record: LastOpened = serde_json::from_str(&text).ok()?;
+    // A record saved before titles were cleaned may hold a folder's date-slug.
+    record.title = clip(&display_name(&readable_title(&record.target, &record.title)));
+    Some(record)
 }
 
 pub fn save(path: &Path, record: &LastOpened) -> std::io::Result<()> {
@@ -148,6 +156,24 @@ mod tests {
         assert_eq!(LastOpened::new(Target::App { id: "n".into() }, "Notes", "App", 1).title, "Notes");
         assert_eq!(LastOpened::new(Target::File { path: "/nowhere/2026-11-26.md".into() }, "2026-11-26.md", "", 1).title, "2026-11-26.md");
         assert!(!LastOpened::new(Target::File { path: "/nowhere/x".into() }, "2026-11-26-a-b", "", 1).title.contains("2026"));
+    }
+
+    #[test]
+    fn a_record_saved_with_a_slug_title_is_read_back_with_a_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("2026-11-26-record-the-v1.2-demo");
+        std::fs::create_dir(&dir).unwrap();
+        let p = tmp.path().join("last_opened.json");
+        let old = LastOpened { target: Target::File { path: dir.to_string_lossy().into_owned() }, title: "2026-11-26-record-the-v1.2-demo".into(), subtitle: "Desktop".into(), at: 1 };
+        save(&p, &old).unwrap();
+        let back = load(&p).unwrap();
+        assert_eq!(back.title, "Record the v1.2 demo", "the dot does not keep the date");
+        assert!(!back.title.contains("2026"));
+        // A dated file keeps its name.
+        let file = tmp.path().join("2026-11-26-notes.md");
+        std::fs::write(&file, "x").unwrap();
+        let rec = LastOpened::new(Target::File { path: file.to_string_lossy().into_owned() }, "2026-11-26-notes.md", "", 1);
+        assert_eq!(rec.title, "2026-11-26-notes.md");
     }
 
     #[test]

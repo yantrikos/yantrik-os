@@ -188,15 +188,16 @@ pub fn tick(companion: &CompanionService) {
     pass(&companion.db, &|item, start, settings, done| companion.spawn_prepare_for_me(item, start, settings, done));
 }
 
+/// The agenda id of the "Prepare for me" job running now, if one is: the desktop's line says "I am
+/// getting it ready" for that item's card only.
+pub(crate) fn running_item() -> Option<String> {
+    live::snapshot().map(|s| s.id)
+}
+
 /// The pass itself, with the job's start handed in so a test can drive it with the real database.
 /// **One connection guard per pass**, bound once and dropped before the job starts: `conn()` is a
 /// lock, and taking it again while a guard is alive (the round 4 shape) deadlocks the companion's
 /// worker on its first Think.
-/// Whether a "Prepare for me" job is running now: the desktop's line says "I am getting it ready".
-pub(crate) fn getting_ready() -> bool {
-    live::is_active()
-}
-
 pub(crate) fn pass(db: &yantrikdb_core::YantrikDB, spawn: Spawn<'_>) {
     let settings = crate::notice_desk::initiative_known();
     let on = settings.as_ref().is_some_and(prepare_for_me_on);
@@ -288,7 +289,7 @@ fn why_words(title: &str) -> String {
 /// test reads back.
 fn result_params(item_id: &str, title: &str, r: &Report, starts_at: i64) -> Value {
     let has_summary = r.files.iter().any(|f| f == "summary.md");
-    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), r.read, has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing, Some(starts_at))
+    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), r.read, has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing, Some(starts_at), title)
 }
 
 /// The card for what a job left: one per item. Nothing is posted when it left nothing.
@@ -350,7 +351,7 @@ mod tests {
         std::thread::spawn(move || {
             let db = yantrikdb_core::YantrikDB::new(":memory:", 384).unwrap();
             let now = Local::now().timestamp() as f64;
-            let ev = CalEvent { id: "e1".into(), title: "Record the demo".into(), start: now + 5.0 * 3600.0 };
+            let ev = CalEvent { id: "e1".into(), title: "Record the demo".into(), start: now + 5.0 * 3600.0, others: 0 };
             // An event is prepared for only when a note with open items is about it.
             let note = NoteInfo::new("demo.md", "Demo", now - 3600.0, &["Write the demo script".to_string()]);
             gather_senses(&db.conn(), now, Some(&[ev]), Some(&[note])).unwrap();
