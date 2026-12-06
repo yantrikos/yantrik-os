@@ -77,8 +77,6 @@ pub enum WindowAction {
     Reload,
     Pin,
     Trash,
-    /// The shell's press of a receipt's take-back: the note with this file name, to the Trash.
-    TakeBackNote { id: String },
     Restore,
     Copy,
     Import,
@@ -247,6 +245,8 @@ pub enum Act {
     Tags(String),
     Save,
     Trash,
+    /// The shell's press of a receipt's take-back: the note with this file name, to the Trash.
+    TakeBackNote { id: String },
     Restore,
     Copy,
     Reload,
