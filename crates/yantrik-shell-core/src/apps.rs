@@ -177,6 +177,11 @@ DesktopEntry {
             app_id: "recipes".into(), icon_char: "R".into(), ..Default::default()
         },
 DesktopEntry {
+            name: "Problems".into(), exec: "__builtin__".into(), icon: String::new(),
+            categories: "System;".into(), comment: "What went wrong on this machine".into(),
+            app_id: "problems".into(), icon_char: "!".into(), ..Default::default()
+        },
+DesktopEntry {
             name: "Skills".into(), exec: "__builtin__".into(), icon: String::new(),
             categories: "System;".into(), comment: "Install companion skills".into(),
             app_id: "skills".into(), icon_char: "\u{2605}".into(), ..Default::default()
@@ -253,66 +258,7 @@ pub fn scan_in(dirs: &[PathBuf]) -> Vec<DesktopEntry> {
     entries
 }
 
-/// Search entries by query. Returns matches sorted by relevance.
-pub fn search<'a>(query: &str, entries: &'a [DesktopEntry]) -> Vec<&'a DesktopEntry> {
-    let lower = query.to_lowercase();
-    let words: Vec<&str> = lower.split_whitespace().collect();
-
-    let mut scored: Vec<(&DesktopEntry, u32)> = entries
-        .iter()
-        .filter_map(|e| {
-            let score = match_score(e, &lower, &words);
-            if score > 0 { Some((e, score)) } else { None }
-        })
-        .collect();
-
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
-    scored.into_iter().take(6).map(|(e, _)| e).collect()
-}
-
-fn match_score(entry: &DesktopEntry, query: &str, words: &[&str]) -> u32 {
-    let name_lower = entry.name.to_lowercase();
-    let app_id_lower = entry.app_id.to_lowercase();
-    let exec_lower = entry.exec.to_lowercase();
-    let cats_lower = entry.categories.to_lowercase();
-    let comment_lower = entry.comment.to_lowercase();
-
-    let mut score = 0u32;
-
-    if name_lower == query {
-        score += 100;
-    } else if name_lower.starts_with(query) {
-        score += 80;
-    } else if name_lower.contains(query) {
-        score += 60;
-    }
-
-    if app_id_lower.contains(query) {
-        score += 50;
-    }
-
-    let exec_basename = exec_lower.split('/').last().unwrap_or(&exec_lower);
-    if exec_basename.contains(query) {
-        score += 40;
-    }
-
-    if cats_lower.contains(query) {
-        score += 20;
-    }
-
-    if comment_lower.contains(query) {
-        score += 10;
-    }
-
-    if words.len() > 1 && score == 0 {
-        let all_text = format!("{} {} {} {} {}", name_lower, app_id_lower, exec_lower, cats_lower, comment_lower);
-        if words.iter().all(|w| all_text.contains(w)) {
-            score += 30;
-        }
-    }
-
-    score
-}
+pub use crate::search::{ranked, score_fields, search};
 
 /// Where this OS installs its own .desktop entries.
 ///

@@ -3,7 +3,8 @@
 //! One typed query filters both sections of the launcher: the apps that are running (the dock's
 //! own rows, so the launcher, the dock and `describe shell` cannot disagree about what is open)
 //! and everything installed. The filter is here, pure, so the two sections cannot match
-//! differently, and so it is tested without a screen.
+//! differently, and so it is tested without a screen. The filter is `yantrik_shell_core::search`,
+//! the one scorer, which also orders what it keeps: the best match comes first, and Enter opens it.
 //!
 //! Running comes from `dock-buttons`, which is built from the person's window list: an app a mind
 //! opened is not in that list (`windows::shell_windows`), so it is never offered here either.
@@ -12,7 +13,9 @@ use std::cell::RefCell;
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{App, DockButton};
+use yantrik_shell_core::search::score_fields;
+
+use crate::{App, DockButton, LauncherAsk};
 
 thread_local! {
     /// What the person has typed. Kept here, not read back from the field, because the dock's
@@ -20,15 +23,17 @@ thread_local! {
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Whether `query` finds something with these fields. Every word has to match one of them,
-/// case-insensitively, so "term foo" finds a Terminal whose window says "foo". An empty query
-/// matches everything.
-pub fn matches(query: &str, fields: &[&str]) -> bool {
-    let fields: Vec<String> = fields.iter().map(|f| f.to_lowercase()).collect();
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| fields.iter().any(|f| f.contains(word)))
+/// Send what was typed to the assistant, as typing it into the ask field does: open the chat and
+/// submit the words there.
+pub fn wire_ask(ui: &App) {
+    let weak = ui.as_weak();
+    ui.global::<LauncherAsk>().on_ask(move |words| {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_app_grid_open(false);
+        ui.set_lens_open(true);
+        ui.invoke_open_lens();
+        ui.invoke_lens_submit(words);
+    });
 }
 
 pub fn query() -> String {
@@ -48,19 +53,24 @@ pub fn set_query(ui: &App, query: &str) {
 /// that opens or closes while the launcher is up appears or goes without a keypress.
 pub fn refresh_running(ui: &App) {
     let query = query();
-    let rows: Vec<DockButton> = ui
+    let mut rows: Vec<(u32, DockButton)> = ui
         .get_dock_buttons()
         .iter()
         .filter(|b| b.running)
-        .filter(|b| matches(&query, &[b.label.as_str(), b.app_id.as_str(), b.title.as_str()]))
+        .filter_map(|b| Some((score_fields(&query, &b.label, &b.app_id, "", "", &b.title)?, b)))
         .collect();
+    // Stable: windows the query ranks alike stay in the dock's order.
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let rows: Vec<DockButton> = rows.into_iter().map(|(_, b)| b).collect();
     if let Some(model) = crate::models::update(ui.get_grid_running(), rows, |b| b.app_id.clone()) {
         ui.set_grid_running(model);
     }
 }
 
-/// Empty the query and the Running section, for a launcher that has just opened.
+/// Empty the query and the Running section, for a launcher that has just opened. The name the
+/// "nothing matches" offer asks is read now, so it is the one the ask field wears.
 pub fn reset(ui: &App) {
+    ui.global::<LauncherAsk>().set_name(ui.get_assistant_display_name());
     QUERY.with(|q| q.borrow_mut().clear());
     ui.set_grid_query("".into());
     ui.set_grid_running(ModelRc::new(VecModel::default()));
@@ -101,23 +111,14 @@ pub fn describe_value(open: bool, query: &str, running: Vec<serde_json::Value>, 
 mod tests {
     use super::*;
 
+    /// A window ranks by the same scorer as an app: the one named by the query before the one
+    /// whose title merely mentions it.
     #[test]
-    fn an_empty_query_matches_everything() {
-        assert!(matches("", &["Files"]));
-        assert!(matches("   ", &[]));
-    }
-
-    #[test]
-    fn every_word_must_match_some_field() {
-        assert!(matches("term", &["Terminal", "terminal", "~/src"]));
-        assert!(matches("term src", &["Terminal", "terminal", "~/src"]));
-        assert!(!matches("term docs", &["Terminal", "terminal", "~/src"]));
-    }
-
-    #[test]
-    fn matching_ignores_case() {
-        assert!(matches("FILES", &["files"]));
-        assert!(matches("files", &["Files"]));
+    fn a_running_window_is_ranked_like_an_app() {
+        let named = score_fields("term", "Terminal", "terminal", "", "", "~/src").unwrap();
+        let mentions = score_fields("term", "Notes", "notes", "", "", "terminal log").unwrap();
+        assert!(named > mentions);
+        assert!(score_fields("term docs", "Terminal", "terminal", "", "", "~/src").is_none());
     }
 
     /// `describe shell` → `launcher` is read by minds; its keys are a contract.
@@ -154,6 +155,7 @@ mod tests {
         let src = include_str!("launcher.rs");
         let f = &src[src.find("pub fn refresh_running").unwrap()..src.find("/// Empty the query").unwrap()];
         assert!(f.contains("get_dock_buttons()"), "Running is built from the dock's rows:\n{f}");
+        assert!(f.contains("score_fields"), "Running is ranked by the one scorer:\n{f}");
         for forbidden in ["mind_view", "launched", "app_pids", "window_list"] {
             assert!(!f.contains(forbidden), "Running must not read `{forbidden}` itself:\n{f}");
         }

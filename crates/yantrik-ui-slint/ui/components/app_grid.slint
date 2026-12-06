@@ -24,6 +24,14 @@ import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { DockButton } from "grounded_dock.slint";
 
+// What the launcher says when nothing matches: it offers to ask the assistant the typed words.
+// The name is the one the desktop's ask field wears; Rust fills it when the launcher opens and
+// sends the words as the ask field would (wire/launcher.rs).
+export global LauncherAsk {
+    in property <string> name: "";
+    callback ask(string);
+}
+
 // One power button in the launcher's footer; the footer names it on hover.
 component PowerButton inherits TouchArea {
     in property <string> icon;
@@ -236,6 +244,13 @@ export component AppGrid inherits Rectangle {
         root.close();
     }
 
+    // Nothing matches: the typed words go to the assistant, as if typed into the ask field.
+    function ask-instead(words: string) {
+        LauncherAsk.ask(words);
+        root.is-open = false;
+        root.close();
+    }
+
     // Down and up cross from Running into All apps by column, not by index: the two sections
     // have rows of their own, and a linear step would land on whatever happened to be next.
     function step-down() {
@@ -295,6 +310,7 @@ export component AppGrid inherits Rectangle {
                     if (event.text == Key.UpArrow) { root.step-up(); return accept; }
                     if (event.text == "\n") { root.open-selected(); return accept; }
                 }
+                if (event.text == "\n" && root.total == 0 && search-input.text != "") { root.ask-instead(search-input.text); return accept; }
                 reject
             }
 
@@ -420,13 +436,40 @@ export component AppGrid inherits Rectangle {
                         toggle-pin => { root.toggle-pin(app.app-id); }
                     }
 
-                    if root.total == 0 : Text {
+                    if root.total == 0 : VerticalLayout {
                         y: root.head-h + 30px;
                         width: 100%;
-                        text: "No app or window matches. Try another word.";
-                        color: Theme.text-secondary;
-                        font-size: Theme.fs-body;
-                        horizontal-alignment: center;
+                        spacing: Theme.sp-3;
+                        alignment: start;
+                        Text {
+                            text: "No app or window matches.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-body;
+                            horizontal-alignment: center;
+                        }
+                        if search-input.text != "" : HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 36px;
+                                width: min(root.grid-w, ask-label.preferred-width + 32px);
+                                background: Theme.bg-card;
+                                border-radius: Theme.r-lg;
+                                border-width: 1px;
+                                border-color: ask-touch.has-hover ? Theme.accent : Theme.border-card;
+                                accessible-role: button;
+                                accessible-label: ask-label.text;
+                                accessible-action-default => { root.ask-instead(search-input.text); }
+                                ask-label := Text {
+                                    text: "Ask " + (LauncherAsk.name == "" ? "Yantrik" : LauncherAsk.name) + " about \u{201C}" + search-input.text + "\u{201D}";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-body;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                ask-touch := TouchArea { mouse-cursor: pointer; clicked => { root.ask-instead(search-input.text); } }
+                            }
+                        }
                     }
                 }
             }
