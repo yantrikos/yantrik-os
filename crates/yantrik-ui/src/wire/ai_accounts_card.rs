@@ -296,7 +296,8 @@ mod tests {
             id: id.into(),
             name: id.into(),
             provider_type: "openai".into(),
-            base_url: "https://api.openai.com/v1".into(),
+            // A local account has a local address: sharing for it follows the address (#1530).
+            base_url: if local { "http://127.0.0.1:11434/v1" } else { "https://api.openai.com/v1" }.into(),
             key: KeyRef::None,
             entry: None,
             local,

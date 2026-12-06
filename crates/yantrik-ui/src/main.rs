@@ -84,6 +84,7 @@ mod control_wifi_reconnect;
 mod control_location;
 mod control_research;
 mod control_web_search;
+mod control_add_provider;
 mod control_mail;
 mod control_questions;
 mod control_power;
@@ -278,6 +279,7 @@ mod toplevel_watch;
 // The compositor's window list from the stream `toplevel_watch` follows, for `windows`.
 mod live_windows;
 mod provider_handoff;
+mod provider_live;
 mod provider_vault;
 mod private_file;
 mod programs;

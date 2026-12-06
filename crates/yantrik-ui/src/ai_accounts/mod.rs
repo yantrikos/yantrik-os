@@ -3,6 +3,7 @@
 //! read it here; none keeps a list of its own.
 //!
 //! - `account`: the accounts, from the saved providers and the free tiers switched on (pure).
+//! - `added`: what a provider the person adds starts as for their helpers ("Let my helpers use it").
 //! - `models`: each account's models and capabilities (pure; capabilities from yantrik_ml).
 //! - `keys`: an account's key and address at the moment of use (the vault, or the saved entry).
 //! - `store`: the catalogue in memory and its cache file, which holds no key.
@@ -15,6 +16,7 @@
 //! No file this writes, and nothing a harness can ask for, carries one.
 
 pub mod account;
+pub mod added;
 pub mod consent;
 pub mod keys;
 pub mod models;

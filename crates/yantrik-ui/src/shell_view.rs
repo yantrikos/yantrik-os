@@ -102,6 +102,7 @@ mod tests {
         // Every `control*.rs`: `every_control_file_is_scanned` keeps this list equal to the directory.
         let files = [
             ("control.rs", include_str!("control.rs")),
+            ("control_add_provider.rs", include_str!("control_add_provider.rs")),
             ("control_agent_late.rs", include_str!("control_agent_late.rs")),
             ("control_agent_reach.rs", include_str!("control_agent_reach.rs")),
             ("control_agent_terminal.rs", include_str!("control_agent_terminal.rs")),

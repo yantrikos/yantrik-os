@@ -1,0 +1,13 @@
+// What the Add Provider panel holds that the Settings page has no use for. Rust sets the notes and
+// whether the choices apply (`wire::provider_panel`); the panel flips the two choices.
+
+export global ProviderForm {
+    // The provider can run with no key (a local runtime, or any address): the "No key needed" choice shows.
+    in-out property <bool> key-optional: false;
+    // "No key needed" is on: the key is not asked for, and nothing is sent as one.
+    in-out property <bool> no-key: false;
+    // "Let my helpers use it".
+    in-out property <bool> share: false;
+    // What the choice means for this address, said before Save. Empty until an address is given.
+    in-out property <string> share-note: "";
+}
