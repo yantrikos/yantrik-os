@@ -181,9 +181,22 @@ mod tests {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                other => return other.expect("the copy runs"),
+                other => return started(other.expect("the copy runs")),
             }
         }
+    }
+
+    /// `spawn` has returned, but under load the kernel can still show the new process as the
+    /// parent's own program for a millisecond or two (measured: 1 to 2 ms, in about one run in four
+    /// at 64 test threads; the kernel's order of events, not this code's). A test that asks "which program is this pid" right
+    /// away reads the test binary. Wait, at most 2 s, until the pid is no longer this binary.
+    fn started(child: std::process::Child) -> std::process::Child {
+        let mine = std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while exe_of(child.id() as i32) == mine && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        child
     }
 
     /// A program still open for writing is busy to exec, and starts once it is closed.
