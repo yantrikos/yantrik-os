@@ -186,13 +186,11 @@ pub fn run_audio_watcher(tx: Sender<SystemEvent>) {
     let mut last = read();
     let mut warned = false;
     loop {
-        let mut child = match Command::new("pactl")
-            .arg("subscribe")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+        let mut command = Command::new("pactl");
+        command.arg("subscribe").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // Without this a shell that ends leaves its `pactl subscribe` behind (#1540).
+        yantrik_ipc_contracts::child_lifetime::die_with_parent(&mut command);
+        let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 tracing::info!("pactl is not installed; the shell will not follow volume changes made elsewhere");
@@ -335,5 +333,68 @@ mod tests {
             ["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]
         );
         assert_eq!(step_volume_args(-5), ["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]);
+    }
+
+    /// Where the stand-in `pactl` writes its process id.
+    const PID_FILE: &str = "YANTRIK_AUDIO_TEST_PID_FILE";
+
+    /// The watcher's `pactl subscribe` ends with the shell that started it (#1540): the shell
+    /// is a copy of this test binary running [`watcher_shell`], killed outright, and the
+    /// stand-in `pactl` it started must be gone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pactl_subscribe_ends_with_a_shell_that_is_killed() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("yantrik-audio-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pactl.pid");
+        let stub = dir.join("pactl");
+        std::fs::write(&stub, format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        let mut shell = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "audio::tests::watcher_shell", "--ignored", "--test-threads=1"])
+            .env("PATH", path)
+            .env(PID_FILE, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<i32>().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the watcher never started pactl");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let alive = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| !s.rsplit(')').next().unwrap_or("").trim_start().starts_with(['Z', 'X']))
+                .unwrap_or(false)
+        };
+        assert!(alive(pid), "pactl runs while the shell does");
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(pid) {
+            assert!(Instant::now() < deadline, "pactl {pid} outlived the shell that was killed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The shell the test above kills: runs the watcher from a thread, as the real one does.
+    #[test]
+    #[ignore = "run by pactl_subscribe_ends_with_a_shell_that_is_killed, as the shell it kills"]
+    fn watcher_shell() {
+        if std::env::var_os(PID_FILE).is_none() {
+            return;
+        }
+        let (tx, _rx) = crossbeam_channel::bounded(4);
+        std::thread::spawn(move || run_audio_watcher(tx));
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }

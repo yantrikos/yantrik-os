@@ -34,28 +34,7 @@ pub fn die_with_parent(command: &mut Command) {
         // A group of its own, so one signal reaches the browser and every helper it starts.
         std::os::unix::process::CommandExt::process_group(command, 0);
     }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt as _;
-        // The parent as it is now. If it dies between the fork and the prctl below, the signal is
-        // never armed; the child sees that its parent is no longer this one and ends itself.
-        let parent = std::process::id() as libc::pid_t;
-        // SAFETY: the closure runs between fork and exec and makes only async-signal-safe calls
-        // (prctl, getppid, _exit) and reads errno.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    libc::_exit(1);
-                }
-                Ok(())
-            });
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = command;
+    yantrik_ipc_contracts::child_lifetime::die_with_parent_signal(command, yantrik_ipc_contracts::child_lifetime::Signal::Kill);
 }
 
 /// Note a started browser, so the app ending on purpose can stop it and clear its profile.
