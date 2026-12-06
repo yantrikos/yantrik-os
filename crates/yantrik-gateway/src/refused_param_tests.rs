@@ -1,0 +1,95 @@
+//! A model that refuses `top_p` (the recorded Anthropic 400): one resend without it, nothing else
+//! changed, both calls in the log, and no retry for a 400 that names no parameter.
+
+use std::io::Cursor;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+
+use crate::log::CallLog;
+use crate::policy::Sharing;
+use crate::server::Gateway;
+use crate::tests::{answer, request, Fake};
+use crate::tokens::{mint, Grant, Tokens};
+use crate::upstream::{Reply, Unreachable, Upstream};
+
+/// What api.anthropic.com answered for claude-sonnet-5-5 once `temperature` was left out.
+const TOP_P_DEPRECATED: &str = include_str!("../../yantrik-ml/src/llm/testdata/anthropic_top_p_deprecated.json");
+
+/// Refuses any body carrying `top_p`, or every body when `always` is set.
+struct RefusesTopP {
+    sent: Mutex<Vec<Value>>,
+    always: bool,
+}
+
+impl Upstream for RefusesTopP {
+    fn chat(&self, _base_url: &str, _key: Option<&str>, body: &[u8]) -> Result<Reply, Unreachable> {
+        let v: Value = serde_json::from_slice(body).unwrap();
+        let refuse = self.always || v.get("top_p").is_some();
+        self.sent.lock().unwrap().push(v);
+        let (status, text) = if refuse {
+            (400, TOP_P_DEPRECATED.to_string())
+        } else {
+            (200, json!({"choices": [{"message": {"content": "391"}}], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}).to_string())
+        };
+        Ok(Reply { status, content_type: "application/json".into(), retry_after: None, body: Box::new(Cursor::new(text.into_bytes())) })
+    }
+}
+
+fn gateway(always: bool) -> (Gateway, Arc<RefusesTopP>, String) {
+    let tokens = Arc::new(Tokens::in_memory());
+    let mind = mint().unwrap();
+    tokens.register(&mind, Grant { harness: "mind".into(), private_context: true }).unwrap();
+    let upstream = Arc::new(RefusesTopP { sent: Mutex::new(Vec::new()), always });
+    let g = Gateway {
+        tokens,
+        accounts: Arc::new(Fake { private_mode: false, cloud: Sharing::Share, lane: None }),
+        upstream: upstream.clone(),
+        log: Arc::new(CallLog::in_memory()),
+        template_refused: Default::default(),
+        params_refused: Default::default(), health: Default::default(), holds: Default::default(),
+    };
+    (g, upstream, mind)
+}
+
+fn ask() -> Value {
+    json!({"model": "anthropic/claude-sonnet-5-5", "messages": [{"role": "user", "content": "What is 17 times 23?"}], "temperature": 0.7, "top_p": 0.9, "max_tokens": 64})
+}
+
+#[test]
+fn a_refused_top_p_is_resent_once_without_it_and_both_calls_are_logged() {
+    let (g, upstream, mind) = gateway(false);
+    let (status, body) = answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), ask()));
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("391"), "{body}");
+    {
+        let sent = upstream.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "the refused call and one resend");
+        assert_eq!(sent[0]["top_p"], 0.9);
+        assert!(sent[1].get("top_p").is_none());
+        let mut same = sent[0].clone();
+        same.as_object_mut().unwrap().remove("top_p");
+        assert_eq!(*sent[1].as_object().unwrap(), *same.as_object().unwrap(), "nothing else changed");
+    }
+    let rows: Vec<_> = g.log.recent().into_iter().filter(|c| c.harness == "mind").collect();
+    assert_eq!(rows.len(), 2, "both calls are in the log");
+    assert_eq!((rows[0].status, rows[0].outcome.as_str(), rows[0].resent_why.as_deref()), (400, "param_refused", None));
+    assert_eq!((rows[1].status, rows[1].resent_why.as_deref()), (200, Some("param_refused")));
+    assert_eq!(rows[0].rid, rows[1].rid);
+    assert_eq!(rows[1].dropped, vec!["temperature".to_string(), "top_p".to_string()], "Claude 5 never takes temperature (known), top_p was the 400");
+
+    let (status, _) = answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), ask()));
+    assert_eq!(status, 200);
+    let sent = upstream.sent.lock().unwrap();
+    assert_eq!(sent.len(), 3, "the next turn is one call");
+    assert!(sent[2].get("top_p").is_none());
+}
+
+#[test]
+fn a_resend_that_is_refused_again_is_not_sent_a_third_time() {
+    let (g, upstream, mind) = gateway(true);
+    let (status, _) = answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), ask()));
+    assert_eq!(status, 400);
+    assert_eq!(upstream.sent.lock().unwrap().len(), 2, "never more than one resend");
+    assert!(g.params_refused.lock().unwrap().is_empty(), "and nothing is remembered from it");
+}
