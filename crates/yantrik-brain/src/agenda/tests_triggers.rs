@@ -19,10 +19,9 @@ fn the_trials_event_is_a_trigger_with_its_linked_note() {
     let notes = [NoteInfo::new("launch-prep.md", "Launch prep", T0 - HOUR, &["Write the demo video script".to_string(), "Post on Show HN".to_string()])];
     gather_senses(&c, T0, Some(&events), Some(&notes)).unwrap();
     let got = triggers(&c, T0, ON, 5).unwrap();
-    assert_eq!(got.len(), 2);
+    assert_eq!(got.len(), 1, "the 40 h event has no note about it: nothing to prepare from");
     assert_eq!((got[0].title.as_str(), got[0].note_title.as_deref(), got[0].why), ("Record the 60 s demo video", Some("Launch prep"), Why::EventWithOpenNote));
     assert_eq!(got[0].note_id.as_deref(), Some("launch-prep.md"));
-    assert_eq!(got[1].why, Why::DueSoon, "40 h away: due soon, but the 36 h rule does not apply");
     assert!(got.iter().all(|t| t.id.starts_with("calendar:")));
 }
 
@@ -38,8 +37,22 @@ fn nothing_past_48_hours_and_nothing_that_is_a_note() {
 #[test]
 fn private_mode_and_the_brain_switch_give_nothing() {
     let c = mem();
-    gather_senses(&c, T0, Some(&[ev("e1", "Dentist", T0 + 5.0 * HOUR)]), Some(&[])).unwrap();
+    let notes = [NoteInfo::new("d.md", "Dentist", T0 - HOUR, &["Bring the x-rays".to_string()])];
+    gather_senses(&c, T0, Some(&[ev("e1", "Dentist", T0 + 5.0 * HOUR)]), Some(&notes)).unwrap();
     assert_eq!(triggers(&c, T0, ON, 5).unwrap().len(), 1);
     assert!(triggers(&c, T0, Switches { private: true, enabled: true }, 5).unwrap().is_empty());
     assert!(triggers(&c, T0, Switches { private: false, enabled: false }, 5).unwrap().is_empty());
+}
+
+/// A bare "Dentist tomorrow 15:00" once got a prepare job (and a card saying "1 of 6 documents"):
+/// an event with no note about it has nothing to prepare from.
+#[test]
+fn a_bare_appointment_gets_no_job() {
+    let c = mem();
+    gather_senses(&c, T0, Some(&[ev("e1", "Dentist", T0 + 20.0 * HOUR)]), Some(&[])).unwrap();
+    assert!(triggers(&c, T0, ON, 5).unwrap().is_empty());
+    // A note with nothing open, or about something else, does not change that.
+    let done = [NoteInfo::new("g.md", "Groceries", T0 - HOUR, &[])];
+    gather_senses(&c, T0, Some(&[ev("e1", "Dentist", T0 + 20.0 * HOUR)]), Some(&done)).unwrap();
+    assert!(triggers(&c, T0, ON, 5).unwrap().is_empty());
 }

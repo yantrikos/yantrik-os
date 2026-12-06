@@ -16,9 +16,12 @@ pub fn card_item_id(agenda_id: &str) -> String {
 }
 
 /// The request for `notifications.notice_prepared`. `missing` is what did not happen, in plain
-/// words; the card says it.
-pub fn done_params(agenda_id: &str, line: &str, body: &str, folder: &str, has_summary: bool, why: &str, missing: &[String]) -> Value {
+/// words; the card says it. `starts_at` is the event's start in Unix seconds: the card is useful
+/// until then, and the desktop's line says the time from it.
+#[allow(clippy::too_many_arguments)]
+pub fn done_params(agenda_id: &str, line: &str, body: &str, folder: &str, has_summary: bool, why: &str, missing: &[String], starts_at: Option<i64>) -> Value {
     json!({
+        "starts_at": starts_at,
         "item_id": card_item_id(agenda_id),
         "line": line,
         "body": body,
@@ -32,6 +35,13 @@ pub fn done_params(agenda_id: &str, line: &str, body: &str, folder: &str, has_su
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_events_start_travels_with_the_request() {
+        let p = done_params("calendar:e1", "L", "", "/h/Prepared/x", true, "w", &[], Some(1_800_000_000));
+        assert_eq!(p["starts_at"], 1_800_000_000);
+        assert!(done_params("calendar:e1", "L", "", "/h/Prepared/x", true, "w", &[], None)["starts_at"].is_null());
+    }
 
     #[test]
     fn the_agenda_key_becomes_the_calendars_own_id() {

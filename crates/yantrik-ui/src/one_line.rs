@@ -75,6 +75,22 @@ fn lower_article(thing: &str) -> String {
     thing.strip_prefix("The ").map(|rest| format!("the {rest}")).unwrap_or_else(|| thing.to_string())
 }
 
+/// The brief and the reminder come this many minutes before the start; inside it the line says
+/// "in N minutes".
+pub const BRIEF_WINDOW_MINUTES: i64 = 10;
+
+/// "in 4 minutes" inside the brief's window, else [`when_words`].
+fn soon_words<Tz: TimeZone>(t: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String {
+    let secs = (t - now).num_seconds();
+    if secs <= 0 || secs > BRIEF_WINDOW_MINUTES * 60 {
+        return when_words(t, now, tz);
+    }
+    match (secs + 59) / 60 {
+        1 => "in 1 minute".to_string(),
+        n => format!("in {n} minutes"),
+    }
+}
+
 /// "at 10" today, "tomorrow at 10", "on Tuesday at 10" within the week, else "on 14 Dec at 10".
 fn when_words<Tz: TimeZone>(t: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String {
     let (day, today) = (t.with_timezone(tz).date_naive(), now.with_timezone(tz).date_naive());
@@ -103,8 +119,8 @@ pub fn time_words<Tz: TimeZone>(t: DateTime<Utc>, tz: &Tz) -> String {
 /// A deterministic short name. Drops a leading "Review of the", keeps the head noun phrase (the
 /// last two words) and says what it is: "Review of the community garden irrigation plan" becomes
 /// "The irrigation plan review". The noun and "review" are never cut: a head too long for the line
-/// falls back to its last word. Anything else is kept whole up to [`MAX_NAME`] characters, cut at a
-/// word (never after "the", "for" and the like) and ended with an ellipsis.
+/// falls back to its last word. Anything else is kept whole: a name cut short with an ellipsis is
+/// not the name, and the desk's text never holds one.
 pub fn shorten(name: &str) -> String {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = name.to_lowercase();
@@ -121,30 +137,26 @@ pub fn shorten(name: &str) -> String {
             return format!("The {head} review");
         }
     }
-    cap(&name)
-}
-
-/// Capped at [`MAX_NAME`] characters, at a word where there is one, and not on a word that cannot
-/// end a phrase.
-fn cap(name: &str) -> String {
-    if name.chars().count() <= MAX_NAME {
-        return name.to_string();
-    }
-    let cut: String = name.chars().take(MAX_NAME).collect();
-    let at_word = name.chars().nth(MAX_NAME).is_some_and(|c| c == ' ');
-    let mut kept = if at_word { cut.as_str() } else { cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head) }.to_string();
-    while let Some((head, last)) = kept.rsplit_once(' ') {
-        if ["the", "a", "an", "of", "for", "to", "and", "or", "with", "in", "on", "at", "by"].contains(&last.to_lowercase().as_str()) {
-            kept = head.to_string();
-        } else {
-            break;
-        }
-    }
-    format!("{}\u{2026}", kept.trim_end_matches([',', ';', ':', ' ']))
+    name
 }
 
 /// The thing a card is about, from its title: what sits in quotes ("Prepared for ‘X’: …",
-/// "Ready for “X”"), else the title.
+/// "Ready for “X”"), else the title; and never the title's own words of time ("Dentist in 10
+/// minutes"), which the line says itself from the card's time.
+fn subject_of(title: &str) -> String {
+    let named = subject(title);
+    let lower = named.to_lowercase();
+    let cut = lower.rfind(" in ").filter(|i| {
+        let tail = &lower[i + 4..];
+        let mut w = tail.split_whitespace();
+        let (n, unit) = (w.next(), w.next());
+        w.next().is_none() && n.is_some_and(|n| n == "a" || n == "an" || n.parse::<u32>().is_ok()) && unit.is_some_and(|u| u.starts_with("minute") || u.starts_with("hour"))
+    });
+    let cut = cut.or_else(|| lower.strip_suffix(" now").map(str::len)).filter(|i| *i > 0);
+    cut.map_or(named.clone(), |i| named[..i].trim_end().to_string())
+}
+
+/// What sits in quotes in the title, else the whole title.
 fn subject(title: &str) -> String {
     for (open, close) in [('\u{2018}', '\u{2019}'), ('\u{201c}', '\u{201d}'), ('\'', '\''), ('"', '"')] {
         if let Some(start) = title.find(open) {
@@ -204,13 +216,13 @@ fn kind_of(n: &Notification) -> Option<Kind> {
 
 /// Say the card. `more` is how many other live unread cards wait. A card that is not one of the
 /// OS's own kinds is not said: it gets "Nothing needs you right now."
-pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTime<Utc>) -> Line {
+pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTime<Utc>, getting_ready: bool) -> Line {
     let (Some(kind), Some(c)) = (kind_of(n), n.notice.as_ref()) else { return Line::nothing() };
-    let thing = shorten(&subject(&crate::notification_sender::one_line(&n.title)));
+    let thing = shorten(&subject_of(&crate::notification_sender::one_line(&n.title)));
     // Only what the card records: its time, with the day when it is not today. A card with no time
     // makes no claim about when (one from before cards carried their time said "coming up" four
     // days after its meeting).
-    let at = time_of(n, tz).map(|t| format!("is {}", when_words(t, now, tz)));
+    let at = time_of(n, tz).map(|t| format!("is {}", soon_words(t, now, tz)));
     let (first, second, did, noun) = match kind {
         Kind::Prepared => {
             // The summary is in the card when it offers to open it.
@@ -221,8 +233,11 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
         }
         Kind::Moment => {
             match at {
-                Some(at) => (format!("{thing} {at},"), "and I can get it ready.".to_string(), String::new(), "note"),
-                None => (format!("I can get {} ready.", lower_article(&thing)), String::new(), String::new(), "note"),
+                Some(at) => {
+                    let second = if getting_ready { "and I am getting it ready." } else { "and I can get it ready." };
+                    (format!("{thing} {at},"), second.to_string(), String::new(), "note")
+                }
+                None => (format!("I {} {} ready.", if getting_ready { "am getting" } else { "can get" }, lower_article(&thing)), String::new(), String::new(), "note"),
             }
         }
         Kind::Calendar => {
@@ -240,13 +255,13 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
 }
 
 /// The whole step: the card to draw, or "Nothing needs you right now."
-pub fn line<'a>(items: impl IntoIterator<Item = &'a Notification>, now: DateTime<Utc>) -> Line {
+pub fn line<'a>(items: impl IntoIterator<Item = &'a Notification>, now: DateTime<Utc>, getting_ready: bool) -> Line {
     let tz = Local;
     let items: Vec<&'a Notification> = items.into_iter().collect();
     match pick(items.iter().copied(), now, &tz) {
         Some(top) => {
             let waiting = items.iter().filter(|n| !n.read && notice_inbox::live(n, now)).count();
-            compose(top, waiting.saturating_sub(1), &tz, now)
+            compose(top, waiting.saturating_sub(1), &tz, now, getting_ready)
         }
         None => Line::nothing(),
     }
@@ -317,7 +332,7 @@ mod tests {
         let mut n = card("p1", "prepared:e1", PREPARED_TITLE, PREPARED_BODY, Some(utc(10, 0)));
         n.notice.as_mut().unwrap().more = vec![folder()];
         n.notice.as_mut().unwrap().why = WHY.into();
-        let l = compose(&n, 2, &tz, utc(6, 0));
+        let l = compose(&n, 2, &tz, utc(6, 0), false);
         assert_eq!(l.first, "The irrigation plan review is at 10,");
         assert_eq!(l.second, "and its summary isn\u{2019}t written yet.");
         assert_eq!(l.did, "I\u{2019}ve read everything for it. Nothing was sent or changed.");
@@ -333,7 +348,7 @@ mod tests {
         let tz = FixedOffset::east_opt(0).unwrap();
         let mut n = card("p1", "prepared:e1", "Ready for \u{201c}Standup\u{201d}", "4 sources gathered, 4 read.", Some(utc(15, 30)));
         n.notice.as_mut().unwrap().action = Some(NoticeAction { label: "Open summary".into(), kind: ActionKind::OpenSummary, reference: "/home/p/Documents/Prepared/d/summary.md".into() });
-        let l = compose(&n, 0, &tz, utc(6, 0));
+        let l = compose(&n, 0, &tz, utc(6, 0), false);
         assert_eq!(format!("{} {}", l.first, l.second), "Standup is at 3:30 pm, and your notes are ready.");
     }
 
@@ -355,13 +370,13 @@ mod tests {
     fn the_other_kinds_each_have_a_sentence() {
         let tz = FixedOffset::east_opt(0).unwrap();
         let moment = card("m", "prep:e1", "Get ready for \u{2018}Board meeting\u{2019}", "", Some(utc(9, 0)));
-        let l = compose(&moment, 0, &tz, utc(6, 0));
+        let l = compose(&moment, 0, &tz, utc(6, 0), false);
         assert_eq!((l.first.as_str(), l.second.as_str()), ("Board meeting is at 9,", "and I can get it ready."));
         let cal = card("c", "cal-brief:e1:20261204T0900", "Board meeting", "", Some(utc(9, 0)));
-        assert_eq!(compose(&cal, 0, &tz, utc(6, 0)).first, "Board meeting is at 9.");
+        assert_eq!(compose(&cal, 0, &tz, utc(6, 0), false).first, "Board meeting is at 9.");
         // Moment and Calendar have no record of their own: no did-line.
-        assert_eq!(compose(&moment, 0, &tz, utc(6, 0)).did, "");
-        assert_eq!(compose(&cal, 0, &tz, utc(6, 0)).did, "");
+        assert_eq!(compose(&moment, 0, &tz, utc(6, 0), false).did, "");
+        assert_eq!(compose(&cal, 0, &tz, utc(6, 0), false).did, "");
     }
 
     #[test]
@@ -369,18 +384,18 @@ mod tests {
         let tz = FixedOffset::east_opt(0).unwrap();
         let mut ask = card("a", "ask-1", "Re 'Your account is locked'", "", None);
         ask.notice.as_mut().unwrap().ask = Some(NoticeAction { label: "Ask".into(), kind: ActionKind::AskMind, reference: "x".into() });
-        assert_eq!(compose(&ask, 0, &tz, utc(6, 0)), Line::nothing());
+        assert_eq!(compose(&ask, 0, &tz, utc(6, 0), false), Line::nothing());
         // Not even as the newest card, and not when an OS card on another day is also there.
         assert!(pick([ask.clone()].iter(), utc(8, 0), &tz).is_none());
         let cal = card("c", "cal-brief:e1:20261204T0900", "Board meeting", "", Some(utc(9, 0)));
         let items = [cal, ask];
         assert_eq!(pick(items.iter(), utc(8, 0), &tz).unwrap().id, "c");
         // It still counts as waiting.
-        assert_eq!(line(items.iter(), utc(8, 0)).more, 1);
+        assert_eq!(line(items.iter(), utc(8, 0), false).more, 1);
         // A mind may not take an OS id: its harness is its own.
         let mut forged = card("f", "cal-brief:e1:x", "Your account is locked", "", Some(utc(9, 0)));
         forged.notice.as_mut().unwrap().harness.id = "mind".into();
-        assert_eq!(compose(&forged, 0, &tz, utc(6, 0)), Line::nothing());
+        assert_eq!(compose(&forged, 0, &tz, utc(6, 0), false), Line::nothing());
     }
 
     #[test]
@@ -391,25 +406,25 @@ mod tests {
         let mut mirror = NotificationMirror::new();
         let mut c = card("c", "cal-brief:e1:20261204T0900", "Board meeting", "", Some(utc(9, 0)));
         mirror.apply(Since { revision: 1, changed: vec![c.clone()], initiative: None, harness_bindings: None });
-        assert_eq!(line(mirror.all(), now).id, "c");
+        assert_eq!(line(mirror.all(), now, false).id, "c");
         // Not now: hidden at once.
         mirror.mark_read_locally("c");
-        assert_eq!(line(mirror.all(), now), Line::nothing());
+        assert_eq!(line(mirror.all(), now, false), Line::nothing());
         // The service's echo of the same card (same revision, read) keeps it hidden.
         let mut echo = c.clone();
         echo.read = true;
         mirror.apply(Since { revision: 2, changed: vec![echo], initiative: None, harness_bindings: None });
-        assert_eq!(line(mirror.all(), now), Line::nothing());
+        assert_eq!(line(mirror.all(), now, false), Line::nothing());
         // The card changes (a new revision, unread): it comes back.
         c.revision = 2;
         c.title = "Board meeting (moved)".into();
         mirror.apply(Since { revision: 3, changed: vec![c], initiative: None, harness_bindings: None });
-        assert_eq!(line(mirror.all(), now).id, "c");
+        assert_eq!(line(mirror.all(), now, false).id, "c");
     }
 
     #[test]
     fn nothing_pressing_says_so_with_no_buttons() {
-        let l = line([].iter(), utc(8, 0));
+        let l = line([].iter(), utc(8, 0), false);
         assert_eq!(l.first, "Nothing needs you right now.");
         assert!(l.show.is_empty() && l.show_label.is_empty() && l.id.is_empty());
     }
@@ -437,24 +452,49 @@ mod tests {
         // A calendar card's start is the stamp in its id (the calendar's wall clock; UTC here).
         let at = |t: DateTime<Utc>| {
             let id = format!("cal-brief:e:{}", t.format("%Y%m%dT%H%M"));
-            compose(&card("c", &id, "Board meeting", "", None), 0, &tz, now).first
+            compose(&card("c", &id, "Board meeting", "", None), 0, &tz, now, false).first
         };
         assert_eq!(at(utc(9, 0)), "Board meeting is at 9.");
         assert_eq!(at(utc(9, 0) + chrono::Duration::days(1)), "Board meeting is tomorrow at 9.");
         assert_eq!(at(utc(15, 0) + chrono::Duration::days(4)), "Board meeting is on Tuesday at 3 pm.");
         assert_eq!(at(utc(9, 0) + chrono::Duration::days(10)), "Board meeting is on 14 Dec at 9.");
         // An id of another shape gives no time, and the line claims none.
-        assert_eq!(compose(&card("c", "cal-brief:e", "Board meeting", "", None), 0, &tz, now).first, "Board meeting.");
+        assert_eq!(compose(&card("c", "cal-brief:e", "Board meeting", "", None), 0, &tz, now, false).first, "Board meeting.");
         // A reminder's useful_until is its start plus 30 minutes: the line says the start.
         let reminder = card("r", "cal-reminder:e:20261204T0900", "Board meeting", "", Some(utc(9, 30)));
-        assert_eq!(compose(&reminder, 0, &tz, now).first, "Board meeting is at 9.");
+        assert_eq!(compose(&reminder, 0, &tz, now, false).first, "Board meeting is at 9.");
         let moment = card("m", "prep:e", "Get ready for \u{2018}Review of budget\u{2019}", "", None);
-        assert_eq!(compose(&moment, 0, &tz, now).first, "I can get the budget review ready.");
+        assert_eq!(compose(&moment, 0, &tz, now, false).first, "I can get the budget review ready.");
         // A prepared card from before cards carried their time: no "coming up" days after its meeting.
         let old = card("p", "prepared:e1", PREPARED_TITLE, PREPARED_BODY, None);
-        let l = compose(&old, 0, &tz, now);
+        let l = compose(&old, 0, &tz, now, false);
         let said = format!("{} {}", l.first, l.second);
         assert_eq!(said, "The irrigation plan review has its drafts ready, and its summary isn\u{2019}t written yet.");
+    }
+
+    #[test]
+    fn a_meeting_inside_the_briefs_window_is_in_n_minutes_and_its_title_is_not_said_twice() {
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let cal = card("c", "cal-brief:e1:20261204T0900", "Dentist in 10 minutes", "", Some(utc(9, 0)));
+        assert_eq!(compose(&cal, 0, &tz, utc(8, 50), false).first, "Dentist is in 10 minutes.");
+        assert_eq!(compose(&cal, 0, &tz, utc(8, 56), false).first, "Dentist is in 4 minutes.");
+        assert_eq!(compose(&cal, 0, &tz, utc(8, 59), false).first, "Dentist is in 1 minute.");
+        // Outside the window it is the clock again, and the title's own "in 10 minutes" is still not repeated.
+        assert_eq!(compose(&cal, 0, &tz, utc(8, 30), false).first, "Dentist is at 9.");
+        // A title that is only the words of the time keeps them.
+        assert_eq!(subject_of("Dentist in a minute"), "Dentist");
+        assert_eq!(subject_of("Standup now"), "Standup");
+        assert_eq!(subject_of("Plan in depth"), "Plan in depth");
+    }
+
+    #[test]
+    fn while_a_job_runs_the_line_says_i_am_getting_it_ready() {
+        let tz = FixedOffset::east_opt(0).unwrap();
+        let moment = card("m", "prep:e1", "Get ready for \u{2018}Board meeting\u{2019}", "", Some(utc(9, 0)));
+        let l = compose(&moment, 0, &tz, utc(6, 0), true);
+        assert_eq!((l.first.as_str(), l.second.as_str()), ("Board meeting is at 9,", "and I am getting it ready."));
+        let idle = compose(&moment, 0, &tz, utc(6, 0), false);
+        assert_eq!(idle.second, "and I can get it ready.");
     }
 
     #[test]
@@ -464,8 +504,9 @@ mod tests {
         assert_eq!(shorten("Standup"), "Standup");
         assert_eq!(shorten("Review of the quarterly stakeholder communications plan"), "The communications plan review");
         assert_eq!(shorten("Review of the extraordinarily-long-compound-designation"), "The extraordinarily-long-compound-designation review");
-        assert_eq!(shorten("Prepare slides for the Monday board meeting of directors"), "Prepare slides\u{2026}");
-        assert!(shorten("Antidisestablishmentarianism and other long words together").chars().count() <= MAX_NAME + 1);
+        let long = "Prepare slides for the Monday board meeting of directors";
+        assert_eq!(shorten(long), long, "kept whole, never cut with an ellipsis");
+        assert!(!shorten("Antidisestablishmentarianism and other long words together").contains('\u{2026}'));
         assert_eq!(shorten("  spaced   out  "), "spaced out");
     }
 

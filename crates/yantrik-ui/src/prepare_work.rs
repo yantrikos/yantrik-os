@@ -192,6 +192,11 @@ pub fn tick(companion: &CompanionService) {
 /// **One connection guard per pass**, bound once and dropped before the job starts: `conn()` is a
 /// lock, and taking it again while a guard is alive (the round 4 shape) deadlocks the companion's
 /// worker on its first Think.
+/// Whether a "Prepare for me" job is running now: the desktop's line says "I am getting it ready".
+pub(crate) fn getting_ready() -> bool {
+    live::is_active()
+}
+
 pub(crate) fn pass(db: &yantrikdb_core::YantrikDB, spawn: Spawn<'_>) {
     let settings = crate::notice_desk::initiative_known();
     let on = settings.as_ref().is_some_and(prepare_for_me_on);
@@ -247,11 +252,12 @@ pub(crate) fn pass(db: &yantrikdb_core::YantrikDB, spawn: Spawn<'_>) {
     let run_settings = Settings { documents: documents(), day, now: secs, budget: Duration::from_secs(90) };
     let title = item.title.clone();
     let id = item.id.clone();
+    let due = t.due as i64;
     let done = Box::new(move |outcome: Outcome| match outcome {
         Outcome::Ran(r) => {
             tracing::info!(item = %title, state = r.state, tokens = r.tokens, refused = r.refused.len(), "prepared");
             publish(json!({ "switch": "on", "state": r.line.clone(), "last": describe_report(&r) }));
-            post_result(&id, &title, &r);
+            post_result(&id, &title, &r, due);
         }
         Outcome::Off(why) => publish(json!({ "switch": "on", "state": format!("off: {why}") })),
         Outcome::Waiting => publish(json!({ "switch": "on", "state": "waiting: not started" })),
@@ -280,17 +286,17 @@ fn why_words(title: &str) -> String {
 
 /// The request the card is made from: the shape is the contracts crate's, which the service's own
 /// test reads back.
-fn result_params(item_id: &str, title: &str, r: &Report) -> Value {
+fn result_params(item_id: &str, title: &str, r: &Report, starts_at: i64) -> Value {
     let has_summary = r.files.iter().any(|f| f == "summary.md");
-    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), r.read, has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing)
+    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), r.read, has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing, Some(starts_at))
 }
 
 /// The card for what a job left: one per item. Nothing is posted when it left nothing.
-fn post_result(item_id: &str, title: &str, r: &Report) {
+fn post_result(item_id: &str, title: &str, r: &Report, starts_at: i64) {
     if r.files.is_empty() {
         return;
     }
-    let params = result_params(item_id, title, r);
+    let params = result_params(item_id, title, r, starts_at);
     match crate::notice_desk::call(NOTICE_PREPARED, params, POST_TIMEOUT) {
         Ok(answer) if answer["stored"] == false => tracing::warn!(%answer, "the prepared card was not stored"),
         Ok(_) => tracing::info!("the prepared card was posted"),
@@ -379,7 +385,7 @@ mod tests {
             no_sources: Some("the search failed".into()),
             read: 0,
         };
-        let p = result_params("calendar:abc-123", "X", &r);
+        let p = result_params("calendar:abc-123", "X", &r, 1_800_000_000);
         assert_eq!(p["item_id"], "abc-123");
         assert_eq!(p["summary"], true);
         assert!(p.get("note_title").is_none(), "no note is named");

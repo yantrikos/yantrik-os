@@ -36,6 +36,8 @@ pub struct Done {
     pub why: String,
     /// What did not happen, in plain words ("no web sources: …"); empty when all did.
     pub missing: String,
+    /// When the event starts, in Unix seconds: the card is useful until then.
+    pub starts_at: Option<i64>,
 }
 
 impl Done {
@@ -54,7 +56,8 @@ impl Done {
         }
         let body: String = text("body").chars().filter(|c| !c.is_control()).take(300).collect();
         let missing: String = text("missing").chars().filter(|c| !c.is_control()).take(300).collect();
-        Ok(Done { item_id, line, body, folder, summary: params["summary"].as_bool().unwrap_or(false), why, missing })
+        let starts_at = params["starts_at"].as_i64().filter(|t| *t > 0);
+        Ok(Done { item_id, line, body, folder, summary: params["summary"].as_bool().unwrap_or(false), why, missing, starts_at })
     }
 }
 
@@ -67,7 +70,7 @@ pub fn announce(store: &Store, done: &Done, now: DateTime<Local>) -> serde_json:
     if !prepare_for_me_on(&store.initiative()) {
         return serde_json::json!({ "stored": false, "refused": "Prepare for me is off" });
     }
-    let notice = serde_json::json!({
+    let mut notice = serde_json::json!({
         "notice_id": notice_id(&done.item_id),
         "family": "discovery",
         "title": done.line,
@@ -81,6 +84,13 @@ pub fn announce(store: &Store, done: &Done, now: DateTime<Local>) -> serde_json:
             { "kind": "discard_prepared", "ref": done.folder, "label": "Discard" },
         ],
     });
+    // Past the event's start the card is no use: it leaves the line then, and the line says the time.
+    if let Some(start) = done.starts_at.and_then(|t| DateTime::<Utc>::from_timestamp(t, 0)) {
+        notice["useful_until"] = start.to_rfc3339().into();
+    }
+    if done.summary {
+        notice["action"] = serde_json::json!({ "kind": "open_summary", "ref": format!("{}/summary.md", done.folder.trim_end_matches('/')), "label": "Open summary" });
+    }
     store.add_os_notice_at(NAME, notice, now.with_timezone(&Utc))
 }
 
@@ -107,6 +117,7 @@ mod tests {
             summary: true,
             why: "You turned on Prepare for me, and this is due soon.".into(),
             missing: String::new(),
+            starts_at: Some(1_800_000_000),
         }
     }
 
@@ -141,7 +152,9 @@ mod tests {
         let (title, body, notice) = store.list().into_iter().find_map(|n| n.notice.map(|c| (n.title, n.body, c))).expect("a card");
         assert_eq!(title, done().line);
         assert!(!notice.why.is_empty(), "Why you got this");
-        assert!(notice.action.is_none(), "two buttons: Show me and Not now");
+        let open = notice.action.as_ref().expect("Open summary, since summary.md exists");
+        assert_eq!((open.kind.clone(), open.reference.as_str()), (ActionKind::OpenSummary, "/home/p/Documents/Prepared/2026-11-26-record-the-60-s-demo-video/summary.md"));
+        assert_eq!(notice.useful_until.as_deref(), Some("2027-01-15T08:00:00+00:00"), "useful until the event starts");
         let more: Vec<(ActionKind, &str)> = notice.more.iter().map(|a| (a.kind.clone(), a.label.as_str())).collect();
         assert_eq!(more, [(ActionKind::OpenFolder, "Show me"), (ActionKind::DiscardPrepared, "Discard")]);
         assert!(notice.more.iter().all(|a| a.reference == done().folder));
@@ -168,6 +181,7 @@ mod tests {
             false,
             "You turned on Prepare for me.",
             &["no web sources: the search was not allowed".to_string()],
+            None,
         );
         let d = Done::parse(&params).expect("the service takes what the shell sends");
         assert_eq!(d.item_id, "4f1c-22ab");
@@ -175,7 +189,8 @@ mod tests {
         assert_eq!(answer["stored"], true, "{answer}");
         let n = store.list().into_iter().find_map(|n| n.notice.map(|c| (n.title, c))).expect("a card");
         assert!(n.0.starts_with("Ready for"));
-        assert!(n.1.action.is_none());
+        assert!(n.1.action.is_none(), "no summary.md, no Open summary");
+        assert!(n.1.useful_until.is_none(), "no start sent, none claimed");
         assert!(n.1.more.iter().any(|a| a.label == "Show me"));
     }
 }

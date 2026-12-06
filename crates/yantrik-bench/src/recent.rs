@@ -39,7 +39,8 @@ pub struct LastOpened {
 
 impl LastOpened {
     pub fn new(target: Target, title: &str, subtitle: &str, at: u64) -> LastOpened {
-        LastOpened { target, title: clip(&display_name(title)), subtitle: clip(&display_name(subtitle)), at }
+        let title = readable_title(&target, title);
+        LastOpened { target, title: clip(&display_name(&title)), subtitle: clip(&display_name(subtitle)), at }
     }
 
     /// Whether it can still be offered: an app always can (the shell checks it launches); a file
@@ -50,6 +51,32 @@ impl LastOpened {
             Target::App { .. } => true,
         }
     }
+}
+
+/// What the row says for `title`: a folder named like a prepared one (`2026-11-26-record-the-demo`)
+/// is a day and a slug, not a name. Its summary's first heading is its title; without one, the
+/// slug's words without the day. Any other name is its own.
+fn readable_title(target: &Target, title: &str) -> String {
+    let Some(slug) = dated_slug(title) else { return title.to_string() };
+    if let Target::File { path } = target {
+        let heading = std::fs::read_to_string(Path::new(path).join("summary.md")).ok().and_then(|text| {
+            text.lines().find_map(|l| l.strip_prefix("# ").map(|h| h.trim().to_string()).filter(|h| !h.is_empty()))
+        });
+        if let Some(h) = heading {
+            return h;
+        }
+    }
+    let words = slug.replace('-', " ");
+    let mut chars = words.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or(words)
+}
+
+/// `record-the-demo` from `2026-11-26-record-the-demo`; `None` for a name with no day and slug
+/// (a dated file such as `2026-11-26.md` is a name).
+fn dated_slug(name: &str) -> Option<&str> {
+    let b = name.as_bytes();
+    let day = b.len() > 11 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && b[5..7].iter().all(u8::is_ascii_digit) && b[7] == b'-' && b[8..10].iter().all(u8::is_ascii_digit) && b[10] == b'-';
+    (day && !name.contains(['.', ' '])).then(|| &name[11..])
 }
 
 fn clip(s: &str) -> String {
@@ -103,6 +130,24 @@ mod tests {
         assert!(rec.is_open_able());
         std::fs::remove_file(&f).unwrap();
         assert!(!rec.is_open_able());
+    }
+
+    #[test]
+    fn a_prepared_folder_is_offered_by_its_summarys_title_never_its_slug() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("2026-11-26-record-the-60-s-demo-video");
+        std::fs::create_dir(&dir).unwrap();
+        let folder = Target::File { path: dir.to_string_lossy().into_owned() };
+        // Without a summary: the slug's words, without the date.
+        let rec = LastOpened::new(folder.clone(), "2026-11-26-record-the-60-s-demo-video", "Desktop", 1);
+        assert_eq!(rec.title, "Record the 60 s demo video");
+        // With one: its first heading.
+        std::fs::write(dir.join("summary.md"), "\n# Demo video: the plan\n\nText").unwrap();
+        assert_eq!(LastOpened::new(folder, "2026-11-26-record-the-60-s-demo-video", "Desktop", 1).title, "Demo video: the plan");
+        // A file or an app with an ordinary name is said as it is, and so is a dated note's title.
+        assert_eq!(LastOpened::new(Target::App { id: "n".into() }, "Notes", "App", 1).title, "Notes");
+        assert_eq!(LastOpened::new(Target::File { path: "/nowhere/2026-11-26.md".into() }, "2026-11-26.md", "", 1).title, "2026-11-26.md");
+        assert!(!LastOpened::new(Target::File { path: "/nowhere/x".into() }, "2026-11-26-a-b", "", 1).title.contains("2026"));
     }
 
     #[test]
