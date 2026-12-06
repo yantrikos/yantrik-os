@@ -49,17 +49,30 @@ pub fn pick<'a, Tz: TimeZone>(items: impl Iterator<Item = &'a Notification>, now
     let today = now.with_timezone(tz).date_naive();
     let timed = live
         .iter()
-        .filter_map(|n| time_of(n).map(|t| (t, *n)))
+        .filter_map(|n| time_of(n, tz).map(|t| (t, *n)))
         .filter(|(t, _)| t.with_timezone(tz).date_naive() == today)
         .min_by_key(|(t, _)| *t)
         .map(|(_, n)| n);
     timed.or_else(|| live.last().copied())
 }
 
-/// The card's own time (the event's start, which is when the card stops being useful).
-fn time_of(n: &Notification) -> Option<DateTime<Utc>> {
-    let t = n.notice.as_ref()?.useful_until.as_deref()?;
-    DateTime::parse_from_rfc3339(t).ok().map(|t| t.with_timezone(&Utc))
+/// When the card's event starts. A calendar card (`cal-*:<event>:<stamp>`) carries the meeting's
+/// start in its id, as the calendar's wall clock in the desktop's zone; its `useful_until` is when
+/// the card stops being useful (a reminder's is the start plus 30 minutes), so it is not read for
+/// them. Other OS cards set `useful_until` to the event's start.
+fn time_of<Tz: TimeZone>(n: &Notification, tz: &Tz) -> Option<DateTime<Utc>> {
+    let c = n.notice.as_ref()?;
+    if c.notice_id.starts_with("cal-") {
+        let stamp = c.notice_id.rsplit_once(':')?.1;
+        let wall = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M").ok()?;
+        return tz.from_local_datetime(&wall).earliest().map(|t| t.with_timezone(&Utc));
+    }
+    DateTime::parse_from_rfc3339(c.useful_until.as_deref()?).ok().map(|t| t.with_timezone(&Utc))
+}
+
+/// "The irrigation plan review" inside a sentence: "the irrigation plan review".
+fn lower_article(thing: &str) -> String {
+    thing.strip_prefix("The ").map(|rest| format!("the {rest}")).unwrap_or_else(|| thing.to_string())
 }
 
 /// "at 10" today, "tomorrow at 10", "on Tuesday at 10" within the week, else "on 14 Dec at 10".
@@ -197,7 +210,7 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
     // Only what the card records: its time, with the day when it is not today. A card with no time
     // makes no claim about when (one from before cards carried their time said "coming up" four
     // days after its meeting).
-    let at = time_of(n).map(|t| format!("is {}", when_words(t, now, tz)));
+    let at = time_of(n, tz).map(|t| format!("is {}", when_words(t, now, tz)));
     let (first, second, did, noun) = match kind {
         Kind::Prepared => {
             // The summary is in the card when it offers to open it.
@@ -207,11 +220,13 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
             (first, second.to_string(), did_words(&n.body, &c.why), "drafts")
         }
         Kind::Moment => {
-            let first = at.map(|at| format!("{thing} {at},")).unwrap_or_else(|| format!("{thing} is on your calendar,"));
-            (first, "and I can get it ready.".to_string(), String::new(), "note")
+            match at {
+                Some(at) => (format!("{thing} {at},"), "and I can get it ready.".to_string(), String::new(), "note"),
+                None => (format!("I can get {} ready.", lower_article(&thing)), String::new(), String::new(), "note"),
+            }
         }
         Kind::Calendar => {
-            let first = at.map(|at| format!("{thing} {at}.")).unwrap_or_else(|| format!("{thing} is on your calendar."));
+            let first = at.map(|at| format!("{thing} {at}.")).unwrap_or_else(|| format!("{thing}."));
             (first, String::new(), String::new(), "meeting")
         }
     };
@@ -419,12 +434,22 @@ mod tests {
     fn the_line_says_the_day_and_never_a_time_it_does_not_have() {
         let tz = FixedOffset::east_opt(0).unwrap();
         let now = utc(6, 0);
-        let at = |t| compose(&card("c", "cal-brief:e", "Board meeting", "", t), 0, &tz, now).first;
-        assert_eq!(at(Some(utc(9, 0))), "Board meeting is at 9.");
-        assert_eq!(at(Some(utc(9, 0) + chrono::Duration::days(1))), "Board meeting is tomorrow at 9.");
-        assert_eq!(at(Some(utc(15, 0) + chrono::Duration::days(4))), "Board meeting is on Tuesday at 3 pm.");
-        assert_eq!(at(Some(utc(9, 0) + chrono::Duration::days(10))), "Board meeting is on 14 Dec at 9.");
-        assert_eq!(at(None), "Board meeting is on your calendar.");
+        // A calendar card's start is the stamp in its id (the calendar's wall clock; UTC here).
+        let at = |t: DateTime<Utc>| {
+            let id = format!("cal-brief:e:{}", t.format("%Y%m%dT%H%M"));
+            compose(&card("c", &id, "Board meeting", "", None), 0, &tz, now).first
+        };
+        assert_eq!(at(utc(9, 0)), "Board meeting is at 9.");
+        assert_eq!(at(utc(9, 0) + chrono::Duration::days(1)), "Board meeting is tomorrow at 9.");
+        assert_eq!(at(utc(15, 0) + chrono::Duration::days(4)), "Board meeting is on Tuesday at 3 pm.");
+        assert_eq!(at(utc(9, 0) + chrono::Duration::days(10)), "Board meeting is on 14 Dec at 9.");
+        // An id of another shape gives no time, and the line claims none.
+        assert_eq!(compose(&card("c", "cal-brief:e", "Board meeting", "", None), 0, &tz, now).first, "Board meeting.");
+        // A reminder's useful_until is its start plus 30 minutes: the line says the start.
+        let reminder = card("r", "cal-reminder:e:20261204T0900", "Board meeting", "", Some(utc(9, 30)));
+        assert_eq!(compose(&reminder, 0, &tz, now).first, "Board meeting is at 9.");
+        let moment = card("m", "prep:e", "Get ready for \u{2018}Review of budget\u{2019}", "", None);
+        assert_eq!(compose(&moment, 0, &tz, now).first, "I can get the budget review ready.");
         // A prepared card from before cards carried their time: no "coming up" days after its meeting.
         let old = card("p", "prepared:e1", PREPARED_TITLE, PREPARED_BODY, None);
         let l = compose(&old, 0, &tz, now);
