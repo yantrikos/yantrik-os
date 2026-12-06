@@ -1457,7 +1457,7 @@ pub fn consume(
     action: &str,
     args: &serde_json::Value,
 ) -> Result<(), String> {
-    locked().consume(id, app, action, args, Instant::now())
+    locked().consume(id, app, action, args, Instant::now()).inspect(|()| crate::receipts::grant_spent(id, app, action, args))
 }
 
 pub fn cards() -> Vec<Card> {

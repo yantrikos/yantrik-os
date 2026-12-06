@@ -568,33 +568,24 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     .describe("What to call yourself in the record. Self-declared; the log also \
                                keeps what this machine established from the socket, separately"),
             )
-            .arg(
-                Param::text("outcome")
-                    .optional()
-                    .describe("What happened: ok, failed, or a short phrase"),
-            ),
+            .arg(Param::text("outcome").optional().describe("What happened: ok, failed, or a short phrase"))
+            .arg(Param::object("result_json").optional().describe("The app's own answer to the action, when it made or changed one thing: its `object` {kind, id, label} is kept on the receipt, once")),
             move |args| {
                 let app = required(args, "app")?;
                 let action = required(args, "action")?;
                 let grade = required(args, "grade")?;
                 let parsed = args_value(args.get("args_json"))?;
-                let mode = {
-                    let given = text(args.get("mode"));
-                    if given.is_empty() { crate::mind_mode::current().as_str().to_string() } else { given }
-                };
-                let requester = {
-                    let given = text(args.get("requester"));
-                    if given.is_empty() { "an unnamed caller".to_string() } else { given }
-                };
-                let outcome = {
-                    let given = text(args.get("outcome"));
-                    // "It ran and nobody said how it went" is worse to read than an honest
-                    // blank, so it is named rather than left empty.
-                    if given.is_empty() { "not reported".to_string() } else { given }
-                };
+                let or = |key: &str, otherwise: String| Some(text(args.get(key))).filter(|g| !g.is_empty()).unwrap_or(otherwise);
+                let mode = or("mode", crate::mind_mode::current().as_str().to_string());
+                let requester = or("requester", "an unnamed caller".to_string());
+                // "It ran and nobody said how it went" is worse to read than an honest blank, so it is named.
+                let outcome = or("outcome", "not reported".to_string());
 
                 // The caller's report is the caller's: its own field, matched on the full hash.
                 let recorded = crate::unasked_audit::report(&requester, &app, &action, &parsed, &outcome);
+                if let Some(answer) = args.get("result_json").and_then(|r| args_value(Some(r)).ok()) {
+                    crate::receipts::object_reported(&app, &action, &crate::unasked_audit::sha_of(&parsed), &answer);
+                }
                 if let Some(ui) = audit_ui.upgrade() {
                     publish_mode(&ui);
                 }

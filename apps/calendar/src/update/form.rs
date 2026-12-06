@@ -223,6 +223,9 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
                 // number there would describe a reminder that will not happen.
                 answer["reminder_minutes"] = json!(reminder);
             }
+            // What it made, and the one press that takes it off again: the receipt's (#1545).
+            answer["object"] = json!({ "kind": "event", "id": id, "label": saved.title });
+            answer["take_back"] = json!({ "action": "take_back_event", "args": { "id": id } });
             answers::settle(m, fx, answer);
         }
     }

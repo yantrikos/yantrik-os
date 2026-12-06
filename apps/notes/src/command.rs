@@ -77,6 +77,8 @@ pub enum WindowAction {
     Reload,
     Pin,
     Trash,
+    /// The shell's press of a receipt's take-back: the note with this file name, to the Trash.
+    TakeBackNote { id: String },
     Restore,
     Copy,
     Import,
@@ -279,6 +281,7 @@ impl Act {
                 | Act::Tags(_)
                 | Act::Save
                 | Act::Trash
+                | Act::TakeBackNote { .. }
                 | Act::Restore
                 | Act::Copy
                 | Act::Undo

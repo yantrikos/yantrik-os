@@ -55,7 +55,7 @@ pub fn sha256(text: &str) -> String {
 /// is somebody else's is refused with a sentence and left as it is. This is called on the audit's
 /// own folder (`<data>/mind-audit/`, made by the shell for this alone) and the side folder, never on
 /// the person's shared data folder.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
@@ -69,7 +69,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// `path` opened for writing, `0600` whether or not this call made it.
-fn private_file(path: &Path, append: bool) -> std::io::Result<std::fs::File> {
+pub(crate) fn private_file(path: &Path, append: bool) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::PermissionsExt;
     let mut open = std::fs::OpenOptions::new();
     // O_NOFOLLOW: a link at `path` is refused, never written through.

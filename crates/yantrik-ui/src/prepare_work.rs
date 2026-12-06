@@ -290,6 +290,8 @@ fn post_result(item_id: &str, title: &str, r: &Report) {
     if r.files.is_empty() {
         return;
     }
+    // The record of what the job left: one receipt a folder, beside the card (#1545).
+    crate::receipts::prepared(title, &r.folder.to_string_lossy());
     let params = result_params(item_id, title, r);
     match crate::notice_desk::call(NOTICE_PREPARED, params, POST_TIMEOUT) {
         Ok(answer) if answer["stored"] == false => tracing::warn!(%answer, "the prepared card was not stored"),

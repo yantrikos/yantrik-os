@@ -87,6 +87,20 @@ pub fn press_message(ui: &App, message: &BriefMessage, key: &str, say: Say) {
     send(ui, "email", PRESS, "open_message_id", args, key, say);
 }
 
+/// A receipt's take-back, pressed as the shell with `app.press`, and the app's reply waited for on this
+/// thread (never the UI's). The app must already be open: a take-back does not start one. Only
+/// `receipts::take_back` calls this, with the action its own table names for what the app made.
+pub fn press_blocking(app: &str, action: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let installed = crate::apps::Catalogue::shared().get();
+    let (surface, _) = button_route(app, &installed).ok_or("this desktop does not open that app")?;
+    let address = format!("app-{surface}");
+    if !yantrik_app_runtime::service::is_up(&address) {
+        return Err(format!("{app} is closed. Open it and press Take back again."));
+    }
+    SyncRpcClient::clear_breaker(&yantrik_ipc_transport::RpcServer::default_address(&address));
+    SyncRpcClient::for_service(&address).with_timeout(ANSWER_WITHIN).call(PRESS, serde_json::json!({ "action": action, "args": args })).map_err(|e| e.message)
+}
+
 fn send(ui: &App, app: &str, method: &'static str, action: &str, args: serde_json::Value, key: &str, say: Say) {
     let installed = crate::apps::Catalogue::shared().get();
     let Some((surface, opens_as)) = button_route(app, &installed) else {

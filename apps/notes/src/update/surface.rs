@@ -28,7 +28,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
         Act::Refuse(sentence) => refuse(m, fx, sentence),
         Act::NewNote { title, body } => {
             if library_open(m, fx) {
-                ask(m, fx, Expect::Written);
+                ask(m, fx, Expect::Made);
                 save_then(m, fx, Step::NewNote { title, body });
             }
         }
@@ -81,6 +81,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
             }
         }
         Act::Trash => trash(m, fx),
+        Act::TakeBackNote { id } => take_back_note(m, fx, &id),
         Act::Restore => restore(m, fx),
         Act::Copy => {
             let Some(from) = m.current().map(|c| c.id().to_string()) else {
@@ -411,6 +412,24 @@ fn trash(m: &mut Model, fx: &mut Effects<Notes>) {
     };
     ask(m, fx, expect);
     window::act(m, fx, WindowAction::Trash);
+}
+
+/// The shell's press of a receipt's take-back: the note with exactly this file name, to the Trash.
+/// Nothing is trashed unless that note is the open one when the Trash runs.
+fn take_back_note(m: &mut Model, fx: &mut Effects<Notes>, id: &str) {
+    if !m.library.iter().any(|n| !n.trash && n.id == id) {
+        return refuse(m, fx, "That note is not in the library, so there is nothing to take back.".into());
+    }
+    if m.current().is_some_and(|c| c.id() != id && c.unsaved()) {
+        return refuse(m, fx, "Another note has unsaved text open; save it first, then take this back.".into());
+    }
+    if m.current().is_none_or(|c| c.id() != id) {
+        window::act(m, fx, WindowAction::Open { id: id.to_string(), trash: false });
+    }
+    if m.current().is_none_or(|c| c.id() != id) {
+        return refuse(m, fx, "That note could not be opened, so it was not taken back.".into());
+    }
+    trash(m, fx);
 }
 
 fn restore(m: &mut Model, fx: &mut Effects<Notes>) {

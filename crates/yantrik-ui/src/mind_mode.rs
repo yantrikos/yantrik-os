@@ -1696,14 +1696,13 @@ pub fn record_checked(mode: &str, requester: &str, verified: &approvals::Verifie
     };
     if let Ok(mut list) = audit().lock() {
         list.push(entry.clone());
-        let over = list.len().saturating_sub(AUDIT_MEMORY);
-        if over > 0 {
-            list.drain(..over);
-        }
+        list.drain(..list.len().saturating_sub(AUDIT_MEMORY));
     }
     let written = crate::audit_store::append(&entry, &crate::secret_args::masked(args), std::path::Path::new(&audit_path()));
-    if let Err(e) = &written {
-        tracing::warn!(error = %e, "could not write the mind audit log");
+    match &written {
+        // One receipt for the thing done, beside the line that says it was unasked (#1545).
+        Ok(()) => crate::receipts::unasked(&entry),
+        Err(e) => tracing::warn!(error = %e, "could not write the mind audit log"),
     }
     (entry, written)
 }
