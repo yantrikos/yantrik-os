@@ -101,7 +101,8 @@ mod tests {
 
     #[test]
     fn the_sentence_over_a_table() {
-        let cases: Vec<(Vec<Vec<String>>, Vec<(String, u64)>, &str)> = vec![
+        type Case = (Vec<Vec<String>>, Vec<(String, u64)>, &'static str);
+        let cases: Vec<Case> = vec![
             (vec![], vec![], "Nothing."),
             (vec![], net(&[("a.example", 0)]), "Nothing."),
             (vec![mail(&["Priya"])], vec![], "1 email, to Priya. You allowed it."),
