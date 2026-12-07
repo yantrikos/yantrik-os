@@ -35,11 +35,20 @@ pub const FILE_MAX: u64 = 4 * 1024 * 1024;
 const FIELD_MAX: usize = 200;
 /// The most recipients one receipt keeps.
 const RECIPIENTS_MAX: usize = 20;
+/// Renamed files kept as plain text; older ones are gzipped beside it (`receipts-<unix>.jsonl.gz`), not deleted.
+const PLAIN_KEPT: usize = 8;
+/// The most object reports taken in any minute.
+const REPORTS_PER_MINUTE: usize = 30;
 
 /// One writer at a time: the file, its rotation and the folds are done together.
 static WRITING: Mutex<()> = Mutex::new(());
 /// Receipts being taken back right now, so a second press of the same one is refused, not run.
 static PRESSING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// When recent object reports were taken (unix seconds), for the rate limit.
+static REPORTS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// What `since` last read, and the files' size and time it was read at: `describe shell` is read often.
+type Seen = (PathBuf, u64, u64, Option<std::time::SystemTime>, usize);
+static INDEX: Mutex<Option<(Seen, Vec<Receipt>)>> = Mutex::new(None);
 
 /// What a receipt is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +117,16 @@ pub struct Receipt {
     pub taken_back_unix: Option<u64>,
     pub args_sha: Option<String>,
     pub recipients: Vec<String>,
+    /// [`reporter_of`] the caller that wrote an unasked line: the only caller whose report of an object
+    /// is kept. Never shown.
+    reporter: String,
+}
+
+/// Who a later report must come from: the program the kernel named for the caller and the agent its
+/// token names (not the name it gave itself). Empty when nothing was established; no report is kept then.
+pub fn reporter_of(verified: &crate::approvals::Verified) -> String {
+    let exe = verified.exe.trim();
+    if exe.is_empty() { String::new() } else { format!("{exe}|{}", verified.agent) }
 }
 
 impl Receipt {
@@ -137,6 +156,8 @@ pub struct Draft<'a> {
     pub sent: bool,
     pub object: Option<Object>,
     pub recipients: Vec<String>,
+    /// [`reporter_of`] the caller; empty where there is none.
+    pub reporter: String,
 }
 
 /// The action an app answers a take-back with, and the word its confirming reply carries, for what
@@ -203,6 +224,7 @@ fn receipt_of(v: &Value) -> Option<Receipt> {
         taken_back_unix: None,
         args_sha: text("args_sha"),
         recipients: v["recipients"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        reporter: text("reporter").unwrap_or_default(),
     })
 }
 
@@ -242,12 +264,45 @@ fn read_bounded(path: &Path) -> Option<String> {
     file.take(FILE_MAX * 2).read_to_string(&mut body).ok().map(|_| body)
 }
 
+/// The files renamed whole beside `live` (`receipts-<unix>.jsonl`), oldest first, with when each was renamed.
+fn renamed(live: &Path) -> Vec<(u64, PathBuf)> {
+    let mut files: Vec<(u64, PathBuf)> = Vec::new();
+    for e in live.parent().map(std::fs::read_dir).and_then(Result::ok).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let at = name.strip_prefix("receipts-").and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse::<u64>().ok());
+        files.extend(at.map(|at| (at, e.path())));
+    }
+    files.sort();
+    files
+}
+
+/// Gzip the renamed files beyond the newest [`PLAIN_KEPT`] to `<name>.gz` beside them, and remove the plain
+/// copy once the archive is whole: nothing is lost, and the folder stops growing at full size.
+fn compress_old(live: &Path) {
+    use flate2::{write::GzEncoder, Compression};
+    let all = renamed(live);
+    for (_, plain) in all.iter().take(all.len().saturating_sub(PLAIN_KEPT)) {
+        let Ok(body) = std::fs::read(plain) else { continue };
+        let archive = PathBuf::from(format!("{}.gz", plain.display()));
+        let made = private_file(&archive, false).and_then(|f| {
+            let mut gz = GzEncoder::new(f, Compression::default());
+            gz.write_all(&body)?;
+            gz.finish()?.sync_all()
+        });
+        match made {
+            Ok(()) => drop(std::fs::remove_file(plain)),
+            Err(e) => tracing::warn!(error = %e, "could not compress a renamed receipts file"),
+        }
+    }
+}
+
 fn append(path: &Path, line: &Value) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         private_dir(dir)?;
     }
     if std::fs::metadata(path).is_ok_and(|m| m.len() > FILE_MAX) {
         std::fs::rename(path, path.with_file_name(format!("receipts-{}.jsonl", crate::mind_mode::unix_now())))?;
+        compress_old(path);
     }
     let mut file = private_file(path, true)?;
     writeln!(file, "{line}")?;
@@ -271,7 +326,7 @@ fn write_at(path: &Path, d: Draft<'_>) -> Option<String> {
         "kind": "receipt", "id": id, "unix": crate::mind_mode::unix_now(), "at": crate::app_context::current_time_hhmm(),
         "source": d.source, "claimed": d.claimed, "verified": d.verified, "app": d.app, "action": d.action,
         "object": object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
-        "card": d.card, "args_sha": d.args_sha, "recipients": recipients,
+        "card": d.card, "args_sha": d.args_sha, "recipients": recipients, "reporter": d.reporter,
         "state": if d.sent { "sent" } else { "done" },
     });
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -294,7 +349,7 @@ pub fn write(d: Draft<'_>) -> Option<String> {
 pub fn unasked(entry: &crate::mind_mode::AuditEntry, args: &Value) {
     let sent = is_send(&entry.app, &entry.action);
     let recipients = if sent { recipients_of(args) } else { Vec::new() };
-    write(Draft { source: "unasked", claimed: &entry.requester, verified: &entry.verified.line, app: &entry.app, action: &entry.action, card: None, args_sha: Some(&entry.args_sha), sent, object: None, recipients });
+    write(Draft { source: "unasked", claimed: &entry.requester, verified: &entry.verified.line, app: &entry.app, action: &entry.action, card: None, args_sha: Some(&entry.args_sha), sent, object: None, recipients, reporter: reporter_of(&entry.verified) });
 }
 
 /// A grant was spent (beside `approvals::record_line`). A mail or a chat message is a send; everything
@@ -304,14 +359,14 @@ pub fn grant_spent(id: &str, app: &str, action: &str, args: &Value) {
     let (claimed, verified) = card.as_ref().map(|c| (c.requester.as_str(), c.verified.line.as_str())).unwrap_or(("", ""));
     let sent = is_send(app, action);
     let recipients = if sent { recipients_of(args) } else { Vec::new() };
-    write(Draft { source: "grant", claimed, verified, app, action, card: Some(id), args_sha: None, sent, object: None, recipients });
+    write(Draft { source: "grant", claimed, verified, app, action, card: Some(id), args_sha: None, sent, object: None, recipients, reporter: String::new() });
 }
 
 /// A prepare job ended having written something (`prepare_work`): one receipt per folder, no
 /// take-back (the folder's own Discard is the card's button).
 pub fn prepared(title: &str, folder: &str) {
     let label = clean(title).unwrap_or_default();
-    write(Draft { source: "prepared", claimed: "prepare for me", verified: "the shell's own job", app: "prepare", action: "prepare_for_me", card: None, args_sha: None, sent: false, object: Some(Object { kind: "folder".into(), id: clean(folder).unwrap_or_default(), label }), recipients: Vec::new() });
+    write(Draft { source: "prepared", claimed: "prepare for me", verified: "the shell's own job", app: "prepare", action: "prepare_for_me", card: None, args_sha: None, sent: false, object: Some(Object { kind: "folder".into(), id: clean(folder).unwrap_or_default(), label }), recipients: Vec::new(), reporter: String::new() });
 }
 
 /// The first names of whom a `send_mail` was for: `to`, `cc` and `bcc`, each a text or the JSON text
@@ -331,17 +386,29 @@ fn recipients_of(args: &Value) -> Vec<String> {
 /// the newest receipt for that app, action and full-argument hash that has none, written for that same
 /// requester name, and only when the table has a take-back for it. A key the app did not make opens
 /// nothing when it is pressed, so a report of an object the reporter did not make is of no use.
-pub fn object_reported(requester: &str, app: &str, action: &str, args_sha: &str, answer: &Value) {
-    object_reported_at(&path(), requester, app, action, args_sha, answer);
+pub fn object_reported(requester: &str, reporter: &str, app: &str, action: &str, args_sha: &str, answer: &Value) {
+    object_reported_at(&path(), requester, reporter, app, action, args_sha, answer);
 }
 
-fn object_reported_at(file: &Path, requester: &str, app: &str, action: &str, args_sha: &str, answer: &Value) {
+/// Whether another report may be taken at `now`: at most [`REPORTS_PER_MINUTE`] in any minute.
+fn report_allowed(now: u64, recent: &mut Vec<u64>) -> bool {
+    recent.retain(|t| now.saturating_sub(*t) < 60);
+    if recent.len() >= REPORTS_PER_MINUTE {
+        return false;
+    }
+    recent.push(now);
+    true
+}
+
+fn object_reported_at(file: &Path, requester: &str, reporter: &str, app: &str, action: &str, args_sha: &str, answer: &Value) {
     let Some((object, key)) = object_of(answer) else { return };
-    if take_back_for(app, action, &object, &key).is_none() {
+    // Only from the program (and agent) the kernel named when the line was written, never one that has
+    // only taken the name; and no more than a few a minute.
+    if reporter.is_empty() || take_back_for(app, action, &object, &key).is_none() || !report_allowed(crate::mind_mode::unix_now(), &mut REPORTS.lock().unwrap_or_else(|e| e.into_inner())) {
         return;
     }
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let found = fold(file).into_iter().rev().find(|r| r.source == "unasked" && r.app == app && r.action == action && r.claimed == requester.trim() && r.args_sha.as_deref() == Some(args_sha) && r.object.is_none() && r.state == State::Done);
+    let found = fold(file).into_iter().rev().find(|r| r.source == "unasked" && r.app == app && r.action == action && r.claimed == requester.trim() && r.reporter == reporter && r.args_sha.as_deref() == Some(args_sha) && r.object.is_none() && r.state == State::Done);
     let Some(id) = found.map(|r| r.id) else { return };
     let line = json!({ "kind": "object", "id": id, "key": key, "object": { "kind": object.kind, "id": object.id, "label": object.label } });
     if let Err(e) = append(file, &line) {
@@ -351,7 +418,18 @@ fn object_reported_at(file: &Path, requester: &str, app: &str, action: &str, arg
 
 /// Today's receipts, oldest first, from `since` (unix seconds).
 pub fn since(since: u64) -> Vec<Receipt> {
-    since_at(&path(), since)
+    let file = path();
+    let meta = std::fs::metadata(&file).ok();
+    let seen: Seen = (file.clone(), since, meta.as_ref().map_or(0, |m| m.len()), meta.and_then(|m| m.modified().ok()), renamed(&file).len());
+    let mut kept = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    // Read again only when the live file or the renamed files changed.
+    if let Some((had, all)) = kept.as_ref().filter(|(had, _)| *had == seen) {
+        let _ = had;
+        return all.clone();
+    }
+    let all = since_at(&file, since);
+    *kept = Some((seen, all.clone()));
+    all
 }
 
 /// The live file's receipts from `since`, and those of any file renamed whole (`receipts-<unix>.jsonl`)

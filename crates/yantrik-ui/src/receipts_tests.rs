@@ -7,8 +7,11 @@ fn file(name: &str) -> PathBuf {
     dir.join("receipts.jsonl")
 }
 
+/// What the kernel named for the helper that wrote the unasked lines: its program and its agent.
+const REPORTER: &str = "/usr/bin/a-helper|";
+
 fn draft<'a>(app: &'a str, action: &'a str, sha: Option<&'a str>) -> Draft<'a> {
-    Draft { source: "unasked", claimed: "a helper", verified: "the program the kernel names", app, action, card: None, args_sha: sha, sent: false, object: None, recipients: vec![] }
+    Draft { source: "unasked", claimed: "a helper", verified: "the program the kernel names", app, action, card: None, args_sha: sha, sent: false, object: None, recipients: vec![], reporter: REPORTER.into() }
 }
 
 /// The key the app made: 64 hex characters.
@@ -23,7 +26,7 @@ fn event(id: &str) -> Value {
 /// A receipt for an event a helper added, with its object reported.
 fn made(f: &Path, sha: &str) -> String {
     let id = write_at(f, draft("calendar", "add_event", Some(sha))).unwrap();
-    object_reported_at(f, "a helper", "calendar", "add_event", sha, &event("ev-1"));
+    object_reported_at(f, "a helper", REPORTER, "calendar", "add_event", sha, &event("ev-1"));
     id
 }
 
@@ -79,15 +82,15 @@ fn a_reported_object_gives_the_take_back_the_table_names_and_not_the_one_the_cal
 fn an_object_is_kept_once_and_only_for_an_action_with_a_take_back() {
     let f = file("once");
     let id = made(&f, "sha1");
-    object_reported_at(&f, "a helper", "calendar", "add_event", "sha1", &event("ev-2"));
+    object_reported_at(&f, "a helper", REPORTER, "calendar", "add_event", "sha1", &event("ev-2"));
     assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().object.unwrap().id, "ev-1", "a second report changes nothing");
     let other = write_at(&f, draft("calendar", "delete_event", Some("sha2"))).unwrap();
-    object_reported_at(&f, "a helper", "calendar", "delete_event", "sha2", &event("ev-3"));
+    object_reported_at(&f, "a helper", REPORTER, "calendar", "delete_event", "sha2", &event("ev-3"));
     assert!(fold(&f).into_iter().find(|r| r.id == other).unwrap().object.is_none());
     // The wrong hash matches nothing; a kind the table does not name for the action is refused.
     let third = write_at(&f, draft("calendar", "add_event", Some("sha3"))).unwrap();
-    object_reported_at(&f, "a helper", "calendar", "add_event", "nope", &event("ev-4"));
-    object_reported_at(&f, "a helper", "calendar", "add_event", "sha3", &json!({ "object": { "kind": "note", "id": "x.md", "label": "x" } }));
+    object_reported_at(&f, "a helper", REPORTER, "calendar", "add_event", "nope", &event("ev-4"));
+    object_reported_at(&f, "a helper", REPORTER, "calendar", "add_event", "sha3", &json!({ "object": { "kind": "note", "id": "x.md", "label": "x" } }));
     assert!(fold(&f).into_iter().find(|r| r.id == third).unwrap().object.is_none());
 }
 
@@ -95,13 +98,13 @@ fn an_object_is_kept_once_and_only_for_an_action_with_a_take_back() {
 fn a_report_from_another_requester_or_with_no_key_is_kept_by_nothing() {
     let f = file("reporter");
     let id = write_at(&f, draft("calendar", "add_event", Some("sha"))).unwrap();
-    object_reported_at(&f, "another helper", "calendar", "add_event", "sha", &event("ev-1"));
+    object_reported_at(&f, "another helper", REPORTER, "calendar", "add_event", "sha", &event("ev-1"));
     let mut keyless = event("ev-1");
     keyless["take_back"]["args"] = json!({ "id": "ev-1" });
-    object_reported_at(&f, "a helper", "calendar", "add_event", "sha", &keyless);
+    object_reported_at(&f, "a helper", REPORTER, "calendar", "add_event", "sha", &keyless);
     let mut odd = event("ev-1");
     odd["take_back"]["args"]["key"] = json!("not hex");
-    object_reported_at(&f, "a helper", "calendar", "add_event", "sha", &odd);
+    object_reported_at(&f, "a helper", REPORTER, "calendar", "add_event", "sha", &odd);
     assert!(fold(&f).into_iter().find(|r| r.id == id).unwrap().object.is_none());
 }
 
@@ -171,7 +174,7 @@ fn a_receipt_whose_app_has_no_row_in_the_table_cannot_be_taken_back() {
     let f = file("norow");
     // Notes keeps no key yet: its object is not accepted, so there is nothing to press.
     let id = write_at(&f, draft("notes", "new_note", Some("s"))).unwrap();
-    object_reported_at(&f, "a helper", "notes", "new_note", "s", &json!({ "object": { "kind": "note", "id": "a.md", "label": "A" }, "take_back": { "args": { "key": key() } } }));
+    object_reported_at(&f, "a helper", REPORTER, "notes", "new_note", "s", &json!({ "object": { "kind": "note", "id": "a.md", "label": "A" }, "take_back": { "args": { "key": key() } } }));
     assert!(take_back_at(&f, &id, &|_: &TakeBack| panic!("pressed")).is_err());
 }
 
@@ -255,4 +258,49 @@ fn a_day_that_straddles_a_rotation_is_still_whole() {
 fn mail_and_chat_are_sends_and_nothing_else_is() {
     assert!(is_send("shell", "send_mail") && is_send("shell", "send_chat_message"));
     assert!(!is_send("calendar", "send_mail") && !is_send("shell", "plan_work"));
+}
+
+#[test]
+fn a_report_from_a_program_the_receipt_did_not_verify_is_refused() {
+    let f = file("verified");
+    let id = write_at(&f, draft("calendar", "add_event", Some("s1"))).unwrap();
+    // Same name, another program; same program, another agent; nothing established.
+    for other in ["/usr/bin/another-helper|", "/usr/bin/a-helper|pi:c-7f3a91", ""] {
+        object_reported_at(&f, "a helper", other, "calendar", "add_event", "s1", &event("ev-1"));
+    }
+    assert!(fold(&f).into_iter().find(|r| r.id == id).unwrap().object.is_none());
+    object_reported_at(&f, "a helper", REPORTER, "calendar", "add_event", "s1", &event("ev-1"));
+    assert!(fold(&f).into_iter().find(|r| r.id == id).unwrap().object.is_some());
+}
+
+#[test]
+fn reports_are_rate_limited_and_recover() {
+    let mut recent = Vec::new();
+    assert!((0..REPORTS_PER_MINUTE).all(|_| report_allowed(1000, &mut recent)));
+    assert!(!report_allowed(1030, &mut recent));
+    assert!(report_allowed(1061, &mut recent));
+}
+
+#[test]
+fn old_renamed_files_are_gzipped_and_nothing_is_lost() {
+    use std::io::Read;
+    let f = file("compress");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    for at in 1..=(PLAIN_KEPT as u64 + 2) {
+        std::fs::write(f.with_file_name(format!("receipts-{at}.jsonl")), format!("line {at}\n")).unwrap();
+    }
+    compress_old(&f);
+    assert_eq!(renamed(&f).len(), PLAIN_KEPT);
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(f.with_file_name("receipts-1.jsonl.gz")).unwrap()).read_to_string(&mut text).unwrap();
+    assert_eq!(text, "line 1\n");
+}
+
+#[test]
+fn an_unchanged_file_is_answered_from_what_was_read_and_a_new_line_is_seen() {
+    // `since` reads the shell's own file, which this run owns (`path()` under test).
+    let before = since(0).len();
+    assert_eq!(since(0).len(), before);
+    write(draft("calendar", "add_event", None)).unwrap();
+    assert_eq!(since(0).len(), before + 1);
 }

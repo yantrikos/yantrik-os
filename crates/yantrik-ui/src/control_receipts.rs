@@ -24,6 +24,15 @@ fn today() -> (u64, String) {
     (start, now.format("%Y-%m-%d").to_string())
 }
 
+/// Whether a `take_back` call may press: only the person's own, never an agent's token and never a
+/// requester the shell does not call the person.
+fn may_press(agent_calling: bool, requester: &crate::mind_view::Requester) -> Result<(), String> {
+    if agent_calling || *requester != crate::mind_view::Requester::Person {
+        return Err("Only the person can take something back. Nothing was pressed.".into());
+    }
+    Ok(())
+}
+
 pub fn actions(surface: ControlSurface) -> ControlSurface {
     surface.action(
         Action::new(
@@ -39,9 +48,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                 return Err("take_back needs the `id` of a receipt.".into());
             }
             // A helper may not press its own, or another's, take-back: the press is the person's.
-            if yantrik_app_runtime::control::agent_is_calling() || crate::mind_view::requester_now() != crate::mind_view::Requester::Person {
-                return Err("Only the person can take something back. Nothing was pressed.".into());
-            }
+            may_press(yantrik_app_runtime::control::agent_is_calling(), &crate::mind_view::requester_now())?;
             let work = move || receipts::take_back(&id, &|t| crate::wire::app_act::press_blocking(t)).map(|said| json!({ "taken_back": true, "said": said }));
             answer_later(work).map(|()| json!({ "answering": "off the UI thread" })).or_else(|work| work())
         },
@@ -84,4 +91,18 @@ pub fn left_today(for_agent: bool) -> Value {
     let mut v = counts;
     v["sentence"] = json!(crate::left_today::sentence(&sends, connections.as_deref()));
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mind_view::Requester;
+
+    #[test]
+    fn take_back_is_refused_to_an_agent_and_to_a_mind() {
+        assert!(may_press(true, &Requester::Person).is_err(), "an agent's token");
+        assert!(may_press(false, &Requester::Mind("a mind".into())).is_err(), "a mind");
+        assert!(may_press(true, &Requester::Mind("a mind".into())).is_err());
+        assert!(may_press(false, &Requester::Person).is_ok());
+    }
 }

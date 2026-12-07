@@ -584,7 +584,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // The caller's report is the caller's: its own field, matched on the full hash.
                 let recorded = crate::unasked_audit::report(&requester, &app, &action, &parsed, &outcome);
                 if let Some(answer) = args.get("result_json").and_then(|r| args_value(Some(r)).ok()) {
-                    crate::receipts::object_reported(&requester, &app, &action, &crate::unasked_audit::sha_of(&parsed), &answer);
+                    crate::receipts::object_reported(&requester, &crate::receipts::reporter_of(&who_is_asking(&requester)), &app, &action, &crate::unasked_audit::sha_of(&parsed), &answer);
                 }
                 if let Some(ui) = audit_ui.upgrade() {
                     publish_mode(&ui);
