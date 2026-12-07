@@ -51,6 +51,8 @@ pub struct CalEvent {
     pub id: String,
     pub title: String,
     pub start: f64,
+    /// How many other people are on it (its attendees).
+    pub others: usize,
 }
 
 /// One note, as the caller read it: no text, only what the agenda may keep.
@@ -132,11 +134,14 @@ struct Mirrored {
     reason: String,
     /// A note's link: the event's `source_id`, the open items, the matched words.
     link: Option<(String, usize, String)>,
+    /// An event's other people.
+    others: Option<usize>,
 }
 
 fn event_entry(e: &CalEvent, now: f64) -> Mirrored {
     Mirrored {
         link: None,
+        others: Some(e.others),
         reason: format!("Starts in {}.", in_words(e.start - now)),
         entry: NewEntry {
             source: CALENDAR,
@@ -177,6 +182,7 @@ fn note_entry(n: &NoteInfo, events: &[CalEvent], now: f64) -> Mirrored {
     Mirrored {
         reason,
         link: linked,
+        others: None,
         entry: NewEntry {
             source: NOTES,
             source_id: n.id.clone(),
@@ -204,6 +210,7 @@ fn apply(conn: &Connection, source: &'static str, items: Vec<Mirrored>, now: f64
         if store::upsert(conn, &m.entry, now).is_ok()
             && store::set_reason(conn, source, &m.entry.source_id, &m.reason).is_ok()
             && store::set_link(conn, source, &m.entry.source_id, link).is_ok()
+            && m.others.map_or(Ok(()), |n| store::set_others(conn, source, &m.entry.source_id, n)).is_ok()
         {
             rep.upserted += 1;
         } else {

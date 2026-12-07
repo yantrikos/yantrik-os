@@ -143,7 +143,7 @@ fn read_calendar_now() -> Option<Vec<CalEvent>> {
     Some(
         events
             .into_iter()
-            .filter_map(|e| Some(CalEvent { id: e.id, title: e.title, start: start_secs(&e.start)? }))
+            .filter_map(|e| Some(CalEvent { id: e.id, title: e.title, start: start_secs(&e.start)?, others: e.attendees.len() }))
             .collect(),
     )
 }

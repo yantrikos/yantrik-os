@@ -188,6 +188,12 @@ pub fn tick(companion: &CompanionService) {
     pass(&companion.db, &|item, start, settings, done| companion.spawn_prepare_for_me(item, start, settings, done));
 }
 
+/// The agenda id of the "Prepare for me" job running now, if one is: the desktop's line says "I am
+/// getting it ready" for that item's card only.
+pub(crate) fn running_item() -> Option<String> {
+    live::snapshot().map(|s| s.id)
+}
+
 /// The pass itself, with the job's start handed in so a test can drive it with the real database.
 /// **One connection guard per pass**, bound once and dropped before the job starts: `conn()` is a
 /// lock, and taking it again while a guard is alive (the round 4 shape) deadlocks the companion's
@@ -247,11 +253,12 @@ pub(crate) fn pass(db: &yantrikdb_core::YantrikDB, spawn: Spawn<'_>) {
     let run_settings = Settings { documents: documents(), day, now: secs, budget: Duration::from_secs(90) };
     let title = item.title.clone();
     let id = item.id.clone();
+    let due = t.due as i64;
     let done = Box::new(move |outcome: Outcome| match outcome {
         Outcome::Ran(r) => {
             tracing::info!(item = %title, state = r.state, tokens = r.tokens, refused = r.refused.len(), "prepared");
             publish(json!({ "switch": "on", "state": r.line.clone(), "last": describe_report(&r) }));
-            post_result(&id, &title, &r);
+            post_result(&id, &title, &r, due);
         }
         Outcome::Off(why) => publish(json!({ "switch": "on", "state": format!("off: {why}") })),
         Outcome::Waiting => publish(json!({ "switch": "on", "state": "waiting: not started" })),
@@ -280,17 +287,17 @@ fn why_words(title: &str) -> String {
 
 /// The request the card is made from: the shape is the contracts crate's, which the service's own
 /// test reads back.
-fn result_params(item_id: &str, title: &str, r: &Report) -> Value {
+fn result_params(item_id: &str, title: &str, r: &Report, starts_at: i64) -> Value {
     let has_summary = r.files.iter().any(|f| f == "summary.md");
-    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), r.read, has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing)
+    done_params(item_id, &words::card_title(title), &words::card_body(r.sources.len(), r.read, has_summary), &r.folder.to_string_lossy(), has_summary, &why_words(title), &r.missing, Some(starts_at), title)
 }
 
 /// The card for what a job left: one per item. Nothing is posted when it left nothing.
-fn post_result(item_id: &str, title: &str, r: &Report) {
+fn post_result(item_id: &str, title: &str, r: &Report, starts_at: i64) {
     if r.files.is_empty() {
         return;
     }
-    let params = result_params(item_id, title, r);
+    let params = result_params(item_id, title, r, starts_at);
     match crate::notice_desk::call(NOTICE_PREPARED, params, POST_TIMEOUT) {
         Ok(answer) if answer["stored"] == false => tracing::warn!(%answer, "the prepared card was not stored"),
         Ok(_) => tracing::info!("the prepared card was posted"),
@@ -328,7 +335,7 @@ pub fn discard_folder(reference: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use yantrik_companion::agenda::senses::{gather_senses, CalEvent};
+    use yantrik_companion::agenda::senses::{gather_senses, CalEvent, NoteInfo};
     use yantrik_ipc_contracts::notifications::opt_in::set_prepare_for_me;
     use yantrik_ipc_contracts::notifications::notice::Initiative;
 
@@ -344,8 +351,10 @@ mod tests {
         std::thread::spawn(move || {
             let db = yantrikdb_core::YantrikDB::new(":memory:", 384).unwrap();
             let now = Local::now().timestamp() as f64;
-            let ev = CalEvent { id: "e1".into(), title: "Record the demo".into(), start: now + 5.0 * 3600.0 };
-            gather_senses(&db.conn(), now, Some(&[ev]), Some(&[])).unwrap();
+            let ev = CalEvent { id: "e1".into(), title: "Record the demo".into(), start: now + 5.0 * 3600.0, others: 0 };
+            // An event is prepared for only when a note with open items is about it.
+            let note = NoteInfo::new("demo.md", "Demo", now - 3600.0, &["Write the demo script".to_string()]);
+            gather_senses(&db.conn(), now, Some(&[ev]), Some(&[note])).unwrap();
             let started = Mutex::new(Vec::new());
             pass(&db, &|item, _, _, _| {
                 started.lock().unwrap().push(item.title);
@@ -379,7 +388,7 @@ mod tests {
             no_sources: Some("the search failed".into()),
             read: 0,
         };
-        let p = result_params("calendar:abc-123", "X", &r);
+        let p = result_params("calendar:abc-123", "X", &r, 1_800_000_000);
         assert_eq!(p["item_id"], "abc-123");
         assert_eq!(p["summary"], true);
         assert!(p.get("note_title").is_none(), "no note is named");

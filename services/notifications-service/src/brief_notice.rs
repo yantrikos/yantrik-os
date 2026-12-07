@@ -128,6 +128,7 @@ pub fn announce<Tz: TimeZone>(store: &Store, ready: &Ready, now: DateTime<Tz>) -
         "notice_id": notice_id(&ready.event_id, &start),
         "family": "calendar",
         "title": format!("{} {}", if ready.title.is_empty() { "Your meeting" } else { &ready.title }, minutes_phrase(minutes)),
+        "subject": ready.title,
         "body": "Your brief is ready.",
         "why": "The desktop prepared this from your own mail, notes and files before the meeting.",
         "attention": if interrupt { "interrupt" } else { "inbox" },

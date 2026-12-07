@@ -361,6 +361,7 @@ impl Due {
                     "notice_id": notice_id(Kind::Reminder, &self.id, &self.start),
                     "family": "reminder",
                     "title": format!("{} {}", self.title.trim(), minutes_phrase(minutes)),
+                    "subject": self.title.trim(),
                     "body": self.start.format("Starts at %H:%M on %A %e %B").to_string(),
                     "why": why,
                     "attention": "interrupt",
@@ -377,6 +378,7 @@ impl Due {
                     "notice_id": notice_id(Kind::Early, &self.id, &self.start),
                     "family": "calendar",
                     "title": early_title(&self.title, &self.start, self.place.as_deref().unwrap_or_default()),
+                    "subject": self.title.trim(),
                     "body": format!("{}. It has a place, so you may need to leave early.", capitalised(&minutes_phrase(minutes))),
                     "why": "This event has a place, so it may need travel.",
                     "attention": "interrupt",
@@ -768,6 +770,7 @@ mod tests {
         assert_eq!(n.notice_id, "cal-reminder:dentist:20990318T1000");
         assert_eq!(n.family, Family::Reminder);
         assert_eq!(n.title, "Dentist in 10 minutes");
+        assert_eq!(n.subject.as_deref(), Some("Dentist"), "the event's own title, for the line");
         assert_eq!(n.body, "Starts at 10:00 on Wednesday 18 March");
         assert_eq!(n.why, "Calendar events remind you 10 minutes before.");
         assert_eq!(n.supersedes.as_deref(), Some("cal-early:dentist:20990318T1000"));

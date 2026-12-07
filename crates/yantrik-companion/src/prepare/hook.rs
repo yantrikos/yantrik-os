@@ -71,8 +71,8 @@ impl CompanionService {
     /// database connection.
     pub fn spawn_prepare_for_me(&self, item: Item, start: Start, settings: Settings, done: Box<dyn FnOnce(Outcome) + Send>) -> Result<(), String> {
         let (llm, config) = (self.llm.clone(), self.config.clone());
-        let title = item.title.clone();
-        in_own_thread(&title, move || {
+        let (id, title) = (item.id.clone(), item.title.clone());
+        in_own_thread(&id, &title, move || {
             let outcome = run_here(llm, &config, &item, &start, &settings);
             done(outcome);
         })
@@ -81,11 +81,11 @@ impl CompanionService {
 
 /// Runs `work` on a thread named `yos-prepare-job`, the only one at a time, with the job's live
 /// state set for as long as it runs. Returns at once.
-pub(crate) fn in_own_thread(title: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+pub(crate) fn in_own_thread(id: &str, title: &str, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
     if RUNNING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return Err("a preparation is already running".into());
     }
-    live::begin(title);
+    live::begin(id, title);
     let spawned = std::thread::Builder::new().name("yos-prepare-job".into()).spawn(move || {
         let _over = Over;
         work();
@@ -109,7 +109,7 @@ mod tests {
         let caller = std::thread::current().id();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        in_own_thread("Record the 60 s demo video", move || {
+        in_own_thread("calendar:e1", "Record the 60 s demo video", move || {
             // The step first: the caller reads the live state as soon as it hears "started".
             live::step("searched the web");
             started_tx.send((std::thread::current().id(), std::thread::current().name().map(String::from))).unwrap();
@@ -120,7 +120,7 @@ mod tests {
         let (worker, name) = started_rx.recv().unwrap();
         assert_ne!(worker, caller);
         assert_eq!(name.as_deref(), Some("yos-prepare-job"));
-        assert!(in_own_thread("another", || {}).is_err(), "one at a time");
+        assert!(in_own_thread("calendar:e2", "another", || {}).is_err(), "one at a time");
         let s = live::snapshot().expect("Mind View can see it");
         assert_eq!((s.title.as_str(), s.steps.as_slice()), ("Record the 60 s demo video", ["searched the web".to_string()].as_slice()));
         release_tx.send(()).unwrap();
@@ -131,7 +131,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!live::is_active(), "the live state ends with the job");
-        in_own_thread("next", || {}).expect("room again");
+        in_own_thread("calendar:e3", "next", || {}).expect("room again");
         // The last job's thread ends before the lock does: `live` is process-wide.
         for _ in 0..200 {
             if !live::is_active() && !RUNNING.load(Ordering::SeqCst) {
