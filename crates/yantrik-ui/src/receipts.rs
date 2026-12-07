@@ -1,0 +1,544 @@
+//! One record of each thing Y did, and the one press that takes it back (#1545, Hold Y S3).
+//!
+//! A receipt is written once, by [`write`], at the three places where the shell learns of a done
+//! thing: an unasked action logged (`mind_mode::record_checked`), a grant spent
+//! (`approvals::consume`) and a prepare job ended (`prepare_work`). It holds the time, the helper as
+//! it claimed to be and as the machine verified it, the app and action, the object (kind, id, label),
+//! the card's id when one was pressed, the take-back or "cannot", and its state.
+//!
+//! **Kept as the audit is kept**: its own folder (`<data>/receipts/`, `0700`), the file `0600`, set
+//! at every write, never through a link, never in the person's shared data folder
+//! (`audit_store`'s `private_dir` and `private_file`). Append-only: a later fact (the object an app
+//! reported, the time it was taken back) is a line of its own; reading folds the lines. When the file
+//! passes [`FILE_MAX`] it is renamed, whole, to `receipts-<unix>.jsonl` beside it (`-<n>` when that name is
+//! taken), never deleted. A renamed file is gzipped only once it is from before today, so every receipt of
+//! the day can still be taken back and counted; one from an earlier day can no longer be taken back.
+//!
+//! **What a helper cannot do here.** A receipt's take-back is never taken from a caller's word. It is
+//! derived by [`take_back_for`] from a table in this file (app, action, object kind) and the key the app
+//! made for the object, so a receipt is only ever pressed for the app that made it, with the one action
+//! that table names for what that action made, with the object's id and that key as its only arguments.
+//! The action each app answers to is `shell_only`: `app.act` refuses it to every caller, and only
+//! [`crate::wire::app_act::press_blocking`] sends it.
+//!
+//! **Where the object comes from.** From the app that made it, never from a helper's report. After an
+//! `app.act` by a caller that was not the person settles with a `take_back` in its answer, the app's
+//! framework tells the shell (`record_made`), and the shell accepts that only from the installed program
+//! of an app with a row in [`MADE_BY`], naming the app by that program and not by anything the call says.
+//! The label is the app's own, bounded and cleaned here. A program imitating the app (the same-account
+//! limit) can add a misleading row, but a take-back is only ever the table's action with the app's own key,
+//! and the app refuses a key it did not make.
+
+use crate::audit_store::{private_dir, private_file};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// How large the live file may get before it is renamed whole.
+pub const FILE_MAX: u64 = 4 * 1024 * 1024;
+/// The most characters of an object's id or label.
+const FIELD_MAX: usize = 200;
+/// The most recipients one receipt keeps.
+const RECIPIENTS_MAX: usize = 20;
+/// Renamed files kept as plain text; older ones are gzipped beside it (`receipts-<unix>.jsonl.gz`), not deleted.
+const PLAIN_KEPT: usize = 8;
+
+/// One writer at a time: the file, its rotation and the folds are done together.
+static WRITING: Mutex<()> = Mutex::new(());
+/// Receipts being taken back right now, so a second press of the same one is refused, not run.
+static PRESSING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What `since` last read, and the files' size and time it was read at: `describe shell` is read often.
+type Seen = (PathBuf, u64, u64, Option<std::time::SystemTime>, usize);
+static INDEX: Mutex<Option<(Seen, Vec<Receipt>)>> = Mutex::new(None);
+
+/// What a receipt is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Done,
+    /// It left this machine and cannot be called back.
+    Sent,
+    TakenBack,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Done => "done",
+            State::Sent => "sent",
+            State::TakenBack => "taken_back",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Object {
+    pub kind: String,
+    pub id: String,
+    pub label: String,
+}
+
+/// The one press a receipt may make. Only this file builds one (the fields are private), so the one
+/// function that sends a press (`wire::app_act::press_blocking`) cannot be given anything else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeBack {
+    app: String,
+    action: String,
+    args: Value,
+}
+
+impl TakeBack {
+    pub fn app(&self) -> &str {
+        &self.app
+    }
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+    pub fn args(&self) -> &Value {
+        &self.args
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Receipt {
+    pub id: String,
+    pub unix: u64,
+    pub at: String,
+    /// "unasked", "grant" or "prepared": which of the three places wrote it.
+    pub source: String,
+    pub claimed: String,
+    pub verified: String,
+    pub app: String,
+    pub action: String,
+    pub object: Option<Object>,
+    pub card: Option<String>,
+    pub take_back: Option<TakeBack>,
+    /// The key the app made for the take-back; never published, only pressed.
+    key: Option<String>,
+    pub state: State,
+    pub taken_back_unix: Option<u64>,
+    pub args_sha: Option<String>,
+    pub recipients: Vec<String>,
+}
+
+impl Receipt {
+    /// What `describe shell` and the hand show for it. The id is what `take_back` takes.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id, "unix": self.unix, "at": self.at, "source": self.source,
+            "helper": { "claimed": self.claimed, "verified": self.verified },
+            "app": self.app, "action": self.action,
+            "object": self.object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
+            "card": self.card,
+            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!("cannot")),
+            "state": self.state.as_str(), "taken_back_unix": self.taken_back_unix,
+        })
+    }
+}
+
+/// What the shell knows when it writes one.
+pub struct Draft<'a> {
+    pub source: &'a str,
+    pub claimed: &'a str,
+    pub verified: &'a str,
+    pub app: &'a str,
+    pub action: &'a str,
+    pub card: Option<&'a str>,
+    pub args_sha: Option<&'a str>,
+    pub sent: bool,
+    pub object: Option<Object>,
+    pub recipients: Vec<String>,
+}
+
+/// The action an app answers a take-back with, and the word its confirming reply carries, for what
+/// `app`'s `action` made, pressed with the object's id and the key the app made for it. The only place
+/// a take-back is named: adding an app is adding a row. Notes has no row until it keeps a key.
+fn take_back_for(app: &str, action: &str, object: &Object, key: &str) -> Option<(TakeBack, &'static str)> {
+    let (act, confirms) = match (app, action, object.kind.as_str()) {
+        ("calendar", "add_event", "event") => ("take_back_event", "deleted"),
+        _ => return None,
+    };
+    let key = Some(key).filter(|k| !k.is_empty() && k.len() <= 128 && k.chars().all(|c| c.is_ascii_hexdigit()))?;
+    Some((TakeBack { app: app.into(), action: act.into(), args: json!({ "id": object.id, "key": key }) }, confirms))
+}
+
+/// Whether the action sends something out of this machine: mail and chat.
+pub fn is_send(app: &str, action: &str) -> bool {
+    app == "shell" && matches!(action, "send_mail" | "send_chat_message")
+}
+
+/// An object id or label as kept: bounded, one line, no control characters; `None` when empty.
+pub fn clean(text: &str) -> Option<String> {
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    let t: String = text.chars().filter(|c| !hidden(*c)).take(FIELD_MAX).collect();
+    (!t.trim().is_empty()).then_some(t)
+}
+
+/// The object an app's answer names (`{"object": {kind, id, label}}`), bounded, and the key the app made
+/// for its take-back (`take_back.args.key`; empty when it gave none).
+pub fn object_of(answer: &Value) -> Option<(Object, String)> {
+    let o = answer.get("object")?;
+    let object = Object { kind: clean(o["kind"].as_str()?)?, id: clean(o["id"].as_str()?)?, label: clean(o["label"].as_str().unwrap_or_default()).unwrap_or_default() };
+    Some((object, answer["take_back"]["args"]["key"].as_str().unwrap_or_default().to_string()))
+}
+
+fn random_id() -> String {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)) {
+        Ok(()) => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+        // Without a source of randomness there is no unguessable id: no receipt is better than one a
+        // helper could name.
+        Err(_) => String::new(),
+    }
+}
+
+/// A line of `fold`'s input to the `Receipt` it makes, or `None` for any other kind of line.
+fn receipt_of(v: &Value) -> Option<Receipt> {
+    let text = |k: &str| v[k].as_str().map(str::to_string);
+    let object = Some(&v["object"]).filter(|o| o.is_object()).and_then(|o| Some(Object { kind: o["kind"].as_str()?.into(), id: o["id"].as_str()?.into(), label: o["label"].as_str()?.into() }));
+    Some(Receipt {
+        id: text("id").filter(|i| !i.is_empty())?,
+        unix: v["unix"].as_u64()?,
+        at: text("at")?,
+        source: text("source")?,
+        claimed: text("claimed")?,
+        verified: text("verified")?,
+        app: text("app")?,
+        action: text("action")?,
+        object,
+        card: text("card"),
+        take_back: None,
+        key: None,
+        state: if v["state"] == "sent" { State::Sent } else { State::Done },
+        taken_back_unix: None,
+        args_sha: text("args_sha"),
+        recipients: v["recipients"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+    })
+}
+
+/// The receipts in `path`, oldest first, with the lines that came later folded in.
+fn fold(path: &Path) -> Vec<Receipt> {
+    let Some(body) = read_bounded(path) else { return Vec::new() };
+    let mut all: Vec<Receipt> = Vec::new();
+    for v in body.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        match v["kind"].as_str() {
+            Some("receipt") => all.extend(receipt_of(&v)),
+            Some("object") => {
+                let key = v["key"].as_str().unwrap_or_default().to_string();
+                let (Some(id), Some((o, _))) = (v["id"].as_str(), object_of(&json!({ "object": v["object"] }))) else { continue };
+                if let Some(r) = all.iter_mut().find(|r| r.id == id && r.object.is_none() && r.state == State::Done) {
+                    // The take-back is derived from the table and the app's key, never read from the file.
+                    r.take_back = take_back_for(&r.app, &r.action, &o, &key).map(|t| t.0);
+                    (r.object, r.key) = (Some(o), Some(key));
+                }
+            }
+            Some("taken_back") => {
+                if let (Some(id), Some(at)) = (v["id"].as_str(), v["unix"].as_u64()) {
+                    all.iter_mut().filter(|r| r.id == id && r.state == State::Done).for_each(|r| (r.state, r.taken_back_unix) = (State::TakenBack, Some(at)));
+                }
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+/// `path`'s text, never through a link and never more than twice the size the file may grow to.
+fn read_bounded(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let mut body = String::new();
+    file.take(FILE_MAX * 2).read_to_string(&mut body).ok().map(|_| body)
+}
+
+/// The files renamed whole beside `live` (`receipts-<unix>.jsonl`), oldest first, with when each was renamed.
+fn renamed(live: &Path) -> Vec<(u64, PathBuf)> {
+    let mut files: Vec<(u64, PathBuf)> = Vec::new();
+    for e in live.parent().map(std::fs::read_dir).and_then(Result::ok).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        files.extend(renamed_at(&name).map(|at| (at, e.path())));
+    }
+    files.sort();
+    files
+}
+
+/// When a file named `receipts-<unix>.jsonl` (or `receipts-<unix>-<n>.jsonl`, for a second in the same
+/// second) was renamed; `None` for any other name, an archive (`.gz`) included.
+fn renamed_at(name: &str) -> Option<u64> {
+    name.strip_prefix("receipts-")?.strip_suffix(".jsonl")?.split('-').next()?.parse().ok()
+}
+
+/// Where a full `live` file goes: beside it, by the second, and by a counter when that name is taken.
+fn renamed_name(live: &Path, unix: u64) -> PathBuf {
+    let mut name = live.with_file_name(format!("receipts-{unix}.jsonl"));
+    let mut n = 0u32;
+    while name.symlink_metadata().is_ok() {
+        n += 1;
+        name = live.with_file_name(format!("receipts-{unix}-{n}.jsonl"));
+    }
+    name
+}
+
+/// Gzip the renamed files beyond the newest [`PLAIN_KEPT`] to `<name>.gz` beside them, and remove the plain
+/// copy once the archive is whole: nothing is lost, and the folder stops growing at full size.
+fn compress_old(live: &Path, today_start: u64) {
+    use flate2::{write::GzEncoder, Compression};
+    // Never a file renamed today: a receipt in it can still be taken back, and the day's sentence reads it.
+    let all: Vec<(u64, PathBuf)> = renamed(live).into_iter().filter(|(at, _)| *at < today_start).collect();
+    for (_, plain) in all.iter().take(all.len().saturating_sub(PLAIN_KEPT)) {
+        let Ok(body) = std::fs::read(plain) else { continue };
+        let archive = PathBuf::from(format!("{}.gz", plain.display()));
+        let made = private_file(&archive, false).and_then(|f| {
+            let mut gz = GzEncoder::new(f, Compression::default());
+            gz.write_all(&body)?;
+            gz.finish()?.sync_all()
+        });
+        match made {
+            Ok(()) => drop(std::fs::remove_file(plain)),
+            Err(e) => tracing::warn!(error = %e, "could not compress a renamed receipts file"),
+        }
+    }
+}
+
+/// Local midnight today, as unix seconds.
+fn day_start() -> u64 {
+    use chrono::{Local, TimeZone};
+    let now = Local::now();
+    Local.from_local_datetime(&now.date_naive().and_hms_opt(0, 0, 0).unwrap_or_default()).earliest().map_or(0, |t| t.timestamp().max(0) as u64)
+}
+
+/// One line added to a file that is already there, whatever its name: no rotation. For a fact about a
+/// receipt that sits in a renamed file.
+fn append_in_place(path: &Path, line: &Value) -> std::io::Result<()> {
+    // `receipts_today` may have read a file other than the live one: let it read again.
+    *INDEX.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut file = private_file(path, true)?;
+    writeln!(file, "{line}")?;
+    file.sync_all()
+}
+
+fn append(path: &Path, line: &Value) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        private_dir(dir)?;
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > FILE_MAX) {
+        std::fs::rename(path, renamed_name(path, crate::mind_mode::unix_now()))?;
+        compress_old(path, day_start());
+    }
+    let mut file = private_file(path, true)?;
+    writeln!(file, "{line}")?;
+    file.sync_all()
+}
+
+/// The file on an installed shell; a folder of the run's own under test.
+fn path() -> PathBuf {
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!("yantrik-receipts-under-test-{}/receipts.jsonl", std::process::id()));
+    #[cfg(not(test))]
+    PathBuf::from(format!("{}/.local/share/yantrik/receipts/receipts.jsonl", std::env::var("HOME").unwrap_or_else(|_| "/root".into())))
+}
+
+/// Write one receipt to `path`; its id, or `None` when it could not be kept (the thing done stands).
+fn write_at(path: &Path, d: Draft<'_>) -> Option<String> {
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    write_unlocked(path, d)
+}
+
+/// [`write_at`] for a caller that holds `WRITING` (the lock is not re-entrant).
+fn write_unlocked(path: &Path, d: Draft<'_>) -> Option<String> {
+    let id = Some(random_id()).filter(|i| !i.is_empty())?;
+    let object = d.object.filter(|_| !d.sent);
+    let recipients: Vec<&String> = d.recipients.iter().take(RECIPIENTS_MAX).collect();
+    let line = json!({
+        "kind": "receipt", "id": id, "unix": crate::mind_mode::unix_now(), "at": crate::app_context::current_time_hhmm(),
+        "source": d.source, "claimed": d.claimed, "verified": d.verified, "app": d.app, "action": d.action,
+        "object": object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
+        "card": d.card, "args_sha": d.args_sha, "recipients": recipients,
+        "state": if d.sent { "sent" } else { "done" },
+    });
+    match append(path, &line) {
+        Ok(()) => Some(id),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not write a receipt");
+            None
+        }
+    }
+}
+
+/// The one function every place calls.
+pub fn write(d: Draft<'_>) -> Option<String> {
+    write_at(&path(), d)
+}
+
+/// An unasked action was logged (beside `AuditEntry`): its receipt, with no object until the caller's
+/// report brings one. A send run without asking (full bypass) is a send all the same.
+pub fn unasked(entry: &crate::mind_mode::AuditEntry, args: &Value) {
+    let sent = is_send(&entry.app, &entry.action);
+    let recipients = if sent { recipients_of(args) } else { Vec::new() };
+    write(Draft { source: "unasked", claimed: &entry.requester, verified: &entry.verified.line, app: &entry.app, action: &entry.action, card: None, args_sha: Some(&entry.args_sha), sent, object: None, recipients });
+}
+
+/// A grant was spent (beside `approvals::record_line`). A mail or a chat message is a send; everything
+/// else is done.
+pub fn grant_spent(id: &str, app: &str, action: &str, args: &Value) {
+    let card = crate::approvals::card(id);
+    let (claimed, verified) = card.as_ref().map(|c| (c.requester.as_str(), c.verified.line.as_str())).unwrap_or(("", ""));
+    let sent = is_send(app, action);
+    let recipients = if sent { recipients_of(args) } else { Vec::new() };
+    write(Draft { source: "grant", claimed, verified, app, action, card: Some(id), args_sha: None, sent, object: None, recipients });
+}
+
+/// A prepare job ended having written something (`prepare_work`): one receipt per folder, no
+/// take-back (the folder's own Discard is the card's button).
+pub fn prepared(title: &str, folder: &str) {
+    let label = clean(title).unwrap_or_default();
+    write(Draft { source: "prepared", claimed: "prepare for me", verified: "the shell's own job", app: "prepare", action: "prepare_for_me", card: None, args_sha: None, sent: false, object: Some(Object { kind: "folder".into(), id: clean(folder).unwrap_or_default(), label }), recipients: Vec::new() });
+}
+
+/// The first names of whom a `send_mail` was for: `to`, `cc` and `bcc`, each a text or the JSON text
+/// of one (the card's quoting).
+fn recipients_of(args: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in ["to", "cc", "bcc"] {
+        let raw = args[key].as_str().unwrap_or_default();
+        let text = serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_string());
+        out.extend(text.split([',', ';']).map(crate::left_today::first_name).filter(|n| !n.is_empty()));
+    }
+    out
+}
+
+/// The programs that may say an app made something, by app: the installed program the kernel names for
+/// the caller of `record_made` (`control_receipts`). One row for each app that has a row in
+/// [`take_back_for`].
+pub const MADE_BY: &[(&str, &str)] = &[("calendar", "yantrik-calendar")];
+
+/// The app whose installed program `is_it` says is calling: the first row of [`MADE_BY`] it answers for.
+pub fn app_of(is_it: impl Fn(&str) -> bool) -> Option<&'static str> {
+    MADE_BY.iter().find(|(_, binary)| is_it(binary)).map(|(app, _)| *app)
+}
+
+/// How long after a receipt for an act was written the app's word that it made something is joined to it
+/// (rather than being a receipt of its own).
+const JOIN_WITHIN: u64 = 120;
+
+/// An app says it made `object` by `action`, for a caller that was not the person, and kept `key` for its
+/// take-back (`record_made`). The shell has already established which app is speaking. One receipt for the
+/// thing: it completes a receipt written for the same act a moment ago (a spent grant, a line for an act run
+/// unasked) that has no object yet, else it is a receipt of its own. Said again for the same object it
+/// changes nothing. `false` when the table has no take-back for it (an unknown app, action, kind or key).
+pub fn made(app: &str, action: &str, object: Object, key: &str, caller: &str) -> bool {
+    made_at(&path(), app, action, object, key, caller)
+}
+
+fn made_at(file: &Path, app: &str, action: &str, object: Object, key: &str, caller: &str) -> bool {
+    if take_back_for(app, action, &object, key).is_none() {
+        return false;
+    }
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let all = fold(file);
+    if all.iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind)) {
+        return true;
+    }
+    let now = crate::mind_mode::unix_now();
+    let id = match all.iter().rev().find(|r| r.app == app && r.action == action && r.object.is_none() && r.state == State::Done && now.saturating_sub(r.unix) <= JOIN_WITHIN && r.source != "made") {
+        Some(r) => r.id.clone(),
+        None => {
+            let draft = Draft { source: "made", claimed: caller, verified: caller, app, action, card: None, args_sha: None, sent: false, object: None, recipients: Vec::new() };
+            match write_unlocked(file, draft) {
+                Some(id) => id,
+                None => return false,
+            }
+        }
+    };
+    let line = json!({ "kind": "object", "id": id, "key": key, "object": { "kind": object.kind, "id": object.id, "label": object.label } });
+    match append(file, &line) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not add an object to a receipt");
+            false
+        }
+    }
+}
+
+/// Today's receipts, oldest first, from `since` (unix seconds).
+pub fn since(since: u64) -> Vec<Receipt> {
+    let file = path();
+    let meta = std::fs::metadata(&file).ok();
+    let seen: Seen = (file.clone(), since, meta.as_ref().map_or(0, |m| m.len()), meta.and_then(|m| m.modified().ok()), renamed(&file).len());
+    let mut kept = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    // Read again only when the live file or the renamed files changed.
+    if let Some((had, all)) = kept.as_ref().filter(|(had, _)| *had == seen) {
+        let _ = had;
+        return all.clone();
+    }
+    let all = since_at(&file, since);
+    *kept = Some((seen, all.clone()));
+    all
+}
+
+/// The live file's receipts from `since`, and those of any file renamed whole (`receipts-<unix>.jsonl`)
+/// at or after it, which may hold some of the same day.
+fn since_at(file: &Path, since: u64) -> Vec<Receipt> {
+    let mut all: Vec<Receipt> = renamed(file).iter().filter(|(at, _)| *at >= since).flat_map(|(_, p)| fold(p)).collect();
+    all.extend(fold(file));
+    all.retain(|r| r.unix >= since);
+    all
+}
+
+/// The action's own answer in what a press returns: the call's `result` carries it under its own `result`
+/// (the app's reply beside its view), and a stand-in or a direct call may hand it bare.
+fn answer_of(reply: &Value) -> &Value {
+    reply.get("result").filter(|r| r.is_object()).unwrap_or(reply)
+}
+
+/// Press the take-back recorded for receipt `id`. `press` sends the app its action (it is
+/// `wire::app_act::press_blocking`). Refused, with nothing pressed, when the id is not a receipt of
+/// ours, when it is not `done`, when it has no take-back, when the take-back is not the one the table
+/// names for that app, action and object, or when the same receipt is being pressed now. Marked only
+/// on the app's confirming reply; any other reply leaves the receipt as it was.
+pub fn take_back(id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>) -> Result<String, String> {
+    take_back_at(&path(), id, press)
+}
+
+fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>) -> Result<String, String> {
+    let (receipt, tb, confirms, kept_in) = {
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        // In the live file, or in a file renamed since today began (the day's receipts are all takeable back).
+        let files: Vec<PathBuf> = std::iter::once(file.to_path_buf()).chain(renamed(file).into_iter().rev().filter(|(at, _)| *at >= day_start()).map(|(_, p)| p)).collect();
+        let (receipt, kept_in) = files.iter().find_map(|f| Some((fold(f).into_iter().find(|r| !id.is_empty() && r.id == id)?, f.clone()))).ok_or("There is no receipt with that id.")?;
+        match receipt.state {
+            State::TakenBack => return Err("That has been taken back already.".into()),
+            State::Sent => return Err("That has left this machine and cannot be taken back.".into()),
+            State::Done => {}
+        }
+        // Derived from the table and the app's key, whatever the file holds: nothing else is pressed.
+        let (named, confirms) = receipt.object.as_ref().zip(receipt.key.as_deref()).and_then(|(o, k)| take_back_for(&receipt.app, &receipt.action, o, k)).ok_or("That cannot be taken back.")?;
+        let mut pressing = PRESSING.lock().unwrap_or_else(|e| e.into_inner());
+        if pressing.iter().any(|p| p == id) {
+            return Err("That is being taken back now.".into());
+        }
+        pressing.push(id.to_string());
+        (receipt, named, confirms, kept_in)
+    };
+    let reply = press(&tb);
+    let result = match reply.as_ref().map(answer_of) {
+        Ok(a) if !a[confirms].is_null() => {
+            let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            let line = json!({ "kind": "taken_back", "id": receipt.id, "unix": crate::mind_mode::unix_now() });
+            // The words are the app's own reply (the real title), never a label from anywhere else.
+            let what = clean(a[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
+            append_in_place(&kept_in, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
+        }
+        // The app answered, with no word that it was done: not known either way, and said so.
+        Ok(_) => Err(format!("{} answered, but not that it was taken back. Check whether it is still there; the receipt stays as it was.", tb.app())),
+        Err(why) => Err(why.clone()),
+    };
+    PRESSING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != id);
+    result
+}
+
+#[cfg(test)]
+#[path = "receipts_tests.rs"]
+mod tests;

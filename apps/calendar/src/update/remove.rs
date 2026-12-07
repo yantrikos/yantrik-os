@@ -75,6 +75,30 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 Command::Removed(Box::new(Removed { id, named, result }))
             });
         }
+        Command::TakeBack { id, key } => {
+            fx.changed(NOTHING);
+            // Only the key this app made for this event opens it: nothing is read or removed without it.
+            if !crate::take_back_key::opens(&id, &key) {
+                m.writes += 1;
+                fx.spawn_or(Command::WorkFailed(Work::Remove(None)), |_| Command::Declined("That is not a take-back this app made, so nothing was removed.".into()));
+                return Ok(());
+            }
+            let api = m.machine.api.clone();
+            m.writes += 1;
+            fx.spawn_or(Command::WorkFailed(Work::Remove(None)), move |_| {
+                let event = match calls::get(api.as_ref(), &id) {
+                    Ok(event) => event,
+                    Err(e) => return Command::Declined(e),
+                };
+                // Only what a helper made: an event with no creator on record is the person's.
+                if event.creator.as_deref().is_none_or(|c| c.trim().is_empty()) {
+                    return Command::Declined(format!("“{}” was not made by a helper, so it is not taken back from here.", event.title));
+                }
+                let named = format!("“{}”", event.title);
+                let result = work::delete_through(api.as_ref(), &id);
+                Command::Removed(Box::new(Removed { id, named, result }))
+            });
+        }
         Command::Removed(removed) => {
             let Removed { id, named, result } = *removed;
             m.removing.retain(|r| r != &id);

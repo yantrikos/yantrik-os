@@ -11207,6 +11207,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "sha2",
  "slint",
  "tracing",
  "yantrik-app",

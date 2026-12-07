@@ -28,7 +28,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
         Act::Refuse(sentence) => refuse(m, fx, sentence),
         Act::NewNote { title, body } => {
             if library_open(m, fx) {
-                ask(m, fx, Expect::Written);
+                ask(m, fx, Expect::Made);
                 save_then(m, fx, Step::NewNote { title, body });
             }
         }

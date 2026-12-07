@@ -287,7 +287,7 @@ pub(crate) const LOCKED_REFUSAL: &str = "LOCKED: the desktop is waiting for the 
 /// anything not named here is refused, which means an action added tomorrow is refused by
 /// default and its author has to come here — past a reader — to change that.
 ///
-/// It names two actions (`record_gate_decision`: see `control_gate_audit`). Neither locked screen needs anything from this surface: both are driven
+/// It names three actions (`record_gate_decision`: see `control_gate_audit`; `record_made`: see `control_receipts`, an app telling the shell what a helper made, which goes on while the person is away). Neither locked screen needs anything from this surface: both are driven
 /// by Slint callbacks (`wire/login.rs` and `on_try_unlock` in `wire/callbacks.rs`), and
 /// `describe` is not an action. `lock` is refused too — at the login screen it would trade the
 /// password gate for the weaker PIN one.
@@ -296,7 +296,7 @@ pub(crate) const LOCKED_REFUSAL: &str = "LOCKED: the desktop is waiting for the 
 /// desktop and is answered to the person's memory server alone (#447). The lock guards the seat,
 /// not the person's memory; refusing it would take every mind's memory away whenever the screen
 /// locked, a scheduled job's included, and give the person at the seat nothing.
-pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &["memory_validate", "record_gate_decision"];
+pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &["memory_validate", "record_gate_decision", "record_made"];
 
 pub(crate) fn allowed_while_locked(action: &str) -> bool {
     ALLOWED_WHILE_LOCKED.contains(&action)
@@ -836,10 +836,9 @@ pub fn publish(
                 // And what it has already done unasked. A mode that stops the asking has to
                 // replace the cards with something, or `auto` is only a quieter way of not
                 // knowing. See `mind_mode`'s audit section.
-                .with("mind_audit_recent", {
-                    let audit = crate::control_approvals::mind_audit_for_describe();
-                    if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit }
-                })
+                .with("mind_audit_recent", { let audit = crate::control_approvals::mind_audit_for_describe(); if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit } })
+                // What Y did today, each with its object and take-back, and what left this machine (#1545).
+                .with("receipts_today", crate::control_receipts::receipts_today(agent_reading)).with("left_today", crate::control_receipts::left_today(agent_reading))
                 // The mind panel at the right edge: where it is, whether it is open, the choice
                 // each place keeps, and how much it is showing. `set_mind_panel` changes it.
                 .with("mind_panel", crate::mind_panel::for_describe(&ui))
@@ -2273,7 +2272,7 @@ pub fn publish(
     // Suspend, hibernate, log out, restart and shut down: the power popover's acts, graded.
     let surface = crate::control_power::actions(surface, ui);
     // Questions that do nothing themselves: `send_mail`, the four companion questions (#1311) and `allow_location_lookup` (#1171).
-    let surface = crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface)))), ui));
+    let surface = crate::control_receipts::actions(crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface)))), ui)));
     // The window overview (Super+Tab): open_switcher, switcher_move, switcher_commit, switcher_cancel.
     let surface = crate::control_switcher::actions(surface, ui);
     // An agent's commands, each in a terminal of its own in its pane — agent_run, agent_job,
@@ -3399,7 +3398,7 @@ pub(crate) mod locked_state_tests {
             }
         }
         // What the allow-list names, and nothing else: an addition is a decision for a reader.
-        assert_eq!(super::ALLOWED_WHILE_LOCKED, &["memory_validate", "record_gate_decision"]);
+        assert_eq!(super::ALLOWED_WHILE_LOCKED, &["memory_validate", "record_gate_decision", "record_made"]);
         for screen in LOCKED_SCREENS {
             assert_eq!(locked_refusal(*screen, "memory_validate"), None, "the memory server is answered");
         }

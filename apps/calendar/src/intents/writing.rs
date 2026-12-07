@@ -109,6 +109,24 @@ pub fn table(table: &mut Intents<Calendar>) {
     ));
     table.add(explicit(
         Intent::new(
+            // The shell's alone (`shell_only`): the take-back a receipt names for an `add_event`
+            // (#1545). Not published, refused by `app.act` to every caller, run only by `app.press`,
+            // which only the shell sends from a person's press. It takes off the one event it is
+            // given and only one a helper made (the store has a creator on record): an event a
+            // person made in the window has none, and is refused.
+            Action::new("take_back_event", "Take off the calendar one event a helper made, by its id")
+                .shell_only()
+                .arg(Param::text("id").describe("The id the store gave the event, as the receipt kept it"))
+                .arg(Param::text("key").describe("The key `add_event` answered with, which only this app can make")),
+            |a| {
+                let text = |k: &str| a.raw()[k].as_str().unwrap_or_default().trim().to_string();
+                Ok(Command::TakeBack { id: text("id"), key: text("key") })
+            },
+        )
+        .reply(answer),
+    ));
+    table.add(explicit(
+        Intent::new(
             // Graded `sensitive` (#332), by `docs/sdk/grades.md`'s rule to grade an action by the
             // worst its arguments allow: the `id` names any event in the store — the person's
             // own, a Google-synced one, another caller's — so this door can rewrite an

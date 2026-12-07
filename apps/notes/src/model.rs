@@ -152,6 +152,8 @@ pub struct Asked {
 pub enum Expect {
     /// The open note, read back off the disk.
     Written,
+    /// A note just made: the open note, with the object a receipt keeps. No take-back until Notes keeps a key for it (#1545).
+    Made,
     /// The open note, refused unless the disk holds exactly it.
     Saved,
     Trashed { id: String, title: String, path: PathBuf },

@@ -87,6 +87,21 @@ pub fn press_message(ui: &App, message: &BriefMessage, key: &str, say: Say) {
     send(ui, "email", PRESS, "open_message_id", args, key, say);
 }
 
+/// A receipt's take-back, pressed as the shell with `app.press`, and the app's reply waited for on this
+/// thread (never the UI's). The app must already be open: a take-back does not start one. Only
+/// `receipts::take_back` calls this, with the action its own table names for what the app made.
+pub fn press_blocking(press: &crate::receipts::TakeBack) -> Result<serde_json::Value, String> {
+    let (app, action, args) = (press.app(), press.action(), press.args());
+    let installed = crate::apps::Catalogue::shared().get();
+    let (surface, _) = button_route(app, &installed).ok_or("this desktop does not open that app")?;
+    let address = format!("app-{surface}");
+    if !yantrik_app_runtime::service::is_up(&address) {
+        return Err(format!("{app} is closed. Open it and press Take back again."));
+    }
+    SyncRpcClient::clear_breaker(&yantrik_ipc_transport::RpcServer::default_address(&address));
+    SyncRpcClient::for_service(&address).with_timeout(ANSWER_WITHIN).call(PRESS, serde_json::json!({ "action": action, "args": args })).map_err(|e| e.message)
+}
+
 fn send(ui: &App, app: &str, method: &'static str, action: &str, args: serde_json::Value, key: &str, say: Say) {
     let installed = crate::apps::Catalogue::shared().get();
     let Some((surface, opens_as)) = button_route(app, &installed) else {
@@ -155,7 +170,8 @@ mod tests {
         let sends = |m: &str| code.lines().filter(|l| l.contains(&format!("\"{m}\""))).count();
         assert_eq!((sends("app.press"), sends("app.act")), (1, 1), "each method has one place");
         assert!(code.contains("send(ui, app, ACT,"), "act sends app.act");
-        assert_eq!(code.matches("PRESS,").count(), 1, "one caller sends the press");
+        // The message press, and a receipt's take-back (`press_blocking`, held to one caller by `press_scan`).
+        assert_eq!(code.matches("PRESS,").count(), 2, "two callers send the press");
     }
 
     #[test]

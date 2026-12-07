@@ -1451,13 +1451,11 @@ pub(crate) fn withdraw_for_agent(agent: &str) -> Vec<String> {
     locked().withdraw_for_agent(agent, Instant::now(), &hhmm())
 }
 
-pub fn consume(
-    id: &str,
-    app: &str,
-    action: &str,
-    args: &serde_json::Value,
-) -> Result<(), String> {
-    locked().consume(id, app, action, args, Instant::now())
+pub fn consume(id: &str, app: &str, action: &str, args: &serde_json::Value) -> Result<(), String> {
+    // The store's lock is let go before the receipt reads it (`receipts::grant_spent` asks for the card).
+    let spent = locked().consume(id, app, action, args, Instant::now());
+    spent.as_ref().inspect(|()| crate::receipts::grant_spent(id, app, action, args)).ok();
+    spent
 }
 
 pub fn cards() -> Vec<Card> {

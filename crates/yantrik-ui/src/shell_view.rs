@@ -144,6 +144,7 @@ mod tests {
             ("control_door_card_tests.rs", include_str!("control_door_card_tests.rs")),
             ("control_door_tests.rs", include_str!("control_door_tests.rs")),
             ("control_power.rs", include_str!("control_power.rs")),
+            ("control_receipts.rs", include_str!("control_receipts.rs")),
             ("control_prove.rs", include_str!("control_prove.rs")),
             ("control_recipes.rs", include_str!("control_recipes.rs")),
             ("control_research.rs", include_str!("control_research.rs")),

@@ -80,6 +80,7 @@ pub const RESERVED: &[&str] = &["launch"];
 pub const REFUSED: &[(&str, &str)] = &[
     ("shell", "record_unasked_action"),
     ("shell", "record_gate_decision"),
+    ("shell", "record_made"),
     ("shell", "consume_approval"),
 ];
 

@@ -175,6 +175,10 @@ use yantrik_surface::{
 };
 
 pub mod private_mode;
+mod made;
+
+/// The shell's own press, the one method that runs a `shell_only` action: spelled here and in `wire/app_act.rs`, and by this name anywhere else.
+pub(crate) const PRESS_METHOD: &str = "app.press";
 
 /// How long the RPC thread waits for the UI thread to answer.
 ///
@@ -621,17 +625,13 @@ impl ServiceHandler for ControlRpc {
         // The agent the call arrived as, kept for the view read again after deferred work: that
         // read is a describe of the app's state, and a state that tells an agent less than the
         // person (the shell's, #475) has to know it is an agent reading, token and all.
-        let token = params
-            .get(AGENT_TOKEN)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string);
+        let token = params.get(AGENT_TOKEN).and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        let (act, by_agent) = (params.get("action").and_then(|v| v.as_str()).unwrap_or_default().to_string(), token.is_some());
         // Nothing left over from an earlier call on this thread can be taken for this one's.
         LATER_HANDED.with(|cell| cell.borrow_mut().take());
         let answer = self.dispatch(method, params, who);
         let later = LATER_HANDED.with(|cell| cell.borrow_mut().take());
-        match (answer, later) {
+        let done = match (answer, later) {
             // The work runs here, off the UI thread, and the view beside its result is read
             // again on the UI thread once it has — under Private mode as it is then.
             (Ok(envelope), Some(later)) if matches!(method, "app.act" | "app.press") => {
@@ -645,7 +645,12 @@ impl ServiceHandler for ControlRpc {
                 })
             }
             (answer, _) => answer,
+        };
+        // On the final reply, which is when an explicit-settle action's object and key exist; `app.act` only.
+        if let (Ok(reply), "app.act") = (&done, method) {
+            made::after_act(&self.app_id, who, by_agent, &act, reply);
         }
+        done
     }
 }
 
@@ -706,13 +711,7 @@ impl ControlRpc {
                 })?;
                 call.log(&action_id, &authority, who);
 
-                let ActCall {
-                    action,
-                    args,
-                    agent_token,
-                    expect_revision,
-                    grant,
-                } = call;
+                let ActCall { action, args, agent_token, expect_revision, grant } = call;
                 // What the guard and the reply may say of the app: the private view while the
                 // person is private, for the person's own calls too; and the action's own answer
                 // and refusal only for a caller the kernel vouches for (`Hold`, #926 review M1).
@@ -752,7 +751,7 @@ impl ControlRpc {
             // refuses everything else, and every caller but the shell, in one sentence that
             // confirms nothing. No agent token is lifted off the call and none is accepted: a
             // token that arrives is entered below, where the dispatch refuses it.
-            "app.press" => {
+            PRESS_METHOD => {
                 let call = ActCall::parse(&params)?;
                 let action_id = next_action_id(&self.service_id);
                 let authority = Authority::now();
@@ -2041,6 +2040,7 @@ mod tests {
                             Action::new("nuke", "Refused by the ceiling on every machine").risk("catastrophic"),
                             Box::new(|_| Ok(serde_json::json!("never reached"))),
                         ),
+                        socket_tests::makes_something(),
                     ],
                 )
             }));

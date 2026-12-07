@@ -273,6 +273,15 @@ fn the_press_is_spelled_and_sent_in_the_shell_only_by_app_act() {
     assert_eq!(files_quoting(METHOD), [APP_ACT, CONTROL]);
 }
 
+/// A receipt's take-back is pressed by one function (`app_act::press_blocking`) and one caller, the
+/// shell's `take_back` action, which refuses an agent first (#1545).
+#[test]
+fn a_receipts_take_back_is_pressed_only_from_control_receipts() {
+    let code = linked_code();
+    let calls = |line: &str| !line.trim_start().starts_with("//") && line.contains("press_blocking(");
+    assert_eq!(files_with_a_line(&code, calls), ["crates/yantrik-ui/src/control_receipts.rs", APP_ACT]);
+}
+
 /// Every file of the repository (Rust or Python, not `target`, not `.git`) that holds `word` in
 /// quotes, as paths from the repository root.
 fn files_quoting(word: &str) -> Vec<String> {

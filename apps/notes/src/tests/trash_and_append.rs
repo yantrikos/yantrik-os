@@ -95,3 +95,13 @@ fn editing_a_trashed_note_says_to_ask_the_person_before_restoring_it() {
     assert_eq!(refused, "The open note is in the Trash and cannot be edited. Ask the person before restoring it.");
     assert!(open_text(&app).contains("old") && !open_text(&app).contains("more"));
 }
+
+#[test]
+fn a_made_note_names_its_object_and_offers_no_take_back_until_notes_keeps_a_key() {
+    let app = started();
+    let made = note(&app, "Receipt", "x");
+    let id = made["filename"].as_str().unwrap().to_string();
+    assert_eq!(made["object"], json!({ "kind": "note", "id": id, "label": "Receipt" }));
+    assert!(made.get("take_back").is_none(), "no unkeyed take-back that trashes any note by its name");
+    assert!(app.act("take_back_note", json!({ "id": id })).is_err(), "and no such action");
+}
