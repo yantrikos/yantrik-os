@@ -1,0 +1,92 @@
+// YReceiptRow — one line of the hand: what Y did, in the past tense, with its take-back.
+//
+// Usage
+//   YReceiptRow {
+//       time: "09:19";
+//       sentence: "Noted a promise to Priya";
+//       app: "Notes and Memory";           // the app as a word
+//       state: "done";                     // as #1550 publishes it: "done" | "sent" | "taken_back"
+//       can-take-back: true;               // the receipt's own `can_take_back`
+//       taken-back-at: "09:24";            // "taken_back" only
+//       take-back => { ... }
+//   }
+//
+// States
+//   done        the gold edge, the sentence, the app, and a `Take back` button.
+//   done, !can-take-back
+//               the gold edge; no button, never a greyed one: "cannot be taken back" in words.
+//               ("Cannot" is not a state: it is a done receipt that has no take-back.)
+//   sent        the gold edge; no button; "left this machine" in words. It cannot be taken back.
+//   taken_back  the line stays, loses its edge, and says when.
+// Reminders, things Y said and things it only read are not receipts (a receipt is something
+// written, changed or sent). The last line of the hand, what left this machine, is a fact of the
+// machine and has no edge: it is not drawn by this row.
+import { Theme } from "theme.slint";
+import { InkTokens } from "ink_tokens.slint";
+import { YButton } from "y_button.slint";
+
+export component YReceiptRow inherits Rectangle {
+    in property <string> time: "";
+    in property <string> sentence: "";
+    in property <string> app: "";
+    in property <string> state: "done";
+    in property <bool> can-take-back: true;
+    in property <string> taken-back-at: "";
+    callback take-back();
+
+    property <bool> back: root.state == "taken_back";
+    property <string> second: root.back ? root.app + " · taken back at " + root.taken-back-at
+        : root.state == "sent" ? root.app + " · left this machine"
+        : !root.can-take-back ? root.app + " · cannot be taken back"
+        : root.app;
+
+    min-height: 52px;
+    preferred-height: 52px;
+    accessible-role: text;
+    accessible-label: root.time + " " + root.sentence + ", " + root.second;
+
+    if !root.back : Rectangle {
+        x: 0px; y: Theme.sp-2; width: InkTokens.edge; height: parent.height - 2 * Theme.sp-2;
+        background: Theme.presence;
+    }
+
+    HorizontalLayout {
+        padding-left: InkTokens.edge-held + InkTokens.gap;
+        padding-right: Theme.sp-3;
+        padding-top: Theme.sp-2;
+        padding-bottom: Theme.sp-2;
+        spacing: Theme.sp-3;
+
+        Text {
+            text: root.time;
+            color: Theme.text-secondary;
+            font-size: Theme.fs-caption;
+            font-family: Theme.font-mono;
+            width: 44px;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.sentence;
+                color: root.back ? Theme.text-secondary : Theme.text-primary;
+                font-size: Theme.fs-body;
+                overflow: elide;
+            }
+            Text {
+                text: root.second;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-caption;
+                overflow: elide;
+            }
+        }
+        if root.state == "done" && root.can-take-back : YButton {
+            label: "Take back";
+            size: 0;
+            horizontal-stretch: 0;
+            clicked => { root.take-back(); }
+        }
+    }
+}

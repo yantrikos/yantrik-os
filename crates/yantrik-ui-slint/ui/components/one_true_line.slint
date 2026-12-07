@@ -1,12 +1,12 @@
 // The desktop's one true line (#1524, item 8 of #1504): the clock and date, one sentence about the
-// most pressing thing, what Pi did, and the buttons. Nothing else; the photograph is the rest.
+// most pressing thing, what Y did, and the buttons. Nothing else; the photograph is the rest.
 //
 // Laid out on the 8 px grid, left-aligned on the spine (the home's x, 96 px at 1280x800):
 //   clock  44 px Barlow 400, top at y 12 (the home sits at y 52, so the clock is at y ~ 64)
 //   date   16 px Inter 600, on the clock's baseline
 //   line   38/46 px Barlow 600 white, 48 px under the clock; two clauses, one per row, when both
 //          fit 640 px (measured at render); else one block that wraps
-//   tick   2 px wide, 24 px left of the sentence, the sentence's height, gold #E4B368 = "Pi's words"
+//   tick   2 px wide, 24 px left of the sentence, the sentence's height, `Theme.presence` = "Y's words"
 //   did    16 px Inter at 85% white
 //   buttons 16 px below
 // No drop-shadow (a test VM draws none, and Slint has no text-shadow): a scrim behind the block
@@ -14,6 +14,7 @@
 import { Theme } from "theme.slint";
 import { YButton } from "y_button.slint";
 import { OneLineTokens } from "../../../yantrik-design-tokens/slint/one_line_tokens.slint";
+import { InkTokens } from "../../../yantrik-design-tokens/slint/ink_tokens.slint";
 
 export global OneLineState {
     in property <string> id;
@@ -89,8 +90,8 @@ export component OneTrueLine inherits Rectangle {
         x: 0;
         y: clock-text.y + 52px + 48px;
         height: root.sentence-h;
-        // Pi's words: 24 px left of the sentence.
-        Rectangle { x: -24px - 2px; width: 2px; height: parent.height; background: OneLineTokens.pi-gold; }
+        // Y's words: the gold edge, 24 px left of the sentence.
+        Rectangle { x: -24px - InkTokens.edge; width: InkTokens.edge; height: parent.height; background: Theme.presence; }
         if root.two-rows : Text {
             y: 0; x: 0;
             text: OneLineState.first;

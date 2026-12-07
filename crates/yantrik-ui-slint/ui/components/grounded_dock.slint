@@ -39,6 +39,7 @@ import { YantrikMark } from "yantrik_mark.slint";
 import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { YWheelArea } from "y_wheel.slint";
+import { YDiamond } from "y_diamond.slint";
 
 // One button of the middle of the dock: an app, pinned or running or both.
 export struct DockButton {
@@ -138,14 +139,12 @@ component DockBtn inherits Rectangle {
         }
     }
 
-    // A mind needs the person: the one Ember dot, 6px, centred under the tile, never on it.
-    if root.needs-you : Rectangle {
+    // A mind needs the person: the Ember diamond (YDiamond), centred under the tile, never on it.
+    if root.needs-you : YDiamond {
         x: (parent.width - self.width) / 2;
-        y: (parent.height + Theme.dock-icon) / 2 + 1px;
-        width: Theme.dock-dot;
-        height: Theme.dock-dot;
-        border-radius: Theme.dock-dot / 2;
-        background: Theme.needs-you;
+        y: (parent.height + Theme.dock-icon) / 2;
+        width: Theme.dock-dot + 6px;
+        size: Theme.dock-dot + 2px;
     }
 
     // Keyboard focus ring: 2px white, on the button, not the tile inside it.

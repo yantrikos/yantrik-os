@@ -65,6 +65,7 @@ mod label_tests;
 mod memory_busy_tests;
 mod review_stills;
 mod icon_stills;
+mod ink_reference_tests;
 use slint::{
     platform::{
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -89,6 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let height: u32 = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(800);
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone())))?;
+    if args.get(4).is_some_and(|a| a == "ink-reference") { return ink_reference_tests::run(&window, output, width, height); }
     if let Some(i) = args.iter().position(|a| a == "review-still") {
         return review_stills::run(&window, output, args.get(i + 1).map(String::as_str).unwrap_or(""));
     }

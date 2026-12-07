@@ -1,0 +1,40 @@
+// YDiamond — "needs you": an Ember diamond, with a word when there is room for one.
+//
+// The one mark for a decision that is waiting on a person: a diamond and a word, never a bare dot,
+// never an error. Ember (`Theme.needs-you`) means that and nothing else. A diamond is a Path, since
+// the software renderer cannot rotate a square.
+//
+// Usage
+//   YDiamond { }                       // the mark alone, 8px (the dock's Y wears it)
+//   YDiamond { word: "Waiting on you"; }   // the mark, then the word in the secondary colour
+import { Theme } from "theme.slint";
+
+export component YDiamond inherits HorizontalLayout {
+    in property <string> word: "";
+    in property <length> size: 8px;
+    spacing: Theme.sp-1;
+    alignment: start;
+
+    accessible-role: text;
+    accessible-label: root.word != "" ? root.word : "Needs you";
+
+    Rectangle {
+        width: root.size + 4px;
+        height: root.size + 4px;
+        vertical-stretch: 0;
+        Path {
+            x: 2px; y: 2px;
+            width: root.size; height: root.size;
+            viewbox-width: 2; viewbox-height: 2;
+            commands: "M 1 0 L 2 1 L 1 2 L 0 1 Z";
+            fill: Theme.needs-you;
+        }
+    }
+    if root.word != "" : Text {
+        text: root.word;
+        color: Theme.text-secondary;
+        font-size: Theme.fs-caption;
+        font-weight: Theme.fw-body-strong;
+        vertical-alignment: center;
+    }
+}
