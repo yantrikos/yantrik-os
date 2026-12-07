@@ -17,6 +17,9 @@ use crate::items::display_name;
 
 const MAX_BYTES: u64 = 16 * 1024;
 const MAX_TEXT: usize = 120;
+/// The longest the row's second text runs, in characters, cut at a word: the row draws it in a
+/// third of its width, and an ellipsis glyph there is not the name.
+const MAX_PLACE: usize = 28;
 
 /// What Continue would open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +43,8 @@ pub struct LastOpened {
 impl LastOpened {
     pub fn new(target: Target, title: &str, subtitle: &str, at: u64) -> LastOpened {
         let title = readable_title(&target, title);
-        LastOpened { target, title: clip(&display_name(&title)), subtitle: clip(&display_name(subtitle)), at }
+        let subtitle = readable_place(&target, subtitle);
+        LastOpened { target, title: clip(&display_name(&title)), subtitle: display_name(&subtitle), at }
     }
 
     /// Whether it can still be offered: an app always can (the shell checks it launches); a file
@@ -76,6 +80,37 @@ fn readable_title(target: &Target, title: &str) -> String {
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or(words)
 }
 
+/// What the row says beside the name: where it is. A dated folder says its readable words (its
+/// summary's title, or the slug without the day), never the slug; any other place is itself. Cut
+/// at a word to [`MAX_PLACE`].
+fn readable_place(target: &Target, place: &str) -> String {
+    let said = match (dated_slug(place), target) {
+        (Some(_), Target::File { path }) => {
+            let folder = Path::new(path).parent().filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == place));
+            readable_title(&Target::File { path: folder.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() }, place)
+        }
+        _ => place.to_string(),
+    };
+    at_word(&said, MAX_PLACE)
+}
+
+/// `text` cut to at most `max` characters at a word boundary, with nothing added.
+fn at_word(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(max + 1).collect();
+    match cut.rsplit_once(' ') {
+        Some((head, _)) if !head.is_empty() => head.trim_end_matches([',', ';', ':', ' ']).to_string(),
+        _ => text.chars().take(max).collect(),
+    }
+}
+
+/// Whether `name` is a day and a slug (`2026-11-26-record-the-demo`).
+pub fn is_dated(name: &str) -> bool {
+    dated_slug(name).is_some()
+}
+
 /// `record-the-demo` from `2026-11-26-record-the-demo`; `None` for a name with no day and slug
 /// (a dated file such as `2026-11-26.md` is a name). Whatever the slug holds ("v1.2") it is kept.
 fn dated_slug(name: &str) -> Option<&str> {
@@ -95,6 +130,7 @@ pub fn load(path: &Path) -> Option<LastOpened> {
     let mut record: LastOpened = serde_json::from_str(&text).ok()?;
     // A record saved before titles were cleaned may hold a folder's date-slug.
     record.title = clip(&display_name(&readable_title(&record.target, &record.title)));
+    record.subtitle = display_name(&readable_place(&record.target, &record.subtitle));
     Some(record)
 }
 
@@ -174,6 +210,44 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         let rec = LastOpened::new(Target::File { path: file.to_string_lossy().into_owned() }, "2026-11-26-notes.md", "", 1);
         assert_eq!(rec.title, "2026-11-26-notes.md");
+    }
+
+    /// What the row shows for a file in a prepared folder: the file's name, and where it is in the
+    /// folder's own words, never its date-slug or an ellipsis.
+    #[test]
+    fn a_file_in_a_dated_folder_says_the_folders_words() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Documents/Prepared/2026-12-01-review-of-the-community-garden-irrigation-plan");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sources.md");
+        std::fs::write(&file, "x").unwrap();
+        let p = tmp.path().join("last_opened.json");
+        let saved = serde_json::json!({
+            "target": { "kind": "file", "path": file },
+            "title": "sources.md",
+            "subtitle": "2026-12-01-review-of-the-community-garden-irrigation-plan",
+            "at": 1
+        });
+        std::fs::write(&p, saved.to_string()).unwrap();
+        let rec = load(&p).unwrap();
+        assert_eq!((rec.title.as_str(), rec.subtitle.as_str()), ("sources.md", "Review of the community"));
+        // With the summary written, its title is the words.
+        std::fs::write(dir.join("summary.md"), "# Irrigation plan\n").unwrap();
+        assert_eq!(load(&p).unwrap().subtitle, "Irrigation plan");
+        // A new record from an open says the same, and a plain place stays plain.
+        let fresh = LastOpened::new(Target::File { path: file.to_string_lossy().into_owned() }, "sources.md", "2026-12-01-review-of-the-community-garden-irrigation-plan", 1);
+        assert_eq!(fresh.subtitle, "Irrigation plan");
+        assert_eq!(LastOpened::new(Target::App { id: "n".into() }, "Notes", "in Documents", 1).subtitle, "in Documents");
+        for text in [&rec.title, &rec.subtitle, &fresh.subtitle] {
+            assert!(!text.contains('\u{2026}') && !text.contains("2026-") && !text.contains('/'), "{text}");
+        }
+    }
+
+    #[test]
+    fn long_words_are_cut_at_a_word_and_never_marked() {
+        assert_eq!(at_word("Review of the community garden irrigation plan", 28), "Review of the community");
+        assert_eq!(at_word("short", 28), "short");
+        assert_eq!(at_word("Antidisestablishmentarianism-and-more-of-it", 10), "Antidisest");
     }
 
     #[test]
