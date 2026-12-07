@@ -262,7 +262,7 @@ weather.hourly: "Stündlich"
 weather.daily: "Täglich"
 
 # ── Paketverwaltung ──
-packages.title: "Pakete"
+packages.title: "Software"
 packages.all: "Alle"
 packages.installed: "Installiert"
 packages.upgradable: "Aktualisierbar"

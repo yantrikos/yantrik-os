@@ -39,7 +39,7 @@ fn build_commands() -> Vec<CommandItem> {
     nav(&mut cmds, "Go to Desktop", "1", "⌂", "nav:1");
     nav(&mut cmds, "Go to Files", "8", "F", "nav:8");
     nav(&mut cmds, "Go to Settings", "7", "⚙", "nav:7");
-    nav(&mut cmds, "Go to Software", "21", "P", "nav:21");
+    nav(&mut cmds, "Go to Software", "21", "S", "nav:21");
     // Images, Text Editor and Media Player went the same way in #253, with the Editor's two
     // rows: the shell drew its own copy of each, and those copies are gone.
 
