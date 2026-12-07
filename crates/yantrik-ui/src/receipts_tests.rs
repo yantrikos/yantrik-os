@@ -11,14 +11,19 @@ fn draft<'a>(app: &'a str, action: &'a str, sha: Option<&'a str>) -> Draft<'a> {
     Draft { source: "unasked", claimed: "a helper", verified: "the program the kernel names", app, action, card: None, args_sha: sha, sent: false, object: None, recipients: vec![] }
 }
 
+/// The key the app made: 64 hex characters.
+fn key() -> String {
+    "ab".repeat(32)
+}
+
 fn event(id: &str) -> Value {
-    json!({ "added": "Review", "object": { "kind": "event", "id": id, "label": "Review" }, "take_back": { "action": "delete_event", "args": { "id": "anything else" } } })
+    json!({ "added": "Review", "object": { "kind": "event", "id": id, "label": "Review" }, "take_back": { "action": "delete_event", "args": { "id": "anything else", "key": key() } } })
 }
 
 /// A receipt for an event a helper added, with its object reported.
 fn made(f: &Path, sha: &str) -> String {
     let id = write_at(f, draft("calendar", "add_event", Some(sha))).unwrap();
-    object_reported_at(f, "calendar", "add_event", sha, &event("ev-1"));
+    object_reported_at(f, "a helper", "calendar", "add_event", sha, &event("ev-1"));
     id
 }
 
@@ -65,23 +70,39 @@ fn a_reported_object_gives_the_take_back_the_table_names_and_not_the_one_the_cal
     let id = made(&f, "sha1");
     let r = fold(&f).into_iter().find(|r| r.id == id).unwrap();
     assert_eq!(r.object.as_ref().map(|o| (o.kind.as_str(), o.id.as_str())), Some(("event", "ev-1")));
-    assert_eq!(r.take_back, Some(TakeBack { app: "calendar".into(), action: "take_back_event".into(), args: json!({ "id": "ev-1" }) }), "the caller's `delete_event` is ignored");
+    assert_eq!(r.take_back, Some(TakeBack { app: "calendar".into(), action: "take_back_event".into(), args: json!({ "id": "ev-1", "key": key() }) }), "the caller's `delete_event` is ignored");
+    let shown = r.to_json().to_string();
+    assert!(!shown.contains(&key()), "the key is never published: {shown}");
 }
 
 #[test]
 fn an_object_is_kept_once_and_only_for_an_action_with_a_take_back() {
     let f = file("once");
     let id = made(&f, "sha1");
-    object_reported_at(&f, "calendar", "add_event", "sha1", &event("ev-2"));
+    object_reported_at(&f, "a helper", "calendar", "add_event", "sha1", &event("ev-2"));
     assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().object.unwrap().id, "ev-1", "a second report changes nothing");
     let other = write_at(&f, draft("calendar", "delete_event", Some("sha2"))).unwrap();
-    object_reported_at(&f, "calendar", "delete_event", "sha2", &event("ev-3"));
+    object_reported_at(&f, "a helper", "calendar", "delete_event", "sha2", &event("ev-3"));
     assert!(fold(&f).into_iter().find(|r| r.id == other).unwrap().object.is_none());
     // The wrong hash matches nothing; a kind the table does not name for the action is refused.
     let third = write_at(&f, draft("calendar", "add_event", Some("sha3"))).unwrap();
-    object_reported_at(&f, "calendar", "add_event", "nope", &event("ev-4"));
-    object_reported_at(&f, "calendar", "add_event", "sha3", &json!({ "object": { "kind": "note", "id": "x.md", "label": "x" } }));
+    object_reported_at(&f, "a helper", "calendar", "add_event", "nope", &event("ev-4"));
+    object_reported_at(&f, "a helper", "calendar", "add_event", "sha3", &json!({ "object": { "kind": "note", "id": "x.md", "label": "x" } }));
     assert!(fold(&f).into_iter().find(|r| r.id == third).unwrap().object.is_none());
+}
+
+#[test]
+fn a_report_from_another_requester_or_with_no_key_is_kept_by_nothing() {
+    let f = file("reporter");
+    let id = write_at(&f, draft("calendar", "add_event", Some("sha"))).unwrap();
+    object_reported_at(&f, "another helper", "calendar", "add_event", "sha", &event("ev-1"));
+    let mut keyless = event("ev-1");
+    keyless["take_back"]["args"] = json!({ "id": "ev-1" });
+    object_reported_at(&f, "a helper", "calendar", "add_event", "sha", &keyless);
+    let mut odd = event("ev-1");
+    odd["take_back"]["args"]["key"] = json!("not hex");
+    object_reported_at(&f, "a helper", "calendar", "add_event", "sha", &odd);
+    assert!(fold(&f).into_iter().find(|r| r.id == id).unwrap().object.is_none());
 }
 
 #[test]
@@ -90,11 +111,11 @@ fn take_back_presses_the_recorded_action_for_that_app_and_marks_it_on_the_confir
     let id = made(&f, "sha1");
     let pressed = Mutex::new(Vec::new());
     let press = |t: &TakeBack| {
-        pressed.lock().unwrap().push((t.app.clone(), t.action.clone(), t.args.clone()));
+        pressed.lock().unwrap().push((t.app().to_string(), t.action().to_string(), t.args().clone()));
         Ok(json!({ "deleted": "Review", "id": "ev-1" }))
     };
     assert_eq!(take_back_at(&f, &id, &press).unwrap(), "Taken back: Review.");
-    assert_eq!(*pressed.lock().unwrap(), [("calendar".to_string(), "take_back_event".to_string(), json!({ "id": "ev-1" }))]);
+    assert_eq!(*pressed.lock().unwrap(), [("calendar".to_string(), "take_back_event".to_string(), json!({ "id": "ev-1", "key": key() }))]);
     let r = fold(&f).into_iter().find(|r| r.id == id).unwrap();
     assert_eq!(r.state, State::TakenBack);
     assert!(r.taken_back_unix.is_some());
@@ -130,26 +151,28 @@ fn a_reply_that_does_not_confirm_or_an_error_leaves_the_receipt_as_it_was() {
 }
 
 #[test]
-fn a_take_back_the_table_does_not_name_is_never_pressed() {
+fn what_the_file_says_of_a_take_back_is_never_pressed() {
     let f = file("tamper");
     let id = made(&f, "sha1");
-    // Someone with the file widens the take-back to another app's action.
-    let text = std::fs::read_to_string(&f).unwrap().replace("take_back_event", "delete_event");
+    // Someone with the file writes a wider take-back into every line, and a different key.
+    let text = std::fs::read_to_string(&f).unwrap().replace("\"kind\":\"receipt\"", "\"kind\":\"receipt\",\"take_back\":{\"app\":\"calendar\",\"action\":\"delete_event\",\"args\":{\"id\":\"other\"}}");
     std::fs::write(&f, text).unwrap();
-    let count = Mutex::new(0);
-    let press = |_: &TakeBack| {
-        *count.lock().unwrap() += 1;
-        Ok(json!({ "deleted": "x" }))
-    };
-    // A take-back that came with an object report is derived from the table, not read from the file.
-    let held = fold(&f).into_iter().find(|r| r.id == id).unwrap().take_back.unwrap();
-    assert_eq!(held.action, "take_back_event");
-    // A receipt line itself carrying a wider take-back is refused when pressed.
-    let sent = write_at(&f, Draft { object: Some(Object { kind: "event".into(), id: "ev-9".into(), label: "x".into() }), ..draft("calendar", "add_event", None) }).unwrap();
-    let text = std::fs::read_to_string(&f).unwrap().replace("\"action\":\"take_back_event\"", "\"action\":\"delete_event\"");
-    std::fs::write(&f, text).unwrap();
-    assert!(take_back_at(&f, &sent, &press).unwrap_err().contains("not the one"));
-    assert_eq!(*count.lock().unwrap(), 0);
+    let seen = Mutex::new(Vec::new());
+    take_back_at(&f, &id, &|t: &TakeBack| {
+        seen.lock().unwrap().push((t.app().to_string(), t.action().to_string(), t.args().clone()));
+        Ok(json!({ "deleted": "Review" }))
+    })
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [("calendar".to_string(), "take_back_event".to_string(), json!({ "id": "ev-1", "key": key() }))]);
+}
+
+#[test]
+fn a_receipt_whose_app_has_no_row_in_the_table_cannot_be_taken_back() {
+    let f = file("norow");
+    // Notes keeps no key yet: its object is not accepted, so there is nothing to press.
+    let id = write_at(&f, draft("notes", "new_note", Some("s"))).unwrap();
+    object_reported_at(&f, "a helper", "notes", "new_note", "s", &json!({ "object": { "kind": "note", "id": "a.md", "label": "A" }, "take_back": { "args": { "key": key() } } }));
+    assert!(take_back_at(&f, &id, &|_: &TakeBack| panic!("pressed")).is_err());
 }
 
 #[test]
@@ -160,21 +183,6 @@ fn a_send_and_a_receipt_without_an_object_cannot_be_taken_back() {
     let press = |_: &TakeBack| -> Result<Value, String> { panic!("pressed") };
     assert!(take_back_at(&f, &sent, &press).unwrap_err().contains("left this machine"));
     assert!(take_back_at(&f, &plain, &press).unwrap_err().contains("cannot"));
-}
-
-#[test]
-fn a_receipt_is_only_pressed_for_the_app_that_made_it() {
-    let f = file("app");
-    // Notes' action made a "note" object; a calendar action cannot be given one.
-    let id = write_at(&f, draft("notes", "new_note", Some("s"))).unwrap();
-    object_reported_at(&f, "notes", "new_note", "s", &json!({ "object": { "kind": "note", "id": "a.md", "label": "A" } }));
-    let seen = Mutex::new(None);
-    take_back_at(&f, &id, &|t: &TakeBack| {
-        *seen.lock().unwrap() = Some((t.app.clone(), t.action.clone()));
-        Ok(json!({ "trashed": "A" }))
-    })
-    .unwrap();
-    assert_eq!(seen.lock().unwrap().clone(), Some(("notes".into(), "take_back_note".into())));
 }
 
 #[test]
@@ -206,4 +214,45 @@ fn a_full_file_is_renamed_whole_and_never_deleted() {
     let names: Vec<String> = std::fs::read_dir(f.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().any(|n| n.starts_with("receipts-") && n.ends_with(".jsonl")), "{names:?}");
     assert_eq!(fold(&f).len(), 1);
+}
+
+#[test]
+fn the_words_of_a_take_back_are_the_apps_and_not_the_reporters() {
+    let f = file("words");
+    let id = made(&f, "sha1");
+    let said = take_back_at(&f, &id, &|_: &TakeBack| Ok(json!({ "deleted": "The real title" }))).unwrap();
+    assert_eq!(said, "Taken back: The real title.");
+}
+
+#[test]
+fn hidden_and_bidi_characters_are_not_kept_in_an_object() {
+    assert_eq!(clean("a\u{202E}b\u{200B}c\u{FEFF}\nd").as_deref(), Some("abcd"));
+    assert_eq!(clean("\u{200B}\u{202E}"), None);
+}
+
+#[test]
+fn a_file_that_is_a_link_is_not_read() {
+    let f = file("readlink");
+    write_at(&f, draft("calendar", "add_event", None)).unwrap();
+    let link = f.with_file_name("linked.jsonl");
+    std::os::unix::fs::symlink(&f, &link).unwrap();
+    assert_eq!(fold(&f).len(), 1);
+    assert!(fold(&link).is_empty(), "never followed");
+}
+
+#[test]
+fn a_day_that_straddles_a_rotation_is_still_whole() {
+    let f = file("straddle");
+    let a = write_at(&f, draft("calendar", "add_event", None)).unwrap();
+    let rotated = f.with_file_name(format!("receipts-{}.jsonl", crate::mind_mode::unix_now() + 1));
+    std::fs::rename(&f, &rotated).unwrap();
+    let b = write_at(&f, draft("calendar", "add_event", None)).unwrap();
+    let ids: Vec<String> = since_at(&f, 0).into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, [a, b], "the earlier one from the renamed file, then the live one");
+}
+
+#[test]
+fn mail_and_chat_are_sends_and_nothing_else_is() {
+    assert!(is_send("shell", "send_mail") && is_send("shell", "send_chat_message"));
+    assert!(!is_send("calendar", "send_mail") && !is_send("shell", "plan_work"));
 }

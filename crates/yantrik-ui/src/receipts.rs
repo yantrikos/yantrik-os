@@ -67,11 +67,25 @@ pub struct Object {
     pub label: String,
 }
 
+/// The one press a receipt may make. Only this file builds one (the fields are private), so the one
+/// function that sends a press (`wire::app_act::press_blocking`) cannot be given anything else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TakeBack {
-    pub app: String,
-    pub action: String,
-    pub args: Value,
+    app: String,
+    action: String,
+    args: Value,
+}
+
+impl TakeBack {
+    pub fn app(&self) -> &str {
+        &self.app
+    }
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+    pub fn args(&self) -> &Value {
+        &self.args
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +102,8 @@ pub struct Receipt {
     pub object: Option<Object>,
     pub card: Option<String>,
     pub take_back: Option<TakeBack>,
+    /// The key the app made for the take-back; never published, only pressed.
+    key: Option<String>,
     pub state: State,
     pub taken_back_unix: Option<u64>,
     pub args_sha: Option<String>,
@@ -103,7 +119,7 @@ impl Receipt {
             "app": self.app, "action": self.action,
             "object": self.object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
             "card": self.card,
-            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": t.args })).unwrap_or(json!("cannot")),
+            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!("cannot")),
             "state": self.state.as_str(), "taken_back_unix": self.taken_back_unix,
         })
     }
@@ -124,26 +140,35 @@ pub struct Draft<'a> {
 }
 
 /// The action an app answers a take-back with, and the word its confirming reply carries, for what
-/// `app`'s `action` made. The only place a take-back is named: adding an app is adding a row.
-fn take_back_for(app: &str, action: &str, object: &Object) -> Option<(TakeBack, &'static str)> {
+/// `app`'s `action` made, pressed with the object's id and the key the app made for it. The only place
+/// a take-back is named: adding an app is adding a row. Notes has no row until it keeps a key.
+fn take_back_for(app: &str, action: &str, object: &Object, key: &str) -> Option<(TakeBack, &'static str)> {
     let (act, confirms) = match (app, action, object.kind.as_str()) {
         ("calendar", "add_event", "event") => ("take_back_event", "deleted"),
-        ("notes", "new_note", "note") => ("take_back_note", "trashed"),
         _ => return None,
     };
-    Some((TakeBack { app: app.into(), action: act.into(), args: json!({ "id": object.id }) }, confirms))
+    let key = Some(key).filter(|k| !k.is_empty() && k.len() <= 128 && k.chars().all(|c| c.is_ascii_hexdigit()))?;
+    Some((TakeBack { app: app.into(), action: act.into(), args: json!({ "id": object.id, "key": key }) }, confirms))
+}
+
+/// Whether the action sends something out of this machine: mail and chat.
+pub fn is_send(app: &str, action: &str) -> bool {
+    app == "shell" && matches!(action, "send_mail" | "send_chat_message")
 }
 
 /// An object id or label as kept: bounded, one line, no control characters; `None` when empty.
 fn clean(text: &str) -> Option<String> {
-    let t: String = text.chars().filter(|c| !c.is_control()).take(FIELD_MAX).collect();
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    let t: String = text.chars().filter(|c| !hidden(*c)).take(FIELD_MAX).collect();
     (!t.trim().is_empty()).then_some(t)
 }
 
-/// The object an app's answer names (`{"object": {kind, id, label}}`), bounded.
-pub fn object_of(answer: &Value) -> Option<Object> {
+/// The object an app's answer names (`{"object": {kind, id, label}}`), bounded, and the key the app made
+/// for its take-back (`take_back.args.key`; empty when it gave none).
+pub fn object_of(answer: &Value) -> Option<(Object, String)> {
     let o = answer.get("object")?;
-    Some(Object { kind: clean(o["kind"].as_str()?)?, id: clean(o["id"].as_str()?)?, label: clean(o["label"].as_str().unwrap_or_default()).unwrap_or_default() })
+    let object = Object { kind: clean(o["kind"].as_str()?)?, id: clean(o["id"].as_str()?)?, label: clean(o["label"].as_str().unwrap_or_default()).unwrap_or_default() };
+    Some((object, answer["take_back"]["args"]["key"].as_str().unwrap_or_default().to_string()))
 }
 
 fn random_id() -> String {
@@ -161,7 +186,6 @@ fn random_id() -> String {
 fn receipt_of(v: &Value) -> Option<Receipt> {
     let text = |k: &str| v[k].as_str().map(str::to_string);
     let object = Some(&v["object"]).filter(|o| o.is_object()).and_then(|o| Some(Object { kind: o["kind"].as_str()?.into(), id: o["id"].as_str()?.into(), label: o["label"].as_str()?.into() }));
-    let take_back = Some(&v["take_back"]).filter(|t| t.is_object()).and_then(|t| Some(TakeBack { app: t["app"].as_str()?.into(), action: t["action"].as_str()?.into(), args: t["args"].clone() }));
     Some(Receipt {
         id: text("id").filter(|i| !i.is_empty())?,
         unix: v["unix"].as_u64()?,
@@ -173,7 +197,8 @@ fn receipt_of(v: &Value) -> Option<Receipt> {
         action: text("action")?,
         object,
         card: text("card"),
-        take_back,
+        take_back: None,
+        key: None,
         state: if v["state"] == "sent" { State::Sent } else { State::Done },
         taken_back_unix: None,
         args_sha: text("args_sha"),
@@ -183,16 +208,18 @@ fn receipt_of(v: &Value) -> Option<Receipt> {
 
 /// The receipts in `path`, oldest first, with the lines that came later folded in.
 fn fold(path: &Path) -> Vec<Receipt> {
-    let Ok(body) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Some(body) = read_bounded(path) else { return Vec::new() };
     let mut all: Vec<Receipt> = Vec::new();
     for v in body.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         match v["kind"].as_str() {
             Some("receipt") => all.extend(receipt_of(&v)),
             Some("object") => {
-                let (Some(id), Some(o)) = (v["id"].as_str(), object_of(&v)) else { continue };
+                let key = v["key"].as_str().unwrap_or_default().to_string();
+                let (Some(id), Some((o, _))) = (v["id"].as_str(), object_of(&json!({ "object": v["object"] }))) else { continue };
                 if let Some(r) = all.iter_mut().find(|r| r.id == id && r.object.is_none() && r.state == State::Done) {
-                    r.take_back = take_back_for(&r.app, &r.action, &o).map(|t| t.0);
-                    r.object = Some(o);
+                    // The take-back is derived from the table and the app's key, never read from the file.
+                    r.take_back = take_back_for(&r.app, &r.action, &o, &key).map(|t| t.0);
+                    (r.object, r.key) = (Some(o), Some(key));
                 }
             }
             Some("taken_back") => {
@@ -204,6 +231,15 @@ fn fold(path: &Path) -> Vec<Receipt> {
         }
     }
     all
+}
+
+/// `path`'s text, never through a link and never more than twice the size the file may grow to.
+fn read_bounded(path: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let mut body = String::new();
+    file.take(FILE_MAX * 2).read_to_string(&mut body).ok().map(|_| body)
 }
 
 fn append(path: &Path, line: &Value) -> std::io::Result<()> {
@@ -230,14 +266,12 @@ fn path() -> PathBuf {
 fn write_at(path: &Path, d: Draft<'_>) -> Option<String> {
     let id = Some(random_id()).filter(|i| !i.is_empty())?;
     let object = d.object.filter(|_| !d.sent);
-    let take_back = object.as_ref().and_then(|o| take_back_for(d.app, d.action, o)).map(|t| t.0);
     let recipients: Vec<&String> = d.recipients.iter().take(RECIPIENTS_MAX).collect();
     let line = json!({
         "kind": "receipt", "id": id, "unix": crate::mind_mode::unix_now(), "at": crate::app_context::current_time_hhmm(),
         "source": d.source, "claimed": d.claimed, "verified": d.verified, "app": d.app, "action": d.action,
         "object": object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
         "card": d.card, "args_sha": d.args_sha, "recipients": recipients,
-        "take_back": take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": t.args })),
         "state": if d.sent { "sent" } else { "done" },
     });
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -255,17 +289,20 @@ pub fn write(d: Draft<'_>) -> Option<String> {
     write_at(&path(), d)
 }
 
-/// An unasked action was logged (beside `AuditEntry`): its receipt, with no object until the
-/// caller's report brings one.
-pub fn unasked(entry: &crate::mind_mode::AuditEntry) {
-    write(Draft { source: "unasked", claimed: &entry.requester, verified: &entry.verified.line, app: &entry.app, action: &entry.action, card: None, args_sha: Some(&entry.args_sha), sent: false, object: None, recipients: Vec::new() });
+/// An unasked action was logged (beside `AuditEntry`): its receipt, with no object until the caller's
+/// report brings one. A send run without asking (full bypass) is a send all the same.
+pub fn unasked(entry: &crate::mind_mode::AuditEntry, args: &Value) {
+    let sent = is_send(&entry.app, &entry.action);
+    let recipients = if sent { recipients_of(args) } else { Vec::new() };
+    write(Draft { source: "unasked", claimed: &entry.requester, verified: &entry.verified.line, app: &entry.app, action: &entry.action, card: None, args_sha: Some(&entry.args_sha), sent, object: None, recipients });
 }
 
-/// A grant was spent (beside `approvals::record_line`). `send_mail` is a send; everything else done.
+/// A grant was spent (beside `approvals::record_line`). A mail or a chat message is a send; everything
+/// else is done.
 pub fn grant_spent(id: &str, app: &str, action: &str, args: &Value) {
     let card = crate::approvals::card(id);
     let (claimed, verified) = card.as_ref().map(|c| (c.requester.as_str(), c.verified.line.as_str())).unwrap_or(("", ""));
-    let sent = (app, action) == ("shell", "send_mail");
+    let sent = is_send(app, action);
     let recipients = if sent { recipients_of(args) } else { Vec::new() };
     write(Draft { source: "grant", claimed, verified, app, action, card: Some(id), args_sha: None, sent, object: None, recipients });
 }
@@ -290,20 +327,23 @@ fn recipients_of(args: &Value) -> Vec<String> {
 }
 
 /// A caller reported the answer an app gave to an unasked action (`record_unasked_action`'s
-/// `result_json`). The object it names is kept once, on the newest receipt for that app, action and
-/// full-argument hash that has none, and only when the table has a take-back for it.
-pub fn object_reported(app: &str, action: &str, args_sha: &str, answer: &Value) {
-    object_reported_at(&path(), app, action, args_sha, answer);
+/// `result_json`). The object it names, with the key the app made for its take-back, is kept once, on
+/// the newest receipt for that app, action and full-argument hash that has none, written for that same
+/// requester name, and only when the table has a take-back for it. A key the app did not make opens
+/// nothing when it is pressed, so a report of an object the reporter did not make is of no use.
+pub fn object_reported(requester: &str, app: &str, action: &str, args_sha: &str, answer: &Value) {
+    object_reported_at(&path(), requester, app, action, args_sha, answer);
 }
 
-fn object_reported_at(file: &Path, app: &str, action: &str, args_sha: &str, answer: &Value) {
-    let Some(object) = object_of(answer) else { return };
-    if take_back_for(app, action, &object).is_none() {
+fn object_reported_at(file: &Path, requester: &str, app: &str, action: &str, args_sha: &str, answer: &Value) {
+    let Some((object, key)) = object_of(answer) else { return };
+    if take_back_for(app, action, &object, &key).is_none() {
         return;
     }
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(id) = fold(file).into_iter().rev().find(|r| r.source == "unasked" && r.app == app && r.action == action && r.args_sha.as_deref() == Some(args_sha) && r.object.is_none() && r.state == State::Done).map(|r| r.id) else { return };
-    let line = json!({ "kind": "object", "id": id, "object": { "kind": object.kind, "id": object.id, "label": object.label } });
+    let found = fold(file).into_iter().rev().find(|r| r.source == "unasked" && r.app == app && r.action == action && r.claimed == requester.trim() && r.args_sha.as_deref() == Some(args_sha) && r.object.is_none() && r.state == State::Done);
+    let Some(id) = found.map(|r| r.id) else { return };
+    let line = json!({ "kind": "object", "id": id, "key": key, "object": { "kind": object.kind, "id": object.id, "label": object.label } });
     if let Err(e) = append(file, &line) {
         tracing::warn!(error = %e, "could not add an object to a receipt");
     }
@@ -311,7 +351,25 @@ fn object_reported_at(file: &Path, app: &str, action: &str, args_sha: &str, answ
 
 /// Today's receipts, oldest first, from `since` (unix seconds).
 pub fn since(since: u64) -> Vec<Receipt> {
-    fold(&path()).into_iter().filter(|r| r.unix >= since).collect()
+    since_at(&path(), since)
+}
+
+/// The live file's receipts from `since`, and those of any file renamed whole (`receipts-<unix>.jsonl`)
+/// at or after it, which may hold some of the same day.
+fn since_at(file: &Path, since: u64) -> Vec<Receipt> {
+    let mut files: Vec<(u64, PathBuf)> = Vec::new();
+    if let Some(dir) = file.parent() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let at = name.strip_prefix("receipts-").and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse::<u64>().ok());
+            files.extend(at.filter(|at| *at >= since).map(|at| (at, e.path())));
+        }
+    }
+    files.sort();
+    let mut all: Vec<Receipt> = files.iter().flat_map(|(_, p)| fold(p)).collect();
+    all.extend(fold(file));
+    all.retain(|r| r.unix >= since);
+    all
 }
 
 /// Press the take-back recorded for receipt `id`. `press` sends the app its action (it is
@@ -332,11 +390,8 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
             State::Sent => return Err("That has left this machine and cannot be taken back.".into()),
             State::Done => {}
         }
-        let held = receipt.take_back.clone().ok_or("That cannot be taken back.")?;
-        let (named, confirms) = receipt.object.as_ref().and_then(|o| take_back_for(&receipt.app, &receipt.action, o)).ok_or("That cannot be taken back.")?;
-        if held != named {
-            return Err("That receipt's take-back is not the one its app may press, so nothing was pressed.".into());
-        }
+        // Derived from the table and the app's key, whatever the file holds: nothing else is pressed.
+        let (named, confirms) = receipt.object.as_ref().zip(receipt.key.as_deref()).and_then(|(o, k)| take_back_for(&receipt.app, &receipt.action, o, k)).ok_or("That cannot be taken back.")?;
         let mut pressing = PRESSING.lock().unwrap_or_else(|e| e.into_inner());
         if pressing.iter().any(|p| p == id) {
             return Err("That is being taken back now.".into());
@@ -349,9 +404,11 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
         Ok(v) if !v[confirms].is_null() => {
             let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
             let line = json!({ "kind": "taken_back", "id": receipt.id, "unix": crate::mind_mode::unix_now() });
-            append(file, &line).map(|()| format!("Taken back: {}.", receipt.object.as_ref().map(|o| o.label.as_str()).unwrap_or("it"))).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
+            // The words are the app's own reply (the real title), never the label a reporter gave.
+            let what = clean(v[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
+            append(file, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
         }
-        Ok(_) => Err(format!("{} did not confirm it, so the receipt stays as it was.", tb.app)),
+        Ok(_) => Err(format!("{} did not confirm it, so the receipt stays as it was.", tb.app())),
         Err(why) => Err(why),
     };
     PRESSING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != id);

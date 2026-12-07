@@ -1702,7 +1702,7 @@ pub fn record_checked(mode: &str, requester: &str, verified: &approvals::Verifie
     let written = crate::audit_store::append(&entry, &crate::secret_args::masked(args), std::path::Path::new(&audit_path()));
     match &written {
         // One receipt for the thing done, beside the line that says it was unasked (#1545).
-        Ok(()) => crate::receipts::unasked(&entry),
+        Ok(()) => crate::receipts::unasked(&entry, args),
         Err(e) => tracing::warn!(error = %e, "could not write the mind audit log"),
     }
     (entry, written)

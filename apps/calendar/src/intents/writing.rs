@@ -116,8 +116,12 @@ pub fn table(table: &mut Intents<Calendar>) {
             // person made in the window has none, and is refused.
             Action::new("take_back_event", "Take off the calendar one event a helper made, by its id")
                 .shell_only()
-                .arg(Param::text("id").describe("The id the store gave the event, as the receipt kept it")),
-            |a| Ok(Command::TakeBack { id: a.raw()["id"].as_str().unwrap_or_default().trim().to_string() }),
+                .arg(Param::text("id").describe("The id the store gave the event, as the receipt kept it"))
+                .arg(Param::text("key").describe("The key `add_event` answered with, which only this app can make")),
+            |a| {
+                let text = |k: &str| a.raw()[k].as_str().unwrap_or_default().trim().to_string();
+                Ok(Command::TakeBack { id: text("id"), key: text("key") })
+            },
         )
         .reply(answer),
     ));

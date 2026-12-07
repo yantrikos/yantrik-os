@@ -75,8 +75,14 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 Command::Removed(Box::new(Removed { id, named, result }))
             });
         }
-        Command::TakeBack { id } => {
+        Command::TakeBack { id, key } => {
             fx.changed(NOTHING);
+            // Only the key this app made for this event opens it: nothing is read or removed without it.
+            if !crate::take_back_key::opens(&id, &key) {
+                m.writes += 1;
+                fx.spawn_or(Command::WorkFailed(Work::Remove(None)), |_| Command::Declined("That is not a take-back this app made, so nothing was removed.".into()));
+                return Ok(());
+            }
             let api = m.machine.api.clone();
             m.writes += 1;
             fx.spawn_or(Command::WorkFailed(Work::Remove(None)), move |_| {

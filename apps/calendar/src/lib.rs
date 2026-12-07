@@ -43,6 +43,7 @@ mod model;
 mod notice;
 mod ownership;
 mod rail;
+mod take_back_key;
 mod today;
 mod update;
 mod view;
@@ -86,6 +87,9 @@ impl App for Calendar {
     const ID: &'static str = "calendar";
 
     fn model(boot: &Boot<()>) -> Result<Model, Startup> {
+        // Under test the app keeps no files (`the_app_keeps_no_files`): the secret lives for the process.
+        #[cfg(not(test))]
+        take_back_key::init(boot.paths.data_dir());
         Ok(Model::new(backend::for_app(&boot.paths), boot.mind.clone()))
     }
 

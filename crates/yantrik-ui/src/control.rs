@@ -838,7 +838,7 @@ pub fn publish(
                 // knowing. See `mind_mode`'s audit section.
                 .with("mind_audit_recent", { let audit = crate::control_approvals::mind_audit_for_describe(); if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit } })
                 // What Y did today, each with its object and take-back, and what left this machine (#1545).
-                .with("receipts_today", crate::control_receipts::receipts_today()).with("left_today", crate::control_receipts::left_today())
+                .with("receipts_today", crate::control_receipts::receipts_today(agent_reading)).with("left_today", crate::control_receipts::left_today(agent_reading))
                 // The mind panel at the right edge: where it is, whether it is open, the choice
                 // each place keeps, and how much it is showing. `set_mind_panel` changes it.
                 .with("mind_panel", crate::mind_panel::for_describe(&ui))

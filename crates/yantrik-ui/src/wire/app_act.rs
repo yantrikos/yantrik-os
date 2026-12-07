@@ -90,7 +90,8 @@ pub fn press_message(ui: &App, message: &BriefMessage, key: &str, say: Say) {
 /// A receipt's take-back, pressed as the shell with `app.press`, and the app's reply waited for on this
 /// thread (never the UI's). The app must already be open: a take-back does not start one. Only
 /// `receipts::take_back` calls this, with the action its own table names for what the app made.
-pub fn press_blocking(app: &str, action: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub fn press_blocking(press: &crate::receipts::TakeBack) -> Result<serde_json::Value, String> {
+    let (app, action, args) = (press.app(), press.action(), press.args());
     let installed = crate::apps::Catalogue::shared().get();
     let (surface, _) = button_route(app, &installed).ok_or("this desktop does not open that app")?;
     let address = format!("app-{surface}");

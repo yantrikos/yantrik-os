@@ -37,31 +37,56 @@ pub fn first_name(recipient: &str) -> String {
     }
 }
 
-/// The sentence. `emails`: one list of recipients' first names per email allowed today. `connections`:
-/// each host with the connections let through to it today (zero counts are ignored).
-pub fn sentence(emails: &[Vec<String>], connections: &[(String, u64)]) -> String {
-    let mut seen: Vec<String> = Vec::new();
-    for name in emails.iter().flatten() {
-        if !seen.contains(name) {
-            seen.push(name.clone());
+/// One thing that left as a message today.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// A chat message; otherwise an email.
+    pub chat: bool,
+    /// Whom it was for, by first name, when the receipt kept them.
+    pub names: Vec<String>,
+    /// A person pressed Allow on a card for it; otherwise the mode let it go (full bypass).
+    pub asked: bool,
+}
+
+/// "2 emails, to Priya and Sam. You allowed them." for the sends of one kind, or nothing.
+fn group(sends: &[&Sent], one: &str, many: &str) -> Option<String> {
+    let n = sends.len();
+    let mut names: Vec<String> = Vec::new();
+    for name in sends.iter().flat_map(|s| &s.names) {
+        if !names.contains(name) {
+            names.push(name.clone());
         }
     }
-    let mut hosts: Vec<(String, u64)> = connections.iter().filter(|(_, n)| *n > 0).cloned().collect();
+    let asked = sends.iter().filter(|s| s.asked).count();
+    let plural = n != 1;
+    let said = match (asked, plural) {
+        (0, false) => "It went without asking.",
+        (0, true) => "They went without asking.",
+        (a, _) if a == n && !plural => "You allowed it.",
+        (a, _) if a == n => "You allowed them.",
+        _ => "You allowed some; the rest went without asking.",
+    };
+    let to = if names.is_empty() { String::new() } else { format!(", to {}", list(&names)) };
+    (n > 0).then(|| format!("{n} {}{to}. {said}", if plural { many } else { one }))
+}
+
+/// The sentence. `sends`: the emails and chat messages that left today. `connections`: each host with
+/// the connections let through to it today (zero counts are ignored), or `None` when the egress ledger
+/// could not be read: then the sentence says so and never claims "Nothing.".
+pub fn sentence(sends: &[Sent], connections: Option<&[(String, u64)]>) -> String {
+    let (chats, mails): (Vec<&Sent>, Vec<&Sent>) = sends.iter().partition(|s| s.chat);
+    let mut hosts: Vec<(String, u64)> = connections.unwrap_or_default().iter().filter(|(_, n)| *n > 0).cloned().collect();
     hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let total: u64 = hosts.iter().map(|(_, n)| n).sum();
     let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
-    let plural = |n: u64, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
-    let mail = (!emails.is_empty()).then(|| {
-        let n = emails.len() as u64;
-        let to = if seen.is_empty() { String::new() } else { format!(", to {}", list(&seen)) };
-        format!("{n} {}{to}. You allowed {}.", plural(n, "email", "emails"), plural(n, "it", "them"))
-    });
-    let net = (total > 0).then(|| format!("{total} {} to your model, at {}.", plural(total, "connection", "connections"), list(&names)));
-    match (mail, net) {
-        (None, None) => "Nothing.".to_string(),
-        (Some(m), None) => m,
-        (None, Some(n)) => n,
-        (Some(m), Some(n)) => format!("{m} \u{2026}and {n}"),
+    let net = (total > 0).then(|| format!("{total} {} to your model, at {}.", if total == 1 { "connection" } else { "connections" }, list(&names)));
+    let said: Vec<String> = [group(&mails, "email", "emails"), group(&chats, "chat message", "chat messages")].into_iter().flatten().collect();
+    let unread = connections.is_none().then_some("Its connections could not be read.");
+    match (said.is_empty(), net) {
+        (true, None) => unread.map_or("Nothing.".to_string(), |u| format!("No email or chat message left. {u}")),
+        (true, Some(n)) => n,
+        (false, None) => [said.join(" "), unread.unwrap_or_default().to_string()].join(" ").trim().to_string(),
+        (false, Some(n)) => format!("{} \u{2026}and {n}", said.join(" ")),
     }
 }
 
@@ -92,8 +117,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn mail(to: &[&str]) -> Vec<String> {
-        to.iter().map(|s| s.to_string()).collect()
+    fn mail(to: &[&str], asked: bool) -> Sent {
+        Sent { chat: false, names: to.iter().map(|s| s.to_string()).collect(), asked }
+    }
+    fn chat(asked: bool) -> Sent {
+        Sent { chat: true, names: vec![], asked }
     }
     fn net(rows: &[(&str, u64)]) -> Vec<(String, u64)> {
         rows.iter().map(|(h, n)| (h.to_string(), *n)).collect()
@@ -101,21 +129,29 @@ mod tests {
 
     #[test]
     fn the_sentence_over_a_table() {
-        type Case = (Vec<Vec<String>>, Vec<(String, u64)>, &'static str);
+        type Case = (Vec<Sent>, Option<Vec<(String, u64)>>, &'static str);
+        let none = || Some(vec![]);
         let cases: Vec<Case> = vec![
-            (vec![], vec![], "Nothing."),
-            (vec![], net(&[("a.example", 0)]), "Nothing."),
-            (vec![mail(&["Priya"])], vec![], "1 email, to Priya. You allowed it."),
-            (vec![mail(&["Priya"]), mail(&["Priya", "Sam"])], vec![], "2 emails, to Priya and Sam. You allowed them."),
-            (vec![mail(&["A"]), mail(&["B", "C", "D", "E"])], vec![], "2 emails, to A, B, C and 2 more. You allowed them."),
-            (vec![], net(&[("ollama.com", 9)]), "9 connections to your model, at ollama.com."),
-            (vec![], net(&[("ollama.com", 1)]), "1 connection to your model, at ollama.com."),
-            (vec![], net(&[("b.example", 2), ("ollama.com", 7)]), "9 connections to your model, at ollama.com and b.example."),
-            (vec![mail(&["Priya"])], net(&[("ollama.com", 9)]), "1 email, to Priya. You allowed it. \u{2026}and 9 connections to your model, at ollama.com."),
-            (vec![vec![]], vec![], "1 email. You allowed it."),
+            (vec![], none(), "Nothing."),
+            (vec![], Some(net(&[("a.example", 0)])), "Nothing."),
+            (vec![], None, "No email or chat message left. Its connections could not be read."),
+            (vec![mail(&["Priya"], true)], none(), "1 email, to Priya. You allowed it."),
+            (vec![mail(&["Priya"], true)], None, "1 email, to Priya. You allowed it. Its connections could not be read."),
+            (vec![mail(&["Priya"], true), mail(&["Priya", "Sam"], true)], none(), "2 emails, to Priya and Sam. You allowed them."),
+            (vec![mail(&["A"], true), mail(&["B", "C", "D", "E"], true)], none(), "2 emails, to A, B, C and 2 more. You allowed them."),
+            (vec![mail(&["Priya"], false)], none(), "1 email, to Priya. It went without asking."),
+            (vec![mail(&["Priya"], true), mail(&["Sam"], false)], none(), "2 emails, to Priya and Sam. You allowed some; the rest went without asking."),
+            (vec![chat(true)], none(), "1 chat message. You allowed it."),
+            (vec![chat(false), chat(false)], none(), "2 chat messages. They went without asking."),
+            (vec![mail(&["Priya"], true), chat(true)], none(), "1 email, to Priya. You allowed it. 1 chat message. You allowed it."),
+            (vec![], Some(net(&[("ollama.com", 9)])), "9 connections to your model, at ollama.com."),
+            (vec![], Some(net(&[("ollama.com", 1)])), "1 connection to your model, at ollama.com."),
+            (vec![], Some(net(&[("b.example", 2), ("ollama.com", 7)])), "9 connections to your model, at ollama.com and b.example."),
+            (vec![mail(&["Priya"], true)], Some(net(&[("ollama.com", 9)])), "1 email, to Priya. You allowed it. \u{2026}and 9 connections to your model, at ollama.com."),
+            (vec![mail(&[], true)], none(), "1 email. You allowed it."),
         ];
-        for (emails, conns, want) in cases {
-            assert_eq!(sentence(&emails, &conns), want);
+        for (sends, conns, want) in cases {
+            assert_eq!(sentence(&sends, conns.as_deref()), want);
         }
     }
 

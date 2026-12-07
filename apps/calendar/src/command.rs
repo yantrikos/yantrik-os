@@ -138,7 +138,7 @@ pub enum Command {
     Add(Box<AddAsk>),
     Delete { ask: NameAsk, own: bool, caller: crate::who::Caller },
     /// The shell's press of a receipt's take-back: one helper-made event, by id (`take_back_event`).
-    TakeBack { id: String },
+    TakeBack { id: String, key: String },
     Update { ask: Box<UpdateAsk>, own: bool, caller: crate::who::Caller },
 
     // ── What the jobs found ──

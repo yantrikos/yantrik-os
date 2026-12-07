@@ -13,7 +13,7 @@ fn add_event_answers_with_the_id_the_store_gave_it_and_shows_its_day() {
     let answer = f.act("add_event", json!({ "title": "  Call with Sam ", "date": "2026-09-30", "time": "15:00" })).unwrap();
     assert_eq!(
         answer,
-        json!({ "added": "Call with Sam", "on": "2026-09-30 15:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Call with Sam" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1" } } })
+        json!({ "added": "Call with Sam", "on": "2026-09-30 15:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Call with Sam" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
     );
     let stored = f.store.stored().into_iter().find(|e| e.id == "ev-1").unwrap();
     assert_eq!((stored.start.as_str(), stored.end.as_str()), ("2026-09-30T15:00:00", "2026-09-30T16:00:00"), "an hour");
@@ -32,7 +32,7 @@ fn add_event_takes_a_length_a_reminder_or_a_whole_day() {
     assert_eq!(quick.end, "2026-09-24T23:45:00");
     assert_eq!(quick.reminder_minutes, 0);
     let answer = f.act("add_event", json!({ "title": "Holiday", "date": "2026-09-28", "all_day": true })).unwrap();
-    assert_eq!(answer, json!({ "added": "Holiday", "on": "2026-09-28", "id": "ev-2", "all_day": true, "object": { "kind": "event", "id": "ev-2", "label": "Holiday" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-2" } } }));
+    assert_eq!(answer, json!({ "added": "Holiday", "on": "2026-09-28", "id": "ev-2", "all_day": true, "object": { "kind": "event", "id": "ev-2", "label": "Holiday" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-2", "key": crate::take_back_key::mint("ev-2") } } }));
     let holiday = f.store.stored().into_iter().find(|e| e.title == "Holiday").unwrap();
     assert!(holiday.is_all_day);
     assert_eq!((holiday.start.as_str(), holiday.end.as_str()), ("2026-09-28T00:00:00", "2026-09-28T23:59:00"));
@@ -235,7 +235,7 @@ fn a_trash_press_never_becomes_the_answer_to_a_minds_add() {
     f.app.ui(|ui| ui.invoke_switch_view(1));
     assert_eq!(
         f.settled(mind).unwrap(),
-        json!({ "added": "Planning", "on": "2026-10-01 09:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Planning" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1" } } })
+        json!({ "added": "Planning", "on": "2026-10-01 09:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Planning" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
     );
 }
 
@@ -254,22 +254,23 @@ fn a_trash_press_never_becomes_the_answer_to_a_minds_update() {
 fn the_shells_take_back_removes_only_what_a_helper_made_and_no_caller_can_act_it() {
     let f = open(a_week());
     let made = f.app.act_as(Call::new("add_event", json!({ "title": "By helper", "date": "2026-09-30", "time": "15:00" })).as_agent("mind:7")).unwrap();
-    let id = f.settled(made).unwrap()["id"].as_str().unwrap().to_string();
+    let made = f.settled(made).unwrap();
+    let (id, key) = (made["id"].as_str().unwrap().to_string(), made["take_back"]["args"]["key"].as_str().unwrap().to_string());
     // `app.act` refuses the action to everyone, the helper that made the event included.
-    assert!(f.app.act_as(Call::new("take_back_event", json!({ "id": id })).as_agent("mind:7")).is_err());
-    assert!(f.store.stored().iter().any(|e| e.id == id));
-    // The shell's press removes it and says so; a second press finds nothing.
-    let taken = f.app.act_as(Call::new("take_back_event", json!({ "id": id })).pressed().as_the_shell()).unwrap();
-    assert_eq!(f.settled(taken).unwrap(), json!({ "deleted": "By helper", "id": id }));
+    assert!(f.app.act_as(Call::new("take_back_event", json!({ "id": id, "key": key })).as_agent("mind:7")).is_err());
+    let press = |id: &str, key: &str| {
+        let p = f.app.act_as(Call::new("take_back_event", json!({ "id": id, "key": key })).pressed().as_the_shell()).unwrap();
+        f.settled(p)
+    };
+    // No key, a wrong key and another event's key remove nothing.
+    assert!(press(&id, "").is_err());
+    assert!(press(&id, &"0".repeat(64)).is_err());
+    let other = crate::take_back_key::mint("ev-standup");
+    assert!(press(&id, &other).is_err());
+    assert!(press("ev-standup", &other).is_err(), "a key for an event no helper made: it has no creator");
+    assert!(f.store.stored().iter().any(|e| e.id == id) && f.store.stored().iter().any(|e| e.id == "ev-standup"));
+    // The shell's press with the key the app gave removes it and says so; a second press finds nothing.
+    assert_eq!(press(&id, &key).unwrap(), json!({ "deleted": "By helper", "id": id }));
     assert!(!f.store.stored().iter().any(|e| e.id == id));
-    let again = f.app.act_as(Call::new("take_back_event", json!({ "id": id })).pressed().as_the_shell()).unwrap();
-    assert!(f.settled(again).is_err());
-}
-
-#[test]
-fn the_shells_take_back_refuses_an_event_a_person_made() {
-    let f = open(a_week());
-    let theirs = f.app.act_as(Call::new("take_back_event", json!({ "id": "ev-standup" })).pressed().as_the_shell()).unwrap();
-    assert!(f.settled(theirs).unwrap_err().contains("not made by a helper"));
-    assert!(f.store.stored().iter().any(|e| e.id == "ev-standup"));
+    assert!(press(&id, &key).is_err());
 }
