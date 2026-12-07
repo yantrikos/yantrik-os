@@ -141,6 +141,13 @@ pub fn left_today(for_agent: bool) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// The declaration above names its action as a literal so the guard's scan can read it; it must
+    /// stay the name apps' frameworks call.
+    #[test]
+    fn the_declared_name_is_the_one_apps_call() {
+        assert_eq!(yantrik_ipc_transport::made::ACTION, "record_made");
+    }
+
     use super::*;
     use crate::mind_view::Requester;
 
