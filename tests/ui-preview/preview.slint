@@ -66,7 +66,7 @@ export component Preview inherits Window {
     if root.scene == "" && !root.app-view && !root.actual-desktop : DesktopHome {
         width: min(760px, parent.width - 48px); x: (parent.width - self.width) / 2;
         y: 76px; height: parent.height - 136px;
-        greeting: "Good morning, Pranab";
+        clock: "10:24";
         date: "SATURDAY, SEPTEMBER 19";
         mind-name: "Yantrik Mind"; online: true;
         pins: [
@@ -163,7 +163,7 @@ export component Preview inherits Window {
 }
 
 export { ControlsProbe } from "controls_probe.slint";
-
+export { InkReference } from "ink_reference.slint";
 export { KitControlsProbe } from "kit_controls_probe.slint";
 // The capture bar and the status bar's red dot (src/capture_bar_tests.rs).
 export { CaptureBarProbe, CaptureState } from "capture_bar_probe.slint";

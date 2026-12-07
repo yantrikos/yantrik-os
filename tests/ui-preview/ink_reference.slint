@@ -1,0 +1,67 @@
+// The ink reference (S6, design/living): YInk solid, dotted and held; YReceiptRow in each state;
+// the Ember diamond. Fixed words and times; drawn by `ink-reference` in src/ink_reference_tests.rs.
+import { Theme } from "theme.slint";
+import { YInk } from "components/y_ink.slint";
+import { YReceiptRow } from "components/y_receipt_row.slint";
+import { YDiamond } from "components/y_diamond.slint";
+
+component Label inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.fs-caption;
+}
+
+export component InkReference inherits Window {
+    width: 1280px;
+    height: 800px;
+    background: Theme.bg-deep;
+    default-font-family: Theme.font-ui;
+
+    HorizontalLayout {
+        padding: 40px;
+        spacing: 40px;
+        VerticalLayout {
+            spacing: 18px;
+            alignment: start;
+            Label { text: "YInk: solid (Y can show the words it came from)"; }
+            YInk {
+                words: "The quote is £1,840 for the 2.2 kW pump, valid until Friday 11 December.";
+                source: "From pump-quote.pdf, page 1 · read today";
+                when: "09:19";
+                source-detail: "pump-quote.pdf in Documents, page 1. Read on this machine today at 09:19.";
+            }
+            Label { text: "YInk: dotted (Y worked it out, and asks)"; }
+            YInk {
+                inferred: true;
+                words: "You usually leave 25 minutes for Elm St.";
+                source: "Worked out from 4 visits in your calendar";
+                when: "09:21";
+                source-detail: "4 events at Elm St in your calendar, 20 to 30 minutes apart.";
+            }
+            Label { text: "YInk: held (the edge is 3 px)"; }
+            YInk {
+                held: true;
+                words: "Priya's reply is drafted; nothing is sent until you press Send.";
+                source: "Email · draft";
+                when: "09:22";
+            }
+            Label { text: "The diamond: needs you"; }
+            YDiamond { word: "Waiting on you: 1"; }
+            YDiamond { }
+        }
+        VerticalLayout {
+            spacing: 0px;
+            alignment: start;
+            Label { text: "YReceiptRow: done, cannot, taken back"; }
+            Rectangle { height: 12px; }
+            Rectangle {
+                background: Theme.bg-card;
+                border-radius: Theme.r-md;
+                VerticalLayout {
+                    YReceiptRow { time: "09:19"; sentence: "Noted a promise to Priya"; app: "Notes and Memory"; state: "done"; }
+                    YReceiptRow { time: "09:19"; sentence: "Taken back: “Pump quote ends”"; app: "Calendar"; state: "taken-back"; taken-back-at: "09:24"; }
+                    YReceiptRow { time: "09:22"; sentence: "Sent the reply to Priya"; app: "Email"; state: "cannot"; cannot-reason: "you allowed it · cannot be taken back"; }
+                }
+            }
+        }
+    }
+}

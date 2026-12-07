@@ -12,6 +12,8 @@
 //! - `private-control`: no screen draws its own button, chip, pill, badge or card. The kit has
 //!   those (`YButton`, …), and a screen that needs a new one adds it to the kit.
 //! - `std-widgets`: no screen imports Slint's stock widgets, which bring their own look.
+//! - `ink`: one ink. White is yours, a gold edge is Y's, so `Theme.presence` may be named only by
+//!   the components in `INK_OWNERS`. Anything else of Y's is drawn with `YInk` or `YReceiptRow`.
 //!
 //! What was there on the day this landed is listed in `design-lint-baseline.txt`, per file and
 //! rule. The list may only shrink: a file over its count fails, and so does one under it, so the
@@ -35,6 +37,17 @@ const ROOTS: &[&str] = &[
 /// The kit itself may define controls: that is what it is for.
 const KIT: &str = "crates/yantrik-ui-kit/slint/";
 const CONTROL_SUFFIXES: &[&str] = &["Button", "Btn", "Chip", "Pill", "Badge", "Card"];
+
+/// The only files that may name `Theme.presence` (Y's gold): the kit's `YInk` and `YReceiptRow`,
+/// the desk's sentence, the dock's Y, the brand mark, and the hand (a window of its own, S16).
+const INK_OWNERS: &[&str] = &[
+    "y_ink.slint",
+    "y_receipt_row.slint",
+    "one_true_line.slint",
+    "grounded_dock.slint",
+    "yantrik_mark.slint",
+    "hand.slint",
+];
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -109,6 +122,17 @@ fn private_controls(code: &str) -> usize {
         .count()
 }
 
+/// `Theme.presence` named as a whole word (not `Theme.presence-foo`).
+fn ink_uses(code: &str) -> usize {
+    const NAME: &str = "Theme.presence";
+    code.match_indices(NAME)
+        .filter(|(at, _)| {
+            let next = code.as_bytes().get(at + NAME.len()).copied().unwrap_or(b' ');
+            !(next.is_ascii_alphanumeric() || next == b'_' || next == b'-')
+        })
+        .count()
+}
+
 /// An import from Slint's stock widget set. Read from the raw source: `strip` blanks the string.
 fn std_widgets(raw: &str) -> usize {
     raw.lines()
@@ -139,6 +163,10 @@ fn current() -> BTreeMap<(String, String), usize> {
         };
         put("hex", hex_colours(&code));
         put("px-font", px_fonts(&code));
+        let file_name = rel.rsplit('/').next().unwrap_or("");
+        if !INK_OWNERS.contains(&file_name) {
+            put("ink", ink_uses(&code));
+        }
         if !rel.starts_with(KIT) {
             put("private-control", private_controls(&code));
             put("std-widgets", std_widgets(&raw));
@@ -243,6 +271,10 @@ fn the_rules_see_what_they_are_meant_to() {
     );
     assert_eq!(px_fonts("font-size: Theme.fs-caption * 2;"), 0);
     assert_eq!(private_controls("component IconButton inherits TouchArea {\nexport component StatusChip inherits Rectangle {\ncomponent Row inherits Rectangle {"), 2);
+    assert_eq!(
+        ink_uses("a: Theme.presence; b: Theme.presence.with-alpha(0.2); c: Theme.presence-dim; d: Theme.presences;"),
+        2
+    );
     assert_eq!(std_widgets("import { ListView } from \"std-widgets.slint\";\nimport { Theme } from \"theme.slint\";"), 1);
     // Comments and strings are not markup.
     assert_eq!(hex_colours(&strip("// #ffffff\ntext: \"#ffffff\";")), 0);
