@@ -378,6 +378,17 @@ concept no longer draws it.
 
 ## Calls that are Pranab's
 
+**Decided 7 Dec 2026** (Pranab: "Yes" to calls 1, 2 and the rename in 5):
+- **Make, never change.** Y may *make* a new thing without a card: a draft, a new calendar event, a new
+  note. Each one has a receipt and a working Take back (S3, #1545). Every *change* to an existing item,
+  every send and every delete still needs a pressed card. This narrows #1313 for creation only, and takes
+  effect only once S3's app-minted take-back keys have landed. Until then, making still asks.
+- **The ask field stays on the desk,** as shipped.
+- **Packages is renamed "Software".** Taking Arcade, Studio and Personality out of the launcher is still
+  open.
+
+The calls as they were put:
+
 1. **Draft and add without a card.** The scene has Y draft a reply and add a calendar event without
    asking, because both stay on the machine and can be taken back. His 18 Nov decision (#1313) is that the
    companion's changes need a pressed card. By the code the four always-asked questions are deleting,
