@@ -279,7 +279,7 @@ fn the_press_is_spelled_and_sent_in_the_shell_only_by_app_act() {
 fn a_receipts_take_back_is_pressed_only_from_control_receipts() {
     let code = linked_code();
     let calls = |line: &str| !line.trim_start().starts_with("//") && line.contains("press_blocking(");
-    assert_eq!(files_with_a_line(&code, calls), [APP_ACT, "crates/yantrik-ui/src/control_receipts.rs"]);
+    assert_eq!(files_with_a_line(&code, calls), ["crates/yantrik-ui/src/control_receipts.rs", APP_ACT]);
 }
 
 /// Every file of the repository (Rust or Python, not `target`, not `.git`) that holds `word` in

@@ -170,7 +170,8 @@ mod tests {
         let sends = |m: &str| code.lines().filter(|l| l.contains(&format!("\"{m}\""))).count();
         assert_eq!((sends("app.press"), sends("app.act")), (1, 1), "each method has one place");
         assert!(code.contains("send(ui, app, ACT,"), "act sends app.act");
-        assert_eq!(code.matches("PRESS,").count(), 1, "one caller sends the press");
+        // The message press, and a receipt's take-back (`press_blocking`, held to one caller by `press_scan`).
+        assert_eq!(code.matches("PRESS,").count(), 2, "two callers send the press");
     }
 
     #[test]
