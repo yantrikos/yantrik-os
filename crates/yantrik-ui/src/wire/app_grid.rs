@@ -388,7 +388,10 @@ fn populate_grid(ui: &App, installed: &Arc<Vec<DesktopEntry>>, query: &str) {
     // matches is ordered by the one scorer, so the app the words name comes first and Enter opens it.
     let searching = !query.trim().is_empty();
     let shown = one_per_app(installed).into_iter().filter(|entry| searching || !entry.unlisted);
-    let apps: Vec<AppGridItem> = yantrik_shell_core::search::ranked(query, shown)
+    let found = yantrik_shell_core::search::ranked(query, shown);
+    // Before the model changes, so the selection the new rows start on is already the right one.
+    super::launcher::note_top_app(ui, query, found.first().copied());
+    let apps: Vec<AppGridItem> = found
         .into_iter()
         .map(|entry| {
             let icon = icons::resolve(&entry.icon);

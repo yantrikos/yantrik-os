@@ -258,7 +258,7 @@ pub fn scan_in(dirs: &[PathBuf]) -> Vec<DesktopEntry> {
     entries
 }
 
-pub use crate::search::{ranked, score_fields, search};
+pub use crate::search::{ranked, score, score_fields, search};
 
 /// Where this OS installs its own .desktop entries.
 ///

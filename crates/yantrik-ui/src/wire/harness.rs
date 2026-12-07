@@ -568,7 +568,7 @@ fn publish(ui: &App, host: &Host) {
     // Said wherever the assistant is named; updates with the panel header, since both are set here.
     let assistant = assistant_name();
     if ui.get_assistant_display_name() != assistant.as_str() {
-        ui.set_assistant_display_name(assistant.into());
+        super::launcher::set_assistant_name(ui, &assistant);
     }
 
     // What the answering mind says it is running on — its model, its memory, wherever it lives.

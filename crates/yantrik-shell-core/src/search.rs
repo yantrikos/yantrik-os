@@ -62,7 +62,7 @@ fn starts_a_word(name: &str, q: &str) -> bool {
 }
 
 /// `entry`'s score for `query`, from [`score_fields`].
-fn score(query: &str, e: &DesktopEntry) -> Option<u32> {
+pub fn score(query: &str, e: &DesktopEntry) -> Option<u32> {
     score_fields(query, &e.name, &e.app_id, &e.exec, &e.categories, &e.comment)
 }
 

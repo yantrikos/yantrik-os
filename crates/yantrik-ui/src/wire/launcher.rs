@@ -9,7 +9,7 @@
 //! Running comes from `dock-buttons`, which is built from the person's window list: an app a mind
 //! opened is not in that list (`windows::shell_windows`), so it is never offered here either.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -21,10 +21,14 @@ thread_local! {
     /// What the person has typed. Kept here, not read back from the field, because the dock's
     /// refresh (every few seconds while windows come and go) has to re-apply it to Running.
     static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The best score in each section for that query, so Enter can go to the better of the two.
+    static TOP_WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
+    static TOP_APP: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
-/// Send what was typed to the assistant, as typing it into the ask field does: open the chat and
-/// submit the words there.
+/// Send what was typed to the assistant: open the chat and send the words as a message, the
+/// composer's own path. Not `lens-submit`, which would launch an app whose name is in the words
+/// ("is chromium slow" must ask, not open Chromium).
 pub fn wire_ask(ui: &App) {
     let weak = ui.as_weak();
     ui.global::<LauncherAsk>().on_ask(move |words| {
@@ -32,8 +36,39 @@ pub fn wire_ask(ui: &App) {
         ui.set_app_grid_open(false);
         ui.set_lens_open(true);
         ui.invoke_open_lens();
-        ui.invoke_lens_submit(words);
+        ui.set_lens_chat_mode(true);
+        ui.invoke_send_message(words);
     });
+}
+
+/// The assistant's name, said wherever it is named: the desktop's ask field and the launcher's
+/// "nothing matches" offer. The one place it is set.
+pub fn set_assistant_name(ui: &App, name: &str) {
+    ui.set_assistant_display_name(name.into());
+    ui.global::<LauncherAsk>().set_name(name.into());
+}
+
+/// Whether Enter should open the first app rather than the first running window: only when the
+/// best app scores strictly higher than the best window. A tie goes to the window, which is
+/// listed first.
+pub fn enter_goes_to_apps(top_app: Option<u32>, top_window: Option<u32>) -> bool {
+    match (top_app, top_window) {
+        (Some(app), Some(window)) => app > window,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Tell the launcher where the selection starts, from the two sections' best scores.
+pub fn settle(ui: &App) {
+    let apps_first = enter_goes_to_apps(TOP_APP.get(), TOP_WINDOW.get());
+    ui.global::<LauncherAsk>().set_apps_first(apps_first);
+}
+
+/// Record the best app score for the query and settle Enter. Called by the grid as it fills.
+pub fn note_top_app(ui: &App, query: &str, best: Option<&yantrik_shell_core::apps::DesktopEntry>) {
+    TOP_APP.set(best.and_then(|e| yantrik_shell_core::search::score(query, e)));
+    settle(ui);
 }
 
 pub fn query() -> String {
@@ -61,16 +96,16 @@ pub fn refresh_running(ui: &App) {
         .collect();
     // Stable: windows the query ranks alike stay in the dock's order.
     rows.sort_by(|a, b| b.0.cmp(&a.0));
+    TOP_WINDOW.set(rows.first().map(|(score, _)| *score));
     let rows: Vec<DockButton> = rows.into_iter().map(|(_, b)| b).collect();
     if let Some(model) = crate::models::update(ui.get_grid_running(), rows, |b| b.app_id.clone()) {
         ui.set_grid_running(model);
     }
+    settle(ui);
 }
 
-/// Empty the query and the Running section, for a launcher that has just opened. The name the
-/// "nothing matches" offer asks is read now, so it is the one the ask field wears.
+/// Empty the query and the Running section, for a launcher that has just opened.
 pub fn reset(ui: &App) {
-    ui.global::<LauncherAsk>().set_name(ui.get_assistant_display_name());
     QUERY.with(|q| q.borrow_mut().clear());
     ui.set_grid_query("".into());
     ui.set_grid_running(ModelRc::new(VecModel::default()));
@@ -119,6 +154,38 @@ mod tests {
         let mentions = score_fields("term", "Notes", "notes", "", "", "terminal log").unwrap();
         assert!(named > mentions);
         assert!(score_fields("term docs", "Terminal", "terminal", "", "", "~/src").is_none());
+    }
+
+    /// "network" must open the Network app, not a Browser window whose title mentions it: the
+    /// best match across both sections wins Enter, and a tie goes to the window.
+    #[test]
+    fn a_window_that_merely_mentions_the_word_does_not_beat_the_app_named_by_it() {
+        let window = score_fields("network", "Browser", "chromium", "", "", "Network settings - Chromium");
+        let app = yantrik_shell_core::search::score_fields("network", "Network", "yantrik-network-manager", "", "", "Wi-Fi");
+        assert!(enter_goes_to_apps(app, window), "{app:?} vs {window:?}");
+    }
+
+    #[test]
+    fn a_window_named_by_the_word_beats_an_app_that_only_describes_it() {
+        let window = score_fields("terminal", "Terminal", "terminal", "", "", "~/src");
+        let app = score_fields("terminal", "Notes", "notes", "", "Utility;", "Open a terminal");
+        assert!(!enter_goes_to_apps(app, window), "{app:?} vs {window:?}");
+        assert!(!enter_goes_to_apps(Some(50), Some(50)), "a tie goes to the window");
+        assert!(!enter_goes_to_apps(None, Some(10)));
+        assert!(enter_goes_to_apps(Some(10), None));
+        assert!(!enter_goes_to_apps(None, None));
+    }
+
+    /// Asking sends the words as a message and never as a launch: `lens-submit` tries
+    /// `apps::search` first, so "is chromium slow" would open Chromium.
+    #[test]
+    fn asking_sends_the_words_and_launches_nothing() {
+        let src = include_str!("launcher.rs");
+        let f = &src[src.find("pub fn wire_ask").unwrap()..src.find("/// The assistant's name").unwrap()];
+        assert!(f.contains("invoke_send_message"), "the words go as a message:\n{f}");
+        for forbidden in ["invoke_lens_submit", "launch_app", "Command"] {
+            assert!(!f.contains(forbidden), "asking must not reach `{forbidden}`:\n{f}");
+        }
     }
 
     /// `describe shell` → `launcher` is read by minds; its keys are a contract.
