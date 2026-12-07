@@ -508,13 +508,8 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     assert_eq!(*heard.lock().unwrap(), [("make".to_string(), "ev-1".to_string(), "ab12".to_string())]);
 
     // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
-    // (the method's name is put together here: `press_scan` holds where it may be spelled whole)
-    let press = [
-        "app",
-        "press",
-    ]
-    .join(".");
-    let _ = rpc(&press, Some("tok-made-1"));
+    let press = crate::control::PRESS_METHOD;
+    let _ = rpc(press, Some("tok-made-1"));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(heard.lock().unwrap().len(), 1, "a press records nothing");
     crate::control::made::tell_with(None);

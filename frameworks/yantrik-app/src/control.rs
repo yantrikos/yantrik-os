@@ -177,6 +177,9 @@ use yantrik_surface::{
 pub mod private_mode;
 mod made;
 
+/// The shell's own press, the one method that runs a `shell_only` action: spelled here and in `wire/app_act.rs`, and by this name anywhere else.
+pub(crate) const PRESS_METHOD: &str = "app.press";
+
 /// How long the RPC thread waits for the UI thread to answer.
 ///
 /// A `describe` reading Slint properties is effectively instant. This budget exists for the case
@@ -748,7 +751,7 @@ impl ControlRpc {
             // refuses everything else, and every caller but the shell, in one sentence that
             // confirms nothing. No agent token is lifted off the call and none is accepted: a
             // token that arrives is entered below, where the dispatch refuses it.
-            "app.press" => {
+            PRESS_METHOD => {
                 let call = ActCall::parse(&params)?;
                 let action_id = next_action_id(&self.service_id);
                 let authority = Authority::now();
