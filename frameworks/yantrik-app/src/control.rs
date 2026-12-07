@@ -175,6 +175,7 @@ use yantrik_surface::{
 };
 
 pub mod private_mode;
+mod made;
 
 /// How long the RPC thread waits for the UI thread to answer.
 ///
@@ -706,13 +707,8 @@ impl ControlRpc {
                 })?;
                 call.log(&action_id, &authority, who);
 
-                let ActCall {
-                    action,
-                    args,
-                    agent_token,
-                    expect_revision,
-                    grant,
-                } = call;
+                let ActCall { action, args, agent_token, expect_revision, grant } = call;
+                let (told, by_agent) = (action.clone(), agent_token.is_some());
                 // What the guard and the reply may say of the app: the private view while the
                 // person is private, for the person's own calls too; and the action's own answer
                 // and refusal only for a caller the kernel vouches for (`Hold`, #926 review M1).
@@ -743,6 +739,7 @@ impl ControlRpc {
                 .map_err(|why| refusal(recheck_refusal(private, to, why)))
                 .map(|mut reply| {
                     recheck_private(private, to, &mut reply, || on_ui_thread(who, |reg| reg.published(true)).ok());
+                    made::after_act(who, by_agent, &told, &reply);
                     reply
                 })
             }

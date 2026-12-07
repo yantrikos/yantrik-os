@@ -568,8 +568,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     .describe("What to call yourself in the record. Self-declared; the log also \
                                keeps what this machine established from the socket, separately"),
             )
-            .arg(Param::text("outcome").optional().describe("What happened: ok, failed, or a short phrase"))
-            .arg(Param::object("result_json").optional().describe("The app's own answer to the action, when it made or changed one thing: its `object` {kind, id, label} is kept on the receipt, once")),
+            .arg(Param::text("outcome").optional().describe("What happened: ok, failed, or a short phrase")),
             move |args| {
                 let app = required(args, "app")?;
                 let action = required(args, "action")?;
@@ -583,9 +582,6 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
 
                 // The caller's report is the caller's: its own field, matched on the full hash.
                 let recorded = crate::unasked_audit::report(&requester, &app, &action, &parsed, &outcome);
-                if let Some(answer) = args.get("result_json").and_then(|r| args_value(Some(r)).ok()) {
-                    crate::receipts::object_reported(&requester, &crate::receipts::reporter_of(&who_is_asking(&requester)), &app, &action, &crate::unasked_audit::sha_of(&parsed), &answer);
-                }
                 if let Some(ui) = audit_ui.upgrade() {
                     publish_mode(&ui);
                 }
