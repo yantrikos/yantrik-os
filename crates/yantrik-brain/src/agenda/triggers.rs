@@ -6,6 +6,9 @@
 //!   (`event_with_open_note`);
 //! - any other open item (not a note) due within 48 h.
 //!
+//! A calendar event is only a trigger with a note about it that has open items, or with another
+//! person on it: a bare "Dentist tomorrow 15:00" has nothing to prepare from.
+//!
 //! Nothing when Private mode is on or the Brain switch is off.
 
 use rusqlite::{params, Connection};
@@ -68,9 +71,10 @@ pub fn triggers(conn: &Connection, now: f64, switches: Switches, limit: usize) -
          LEFT JOIN agenda n ON n.link_event = ev.source_id AND n.source = ?3 AND n.is_open = 1 AND n.open_items > 0 \
          WHERE ev.is_open = 1 AND ev.snoozed_until <= ?1 AND ev.due_at > ?1 AND ev.due_at <= ?2 \
            AND ev.source != ?3 AND ev.kind != 'note_todo' \
+           AND (ev.source != ?4 OR ev.kind != 'event' OR ev.others > 0 OR n.title IS NOT NULL) \
          ORDER BY ev.due_at, ev.source, ev.source_id",
     )?;
-    let rows = stmt.query_map(params![now, now + DUE_WITHIN_HOURS * HOUR, NOTES], |r| {
+    let rows = stmt.query_map(params![now, now + DUE_WITHIN_HOURS * HOUR, NOTES, CALENDAR], |r| {
         let source: String = r.get(0)?;
         let id: String = r.get(1)?;
         let kind: String = r.get(2)?;
