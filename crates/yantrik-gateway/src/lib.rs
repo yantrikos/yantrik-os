@@ -46,6 +46,7 @@ pub mod tokens;
 pub mod upstream;
 mod day;
 mod fall;
+mod refused_param;
 mod resend;
 mod thinking;
 mod wait;
@@ -68,6 +69,8 @@ mod hold_tests;
 mod move_tests;
 #[cfg(test)]
 mod refusal_tests;
+#[cfg(test)]
+mod refused_param_tests;
 #[cfg(test)]
 mod resend_tests;
 #[cfg(test)]
