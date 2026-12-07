@@ -346,6 +346,7 @@ mod tests {
                 evidence: vec![],
                 attention: granted.clone(),
                 useful_until: None,
+                subject: None,
                 supersedes: None,
                 action: None,
                 ask: None,

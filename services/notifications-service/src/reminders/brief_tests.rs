@@ -174,6 +174,7 @@ fn the_brief_is_the_calendars_own_notice_and_says_the_time() {
     let (n, brief) = room.card(BRIEF).expect("stored under the deterministic id");
     assert_eq!((brief.family.clone(), brief.harness.id.as_str()), (Family::Calendar, notice::OS_HARNESS));
     assert_eq!(n.title, "Orion launch sync in 10 minutes");
+    assert_eq!(brief.subject.as_deref(), Some("Orion launch sync"));
     assert_eq!(n.body, "Your brief is ready.");
     assert_eq!((brief.granted, brief.grant_reason), (Attention::Interrupt, GrantReason::Granted));
     assert_eq!(brief.useful_until.as_deref(), Some("2099-03-18T09:30:00Z"), "a toast held past the start is never shown");
