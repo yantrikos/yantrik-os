@@ -88,7 +88,7 @@ fn refusal(app: Option<&'static str>, carries_token: bool, mind_account: bool) -
 fn made(args: &Value) -> Result<Value, String> {
     let peer = yantrik_app_runtime::control::caller();
     let mind_account = peer.is_some_and(|c| c.the_mind || yantrik_ipc_transport::mind_door::is_mind(c.uid));
-    // Which app is speaking is the program on the socket, never an argument (`args["app"]` is not read).
+    // Which app is speaking is the program on the socket, never an argument: no argument names an app.
     let app = receipts::app_of(|binary| yantrik_ipc_transport::owner::is_the_installed_helper(peer.map(Into::into), binary).is_ok());
     if let Some(why) = refusal(app, yantrik_app_runtime::control::agent_is_calling(), mind_account) {
         return Err(why.into());
