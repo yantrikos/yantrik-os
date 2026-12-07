@@ -462,6 +462,23 @@ fn made_at(file: &Path, app: &str, action: &str, object: Object, key: &str, call
     }
 }
 
+/// The shell's own pass made `object` (a promise read from a note, Hold Y S4): the same kind of receipt as
+/// [`made`] writes, for a thing no app made, so with no app's key there is no take-back ("cannot"; the line
+/// in the note is where it is undone). One receipt for the object: said again it changes nothing. `false`
+/// when it could not be written.
+pub fn made_own(app: &str, action: &str, object: Object) -> bool {
+    made_own_at(&path(), app, action, object)
+}
+
+fn made_own_at(file: &Path, app: &str, action: &str, object: Object) -> bool {
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    if fold(file).iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind)) {
+        return true;
+    }
+    let draft = Draft { source: "made", claimed: "the shell", verified: "the shell's own pass", app, action, card: None, args_sha: None, sent: false, object: Some(object), recipients: Vec::new() };
+    write_unlocked(file, draft).is_some()
+}
+
 /// Today's receipts, oldest first, from `since` (unix seconds).
 pub fn since(since: u64) -> Vec<Receipt> {
     let file = path();

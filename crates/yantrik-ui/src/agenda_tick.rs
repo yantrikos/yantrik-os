@@ -33,11 +33,21 @@ fn publish(v: Value) {
 
 /// What `describe shell` says under `agenda`.
 pub fn for_describe() -> Value {
+    for_describe_to(false)
+}
+
+/// As [`for_describe`], for a reader that may be an agent: the promises read from notes carry the person's
+/// own lines and the names of people, so an agent reads only how many there are.
+pub fn for_describe_to(agent_reading: bool) -> Value {
     let mut v = SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| json!({ "state": "not run yet" }));
     if let Some(o) = v.as_object_mut() {
         let (at, n) = *TICKS.lock().unwrap_or_else(|e| e.into_inner());
         o.insert("last_tick".into(), json!(at));
         o.insert("ticks".into(), json!(n));
+        if agent_reading {
+            let n = o.get("promises").and_then(Value::as_array).map_or(0, Vec::len);
+            o.insert("promises".into(), json!({ "count": n }));
+        }
         o.insert("people".into(), json!(*PEOPLE.lock().unwrap_or_else(|e| e.into_inner())));
         o.insert("prepared".into(), crate::prepare_work::for_describe()); // "Prepare for me" (#1416)
     }
@@ -78,7 +88,9 @@ pub fn tick(conn: &Connection) {
         Ok(Some(_)) => {
             // The people table: calendar attendees and the mail's correspondents, one matcher (`people`).
             let events = seen.take().unwrap_or_default();
-            publish_people(&people_now(conn, &events, now));
+            let people = people_now(conn, &events, now);
+            publish_people(&people);
+            note_promises(conn, now, &events, &people, &notes);
             // The first anticipate rule: an event soon with a note about it (`prepare_moment`).
             crate::prepare_moment::run(conn, now, switches);
             match agenda::describe(conn, now) {
@@ -117,6 +129,24 @@ pub(crate) fn people_now(conn: &Connection, events: &[CalEvent], now: f64) -> ya
         table.see(&name, &address, at);
     }
     table
+}
+
+/// A note's line becomes a promise (S4): the pass over the notes, then a receipt for each promise newly made,
+/// through the made-receipt path (`receipts::made_own`).
+fn note_promises(conn: &Connection, now: f64, events: &[CalEvent], people: &yantrik_companion::people::People, notes: &std::path::Path) {
+    use yantrik_companion::agenda::{notes_dir, promise_from_note};
+    let Some(lines) = notes_dir::read_lines(notes, now, agenda::senses::NOTE_RECENT_DAYS * 86_400.0) else { return };
+    let day_start = Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|n| Local.from_local_datetime(&n).earliest()).map_or(now, |t| t.timestamp() as f64);
+    // No model is wired in here yet: the plain-code first pass stands (`confirm` is where one goes).
+    match promise_from_note::gather_promises(conn, now, day_start, &lines, events, people, None) {
+        Ok(made) => {
+            for m in made {
+                let object = crate::receipts::Object { kind: "promise".into(), id: crate::receipts::clean(&m.object_id).unwrap_or_default(), label: crate::receipts::clean(&m.label).unwrap_or_default() };
+                crate::receipts::made_own("notes", "promise_from_note", object);
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "promises from notes failed"),
+    }
 }
 
 /// The next seven days from the calendar service, or `None` when it could not be read.
@@ -217,6 +247,16 @@ mod tests {
         assert!(start_secs("2026-11-27T15:00:00").is_some());
         assert!(start_secs("2026-11-27").is_some());
         assert!(start_secs("soon").is_none());
+    }
+
+    #[test]
+    fn an_agent_reads_how_many_promises_and_not_whose_or_what() {
+        publish(json!({ "count": 1, "promises": [{ "title": "send Priya the pump quote", "to": "Priya Rao" }] }));
+        let person = for_describe_to(false).to_string();
+        assert!(person.contains("Priya Rao"), "the person reads it whole: {person}");
+        let agent = for_describe_to(true);
+        assert_eq!(agent["promises"], json!({ "count": 1 }));
+        assert!(!agent.to_string().contains("Priya"));
     }
 
     #[test]
