@@ -13,7 +13,8 @@ use crate::tests::{answer, request, Fake};
 use crate::tokens::{mint, Grant, Tokens};
 use crate::upstream::{Reply, Unreachable, Upstream};
 
-/// What api.anthropic.com answered for claude-sonnet-5-5 once `temperature` was left out.
+/// What api.anthropic.com answered for claude-sonnet-5-5 once `temperature` was left out, transcribed
+/// from the test VM log of #1551 (6 Dec 2026).
 const TOP_P_DEPRECATED: &str = include_str!("../../yantrik-ml/src/llm/testdata/anthropic_top_p_deprecated.json");
 
 /// Refuses any body carrying `top_p`, or every body when `always` is set.
@@ -74,6 +75,7 @@ fn a_refused_top_p_is_resent_once_without_it_and_both_calls_are_logged() {
     let rows: Vec<_> = g.log.recent().into_iter().filter(|c| c.harness == "mind").collect();
     assert_eq!(rows.len(), 2, "both calls are in the log");
     assert_eq!((rows[0].status, rows[0].outcome.as_str(), rows[0].resent_why.as_deref()), (400, "param_refused", None));
+    assert_eq!(rows[0].dropped, vec!["temperature".to_string()], "the first call is logged as it was sent: it carried top_p");
     assert_eq!((rows[1].status, rows[1].resent_why.as_deref()), (200, Some("param_refused")));
     assert_eq!(rows[0].rid, rows[1].rid);
     assert_eq!(rows[1].dropped, vec!["temperature".to_string(), "top_p".to_string()], "Claude 5 never takes temperature (known), top_p was the 400");

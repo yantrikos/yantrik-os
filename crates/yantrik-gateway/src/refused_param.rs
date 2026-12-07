@@ -22,6 +22,8 @@ use crate::upstream::Reply;
 /// The most of a 400 that is read to see what it refuses.
 const ERROR_PEEK: u64 = 16 * 1024;
 /// What the first try is logged with, and what the second is marked with.
+/// The most models remembered as refusing a parameter (as `yantrik_ml::refusal` caps its own).
+const MOST_REMEMBERED: usize = 64;
 pub(crate) const PARAM_REFUSED: &str = "param_refused";
 
 impl Gateway {
@@ -40,15 +42,16 @@ impl Gateway {
             reply.body = Box::new(Cursor::new(peek).chain(rest));
             return Ok(reply);
         }
-        crate::server::note_dropped(call, dropped.clone());
-        let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
-        // Asked again: the person may have switched the account Off since the first send.
-        let fresh = self.resolve_again(grant, asked, target)?;
-        // The first try, as it ended: counts and names only.
+        // The first try, as it was sent and ended: counts and names only. Built before anything is
+        // noted on `call`, so it is logged even when the resend is then stopped.
         let mut first = call.clone();
         first.status = reply.status;
         first.outcome = PARAM_REFUSED.into();
         self.log.record(first);
+        crate::server::note_dropped(call, dropped.clone());
+        let bytes = serde_json::to_vec(body).map_err(|_| Refusal::new(400, "bad_request", "The request could not be re-encoded."))?;
+        // Asked again: the person may have switched the account Off since the first send.
+        let fresh = self.resolve_again(grant, asked, target)?;
         call.resent_why = Some(PARAM_REFUSED.into());
         let reply = self.upstream.chat(&fresh.base_url, fresh.key.as_deref(), &bytes).map_err(|u| Refusal::new(502, u.code, u.message))?;
         // Remembered for every harness only when dropping it was the difference. The error text can
@@ -57,8 +60,12 @@ impl Gateway {
         if (200..300).contains(&reply.status) {
             let model_id = format!("{}/{}", target.account, target.model);
             if let Ok(mut remembered) = self.params_refused.lock() {
-                let entry = remembered.entry(model_id.clone()).or_default();
-                entry.extend(dropped.iter().filter(|p| !entry.contains(p)).collect::<Vec<_>>());
+                // The key holds a model string a helper chooses: past the cap a new model is
+                // still resent on each call, just not remembered.
+                if remembered.contains_key(&model_id) || remembered.len() < MOST_REMEMBERED {
+                    let entry = remembered.entry(model_id.clone()).or_default();
+                    entry.extend(dropped.iter().filter(|p| !entry.contains(p)).collect::<Vec<_>>());
+                }
             }
             tracing::info!(model = %model_id, params = ?dropped, "the model's provider refused these parameters; they are sent no more this run");
         }
