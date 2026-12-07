@@ -51,15 +51,16 @@ export component InkReference inherits Window {
         VerticalLayout {
             spacing: 0px;
             alignment: start;
-            Label { text: "YReceiptRow: done, cannot, taken back"; }
+            Label { text: "YReceiptRow: done, done without a take-back, sent, taken back"; }
             Rectangle { height: 12px; }
             Rectangle {
                 background: Theme.bg-card;
                 border-radius: Theme.r-md;
                 VerticalLayout {
-                    YReceiptRow { time: "09:19"; sentence: "Noted a promise to Priya"; app: "Notes and Memory"; state: "done"; }
-                    YReceiptRow { time: "09:19"; sentence: "Taken back: “Pump quote ends”"; app: "Calendar"; state: "taken-back"; taken-back-at: "09:24"; }
-                    YReceiptRow { time: "09:22"; sentence: "Sent the reply to Priya"; app: "Email"; state: "cannot"; cannot-reason: "you allowed it · cannot be taken back"; }
+                    YReceiptRow { time: "09:19"; sentence: "Noted a promise to Priya"; app: "Notes and Memory"; state: "done"; can-take-back: true; }
+                    YReceiptRow { time: "09:20"; sentence: "Wrote the note “Pump quote”"; app: "Notes"; state: "done"; can-take-back: false; }
+                    YReceiptRow { time: "09:22"; sentence: "Sent the reply to Priya"; app: "Email"; state: "sent"; can-take-back: false; }
+                    YReceiptRow { time: "09:19"; sentence: "Taken back: “Pump quote ends”"; app: "Calendar"; state: "taken_back"; taken-back-at: "09:24"; }
                 }
             }
         }

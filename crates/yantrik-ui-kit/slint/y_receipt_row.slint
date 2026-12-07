@@ -5,16 +5,19 @@
 //       time: "09:19";
 //       sentence: "Noted a promise to Priya";
 //       app: "Notes and Memory";           // the app as a word
-//       state: "done";                     // "done" | "cannot" | "taken-back"
-//       cannot-reason: "you allowed it · cannot be taken back";   // "cannot" only
-//       taken-back-at: "09:24";            // "taken-back" only
+//       state: "done";                     // as #1550 publishes it: "done" | "sent" | "taken_back"
+//       can-take-back: true;               // the receipt's own `can_take_back`
+//       taken-back-at: "09:24";            // "taken_back" only
 //       take-back => { ... }
 //   }
 //
 // States
 //   done        the gold edge, the sentence, the app, and a `Take back` button.
-//   cannot      the gold edge; no button, never a greyed one: the reason is said in words.
-//   taken-back  the line stays, loses its edge, and says when.
+//   done, !can-take-back
+//               the gold edge; no button, never a greyed one: "cannot be taken back" in words.
+//               ("Cannot" is not a state: it is a done receipt that has no take-back.)
+//   sent        the gold edge; no button; "left this machine" in words. It cannot be taken back.
+//   taken_back  the line stays, loses its edge, and says when.
 // Reminders, things Y said and things it only read are not receipts (a receipt is something
 // written, changed or sent). The last line of the hand, what left this machine, is a fact of the
 // machine and has no edge: it is not drawn by this row.
@@ -27,13 +30,14 @@ export component YReceiptRow inherits Rectangle {
     in property <string> sentence: "";
     in property <string> app: "";
     in property <string> state: "done";
-    in property <string> cannot-reason: "cannot be taken back";
+    in property <bool> can-take-back: true;
     in property <string> taken-back-at: "";
     callback take-back();
 
-    property <bool> back: root.state == "taken-back";
+    property <bool> back: root.state == "taken_back";
     property <string> second: root.back ? root.app + " · taken back at " + root.taken-back-at
-        : root.state == "cannot" ? root.app + " · " + root.cannot-reason
+        : root.state == "sent" ? root.app + " · left this machine"
+        : !root.can-take-back ? root.app + " · cannot be taken back"
         : root.app;
 
     min-height: 52px;
@@ -78,7 +82,7 @@ export component YReceiptRow inherits Rectangle {
                 overflow: elide;
             }
         }
-        if root.state == "done" : YButton {
+        if root.state == "done" && root.can-take-back : YButton {
             label: "Take back";
             size: 0;
             horizontal-stretch: 0;
