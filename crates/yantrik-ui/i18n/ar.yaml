@@ -263,7 +263,7 @@ weather.hourly: "كل ساعة"
 weather.daily: "يومي"
 
 # ── Package Manager ──
-packages.title: "الحزم"
+packages.title: "البرامج"
 packages.all: "الكل"
 packages.installed: "المثبّتة"
 packages.upgradable: "قابلة للترقية"

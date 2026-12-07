@@ -262,7 +262,7 @@ weather.hourly: "Por hora"
 weather.daily: "Diário"
 
 # ── Package Manager ──
-packages.title: "Pacotes"
+packages.title: "Programas"
 packages.all: "Todos"
 packages.installed: "Instalados"
 packages.upgradable: "Atualizáveis"

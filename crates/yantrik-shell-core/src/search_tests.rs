@@ -42,7 +42,8 @@ fn a_name_typed_in_full_opens_the_app_of_that_name() {
         ("about", "About"),
         ("files", "Files"),
         ("images", "Images"),
-        ("packages", "Packages"),
+        ("packages", "Software"),
+        ("software", "Software"),
     ] {
         let found = ranked(typed, &all);
         assert_eq!(found.first().map(|e| e.name.as_str()), Some(wanted), "{typed}: {:?}", found.iter().map(|e| &e.name).collect::<Vec<_>>());

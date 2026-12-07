@@ -33,7 +33,7 @@ const LAUNCHER: &[(&str, &str)] = &[
     ("calendar", "Calendar"), ("containers", "Containers"), ("documents", "Documents"),
     ("downloads", "Downloads"), ("editor", "Editor"), ("email", "Email"), ("files", "Files"),
     ("image", "Images"), ("media", "Media"), ("memory", "Memory"), ("music", "Music"),
-    ("network", "Network"), ("notes", "Notes"), ("packages", "Packages"),
+    ("network", "Network"), ("notes", "Notes"), ("packages", "Software"),
     ("presentation", "Slides"), ("recipes", "Recipes"), ("settings", "Settings"),
     ("snippets", "Snippets"), ("spreadsheet", "Spreadsheet"), ("studio", "Studio"),
     ("sysmonitor", "System Monitor"), ("terminal", "Terminal"), ("weather", "Weather"),
