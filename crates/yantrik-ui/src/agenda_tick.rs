@@ -117,7 +117,11 @@ fn publish_people(p: &yantrik_companion::people::People) {
 
 /// The people the machine has seen: the attendees of the week's events and whoever wrote in the last
 /// 90 days. Built each pass and kept nowhere.
-/// The person is not in it, by the identity the meeting brief uses (`meeting_brief::local::own`).
+/// The person is not in it, by the identity the meeting brief uses (`meeting_brief::local::own`): one of
+/// their mail accounts' addresses, or their name written exactly as `user_name` has it. Limit: when
+/// `user_name` is a first name only and the invitation spells it out ("Ada Lovelace") with an address
+/// that is not a mail account here, the person is in the table. The brief has the same limit; the
+/// calendar owner's flag is a follow-up.
 pub(crate) fn people_now(conn: &Connection, events: &[CalEvent], now: f64, user_name: &str) -> yantrik_companion::people::People {
     use yantrik_companion::people::{People, RECENT_DAYS};
     let own = yantrik_companion::meeting_brief::local::own(conn, user_name);

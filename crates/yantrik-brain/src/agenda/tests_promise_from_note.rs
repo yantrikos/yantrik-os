@@ -16,10 +16,10 @@ fn ev(id: &str, title: &str, start: f64) -> CalEvent {
     CalEvent { id: id.into(), title: title.into(), start, others: 1, attendees: Vec::new() }
 }
 
-/// The promise made from item `index` of `pump.md`: its id carries the line's hash after the index.
-fn entry(c: &rusqlite::Connection, index: usize) -> Option<super::Entry> {
+/// The `n`th promise made (oldest first), whatever its id.
+fn entry(c: &rusqlite::Connection, n: usize) -> Option<super::Entry> {
     let sid: Option<String> = c
-        .query_row("SELECT source_id FROM agenda WHERE source = ?1 AND source_id LIKE ?2 ORDER BY id DESC LIMIT 1", [SOURCE, &format!("pump.md#{index}#%")], |r| r.get(0))
+        .query_row("SELECT source_id FROM agenda WHERE source = ?1 ORDER BY id LIMIT 1 OFFSET ?2", rusqlite::params![SOURCE, n as i64], |r| r.get(0))
         .ok();
     sid.and_then(|sid| find(c, SOURCE, &sid).unwrap())
 }
@@ -240,4 +240,36 @@ fn a_receipt_id_is_bounded_and_unique_however_long_the_note_path_is() {
     assert_eq!(made.len(), 2);
     assert!(made.iter().all(|m| m.object_id.len() <= 64), "{}", made[0].object_id);
     assert_ne!(made[0].object_id, made[1].object_id);
+}
+
+#[test]
+fn ticking_the_item_above_changes_nothing_about_a_dropped_or_a_confirmed_promise() {
+    let both = ["buy stamps", "send Priya the quote"];
+    let after_tick = ["send Priya the quote"];
+    // Dropped stays dropped.
+    let c = mem();
+    assert_eq!(run(&c, &both, &[], &one_priya()).len(), 1);
+    let id = entry(&c, 0).unwrap().id;
+    super::store::move_to(&c, id, State::Dropped, super::store::By::Agenda, T0).unwrap();
+    assert!(run(&c, &after_tick, &[], &one_priya()).is_empty(), "nothing is made");
+    assert!(note_promises(&c, SOURCE).unwrap().is_empty(), "no open promise came back");
+    assert_eq!(entry(&c, 0).unwrap().state, State::Dropped);
+    assert!(entry(&c, 1).is_none(), "no second row");
+    // Confirmed stays confirmed.
+    let d = mem();
+    run(&d, &both, &[], &one_priya());
+    d.execute("UPDATE agenda SET inferred = 0 WHERE source = ?1", [SOURCE]).unwrap();
+    assert!(run(&d, &after_tick, &[], &one_priya()).is_empty());
+    let rows = note_promises(&d, SOURCE).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].inferred, "still confirmed after the item above it was ticked");
+}
+
+#[test]
+fn the_same_line_twice_is_two_promises_and_each_keeps_its_own_row() {
+    let c = mem();
+    let made = run(&c, &["send Priya the quote", "send Priya the quote"], &[], &one_priya());
+    assert_eq!(made.len(), 2, "two rows");
+    assert_eq!(note_promises(&c, SOURCE).unwrap().len(), 2);
+    assert_eq!(made[0].object_id, made[1].object_id, "one object id, so one receipt");
 }

@@ -4,12 +4,14 @@
 //! giving and a name ("send, give, tell, email, bring, forward, share <Name> ..."), with an optional
 //! "by 3pm" or "before the review". A model confirms it only when the caller has one set up (`confirm`);
 //! with none, the first pass stands. What it finds is an agenda entry of kind `promise` from source
-//! [`SOURCE`] (id: the note's id, `#`, the item's index), to a person matched by the one matcher
+//! [`SOURCE`] (id: `<note id>#<line hash>#<occurrence>`), to a person matched by the one matcher
 //! (`people`, S5), due at the clock time or at the start of the linked event, and `inferred` until the
 //! person presses Right (S19; `inferred` is written once, when the promise is made, never again here).
-//! A line that is not a promise, or is ticked, makes none. The entry's id carries the line's words, so
-//! an edited line closes its old promise and makes a new one, with its own receipt; an entry whose line
-//! is gone is closed. Only the lines it keeps are stored.
+//! A line that is not a promise, or is ticked, makes none. The entry's id is the note's id, a hash of the
+//! line's words and an occurrence number for identical lines (never the item's place in the note), so
+//! ticking or deleting an item above it changes nothing about it: a dropped promise stays dropped and a
+//! confirmed one stays confirmed. An edited line closes its old promise and makes a new one, with its own
+//! receipt; an entry whose line is gone is closed. Only the lines it keeps are stored.
 //!
 //! **Who sees one.** Not an agent reader of `describe shell` (a count; `describe::redact_for_agent`),
 //! and not a mind: while a promise is `inferred` it is left out of `told`, the note every harness gets
@@ -169,12 +171,15 @@ pub fn gather_promises(
     let mut made = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for note in notes {
-        for (index, line) in note.items.iter().enumerate() {
+        let mut occurrences: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for line in &note.items {
             let Some(p) = parse(line) else { continue };
             if confirm.is_some_and(|ok| !ok(line)) {
                 continue;
             }
-            let source_id = format!("{}#{index}#{}", note.info.id, &fnv(line)[..8]);
+            let hash = fnv(line);
+            let n = occurrences.entry(hash.clone()).and_modify(|n| *n += 1).or_insert(1);
+            let source_id = format!("{}#{hash}#{n}", note.info.id);
             let (person, person_id, state) = match people.first_name(&p.name, now) {
                 Match::One(who) => (who.name().to_string(), Some(who.id.clone()), "matched"),
                 Match::Many(_) => (p.name.clone(), None, "ambiguous"),
