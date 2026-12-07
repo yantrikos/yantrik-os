@@ -41,7 +41,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
     surface
         .action(
             Action::new(
-                crate::control_receipts::MADE,
+                "record_made",
                 "Called by an app's own framework after a helper's call made something (its answer names an object and a take-back with the app's key): \
                  the shell writes the receipt. Only the installed program of an app that has a take-back is answered; which app is never an argument. \
                  It allows nothing, runs nothing and changes no setting.",
@@ -73,9 +73,6 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
         },
     )
 }
-
-/// The action an app's framework calls (`yantrik_ipc_transport::made::ACTION`).
-const MADE: &str = yantrik_ipc_transport::made::ACTION;
 
 /// Why this call may not have the shell write a receipt, or `None`: pure, so each way in is a test. The
 /// app must be the installed program of an app with a take-back (`app`); a call that carries an agent token
@@ -161,6 +158,11 @@ mod tests {
         assert!(refusal(None, false, false).is_some(), "a program that is not the installed app");
         assert!(refusal(Some("calendar"), true, false).is_some(), "an agent token");
         assert!(refusal(Some("calendar"), false, true).is_some(), "the mind account");
+    }
+
+    #[test]
+    fn the_action_is_the_one_the_apps_framework_calls() {
+        assert_eq!(yantrik_ipc_transport::made::ACTION, "record_made", "declared as a literal here, for the surface scans");
     }
 
     #[test]
