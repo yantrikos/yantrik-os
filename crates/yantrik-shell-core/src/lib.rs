@@ -10,5 +10,6 @@ pub mod framework;
 pub mod listing;
 pub mod office;
 pub mod screens;
+pub mod search;
 pub mod seats;
 pub mod service_manager;
