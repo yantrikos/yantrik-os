@@ -77,6 +77,16 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              ALTER TABLE agenda ADD COLUMN link_words TEXT;",
         )?;
     }
+    // How many other people an event has (the calendar's attendees): an event with someone else
+    // in it is worth preparing for without a note (`senses` fills it for calendar events).
+    let has_others: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('agenda') WHERE name = 'others'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has_others {
+        conn.execute_batch("ALTER TABLE agenda ADD COLUMN others INTEGER NOT NULL DEFAULT 0;")?;
+    }
     // Partial: it holds only the active agenda, so reading it costs the active agenda however
     // much closed history the table has.
     conn.execute_batch(
@@ -395,5 +405,12 @@ pub fn set_link(conn: &Connection, source: &str, source_id: &str, link: Option<(
          AND (link_event IS NOT ?3 OR open_items != ?4 OR link_words IS NOT ?5)",
     )?
     .execute(params![source, source_id, event, open, words])?;
+    Ok(())
+}
+
+/// How many other people the entry has (an event's attendees).
+pub fn set_others(conn: &Connection, source: &str, source_id: &str, others: usize) -> rusqlite::Result<()> {
+    conn.prepare_cached("UPDATE agenda SET others = ?3 WHERE source = ?1 AND source_id = ?2 AND others != ?3")?
+        .execute(params![source, source_id, others as i64])?;
     Ok(())
 }

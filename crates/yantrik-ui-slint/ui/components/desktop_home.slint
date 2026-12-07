@@ -155,7 +155,8 @@ export component DesktopHome inherits Rectangle {
                                 : recent-touch.has-hover ? Theme.label-on-wallpaper.with-alpha(0.28) : Theme.label-on-wallpaper.with-alpha(0.12);
                     animate background, border-color { duration: Theme.dur-fast; }
                     accessible-role: button;
-                    accessible-label: "Continue " + root.continue-title;
+                    // The words on the row, both, so `yos screen` reads what the person sees.
+                    accessible-label: "Continue " + root.continue-title + (root.continue-subtitle != "" ? " " + root.continue-subtitle : "");
                     accessible-action-default => { root.open-continue(); }
                     recent-focus := FocusScope {
                         key-pressed(e) => {
@@ -180,7 +181,8 @@ export component DesktopHome inherits Rectangle {
                         if root.continue-subtitle != "" : Text {
                             text: root.continue-subtitle;
                             font-size: Theme.fs-body; color: Theme.label-on-wallpaper.with-alpha(0.72);
-                            vertical-alignment: center; overflow: elide;
+                            // Already cut at a word by the shell (`recent.rs`): never an ellipsis glyph.
+                            vertical-alignment: center; overflow: clip;
                             max-width: root.ask-width / 3;
                             horizontal-stretch: 0;
                         }

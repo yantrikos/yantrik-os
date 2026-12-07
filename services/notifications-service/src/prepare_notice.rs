@@ -84,6 +84,7 @@ pub fn announce(store: &Store, ready: &Ready, now: DateTime<Local>) -> serde_jso
         "notice_id": notice_id(&ready.event_id),
         "family": "discovery",
         "title": format!("{}: {}", when(starts, now.date_naive()), ready.title),
+        "subject": ready.title,
         "body": format!("\u{201c}{}\u{201d} has {items}.", ready.note_title),
         "why": ready.why,
         "attention": "interrupt",
@@ -149,6 +150,7 @@ mod tests {
         assert!(card.0.contains("Record the 60 s demo video"), "{}", card.0);
         assert!(card.1.contains("Launch prep") && card.1.contains("4 open items"), "{}", card.1);
         let notice = card.2;
+        assert_eq!(notice.subject.as_deref(), Some("Record the 60 s demo video"), "the line says this, not the title's prefix");
         assert_eq!(notice.action.as_ref().map(|a| a.reference.as_str()), Some("Launch prep"));
         let ask = notice.ask.expect("the Lens button");
         assert_eq!(ask.kind, yantrik_ipc_contracts::notifications::notice::ActionKind::AskMind);

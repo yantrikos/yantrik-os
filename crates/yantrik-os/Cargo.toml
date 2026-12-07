@@ -10,6 +10,9 @@ tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+# The one helper that ends a child with the shell (#1540).
+yantrik-ipc-contracts = { workspace = true }
+
 # System monitoring (process list, CPU, memory, disk)
 sysinfo = { workspace = true }
 

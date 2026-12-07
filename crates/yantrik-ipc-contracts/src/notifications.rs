@@ -456,6 +456,7 @@ mod tests {
             evidence: vec!["task:41".into()],
             attention: Attention::Interrupt,
             useful_until: Some("2026-10-16T19:30:00Z".into()),
+            subject: None,
             supersedes: None,
             action: Some(NoticeAction { label: "Open note".into(), kind: ActionKind::OpenNote, reference: "n-7f3a".into() }),
             ask: None,

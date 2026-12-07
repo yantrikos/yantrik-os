@@ -39,6 +39,8 @@ impl Phase {
 /// What Mind View draws for the job.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
+    /// The item's agenda id (`calendar:<event>`): which card the job is for.
+    pub id: String,
     /// The item, as the agenda titled it.
     pub title: String,
     pub phase: Phase,
@@ -56,10 +58,10 @@ fn job() -> std::sync::MutexGuard<'static, Option<Snapshot>> {
 }
 
 /// A job starts: flags clear, steps empty.
-pub fn begin(title: &str) {
+pub fn begin(id: &str, title: &str) {
     PAUSE.store(false, Ordering::SeqCst);
     STOP.store(false, Ordering::SeqCst);
-    *job() = Some(Snapshot { title: title.to_string(), phase: Phase::Running, by_person: false, steps: Vec::new() });
+    *job() = Some(Snapshot { id: id.to_string(), title: title.to_string(), phase: Phase::Running, by_person: false, steps: Vec::new() });
 }
 
 /// The job is over (done, capped, stopped or gone).
@@ -142,7 +144,7 @@ mod tests {
         let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         request_stop();
         assert!(!stopped(), "no job: a Stop reaches nothing");
-        begin("Record the 60 s demo video");
+        begin("calendar:e1", "Record the 60 s demo video");
         for i in 0..15 {
             step(&format!("step {i}"));
         }
