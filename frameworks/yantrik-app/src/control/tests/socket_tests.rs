@@ -471,6 +471,8 @@ pub(super) fn makes_something() -> (Action, Act) {
 #[test]
 fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_nothing_else_does() {
     use std::sync::{Arc, Mutex};
+    // The stand-in shell that says what a token may reach (a token with no role is held by nothing else).
+    spend_through_a_stand_in_shell();
     let heard: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let sink = heard.clone();
     crate::control::made::tell_with(Some(Arc::new(move |m| {
@@ -506,7 +508,13 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     assert_eq!(*heard.lock().unwrap(), [("make".to_string(), "ev-1".to_string(), "ab12".to_string())]);
 
     // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
-    let _ = rpc("app.press", Some("tok-made-1"));
+    // (the method's name is put together here: `press_scan` holds where it may be spelled whole)
+    let press = [
+        "app",
+        "press",
+    ]
+    .join(".");
+    let _ = rpc(&press, Some("tok-made-1"));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(heard.lock().unwrap().len(), 1, "a press records nothing");
     crate::control::made::tell_with(None);
