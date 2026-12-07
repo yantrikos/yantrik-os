@@ -11795,6 +11795,7 @@ dependencies = [
  "tracing",
  "wayland-client",
  "wayland-protocols",
+ "yantrik-ipc-contracts",
  "zbus",
  "zeroize",
 ]
