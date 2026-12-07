@@ -148,9 +148,9 @@ DesktopEntry {
             app_id: "about".into(), icon_char: "\u{2139}".into(), ..Default::default()
         },
         DesktopEntry {
-            name: "Packages".into(), exec: "__builtin__".into(), icon: String::new(),
-            categories: "System;PackageManager;".into(), comment: "Install and manage packages".into(),
-            app_id: "packages".into(), icon_char: "P".into(), ..Default::default()
+            name: "Software".into(), exec: "__builtin__".into(), icon: String::new(),
+            categories: "System;PackageManager;".into(), comment: "Install, update and remove apps and packages".into(),
+            app_id: "packages".into(), icon_char: "S".into(), ..Default::default()
         },
 DesktopEntry {
             name: "Devices".into(), exec: "__builtin__".into(), icon: String::new(),
