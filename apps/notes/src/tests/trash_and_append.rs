@@ -97,24 +97,11 @@ fn editing_a_trashed_note_says_to_ask_the_person_before_restoring_it() {
 }
 
 #[test]
-fn a_made_note_names_its_object_and_only_the_shells_press_takes_it_back_to_the_trash() {
-    use yantrik_testing::Call;
+fn a_made_note_names_its_object_and_offers_no_take_back_until_notes_keeps_a_key() {
     let app = started();
     let made = note(&app, "Receipt", "x");
     let id = made["filename"].as_str().unwrap().to_string();
     assert_eq!(made["object"], json!({ "kind": "note", "id": id, "label": "Receipt" }));
-    assert_eq!(made["take_back"], json!({ "action": "take_back_note", "args": { "id": id } }));
-    // `app.act` refuses the action to every caller.
-    assert!(app.act("take_back_note", json!({ "id": id })).is_err());
-    assert!(app.model(|m| m.library.iter().any(|n| !n.trash)));
-    let press = |id: &str| {
-        let pending = app.act_as(Call::new("take_back_note", json!({ "id": id })).pressed().as_the_shell())?;
-        super::settle(&app);
-        pending.settle()
-    };
-    // A note that is not in the library is refused; the real one goes to the Trash.
-    assert!(press("note-nobody.md").is_err());
-    assert_eq!(press(&id).unwrap()["trashed"], "Receipt");
-    assert!(app.model(|m| m.library.iter().all(|n| n.trash)));
-    assert!(press(&id).is_err(), "a second press finds nothing in the library");
+    assert!(made.get("take_back").is_none(), "no unkeyed take-back that trashes any note by its name");
+    assert!(app.act("take_back_note", json!({ "id": id })).is_err(), "and no such action");
 }

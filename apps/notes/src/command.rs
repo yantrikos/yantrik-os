@@ -245,8 +245,6 @@ pub enum Act {
     Tags(String),
     Save,
     Trash,
-    /// The shell's press of a receipt's take-back: the note with this file name, to the Trash.
-    TakeBackNote { id: String },
     Restore,
     Copy,
     Reload,
@@ -281,7 +279,6 @@ impl Act {
                 | Act::Tags(_)
                 | Act::Save
                 | Act::Trash
-                | Act::TakeBackNote { .. }
                 | Act::Restore
                 | Act::Copy
                 | Act::Undo

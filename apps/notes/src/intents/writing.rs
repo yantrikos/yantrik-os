@@ -116,17 +116,4 @@ pub(super) fn table(table: &mut Intents<Notes>) {
         },
     );
 
-    add(
-        table,
-        // The shell's alone (`shell_only`): the take-back a receipt names for a `new_note` (#1545).
-        // Not published, refused by `app.act` to every caller, run only by `app.press`. It moves
-        // the one note it is given to the Trash, from which the library restores it.
-        act(
-            "take_back_note",
-            "Move the note with this exact file name to the Trash, as the receipt of its making kept it.",
-        )
-        .shell_only()
-        .arg(arg("id", "The note's file name, exactly as the receipt kept it.")),
-        |a| Ok(Act::TakeBackNote { id: needed(a, "take_back_note", "id", "The file name the receipt kept.")? }),
-    );
 }

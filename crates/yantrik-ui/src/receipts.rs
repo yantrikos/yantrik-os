@@ -10,14 +10,14 @@
 //! at every write, never through a link, never in the person's shared data folder
 //! (`audit_store`'s `private_dir` and `private_file`). Append-only: a later fact (the object an app
 //! reported, the time it was taken back) is a line of its own; reading folds the lines. When the file
-//! passes [`FILE_MAX`] it is renamed, whole, to `receipts-<unix>.jsonl` beside it, never deleted; a
-//! receipt in a renamed file can no longer be taken back.
+//! passes [`FILE_MAX`] it is renamed, whole, to `receipts-<unix>.jsonl` beside it (`-<n>` when that name is
+//! taken), never deleted. A renamed file is gzipped only once it is from before today, so every receipt of
+//! the day can still be taken back and counted; one from an earlier day can no longer be taken back.
 //!
 //! **What a helper cannot do here.** A receipt's take-back is never taken from a caller's word. It is
-//! derived by [`take_back_for`] from a table in this file (app, action, object kind) and compared
-//! with what the receipt holds when it is pressed, so a receipt is only ever pressed for the app that
-//! made it, with the one action that table names for what that action made, with the object's id as
-//! its only argument. The action each app answers to is `shell_only`: `app.act` refuses it to every
+//! derived by [`take_back_for`] from a table in this file (app, action, object kind) and the key the app
+//! made for the object, so a receipt is only ever pressed for the app that made it, with the one action
+//! that table names for what that action made, with the object's id and that key as its only arguments. The action each app answers to is `shell_only`: `app.act` refuses it to every
 //! caller, and only [`crate::wire::app_act::press_blocking`] sends it. The object an app reports
 //! (`object_reported`) is the reporter's claim, accepted once per receipt, only for an action in the
 //! table and only as a bounded id: the app still refuses what a helper did not make (Calendar) and
@@ -269,18 +269,35 @@ fn renamed(live: &Path) -> Vec<(u64, PathBuf)> {
     let mut files: Vec<(u64, PathBuf)> = Vec::new();
     for e in live.parent().map(std::fs::read_dir).and_then(Result::ok).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let at = name.strip_prefix("receipts-").and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse::<u64>().ok());
-        files.extend(at.map(|at| (at, e.path())));
+        files.extend(renamed_at(&name).map(|at| (at, e.path())));
     }
     files.sort();
     files
 }
 
+/// When a file named `receipts-<unix>.jsonl` (or `receipts-<unix>-<n>.jsonl`, for a second in the same
+/// second) was renamed; `None` for any other name, an archive (`.gz`) included.
+fn renamed_at(name: &str) -> Option<u64> {
+    name.strip_prefix("receipts-")?.strip_suffix(".jsonl")?.split('-').next()?.parse().ok()
+}
+
+/// Where a full `live` file goes: beside it, by the second, and by a counter when that name is taken.
+fn renamed_name(live: &Path, unix: u64) -> PathBuf {
+    let mut name = live.with_file_name(format!("receipts-{unix}.jsonl"));
+    let mut n = 0u32;
+    while name.symlink_metadata().is_ok() {
+        n += 1;
+        name = live.with_file_name(format!("receipts-{unix}-{n}.jsonl"));
+    }
+    name
+}
+
 /// Gzip the renamed files beyond the newest [`PLAIN_KEPT`] to `<name>.gz` beside them, and remove the plain
 /// copy once the archive is whole: nothing is lost, and the folder stops growing at full size.
-fn compress_old(live: &Path) {
+fn compress_old(live: &Path, today_start: u64) {
     use flate2::{write::GzEncoder, Compression};
-    let all = renamed(live);
+    // Never a file renamed today: a receipt in it can still be taken back, and the day's sentence reads it.
+    let all: Vec<(u64, PathBuf)> = renamed(live).into_iter().filter(|(at, _)| *at < today_start).collect();
     for (_, plain) in all.iter().take(all.len().saturating_sub(PLAIN_KEPT)) {
         let Ok(body) = std::fs::read(plain) else { continue };
         let archive = PathBuf::from(format!("{}.gz", plain.display()));
@@ -296,13 +313,28 @@ fn compress_old(live: &Path) {
     }
 }
 
+/// Local midnight today, as unix seconds.
+fn day_start() -> u64 {
+    use chrono::{Local, TimeZone};
+    let now = Local::now();
+    Local.from_local_datetime(&now.date_naive().and_hms_opt(0, 0, 0).unwrap_or_default()).earliest().map_or(0, |t| t.timestamp().max(0) as u64)
+}
+
+/// One line added to a file that is already there, whatever its name: no rotation. For a fact about a
+/// receipt that sits in a renamed file.
+fn append_in_place(path: &Path, line: &Value) -> std::io::Result<()> {
+    let mut file = private_file(path, true)?;
+    writeln!(file, "{line}")?;
+    file.sync_all()
+}
+
 fn append(path: &Path, line: &Value) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         private_dir(dir)?;
     }
     if std::fs::metadata(path).is_ok_and(|m| m.len() > FILE_MAX) {
-        std::fs::rename(path, path.with_file_name(format!("receipts-{}.jsonl", crate::mind_mode::unix_now())))?;
-        compress_old(path);
+        std::fs::rename(path, renamed_name(path, crate::mind_mode::unix_now()))?;
+        compress_old(path, day_start());
     }
     let mut file = private_file(path, true)?;
     writeln!(file, "{line}")?;
@@ -435,16 +467,7 @@ pub fn since(since: u64) -> Vec<Receipt> {
 /// The live file's receipts from `since`, and those of any file renamed whole (`receipts-<unix>.jsonl`)
 /// at or after it, which may hold some of the same day.
 fn since_at(file: &Path, since: u64) -> Vec<Receipt> {
-    let mut files: Vec<(u64, PathBuf)> = Vec::new();
-    if let Some(dir) = file.parent() {
-        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let at = name.strip_prefix("receipts-").and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse::<u64>().ok());
-            files.extend(at.filter(|at| *at >= since).map(|at| (at, e.path())));
-        }
-    }
-    files.sort();
-    let mut all: Vec<Receipt> = files.iter().flat_map(|(_, p)| fold(p)).collect();
+    let mut all: Vec<Receipt> = renamed(file).iter().filter(|(at, _)| *at >= since).flat_map(|(_, p)| fold(p)).collect();
     all.extend(fold(file));
     all.retain(|r| r.unix >= since);
     all
@@ -460,9 +483,11 @@ pub fn take_back(id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>) -
 }
 
 fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>) -> Result<String, String> {
-    let (receipt, tb, confirms) = {
+    let (receipt, tb, confirms, kept_in) = {
         let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let receipt = fold(file).into_iter().find(|r| !id.is_empty() && r.id == id).ok_or("There is no receipt with that id.")?;
+        // In the live file, or in a file renamed since today began (the day's receipts are all takeable back).
+        let files: Vec<PathBuf> = std::iter::once(file.to_path_buf()).chain(renamed(file).into_iter().rev().filter(|(at, _)| *at >= day_start()).map(|(_, p)| p)).collect();
+        let (receipt, kept_in) = files.iter().find_map(|f| Some((fold(f).into_iter().find(|r| !id.is_empty() && r.id == id)?, f.clone()))).ok_or("There is no receipt with that id.")?;
         match receipt.state {
             State::TakenBack => return Err("That has been taken back already.".into()),
             State::Sent => return Err("That has left this machine and cannot be taken back.".into()),
@@ -475,7 +500,7 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
             return Err("That is being taken back now.".into());
         }
         pressing.push(id.to_string());
-        (receipt, named, confirms)
+        (receipt, named, confirms, kept_in)
     };
     let reply = press(&tb);
     let result = match reply {
@@ -484,7 +509,7 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
             let line = json!({ "kind": "taken_back", "id": receipt.id, "unix": crate::mind_mode::unix_now() });
             // The words are the app's own reply (the real title), never the label a reporter gave.
             let what = clean(v[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
-            append(file, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
+            append_in_place(&kept_in, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
         }
         Ok(_) => Err(format!("{} did not confirm it, so the receipt stays as it was.", tb.app())),
         Err(why) => Err(why),

@@ -289,7 +289,7 @@ fn old_renamed_files_are_gzipped_and_nothing_is_lost() {
     for at in 1..=(PLAIN_KEPT as u64 + 2) {
         std::fs::write(f.with_file_name(format!("receipts-{at}.jsonl")), format!("line {at}\n")).unwrap();
     }
-    compress_old(&f);
+    compress_old(&f, u64::MAX);
     assert_eq!(renamed(&f).len(), PLAIN_KEPT);
     let mut text = String::new();
     flate2::read::GzDecoder::new(std::fs::File::open(f.with_file_name("receipts-1.jsonl.gz")).unwrap()).read_to_string(&mut text).unwrap();
@@ -303,4 +303,47 @@ fn an_unchanged_file_is_answered_from_what_was_read_and_a_new_line_is_seen() {
     assert_eq!(since(0).len(), before);
     write(draft("calendar", "add_event", None)).unwrap();
     assert_eq!(since(0).len(), before + 1);
+}
+
+#[test]
+fn two_renames_in_one_second_do_not_overwrite_each_other() {
+    let f = file("twice");
+    let dir = f.parent().unwrap().to_path_buf();
+    write_at(&f, draft("calendar", "add_event", None)).unwrap();
+    let now = crate::mind_mode::unix_now();
+    for _ in 0..2 {
+        std::fs::rename(&f, renamed_name(&f, now)).unwrap();
+        write_at(&f, draft("calendar", "add_event", None)).unwrap();
+    }
+    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.contains(&format!("receipts-{now}.jsonl")) && names.contains(&format!("receipts-{now}-1.jsonl")), "{names:?}");
+    assert_eq!(renamed(&f).len(), 2, "both are found, and a counter is not mistaken for another day");
+    assert_eq!(since_at(&f, 0).len(), 3);
+}
+
+#[test]
+fn a_receipt_from_today_can_be_taken_back_after_the_file_was_renamed() {
+    let f = file("afterrotate");
+    let id = made(&f, "sha1");
+    std::fs::rename(&f, renamed_name(&f, crate::mind_mode::unix_now())).unwrap();
+    write_at(&f, draft("calendar", "add_event", None)).unwrap();
+    assert!(take_back_at(&f, &id, &confirms(json!({ "deleted": "Review" }))).is_ok());
+    let r = since_at(&f, 0).into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(r.state, State::TakenBack, "marked in the file it sits in, and read back from there");
+    assert!(take_back_at(&f, &id, &confirms(json!({ "deleted": "Review" }))).unwrap_err().contains("already"));
+}
+
+#[test]
+fn a_file_renamed_today_is_never_gzipped_and_an_older_one_is() {
+    let f = file("gzip");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let now = crate::mind_mode::unix_now();
+    for n in 0..(PLAIN_KEPT as u64 + 3) {
+        std::fs::write(f.with_file_name(format!("receipts-{}.jsonl", 1_000 + n)), "{}\n").unwrap();
+    }
+    let today = f.with_file_name(format!("receipts-{now}.jsonl"));
+    std::fs::write(&today, "{}\n").unwrap();
+    compress_old(&f, now - 10);
+    assert!(today.exists(), "today's stays plain");
+    assert!(f.with_file_name("receipts-1000.jsonl.gz").exists() && !f.with_file_name("receipts-1000.jsonl").exists());
 }

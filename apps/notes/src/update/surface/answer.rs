@@ -21,7 +21,6 @@ pub(super) fn answer(m: &Model, expect: Expect, landed: bool, kept: Option<Strin
             let mut answer = note()?;
             let (id, title) = (answer["filename"].clone(), answer["title"].clone());
             answer["object"] = json!({ "kind": "note", "id": id, "label": title });
-            answer["take_back"] = json!({ "action": "take_back_note", "args": { "id": id } });
             Ok(answer)
         }
         Expect::Saved => {
