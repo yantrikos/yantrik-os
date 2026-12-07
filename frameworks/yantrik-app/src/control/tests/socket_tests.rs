@@ -446,3 +446,68 @@ fn a_grant_is_seen_for_its_own_call_only() {
     }
     assert!(!call_was_granted(), "and the grant goes with its call");
 }
+
+// ── What a helper made, told to the shell on the final reply (#1545) ──
+
+/// `make`: an action that settles explicitly, like Calendar's `add_event`. Its handler hands the answer to
+/// [`answer_later`] and returns at once; the answer, with an `object` and a keyed `take_back`, exists only when
+/// the work has run.
+pub(super) fn makes_something() -> (Action, Act) {
+    (
+        Action::new("make", "Make a thing and answer with it, once the work has run").risk("safe"),
+        Box::new(|_| {
+            let work = || Ok(serde_json::json!({
+                "made": "x",
+                "object": { "kind": "event", "id": "ev-1", "label": "x" },
+                "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": "ab12" } },
+            }));
+            answer_later(work).map(|()| serde_json::json!(null)).or_else(|work| work())
+        }),
+    )
+}
+
+/// The shell, stood in for: every call it is told, with the final answer's object and key.
+#[cfg(unix)]
+#[test]
+fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_nothing_else_does() {
+    use std::sync::{Arc, Mutex};
+    let heard: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let sink = heard.clone();
+    crate::control::made::tell_with(Some(Arc::new(move |m| {
+        sink.lock().unwrap().push((m.action.to_string(), m.object["id"].as_str().unwrap_or_default().to_string(), m.key.to_string()));
+        Ok(())
+    })));
+    let rpc = |method: &str, token: Option<&str>| {
+        let mut params = serde_json::json!({ "action": "make", "args": {} });
+        if let Some(token) = token {
+            params["agent_token"] = token.into();
+        }
+        call(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string())
+    };
+    let waited = |n: usize| {
+        for _ in 0..200 {
+            if heard.lock().unwrap().len() >= n {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    // The person's own call (no token) tells the shell nothing.
+    let reply = rpc("app.act", None);
+    assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(heard.lock().unwrap().is_empty(), "the person's own call");
+
+    // An agent's call tells it once, with the final answer's object and key, not the placeholder.
+    let reply = rpc("app.act", Some("tok-made-1"));
+    assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
+    waited(1);
+    assert_eq!(*heard.lock().unwrap(), [("make".to_string(), "ev-1".to_string(), "ab12".to_string())]);
+
+    // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
+    let _ = rpc("app.press", Some("tok-made-1"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(heard.lock().unwrap().len(), 1, "a press records nothing");
+    crate::control::made::tell_with(None);
+}
