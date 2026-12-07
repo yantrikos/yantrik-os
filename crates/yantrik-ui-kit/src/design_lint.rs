@@ -199,7 +199,6 @@ fn current() -> BTreeMap<(String, String), usize> {
             .to_string_lossy()
             .replace('\\', "/");
         let raw = std::fs::read_to_string(&f).unwrap_or_default();
-        let code = strip(&raw);
         for (rule, n) in file_counts(&rel, &raw) {
             out.insert((rule.to_string(), rel.clone()), n);
         }
