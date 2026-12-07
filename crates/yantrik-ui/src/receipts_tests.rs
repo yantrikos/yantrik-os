@@ -344,3 +344,22 @@ fn a_file_renamed_today_is_never_gzipped_and_an_older_one_is() {
     assert!(today.exists(), "today's stays plain");
     assert!(f.with_file_name("receipts-1000.jsonl.gz").exists() && !f.with_file_name("receipts-1000.jsonl").exists());
 }
+
+#[test]
+fn the_confirmation_is_read_from_the_apps_answer_inside_a_calls_reply() {
+    // What a press returns: the call's reply, with the action's answer under `result` beside the app's view.
+    let f = file("envelope");
+    let id = made(&f, "sha1");
+    let said = take_back_at(&f, &id, &|_: &TakeBack| Ok(json!({ "result": { "deleted": "Receipt check", "id": "ev-1" }, "view": { "summary": "Calendar" } }))).unwrap();
+    assert_eq!(said, "Taken back: Receipt check.");
+    assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().state, State::TakenBack);
+}
+
+#[test]
+fn an_answer_with_no_word_that_it_was_done_is_not_called_a_failure_of_the_app() {
+    let f = file("ambiguous");
+    let id = made(&f, "sha1");
+    let why = take_back_at(&f, &id, &|_: &TakeBack| Ok(json!({ "result": null, "view": {} }))).unwrap_err();
+    assert!(why.contains("Check whether it is still there") && !why.contains("did not confirm"), "{why}");
+    assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().state, State::Done, "and it can be tried again");
+}

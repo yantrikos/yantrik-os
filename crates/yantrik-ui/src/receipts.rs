@@ -487,6 +487,12 @@ fn since_at(file: &Path, since: u64) -> Vec<Receipt> {
     all
 }
 
+/// The action's own answer in what a press returns: the call's `result` carries it under its own `result`
+/// (the app's reply beside its view), and a stand-in or a direct call may hand it bare.
+fn answer_of(reply: &Value) -> &Value {
+    reply.get("result").filter(|r| r.is_object()).unwrap_or(reply)
+}
+
 /// Press the take-back recorded for receipt `id`. `press` sends the app its action (it is
 /// `wire::app_act::press_blocking`). Refused, with nothing pressed, when the id is not a receipt of
 /// ours, when it is not `done`, when it has no take-back, when the take-back is not the one the table
@@ -517,16 +523,17 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
         (receipt, named, confirms, kept_in)
     };
     let reply = press(&tb);
-    let result = match reply {
-        Ok(v) if !v[confirms].is_null() => {
+    let result = match reply.as_ref().map(answer_of) {
+        Ok(a) if !a[confirms].is_null() => {
             let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
             let line = json!({ "kind": "taken_back", "id": receipt.id, "unix": crate::mind_mode::unix_now() });
             // The words are the app's own reply (the real title), never a label from anywhere else.
-            let what = clean(v[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
+            let what = clean(a[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
             append_in_place(&kept_in, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
         }
-        Ok(_) => Err(format!("{} did not confirm it, so the receipt stays as it was.", tb.app())),
-        Err(why) => Err(why),
+        // The app answered, with no word that it was done: not known either way, and said so.
+        Ok(_) => Err(format!("{} answered, but not that it was taken back. Check whether it is still there; the receipt stays as it was.", tb.app())),
+        Err(why) => Err(why.clone()),
     };
     PRESSING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != id);
     result
