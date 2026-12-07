@@ -124,3 +124,5 @@ pub use voice::{VoiceProfile, VoiceTurnResult};
 
 /// The brain's agenda, for the shell (the shell reaches the brain through the companion: `agenda_tick`, #1416).
 pub use yantrik_brain::agenda;
+/// The one people matcher (Hold Y S5).
+pub use yantrik_brain::people;

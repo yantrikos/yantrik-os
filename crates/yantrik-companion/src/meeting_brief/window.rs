@@ -50,6 +50,12 @@ pub struct Person {
     pub email: String,
 }
 
+/// The invitation's people as the one matcher's table (`yantrik_brain::people`), all seen now: what
+/// every section reads its search terms from, so a first name two of them share is not searched.
+pub fn table(people: &[Person]) -> yantrik_brain::people::People {
+    yantrik_brain::people::People::of_invitation(people.iter().map(|p| (p.name.as_str(), p.email.as_str())), 0.0)
+}
+
 /// An event that is due a brief, with what the brief is made from.
 #[derive(Debug, Clone)]
 pub struct Meeting {

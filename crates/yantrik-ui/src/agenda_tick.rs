@@ -38,6 +38,7 @@ pub fn for_describe() -> Value {
         let (at, n) = *TICKS.lock().unwrap_or_else(|e| e.into_inner());
         o.insert("last_tick".into(), json!(at));
         o.insert("ticks".into(), json!(n));
+        o.insert("people".into(), json!(*PEOPLE.lock().unwrap_or_else(|e| e.into_inner())));
         o.insert("prepared".into(), crate::prepare_work::for_describe()); // "Prepare for me" (#1416)
     }
     v
@@ -67,8 +68,17 @@ pub fn tick(conn: &Connection) {
     let now = Local::now().timestamp() as f64;
     let switches = Switches { private, enabled };
     let notes = notes_dir();
-    match agenda::tick(conn, now, switches, read_calendar, Some(notes.as_path())) {
+    let seen = std::cell::RefCell::new(None);
+    let read = || {
+        let events = read_calendar();
+        *seen.borrow_mut() = events.clone();
+        events
+    };
+    match agenda::tick(conn, now, switches, read, Some(notes.as_path())) {
         Ok(Some(_)) => {
+            // The people table: calendar attendees and the mail's correspondents, one matcher (`people`).
+            let events = seen.take().unwrap_or_default();
+            publish_people(&people_now(conn, &events, now));
             // The first anticipate rule: an event soon with a note about it (`prepare_moment`).
             crate::prepare_moment::run(conn, now, switches);
             match agenda::describe(conn, now) {
@@ -84,6 +94,29 @@ pub fn tick(conn: &Connection) {
         }
         Err(e) => tracing::warn!(error = %e, "agenda tick failed"),
     }
+}
+
+/// How many people the table holds, for `describe shell` (`agenda.people`): a count, never a name.
+static PEOPLE: Mutex<usize> = Mutex::new(0);
+
+fn publish_people(p: &yantrik_companion::people::People) {
+    *PEOPLE.lock().unwrap_or_else(|e| e.into_inner()) = p.len();
+}
+
+/// The people the machine has seen: the attendees of the week's events and whoever wrote in the last
+/// 90 days. Built each pass and kept nowhere.
+pub(crate) fn people_now(conn: &Connection, events: &[CalEvent], now: f64) -> yantrik_companion::people::People {
+    use yantrik_companion::people::{People, RECENT_DAYS};
+    let mut table = People::new();
+    for e in events {
+        for (name, address) in &e.attendees {
+            table.see(name, address, now);
+        }
+    }
+    for (name, address, at) in yantrik_companion::email::db::correspondents_since(conn, now - RECENT_DAYS * 86_400.0, 500) {
+        table.see(&name, &address, at);
+    }
+    table
 }
 
 /// The next seven days from the calendar service, or `None` when it could not be read.
@@ -143,7 +176,7 @@ fn read_calendar_now() -> Option<Vec<CalEvent>> {
     Some(
         events
             .into_iter()
-            .filter_map(|e| Some(CalEvent { id: e.id, title: e.title, start: start_secs(&e.start)?, others: e.attendees.len() }))
+            .filter_map(|e| Some(CalEvent { id: e.id, title: e.title, start: start_secs(&e.start)?, others: e.attendees.len(), attendees: e.attendees.iter().map(|a| (a.name.clone(), a.email.clone())).collect() }))
             .collect(),
     )
 }
