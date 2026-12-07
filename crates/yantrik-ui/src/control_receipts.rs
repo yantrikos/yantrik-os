@@ -46,7 +46,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                  the shell writes the receipt. Only the installed program of an app that has a take-back is answered; which app is never an argument. \
                  It allows nothing, runs nothing and changes no setting.",
             )
-            .risk("safe")
+            .risk("standard")
             .arg(Param::text("action").describe("The action that made it"))
             .arg(Param::text("object_json").describe("The answer's `object`: {kind, id, label}, as JSON text"))
             .arg(Param::text("key").describe("The key the app made for the take-back"))
