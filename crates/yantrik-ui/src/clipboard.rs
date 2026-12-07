@@ -207,12 +207,15 @@ fn decode_line(line: &str) -> Option<String> {
 fn spawn_watch() -> std::io::Result<(std::process::Child, std::sync::mpsc::Receiver<String>)> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
-    let mut child = Command::new("wl-paste")
+    let mut command = Command::new("wl-paste");
+    command
         .args(["--type", "text", "--watch", "sh", "-c", "base64 -w0; echo"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    // The watcher thread lives as long as the shell; its wl-paste must not outlive it (#1540).
+    yantrik_ipc_contracts::child_lifetime::die_with_parent(&mut command);
+    let mut child = command.spawn()?;
     let out = child.stdout.take().expect("piped stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
