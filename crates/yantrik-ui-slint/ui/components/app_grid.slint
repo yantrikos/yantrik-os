@@ -24,6 +24,16 @@ import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { DockButton } from "grounded_dock.slint";
 
+// What the launcher says when nothing matches: it offers to ask the assistant the typed words.
+// `name` is the assistant's, set wherever that is (wire/launcher.rs `set_assistant_name`), and
+// `ask` sends the words as a message. `apps-first` says the best app beats the best running
+// window, so Enter starts on the first app rather than the first window.
+export global LauncherAsk {
+    in property <string> name: "Yantrik";
+    in property <bool> apps-first: false;
+    callback ask(string);
+}
+
 // One power button in the launcher's footer; the footer names it on hover.
 component PowerButton inherits TouchArea {
     in property <string> icon;
@@ -197,14 +207,21 @@ export component AppGrid inherits Rectangle {
     property <length> apps-top: root.run-h;
     property <length> content-h: root.apps-top + root.head-h + ceil(root.apps.length / root.columns) * (root.cell-h + root.cell-gap) + 8px;
     property <int> selected-index: 0;
+    property <bool> apps-first-now: LauncherAsk.apps-first;
     // The panel is a fixed frame; the list is what is left of it under the search row and over the footer.
     property <length> panel-h: min(root.height - 80px, 640px);
     property <length> list-h: root.panel-h - 60px - 36px;
     property <length> scroll-y: 0px;
 
-    changed apps => { root.selected-index = 0; root.scroll-y = 0px; }
+    // Enter opens what is selected, and the best match across both sections starts selected.
+    function start-selection() {
+        root.selected-index = LauncherAsk.apps-first && root.apps.length > 0 ? root.run-count : 0;
+        root.scroll-y = 0px;
+    }
+    changed apps => { root.start-selection(); }
+    changed apps-first-now => { root.start-selection(); }
     changed running => { root.selected-index = min(root.selected-index, max(0, root.total - 1)); }
-    changed is-open => { if root.is-open { root.selected-index = 0; root.scroll-y = 0px; } }
+    changed is-open => { if root.is-open { root.start-selection(); } }
     changed selected-index => { root.reveal(); }
 
     // The top of the selected tile, in the scrolled content.
@@ -232,6 +249,13 @@ export component AppGrid inherits Rectangle {
         } else {
             root.launch-app(root.apps[root.selected-index - root.run-count].app-id);
         }
+        root.is-open = false;
+        root.close();
+    }
+
+    // Nothing matches: the typed words go to the assistant, as if typed into the ask field.
+    function ask-instead(words: string) {
+        LauncherAsk.ask(words);
         root.is-open = false;
         root.close();
     }
@@ -295,6 +319,7 @@ export component AppGrid inherits Rectangle {
                     if (event.text == Key.UpArrow) { root.step-up(); return accept; }
                     if (event.text == "\n") { root.open-selected(); return accept; }
                 }
+                if (event.text == "\n" && root.total == 0 && search-input.text != "") { root.ask-instead(search-input.text); return accept; }
                 reject
             }
 
@@ -326,7 +351,7 @@ export component AppGrid inherits Rectangle {
                         font-size: Theme.fs-body;
                         color: Theme.text-primary;
                         horizontal-stretch: 1;
-                        edited => { root.selected-index = 0; root.search-changed(self.text); }
+                        edited => { root.search-changed(self.text); root.start-selection(); }
                     }
                     Rectangle {
                         width: esc.preferred-width + 12px;
@@ -420,13 +445,40 @@ export component AppGrid inherits Rectangle {
                         toggle-pin => { root.toggle-pin(app.app-id); }
                     }
 
-                    if root.total == 0 : Text {
+                    if root.total == 0 : VerticalLayout {
                         y: root.head-h + 30px;
                         width: 100%;
-                        text: "No app or window matches. Try another word.";
-                        color: Theme.text-secondary;
-                        font-size: Theme.fs-body;
-                        horizontal-alignment: center;
+                        spacing: Theme.sp-3;
+                        alignment: start;
+                        Text {
+                            text: "No app or window matches.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-body;
+                            horizontal-alignment: center;
+                        }
+                        if search-input.text != "" : HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 36px;
+                                width: min(root.grid-w, ask-label.preferred-width + 32px);
+                                background: Theme.bg-card;
+                                border-radius: Theme.r-lg;
+                                border-width: 1px;
+                                border-color: ask-touch.has-hover ? Theme.accent : Theme.border-card;
+                                accessible-role: button;
+                                accessible-label: ask-label.text;
+                                accessible-action-default => { root.ask-instead(search-input.text); }
+                                ask-label := Text {
+                                    text: "Ask " + (LauncherAsk.name) + " about \u{201C}" + search-input.text + "\u{201D}";
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-body;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                ask-touch := TouchArea { mouse-cursor: pointer; clicked => { root.ask-instead(search-input.text); } }
+                            }
+                        }
                     }
                 }
             }

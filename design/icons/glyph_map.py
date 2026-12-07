@@ -49,6 +49,7 @@ GLYPHS = {
     "bond": "heart",
     "personality": "smiley",
     "skills": "lightning",
+    "problems": "warning",
     "permissions": "shield-check",
     # Ours, not Phosphor's (glyphs/README.md): every Phosphor gear has round, shallow teeth that
     # merge into a flower at 32px.
