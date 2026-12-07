@@ -29,11 +29,23 @@ impl Own {
     /// counts even beside an address, because with no email account set up the person's entry on
     /// their own invitation has an address this machine has never heard of.
     fn is_me(&self, a: &Attendee) -> bool {
-        let email = a.email.trim().to_lowercase();
+        self.is_person(&a.name, &a.email)
+    }
+
+    /// Whether `name` at `email` is the person: the one identity, for the brief and for the people table.
+    pub fn is_person(&self, name: &str, email: &str) -> bool {
+        let email = email.trim().to_lowercase();
         if !email.is_empty() && self.addresses.contains(&email) {
             return true;
         }
-        !self.name.is_empty() && a.name.trim().to_lowercase() == self.name
+        !self.name.is_empty() && name.trim().to_lowercase() == self.name
+    }
+
+    /// Adds someone seen to the people table, unless they are the person: the table is of other people.
+    pub fn see_other(&self, table: &mut yantrik_brain::people::People, name: &str, email: &str, at: f64) {
+        if !self.is_person(name, email) {
+            table.see(name, email, at);
+        }
     }
 
     /// Whether `address` is one of the person's own.

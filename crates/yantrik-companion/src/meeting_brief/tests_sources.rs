@@ -453,3 +453,19 @@ fn a_walk_past_its_deadline_stops_where_it_is() {
     assert_eq!(all.entries, 200);
     let _ = std::fs::remove_dir_all(h);
 }
+
+#[test]
+fn the_person_on_their_own_invitation_is_not_in_the_people_table() {
+    use yantrik_brain::people::{Match, People};
+    let me = super::window::Own::new(["priya.s@home.test".to_string()], "Priya S");
+    let seen = [("Priya S", "ps@work.test"), ("Priya S", "priya.s@home.test"), ("Priya Rao", "priya@example.test")];
+    let mut table = People::new();
+    for (name, email) in seen {
+        me.see_other(&mut table, name, email, 1000.0);
+    }
+    assert_eq!(table.len(), 1, "the person is not a row, by name or by address");
+    match table.first_name("Priya", 1000.0) {
+        Match::One(p) => assert_eq!(p.address(), Some("priya@example.test"), "so 'Priya' is the contact, not the person"),
+        other => panic!("{other:?}"),
+    }
+}

@@ -800,8 +800,7 @@ pub fn publish(
                     let q = crate::wire::agents::questions_for_describe();
                     if agent_reading { without_fields(q, &["prompt", "options"]) } else { q }
                 })
-                // What went wrong on this machine, newest first: the local records a person
-                // or a mind can choose to send with `report_problem`. Reading them sends nothing.
+                // What went wrong on this machine, newest first: records a person or a mind may send with `report_problem`; reading them sends nothing.
                 .with("problems", crate::wire::problem_report::for_describe())
                 // Every agent, one conversation with one mind: its state, what it has run and
                 // what it is waiting on, with the counts the Agents screen's tabs show.

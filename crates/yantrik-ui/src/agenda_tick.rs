@@ -37,19 +37,19 @@ pub fn for_describe() -> Value {
 }
 
 /// As [`for_describe`], for a reader that may be an agent: the promises read from notes carry the person's
-/// own lines and the names of people, so an agent reads only how many there are.
+/// own lines and the names of people, so an agent reads only how many there are (`agenda::redact_for_agent`,
+/// tested over a real `describe` in the brain crate), and the top entries lose a promise's title and reason.
 pub fn for_describe_to(agent_reading: bool) -> Value {
     let mut v = SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| json!({ "state": "not run yet" }));
     if let Some(o) = v.as_object_mut() {
         let (at, n) = *TICKS.lock().unwrap_or_else(|e| e.into_inner());
         o.insert("last_tick".into(), json!(at));
         o.insert("ticks".into(), json!(n));
-        if agent_reading {
-            let n = o.get("promises").and_then(Value::as_array).map_or(0, Vec::len);
-            o.insert("promises".into(), json!({ "count": n }));
-        }
         o.insert("people".into(), json!(*PEOPLE.lock().unwrap_or_else(|e| e.into_inner())));
         o.insert("prepared".into(), crate::prepare_work::for_describe()); // "Prepare for me" (#1416)
+    }
+    if agent_reading {
+        agenda::redact_for_agent(&mut v);
     }
     v
 }
@@ -61,7 +61,7 @@ pub fn tick_all(companion: &yantrik_companion::CompanionService) {
         let mut t = TICKS.lock().unwrap_or_else(|e| e.into_inner());
         *t = (Local::now().timestamp() as f64, t.1 + 1);
     }
-    tick(&companion.db.conn());
+    tick(&companion.db.conn(), &companion.config.user_name);
     crate::prepare_work::tick(companion);
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn brain_on() -> bool {
 }
 
 /// One pass. Never panics and never blocks the Think arm on anything but the calendar call.
-pub fn tick(conn: &Connection) {
+pub fn tick(conn: &Connection, user_name: &str) {
     let private = crate::private_mode::is_on();
     let enabled = brain_on();
     let now = Local::now().timestamp() as f64;
@@ -88,7 +88,7 @@ pub fn tick(conn: &Connection) {
         Ok(Some(_)) => {
             // The people table: calendar attendees and the mail's correspondents, one matcher (`people`).
             let events = seen.take().unwrap_or_default();
-            let people = people_now(conn, &events, now);
+            let people = people_now(conn, &events, now, user_name);
             publish_people(&people);
             note_promises(conn, now, &events, &people, &notes);
             // The first anticipate rule: an event soon with a note about it (`prepare_moment`).
@@ -117,16 +117,18 @@ fn publish_people(p: &yantrik_companion::people::People) {
 
 /// The people the machine has seen: the attendees of the week's events and whoever wrote in the last
 /// 90 days. Built each pass and kept nowhere.
-pub(crate) fn people_now(conn: &Connection, events: &[CalEvent], now: f64) -> yantrik_companion::people::People {
+/// The person is not in it, by the identity the meeting brief uses (`meeting_brief::local::own`).
+pub(crate) fn people_now(conn: &Connection, events: &[CalEvent], now: f64, user_name: &str) -> yantrik_companion::people::People {
     use yantrik_companion::people::{People, RECENT_DAYS};
+    let own = yantrik_companion::meeting_brief::local::own(conn, user_name);
     let mut table = People::new();
     for e in events {
         for (name, address) in &e.attendees {
-            table.see(name, address, now);
+            own.see_other(&mut table, name, address, now);
         }
     }
     for (name, address, at) in yantrik_companion::email::db::correspondents_since(conn, now - RECENT_DAYS * 86_400.0, 500) {
-        table.see(&name, &address, at);
+        own.see_other(&mut table, &name, &address, at);
     }
     table
 }
@@ -251,7 +253,8 @@ mod tests {
 
     #[test]
     fn an_agent_reads_how_many_promises_and_not_whose_or_what() {
-        publish(json!({ "count": 1, "promises": [{ "title": "send Priya the pump quote", "to": "Priya Rao" }] }));
+        publish(json!({ "count": 1, "promises": [{ "title": "send Priya the pump quote", "to": "Priya Rao" }],
+            "top": [{ "kind": "promise", "source": "note_promise", "title": "send Priya the pump quote", "reason": "To Priya Rao." }] }));
         let person = for_describe_to(false).to_string();
         assert!(person.contains("Priya Rao"), "the person reads it whole: {person}");
         let agent = for_describe_to(true);

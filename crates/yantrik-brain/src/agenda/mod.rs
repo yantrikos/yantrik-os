@@ -47,7 +47,7 @@ mod tests_store;
 #[cfg(test)]
 mod tests_told;
 
-pub use describe::describe;
+pub use describe::{describe, redact_for_agent};
 pub use gather::{gather, GatherReport, SourceReport};
 pub use salience::{ranked, salience, Salience, UrgencyFn};
 pub use store::{migrate, Entry, NewEntry};

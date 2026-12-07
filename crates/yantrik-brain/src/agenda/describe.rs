@@ -42,6 +42,7 @@ pub fn describe(conn: &Connection, now: f64) -> rusqlite::Result<Value> {
                 s.terms.iter().map(|(n, v)| ((*n).to_string(), json!(v))).collect();
             let mut o = Map::new();
             o.insert("kind".into(), json!(e.kind.as_str()));
+            o.insert("source".into(), json!(e.source));
             o.insert("state".into(), json!(e.state.as_str()));
             o.insert("next_step".into(), json!(e.next_step.as_str()));
             o.insert("score".into(), json!(s.total));
@@ -106,4 +107,21 @@ fn promises(conn: &Connection, now: f64) -> Vec<Value> {
             Value::Object(o)
         })
         .collect()
+}
+
+/// What an agent reader of `describe shell` gets of an agenda `describe` made: the promises read from notes
+/// are the person's own lines and the names of people, so it reads how many there are, and a top entry that
+/// is one keeps its kind, score and time but loses its title and its reason.
+pub fn redact_for_agent(v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    let n = o.get("promises").and_then(Value::as_array).map_or(0, Vec::len);
+    o.insert("promises".into(), json!({ "count": n }));
+    for e in o.get_mut("top").and_then(Value::as_array_mut).into_iter().flatten() {
+        if e["source"] == super::promise_from_note::SOURCE {
+            if let Some(e) = e.as_object_mut() {
+                e.remove("title");
+                e.insert("reason".into(), json!("A promise read from a note."));
+            }
+        }
+    }
 }

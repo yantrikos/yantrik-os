@@ -264,6 +264,11 @@ fn renamed(live: &Path) -> Vec<(u64, PathBuf)> {
     files
 }
 
+/// The live file and the files renamed from it since today began: every file a receipt of the day can be in.
+fn day_files(file: &Path) -> Vec<PathBuf> {
+    std::iter::once(file.to_path_buf()).chain(renamed(file).into_iter().rev().filter(|(at, _)| *at >= day_start()).map(|(_, p)| p)).collect()
+}
+
 /// When a file named `receipts-<unix>.jsonl` (or `receipts-<unix>-<n>.jsonl`, for a second in the same
 /// second) was renamed; `None` for any other name, an archive (`.gz`) included.
 fn renamed_at(name: &str) -> Option<u64> {
@@ -472,7 +477,8 @@ pub fn made_own(app: &str, action: &str, object: Object) -> bool {
 
 fn made_own_at(file: &Path, app: &str, action: &str, object: Object) -> bool {
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    if fold(file).iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind)) {
+    // In any file of the day, so a rotation does not make a second receipt for the same object.
+    if day_files(file).iter().any(|f| fold(f).iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind))) {
         return true;
     }
     let draft = Draft { source: "made", claimed: "the shell", verified: "the shell's own pass", app, action, card: None, args_sha: None, sent: false, object: Some(object), recipients: Vec::new() };
@@ -523,7 +529,7 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
     let (receipt, tb, confirms, kept_in) = {
         let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         // In the live file, or in a file renamed since today began (the day's receipts are all takeable back).
-        let files: Vec<PathBuf> = std::iter::once(file.to_path_buf()).chain(renamed(file).into_iter().rev().filter(|(at, _)| *at >= day_start()).map(|(_, p)| p)).collect();
+        let files = day_files(file);
         let (receipt, kept_in) = files.iter().find_map(|f| Some((fold(f).into_iter().find(|r| !id.is_empty() && r.id == id)?, f.clone()))).ok_or("There is no receipt with that id.")?;
         match receipt.state {
             State::TakenBack => return Err("That has been taken back already.".into()),

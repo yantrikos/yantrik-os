@@ -6,12 +6,22 @@ use super::notes_dir::read_lines;
 use super::promise_from_note::{gather_promises, parse, When, SOURCE};
 use super::senses::CalEvent;
 use super::store::{find, note_promises};
+use super::told::told;
+use super::tick::Switches;
 use super::test_support::*;
 use super::{describe, State};
 use crate::people::People;
 
 fn ev(id: &str, title: &str, start: f64) -> CalEvent {
     CalEvent { id: id.into(), title: title.into(), start, others: 1, attendees: Vec::new() }
+}
+
+/// The promise made from item `index` of `pump.md`: its id carries the line's hash after the index.
+fn entry(c: &rusqlite::Connection, index: usize) -> Option<super::Entry> {
+    let sid: Option<String> = c
+        .query_row("SELECT source_id FROM agenda WHERE source = ?1 AND source_id LIKE ?2 ORDER BY id DESC LIMIT 1", [SOURCE, &format!("pump.md#{index}#%")], |r| r.get(0))
+        .ok();
+    sid.and_then(|sid| find(c, SOURCE, &sid).unwrap())
 }
 
 fn one_priya() -> People {
@@ -84,9 +94,9 @@ fn a_line_to_one_priya_before_the_review_is_due_when_the_review_starts_and_infer
     let review = ev("r1", "Pump design review", T0 + 3.0 * HOUR);
     let made = run(&c, &["send Priya the pump quote before the review", "buy stamps"], &[review], &one_priya());
     assert_eq!(made.len(), 1, "one promise, one receipt; 'buy stamps' is none");
-    let e = find(&c, SOURCE, "pump.md#0").unwrap().expect("the promise");
+    let e = entry(&c, 0).expect("the promise");
     assert_eq!((e.kind.as_str(), e.due_at), ("promise", Some(T0 + 3.0 * HOUR)));
-    assert!(find(&c, SOURCE, "pump.md#1").unwrap().is_none());
+    assert!(entry(&c, 1).is_none());
     let rows = note_promises(&c, SOURCE).unwrap();
     assert_eq!((rows[0].person.as_str(), rows[0].person_state.as_str(), rows[0].inferred), ("Priya Rao", "matched", true));
     assert_eq!(rows[0].person_id.as_deref(), Some("priya@example.test"));
@@ -110,10 +120,10 @@ fn two_priyas_means_it_asks_who() {
 fn a_clock_time_is_today_and_an_unmatched_before_has_no_time() {
     let c = mem();
     run(&c, &["email Anil the plan by 3pm", "send Priya the quote before the gala"], &[ev("e", "Standup", T0 + HOUR)], &one_priya());
-    let by = find(&c, SOURCE, "pump.md#0").unwrap().unwrap();
+    let by = entry(&c, 0).unwrap();
     assert_eq!(by.due_at, Some(T0 - 9.0 * HOUR + 15.0 * HOUR));
     assert_eq!(by.title, "email Anil the plan by 3pm");
-    let before = find(&c, SOURCE, "pump.md#1").unwrap().unwrap();
+    let before = entry(&c, 1).unwrap();
     assert_eq!(before.due_at, None);
 }
 
@@ -123,7 +133,7 @@ fn a_second_pass_makes_no_second_receipt_and_a_removed_line_closes_its_promise()
     assert_eq!(run(&c, &["send Priya the quote"], &[], &one_priya()).len(), 1);
     assert_eq!(run(&c, &["send Priya the quote"], &[], &one_priya()).len(), 0, "the same line, the same promise");
     run(&c, &["buy stamps"], &[], &one_priya());
-    assert_eq!(find(&c, SOURCE, "pump.md#0").unwrap().unwrap().state, State::Dropped);
+    assert_eq!(entry(&c, 0).unwrap().state, State::Dropped);
     assert!(note_promises(&c, SOURCE).unwrap().is_empty());
 }
 
@@ -151,4 +161,83 @@ fn a_ticked_line_in_a_real_note_gives_none() {
     assert_eq!(made.len(), 1);
     assert_eq!(notes[0].items, ["send Priya the quote", "buy stamps"], "an item's index is its place among the unticked");
     fs::remove_dir_all(&dir).ok();
+}
+
+const ON: Switches = Switches { private: false, enabled: true };
+
+fn at(t: f64) -> String {
+    format!("at {}", (t - T0) / HOUR)
+}
+
+#[test]
+fn an_agent_reads_no_name_and_no_line_of_a_promise_even_in_the_top_entries() {
+    let c = mem();
+    run(&c, &["send Priya the pump quote before the review"], &[ev("r1", "Pump design review", T0 + HOUR)], &one_priya());
+    let mut d = describe(&c, T0).unwrap();
+    let person = d.to_string();
+    assert!(person.contains("pump quote") && person.contains("Priya Rao"), "the person's own view has both: {person}");
+    assert!(d["top"].as_array().unwrap().iter().any(|e| e["kind"] == "promise"), "the promise ranks in the top entries");
+    super::redact_for_agent(&mut d);
+    let agent = d.to_string();
+    for private in ["Priya", "pump", "quote", "Rao", "priya@"] {
+        assert!(!agent.contains(private), "{private} reached the agent view: {agent}");
+    }
+    assert_eq!(d["promises"], serde_json::json!({ "count": 1 }));
+    assert_eq!(d["top"][0]["kind"], "promise", "its kind, score and time stay");
+}
+
+#[test]
+fn an_inferred_promise_is_not_in_told_and_a_confirmed_one_is_the_first_name_only() {
+    let c = mem();
+    run(&c, &["send Priya the pump quote before the review"], &[ev("r1", "Pump design review", T0 + 3.0 * HOUR)], &one_priya());
+    assert!(told(&c, T0, ON, at).is_none(), "inferred: no harness sees it");
+    c.execute("UPDATE agenda SET inferred = 0 WHERE source = ?1", [SOURCE]).unwrap(); // S19's Right press
+    let t = told(&c, T0, ON, at).expect("confirmed: it joins").text;
+    assert!(t.contains("Promise to Priya, at 3"), "{t}");
+    for private in ["Rao", "pump", "quote", "priya@"] {
+        assert!(!t.contains(private), "{private} is in told: {t}");
+    }
+}
+
+#[test]
+fn a_dropped_promise_is_not_made_again_and_inferred_is_not_rewritten() {
+    let c = mem();
+    assert_eq!(run(&c, &["send Priya the quote"], &[], &one_priya()).len(), 1);
+    let id = entry(&c, 0).unwrap().id;
+    super::store::move_to(&c, id, State::Dropped, super::store::By::Agenda, T0).unwrap();
+    for _ in 0..3 {
+        assert!(run(&c, &["send Priya the quote"], &[], &one_priya()).is_empty(), "the person dropped it: no second receipt");
+    }
+    let d = mem();
+    run(&d, &["send Priya the quote"], &[], &one_priya());
+    d.execute("UPDATE agenda SET inferred = 0", []).unwrap();
+    run(&d, &["send Priya the quote"], &[], &one_priya());
+    assert!(!note_promises(&d, SOURCE).unwrap()[0].inferred, "a confirmation is not overwritten by the next pass");
+}
+
+#[test]
+fn an_edited_line_closes_the_old_promise_and_makes_a_new_one_with_its_own_receipt() {
+    let c = mem();
+    let first = run(&c, &["send Priya the quote"], &[], &one_priya());
+    let second = run(&c, &["send Priya the invoice"], &[], &one_priya());
+    assert_eq!(second.len(), 1);
+    assert_ne!(first[0].object_id, second[0].object_id);
+    let rows = note_promises(&c, SOURCE).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "send Priya the invoice");
+    assert_eq!(rows[0].note, "pump.md");
+}
+
+#[test]
+fn a_receipt_id_is_bounded_and_unique_however_long_the_note_path_is() {
+    use super::notes_dir::NoteLines;
+    use super::senses::NoteInfo;
+    let c = mem();
+    let long = format!("{}/n.md", "folder/".repeat(60));
+    let items: Vec<String> = vec!["send Priya the quote".into(), "send Priya the invoice".into()];
+    let note = NoteLines { info: NoteInfo::new(&long, "N", T0, &items), items };
+    let made = gather_promises(&c, T0, T0, &[note], &[], &one_priya(), None).unwrap();
+    assert_eq!(made.len(), 2);
+    assert!(made.iter().all(|m| m.object_id.len() <= 64), "{}", made[0].object_id);
+    assert_ne!(made[0].object_id, made[1].object_id);
 }

@@ -6,8 +6,14 @@
 //! with none, the first pass stands. What it finds is an agenda entry of kind `promise` from source
 //! [`SOURCE`] (id: the note's id, `#`, the item's index), to a person matched by the one matcher
 //! (`people`, S5), due at the clock time or at the start of the linked event, and `inferred` until the
-//! person presses Right. A line that is not a promise, or is ticked, makes none; an entry whose line is
-//! gone or changed is closed. Only the lines it keeps are stored.
+//! person presses Right (S19; `inferred` is written once, when the promise is made, never again here).
+//! A line that is not a promise, or is ticked, makes none. The entry's id carries the line's words, so
+//! an edited line closes its old promise and makes a new one, with its own receipt; an entry whose line
+//! is gone is closed. Only the lines it keeps are stored.
+//!
+//! **Who sees one.** Not an agent reader of `describe shell` (a count; `describe::redact_for_agent`),
+//! and not a mind: while a promise is `inferred` it is left out of `told`, the note every harness gets
+//! each turn. It joins `told` only once confirmed, and then as "Promise to <first name>", with no line.
 //!
 //! The caller owns the clock and the sources, and writes the receipt for each [`Made`] (the shell does:
 //! `receipts::made_own`).
@@ -56,7 +62,8 @@ pub struct Parsed {
 /// A promise newly made this pass, for its receipt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Made {
-    /// A stable id for the receipt's object: the note, and a hash of the line's words.
+    /// A stable id for the receipt's object, of bounded length whatever the note's path: a hash of the
+    /// note's id and a hash of the line's words. It does not change when a line above moves it.
     pub object_id: String,
     pub label: String,
 }
@@ -167,7 +174,7 @@ pub fn gather_promises(
             if confirm.is_some_and(|ok| !ok(line)) {
                 continue;
             }
-            let source_id = format!("{}#{index}", note.info.id);
+            let source_id = format!("{}#{index}#{}", note.info.id, &fnv(line)[..8]);
             let (person, person_id, state) = match people.first_name(&p.name, now) {
                 Match::One(who) => (who.name().to_string(), Some(who.id.clone()), "matched"),
                 Match::Many(_) => (p.name.clone(), None, "ambiguous"),
@@ -207,14 +214,16 @@ pub fn gather_promises(
                 hold_until: 0.0,
                 created_at: Some(note.info.edited),
             };
-            let was = store::find(&tx, SOURCE, &source_id)?.is_some_and(|e| e.state != State::Dropped);
+            // Made before at all (even if closed since): a promise the person dropped is not made again.
+            let was = store::find(&tx, SOURCE, &source_id)?.is_some();
             store::upsert(&tx, &entry, now)?;
             let reason = format!("A line in the note \u{201c}{}\u{201d} reads as a promise, so it is marked inferred until you confirm it. {who_said}{when_said}", clip(&note.info.title));
             store::set_reason(&tx, SOURCE, &source_id, &reason)?;
-            store::set_person(&tx, SOURCE, &source_id, &person, person_id.as_deref(), state, true)?;
-            seen.insert(source_id);
+            store::set_person(&tx, SOURCE, &source_id, &person, person_id.as_deref(), state)?;
+            seen.insert(source_id.clone());
             if !was {
-                made.push(Made { object_id: format!("{}#{}", note.info.id, fnv(line)), label: clip(line) });
+                store::mark_inferred(&tx, SOURCE, &source_id)?;
+                made.push(Made { object_id: format!("{}-{}", &fnv(&note.info.id)[..16], fnv(line)), label: clip(line) });
             }
         }
     }

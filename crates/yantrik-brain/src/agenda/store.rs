@@ -430,14 +430,26 @@ pub fn set_others(conn: &Connection, source: &str, source_id: &str, others: usiz
     Ok(())
 }
 
-/// Records to whom a promise read from a note is, and that it is still inferred.
-pub fn set_person(conn: &Connection, source: &str, source_id: &str, person: &str, person_id: Option<&str>, state: &str, inferred: bool) -> rusqlite::Result<()> {
+/// Records to whom a promise read from a note is. Whether it is still inferred is not touched here: that is
+/// written once, when the promise is made ([`mark_inferred`]), and cleared only by the person's Right press.
+pub fn set_person(conn: &Connection, source: &str, source_id: &str, person: &str, person_id: Option<&str>, state: &str) -> rusqlite::Result<()> {
     conn.prepare_cached(
-        "UPDATE agenda SET person = ?3, person_id = ?4, person_state = ?5, inferred = ?6 WHERE source = ?1 AND source_id = ?2 \
-         AND (person IS NOT ?3 OR person_id IS NOT ?4 OR person_state IS NOT ?5 OR inferred != ?6)",
+        "UPDATE agenda SET person = ?3, person_id = ?4, person_state = ?5 WHERE source = ?1 AND source_id = ?2 \
+         AND (person IS NOT ?3 OR person_id IS NOT ?4 OR person_state IS NOT ?5)",
     )?
-    .execute(params![source, source_id, person, person_id, state, inferred])?;
+    .execute(params![source, source_id, person, person_id, state])?;
     Ok(())
+}
+
+/// A promise just read from a note is inferred until the person confirms it.
+pub fn mark_inferred(conn: &Connection, source: &str, source_id: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached("UPDATE agenda SET inferred = 1 WHERE source = ?1 AND source_id = ?2")?.execute(params![source, source_id])?;
+    Ok(())
+}
+
+/// For an entry that is a promise read from a note: whether it is still inferred, and the person it is to.
+pub fn promise_state(conn: &Connection, id: i64) -> Option<(bool, String)> {
+    conn.query_row("SELECT inferred, COALESCE(person, '') FROM agenda WHERE id = ?1", params![id], |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?))).ok()
 }
 
 /// One open promise read from a note, as `describe` lists it.
@@ -466,7 +478,7 @@ pub fn note_promises(conn: &Connection, source: &str) -> rusqlite::Result<Vec<Pr
             person_state: r.get(3)?,
             inferred: r.get::<_, i64>(4)? != 0,
             due_at: r.get(5)?,
-            note: r.get::<_, String>(6)?.rsplit_once('#').map_or(String::new(), |(n, _)| n.to_string()),
+            note: r.get::<_, String>(6)?.rsplitn(3, '#').nth(2).unwrap_or_default().to_string(),
         })
     })?;
     Ok(rows.flatten().collect())

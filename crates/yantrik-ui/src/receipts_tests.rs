@@ -378,3 +378,14 @@ fn a_promise_the_shell_made_has_one_receipt_with_its_object_and_no_take_back() {
     assert!(r.take_back.is_none(), "no app made it, so no take-back");
     assert_eq!(take_back_at(&f, &r.id, &|_| panic!("nothing is pressed")), Err("That cannot be taken back.".into()));
 }
+
+#[test]
+fn a_rotated_file_does_not_make_a_second_receipt_for_the_same_promise() {
+    let f = file("own-rotated");
+    let promise = || Object { kind: "promise".into(), id: "n-1".into(), label: "send Priya the quote".into() };
+    assert!(made_own_at(&f, "notes", "promise_from_note", promise()));
+    std::fs::rename(&f, renamed_name(&f, crate::mind_mode::unix_now())).unwrap();
+    assert!(made_own_at(&f, "notes", "promise_from_note", promise()), "said again after the rotation");
+    assert!(fold(&f).is_empty(), "nothing new was written to the live file");
+    assert_eq!(since_at(&f, 0).len(), 1, "one receipt for the day");
+}
