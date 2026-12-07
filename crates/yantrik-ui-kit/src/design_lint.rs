@@ -30,6 +30,7 @@ const BASELINE: &str = "crates/yantrik-ui-kit/design-lint-baseline.txt";
 /// written as values, so they are not scanned.
 const ROOTS: &[&str] = &[
     "crates/yantrik-ui-slint/ui",
+    "crates/yantrik-y/ui",
     "crates/yantrik-ui-kit/slint",
     "crates/yantrik-switcher/ui",
     "apps",
@@ -41,12 +42,12 @@ const CONTROL_SUFFIXES: &[&str] = &["Button", "Btn", "Chip", "Pill", "Badge", "C
 /// The only files that may name `Theme.presence` (Y's gold): the kit's `YInk` and `YReceiptRow`,
 /// the desk's sentence, the dock's Y, the brand mark, and the hand (a window of its own, S16).
 const INK_OWNERS: &[&str] = &[
-    "y_ink.slint",
-    "y_receipt_row.slint",
-    "one_true_line.slint",
-    "grounded_dock.slint",
-    "yantrik_mark.slint",
-    "hand.slint",
+    "crates/yantrik-ui-kit/slint/y_ink.slint",
+    "crates/yantrik-ui-kit/slint/y_receipt_row.slint",
+    "crates/yantrik-ui-slint/ui/components/one_true_line.slint",
+    "crates/yantrik-ui-slint/ui/components/grounded_dock.slint",
+    "crates/yantrik-ui-slint/ui/components/yantrik_mark.slint",
+    "crates/yantrik-ui-slint/ui/components/hand.slint",
 ];
 
 fn repo() -> PathBuf {
@@ -140,6 +141,49 @@ fn std_widgets(raw: &str) -> usize {
         .count()
 }
 
+/// The rules' counts for one file (`rel` is repo-relative with `/`), above zero only.
+fn file_counts(rel: &str, raw: &str) -> Vec<(&'static str, usize)> {
+    let code = strip(raw);
+    let mut out = Vec::new();
+    let mut put = |rule: &'static str, n: usize| {
+        if n > 0 {
+            out.push((rule, n));
+        }
+    };
+    put("hex", hex_colours(&code));
+    put("px-font", px_fonts(&code));
+    if !INK_OWNERS.contains(&rel) {
+        put("ink", ink_uses(&code));
+    }
+    if !rel.starts_with(KIT) {
+        put("private-control", private_controls(&code));
+        put("std-widgets", std_widgets(raw));
+    }
+    out
+}
+
+/// What is over the baseline, and what is under it (so the list must come down).
+fn compare(
+    now: &BTreeMap<(String, String), usize>,
+    base: &BTreeMap<(String, String), usize>,
+) -> (Vec<String>, Vec<String>) {
+    let mut worse = Vec::new();
+    let mut better = Vec::new();
+    for (k, n) in now {
+        let allowed = base.get(k).copied().unwrap_or(0);
+        if *n > allowed {
+            worse.push(format!("{} in {}: {n} (allowed {allowed})", k.0, k.1));
+        }
+    }
+    for (k, allowed) in base {
+        let n = now.get(k).copied().unwrap_or(0);
+        if n < *allowed {
+            better.push(format!("{} in {}: {n} (listed {allowed})", k.0, k.1));
+        }
+    }
+    (worse, better)
+}
+
 /// Every (rule, file) with a count above zero, files as repo-relative paths with `/`.
 fn current() -> BTreeMap<(String, String), usize> {
     let root = repo();
@@ -156,20 +200,8 @@ fn current() -> BTreeMap<(String, String), usize> {
             .replace('\\', "/");
         let raw = std::fs::read_to_string(&f).unwrap_or_default();
         let code = strip(&raw);
-        let mut put = |rule: &str, n: usize| {
-            if n > 0 {
-                out.insert((rule.to_string(), rel.clone()), n);
-            }
-        };
-        put("hex", hex_colours(&code));
-        put("px-font", px_fonts(&code));
-        let file_name = rel.rsplit('/').next().unwrap_or("");
-        if !INK_OWNERS.contains(&file_name) {
-            put("ink", ink_uses(&code));
-        }
-        if !rel.starts_with(KIT) {
-            put("private-control", private_controls(&code));
-            put("std-widgets", std_widgets(&raw));
+        for (rule, n) in file_counts(&rel, &raw) {
+            out.insert((rule.to_string(), rel.clone()), n);
         }
     }
     out
@@ -228,20 +260,7 @@ fn every_screen_is_drawn_with_the_kit_and_the_tokens() {
         return;
     }
     let base = read_baseline();
-    let mut worse = Vec::new();
-    let mut better = Vec::new();
-    for (k, n) in &now {
-        let allowed = base.get(k).copied().unwrap_or(0);
-        if *n > allowed {
-            worse.push(format!("{} in {}: {n} (allowed {allowed})", k.0, k.1));
-        }
-    }
-    for (k, allowed) in &base {
-        let n = now.get(k).copied().unwrap_or(0);
-        if n < *allowed {
-            better.push(format!("{} in {}: {n} (listed {allowed})", k.0, k.1));
-        }
-    }
+    let (worse, better) = compare(&now, &base);
     assert!(
         worse.is_empty(),
         "drawn around the kit and the tokens (use a Theme token, a kit component, or add one to the kit):\n  {}",
@@ -252,6 +271,27 @@ fn every_screen_is_drawn_with_the_kit_and_the_tokens() {
         "fixed, so the list must come down to keep the fix (DESIGN_LINT_WRITE=1 cargo test -p yantrik-ui-kit design_lint):\n  {}",
         better.join("\n  ")
     );
+}
+
+#[test]
+fn the_ink_rule_counts_a_new_hit_and_spares_the_owners() {
+    let code = "Rectangle { background: Theme.presence; }";
+    let owner = "crates/yantrik-ui-kit/slint/y_ink.slint";
+    let other = "apps/notes/ui/app.slint";
+    let same_name_elsewhere = "apps/notes/ui/y_ink.slint";
+    let ink = |rel: &str| file_counts(rel, code).into_iter().find(|(r, _)| *r == "ink").map(|(_, n)| n);
+    assert_eq!(ink(owner), None, "an owner may name the gold");
+    assert_eq!(ink(other), Some(1), "any other file is counted");
+    assert_eq!(ink(same_name_elsewhere), Some(1), "an owner is a path, not a file name");
+    // A count above the baseline fails; equal passes; below says the list must come down.
+    let key = ("ink".to_string(), other.to_string());
+    let now = BTreeMap::from([(key.clone(), 1)]);
+    let (worse, better) = compare(&now, &BTreeMap::new());
+    assert_eq!((worse.len(), better.len()), (1, 0), "a new hit fails");
+    let (worse, better) = compare(&now, &BTreeMap::from([(key.clone(), 1)]));
+    assert_eq!((worse.len(), better.len()), (0, 0), "a baselined hit passes");
+    let (worse, better) = compare(&BTreeMap::new(), &BTreeMap::from([(key, 1)]));
+    assert_eq!((worse.len(), better.len()), (0, 1), "a fixed hit must leave the list");
 }
 
 #[test]
