@@ -28,6 +28,7 @@ mod closing;
 mod flood;
 mod for_mind;
 mod mind_shell;
+mod panes;
 mod parity;
 mod private_mode;
 mod rest;
@@ -40,7 +41,7 @@ pub(crate) const AGENT: &str = "tok-test-agent";
 /// The prompt every test shell shows.
 pub(crate) const PROMPT: &str = "yantrik $";
 
-fn environment() {
+pub(super) fn environment() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // Every shell a test starts is a plain sh with a prompt the tests can wait for.

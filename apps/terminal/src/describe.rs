@@ -12,6 +12,59 @@ use yantrik_app::control::View;
 use yantrik_app::for_mind::shown;
 
 use crate::model::Model;
+use crate::{layout, view_panes};
+
+/// The keys the Terminal answers to, as the keyboard help and `describe` list them.
+pub const KEYS: &[(&str, &str)] = &[
+    ("Ctrl+Shift+T", "new tab"),
+    ("Ctrl+Shift+W", "close the pane (the tab, if it is the only one)"),
+    ("Ctrl+Shift+D", "add a pane after this one (the six layouts decide where it lands)"),
+    ("Ctrl+Shift+E", "add a pane after this pane's row or column (the six layouts decide where it lands)"),
+    ("Alt+Left/Right/Up/Down", "move to the pane in that direction"),
+    ("Ctrl+Shift+Enter", "zoom the focused pane to the whole window, and back"),
+    ("Ctrl+Shift+=", "make every pane the same size (larger text, with one pane)"),
+    ("Ctrl+Shift+F", "find in the focused pane"),
+    ("Ctrl+PageUp/PageDown", "previous or next tab"),
+];
+
+/// Each tab: its layout, which pane has the keyboard, and what is in each pane. Another Mind's
+/// pane says whose it is and nothing of where it is or what runs in it.
+fn layouts(m: &Model) -> Vec<serde_json::Value> {
+    let reader = crate::owner::of_caller();
+    let hide = |text: String| shown(m.for_mind, &text).into_owned();
+    m.groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let panes: Vec<_> = m
+                .panes_of(g)
+                .enumerate()
+                .map(|(p, t)| {
+                    let theirs = reader.is_some() && t.owner.is_some() && t.owner != reader;
+                    serde_json::json!({
+                        "pane": p,
+                        "focused": t.id == g.focus,
+                        "directory": if theirs { "(another Mind's pane)".to_string() } else { hide(t.facts.cwd.display().to_string()) },
+                        "running": if theirs { None } else { t.facts.running.clone().map(&hide) },
+                        "alive": t.session.alive(),
+                        "owner": match t.owner { None => "person".to_string(), Some(o) => view_panes::mind_name(o) },
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "tab": i,
+                "active": m.active_group().is_some_and(|a| a.id == g.id),
+                "layout": layout::name(g.panes.len()),
+                "panes": panes.len(),
+                "starting": g.pending,
+                "focus": g.focus_index(),
+                "zoomed": g.zoomed,
+                "type_in_all_panes": g.broadcast,
+                "panes_detail": panes,
+            })
+        })
+        .collect()
+}
 
 pub fn view(m: &Model) -> View {
     let notice = m.notice.clone();
@@ -32,7 +85,7 @@ pub fn view(m: &Model) -> View {
         if owner != reader {
             return View::new("Terminal - the active tab was opened by another Mind; `new_tab` starts one of yours")
                 .with("alive", true)
-                .with("tabs", m.tabs.len())
+                .with("tabs", m.groups.len())
                 .with("execution", "interactive_pty")
                 .with("notice", m.notice.clone());
         }
@@ -55,8 +108,18 @@ pub fn view(m: &Model) -> View {
             }
         }
     );
-    if m.tabs.len() > 1 {
-        summary.push_str(&format!(", tab {} of {}", m.active + 1, m.tabs.len()));
+    if m.groups.len() > 1 {
+        summary.push_str(&format!(", tab {} of {}", m.active_group_index().unwrap_or(0) + 1, m.groups.len()));
+    }
+    if let Some(g) = m.active_group().filter(|g| g.panes.len() > 1) {
+        summary.push_str(&format!(
+            ", {} panes ({}), pane {} has the keyboard{}{}",
+            g.panes.len(),
+            layout::name(g.panes.len()),
+            g.focus_index(),
+            if g.zoomed { ", zoomed" } else { "" },
+            if g.broadcast { ", typing goes to every pane of the person's" } else { "" },
+        ));
     }
     if snap.scrollback > 0 {
         summary.push_str(&format!(", scrolled back {} lines", snap.scrollback));
@@ -74,12 +137,19 @@ pub fn view(m: &Model) -> View {
         .with("alive", snap.alive)
         .with("running", busy.map(&hide))
         .with("shell_pid", session.pid())
-        .with("tabs", m.tabs.len())
-        .with("active_tab", m.active)
+        .with("tabs", m.groups.len())
+        .with("sessions", m.tabs.len())
+        .with("active_tab", m.active_group_index().unwrap_or(0))
         .with(
             "tab_directories",
-            m.tabs.iter().map(|t| hide(t.facts.cwd.display().to_string())).collect::<Vec<_>>(),
+            m.groups
+                .iter()
+                .filter_map(|g| m.tab_by_id(g.focus))
+                .map(|t| hide(t.facts.cwd.display().to_string()))
+                .collect::<Vec<_>>(),
         )
+        .with("layouts", layouts(m))
+        .with("keys", KEYS.iter().map(|(k, d)| format!("{k}: {d}")).collect::<Vec<_>>())
         .with("execution", "interactive_pty")
         .with("shell_exit_code", snap.exit)
         .with("scrollback", snap.scrollback as i64)

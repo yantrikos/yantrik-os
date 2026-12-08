@@ -9,7 +9,7 @@
 
 use yantrik_app::effects::Effects;
 
-use super::{refuse, surface, tabs};
+use super::{panes, refuse, surface, tabs};
 use crate::command::{Command, Why};
 use crate::model::Model;
 use crate::owner::Owner;
@@ -33,12 +33,26 @@ pub fn active_is_theirs(m: &Model, owner: Owner) -> bool {
 
 pub fn apply(m: &mut Model, fx: &mut Fx, owner: Owner, command: Command) {
     match command {
+        // Its own pane in the tab in front is where its input goes, wherever the person's keyboard is.
+        Command::Run(line) if panes::mind_target(m, owner).is_some() => {
+            let at = panes::mind_target(m, owner).unwrap_or(m.active);
+            surface::run_at(m, fx, line, at)
+        }
+        Command::SendInput(text) if panes::mind_target(m, owner).is_some() => {
+            let at = panes::mind_target(m, owner).unwrap_or(m.active);
+            surface::send_input_at(m, fx, text, at)
+        }
         Command::Run(_) | Command::SendInput(_) if m.tab().is_some_and(|t| t.outside && t.owner != Some(owner)) => refuse(m, fx, NOT_THE_SAME_MIND),
         Command::Run(_) | Command::SendInput(_) if m.tab().is_some() && !active_is_theirs(m, owner) => refuse(m, fx, NOT_YOURS),
         Command::Run(line) => surface::run(m, fx, line),
         Command::SendInput(text) => surface::send_input(m, fx, text),
         Command::NewTab => tabs::new_tab(m, fx, Why::NewTab, Some(owner)),
         Command::OpenDirectory(given) => surface::open_directory(m, fx, given, Some(owner)),
+        // A pane beside the person's is the Mind's own; it never closes one and never types into
+        // one of the person's. "Type in all panes" is not a command a Mind has at all.
+        Command::SetLayout { tab, panes: n } => panes::set_layout(m, fx, tab, n, Some(owner)),
+        Command::SplitPane(how) => panes::split(m, fx, how, Some(owner)),
+        Command::FocusPane(index) => panes::focus_at(m, fx, index, Some(owner)),
         _ => refuse(m, fx, "That is not something a Mind asks Terminal for."),
     }
 }

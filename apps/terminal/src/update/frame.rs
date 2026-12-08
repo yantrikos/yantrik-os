@@ -14,7 +14,7 @@ use yantrik_app::effects::Effects;
 
 use super::{find, life, FRAME, FRAME_AFTER, PROBE, PROBE_AFTER};
 use crate::command::Command;
-use crate::model::{title_of, Facts, Model, PART_NOTICE, PART_SCREEN, PART_TABS};
+use crate::model::{Facts, Model, PART_NOTICE, PART_SCREEN, PART_TABS};
 use crate::probe;
 use crate::Terminal;
 
@@ -45,16 +45,15 @@ pub fn frame(m: &mut Model, fx: &mut Fx) {
 pub fn catch_up(m: &mut Model, fx: &mut Fx) {
     m.dying.retain(|s| s.alive());
     let signature: Vec<(String, bool, bool)> = m
-        .tabs
+        .groups
         .iter()
-        .enumerate()
-        .map(|(i, t)| (title_of(&t.facts.cwd), i == m.active, t.session.alive()))
+        .map(|g| (crate::view_panes::tab_title(m, g), m.active_group().is_some_and(|a| a.id == g.id), crate::view_panes::tab_alive(m, g)))
         .collect();
     if signature != m.signature {
         m.signature = signature;
         fx.changed(PART_TABS);
     }
-    let key = m.tab().map(|t| (t.id, t.session.revision()));
+    let key: Vec<(u64, u64)> = m.active_group().map_or_else(Vec::new, |g| m.panes_of(g).map(|t| (t.id, t.session.revision())).collect());
     if key != m.shown {
         m.shown = key;
         fx.changed(PART_SCREEN);
@@ -91,7 +90,12 @@ fn arm(m: &mut Model, fx: &mut Fx) {
 
 /// Something happened in the active shell that the screen has not shown yet (a key went in).
 pub fn mark_due(m: &mut Model, fx: &mut Fx) {
-    if let Some(tab) = m.tabs.get_mut(m.active) {
+    mark_due_at(m, fx, m.active);
+}
+
+/// The same for the shell at `at`.
+pub fn mark_due_at(m: &mut Model, fx: &mut Fx, at: usize) {
+    if let Some(tab) = m.tabs.get_mut(at) {
         tab.due = true;
         arm(m, fx);
     }
@@ -134,6 +138,7 @@ pub fn probed(m: &mut Model, fx: &mut Fx, id: u64, facts: Facts) {
     if moved {
         fx.changed(PART_SCREEN);
         catch_up(m, fx);
+        super::panes::keep(m, fx);
     }
     if again {
         arm(m, fx);
