@@ -37,7 +37,7 @@ use yantrik_app::control::{Action, Param};
 use yantrik_app::intents::{Args, Intent, Intents, Settle};
 use yantrik_ipc_contracts::home_paths::workshops;
 
-use crate::command::Command;
+use crate::command::{Command, Split};
 use crate::model::{Model, MAX_TABS};
 use crate::Terminal;
 
@@ -143,7 +143,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
                 "new_tab",
                 format!(
                     "Start another interactive shell in a new tab, in the same directory as the tab \
-                     that is active now, and make the new one active. Up to {MAX_TABS} tabs."
+                     that is active now, and make the new one active. Up to {MAX_TABS} tabs. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."
                 ),
             )
             .risk("sensitive"),
@@ -153,7 +153,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
             act(
                 "open_directory",
                 "Start an interactive shell in a new tab whose working directory is this path, make \
-                 it active, and bring the Terminal window to the front.",
+                 it active, and bring the Terminal window to the front. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there.",
             )
             .risk("sensitive")
             .arg(arg(
@@ -162,6 +162,59 @@ pub fn actions() -> Vec<(Action, Parse)> {
                  is relative, missing, or not a folder.",
             )),
             |a| Command::OpenDirectory(text(a, "directory")),
+        ),
+        (
+            act(
+                "set_layout",
+                format!(
+                    "Put this many panes in a tab: 1 is the whole window, 2 side by side, 3 one tall pane \
+                     and two stacked, 4 two by two, 5 three over two, 6 three by two. More panes keeps the \
+                     existing ones and starts fresh shells in the tab's current folder; fewer closes the last \
+                     ones, after asking the person if one has a job running (a Mind only adds panes, and \
+                     they are its own). Every pane is a session: with all tabs and panes there are at most {MAX_TABS}."
+                ),
+            )
+            .risk("standard")
+            .arg(Param::integer("panes").describe("How many panes the tab should have, from 1 to 6."))
+            .arg(
+                Param::integer("tab")
+                    .describe("Which tab, counting from 0 as `describe` lists them. Left out, the tab in front.")
+                    .optional(),
+            ),
+            |a| Command::SetLayout {
+                tab: a.raw().get("tab").and_then(Value::as_u64).map(|t| t as usize),
+                panes: a.raw().get("panes").and_then(Value::as_u64).unwrap_or(0) as usize,
+            },
+        ),
+        (
+            act(
+                "split_pane",
+                "Add one pane to the tab in front, with a fresh shell in the same folder (up to 6 panes). The tab is always \
+                 one of the six layouts, so the new pane lands where that layout puts it: `describe` lists the panes \
+                 in order. A person's split moves the keyboard to the new pane; a Mind's never does, and `focus_pane` \
+                 moves the Mind's own `run` there. A Mind's pane carries a gold edge and a name, and the person's \
+                 typing in all panes never reaches it.",
+            )
+            .risk("standard")
+            .arg(Param::one_of("direction", &["right", "down"]).describe(
+                "right puts the new pane next in the order after the focused pane; down puts it after the end of the focused pane's row or column. Neither promises a side: the six layouts decide where it is drawn.",
+            )),
+            |a| {
+                Command::SplitPane(match a.raw().get("direction").and_then(Value::as_str) {
+                    Some("down") => Split::Down,
+                    _ => Split::Right,
+                })
+            },
+        ),
+        (
+            act(
+                "focus_pane",
+                "Move the keyboard to a pane of the tab in front, so `run` and `send_input` go to it. A Mind can only move \
+                 to a pane it opened itself, and for a Mind it moves only where its own `run` goes: the person's keyboard stays put.",
+            )
+            .risk("standard")
+            .arg(Param::integer("pane").describe("Which pane, counting from 0 in the order `describe` lists them.")),
+            |a| Command::FocusPane(a.raw().get("pane").and_then(Value::as_u64).map_or(usize::MAX, |p| p as usize)),
         ),
     ]
 }

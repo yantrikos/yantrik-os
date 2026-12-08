@@ -25,7 +25,8 @@ use std::time::Duration;
 use yantrik_app::app::WindowId;
 use yantrik_app::effects::Effects;
 
-use super::{say, tabs, END, END_AFTER};
+use super::{panes, say, tabs, END, END_AFTER};
+use crate::answers;
 use crate::command::Command;
 use crate::model::{Ask, Model, Stage, Subject, PART_DIALOG, PART_FOCUS};
 use crate::session::Session;
@@ -51,16 +52,46 @@ fn blocked(m: &Model) -> Option<&'static str> {
     })
 }
 
-/// Close the tab at `index`, asking first if something runs in it.
+/// Close the window tab at `index` (the strip's order), with every pane in it, asking first if
+/// something runs in any of them.
 pub fn close_tab(m: &mut Model, fx: &mut Fx, index: i32) {
-    let Some(tab) = usize::try_from(index).ok().and_then(|i| m.tabs.get(i)) else {
+    let Some(g) = usize::try_from(index).ok().and_then(|i| m.groups.get(i)) else {
         return;
     };
     if let Some(sentence) = blocked(m) {
         return say(m, fx, sentence.into());
     }
-    let (id, session) = (tab.id, tab.session.clone());
+    match (g.panes.as_slice(), g.id) {
+        ([only], _) => {
+            let session = m.tab_by_id(*only).map(|t| t.session.clone());
+            check(m, fx, Subject::Tab(*only), session.into_iter().collect());
+        }
+        (_, gid) => close_panes(m, fx, gid, 0),
+    }
+}
+
+/// Close the pane that has the keyboard: the tab, if it is the only pane.
+pub fn close_pane(m: &mut Model, fx: &mut Fx) {
+    let Some((id, session)) = m.tab().map(|t| (t.id, t.session.clone())) else {
+        return;
+    };
+    if let Some(sentence) = blocked(m) {
+        return say(m, fx, sentence.into());
+    }
     check(m, fx, Subject::Tab(id), vec![session]);
+}
+
+/// Close the panes of tab `gid` after the first `keep`, asking first if one has a job running.
+pub fn close_panes(m: &mut Model, fx: &mut Fx, gid: u64, keep: usize) {
+    if let Some(sentence) = blocked(m) {
+        return say(m, fx, sentence.into());
+    }
+    let (ids, shells): (Vec<u64>, Vec<Arc<Session>>) = m
+        .group(gid)
+        .map(|g| m.panes_of(g).skip(keep).map(|t| (t.id, t.session.clone())).unzip())
+        .unwrap_or_default();
+    m.asked = ids;
+    check(m, fx, Subject::Panes(gid), shells);
 }
 
 /// The person closed the window.
@@ -100,12 +131,27 @@ pub fn checked(m: &mut Model, fx: &mut Fx, ticket: u64, busy: usize) {
     let Some(ask) = m.ask.filter(|a| a.ticket == ticket && a.stage == Stage::Checking) else {
         return;
     };
+    // A layout call is told how its tab stands: closed, or waiting on the person's answer.
+    let layout_call = match ask.subject {
+        Subject::Panes(gid) => Some(gid),
+        _ => None,
+    };
     if busy == 0 {
         m.ask = None;
-        return proceed(m, fx, ask.subject);
+        proceed(m, fx, ask.subject);
+        if let Some(gid) = layout_call {
+            let body = panes::body(m, gid);
+            answers::settle(m, fx, body);
+        }
+        return;
     }
     m.ask = Some(Ask { stage: Stage::Asking, busy, ..ask });
     fx.changed(PART_DIALOG);
+    if let Some(gid) = layout_call {
+        let mut body = panes::body(m, gid);
+        body["asking"] = serde_json::json!(true);
+        answers::settle(m, fx, body);
+    }
 }
 
 pub fn check_lost(m: &mut Model, fx: &mut Fx, ticket: u64) {
@@ -130,6 +176,7 @@ pub fn confirm(m: &mut Model, fx: &mut Fx) {
 pub fn cancel(m: &mut Model, fx: &mut Fx) {
     if m.ask.is_some_and(|a| a.stage == Stage::Asking) {
         m.ask = None;
+        m.asked.clear();
         fx.changed(PART_DIALOG);
         fx.changed(PART_FOCUS);
         m.focus += 1;
@@ -139,8 +186,16 @@ pub fn cancel(m: &mut Model, fx: &mut Fx) {
 /// The question is settled, one way or the other, and the thing it was about goes.
 fn proceed(m: &mut Model, fx: &mut Fx, subject: Subject) {
     match subject {
-        Subject::Tab(id) => tabs::remove(m, fx, id),
+        Subject::Tab(id) => {
+            tabs::remove(m, fx, id);
+            panes::keep(m, fx);
+        }
+        Subject::Panes(gid) => {
+            panes::shrink(m, fx, gid);
+            panes::keep(m, fx);
+        }
         Subject::Window(window) => {
+            panes::keep(m, fx);
             // The window goes at once; the app runs on without it until every shell is gone.
             m.closing = true;
             hang_up_all(m);
@@ -162,6 +217,7 @@ pub fn ending(m: &mut Model, fx: &mut Fx) {
 }
 
 fn end(m: &mut Model, fx: &mut Fx) {
+    panes::keep(m, fx);
     m.ending = true;
     hang_up_all(m);
     fx.after(END, END_AFTER, Command::EndNow);

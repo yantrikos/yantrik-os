@@ -289,5 +289,43 @@ fn the_shells_take_back_removes_only_what_a_helper_made_and_no_caller_can_act_it
     // The shell's press with the key the app gave removes it and says so; a second press finds nothing.
     assert_eq!(press(&id, &key).unwrap(), json!({ "deleted": "By helper", "id": id }));
     assert!(!f.store.stored().iter().any(|e| e.id == id));
-    assert!(press(&id, &key).is_err());
+    // A second press finds the store holding no such event: a structured word, not a refusal sentence.
+    assert_eq!(press(&id, &key).unwrap(), json!({ "gone": true, "id": id }));
+}
+
+#[test]
+fn add_event_keeps_a_place_and_the_people_and_names_who_made_it() {
+    let f = open(a_week());
+    let made = f
+        .app
+        .act_as(Call::new("add_event", json!({ "title": "Review", "date": "2026-09-30", "time": "10:00", "location": "Room 4", "attendees": "a@example.com, b@example.com" })).as_agent("mind:7"))
+        .unwrap();
+    let answer = f.settled(made).unwrap();
+    assert_eq!(answer["made_by"], "agent mind:7", "the receipt names the helper the store recorded");
+    let e = f.store.stored().into_iter().find(|e| e.title == "Review").unwrap();
+    assert_eq!(e.location.as_deref(), Some("Room 4"));
+    assert_eq!(e.attendees.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["a@example.com", "b@example.com"]);
+}
+
+#[test]
+fn add_event_takes_an_end_across_days_and_refuses_one_before_the_start() {
+    let f = open(a_week());
+    f.act("add_event", json!({ "title": "Trip", "date": "2026-09-28", "end_date": "2026-09-30", "all_day": true })).unwrap();
+    let trip = f.store.stored().into_iter().find(|e| e.title == "Trip").unwrap();
+    assert_eq!((trip.start.as_str(), trip.end.as_str(), trip.is_all_day), ("2026-09-28T00:00:00", "2026-09-30T23:59:00", true), "three days, not one");
+    f.act("add_event", json!({ "title": "Night shift", "date": "2026-09-28", "time": "22:00", "end_date": "2026-09-29", "end_time": "06:30" })).unwrap();
+    let shift = f.store.stored().into_iter().find(|e| e.title == "Night shift").unwrap();
+    assert_eq!((shift.start.as_str(), shift.end.as_str()), ("2026-09-28T22:00:00", "2026-09-29T06:30:00"), "past midnight, whole");
+    f.act("add_event", json!({ "title": "Short", "date": "2026-09-28", "time": "10:00", "end_time": "11:15" })).unwrap();
+    assert_eq!(f.store.stored().into_iter().find(|e| e.title == "Short").unwrap().end, "2026-09-28T11:15:00");
+    for bad in [
+        json!({ "title": "Backwards", "date": "2026-09-28", "time": "10:00", "end_time": "09:00" }),
+        json!({ "title": "Backwards", "date": "2026-09-28", "end_date": "2026-09-27", "all_day": true }),
+        json!({ "title": "Both", "date": "2026-09-28", "time": "10:00", "end_time": "11:00", "duration_min": 30 }),
+        json!({ "title": "Odd", "date": "2026-09-28", "all_day": true, "end_time": "11:00" }),
+    ] {
+        let e = f.act("add_event", bad.clone()).unwrap_err();
+        assert!(!e.to_string().is_empty(), "{bad}");
+        assert!(!f.store.stored().iter().any(|e| e.title == bad["title"].as_str().unwrap()), "{bad} stored nothing");
+    }
 }

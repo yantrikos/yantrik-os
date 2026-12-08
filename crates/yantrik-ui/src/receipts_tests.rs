@@ -22,13 +22,18 @@ fn event(id: &str) -> Value {
 
 /// What the app says it made (its answer's `object` and key), as `record_made` hands it on.
 fn said(f: &Path, app: &str, action: &str, answer: &Value) -> bool {
-    object_of(answer).is_some_and(|(object, key)| made_at(f, app, action, object, &key, "an agent via yos-mcp"))
+    said_with(f, app, action, answer, "", "an agent via yos-mcp")
+}
+
+/// [`said`] with the hash of the act's arguments the app sent, and who the shell sorted the caller as.
+fn said_with(f: &Path, app: &str, action: &str, answer: &Value, sha: &str, verified: &str) -> bool {
+    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent via yos-mcp", verified, args_sha: sha, grant: "" }))
 }
 
 /// A receipt for an event a helper added (a line written for the act), completed by the app's word.
-fn made(f: &Path, _sha: &str) -> String {
-    let id = write_at(f, draft("calendar", "add_event", None)).unwrap();
-    assert!(said(f, "calendar", "add_event", &event("ev-1")));
+fn made(f: &Path, sha: &str) -> String {
+    let id = write_at(f, Draft { claimed: "an agent", ..draft("calendar", "add_event", Some(sha)) }).unwrap();
+    assert!(said_with(f, "calendar", "add_event", &event("ev-1"), sha, "an agent"));
     id
 }
 
@@ -119,8 +124,8 @@ fn the_apps_word_makes_one_receipt_when_none_was_written_and_completes_the_one_t
     assert!(all[0].take_back.is_some(), "and it can be taken back");
     assert_eq!(all[0].object.as_ref().map(|o| o.label.as_str()), Some("Review"), "the app's own label");
     // A line written a moment ago for the same act is the receipt; the app's word completes it.
-    let line = write_at(&f, draft("calendar", "add_event", Some("sha"))).unwrap();
-    assert!(said(&f, "calendar", "add_event", &event("ev-2")));
+    let line = write_at(&f, Draft { claimed: "the companion", ..draft("calendar", "add_event", Some("sha")) }).unwrap();
+    assert!(said_with(&f, "calendar", "add_event", &event("ev-2"), "sha", "the companion"));
     let all = fold(&f);
     assert_eq!(all.len(), 2);
     assert_eq!(all.iter().find(|r| r.id == line).unwrap().object.as_ref().map(|o| o.id.as_str()), Some("ev-2"));
@@ -362,4 +367,225 @@ fn an_answer_with_no_word_that_it_was_done_is_not_called_a_failure_of_the_app() 
     let why = take_back_at(&f, &id, &|_: &TakeBack| Ok(json!({ "result": null, "view": {} }))).unwrap_err();
     assert!(why.contains("Check whether it is still there") && !why.contains("did not confirm"), "{why}");
     assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().state, State::Done, "and it can be tried again");
+}
+
+#[test]
+fn a_promise_the_shell_made_has_one_receipt_with_its_object_and_no_take_back() {
+    let f = file("own");
+    let promise = || Object { kind: "promise".into(), id: "pump.md#abc".into(), label: "send Priya the pump quote".into() };
+    assert!(made_own_at(&f, "notes", "promise_from_note", promise()));
+    assert!(made_own_at(&f, "notes", "promise_from_note", promise()), "said again it changes nothing");
+    let all = fold(&f);
+    assert_eq!(all.len(), 1, "one receipt for the object");
+    let r = &all[0];
+    assert_eq!((r.source.as_str(), r.app.as_str(), r.state), ("made", "notes", State::Done));
+    assert_eq!(r.object.as_ref().map(|o| o.label.as_str()), Some("send Priya the pump quote"));
+    assert!(r.take_back.is_none(), "no app made it, so no take-back");
+    assert_eq!(take_back_at(&f, &r.id, &|_| panic!("nothing is pressed")), Err("That cannot be taken back.".into()));
+}
+
+#[test]
+fn a_rotated_file_does_not_make_a_second_receipt_for_the_same_promise() {
+    let f = file("own-rotated");
+    let promise = || Object { kind: "promise".into(), id: "n-1".into(), label: "send Priya the quote".into() };
+    assert!(made_own_at(&f, "notes", "promise_from_note", promise()));
+    std::fs::rename(&f, renamed_name(&f, crate::mind_mode::unix_now())).unwrap();
+    assert!(made_own_at(&f, "notes", "promise_from_note", promise()), "said again after the rotation");
+    assert!(fold(&f).is_empty(), "nothing new was written to the live file");
+    assert_eq!(since_at(&f, 0).len(), 1, "one receipt for the day");
+}
+
+#[test]
+fn two_helpers_each_add_an_event_and_each_receipt_names_the_right_one() {
+    let f = file("attribution");
+    // Two acts run unasked in the same minute, with different arguments; each wrote its line.
+    let (a, b) = (write_at(&f, Draft { claimed: "the companion", ..draft("calendar", "add_event", Some("hash-a")) }).unwrap(), write_at(&f, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("hash-b")) }).unwrap());
+    // The apps report in the other order: each joins on its own hash, not on "the newest".
+    assert!(said_with(&f, "calendar", "add_event", &event("ev-b"), "hash-b", "Hermes"));
+    assert!(said_with(&f, "calendar", "add_event", &event("ev-a"), "hash-a", "the companion"));
+    let all = fold(&f);
+    let object_of = |id: &str| all.iter().find(|r| r.id == id).and_then(|r| r.object.as_ref()).map(|o| o.id.clone());
+    assert_eq!((object_of(&a).as_deref(), object_of(&b).as_deref()), (Some("ev-a"), Some("ev-b")));
+    assert_eq!(all.len(), 2, "no receipt of its own for either");
+    // A report whose hash matches no line is a receipt of its own, and it names who the shell sorted the caller as.
+    assert!(said_with(&f, "calendar", "add_event", &event("ev-c"), "hash-c", "Hermes"));
+    let own = fold(&f).into_iter().find(|r| r.object.as_ref().is_some_and(|o| o.id == "ev-c")).unwrap();
+    assert_eq!((own.source.as_str(), own.verified.as_str(), own.args_sha.as_deref()), ("made", "Hermes", Some("hash-c")));
+    // No hash at all joins nothing, however recent a line is.
+    write_at(&f, Draft { claimed: "an agent", ..draft("calendar", "add_event", Some("hash-d")) }).unwrap();
+    assert!(said_with(&f, "calendar", "add_event", &event("ev-d"), "", "an agent"));
+    assert_eq!(fold(&f).len(), 5, "a line of its own beside the unjoined one");
+}
+
+#[test]
+fn a_retry_that_lands_after_a_rotation_writes_no_second_receipt() {
+    let f = file("made-rotated");
+    assert!(said_with(&f, "calendar", "add_event", &event("ev-1"), "h", "the companion"));
+    std::fs::rename(&f, renamed_name(&f, crate::mind_mode::unix_now())).unwrap();
+    assert!(said_with(&f, "calendar", "add_event", &event("ev-1"), "h", "the companion"), "said again after the rotation");
+    assert!(fold(&f).is_empty(), "nothing new in the live file");
+    assert_eq!(since_at(&f, 0).len(), 1, "one receipt for the day");
+}
+
+#[test]
+fn an_error_from_a_take_back_says_to_check_and_one_that_sent_nothing_does_not() {
+    let f = file("check");
+    let id = made(&f, "sha1");
+    let why = take_back_at(&f, &id, &|_: &TakeBack| Err("the app did not settle this within 14 s".into())).unwrap_err();
+    assert!(why.contains("the app did not settle this within 14 s") && why.contains("Check whether it is still there"), "{why}");
+    let closed = take_back_at(&f, &id, &|_: &TakeBack| Err(format!("{NOT_PRESSED}calendar is closed."))).unwrap_err();
+    assert!(!closed.contains("Check whether"), "{closed}");
+    assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().state, State::Done, "both leave it as it was");
+}
+
+#[test]
+fn a_receipt_for_something_already_gone_is_marked_gone_and_cannot_be_pressed_again() {
+    let f = file("gone");
+    let id = made(&f, "sha1");
+    // A sentence that merely says so (an event's title is a helper's word) marks nothing.
+    let titled = |_: &TakeBack| Err("“is no longer there” could not be removed: the calendar timed out".to_string());
+    take_back_at(&f, &id, &titled).unwrap_err();
+    assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().state, State::Done);
+    let gone = |_: &TakeBack| Ok(json!({ "result": { "gone": true, "id": "ev-1" } }));
+    let why = take_back_at(&f, &id, &gone).unwrap_err();
+    assert!(why.contains("nothing to take back"), "{why}");
+    let r = fold(&f).into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(r.state, State::Gone);
+    assert!(take_back_at(&f, &id, &|_| panic!("nothing is pressed")).is_err());
+    assert_eq!(r.state.as_str(), "gone");
+}
+
+#[test]
+fn a_push_to_google_is_a_send_with_a_receipt_that_says_where() {
+    let f = file("pushed");
+    assert!(is_send("calendar", "push_to_google") && !is_send("calendar", "add_event"));
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", None));
+    let r = &fold(&f)[0];
+    assert_eq!((r.state, r.source.as_str(), r.recipients.clone()), (State::Sent, "pushed", vec!["Google Calendar".to_string()]));
+    assert_eq!(take_back_at(&f, &r.id, &|_| panic!("nothing is pressed")), Err("That has left this machine and cannot be taken back.".into()));
+}
+
+#[test]
+fn a_grant_receipt_keeps_the_hash_of_what_was_allowed() {
+    let src = include_str!("receipts.rs").split("#[path = \"receipts_tests.rs\"]").next().unwrap();
+    assert!(src.contains("args_sha: Some(&sha)") && src.contains("unasked_audit::sha_of(args)"), "a spent grant is joined to the app's report by this hash");
+}
+
+#[test]
+fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_told_apart() {
+    let f = file("grant-join");
+    // Two grants spent for the same act with the same arguments: each report joins its own card.
+    let card = |c: &str| write_at(&f, Draft { card: Some(c), ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    let (a, b) = (card("card-a"), card("card-b"));
+    let report = |id: &str, grant: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: "Hermes", args_sha: "same", grant }));
+    assert!(report("ev-b", "card-b") && report("ev-a", "card-a"));
+    let all = fold(&f);
+    let on = |id: &str| all.iter().find(|r| r.id == id).and_then(|r| r.object.as_ref()).map(|o| o.id.clone());
+    assert_eq!((on(&a).as_deref(), on(&b).as_deref()), (Some("ev-a"), Some("ev-b")));
+    // Two unasked acts with the same arguments by different helpers: the report joins the receipt of the helper the shell sorted.
+    let g = file("unasked-two");
+    let unasked = |who: &str| write_at(&g, Draft { claimed: who, ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    let (hermes, companion) = (unasked("Hermes"), unasked("the companion"));
+    let tell = |id: &str, who: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: who, verified: who, args_sha: "same", grant: "" }));
+    assert!(tell("ev-1", "Hermes") && tell("ev-2", "the companion"));
+    let all = fold(&g);
+    let on = |id: &str| all.iter().find(|r| r.id == id).and_then(|r| r.object.as_ref()).map(|o| o.id.clone());
+    assert_eq!((on(&hermes).as_deref(), on(&companion).as_deref()), (Some("ev-1"), Some("ev-2")));
+    // An unattributable report with two equal candidates joins neither.
+    let h = file("unasked-ambiguous");
+    write_at(&h, Draft { claimed: "A", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    write_at(&h, Draft { claimed: "B", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    assert!(object_of(&event("ev-9")).is_some_and(|(o, k)| made_at(&h, "calendar", o, &k, &Said { action: "add_event", claimed: "C", verified: "C", args_sha: "same", grant: "" })));
+    assert_eq!(fold(&h).len(), 3, "a receipt of its own, beside the two");
+}
+
+#[test]
+fn take_back_of_a_pushed_event_removes_the_google_copy_or_says_it_is_still_there() {
+    let f = file("copy");
+    let id = made(&f, "sha1");
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
+    let press = |_: &TakeBack| Ok(json!({ "deleted": "Review", "id": "ev-1" }));
+    // The copy goes: the words say so.
+    let removed = std::cell::RefCell::new(Vec::new());
+    let said = take_back_with(&f, &id, &press, &|remote| { removed.borrow_mut().push(remote.to_string()); Ok(()) }).unwrap();
+    assert_eq!((said.as_str(), removed.borrow().clone()), ("Taken back: Review. Its copy in Google Calendar is removed too.", vec!["g-77".to_string()]));
+    // The copy stays: the local removal stands, and "Taken back" is not said over it.
+    let g = file("copy-stays");
+    let id = made(&g, "sha1");
+    assert!(left_at(&g, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
+    let said = take_back_with(&g, &id, &press, &|_| Err("Google said no".into())).unwrap();
+    assert_eq!(said, "Removed here: Review. The copy in Google Calendar is still there; remove it there.");
+    assert_eq!(fold(&g).into_iter().find(|r| r.id == id).unwrap().state, State::TakenBack, "the local delete happened");
+    // An event never pushed asks nobody.
+    let h = file("copy-none");
+    let id = made(&h, "sha1");
+    assert_eq!(take_back_with(&h, &id, &press, &|_| panic!("nothing was pushed")).unwrap(), "Taken back: Review.");
+}
+
+#[test]
+fn a_slow_google_delete_holds_up_no_other_receipt() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+    let f = file("blocking");
+    let id = made(&f, "sha1");
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
+    let (entered, in_google) = channel::<()>();
+    let (release, hold) = channel::<()>();
+    let hold = std::sync::Mutex::new(hold);
+    std::thread::scope(|s| {
+        let taking = s.spawn(|| {
+            take_back_with(&f, &id, &|_: &TakeBack| Ok(json!({ "deleted": "Review", "id": "ev-1" })), &|_| {
+                entered.send(()).unwrap();
+                hold.lock().unwrap().recv().unwrap(); // Google does not answer until the test lets it
+                Ok(())
+            })
+        });
+        in_google.recv_timeout(Duration::from_secs(10)).expect("the take-back reached Google");
+        // While Google is asked: another receipt is written, a push is counted, an object is added.
+        let (done, finished) = channel::<()>();
+        let fr = &f;
+        let others = s.spawn(move || {
+            let f = fr;
+            write_at(f, draft("calendar", "add_event", None)).unwrap();
+            assert!(left_at(f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-2", "g-78"))));
+            assert!(said_with(f, "calendar", "add_event", &event("ev-3"), "", "the companion"));
+            done.send(()).unwrap();
+        });
+        let waited = finished.recv_timeout(Duration::from_secs(10));
+        release.send(()).unwrap();
+        assert_ne!(waited, Err(RecvTimeoutError::Timeout), "the receipts lock was held while Google was asked");
+        others.join().unwrap();
+        assert_eq!(taking.join().unwrap().unwrap(), "Taken back: Review. Its copy in Google Calendar is removed too.");
+    });
+}
+
+#[test]
+fn a_push_told_twice_is_one_receipt_and_a_copy_belongs_to_the_app_that_pushed_it() {
+    let f = file("push-twice");
+    let say = || left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77")));
+    assert!(say() && say() && say(), "the companion asked three times");
+    assert_eq!(fold(&f).iter().filter(|r| r.state == State::Sent).count(), 1, "counted once");
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-78"))), "another copy is another push");
+    assert_eq!(fold(&f).iter().filter(|r| r.state == State::Sent).count(), 2);
+    assert_eq!(copy_of(&f, "calendar", "ev-1").as_deref(), Some("g-77"));
+    assert_eq!(copy_of(&f, "notes", "ev-1"), None, "another app's object with the same id has no copy");
+}
+
+#[test]
+fn a_lone_open_receipt_of_another_helper_is_not_taken_by_a_report() {
+    let f = file("lone");
+    let a = write_at(&f, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    // B makes the same act with the same arguments and has no receipt of its own: B's report is its own receipt.
+    assert!(object_of(&event("ev-b")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "the companion", verified: "the companion", args_sha: "same", grant: "" })));
+    let all = fold(&f);
+    assert!(all.iter().find(|r| r.id == a).unwrap().object.is_none(), "A's receipt is still A's, open");
+    assert_eq!(all.len(), 2);
+    // A's own report then joins A's receipt.
+    assert!(object_of(&event("ev-a")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "Hermes", verified: "Hermes", args_sha: "same", grant: "" })));
+    assert_eq!(fold(&f).into_iter().find(|r| r.id == a).unwrap().object.unwrap().id, "ev-a");
+    // A caller the shell could not identify joins the only candidate, as before.
+    let g = file("lone-unknown");
+    let only = write_at(&g, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    assert!(object_of(&event("ev-x")).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: UNIDENTIFIED, args_sha: "same", grant: "" })));
+    assert_eq!(fold(&g).into_iter().find(|r| r.id == only).unwrap().object.unwrap().id, "ev-x");
 }

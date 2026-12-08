@@ -353,7 +353,7 @@ mod tests {
         std::thread::spawn(move || {
             let db = yantrikdb_core::YantrikDB::new(":memory:", 384).unwrap();
             let now = Local::now().timestamp() as f64;
-            let ev = CalEvent { id: "e1".into(), title: "Record the demo".into(), start: now + 5.0 * 3600.0, others: 0 };
+            let ev = CalEvent { id: "e1".into(), title: "Record the demo".into(), start: now + 5.0 * 3600.0, others: 0, attendees: Vec::new() };
             // An event is prepared for only when a note with open items is about it.
             let note = NoteInfo::new("demo.md", "Demo", now - 3600.0, &["Write the demo script".to_string()]);
             gather_senses(&db.conn(), now, Some(&[ev]), Some(&[note])).unwrap();

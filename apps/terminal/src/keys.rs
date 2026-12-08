@@ -7,6 +7,7 @@ use slint::private_unstable_api::re_exports::KeyEvent;
 use slint::SharedString;
 
 use crate::command::{Command, Do};
+use crate::layout::Way;
 
 /// What a key did, as the window's callback needs to say it.
 #[derive(Debug, PartialEq)]
@@ -50,6 +51,9 @@ pub struct Window {
     pub rows: u16,
     /// A shell is there to type into.
     pub has_shell: bool,
+    /// How many panes the tab in front has: with more than one, Alt and an arrow move between
+    /// them, and else go to the shell as they always did.
+    pub panes: usize,
 }
 
 /// The Terminal's shortcuts. `None` when the key is not one of them.
@@ -64,13 +68,33 @@ pub fn shortcut(event: &KeyEvent, window: &Window) -> Option<Pressed> {
     if *text == SharedString::from(Key::Escape) && window.finding {
         return Some(Pressed::Find(false));
     }
+    if event.modifiers.alt && !event.modifiers.control && window.panes > 1 {
+        for (key, way) in [
+            (Key::LeftArrow, Way::Left),
+            (Key::RightArrow, Way::Right),
+            (Key::UpArrow, Way::Up),
+            (Key::DownArrow, Way::Down),
+        ] {
+            if *text == SharedString::from(key) {
+                return Some(Pressed::Command(Stroke::Do(Do::Focus(way))));
+            }
+        }
+    }
     if event.modifiers.control && event.modifiers.shift {
+        // Zoom the focused pane. (Return arrives as a line feed or a carriage return.)
+        if *text == SharedString::from(Key::Return) || text == "\n" || text == "\r" {
+            return Some(Pressed::Command(Stroke::Do(Do::ZoomPane)));
+        }
         return Some(match text.to_ascii_lowercase().as_str() {
+            "d" | "\x04" => Pressed::Command(Stroke::Do(Do::SplitRight)),
+            "e" | "\x05" => Pressed::Command(Stroke::Do(Do::SplitDown)),
             "t" | "\x14" => Pressed::Command(Stroke::Do(Do::New)),
             "w" | "\x17" => Pressed::Command(Stroke::Do(Do::Close)),
             "f" | "\x06" => Pressed::Find(!window.finding),
             "c" | "\x03" => Pressed::CopyScreen,
             "v" | "\x16" => Pressed::PasteClipboard,
+            // Every pane the same size; in a tab of one pane, as ever, larger text.
+            "+" | "=" if window.panes > 1 => Pressed::Command(Stroke::Do(Do::Equalize)),
             "+" | "=" => Pressed::Command(Stroke::Do(Do::ZoomIn)),
             _ => return None,
         });
@@ -214,7 +238,7 @@ mod tests {
     }
 
     fn window() -> Window {
-        Window { asking: false, finding: false, application: false, rows: 24, has_shell: true }
+        Window { asking: false, finding: false, application: false, rows: 24, has_shell: true, panes: 1 }
     }
 
     #[test]

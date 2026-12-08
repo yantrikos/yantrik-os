@@ -104,6 +104,8 @@ pub struct SyncRpcClient {
     next_id: std::sync::atomic::AtomicU64,
     timeout: Duration,
     peer_rule: Option<PeerRule>,
+    /// The installed program the answering peer must be (`owner::is_the_installed_helper`).
+    peer_helper: Option<String>,
     /// Whether a transport failure of this client opens the process-wide breaker (and an open one
     /// refuses it). Off for [`SyncRpcClient::apart_from_breaker`].
     shares_breaker: bool,
@@ -128,6 +130,7 @@ impl SyncRpcClient {
             next_id: std::sync::atomic::AtomicU64::new(1),
             timeout: DEFAULT_TIMEOUT,
             peer_rule: None,
+            peer_helper: None,
             shares_breaker: true,
         }
     }
@@ -151,6 +154,14 @@ impl SyncRpcClient {
     /// path has no peer process, and a rule handed `None` there refuses.
     pub fn expecting_peer(mut self, rule: PeerRule) -> Self {
         self.peer_rule = Some(rule);
+        self
+    }
+
+    /// Refuse to send unless the program answering on the socket is the installed `binary` (for example
+    /// `yantrik-calendar`), read from the kernel after `connect` and before the request is written: a
+    /// same-account process that took the socket's place cannot answer a press with a made-up confirmation.
+    pub fn expecting_installed_helper(mut self, binary: &str) -> Self {
+        self.peer_helper = Some(binary.to_string());
         self
     }
 
@@ -295,6 +306,9 @@ impl SyncRpcClient {
                 data: None,
             })?;
         }
+        if let Some(binary) = &self.peer_helper {
+            crate::owner::is_the_installed_helper(crate::owner::peer_of(&stream), binary).map_err(|message| RpcError { code: -32000, message, data: None })?;
+        }
 
         self.exchange(stream, req_json)
     }
@@ -328,6 +342,9 @@ impl SyncRpcClient {
 
         if let Some(rule) = self.peer_rule {
             rule(None).map_err(|message| RpcError { code: -32000, message, data: None })?;
+        }
+        if let Some(binary) = &self.peer_helper {
+            crate::owner::is_the_installed_helper(None, binary).map_err(|message| RpcError { code: -32000, message, data: None })?;
         }
 
         self.exchange(stream, req_json)
