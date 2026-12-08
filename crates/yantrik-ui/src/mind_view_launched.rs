@@ -266,6 +266,14 @@ pub fn attached_mind(pid: u32, caller_uid: Option<u32>) -> Option<String> {
     attached_mind_given(pid, crate::caller_identity::resolve(pid as i32).attached_mind, caller_uid)
 }
 
+/// [`attached_mind_given`] for a caller that may have exited: sorted from the cgroup text captured while its
+/// connection was open (`cgroup`), never from `/proc` as it is now. `resolved` is the harness walk, only for a
+/// process that is still the same one.
+pub fn attached_mind_from(pid: u32, resolved: Option<String>, cgroup: &str, caller_uid: Option<u32>) -> Option<String> {
+    let (own, uid) = this_machine();
+    attached_mind_with(pid, |_| resolved.clone(), |_| Some(cgroup.to_string()), own.as_deref(), uid, caller_uid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
