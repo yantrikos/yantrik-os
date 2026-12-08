@@ -475,7 +475,10 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     spend_through_a_stand_in_shell();
     let heard: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let sink = heard.clone();
+    let whos: Arc<Mutex<Vec<yantrik_ipc_transport::made::Who>>> = Arc::default();
+    let who_sink = whos.clone();
     crate::control::made::tell_with(Some(Arc::new(move |m| {
+        who_sink.lock().unwrap().push(m.who.clone());
         sink.lock().unwrap().push((m.action.to_string(), m.object["id"].as_str().unwrap_or_default().to_string(), m.key.to_string()));
         Ok(())
     })));
@@ -501,6 +504,13 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
     waited(1);
     assert_eq!(heard.lock().unwrap().len(), 1, "a caller with no token is reported");
+    // What the app captured of the caller while the call was open: this test process is the caller.
+    let (cgroup, started) = yantrik_ipc_transport::made::capture(std::process::id());
+    {
+        let first = whos.lock().unwrap()[0].clone();
+        assert!(cgroup.is_some() && started.is_some());
+        assert_eq!((first.cgroup, first.started, first.pid), (cgroup, started, Some(std::process::id())), "read during the call, kept in the report");
+    }
     // Let the worker take it off the queue: the same object queued while it is still there is one entry.
     std::thread::sleep(Duration::from_millis(400));
 

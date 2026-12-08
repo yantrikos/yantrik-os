@@ -22,6 +22,9 @@ pub fn program_of(app: &str) -> Option<&'static str> {
 /// (rather than being a receipt of its own).
 const JOIN_WITHIN: u64 = 120;
 
+/// What a receipt names as the helper when the shell could not identify the caller.
+pub const UNIDENTIFIED: &str = "someone the shell could not identify";
+
 /// What the app said, besides the object and the key.
 pub struct Said<'a> {
     pub action: &'a str,
@@ -67,10 +70,11 @@ pub(super) fn made_at(file: &Path, app: &str, object: Object, key: &str, said: &
         // An act run without asking: the same arguments, and the same helper. Two helpers who made the same act
         // at the same time are told apart by who each receipt names; when that does not settle it, none is joined.
         let same: Vec<&Receipt> = all.iter().rev().filter(open).filter(|r| hash.is_some() && r.args_sha.as_deref() == hash && r.card.is_none()).collect();
-        let theirs: Vec<&&Receipt> = same.iter().filter(|r| names(&r.claimed, said.verified)).collect();
-        match (same.len(), theirs.len()) {
-            (1, _) => same.first().copied(),
-            (_, 1) => theirs.first().map(|r| **r),
+        // When the shell named the helper, only a receipt written for that helper can be this one's, even when it
+        // is the only open one: helper B's report must not take helper A's receipt.
+        let pool: Vec<&Receipt> = if said.verified == UNIDENTIFIED { same } else { same.into_iter().filter(|r| names(&r.claimed, said.verified)).collect() };
+        match pool.as_slice() {
+            [only] => Some(*only),
             _ => None,
         }
     };
@@ -132,17 +136,37 @@ pub fn left(app: &str, action: &str, to: &str, who: &str, copy: Option<(&str, &s
 /// `copy` is (the object here, its copy there): kept as a line of its own, so that Take back of the object can
 /// remove the copy ([`copy_of`]).
 pub(super) fn left_at(file: &Path, app: &str, action: &str, to: &str, who: &str, copy: Option<(&str, &str)>) -> bool {
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((object, remote)) = copy.filter(|(o, r)| !o.is_empty() && !r.is_empty()) {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(e) = append(file, &json!({ "kind": "google_copy", "object": object, "remote": remote })) {
+        // Told again (the companion asks more than once when the shell is slow) it changes nothing.
+        if has_copy(file, app, object, remote) {
+            return true;
+        }
+        if let Err(e) = append(file, &json!({ "kind": "google_copy", "app": app, "object": object, "remote": remote })) {
             tracing::warn!(error = %e, "could not keep where the copy of an event went");
         }
     }
     let recipients = clean(to).into_iter().collect();
-    write_at(file, Draft { source: "pushed", claimed: who, verified: who, app, action, card: None, args_sha: None, sent: true, object: None, recipients }).is_some()
+    write_unlocked(file, Draft { source: "pushed", claimed: who, verified: who, app, action, card: None, args_sha: None, sent: true, object: None, recipients }).is_some()
 }
 
-/// Where the copy of object `object` went (its id there), if it was pushed: read from any file of today.
-pub(super) fn copy_of(file: &Path, object: &str) -> Option<String> {
-    day_files(file).iter().filter_map(|f| read_bounded(f)).flat_map(|t| t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>()).filter(|v| v["kind"] == "google_copy" && v["object"] == object).find_map(|v| v["remote"].as_str().map(str::to_string))
+/// The `google_copy` lines of today's files for `app`'s object `object`: (the copy's id there).
+fn copies(file: &Path, app: &str, object: &str) -> Vec<String> {
+    day_files(file)
+        .iter()
+        .filter_map(|f| read_bounded(f))
+        .flat_map(|t| t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>())
+        .filter(|v| v["kind"] == "google_copy" && v["app"] == app && v["object"] == object)
+        .filter_map(|v| v["remote"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn has_copy(file: &Path, app: &str, object: &str, remote: &str) -> bool {
+    copies(file, app, object).iter().any(|r| r == remote)
+}
+
+/// Where the copy of `app`'s object `object` went (its id there), if it was pushed. Only for the app that
+/// pushed it: another app's object with the same id has no copy.
+pub(super) fn copy_of(file: &Path, app: &str, object: &str) -> Option<String> {
+    copies(file, app, object).into_iter().next()
 }

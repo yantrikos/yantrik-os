@@ -626,8 +626,7 @@ impl ServiceHandler for ControlRpc {
         // read is a describe of the app's state, and a state that tells an agent less than the
         // person (the shell's, #475) has to know it is an agent reading, token and all.
         let token = params.get(AGENT_TOKEN).and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-        let (act, by_agent) = (params.get("action").and_then(|v| v.as_str()).unwrap_or_default().to_string(), token.is_some());
-        let facts = made::act_facts(&params, who.as_ref());
+        let (act, by_agent, facts) = (params.get("action").and_then(|v| v.as_str()).unwrap_or_default().to_string(), token.is_some(), made::act_facts(&params, who.as_ref()));
         // Nothing left over from an earlier call on this thread can be taken for this one's.
         LATER_HANDED.with(|cell| cell.borrow_mut().take());
         let answer = self.dispatch(method, params, who);

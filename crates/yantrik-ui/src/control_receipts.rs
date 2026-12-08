@@ -196,7 +196,7 @@ fn made(args: &Value) -> Result<Value, String> {
     let (object, _) = receipts::object_of(&json!({ "object": object })).ok_or("`object_json` names no object")?;
     let who = match sort_caller_here(app.unwrap_or_default(), args) {
         Sorted::Helper(name) => name,
-        Sorted::Unknown => "someone the shell could not identify".to_string(),
+        Sorted::Unknown => receipts::UNIDENTIFIED.to_string(),
         Sorted::Person => return Ok(json!({ "recorded": true, "receipt": false })),
     };
     let (verified, action, sha) = (receipts::clean(&who).unwrap_or_else(|| "a helper".into()), field("action"), field("args_sha"));
@@ -315,6 +315,18 @@ mod tests {
         assert_eq!(sorted(json!({ "token": true }), gone, false), Sorted::Helper("an agent".into()));
         assert_eq!(sorted(json!({ "pid": 4300, "mind_account": true }), gone, false), Sorted::Helper("a mind".into()));
         assert_eq!(sorted(json!({}), gone, false), Sorted::Person);
+    }
+
+    #[test]
+    fn a_captured_cgroup_is_sorted_by_the_real_rules_for_the_person_and_for_a_mind() {
+        use crate::mind_view_launched::attached_mind_with;
+        // The shell's own login-session scope, the person's terminal in it, and a Mind View scope under the manager.
+        const OWN: &str = "0::/user.slice/user-1000.slice/session-2.scope\n";
+        const MIND_VIEW: &str = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/yantrik-mindview-70-1-0.scope\n";
+        let sorted = |captured: &str| attached_mind_with(4300, |_| None, |_| Some(captured.to_string()), Some(OWN), Some(1000), Some(1000));
+        assert_eq!(sorted(OWN), None, "a caller in the shell's own session that has since exited is the person");
+        assert!(sorted(MIND_VIEW).is_some(), "an app launched in Mind View is a mind, named or not");
+        assert!(sorted("0::/system.slice/other.service\n").is_some(), "anything else fails closed");
     }
 
     #[test]

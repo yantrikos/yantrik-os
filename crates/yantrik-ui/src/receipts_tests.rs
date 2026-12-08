@@ -503,7 +503,7 @@ fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_t
 fn take_back_of_a_pushed_event_removes_the_google_copy_or_says_it_is_still_there() {
     let f = file("copy");
     let id = made(&f, "sha1");
-    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("calendar", "ev-1", "g-77"))));
     let press = |_: &TakeBack| Ok(json!({ "deleted": "Review", "id": "ev-1" }));
     // The copy goes: the words say so.
     let removed = std::cell::RefCell::new(Vec::new());
@@ -520,4 +520,69 @@ fn take_back_of_a_pushed_event_removes_the_google_copy_or_says_it_is_still_there
     let h = file("copy-none");
     let id = made(&h, "sha1");
     assert_eq!(take_back_with(&h, &id, &press, &|_| panic!("nothing was pushed")).unwrap(), "Taken back: Review.");
+}
+
+#[test]
+fn a_slow_google_delete_holds_up_no_other_receipt() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+    let f = file("blocking");
+    let id = made(&f, "sha1");
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
+    let (entered, in_google) = channel::<()>();
+    let (release, hold) = channel::<()>();
+    std::thread::scope(|s| {
+        let taking = s.spawn(|| {
+            take_back_with(&f, &id, &|_: &TakeBack| Ok(json!({ "deleted": "Review", "id": "ev-1" })), &|_| {
+                entered.send(()).unwrap();
+                hold.recv().unwrap(); // Google does not answer until the test lets it
+                Ok(())
+            })
+        });
+        in_google.recv_timeout(Duration::from_secs(10)).expect("the take-back reached Google");
+        // While Google is asked: another receipt is written, a push is counted, an object is added.
+        let (done, finished) = channel::<()>();
+        let others = s.spawn(|| {
+            write_at(&f, draft("calendar", "add_event", None)).unwrap();
+            assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-2", "g-78"))));
+            assert!(said_with(&f, "calendar", "add_event", &event("ev-3"), "", "the companion"));
+            done.send(()).unwrap();
+        });
+        let waited = finished.recv_timeout(Duration::from_secs(10));
+        release.send(()).unwrap();
+        assert_ne!(waited, Err(RecvTimeoutError::Timeout), "the receipts lock was held while Google was asked");
+        others.join().unwrap();
+        assert_eq!(taking.join().unwrap().unwrap(), "Taken back: Review. Its copy in Google Calendar is removed too.");
+    });
+}
+
+#[test]
+fn a_push_told_twice_is_one_receipt_and_a_copy_belongs_to_the_app_that_pushed_it() {
+    let f = file("push-twice");
+    let say = || left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77")));
+    assert!(say() && say() && say(), "the companion asked three times");
+    assert_eq!(fold(&f).iter().filter(|r| r.state == State::Sent).count(), 1, "counted once");
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-78"))), "another copy is another push");
+    assert_eq!(fold(&f).iter().filter(|r| r.state == State::Sent).count(), 2);
+    assert_eq!(copy_of(&f, "calendar", "ev-1").as_deref(), Some("g-77"));
+    assert_eq!(copy_of(&f, "notes", "ev-1"), None, "another app's object with the same id has no copy");
+}
+
+#[test]
+fn a_lone_open_receipt_of_another_helper_is_not_taken_by_a_report() {
+    let f = file("lone");
+    let a = write_at(&f, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    // B makes the same act with the same arguments and has no receipt of its own: B's report is its own receipt.
+    assert!(object_of(&event("ev-b")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "the companion", verified: "the companion", args_sha: "same", grant: "" })));
+    let all = fold(&f);
+    assert!(all.iter().find(|r| r.id == a).unwrap().object.is_none(), "A's receipt is still A's, open");
+    assert_eq!(all.len(), 2);
+    // A's own report then joins A's receipt.
+    assert!(object_of(&event("ev-a")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "Hermes", verified: "Hermes", args_sha: "same", grant: "" })));
+    assert_eq!(fold(&f).into_iter().find(|r| r.id == a).unwrap().object.unwrap().id, "ev-a");
+    // A caller the shell could not identify joins the only candidate, as before.
+    let g = file("lone-unknown");
+    let only = write_at(&g, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    assert!(object_of(&event("ev-x")).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: UNIDENTIFIED, args_sha: "same", grant: "" })));
+    assert_eq!(fold(&g).into_iter().find(|r| r.id == only).unwrap().object.unwrap().id, "ev-x");
 }

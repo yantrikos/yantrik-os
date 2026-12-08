@@ -640,11 +640,7 @@ impl CalendarCreateEventTool {
             Err(e) => return format!("Not sent to Google Calendar: {e}\n"),
         };
         let Some((start, end)) = google_bounds(stored) else {
-            return format!(
-                "Kept here, not sent to Google Calendar: {} to {} is not a time this can be \
-                 expressed as.\n",
-                stored.start, stored.end
-            );
+            return format!("Kept here, not sent to Google Calendar: {} to {} is not a time this can be expressed as.\n", stored.start, stored.end);
         };
         let remote = crate::calendar::create_event(
             &token,

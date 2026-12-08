@@ -54,7 +54,7 @@ static INDEX: Mutex<Option<(Seen, Vec<Receipt>)>> = Mutex::new(None);
 
 /// What a receipt is for.
 mod made;
-pub use made::{app_of, left, made, made_own, program_of, Said, MADE_BY};
+pub use made::{app_of, left, made, made_own, program_of, Said, MADE_BY, UNIDENTIFIED};
 #[cfg(test)]
 use made::{left_at, made_at, made_own_at};
 use made::copy_of;
@@ -508,11 +508,14 @@ fn take_back_with(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Val
     let reply = press(&tb);
     let result = match reply.as_ref().map(answer_of) {
         Ok(a) if !a[confirms].is_null() => {
-            let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-            let line = json!({ "kind": "taken_back", "id": receipt.id, "unix": crate::mind_mode::unix_now() });
             // The words are the app's own reply (the real title), never a label from anywhere else.
             let what = clean(a[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
-            let copy = receipt.object.as_ref().and_then(|o| copy_of(file, &o.id));
+            // The lock is held to read where the copy went and let go before Google is asked: a slow network
+            // must never hold up every other receipt (and the shell with it).
+            let copy = {
+                let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+                receipt.object.as_ref().and_then(|o| copy_of(file, &receipt.app, &o.id))
+            };
             let said = match copy.as_deref().map(remove_copy) {
                 None => format!("Taken back: {what}."),
                 Some(Ok(())) => format!("Taken back: {what}. Its copy in Google Calendar is removed too."),
@@ -521,6 +524,8 @@ fn take_back_with(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Val
                     format!("Removed here: {what}. The copy in Google Calendar is still there; remove it there.")
                 }
             };
+            let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            let line = json!({ "kind": "taken_back", "id": receipt.id, "unix": crate::mind_mode::unix_now() });
             append_in_place(&kept_in, &line).map(|()| said).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
         }
         // The app's structured word that the object is not there (`gone: true`, never a phrase in a sentence a
