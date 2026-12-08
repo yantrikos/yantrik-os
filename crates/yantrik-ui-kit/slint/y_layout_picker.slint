@@ -1,0 +1,133 @@
+// YLayoutPicker — six small grid glyphs, one for each pane count from 1 to 6.
+//
+//   YLayoutPicker { label: "Panes"; selected: 4; chosen(panes) => { … } }
+//
+// Each glyph draws the layout it opens: 1 full window, 2 side by side, 3 one tall pane and two
+// stacked, 4 two by two, 5 three over two, 6 three by two. `selected` is an input (the count in
+// force) and the control only says `chosen(count)`; the owner decides, so a layout that could
+// not be opened is never drawn as open. Each glyph is its own Tab stop; Space or Enter chooses
+// it. The mark of the one in force is a plate and a heavier ink, not colour alone.
+import { Theme } from "theme.slint";
+
+// One cell of a glyph, as shares of the glyph's square.
+component GlyphCell inherits Rectangle {
+    in property <float> fx;
+    in property <float> fy;
+    in property <float> fw;
+    in property <float> fh;
+    // The glyph's own size, which the shares are shares of.
+    in property <length> bw;
+    in property <length> bh;
+    in property <color> ink;
+    in property <bool> heavy;
+    x: root.bw * root.fx + 1px;
+    y: root.bh * root.fy + 1px;
+    width: root.bw * root.fw - 2px;
+    height: root.bh * root.fh - 2px;
+    border-width: root.heavy ? 2px : 1px;
+    border-color: root.ink;
+    border-radius: Theme.sp-half;
+}
+
+// The picture of a layout with this many panes.
+export component YLayoutGlyph inherits Rectangle {
+    in property <int> panes: 1;
+    in property <color> ink: Theme.text-secondary;
+    in property <bool> heavy: false;
+    width: 18px;
+    height: 14px;
+    if root.panes == 1 : GlyphCell { fx: 0; fy: 0; fw: 1; fh: 1; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+    if root.panes == 2 : Rectangle {
+        GlyphCell { fx: 0; fy: 0; fw: 0.5; fh: 1; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.5; fy: 0; fw: 0.5; fh: 1; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+    }
+    if root.panes == 3 : Rectangle {
+        GlyphCell { fx: 0; fy: 0; fw: 0.5; fh: 1; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.5; fy: 0; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.5; fy: 0.5; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+    }
+    if root.panes == 4 : Rectangle {
+        GlyphCell { fx: 0; fy: 0; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.5; fy: 0; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0; fy: 0.5; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.5; fy: 0.5; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+    }
+    if root.panes == 5 : Rectangle {
+        GlyphCell { fx: 0; fy: 0; fw: 0.3333; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.3333; fy: 0; fw: 0.3334; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.6667; fy: 0; fw: 0.3333; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0; fy: 0.5; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.5; fy: 0.5; fw: 0.5; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+    }
+    if root.panes >= 6 : Rectangle {
+        GlyphCell { fx: 0; fy: 0; fw: 0.3333; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.3333; fy: 0; fw: 0.3334; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.6667; fy: 0; fw: 0.3333; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0; fy: 0.5; fw: 0.3333; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.3333; fy: 0.5; fw: 0.3334; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+        GlyphCell { fx: 0.6667; fy: 0.5; fw: 0.3333; fh: 0.5; ink: root.ink; heavy: root.heavy; bw: root.width; bh: root.height; }
+    }
+}
+
+export component YLayoutPicker inherits Rectangle {
+    // Read by assistive tech before each option: "Panes: 4".
+    in property <string> label: "Panes";
+    // The count in force, 1 to 6.
+    in property <int> selected: 1;
+    // Counts above this are drawn but cannot be chosen.
+    in property <int> most: 6;
+    callback chosen(int);
+
+    height: Theme.h-compact;
+    horizontal-stretch: 0;
+    border-radius: Theme.r-md;
+    border-width: 1px;
+    border-color: Theme.control-edge;
+    background: Theme.control-well;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for n in [1, 2, 3, 4, 5, 6] : cell := Rectangle {
+            property <bool> in-force: n == root.selected;
+            property <bool> allowed: n <= root.most;
+            min-width: 28px;
+            horizontal-stretch: 0;
+            border-radius: Theme.r-sm;
+            background: cell.in-force ? Theme.control-fill-hover : cell-ta.has-hover && cell.allowed ? Theme.hover-fill : transparent;
+            border-width: cell-keys.has-focus ? 2px : cell.in-force ? 1px : 0px;
+            border-color: cell-keys.has-focus ? Theme.focus-ring : Theme.control-edge-strong;
+            opacity: cell.allowed ? 1.0 : 0.4;
+            animate background { duration: Theme.dur-fast; }
+
+            cell-keys := FocusScope {
+                enabled: cell.allowed;
+                accessible-role: button;
+                accessible-label: root.label + ": " + n;
+                accessible-checkable: true;
+                accessible-checked: cell.in-force;
+                accessible-action-default => { if (cell.allowed && !cell.in-force) { root.chosen(n); } }
+                key-pressed(event) => {
+                    if ((event.text == " " || event.text == "\n") && !event.repeat) {
+                        if (cell.allowed && !cell.in-force) { root.chosen(n); }
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            YLayoutGlyph {
+                panes: n;
+                ink: cell.in-force ? Theme.text-primary : Theme.text-secondary;
+                heavy: cell.in-force;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            cell-ta := TouchArea {
+                enabled: cell.allowed;
+                mouse-cursor: pointer;
+                clicked => { if (!cell.in-force) { root.chosen(n); } cell-keys.focus(); }
+            }
+        }
+    }
+}

@@ -22,6 +22,8 @@ pub const PART_DIALOG: &str = "dialog";
 pub const PART_FONT: &str = "font";
 pub const PART_FOCUS: &str = "focus";
 pub const PART_RAISE: &str = "raise";
+/// The pane grid: where each pane sits, its frame, and the bar over a broadcast.
+pub const PART_PANES: &str = "panes";
 
 /// The most tabs open at once. Each tab is a shell process and a PTY, so the number stays
 /// bounded; 32 is enough for an agent that opens tabs as it works (#683) without exhausting the
@@ -73,12 +75,17 @@ pub struct Tab {
     pub outside: bool,
     /// Which Mind opened it (`owner.rs`): only that Mind types into it or reads it.
     pub owner: Option<crate::owner::Owner>,
+    /// The window tab this shell is a pane of (`panes.rs`). A tab with no split is one pane.
+    pub group: u64,
 }
 
 /// What a prompt is about to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subject {
+    /// One shell, by its id: a tab with no split, or one pane of a split.
     Tab(u64),
+    /// Every pane of a window tab after the first `keep` of them (0 closes the tab).
+    Panes(u64, usize),
     Window(WindowId),
     Quit,
 }
@@ -124,6 +131,17 @@ pub struct Model {
     pub cols: u16,
     pub font_size: i32,
     pub notice: String,
+    /// The window's tabs, each holding one to six of the shells in `tabs` (`panes.rs`).
+    pub groups: Vec<crate::panes::Group>,
+    /// The id the next window tab gets.
+    pub next_group: u64,
+    /// What the window last said about the room the panes have (`Command::Canvas`).
+    pub canvas: Option<crate::panes::Canvas>,
+    /// The shells a saved layout asks for, started one after another, and how far along that is.
+    pub plan: Vec<crate::saved::Planned>,
+    pub planned: usize,
+    /// What the settings file holds, so a save is only made when something moved.
+    pub kept: crate::saved::Saved,
 
     // ── Find ──
     pub query: String,
@@ -136,7 +154,7 @@ pub struct Model {
     pub next_ticket: u64,
 
     // ── What the window last showed, so a frame draws only what moved ──
-    pub shown: Option<(u64, u64)>,
+    pub shown: Vec<(u64, u64)>,
     pub signature: Vec<(String, bool, bool)>,
     pub frame_armed: bool,
     pub probe_armed: bool,
@@ -169,6 +187,12 @@ impl Model {
             cols: 100,
             font_size: FONT_DEFAULT,
             notice: String::new(),
+            groups: Vec::new(),
+            next_group: 0,
+            canvas: None,
+            plan: Vec::new(),
+            planned: 0,
+            kept: crate::saved::Saved::default(),
             query: String::new(),
             matches: Vec::new(),
             match_index: 0,
@@ -176,7 +200,7 @@ impl Model {
             explain: Explaining::default(),
             ask: None,
             next_ticket: 0,
-            shown: None,
+            shown: Vec::new(),
             signature: Vec::new(),
             frame_armed: false,
             probe_armed: false,
@@ -189,6 +213,12 @@ impl Model {
             for_mind,
             mind,
         }
+    }
+
+    /// A saved layout is asked for: its shells are started one after another, the first now.
+    pub fn restore(&mut self, saved: crate::saved::Saved) {
+        self.plan = saved.plan();
+        self.kept = saved;
     }
 
     pub fn tab(&self) -> Option<&Tab> {
@@ -229,12 +259,28 @@ impl Model {
             Some(Ask { subject: Subject::Quit, busy, .. }) => {
                 ("Quit Terminal?", running_in(busy, " Quitting will end them."), "Quit Terminal")
             }
+            Some(Ask { subject: Subject::Panes(..), busy, .. }) => {
+                ("Close these panes?", running_in_panes(busy), "Close panes")
+            }
+            Some(Ask { subject: Subject::Tab(id), busy, .. }) if self.pane_of(id) => (
+                "Close this pane?",
+                running_in_panes(busy),
+                "Close pane",
+            ),
             _ => (
                 "Close this session?",
                 "A process is still running in this tab. Closing it will end that session.".into(),
                 "Close session",
             ),
         }
+    }
+}
+
+fn running_in_panes(busy: usize) -> String {
+    if busy == 1 {
+        "A process is still running in one pane. Closing it will end that session.".into()
+    } else {
+        format!("Processes are still running in {busy} panes. Closing them will end those sessions.")
     }
 }
 

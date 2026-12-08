@@ -21,7 +21,7 @@ use yantrik_app::timers::TimerId;
 use yantrik_app::Refused;
 
 use crate::answers;
-use crate::command::{Command, Do, Why};
+use crate::command::{Command, Do, Split, Why};
 use crate::model::{Model, FONT_DEFAULT, FONT_MAX, FONT_MIN, PART_FIND, PART_FONT, PART_NOTICE};
 use crate::Terminal;
 
@@ -30,6 +30,7 @@ mod find;
 mod frame;
 pub mod life;
 mod mind;
+pub mod panes;
 mod surface;
 mod tabs;
 
@@ -70,9 +71,23 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         Command::Resized(rows, cols) => {
             m.rows = rows.clamp(2, 160) as u16;
             m.cols = cols.clamp(8, 400) as u16;
-            if let Some(session) = m.session() {
-                let _ = session.resize(m.rows, m.cols);
+            crate::panes::fit(m);
+        }
+        Command::Canvas { width, height, cell_width, cell_height } => {
+            if [width, height, cell_width, cell_height].iter().all(|v| v.is_finite() && *v > 0.0) {
+                m.canvas = Some(crate::panes::Canvas { w: width, h: height, cell_w: cell_width, cell_h: cell_height });
+                crate::panes::fit(m);
             }
+        }
+        Command::FocusAt(i) => panes::focus_at(m, fx, i.max(0) as usize, None),
+        Command::ScrollPane(i, lines) => panes::scroll_at(m, fx, i.max(0) as usize, lines),
+        Command::Divider(i, delta) => panes::divider(m, fx, i, delta),
+        Command::SetLayout { tab, panes: n } => panes::set_layout(m, fx, tab, n, None),
+        Command::SplitPane(how) => panes::split(m, fx, how, None),
+        Command::FocusPane(i) => panes::focus_at(m, fx, i, None),
+        Command::PaneLost(group) => {
+            panes::pane_lost(m, group);
+            tabs::spawn_lost(m, fx);
         }
         Command::Scroll(lines) => {
             if let Some(session) = m.session() {
@@ -83,7 +98,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         }
         Command::Search(query) => find::search(m, fx, &query),
         Command::Paste(text) => {
-            if let Some(session) = m.session().cloned() {
+            for session in m.recipients() {
                 session.set_scrollback(0);
                 if let Err(e) = session.paste(&text) {
                     say(m, fx, e);
@@ -92,7 +107,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             }
         }
         Command::Input(bytes) => {
-            if let Some(session) = m.session().cloned() {
+            for session in m.recipients() {
                 session.set_scrollback(0);
                 m.match_row = -1;
                 fx.changed(PART_FIND);
@@ -148,7 +163,11 @@ fn starts_work(command: &Command) -> bool {
             | Command::FromMind(..)
             | Command::Input(_)
             | Command::Paste(_)
-            | Command::Do(Do::New | Do::Restart)
+            | Command::SetLayout { .. }
+            | Command::SplitPane(_)
+            | Command::Do(
+                Do::New | Do::Restart | Do::Layout(_) | Do::SplitRight | Do::SplitDown | Do::Broadcast,
+            )
     )
 }
 
@@ -170,7 +189,14 @@ pub fn refuse(m: &mut Model, fx: &mut Fx, sentence: impl Into<String>) {
 fn button(m: &mut Model, fx: &mut Fx, d: Do) {
     match d {
         Do::New => tabs::new_tab(m, fx, Why::Person, None),
-        Do::Close => life::close_tab(m, fx, m.active as i32),
+        Do::Close | Do::ClosePane => life::close_pane(m, fx),
+        Do::Layout(n) => panes::set_layout(m, fx, None, n, None),
+        Do::SplitRight => panes::split(m, fx, Split::Right, None),
+        Do::SplitDown => panes::split(m, fx, Split::Down, None),
+        Do::Focus(way) => panes::move_focus(m, fx, way),
+        Do::ZoomPane => panes::zoom(m, fx),
+        Do::Equalize => panes::equalize(m, fx),
+        Do::Broadcast => panes::broadcast(m, fx),
         Do::ConfirmClose => life::confirm(m, fx),
         Do::CancelClose => life::cancel(m, fx),
         Do::Restart => tabs::restart(m, fx),

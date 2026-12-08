@@ -1,0 +1,105 @@
+// The Terminal's panes: every shell of the tab in front, each drawn where its layout puts it,
+// with the dividers between them (#1563). The shapes and sizes are the app's (apps/terminal
+// layout.rs); this file only draws what it is given.
+import { Theme } from "theme.slint";
+import { YPaneFrame } from "y_pane_frame.slint";
+import { YPaneDivider } from "y_pane_divider.slint";
+
+export struct TerminalRun { text: string, row: int, col: int, columns: int, fg: color, bg: color, bold: bool, underline: bool }
+
+// One shell, with where it sits (shares of the window), its margin and how its edge reads.
+export struct PaneView {
+    x: float, y: float, w: float, h: float,
+    pad: length,
+    runs: [TerminalRun],
+    cursor-row: int, cursor-col: int, cursor-visible: bool, alive: bool,
+    focused: bool,
+    // 0 none, 1 focus, 2 Ember (typing into all), 3 a Mind's own pane
+    edge: int,
+    label: string,
+    match-row: int,
+}
+
+// One line between two panes: where (shares of the window) and which way it moves.
+export struct DividerView { x: float, y: float, w: float, h: float, vertical: bool }
+
+export component TerminalPaneGrid inherits Rectangle {
+    in property <[PaneView]> panes;
+    in property <[DividerView]> dividers;
+    in property <color> ground;
+    in property <length> cell-width;
+    in property <length> cell-height;
+    in property <length> font-size;
+    // Whether the keyboard is in the terminal, so the focused pane's cursor is the solid one.
+    in property <bool> keys-focused: false;
+    callback pane-clicked(int);
+    callback pane-scrolled(int, int);
+    callback divider-dropped(int, float);
+    clip: true;
+
+    for pane[index] in root.panes : Rectangle {
+        x: root.width * pane.x;
+        y: root.height * pane.y;
+        width: root.width * pane.w;
+        height: root.height * pane.h;
+        background: root.ground;
+        clip: true;
+        visible: pane.w > 0.001 && pane.h > 0.001;
+        if pane.w > 0.001 && pane.h > 0.001 : Rectangle {
+            TouchArea {
+                mouse-cursor: MouseCursor.text;
+                clicked => { root.pane-clicked(index); }
+                scroll-event(e) => { root.pane-scrolled(index, Math.round(e.delta-y / 12px)); return accept; }
+            }
+            for run in pane.runs : Rectangle {
+                x: pane.pad + run.col * root.cell-width;
+                y: pane.pad + run.row * root.cell-height;
+                width: run.columns * root.cell-width;
+                height: root.cell-height;
+                background: run.bg;
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    text: run.text;
+                    color: run.fg;
+                    font-family: Theme.font-mono;
+                    font-size: root.font-size;
+                    font-weight: run.bold ? 700 : 400;
+                }
+                if run.underline : Rectangle { y: parent.height - 3px; width: parent.width; height: 1px; background: run.fg; }
+            }
+            if pane.match-row >= 0 : Rectangle {
+                x: pane.pad;
+                y: pane.pad + pane.match-row * root.cell-height;
+                width: parent.width - 2 * pane.pad;
+                height: root.cell-height;
+                background: Theme.accent-glow;
+                border-width: 1px;
+                border-color: Theme.accent;
+            }
+            if pane.cursor-visible && pane.alive : Rectangle {
+                x: pane.pad + pane.cursor-col * root.cell-width;
+                y: pane.pad + pane.cursor-row * root.cell-height;
+                width: root.cell-width;
+                height: root.cell-height;
+                background: pane.focused && root.keys-focused ? Theme.accent-glow-strong : transparent;
+                border-width: 1px;
+                border-color: pane.focused && root.keys-focused ? Theme.accent : Theme.text-dim;
+            }
+            YPaneFrame { edge: pane.edge; focused: pane.focused; label: pane.label; }
+        }
+    }
+    for divider[index] in root.dividers : YPaneDivider {
+        vertical: divider.vertical;
+        room: divider.vertical ? root.width : root.height;
+        x: divider.vertical ? root.width * divider.x - 4px : root.width * divider.x;
+        y: divider.vertical ? root.height * divider.y : root.height * divider.y - 4px;
+        width: divider.vertical ? 8px : root.width * divider.w;
+        height: divider.vertical ? root.height * divider.h : 8px;
+        dropped(share) => { root.divider-dropped(index, share); }
+    }
+}
