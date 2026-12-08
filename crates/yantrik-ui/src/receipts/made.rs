@@ -94,6 +94,13 @@ pub(super) fn made_at(file: &Path, app: &str, object: Object, key: &str, said: &
     }
 }
 
+/// Whether the helper a receipt was written for (`claimed`, as the act's requester said it) is the one the shell
+/// sorted the caller as: the same words, either way round, ignoring case.
+fn names(claimed: &str, sorted: &str) -> bool {
+    let (a, b) = (claimed.trim().to_lowercase(), sorted.trim().to_lowercase());
+    !a.is_empty() && !b.is_empty() && (a.contains(&b) || b.contains(&a))
+}
+
 /// Whether a receipt of `app` already names `object`, in the live file or a file renamed today.
 fn has_object(file: &Path, app: &str, object: &Object) -> bool {
     day_files(file).iter().any(|f| fold(f).iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind)))

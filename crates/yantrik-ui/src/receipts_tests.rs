@@ -27,7 +27,7 @@ fn said(f: &Path, app: &str, action: &str, answer: &Value) -> bool {
 
 /// [`said`] with the hash of the act's arguments the app sent, and who the shell sorted the caller as.
 fn said_with(f: &Path, app: &str, action: &str, answer: &Value, sha: &str, verified: &str) -> bool {
-    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent via yos-mcp", verified, args_sha: sha }))
+    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent via yos-mcp", verified, args_sha: sha, grant: "" }))
 }
 
 /// A receipt for an event a helper added (a line written for the act), completed by the app's word.
@@ -465,4 +465,32 @@ fn a_push_to_google_is_a_send_with_a_receipt_that_says_where() {
 fn a_grant_receipt_keeps_the_hash_of_what_was_allowed() {
     let src = include_str!("receipts.rs").split("#[cfg(test)]").next().unwrap();
     assert!(src.contains("args_sha: Some(&sha)") && src.contains("unasked_audit::sha_of(args)"), "a spent grant is joined to the app's report by this hash");
+}
+
+#[test]
+fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_told_apart() {
+    let f = file("grant-join");
+    // Two grants spent for the same act with the same arguments: each report joins its own card.
+    let card = |c: &str| write_at(&f, Draft { card: Some(c), ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    let (a, b) = (card("card-a"), card("card-b"));
+    let report = |id: &str, grant: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: "Hermes", args_sha: "same", grant }));
+    assert!(report("ev-b", "card-b") && report("ev-a", "card-a"));
+    let all = fold(&f);
+    let on = |id: &str| all.iter().find(|r| r.id == id).and_then(|r| r.object.as_ref()).map(|o| o.id.clone());
+    assert_eq!((on(&a).as_deref(), on(&b).as_deref()), (Some("ev-a"), Some("ev-b")));
+    // Two unasked acts with the same arguments by different helpers: the report joins the receipt of the helper the shell sorted.
+    let g = file("unasked-two");
+    let unasked = |who: &str| write_at(&g, Draft { claimed: who, ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    let (hermes, companion) = (unasked("Hermes"), unasked("the companion"));
+    let tell = |id: &str, who: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: who, verified: who, args_sha: "same", grant: "" }));
+    assert!(tell("ev-1", "Hermes") && tell("ev-2", "the companion"));
+    let all = fold(&g);
+    let on = |id: &str| all.iter().find(|r| r.id == id).and_then(|r| r.object.as_ref()).map(|o| o.id.clone());
+    assert_eq!((on(&hermes).as_deref(), on(&companion).as_deref()), (Some("ev-1"), Some("ev-2")));
+    // An unattributable report with two equal candidates joins neither.
+    let h = file("unasked-ambiguous");
+    write_at(&h, Draft { claimed: "A", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    write_at(&h, Draft { claimed: "B", ..draft("calendar", "add_event", Some("same")) }).unwrap();
+    assert!(object_of(&event("ev-9")).is_some_and(|(o, k)| made_at(&h, "calendar", o, &k, &Said { action: "add_event", claimed: "C", verified: "C", args_sha: "same", grant: "" })));
+    assert_eq!(fold(&h).len(), 3, "a receipt of its own, beside the two");
 }

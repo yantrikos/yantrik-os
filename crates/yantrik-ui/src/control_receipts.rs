@@ -57,6 +57,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .arg(Param::flag("mind_account").optional().describe("Whether the kernel said the caller is the mind account"))
             .arg(Param::text("cgroup").optional().describe("The caller's cgroup text, read by the app while the call was open"))
             .arg(Param::integer("started").optional().describe("The caller's process start time, read by the app while the call was open"))
+            .arg(Param::text("grant").optional().describe("The grant (card id) the act spent, if it was asked"))
             .arg(Param::text("args_sha").optional().describe("SHA-256 of the act's arguments; a report joins a receipt only on this"))
             .arg(Param::text("made_by").optional().describe("Who made it, as the app recorded it")),
             made,
@@ -199,7 +200,8 @@ fn made(args: &Value) -> Result<Value, String> {
     let (verified, action, sha) = (receipts::clean(&who).unwrap_or_else(|| "a helper".into()), field("action"), field("args_sha"));
     // Named as the app recorded the maker ("agent mind:7") when it said; else as the app saw the caller.
     let claimed = receipts::clean(&field("made_by")).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
-    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, args_sha: &sha };
+    let grant = field("grant");
+    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, args_sha: &sha, grant: &grant };
     let kept = app.is_some_and(|app| receipts::made(app, object, &field("key"), &said));
     if kept { Ok(json!({ "recorded": true, "receipt": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
 }
