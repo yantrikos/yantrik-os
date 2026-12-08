@@ -193,6 +193,8 @@ pub enum Command {
     ComposeNew,
     /// `compose`: the composer opened as Compose opens it, then these three filled in.
     Compose { to: String, subject: String, body: String },
+    /// The shell's press for the receipt's Take back: discard the draft `compose` made, if still unsent.
+    TakeBackDraft { id: String, key: String },
     Reply { all: bool },
     Forward,
     /// The window's own edits: the composer and the search box.

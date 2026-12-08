@@ -29,6 +29,7 @@
 //! limit) can add a misleading row, but a take-back is only ever the table's action with the app's own key,
 //! and the app refuses a key it did not make.
 
+use yantrik_ipc_transport::make_list;
 use crate::audit_store::{private_dir, private_file};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -139,7 +140,7 @@ impl Receipt {
             "app": self.app, "action": self.action,
             "object": self.object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
             "card": self.card,
-            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!("cannot")),
+            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!(if make_list::is_make(&self.app, &self.action) { make_list::RECEIPT_NO_TAKE_BACK } else { "cannot" })),
             "state": self.state.as_str(), "taken_back_unix": self.taken_back_unix,
         })
     }
@@ -161,10 +162,13 @@ pub struct Draft<'a> {
 
 /// The action an app answers a take-back with, and the word its confirming reply carries, for what
 /// `app`'s `action` made, pressed with the object's id and the key the app made for it. The only place
-/// a take-back is named: adding an app is adding a row. Notes has no row until it keeps a key.
+/// a take-back is named: adding an app is adding a row.
 fn take_back_for(app: &str, action: &str, object: &Object, key: &str) -> Option<(TakeBack, &'static str)> {
     let (act, confirms) = match (app, action, object.kind.as_str()) {
         ("calendar", "add_event", "event") => ("take_back_event", "deleted"),
+        // Notes moves it to the Trash, only while it still says what Y wrote; Email discards the draft, never a sent one (#1554).
+        ("notes", "new_note", "note") => ("take_back_note", "trashed"),
+        ("email", "compose", "draft") => ("take_back_draft", "discarded"),
         _ => return None,
     };
     let key = Some(key).filter(|k| !k.is_empty() && k.len() <= 128 && k.chars().all(|c| c.is_ascii_hexdigit()))?;
@@ -548,3 +552,7 @@ fn take_back_with(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Val
 #[cfg(test)]
 #[path = "receipts_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "receipts_make_tests.rs"]
+mod make_tests;

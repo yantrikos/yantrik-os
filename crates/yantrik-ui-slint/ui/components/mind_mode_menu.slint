@@ -302,7 +302,7 @@ export component MindModeMenu inherits Rectangle {
                 }
                 ModeRow {
                     label: "Ask me first";
-                    means: "It asks you before anything that could matter.";
+                    means: "It asks before anything sensitive. A new event, note or draft it makes can be taken back.";
                     selected: root.mode == "ask";
                     chosen => { root.mode-chosen("ask"); }
                 }

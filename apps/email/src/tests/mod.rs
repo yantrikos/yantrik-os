@@ -124,6 +124,7 @@ pub(crate) fn listed(app: &TestApp<Email>) -> Vec<(i32, String)> {
 mod account_file;
 mod ai;
 mod compose;
+mod take_back;
 mod logout;
 mod mailbox;
 mod markup;

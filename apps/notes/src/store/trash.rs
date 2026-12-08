@@ -25,6 +25,19 @@ impl Vault {
         self.sync_dir()
     }
 
+    /// The Trash for a note a helper made (`take_back_note`, #1554): its files are read now and moved only if
+    /// `as_made` says they still hold what the helper wrote. `Err(refusal)` otherwise, with nothing moved.
+    pub fn take_back(&self, id: &str, as_made: impl Fn(&NoteText) -> bool, refusal: &str) -> Result<(), String> {
+        let (text_path, meta_path) = self.files(id)?;
+        let Some(text) = read(&text_path, LIMIT)? else { return Err("That note is not in the library any more, so there is nothing to take back.".into()) };
+        let on_disk = NoteText { text, meta: read(&meta_path, META_LIMIT)?.unwrap_or_default() };
+        if !as_made(&on_disk) {
+            return Err(refusal.into());
+        }
+        let modified = std::fs::metadata(&text_path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        self.trash(id, &on_disk, modified)
+    }
+
     /// Puts a trashed note back under its own file name, refusing rather than overwrite a note
     /// that has taken it since.
     pub fn restore(&self, note: &Note) -> Result<Note, String> {

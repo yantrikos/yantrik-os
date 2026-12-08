@@ -63,6 +63,24 @@ pub(super) fn table(table: &mut Intents<Notes>) {
 
     add(
         table,
+        // The shell's alone (`shell_only`): the take-back a receipt names for a `new_note` (#1554). Not
+        // published, refused by `app.act` to every caller, run only by `app.press` from a person's press. It
+        // moves the one note it is given to the Trash, only while the note still says what Y wrote.
+        act(
+            "take_back_note",
+            "Move to the Trash one note a helper made, by its file name, while it is as it was made",
+        )
+        .shell_only()
+        .arg(arg("id", "The note's file name, as the receipt kept it"))
+        .arg(arg("key", "The key `new_note` answered with, which only this app can make")),
+        |a| {
+            let text = |k: &str| a.raw().get(k).and_then(|v| v.as_str()).unwrap_or_default().trim().to_string();
+            Ok(Act::TakeBack { id: text("id"), key: text("key") })
+        },
+    );
+
+    add(
+        table,
         act(
             "restore",
             "Put the trashed note that is open back into the library, writing its file into the \

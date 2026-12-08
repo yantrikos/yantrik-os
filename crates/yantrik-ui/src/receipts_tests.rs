@@ -98,7 +98,7 @@ fn an_object_is_kept_once_and_only_for_an_action_with_a_take_back() {
     // No row in the table for the action, the app or the kind: nothing is written.
     let before = fold(&f).len();
     assert!(!said(&f, "calendar", "delete_event", &event("ev-3")));
-    assert!(!said(&f, "notes", "new_note", &json!({ "object": { "kind": "note", "id": "x.md", "label": "x" }, "take_back": { "args": { "key": key() } } })));
+    assert!(!said(&f, "notes", "trash", &json!({ "object": { "kind": "note", "id": "x.md", "label": "x" }, "take_back": { "args": { "key": key() } } })));
     assert!(!said(&f, "calendar", "add_event", &json!({ "object": { "kind": "note", "id": "x.md", "label": "x" }, "take_back": { "args": { "key": key() } } })));
     assert_eq!(fold(&f).len(), before);
 }

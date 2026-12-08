@@ -353,7 +353,8 @@ mod tests {
     #[test]
     fn the_app_is_the_program_and_never_an_argument() {
         assert_eq!(receipts::app_of(|binary| binary == "yantrik-calendar"), Some("calendar"));
-        assert_eq!(receipts::app_of(|binary| binary == "yantrik-notes"), None, "an app with no row");
+        assert_eq!(receipts::app_of(|binary| binary == "yantrik-notes"), Some("notes"), "Notes has its take-back row now (#1554)");
+        assert_eq!(receipts::app_of(|binary| binary == "yantrik-weather"), None, "an app with no row");
         assert_eq!(receipts::app_of(|_| false), None);
         // `made` never reads `app` from the call: its arguments are the action, the object, the key, the caller.
         let src = include_str!("control_receipts.rs").split("#[cfg(test)]").next().unwrap();

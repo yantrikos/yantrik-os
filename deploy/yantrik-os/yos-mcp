@@ -2236,6 +2236,7 @@ def action_detail(app, action):
     the most actions.
     """
     _LOCAL.start_deadline = time.time() + START_BOUND
+    _LOCAL.take_backs = set()
     p = yos(["describe", app, "--for-act"], FOR_ACT_TIMEOUT)
     if p is not None and p.returncode in (EX_STARTING, EX_NOT_STARTED):
         # The app is a Yantrik app the desktop is starting, or could not start: the act is dropped
@@ -2257,6 +2258,9 @@ def action_detail(app, action):
     # And `^  act:` exactly, the two-space indent `yos` gives an action and nothing else
     # (re-review of #504).
     lines = (p.stdout or "").split("\n")
+    # The take-backs the app publishes (#1554): the LAST `take_backs:` line `yos` printed, after every action.
+    said = re.findall(r"^take_backs: (.*)$", p.stdout or "", re.M)
+    _LOCAL.take_backs = {n.strip() for n in said[-1].split(",") if n.strip()} if said else set()
     offered = re.findall(r"^  act: ([A-Za-z0-9_]+)\(", p.stdout or "", re.M)
     if offered:
         ungraded_because(app, action,
@@ -2288,6 +2292,27 @@ def action_detail(app, action):
             said.append(after.strip())
         return m.group(2), " ".join(said)
     return None, ""
+
+
+# The make actions the bridge knows when the shell's list cannot be trusted: kept equal to `make_list::MAKES` by a test in
+# `yantrik-ipc-transport`. With the list unreadable, absent or incomplete, every one of them asks, whatever the app's own
+# `take_backs` say: a shell the bridge could not read promises no Take back (#1554, the owner's decision).
+MAKES_IF_UNREAD = (("calendar", "add_event", "take_back_event"), ("notes", "new_note", "take_back_note"), ("email", "compose", "take_back_draft"))
+
+
+def unbacked_make(state, app, action, published):
+    """Is `app.action` a listed make (#1554) that asks for want of a take-back: it asks like an action that runs whatever
+    it is given, in `ask` and `auto`, answered by a session rule, never in a bypass (`Modes::decide`'s
+    `Declared.take_back`). The list is the shell's (`mind_mode.make_list`, from `make_list::MAKES`) and counts only when it
+    holds every make in `MAKES_IF_UNREAD`; then a make asks unless its app's own `take_backs` (`published`) list its take-back.
+    Anything else (no state, no list, an empty, short or malformed one) is an unread list: every make in `MAKES_IF_UNREAD`
+    asks, whatever `published` says. Nothing off the list is touched."""
+    name = surface_name(app)
+    listed = ((state or {}).get("mind_mode") or {}).get("make_list")
+    entries = [(e.get("app"), e.get("action"), str(e.get("take_back") or "")) for e in listed if isinstance(e, dict)] if isinstance(listed, list) else []
+    if not all(any((e[0], e[1]) == (a, x) for e in entries) for a, x, _ in MAKES_IF_UNREAD):
+        return any((a, x) == (name, action) for a, x, _ in MAKES_IF_UNREAD)
+    return any((a, x) == (name, action) and back not in (published or ()) for a, x, back in entries)
 
 
 def shell_state():
@@ -2905,6 +2930,7 @@ def guard_act(args):
     cap = CEILING if CEILING_SET else None
     _CALL.allowed = False
     private = carries_private(app, action, runs_anything, args, purpose)
+    runs_anything = runs_anything or unbacked_make(state, app, action, getattr(_LOCAL, "take_backs", ()))
     conv_ok = bool(private) and mode == "bypass" and _CALL.allowed and not sink_address(app, action, args, purpose)[0]
     # Declared by the action itself: asked in every mode but full bypass, as a tainted sink is.
     declared = always_asks(purpose) or (not private and always_asked(surface_name(app), action) and taint_refusal(*outbound_of({"name": "os_act"}, args)) is None)

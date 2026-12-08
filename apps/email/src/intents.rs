@@ -141,7 +141,25 @@ pub fn table(table: &mut Intents<Email>) {
         )
         // Sending is not offered on this surface on purpose: a draft can be read before it
         // leaves, and mail that has already gone cannot be taken back.
-        .reply(|_| json!({ "drafted": true, "note": "waiting for the user to send it" })),
+        // What it made, and the one press that discards it again: the receipt's (#1545, #1554).
+        .reply(|m: &Model| {
+            let mut answer = json!({ "drafted": true, "note": "waiting for the user to send it" });
+            if let (Some(a), Some(made)) = (answer.as_object_mut(), crate::take_back::made(m).as_object()) {
+                a.extend(made.clone());
+            }
+            answer
+        }),
+    );
+    table.add(
+        landed(
+            // The shell's alone (`shell_only`): the take-back a receipt names for a `compose`. Refused by
+            // `app.act` to every caller, run only by `app.press`. It discards the one unsent draft it is given.
+            Action::new("take_back_draft", "Discard one unsent draft a helper made, by its id")
+                .shell_only()
+                .arg(Param::text("id").describe("The id `compose` answered with, as the receipt kept it"))
+                .arg(Param::text("key").describe("The key `compose` answered with, which only this app can make")),
+            |a| Command::TakeBackDraft { id: arg_text(a, "id"), key: arg_text(a, "key") },
+        ),
     );
     table.add(
         Intent::new(

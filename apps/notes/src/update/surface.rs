@@ -21,6 +21,7 @@ use crate::view::render::{CHROME, CONTENT, FIELDS, STATUS};
 use crate::Notes;
 
 mod answer;
+pub(super) mod take_back;
 
 pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
     m.answer = Value::Null;
@@ -81,6 +82,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
             }
         }
         Act::Trash => trash(m, fx),
+        Act::TakeBack { id, key } => take_back::act(m, fx, &id, &key),
         Act::Restore => restore(m, fx),
         Act::Copy => {
             let Some(from) = m.current().map(|c| c.id().to_string()) else {

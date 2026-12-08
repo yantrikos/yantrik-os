@@ -149,7 +149,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // that skipped the bridge must not get a card for an action graded ABOVE
                 // `tool_permission`, which no answer could satisfy. The grade is checked first,
                 // because it is what the decision turns on and the one thing the caller declares.
-                let (grade, grade_note, published_purpose, naming, explained, params) =
+                let (grade, grade_note, published_purpose, naming, explained, params, take_backs) =
                     match settle_grade(&app, &action, &grade, &parsed) {
                         Ok(settled) => settled,
                         Err(why) => return Err(why),
@@ -187,10 +187,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // rule answers it, which `may_offer_session_rule` offers for it.
                 let runs_anything = approvals::open_ended(&published_purpose)
                     || approvals::open_ended(&purpose);
-                let declared = crate::mind_mode::Declared {
-                    cannot_be_undone,
-                    open_ended: runs_anything,
-                };
+                let declared = crate::mind_mode::Declared { cannot_be_undone, open_ended: runs_anything, take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs) };
                 // What the phone is shown of it: the app's own sentence, never the caller's, since
                 // a mind could describe a deletion as tidying (security review, 29 Sep 2026).
                 let published_summary = approvals::summary_of(&published_purpose);
@@ -264,9 +261,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 }
 
                 let mut verified = who_is_asking(&requester);
-                if !grade_note.is_empty() {
-                    verified.discrepancies.push(grade_note);
-                }
+                crate::make_words::push_notes(&mut verified.discrepancies, grade_note, &app, &action, declared.take_back);
                 let agent = verified.agent.clone();
                 // Who the notification below names: the verified asker, never `requester`, which
                 // is only what the request called itself (security review of #614).
@@ -763,10 +758,10 @@ fn settle_grade(
     action: &str,
     claimed: &str,
     args: &serde_json::Value,
-) -> Result<(String, String, String, Naming, String, Option<Vec<String>>), String> {
-    let ((published, purpose, naming, explained), params) = published_detail(app, action, args)?;
+) -> Result<(String, String, String, Naming, String, Option<Vec<String>>, Vec<String>), String> {
+    let ((published, purpose, naming, explained), params, take_backs) = published_detail(app, action, args)?;
     let note = grade_note(claimed, &published);
-    Ok((published, note, purpose, naming, explained, params))
+    Ok((published, note, purpose, naming, explained, params, take_backs))
 }
 
 /// What [`published_detail_in`] answers: the grade, the description, the naming index and the
@@ -787,7 +782,7 @@ fn published_detail(
     app: &str,
     action: &str,
     args: &serde_json::Value,
-) -> Result<(Detail, Option<Vec<String>>), String> {
+) -> Result<(Detail, Option<Vec<String>>, Vec<String>), String> {
     published_detail_full_in(
         &yantrik_ipc_transport::server::socket_dir(),
         &crate::apps::Catalogue::shared().get(),
@@ -806,7 +801,7 @@ fn published_detail_in(
     action: &str,
     args: &serde_json::Value,
 ) -> Result<Detail, String> {
-    published_detail_full_in(dir, installed, app, action, args).map(|(detail, _)| detail)
+    published_detail_full_in(dir, installed, app, action, args).map(|(detail, _, _)| detail)
 }
 
 /// [`published_detail_in`], and the names of the parameters the action publishes, read from the
@@ -821,7 +816,7 @@ fn published_detail_full_in(
     app: &str,
     action: &str,
     args: &serde_json::Value,
-) -> Result<(Detail, Option<Vec<String>>), String> {
+) -> Result<(Detail, Option<Vec<String>>, Vec<String>), String> {
     let Some(surface) = surface_in(app, installed, dir) else {
         return Err(format!(
             "there is no app called `{app}` on this desktop, so nothing was put in front of the \
@@ -854,7 +849,7 @@ fn published_detail_full_in(
                     Some(Ok(sentence)) => explained_or_unsaid(sanitised_explanation(&sentence)),
                     _ => String::new(),
                 };
-                ((grade.to_string(), purpose, Naming::new(), explained), None)
+                ((grade.to_string(), purpose, Naming::new(), explained), None, Vec::new())
             })
             .ok_or_else(|| {
                 format!(
@@ -922,7 +917,9 @@ fn published_detail_full_in(
     // action that just said on the first one that it can explain a call of itself, so no card
     // pays for a question its app cannot answer.
     let explained = if published.2 { explained_or_unsaid(explained_in(&address, action, args)) } else { String::new() };
-    Ok(((published.0, published.1, naming_in(&reply), explained), params))
+    // Which of the shell's take-backs the app has (`describe`'s `take_backs`, #1554), for a listed make.
+    let take_backs = reply["take_backs"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
+    Ok(((published.0, published.1, naming_in(&reply), explained), params, take_backs))
 }
 
 /// A call the action itself would refuse, answered with the action's own sentence and the fact
@@ -3333,7 +3330,7 @@ mod service_surface_approval_tests {
         let installed = crate::surfaces::shipped_catalogue();
         serve(&dir.join("system-monitor.sock"), describing_agent_run(), None);
         let ask = |action: &str, args: serde_json::Value| {
-            super::published_detail_full_in(&dir, &installed, "system-monitor", action, &args).map(|(d, _)| d.0)
+            super::published_detail_full_in(&dir, &installed, "system-monitor", action, &args).map(|(d, _, _)| d.0)
         };
 
         let err = ask("agent_run", serde_json::json!({"command": "make", "wait": true})).unwrap_err();
@@ -4026,3 +4023,6 @@ mod gateway_card_tests {
         assert_eq!(background_name("", "Hermes"), "Hermes");
     }
 }
+#[cfg(test)]
+#[path = "control_approvals_take_backs_tests.rs"]
+mod take_backs_tests;
