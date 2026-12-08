@@ -39,14 +39,14 @@ fn before() -> Vec<Golden> {
         Golden {
             name: "new_tab",
             risk: "sensitive",
-            description: r####"Start another interactive shell in a new tab, in the same directory as the tab that is active now, and make the new one active. Up to 32 tabs."####,
+            description: r####"Start another interactive shell in a new tab, in the same directory as the tab that is active now, and make the new one active. Up to 32 tabs. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."####,
             deferred: false,
             params: vec![],
         },
         Golden {
             name: "open_directory",
             risk: "sensitive",
-            description: r####"Start an interactive shell in a new tab whose working directory is this path, make it active, and bring the Terminal window to the front."####,
+            description: r####"Start an interactive shell in a new tab whose working directory is this path, make it active, and bring the Terminal window to the front. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."####,
             deferred: false,
             params: vec![("directory", "string", true, r####"An absolute path to an existing folder; symlinks are resolved. It is refused if it is relative, missing, or not a folder."####)],
         },
@@ -54,16 +54,19 @@ fn before() -> Vec<Golden> {
 }
 
 /// The keys of `describe` with a shell open, as the old `view` set them.
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 16] = [
     "active_tab",
     "alive",
     "directory",
     "error",
     "execution",
+    "keys",
+    "layouts",
     "notice",
     "recent_output",
     "running",
     "scrollback",
+    "sessions",
     "shell_exit_code",
     "shell_pid",
     "tab_directories",
@@ -75,7 +78,7 @@ fn the_four_actions_are_published_as_they_were() {
     let mut table = Intents::<Terminal>::new();
     <Terminal as yantrik_app::App>::intents(&mut table);
     let specs = table.specs();
-    assert_eq!(specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["run", "send_input", "new_tab", "open_directory"]);
+    assert_eq!(specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["run", "send_input", "new_tab", "open_directory", "set_layout", "split_pane", "focus_pane"]);
     for (spec, golden) in specs.iter().zip(before()) {
         let name = golden.name;
         assert_eq!(spec.description, golden.description, "{name}: description");
@@ -98,7 +101,9 @@ fn only_run_and_send_input_are_open_ended_and_deferred() {
         let types_into_a_shell = matches!(spec.name.as_str(), "run" | "send_input");
         assert_eq!(open_ended, types_into_a_shell, "{}", spec.name);
         assert_eq!(spec.schema()["settles"] == json!("later"), types_into_a_shell, "{}", spec.name);
-        assert_eq!(spec.permission, "sensitive", "{} is not raised or lowered", spec.name);
+        // The pane actions (#1563) are graded standard; the four before them were never moved.
+        let pane = matches!(spec.name.as_str(), "set_layout" | "split_pane" | "focus_pane");
+        assert_eq!(spec.permission, if pane { "standard" } else { "sensitive" }, "{} is not raised or lowered", spec.name);
     }
 }
 
@@ -110,7 +115,7 @@ fn describe_lists_the_four_and_the_frameworks_launch() {
     let actions = f.app.describe()["actions"].as_array().cloned().unwrap_or_default();
     let mut names: Vec<String> = actions.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
     let mut expected: Vec<String> = before().iter().map(|g| g.name.to_string()).collect();
-    expected.push("launch".to_string());
+    expected.extend(["set_layout", "split_pane", "focus_pane", "launch"].map(String::from));
     names.sort();
     expected.sort();
     assert_eq!(names, expected);

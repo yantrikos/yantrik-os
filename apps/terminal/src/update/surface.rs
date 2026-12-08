@@ -22,11 +22,16 @@ const NO_SHELL: &str = "No shell is open in this Terminal; `new_tab` starts one.
 const HALF_TYPING: &str = "The person is typing a line in this shell; `run` ends their line with its Return. Wait for their line to finish, or start your own tab with `new_tab`.";
 
 pub fn run(m: &mut Model, fx: &mut Fx, command: String) {
+    run_at(m, fx, command, m.active);
+}
+
+/// `run` in the shell at `at` (an index into the tabs): the one in front, or a Mind's own pane.
+pub fn run_at(m: &mut Model, fx: &mut Fx, command: String, at: usize) {
     let command = command.trim().to_string();
     if command.is_empty() {
         return refuse(m, fx, "`run` needs `command`: one command line for the active shell.");
     }
-    let Some(tab) = m.tab() else {
+    let Some(tab) = m.tabs.get(at) else {
         return refuse(m, fx, NO_SHELL);
     };
     if !tab.session.alive() {
@@ -47,7 +52,7 @@ pub fn run(m: &mut Model, fx: &mut Fx, command: String) {
     if let Err(e) = session.write(format!("{command}\r").as_bytes()) {
         return refuse(m, fx, e);
     }
-    frame::mark_due(m, fx);
+    frame::mark_due_at(m, fx, at);
     fx.spawn_or(Command::AnswerLost, move |_| wait::answer(session, id, before, Sent::Line { command, screen }, WAIT));
 }
 
@@ -65,10 +70,14 @@ fn typing(row: &str, cursor: u16) -> bool {
 }
 
 pub fn send_input(m: &mut Model, fx: &mut Fx, text: String) {
+    send_input_at(m, fx, text, m.active);
+}
+
+pub fn send_input_at(m: &mut Model, fx: &mut Fx, text: String, at: usize) {
     if text.is_empty() {
         return refuse(m, fx, "`send_input` needs `text`: the exact characters to send to the shell.");
     }
-    let Some(tab) = m.tab() else {
+    let Some(tab) = m.tabs.get(at) else {
         return refuse(m, fx, NO_SHELL);
     };
     // What was running is the last probe's word, a tenth of a second old at most while a job runs.
@@ -77,7 +86,7 @@ pub fn send_input(m: &mut Model, fx: &mut Fx, text: String) {
     if let Err(e) = session.write(text.as_bytes()) {
         return refuse(m, fx, e);
     }
-    frame::mark_due(m, fx);
+    frame::mark_due_at(m, fx, at);
     let count = text.len();
     fx.spawn_or(Command::AnswerLost, move |_| {
         wait::answer(session, id, before, Sent::Bytes { count, was_running }, WAIT)
@@ -98,7 +107,7 @@ pub fn open_directory(m: &mut Model, fx: &mut Fx, given: String, owner: Option<c
     if let Err(why) = yantrik_ipc_contracts::home_paths::workshops::refuse(&given) {
         return refuse(m, fx, why);
     }
-    if let Some(full) = tabs_full(m.tabs.len() + m.spawning) {
+    if let Some(full) = tabs_full(m.tabs.len() + m.spawning + m.reserved()) {
         return refuse(m, fx, full);
     }
     tabs::start(m, fx, Why::Directory(given), Some(dir), owner);

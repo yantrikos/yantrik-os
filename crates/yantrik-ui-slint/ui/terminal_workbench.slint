@@ -4,29 +4,36 @@ import { AppHeader } from "app_header.slint";
 import { YButton } from "y_button.slint";
 import { YInput } from "y_input.slint";
 import { Icons } from "icon.slint";
+import { YLayoutPicker } from "y_layout_picker.slint";
+import { YBroadcastBar } from "y_broadcast_bar.slint";
+import { TerminalRun, PaneView, DividerView, TerminalPaneGrid } from "terminal_panes.slint";
 export struct SessionTab { title: string, active: bool, alive: bool }
-export struct TerminalRun { text: string, row: int, col: int, columns: int, fg: color, bg: color, bold: bool, underline: bool }
+export { TerminalRun, PaneView, DividerView }
 export component TerminalWorkbench inherits Rectangle {
     // The app's window-bar (#256): this screen's header is its window's one title bar when
     // the screen fills an app window; the shell's copy leaves it off.
     in property <bool> window-bar: false;
     in property <[SessionTab]> tabs;
-    in property <[TerminalRun]> runs;
+    // Every shell of the tab in front, where it sits, and the lines between them.
+    in property <[PaneView]> panes;
+    in property <[DividerView]> dividers;
+    // How many panes the tab in front has, and whether one is zoomed.
+    in property <int> layout-count: 1;
+    in property <bool> zoomed: false;
+    // "Type in all panes" is on, and how many panes take the typing.
+    in property <bool> broadcast-on: false;
+    in property <int> broadcast-count: 0;
     in property <string> screen-text;
     in property <string> directory: "~";
     in property <bool> alive: false;
     in property <string> status: "Starting shell…";
     in property <string> notice;
-    in property <int> cursor-row;
-    in property <int> cursor-col;
-    in property <bool> cursor-visible: true;
     in property <int> scrollback;
     in-out property <int> font-size: 14;
     in-out property <bool> show-search: false;
     in-out property <string> query;
     in property <int> match-count;
     in property <int> match-index;
-    in property <int> match-row: -1;
     in-out property <bool> show-assistant: false;
     in property <string> explanation;
     in property <bool> explaining: false;
@@ -44,6 +51,11 @@ export component TerminalWorkbench inherits Rectangle {
     callback scroll(int);
     callback search(string);
     callback paste-text(string);
+    callback pane-clicked(int);
+    callback pane-scrolled(int, int);
+    callback divider-dropped(int, float);
+    // The room the panes have and the size of a cell, in logical pixels.
+    callback canvas-measured(float, float, float, float);
     public function focus-terminal() { terminal-keys.focus(); }
     public function copy-screen() { clipboard.text = root.screen-text; clipboard.select-all(); clipboard.copy(); }
     public function paste-clipboard() { clipboard.text = ""; clipboard.paste(); root.paste-text(clipboard.text); clipboard.text = ""; }
@@ -63,6 +75,13 @@ export component TerminalWorkbench inherits Rectangle {
     property <length> cell-height: root.font-size * 1.5px;
     property <int> rows: max(2, floor((canvas.height - 32px) / root.cell-height));
     property <int> columns: max(8, floor((canvas.width - 32px) / root.cell-width));
+    property <length> canvas-w: canvas.width;
+    property <length> canvas-h: canvas.height;
+    function measured() { root.canvas-measured(canvas.width / 1px, canvas.height / 1px, root.cell-width / 1px, root.cell-height / 1px); }
+    changed canvas-w => { root.measured(); }
+    changed canvas-h => { root.measured(); }
+    changed cell-width => { root.measured(); }
+    changed cell-height => { root.measured(); }
     changed rows => { root.resized(root.rows, root.columns); }
     changed columns => { root.resized(root.rows, root.columns); }
     measure := Text { text: "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"; font-family: Theme.font-mono; font-size: root.font-size * 1px; visible: false; }
@@ -85,6 +104,11 @@ export component TerminalWorkbench inherits Rectangle {
                     { id: "zoom-out", label: "Smaller text", icon: Icons.minus },
                     { id: "zoom-reset", label: "Reset text size", icon: Icons.refresh },
                     { separator: true },
+                    { separator: true },
+                    { id: "zoom-pane", label: "Zoom pane", icon: Icons.search, active: root.zoomed, disabled: root.layout-count < 2 && !root.zoomed },
+                    { id: "equalize", label: "Same size panes", icon: Icons.refresh, disabled: root.layout-count < 2 },
+                    { id: "broadcast", label: "Type in all panes", icon: Icons.terminal, active: root.broadcast-on, disabled: root.layout-count < 2 && !root.broadcast-on },
+                    { separator: true },
                     { id: "assistant", label: "Assistant", icon: Icons.spark, active: root.show-assistant },
                     { id: "restart", label: "Restart exited shell", icon: Icons.refresh, disabled: root.alive }
                 ];
@@ -98,15 +122,22 @@ export component TerminalWorkbench inherits Rectangle {
             }
             Rectangle {
                 height: 42px; background: Theme.bg-surface;
+                // The layout picker: one glyph for each pane count, opened in the tab in front.
+                picker := YLayoutPicker {
+                    x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
+                    selected: root.layout-count;
+                    chosen(count) => { root.action("layout-" + count); terminal-keys.focus(); }
+                }
                 // The tab strip. Tabs shrink to 72px and their titles elide; past that the strip
                 // scrolls sideways so every tab stays reachable now that up to 32 may be open (#683).
                 Flickable {
+                    width: parent.width - picker.width - 16px;
                     viewport-height: self.height;
                     viewport-width: max(self.width, tab-row.preferred-width);
                     tab-row := HorizontalLayout {
                         padding-left: 8px; padding-right: 8px; spacing: 2px; alignment: start;
                         for tab[index] in root.tabs : Rectangle {
-                            width: min(192px, max(72px, (root.width - 32px) / max(1, root.tabs.length)));
+                            width: min(192px, max(72px, (root.width - picker.width - 48px) / max(1, root.tabs.length)));
                             height: 42px; background: tab.active ? Theme.bg-deep : tab-touch.has-hover ? Theme.hover-fill : transparent;
                             accessible-role: AccessibleRole.tab; accessible-label: tab.title;
                             accessible-action-default => { root.select-tab(index); terminal-keys.focus(); }
@@ -143,26 +174,22 @@ export component TerminalWorkbench inherits Rectangle {
                     YButton { label: "Dismiss message"; icon-path: Icons.close; icon-only: true; size: 0; variant: 1; clicked => { root.action("dismiss"); } }
                 }
             }
+            if root.broadcast-on : YBroadcastBar {
+                text: "Typing into \{root.broadcast-count} panes";
+                stop => { root.action("broadcast"); terminal-keys.focus(); }
+            }
             canvas := Rectangle {
                 background: #10171e; clip: true; vertical-stretch: 1;
                 terminal-keys := FocusScope {
                     key-pressed(event) => { return root.input(event); }
-                    TouchArea {
-                        mouse-cursor: text; clicked => { terminal-keys.focus(); }
-                        scroll-event(e) => { root.scroll(Math.round(e.delta-y / 12px)); return accept; }
-                    }
-                    for run in root.runs : Rectangle {
-                        x: 16px + run.col * root.cell-width; y: 16px + run.row * root.cell-height;
-                        width: run.columns * root.cell-width; height: root.cell-height; background: run.bg;
-                        Text { x: 0px; y: 0px; width: parent.width; height: parent.height; horizontal-alignment: left; vertical-alignment: center; text: run.text; color: run.fg; font-family: Theme.font-mono; font-size: root.font-size * 1px; font-weight: run.bold ? 700 : 400; }
-                        if run.underline : Rectangle { y: parent.height - 3px; width: parent.width; height: 1px; background: run.fg; }
-                    }
-                    if root.match-row >= 0 : Rectangle { x: 16px; y: 16px + root.match-row * root.cell-height; width: parent.width - 32px; height: root.cell-height; background: #57c8bc20; border-width: 1px; border-color: #57c8bc; }
-                    if root.cursor-visible && root.alive : Rectangle {
-                        x: 16px + root.cursor-col * root.cell-width; y: 16px + root.cursor-row * root.cell-height;
-                        width: root.cell-width; height: root.cell-height;
-                        background: terminal-keys.has-focus ? #a8e3d755 : transparent;
-                        border-width: 1px; border-color: terminal-keys.has-focus ? #9bdfd0 : #586776;
+                    TerminalPaneGrid {
+                        width: parent.width; height: parent.height;
+                        panes: root.panes; dividers: root.dividers; ground: canvas.background;
+                        cell-width: root.cell-width; cell-height: root.cell-height; font-size: root.font-size * 1px;
+                        keys-focused: terminal-keys.has-focus;
+                        pane-clicked(index) => { root.pane-clicked(index); terminal-keys.focus(); }
+                        pane-scrolled(index, lines) => { root.pane-scrolled(index, lines); }
+                        divider-dropped(index, share) => { root.divider-dropped(index, share); terminal-keys.focus(); }
                     }
                 }
                 if root.tabs.length == 0 : Text { x: 24px; y: 24px; text: "Start a new tab to open your shell."; color: #9aabbd; font-size: 14px; }
@@ -187,7 +214,7 @@ export component TerminalWorkbench inherits Rectangle {
                     Text { text: root.status; color: Theme.text-secondary; font-size: Theme.fs-caption; vertical-alignment: center; }
                     Text { text: root.directory; color: Theme.text-secondary; font-size: Theme.fs-caption; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                     if root.scrollback > 0 : YButton { label: "Back to live"; size: 0; variant: 1; clicked => { root.action("live"); terminal-keys.focus(); } }
-                    if root.scrollback == 0 && root.width >= 780px : Text { text: "Ctrl Shift T  New tab   ·   Ctrl Shift F  Find"; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
+                    if root.scrollback == 0 && root.width >= 780px : Text { text: "Ctrl Shift T  New tab   ·   Ctrl Shift D  Split   ·   Ctrl Shift F  Find"; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
                     Text { text: "\{root.font-size}px"; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
                 }
             }

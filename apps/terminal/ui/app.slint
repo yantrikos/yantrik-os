@@ -2,8 +2,8 @@ import { Theme, ThemeMode, AccentPreset } from "theme.slint";
 import { AppWindow } from "app_window.slint";
 export { WindowChrome } from "app_window.slint";
 import { AppIdentity } from "app_color.slint";
-import { TerminalWorkbench, SessionTab, TerminalRun } from "terminal_workbench.slint";
-export { ThemeMode, AccentPreset, SessionTab, TerminalRun }
+import { TerminalWorkbench, SessionTab, TerminalRun, PaneView, DividerView } from "terminal_workbench.slint";
+export { ThemeMode, AccentPreset, SessionTab, TerminalRun, PaneView, DividerView }
 export component TerminalApp inherits AppWindow {
     // The screen's own header is this window's title bar (#256).
     show-bar: false;
@@ -14,22 +14,23 @@ export component TerminalApp inherits AppWindow {
     background: Theme.bg-deep;
     init => { AppIdentity.id = "terminal"; }
     in property <[SessionTab]> tabs <=> workbench.tabs;
-    in property <[TerminalRun]> runs <=> workbench.runs;
+    in property <[PaneView]> panes <=> workbench.panes;
+    in property <[DividerView]> dividers <=> workbench.dividers;
+    in property <int> layout-count <=> workbench.layout-count;
+    in property <bool> zoomed <=> workbench.zoomed;
+    in property <bool> broadcast-on <=> workbench.broadcast-on;
+    in property <int> broadcast-count <=> workbench.broadcast-count;
     in property <string> screen-text <=> workbench.screen-text;
     in property <string> directory <=> workbench.directory;
     in property <bool> alive <=> workbench.alive;
     in property <string> status <=> workbench.status;
     in property <string> notice <=> workbench.notice;
-    in property <int> cursor-row <=> workbench.cursor-row;
-    in property <int> cursor-col <=> workbench.cursor-col;
-    in property <bool> cursor-visible <=> workbench.cursor-visible;
     in property <int> scrollback <=> workbench.scrollback;
     in-out property <int> font-size <=> workbench.font-size;
     in-out property <bool> show-search <=> workbench.show-search;
     in-out property <string> query <=> workbench.query;
     in property <int> match-count <=> workbench.match-count;
     in property <int> match-index <=> workbench.match-index;
-    in property <int> match-row <=> workbench.match-row;
     in-out property <bool> show-assistant <=> workbench.show-assistant;
     in property <string> explanation <=> workbench.explanation;
     in property <bool> explaining <=> workbench.explaining;
@@ -46,6 +47,10 @@ export component TerminalApp inherits AppWindow {
     callback scroll <=> workbench.scroll;
     callback search <=> workbench.search;
     callback paste-text <=> workbench.paste-text;
+    callback pane-clicked <=> workbench.pane-clicked;
+    callback pane-scrolled <=> workbench.pane-scrolled;
+    callback divider-dropped <=> workbench.divider-dropped;
+    callback canvas-measured <=> workbench.canvas-measured;
     public function focus-terminal() { workbench.focus-terminal(); }
     public function copy-screen() { workbench.copy-screen(); }
     public function paste-clipboard() { workbench.paste-clipboard(); }
