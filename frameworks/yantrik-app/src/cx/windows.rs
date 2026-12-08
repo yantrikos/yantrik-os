@@ -122,7 +122,8 @@ impl<A: App> Core<A> {
     /// windows it reached.
     pub(crate) fn apply_reveal(&self, on: bool, ids: &[String]) -> usize {
         self.windows.borrow_mut().reveal = Some((on, ids.to_vec()));
-        let mut uis: Vec<A::Ui> = self.primary().filter(|_| self.windows.borrow().first_open).into_iter().collect();
+        let first_open = self.windows.borrow().first_open;
+        let mut uis: Vec<A::Ui> = self.primary().filter(|_| first_open).map(|ui| ui.as_ref().clone_strong()).into_iter().collect();
         uis.extend(self.windows.borrow().more.values().map(|ui| ui.clone_strong()));
         for ui in &uis {
             ui.apply_reveal(on, ids);
