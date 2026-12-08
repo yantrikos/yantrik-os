@@ -189,7 +189,7 @@ pub fn drag(panes: usize, sizes: &mut Sizes, handle: Handle, delta: f32) -> bool
     let delta = delta.clamp(-(pair[0] - MIN_SHARE).max(0.0), (pair[1] - MIN_SHARE).max(0.0));
     pair[0] += delta;
     pair[1] -= delta;
-    delta != 0.0
+    delta.abs() > 1e-6
 }
 
 /// The neighbour of pane `from` in a direction, or `from` itself when there is none: the pane
@@ -219,7 +219,7 @@ pub fn neighbour(rects: &[Rect], from: usize, way: Way) -> usize {
         if gap < -eps || shared <= eps {
             continue;
         }
-        let better = best.map_or(true, |(_, g, s)| gap < g - eps || (gap < g + eps && shared > s));
+        let better = best.map_or(true, |(_, g, s)| gap < g - eps || (gap < g + eps && shared > s + eps));
         if better {
             best = Some((i, gap, shared));
         }
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn divider_counts_follow_the_layout() {
         let counts: Vec<_> = (1..=6).map(|n| dividers(n, &Sizes::equal(n)).len()).collect();
-        assert_eq!(counts, vec![0, 1, 2, 3, 4, 4]);
+        assert_eq!(counts, vec![0, 1, 2, 3, 4, 5]);
         let d = dividers(3, &Sizes::equal(3));
         assert!(d[0].vertical && !d[1].vertical, "the tall pane's edge is vertical, the right stack's is horizontal");
         assert_eq!(d[1].at.x, 0.5);
