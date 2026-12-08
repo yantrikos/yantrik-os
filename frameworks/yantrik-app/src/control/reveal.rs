@@ -48,6 +48,9 @@ pub struct Order {
     pub ids: Vec<String>,
     /// The shell's stamp: only an order newer than the last one drawn is drawn.
     pub seq: u64,
+    /// One per life of the shell, random at its start: when it changes, the stamps start again, so a
+    /// shell restarted after the clock stepped back is not ignored for as long as the clock went back.
+    pub life: u64,
     /// How long an `on` lasts without a renewal, in milliseconds.
     pub lasts_ms: u64,
 }
@@ -65,14 +68,40 @@ pub fn is_newer(last: Option<u64>, seq: u64) -> bool {
     last.is_none_or(|last| seq > last)
 }
 
+/// The last order drawn: the shell's life it came from and its stamp.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    life: Option<u64>,
+    seq: Option<u64>,
+}
+
+impl Seen {
+    /// Whether this order is drawn, and if so remembered. A new `life` starts the stamps again.
+    pub fn admit(&mut self, life: u64, seq: u64) -> bool {
+        if self.life != Some(life) {
+            *self = Seen { life: Some(life), seq: None };
+        }
+        let newer = is_newer(self.seq, seq);
+        if newer {
+            self.seq = Some(seq);
+        }
+        newer
+    }
+}
+
 type Apply = Rc<dyn Fn(&Order) -> usize>;
 
 thread_local! {
     /// Installed by the runner on the UI thread: draws an order on every open window and says how
     /// many it reached.
     static APPLY: RefCell<Option<Apply>> = const { RefCell::new(None) };
-    /// The stamp of the last order drawn.
-    static LAST_SEQ: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The last order drawn.
+    static SEEN: std::cell::Cell<Seen> = const { std::cell::Cell::new(Seen { life: None, seq: None }) };
+    /// Counts the orders drawn: a lease that fires after another order was drawn does nothing.
+    static EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// A test's stand-in for the timer: the lease and what it would do, kept to be run by hand.
+    #[cfg(test)]
+    static PENDING: RefCell<Option<Vec<(std::time::Duration, Box<dyn FnOnce()>)>>> = const { RefCell::new(None) };
     /// The running lease of an `on`: when it fires the windows go back.
     static LEASE: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
 }
@@ -93,6 +122,7 @@ pub fn parse(params: &Value) -> Result<Order, ServiceError> {
     let Some(on) = params.get("on").and_then(Value::as_bool) else {
         return Err(refusal("app.reveal needs `on`: true or false".into()));
     };
+    let life = params.get("life").and_then(Value::as_u64).unwrap_or(0);
     let Some(seq) = params.get("seq").and_then(Value::as_u64) else {
         return Err(refusal("app.reveal needs `seq`: the shell's stamp".into()));
     };
@@ -111,7 +141,7 @@ pub fn parse(params: &Value) -> Result<Order, ServiceError> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Order { on, since, ids, seq, lasts_ms })
+    Ok(Order { on, since, ids, seq, life, lasts_ms })
 }
 
 /// Who may call: the shell's own process, with no agent token. Judged by `judge`, so a test can
@@ -139,25 +169,49 @@ pub(super) fn answer(
 /// that is not newer than the last one drawn is not drawn (`dropped`). An `on` starts its lease,
 /// and any order ends the one before it.
 pub(super) fn draw(app: &str, order: &Order) -> Value {
-    if !is_newer(LAST_SEQ.with(|s| s.get()), order.seq) {
+    let mut seen = SEEN.with(|s| s.get());
+    let newer = seen.admit(order.life, order.seq);
+    SEEN.with(|s| s.set(seen));
+    if !newer {
         tracing::info!(app, seq = order.seq, on = order.on, "app.reveal: an older order, not drawn");
         return json!({ "app": app, "on": order.on, "count": order.ids.len(), "windows": 0, "dropped": true });
     }
-    LAST_SEQ.with(|s| s.set(Some(order.seq)));
+    let epoch = EPOCH.with(|e| {
+        e.set(e.get() + 1);
+        e.get()
+    });
     LEASE.with(|cell| cell.borrow_mut().take());
     let apply = APPLY.with(|cell| cell.borrow().clone());
     let windows = apply.as_ref().map_or(0, |apply| apply(order));
     if let Some(apply) = apply.filter(|_| order.on) {
-        let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::SingleShot, order.lease(), move || {
-            tracing::info!("app.reveal: the lease ran out; the windows go back");
-            apply(&Order::default());
-            LEASE.with(|cell| cell.borrow_mut().take());
+        arm(order.lease(), move || {
+            // Another order was drawn since: it ended this lease.
+            if EPOCH.with(|e| e.get()) == epoch {
+                tracing::info!("app.reveal: the lease ran out; the windows go back");
+                apply(&Order::default());
+            }
         });
-        LEASE.with(|cell| *cell.borrow_mut() = Some(timer));
     }
     tracing::info!(app, on = order.on, count = order.ids.len(), windows, seq = order.seq, "app.reveal");
     json!({ "app": app, "on": order.on, "count": order.ids.len(), "windows": windows })
+}
+
+/// `then` after `lease`, on the UI thread's timer. (A test keeps it in `PENDING` and runs it by hand.)
+fn arm(lease: std::time::Duration, then: impl FnOnce() + 'static) {
+    #[cfg(test)]
+    if PENDING.with(|p| p.borrow().is_some()) {
+        PENDING.with(|p| p.borrow_mut().as_mut().expect("checked above").push((lease, Box::new(then))));
+        return;
+    }
+    let timer = slint::Timer::default();
+    let mut then = Some(then);
+    timer.start(slint::TimerMode::SingleShot, lease, move || {
+        if let Some(then) = then.take() {
+            then();
+        }
+        LEASE.with(|cell| cell.borrow_mut().take());
+    });
+    LEASE.with(|cell| *cell.borrow_mut() = Some(timer));
 }
 
 #[cfg(test)]
@@ -191,7 +245,7 @@ mod tests {
         assert!(parse(&json!({"on": "yes", "seq": 1})).is_err());
         assert!(parse(&json!({"on": true})).is_err(), "no stamp, no order");
         let order = parse(&json!({"on": true, "since": 7, "seq": 5, "lasts_ms": 3000, "ids": ["a", " ", "b", 3]})).unwrap();
-        assert_eq!(order, Order { on: true, since: 7, ids: vec!["a".into(), "b".into()], seq: 5, lasts_ms: 3000 });
+        assert_eq!(order, Order { on: true, since: 7, ids: vec!["a".into(), "b".into()], seq: 5, life: 0, lasts_ms: 3000 });
         assert!(!parse(&json!({"on": false, "seq": 6})).unwrap().on);
     }
 
@@ -218,19 +272,76 @@ mod tests {
         assert_eq!(lease(10_000_000), MAX_LEASE_MS, "a hold cannot be made to last for ever");
     }
 
+    #[test]
+    fn a_new_life_of_the_shell_starts_the_stamps_again() {
+        let mut seen = Seen::default();
+        assert!(seen.admit(1, 5_000));
+        assert!(!seen.admit(1, 4_000), "same life: older is dropped");
+        // The shell restarted and the clock had stepped back: its stamps are lower, its life is new.
+        assert!(seen.admit(2, 100), "a new life is not ignored for as long as the clock went back");
+        assert!(!seen.admit(2, 100));
+        assert!(seen.admit(2, 101));
+    }
+
+    fn order(seq: u64, on: bool, lasts_ms: u64) -> Order {
+        Order { on, since: 0, ids: vec!["a".into(), "b".into()], seq, life: 1, lasts_ms }
+    }
+
     // One test, in order: the thread-locals are the thread's, and these steps share them.
     #[test]
     fn an_order_is_drawn_once_and_an_old_one_is_not() {
         // No window in this process: an answer of none, not a failure.
-        let order = |seq, on| Order { on, since: 0, ids: vec!["a".into(), "b".into()], seq, lasts_ms: 0 };
-        let reply = draw("weather", &order(10, false));
+        let reply = draw("weather", &order(10, false, 0));
         assert_eq!((reply["windows"].as_u64(), reply["count"].as_u64()), (Some(0), Some(2)));
         // A drawer installed: it is told the order, and an older one after it is not drawn.
         install(|order| order.ids.len() + 1);
-        assert_eq!(draw("notes", &order(11, false))["windows"], 3);
-        let late = draw("notes", &order(9, true));
+        assert_eq!(draw("notes", &order(11, false, 0))["windows"], 3);
+        let late = draw("notes", &order(9, true, 500));
         assert_eq!(late["dropped"], true, "{late}");
         assert_eq!(late["windows"], 0);
+        APPLY.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    // The lease: an `on` is undone by its own timer, and not if another order came first.
+    #[test]
+    fn an_on_that_is_not_renewed_ends_by_itself() {
+        use std::cell::RefCell as Cell;
+        thread_local! { static DRAWN: Cell<Vec<(bool, usize)>> = const { Cell::new(Vec::new()) }; }
+        install(|order| {
+            DRAWN.with(|d| d.borrow_mut().push((order.on, order.ids.len())));
+            1
+        });
+        PENDING.with(|p| *p.borrow_mut() = Some(Vec::new()));
+        let pending = || PENDING.with(|p| p.borrow_mut().as_mut().unwrap().drain(..).collect::<Vec<_>>());
+
+        // On, for 500 ms: drawn, and a lease waits.
+        draw("notes", &order(100, true, 500));
+        let mut waiting = pending();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].0, std::time::Duration::from_millis(500));
+        // The lease runs out and nothing renewed it: the windows go back.
+        (waiting.remove(0).1)();
+        assert_eq!(DRAWN.with(|d| d.borrow().clone()), vec![(true, 2), (false, 0)]);
+
+        // On again, then an off before the lease ends: the off ended the lease, so it does nothing.
+        draw("notes", &order(101, true, 500));
+        let mut waiting = pending();
+        draw("notes", &order(102, false, 0));
+        let drawn = DRAWN.with(|d| d.borrow().len());
+        (waiting.remove(0).1)();
+        assert_eq!(DRAWN.with(|d| d.borrow().len()), drawn, "an old lease does not touch what came after it");
+
+        // A renewal ends the lease before it and starts its own.
+        draw("notes", &order(103, true, 500));
+        let mut first = pending();
+        draw("notes", &order(104, true, 500));
+        let second = pending();
+        let drawn = DRAWN.with(|d| d.borrow().len());
+        (first.remove(0).1)();
+        assert_eq!(DRAWN.with(|d| d.borrow().len()), drawn, "renewed: the first lease is spent");
+        assert_eq!(second.len(), 1);
+
+        PENDING.with(|p| *p.borrow_mut() = None);
         APPLY.with(|cell| *cell.borrow_mut() = None);
     }
 }
