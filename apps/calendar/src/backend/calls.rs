@@ -83,12 +83,10 @@ pub fn revision(api: &dyn CalendarApi) -> Option<CalendarRevision> {
     serde_json::from_value(value).ok()
 }
 
-/// Store a new event and answer with what the store kept: the id it gave the event and the
-/// reminder lead it recorded. The stored event, with the id the store gave it, is the proof it
-/// landed, not a hope.
-pub fn create(api: &dyn CalendarApi, request: &CreateEventParams) -> Result<(String, u32), String> {
-    let event: CalendarEvent = call(api, method::CREATE_EVENT, params(request)?)?;
-    Ok((event.id, event.reminder_minutes))
+/// Store a new event and answer with the event the store kept: the id it gave it, the reminder
+/// lead and the notes it recorded. The stored event is the proof it landed, not a hope.
+pub fn create(api: &dyn CalendarApi, request: &CreateEventParams) -> Result<CalendarEvent, String> {
+    call(api, method::CREATE_EVENT, params(request)?)
 }
 
 pub fn delete(api: &dyn CalendarApi, event_id: &str) -> Result<(), String> {

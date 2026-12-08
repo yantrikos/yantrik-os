@@ -45,8 +45,8 @@ pub struct Saved {
     pub date: String,
     pub time: String,
     pub all_day: bool,
-    /// The id the store gave the event and the reminder lead it recorded.
-    pub result: Result<(String, u32), String>,
+    /// The event as the store kept it: its id, the reminder lead and the notes it recorded.
+    pub result: Result<yantrik_ipc_contracts::calendar::CalendarEvent, String>,
     /// The opening of the form that was saved (`Form::generation`); unused for `add_event`.
     pub form: u64,
 }

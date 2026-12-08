@@ -46,6 +46,18 @@ pub fn from_store(events: &[CalendarEvent]) -> Vec<CalEvent> {
         .collect()
 }
 
+/// The most of an event's notes `describe` carries: a long note is cut short and says so.
+pub const NOTES_SHOWN: usize = 200;
+
+/// An event's notes as `describe` lists them, cut at [`NOTES_SHOWN`] characters with an ellipsis.
+pub fn notes_shown(notes: &str) -> String {
+    let notes = notes.trim();
+    match notes.char_indices().nth(NOTES_SHOWN) {
+        Some((end, _)) => format!("{}…", notes[..end].trim_end()),
+        None => notes.to_string(),
+    }
+}
+
 /// The day of the month the marker goes on in the month shown, if today is in it.
 pub fn today_in(year: i32, month: u32, today: NaiveDate) -> Option<u32> {
     (today.year() == year && today.month() == month).then(|| today.day())

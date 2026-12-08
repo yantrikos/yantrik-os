@@ -13,7 +13,7 @@ fn add_event_answers_with_the_id_the_store_gave_it_and_shows_its_day() {
     let answer = f.act("add_event", json!({ "title": "  Call with Sam ", "date": "2026-09-30", "time": "15:00" })).unwrap();
     assert_eq!(
         answer,
-        json!({ "added": "Call with Sam", "on": "2026-09-30 15:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Call with Sam" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
+        json!({ "added": "Call with Sam", "on": "2026-09-30 15:00", "id": "ev-1", "all_day": false, "notes": "", "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Call with Sam" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
     );
     let stored = f.store.stored().into_iter().find(|e| e.id == "ev-1").unwrap();
     assert_eq!((stored.start.as_str(), stored.end.as_str()), ("2026-09-30T15:00:00", "2026-09-30T16:00:00"), "an hour");
@@ -21,6 +21,23 @@ fn add_event_answers_with_the_id_the_store_gave_it_and_shows_its_day() {
     assert_eq!(f.app.ui(|ui| ui.get_selected_day()), 30, "the window is on the day it was added to");
     assert_eq!(f.agenda(), ["Call with Sam"]);
     assert_eq!(f.notice(), "");
+}
+
+/// A mind that wrote notes could not read them back, and told the person they were not saved (#1568).
+#[test]
+fn add_event_and_update_event_answer_with_the_notes_the_store_kept() {
+    let f = open(a_week());
+    let answer = f
+        .act("add_event", json!({ "title": "Record demo video", "date": "2026-09-24", "time": "10:00", "notes": "Shot list: /home/fresh/Documents/shot-list.md" }))
+        .unwrap();
+    assert_eq!(answer["notes"], json!("Shot list: /home/fresh/Documents/shot-list.md"));
+    let id = answer["id"].as_str().unwrap().to_string();
+    assert_eq!(f.store.stored().into_iter().find(|e| e.id == id).unwrap().description, answer["notes"].as_str().unwrap());
+
+    let changed = f.act("update_event", json!({ "id": id, "notes": "Shot list moved" })).unwrap();
+    assert_eq!(changed["notes"], json!("Shot list moved"));
+    let kept = f.act("update_event", json!({ "id": id, "title": "Record the demo" })).unwrap();
+    assert_eq!(kept["notes"], json!("Shot list moved"), "an update that leaves them alone still shows them");
 }
 
 #[test]
@@ -32,7 +49,7 @@ fn add_event_takes_a_length_a_reminder_or_a_whole_day() {
     assert_eq!(quick.end, "2026-09-24T23:45:00");
     assert_eq!(quick.reminder_minutes, 0);
     let answer = f.act("add_event", json!({ "title": "Holiday", "date": "2026-09-28", "all_day": true })).unwrap();
-    assert_eq!(answer, json!({ "added": "Holiday", "on": "2026-09-28", "id": "ev-2", "all_day": true, "object": { "kind": "event", "id": "ev-2", "label": "Holiday" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-2", "key": crate::take_back_key::mint("ev-2") } } }));
+    assert_eq!(answer, json!({ "added": "Holiday", "on": "2026-09-28", "id": "ev-2", "all_day": true, "notes": "", "object": { "kind": "event", "id": "ev-2", "label": "Holiday" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-2", "key": crate::take_back_key::mint("ev-2") } } }));
     let holiday = f.store.stored().into_iter().find(|e| e.title == "Holiday").unwrap();
     assert!(holiday.is_all_day);
     assert_eq!((holiday.start.as_str(), holiday.end.as_str()), ("2026-09-28T00:00:00", "2026-09-28T23:59:00"));
@@ -149,7 +166,7 @@ fn update_event_moves_an_event_and_answers_with_what_the_store_kept() {
         answer,
         json!({
             "id": "ev-review", "title": "Design review", "start": "2026-10-02T10:00:00",
-            "end": "2026-10-02T11:30:00", "all_day": false, "reminder_minutes": 10,
+            "end": "2026-10-02T11:30:00", "all_day": false, "notes": "", "reminder_minutes": 10,
         })
     );
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "October 2026", "the window went with it");
@@ -235,7 +252,7 @@ fn a_trash_press_never_becomes_the_answer_to_a_minds_add() {
     f.app.ui(|ui| ui.invoke_switch_view(1));
     assert_eq!(
         f.settled(mind).unwrap(),
-        json!({ "added": "Planning", "on": "2026-10-01 09:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Planning" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
+        json!({ "added": "Planning", "on": "2026-10-01 09:00", "id": "ev-1", "all_day": false, "notes": "", "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Planning" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
     );
 }
 
