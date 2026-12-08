@@ -175,6 +175,7 @@ use yantrik_surface::{
 };
 
 pub mod private_mode;
+pub mod reveal;
 mod made;
 
 /// The shell's own press, the one method that runs a `shell_only` action: spelled here and in `wire/app_act.rs`, and by this name anywhere else.
@@ -799,6 +800,15 @@ impl ControlRpc {
                 // "This action says nothing about one call of itself" is an answer, not a
                 // transport failure: -32602, so the asker draws no line instead of retrying.
                 .map_err(refusal)
+            }
+
+            // Hold Y: dim this app's windows but what Y made (design/living, S7). The shell's own
+            // press and no other caller's; the work is in `reveal.rs`.
+            reveal::METHOD => {
+                reveal::admit(who, params.get(AGENT_TOKEN).is_some(), reveal::is_the_shell)?;
+                let order = reveal::parse(&params)?;
+                let app = self.app_id.clone();
+                on_ui_thread(who, move |_| reveal::draw(&app, &order)).map_err(unanswered)
             }
 
             other => Err(ServiceError {

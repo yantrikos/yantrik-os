@@ -46,6 +46,8 @@ pub(crate) struct Windows<U> {
     more: BTreeMap<WindowId, U>,
     /// The theme the windows wear now, so a window opened later wears it too.
     pub(super) theme: Option<ThemeSettings>,
+    /// The last reveal order, so a window opened while Y is held comes up dimmed too.
+    reveal: Option<(bool, Vec<String>)>,
     /// The window the window manager last gave the keyboard to, while it has it.
     active: Option<WindowId>,
     /// Frames drawn by every window since the app started (`cx/drawn.rs`).
@@ -54,7 +56,7 @@ pub(crate) struct Windows<U> {
 
 impl<U> Windows<U> {
     pub(crate) fn new() -> Windows<U> {
-        Windows { first_open: true, more: BTreeMap::new(), theme: None, active: None, frames: 0 }
+        Windows { first_open: true, more: BTreeMap::new(), theme: None, reveal: None, active: None, frames: 0 }
     }
 
     /// `window` is not the active one any more: it lost the keyboard, or it closed.
@@ -116,6 +118,18 @@ impl<A: App> Core<A> {
         }
     }
 
+    /// Hold Y: the order drawn on every open window, and kept for the ones opened after it. How many
+    /// windows it reached.
+    pub(crate) fn apply_reveal(&self, on: bool, ids: &[String]) -> usize {
+        self.windows.borrow_mut().reveal = Some((on, ids.to_vec()));
+        let mut uis: Vec<A::Ui> = self.primary().filter(|_| self.windows.borrow().first_open).into_iter().collect();
+        uis.extend(self.windows.borrow().more.values().map(|ui| ui.clone_strong()));
+        for ui in &uis {
+            ui.apply_reveal(on, ids);
+        }
+        uis.len()
+    }
+
     /// `fx.open_window()`: the window made, themed, wired, drawn whole and shown. One that cannot
     /// be made is said to the app (`Event::WindowNotOpened`), so it can drop what it attached to
     /// the id; none is made once the process is ending.
@@ -145,6 +159,9 @@ impl<A: App> Core<A> {
         };
         let theme = self.windows.borrow().theme.unwrap_or_else(theme::load);
         ui.apply_theme(&theme);
+        if let Some((on, ids)) = self.windows.borrow().reveal.clone() {
+            ui.apply_reveal(on, &ids);
+        }
         ui.connect_chrome();
         self.hear_window(id, &ui);
         let post = self.post();

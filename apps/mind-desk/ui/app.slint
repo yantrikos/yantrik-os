@@ -6,9 +6,10 @@
 // edge over the apps' first row. The compositor finds it by the title below.
 import { Theme, ThemeMode, AccentPreset } from "@yantrik-design/theme.slint";
 import { WindowChrome } from "@yantrik-kit/window_chrome.slint";
+import { Reveal } from "@yantrik-kit/reveal.slint";
 import { DeskHeader, DeskStrip, DeskFooter } from "desk.slint";
 
-export { ThemeMode, AccentPreset, WindowChrome }
+export { ThemeMode, AccentPreset, WindowChrome, Reveal }
 
 export component MindDeskApp inherits Window {
     // The heights, set by the app before the window is shown (apps/mind-desk/src/metrics.rs), so
