@@ -18,6 +18,5 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     // The "Wi-Fi disconnected" notification's two buttons: reconnect_wifi, choose_wifi_network.
     let surface = crate::control_wifi_reconnect::actions(surface, ui);
     // Suspend, hibernate, log out, restart and shut down: the power popover's acts, graded.
-    let surface = crate::control_power::actions(surface, ui);
-    surface
+    crate::control_power::actions(surface, ui)
 }

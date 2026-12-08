@@ -39,6 +39,10 @@ pub const LIMIT: Duration = Duration::from_millis(200);
 pub const LEASE: Duration = Duration::from_millis(3_000);
 /// How often the shell renews it while Y is held.
 pub const RENEW: Duration = Duration::from_millis(1_000);
+/// The longest a hold is renewed. A release that never comes (the dock torn down by the lock screen
+/// while Y is pressed, a test that never sends `off`) then ends the dim by itself: the shell stops
+/// renewing and the apps' lease runs out.
+pub const MAX_HOLD: Duration = Duration::from_secs(30);
 
 /// The method, as the framework spells it.
 const METHOD: &str = "app.reveal";
@@ -50,12 +54,15 @@ pub struct Clock {
     /// Bumped by every press and release: a worker renews only while its own generation is current.
     turn: u64,
     seq: u64,
+    /// When the current turn began (ms), for [`MAX_HOLD`].
+    begun_ms: u64,
 }
 
 impl Clock {
     /// A new order is starting: the generation that owns it and its stamp.
     pub fn begin(&mut self, now_ms: u64) -> (u64, u64) {
         self.turn += 1;
+        self.begun_ms = now_ms;
         (self.turn, self.stamp(now_ms))
     }
 
@@ -71,7 +78,17 @@ impl Clock {
     }
 }
 
-static CLOCK: Mutex<Clock> = Mutex::new(Clock { turn: 0, seq: 0 });
+/// Random at the shell's start and sent with every order: when it changes, the apps start their stamps
+/// again, so a shell restarted after the clock stepped back is not ignored.
+fn life() -> u64 {
+    static LIFE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIFE.get_or_init(|| {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        nanos.rotate_left(17) ^ (u64::from(std::process::id()) << 32) ^ 0x9e37_79b9_7f4a_7c15
+    })
+}
+
+static CLOCK: Mutex<Clock> = Mutex::new(Clock { turn: 0, seq: 0, begun_ms: 0 });
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -98,9 +115,21 @@ struct Shown {
 
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 
-fn shown(update: impl FnOnce(&mut Shown)) {
+/// Write what `describe shell` says, but only for the turn that is still the latest: a round that was
+/// in flight when the release came must not write `on` over the release's `off`.
+fn shown_for(turn: u64, update: impl FnOnce(&mut Shown)) {
+    let clock = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut kept = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    write_if_current(&clock, &mut kept, turn, update);
+}
+
+/// [`shown_for`] over the state it is given, so the guard is tested without the globals.
+fn write_if_current(clock: &Clock, kept: &mut Option<Shown>, turn: u64, update: impl FnOnce(&mut Shown)) -> bool {
+    if !clock.is_current(turn) {
+        return false;
+    }
     update(kept.get_or_insert_with(Shown::default));
+    true
 }
 
 /// The `reveal` entry of `describe shell`: `{on, count, apps_told}`.
@@ -144,7 +173,7 @@ pub fn open_apps(windows: &[crate::toplevel_watch::TopWindow]) -> Vec<&'static s
 
 /// The params of one `app.reveal` call. An `off` carries no lease: it has no deadline.
 pub fn order(on: bool, since: u64, ids: &[String], seq: u64) -> Value {
-    let mut params = json!({ "on": on, "since": since, "ids": ids, "seq": seq });
+    let mut params = json!({ "on": on, "since": since, "ids": ids, "seq": seq, "life": life() });
     if on {
         params["lasts_ms"] = json!(LEASE.as_millis() as u64);
     }
@@ -165,6 +194,14 @@ fn call_one(app: &str, params: Value, limit: Duration) -> Result<u64, String> {
     let address = crate::control_approvals::surface_address_by(&dir, app, by).ok_or("it did not answer")?;
     let left = by.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
     let reply = yantrik_ipc_transport::SyncRpcClient::new(&address).with_timeout(left).call(METHOD, params).map_err(|e| e.message)?;
+    reached_windows(&reply)
+}
+
+/// What an app's answer says: how many windows it drew, or that it did not draw (an order it judged old).
+pub fn reached_windows(reply: &Value) -> Result<u64, String> {
+    if reply["dropped"].as_bool() == Some(true) {
+        return Err("dropped: the app had a newer order".into());
+    }
     Ok(reply["windows"].as_u64().unwrap_or(0))
 }
 
@@ -200,20 +237,24 @@ pub fn call_all_with(apps: &[&str], limit: Duration, call: impl Fn(&str) -> Resu
     got
 }
 
+/// The apps of ours open now: read in the worker, never on the UI thread.
+fn open_now() -> Vec<&'static str> {
+    open_apps(&crate::toplevel_watch::windows().unwrap_or_default())
+}
+
 /// Today's receipts from local midnight, and the apps open now: read in the worker, never on the UI thread.
 fn today() -> (u64, BTreeMap<String, Vec<String>>, Vec<&'static str>) {
     let since = crate::control_receipts::day_start();
-    let apps = open_apps(&crate::toplevel_watch::windows().unwrap_or_default());
-    (since, ids_by_app(&receipts::since(since)), apps)
+    (since, ids_by_app(&receipts::since(since)), open_now())
 }
 
 /// One round of an `on`: every open app told, what the shell says about it updated, and the log.
-fn round_on(seq: u64, started: Instant, first: bool) {
+fn round_on(turn: u64, seq: u64, started: Instant, first: bool) {
     let (since, ids, apps) = today();
     let reached = call_all(&apps, true, since, seq, &ids, LIMIT);
     let answered: Vec<&Reached> = reached.iter().filter(|r| r.windows.is_ok()).collect();
     let count: usize = answered.iter().map(|r| ids.get(&r.app).map_or(0, Vec::len)).sum();
-    shown(|s| {
+    shown_for(turn, |s| {
         s.on = true;
         s.count = count;
         s.apps_told = answered.len();
@@ -232,7 +273,7 @@ fn hold(turn: u64, mut seq: u64) {
     let started = Instant::now();
     let mut first = true;
     loop {
-        round_on(seq, started, first);
+        round_on(turn, seq, started, first);
         first = false;
         std::thread::sleep(RENEW);
         match renew(turn) {
@@ -240,26 +281,37 @@ fn hold(turn: u64, mut seq: u64) {
             None => break,
         }
     }
+    // Ended by a release, `release` writes the state; ended by [`MAX_HOLD`], nothing else will, and the
+    // apps' leases are about to run out: say so.
+    shown_for(turn, |s| *s = Shown::default());
+}
+
+/// Calls again, once, the apps that did not answer `first`: what `release` does for an `off`.
+pub fn retry_failed(first: Vec<Reached>, again: impl FnOnce(&[&str]) -> Vec<Reached>) -> Vec<Reached> {
+    let failed: Vec<String> = first.iter().filter(|r| r.windows.is_err()).map(|r| r.app.clone()).collect();
+    if failed.is_empty() {
+        return first;
+    }
+    let names: Vec<&str> = failed.iter().map(String::as_str).collect();
+    let second = again(&names);
+    let mut out: Vec<Reached> = first.into_iter().filter(|r| !failed.contains(&r.app)).collect();
+    out.extend(second);
+    out
 }
 
 /// The release: `off` to every app told in this hold and every app open now, once more for any that did
 /// not answer. It has no deadline in the app, so a repeat is harmless.
-fn release(seq: u64, started: Instant) {
-    let (since, _, open) = today();
+fn release(turn: u64, seq: u64, started: Instant) {
+    let since = crate::control_receipts::day_start();
+    let open = open_now();
     let told: Vec<String> = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.told.iter().cloned().collect()).unwrap_or_default();
     let mut apps: Vec<&str> = open.clone();
     apps.extend(told.iter().map(String::as_str).filter(|t| !open.iter().any(|o| o == t)));
     let none = BTreeMap::new();
-    let mut reached = call_all(&apps, false, since, seq, &none, LIMIT);
-    let failed: Vec<String> = reached.iter().filter(|r| r.windows.is_err()).map(|r| r.app.clone()).collect();
-    if !failed.is_empty() {
-        let again: Vec<&str> = failed.iter().map(String::as_str).collect();
-        let second = call_all(&again, false, since, seq, &none, LIMIT);
-        reached.retain(|r| !failed.contains(&r.app));
-        reached.extend(second);
-    }
+    let first = call_all(&apps, false, since, seq, &none, LIMIT);
+    let reached = retry_failed(first, |again| call_all(again, false, since, seq, &none, LIMIT));
     let answered = reached.iter().filter(|r| r.windows.is_ok()).count();
-    shown(|s| *s = Shown { on: false, count: 0, apps_told: answered, told: BTreeSet::new() });
+    shown_for(turn, |s| *s = Shown { on: false, count: 0, apps_told: answered, told: BTreeSet::new() });
     for r in reached.iter().filter(|r| r.windows.is_err()) {
         tracing::warn!(app = %r.app, why = ?r.windows, "reveal: an app did not take the off; its lease ends the dim");
     }
@@ -274,16 +326,20 @@ pub fn act(on: bool) -> Value {
     if on {
         std::thread::spawn(move || hold(turn, seq));
     } else {
-        std::thread::spawn(move || release(seq, started));
+        std::thread::spawn(move || release(turn, seq, started));
     }
     json!({ "on": on, "seq": seq })
+}
+
+/// Every app of ours, open or not: who `start_clean` tells.
+pub fn every_app() -> Vec<&'static str> {
+    FRAMEWORK_APPS.iter().map(|a| a.id).collect()
 }
 
 /// At start: every app of ours is told `off`, so a reveal left by an earlier shell does not outlive it.
 fn start_clean() {
     let (_, seq) = begin();
-    let apps: Vec<&str> = FRAMEWORK_APPS.iter().map(|a| a.id).collect();
-    let reached = call_all(&apps, false, 0, seq, &BTreeMap::new(), LIMIT);
+    let reached = call_all(&every_app(), false, 0, seq, &BTreeMap::new(), LIMIT);
     tracing::info!(answered = reached.iter().filter(|r| r.windows.is_ok()).count(), "reveal: every open app of ours told off at start");
 }
 

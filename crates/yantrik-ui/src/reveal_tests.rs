@@ -91,8 +91,72 @@ fn an_on_carries_its_lease_and_an_off_has_no_deadline() {
 
 #[test]
 fn describe_says_on_count_and_apps_told() {
-    shown(|s| *s = Shown { on: true, count: 4, apps_told: 2, told: BTreeSet::new() });
+    *SHOWN.lock().unwrap() = Some(Shown { on: true, count: 4, apps_told: 2, told: BTreeSet::new() });
     assert_eq!(describe(), json!({ "on": true, "count": 4, "apps_told": 2 }));
-    shown(|s| *s = Shown::default());
+    *SHOWN.lock().unwrap() = None;
     assert_eq!(describe(), json!({ "on": false, "count": 0, "apps_told": 0 }));
+}
+
+#[test]
+fn a_hold_ends_by_itself_after_max_hold() {
+    let mut clock = Clock::default();
+    let max = MAX_HOLD.as_millis() as u64;
+    let (held, _) = clock.begin(1_000);
+    assert!(clock.renew(held, 1_000 + max - 1).is_some(), "still within the longest hold");
+    assert_eq!(clock.renew(held, 1_000 + max), None, "30 s: the shell stops renewing, the apps' leases end the dim");
+    assert_eq!(clock.renew(held, 1_000 + max + 5_000), None);
+    assert!(clock.is_current(held), "no release came, so the turn is still the latest");
+}
+
+#[test]
+fn a_round_in_flight_cannot_write_over_the_release() {
+    let mut clock = Clock::default();
+    let mut kept: Option<Shown> = None;
+    let (held, _) = clock.begin(10);
+    assert!(write_if_current(&clock, &mut kept, held, |s| s.on = true));
+    // The release begins; a round of the hold that was still in flight finishes after it.
+    let (released, _) = clock.begin(20);
+    assert!(write_if_current(&clock, &mut kept, released, |s| *s = Shown::default()));
+    let late = write_if_current(&clock, &mut kept, held, |s| {
+        s.on = true;
+        s.count = 9;
+    });
+    assert!(!late, "an older turn writes nothing");
+    assert_eq!(kept, Some(Shown::default()), "`describe shell` still says off");
+}
+
+#[test]
+fn an_app_that_dropped_the_order_was_not_reached() {
+    assert_eq!(reached_windows(&json!({ "windows": 2 })), Ok(2));
+    assert_eq!(reached_windows(&json!({ "windows": 0, "dropped": true })).map_err(|e| e.starts_with("dropped")), Err(true));
+}
+
+#[test]
+fn an_off_that_failed_once_is_sent_again_and_only_to_the_ones_that_failed() {
+    let first = vec![
+        Reached { app: "notes".into(), windows: Ok(1) },
+        Reached { app: "calendar".into(), windows: Err("too slow".into()) },
+    ];
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let got = retry_failed(first, |again| {
+        asked.borrow_mut().extend(again.iter().map(|a| a.to_string()));
+        again.iter().map(|a| Reached { app: a.to_string(), windows: Ok(1) }).collect()
+    });
+    assert_eq!(*asked.borrow(), vec!["calendar".to_string()], "notes answered and is not asked again");
+    assert!(got.iter().all(|r| r.windows.is_ok()) && got.len() == 2, "{got:?}");
+    // Nothing failed: nobody is called a second time.
+    let all_well = vec![Reached { app: "notes".into(), windows: Ok(1) }];
+    assert_eq!(retry_failed(all_well.clone(), |_| panic!("no retry needed")), all_well);
+}
+
+#[test]
+fn at_start_every_app_of_ours_is_told_off() {
+    let apps = every_app();
+    for app in ["notes", "calendar", "weather"] {
+        assert!(apps.contains(&app), "{app}");
+    }
+    assert_eq!(apps.len(), yantrik_ipc_contracts::framework_apps::FRAMEWORK_APPS.len());
+    let off = order(false, 0, &[], 7);
+    assert_eq!(off["on"], false);
+    assert!(off.get("life").is_some(), "the shell's life rides with every order");
 }

@@ -23,6 +23,16 @@ export component YHold inherits Rectangle {
         triggered => { root.holding = true; root.suppress = true; root.held(true); }
     }
 
+    // The press went away without an up or a cancel reaching `pointer` (the button hidden under it):
+    // the hold ends. (A button destroyed outright, as the dock is on the lock screen, fires nothing;
+    // the shell's `MAX_HOLD` bounds that case.)
+    changed pressed => {
+        if (!root.pressed && root.holding) {
+            root.holding = false;
+            root.held(false);
+        }
+    }
+
     // Feed it the pointer's edges.
     public function pointer(down: bool, up: bool, cancel: bool) {
         if (down) { root.suppress = false; }
