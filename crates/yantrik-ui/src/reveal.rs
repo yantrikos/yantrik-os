@@ -89,7 +89,8 @@ fn call_one(app: &str, on: bool, since: u64, ids: &[String], limit: Duration) ->
 /// Every app in `apps` called at once, each on its own thread, and the answers gathered until
 /// `limit` is over: a slow app is `Err("too slow")` and does not hold the rest.
 pub fn call_all(apps: &[&str], on: bool, since: u64, ids: &BTreeMap<String, Vec<String>>, limit: Duration) -> Vec<Reached> {
-    call_all_with(apps, limit, |app| call_one(app, on, since, ids.get(app).map_or(&[][..], |v| v.as_slice()), limit))
+    let ids = ids.clone();
+    call_all_with(apps, limit, move |app| call_one(app, on, since, ids.get(app).map_or(&[][..], |v| v.as_slice()), limit))
 }
 
 /// [`call_all`] with the call itself given, so the threads and the limit are tested without sockets.
