@@ -86,11 +86,17 @@ impl App for Terminal {
     /// The control surface's id, as it always was: `yos act terminal ...`.
     const ID: &'static str = "terminal";
 
+    /// A see-through window is started on a renderer that can draw one (`see_through.rs`).
+    fn wants_alpha_window(settings: &saved::Saved) -> bool {
+        see_through::wants_alpha(settings.clone().sane().see_through)
+    }
+
     fn model(boot: &Boot<saved::Saved>) -> Result<Model, Startup> {
         let mut m = Model::new(hub::Hub::default(), boot.mind.clone(), boot.for_mind);
         // The first tab is on its way from the start (`start` asks the worker), so the cap and
         // the end both count it.
         m.spawning = 1;
+        m.alpha_now = see_through::backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default());
         if !boot.for_mind {
             m.restore(boot.settings.clone().sane());
         }

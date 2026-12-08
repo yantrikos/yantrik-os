@@ -34,6 +34,27 @@ pub fn ground_alpha(percent: i64) -> f32 {
     ALPHA_FLOOR + (1.0 - ALPHA_FLOOR) * (p - MIN) as f32 / MENU_STEPS as f32
 }
 
+/// Whether a saved setting needs a window the compositor can see through: below 100, yes.
+/// Exactly 100 is the window as it always was, on whatever renderer the session chose.
+pub fn wants_alpha(percent: i64) -> bool {
+    percent < FULL
+}
+
+/// Whether the renderer this process runs on gives the compositor alpha. The software renderer
+/// does not (its Wayland buffers have no alpha channel).
+pub fn backend_has_alpha(backend: &str) -> bool {
+    backend != "winit-software"
+}
+
+/// What the More menu says under the slider while the window cannot show the setting yet.
+pub const NEXT_OPEN: &str = "Takes effect the next time Terminal opens";
+
+/// The note under the slider: only when a setting below 100 is kept and this window, started on
+/// the software renderer, cannot draw it. Never a slider that silently does nothing.
+pub fn note(percent: i64, alpha_now: bool) -> &'static str {
+    if wants_alpha(percent) && !alpha_now { NEXT_OPEN } else { "" }
+}
+
 /// What the person reads beside the slider.
 pub fn readout(percent: i64) -> String {
     format!("{}%", percent.clamp(MIN, FULL))

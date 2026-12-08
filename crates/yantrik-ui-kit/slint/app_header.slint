@@ -160,6 +160,8 @@ export component AppHeader inherits Rectangle {
     in property <int> menu-slider-value: 0;
     in property <int> menu-slider-max: 100;
     in property <string> menu-slider-readout: "";
+    // A sentence under the slider, for when the setting cannot show yet. Empty draws nothing.
+    in property <string> menu-slider-note: "";
     callback menu-slider(int);
     property <bool> has-overflow: root.actions.length > root.inline-count;
     property <int> menu-index: root.inline-count;
@@ -564,6 +566,7 @@ export component AppHeader inherits Rectangle {
                             max: root.menu-slider-max;
                             changed(v) => { root.menu-slider(v); }
                         }
+                        if root.menu-slider-note != "" : Text { text: root.menu-slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
                     }
                 }
             }

@@ -136,3 +136,39 @@ fn a_mind_may_set_it_and_is_held_to_the_same_bounds() {
     assert_eq!(percent(&f), 65);
     assert!(f.agent("set_opacity", json!({ "percent": 10 })).is_err());
 }
+
+#[test]
+fn a_setting_below_a_hundred_asks_for_a_window_that_shows_through_and_a_hundred_does_not() {
+    use crate::see_through::{backend_has_alpha, note, wants_alpha, NEXT_OPEN};
+    for p in MIN..FULL {
+        assert!(wants_alpha(p), "{p}% starts on a renderer with alpha");
+    }
+    assert!(!wants_alpha(FULL), "exactly 100 leaves the session's renderer alone");
+    assert!(!backend_has_alpha("winit-software"));
+    for b in ["", "winit", "winit-femtovg"] {
+        assert!(backend_has_alpha(b), "{b:?}");
+    }
+    // The slider never silently does nothing: below 100 on the software renderer it says when.
+    assert_eq!(note(70, false), NEXT_OPEN);
+    assert_eq!(note(100, false), "");
+    assert_eq!(note(70, true), "");
+}
+
+#[test]
+fn what_a_saved_file_asks_for_is_read_the_same_way_the_window_reads_it() {
+    use crate::Terminal;
+    let ask = |p: i64| <Terminal as App>::wants_alpha_window(&Saved { see_through: p, ..Saved::default() });
+    assert!(ask(70));
+    assert!(!ask(100));
+    assert!(!ask(900), "a file out of range is held to 100 first");
+    assert!(ask(1), "and to 60 at the other end");
+    assert!(!<Terminal as App>::wants_alpha_window(&Saved::default()));
+}
+
+#[test]
+fn describe_says_whether_the_setting_shows_now_or_at_the_next_open() {
+    let f = open();
+    f.act("set_opacity", json!({ "percent": 70 })).unwrap();
+    assert_eq!(f.state()["see_through_shows"], json!("now"));
+    f.app.model(|_| ());
+}

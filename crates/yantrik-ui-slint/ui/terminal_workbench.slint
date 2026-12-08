@@ -37,6 +37,7 @@ export component TerminalWorkbench inherits Rectangle {
     // The setting in the More menu: 0..see-through-max above the floor, and what it reads.
     in property <int> see-through-step: 40;
     in property <string> see-through-readout: "100%";
+    in property <string> see-through-note: "";
     callback see-through-set(int);
     // The terminal's own ground, under every pane; the window draws it at `see-through`.
     out property <color> ground-color: #10171e;
@@ -107,6 +108,7 @@ export component TerminalWorkbench inherits Rectangle {
                 menu-slider-value: root.see-through-step;
                 menu-slider-max: 40;
                 menu-slider-readout: root.see-through-readout;
+                menu-slider-note: root.see-through-note;
                 menu-slider(v) => { root.see-through-set(v); }
                 app-id: "terminal"; title: "Terminal"; icon: Icons.terminal; subtitle: root.directory;
                 actions: [

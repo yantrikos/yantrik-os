@@ -114,6 +114,7 @@ pub fn render(ui: &TerminalApp, m: &Model, changed: &Changed) {
     if changed.has(PART_SEE_THROUGH) {
         ui.set_window_see_through(crate::see_through::ground_alpha(m.see_through));
         ui.set_see_through_step(crate::see_through::step_of(m.see_through));
+        ui.set_see_through_note(crate::see_through::note(m.see_through, m.alpha_now).into());
         ui.set_see_through_readout(crate::see_through::readout(m.see_through).into());
     }
     // Only once asked: the first render draws every part, and that is no request.

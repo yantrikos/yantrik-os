@@ -134,6 +134,8 @@ pub struct Model {
     pub font_size: i32,
     /// How much of the panes' ground stays, 60 to 100 (`see_through.rs`).
     pub see_through: i64,
+    /// This window's renderer gives the compositor alpha (`see_through::backend_has_alpha`).
+    pub alpha_now: bool,
     pub notice: String,
     /// The window's tabs, each holding one to six of the shells in `tabs` (`panes.rs`).
     pub groups: Vec<crate::panes::Group>,
@@ -197,6 +199,7 @@ impl Model {
             cols: 100,
             font_size: FONT_DEFAULT,
             see_through: crate::see_through::FULL,
+            alpha_now: true,
             notice: String::new(),
             groups: Vec::new(),
             next_group: 0,
