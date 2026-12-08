@@ -87,8 +87,8 @@ pub struct Gateway {
     pub template_refused: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Sampling parameters ([`body::DROPPABLE`]) a model's provider answered 400 to, by
     /// `<account>/<model>`: "`temperature` is deprecated for this model". The call goes again
-    /// without it, once, and later calls to that model are sent none for as long as the gateway runs.
-    pub params_refused: Arc<Mutex<std::collections::HashMap<String, Vec<&'static str>>>>,
+    /// without it, once, and later calls to that model are sent none: kept in a file ([`crate::refused_store`]) so a restart does not ask again. An Anthropic account is never sent sampling at all ([`body::known_refused`]).
+    pub params_refused: Arc<crate::refused_store::Remembered>,
     /// Which accounts are known to be down ([`crate::health`]): a call for one that may fall goes
     /// straight to the private lane.
     pub health: Arc<crate::health::Health>,
