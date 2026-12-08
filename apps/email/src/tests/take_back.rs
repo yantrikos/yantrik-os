@@ -212,6 +212,40 @@ fn an_open_composer_edited_after_save_draft_is_not_taken_back_and_the_file_keeps
     assert_eq!(app.ui(|ui| ui.get_compose_body()), "Lunch? Or dinner?", "and their edit is still open");
 }
 
+#[test]
+fn take_back_pressed_while_save_draft_is_still_writing_refuses_and_discards_nothing() {
+    let app = started(&with_inbox());
+    let file = app.paths().data_dir().join(crate::files::DRAFT);
+    let answer = made(&app);
+    app.ui(|ui| ui.invoke_save_draft());
+    // Before the write lands.
+    let refused = press(&app, &answer).unwrap_err();
+    assert!(refused.contains("being saved") && refused.contains("Nothing was discarded"), "{refused}");
+    quiet(&app);
+    // The save landed with Y's text, untouched by the early press, and the receipt still works.
+    let ys = Draft { to: "mom@example.com".into(), subject: "Sunday".into(), body: "Lunch?".into(), ..Draft::default() };
+    assert_eq!(crate::state::load_draft(&file).unwrap(), Some(ys));
+    assert_eq!(press(&app, &answer).unwrap()["discarded"], "Sunday");
+    quiet(&app);
+    assert_eq!(crate::state::load_draft(&file).unwrap(), None, "now the saved draft is gone");
+}
+
+#[test]
+fn cancel_on_an_unedited_draft_keeps_the_receipt_good_until_the_write_lands_and_after() {
+    let app = started(&with_inbox());
+    let file = app.paths().data_dir().join(crate::files::DRAFT);
+    let answer = made(&app);
+    app.ui(|ui| ui.invoke_cancel_compose());
+    // Mid-write: refused for the write, not for a cause nobody knows, and the receipt survives it.
+    let refused = press(&app, &answer).unwrap_err();
+    assert!(refused.contains("being saved"), "{refused}");
+    quiet(&app);
+    assert!(crate::state::load_draft(&file).unwrap().is_some(), "Y's draft was kept when the composer closed");
+    assert_eq!(press(&app, &answer).unwrap()["discarded"], "Sunday");
+    quiet(&app);
+    assert_eq!(crate::state::load_draft(&file).unwrap(), None, "the saved draft is cleared");
+}
+
 /// Email publishes its take-back by name (#1554), and never as an action a caller can call.
 #[test]
 fn describe_names_the_take_back_and_does_not_list_it_as_an_action() {

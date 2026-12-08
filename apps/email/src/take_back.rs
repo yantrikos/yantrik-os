@@ -80,12 +80,19 @@ pub fn made(m: &Model) -> Value {
 pub fn settle(m: &mut Model) {
     let Some(made) = &m.composer.made else { return };
     let in_composer = m.composer.open && is_made_text(made, &m.composer.text);
-    let on_file = matches!(&m.composer.kept, Ok(Some(d)) if is_made_text(made, d));
+    // Written, or on its way: Cancel closes the composer and queues the Save, which has not landed yet.
+    let on_file = matches!(&m.composer.kept, Ok(Some(d)) if is_made_text(made, d)) || saving(m, made);
     // An open composer holding other, non-empty text is the person's edit of the draft Y made.
     let edited = m.composer.open && !m.composer.text.is_empty() && !in_composer;
     if m.composer.sending.is_some() || edited || !(in_composer || on_file) {
         m.composer.made = None;
     }
+}
+
+/// Whether a Save of the text Y made is writing or waiting: the closed composer still holds that text while it does.
+fn saving(m: &Model, made: &Made) -> bool {
+    let queued = matches!(&m.composer.queued, Some(FileOp::Save { draft, .. }) if is_made_text(made, draft));
+    queued || (m.composer.writing && !m.composer.open && !m.composer.text.is_empty() && is_made_text(made, &m.composer.text))
 }
 
 const WHY: &str = "Ask the person first.";
@@ -112,7 +119,8 @@ pub fn would_reach(m: &Model) -> Option<String> {
 }
 
 const NOT_MINE: &str = "That is not a take-back this app made, so nothing was discarded.";
-const GONE: &str = "That draft is no longer there as it was made: it was sent, discarded or changed since. Nothing was discarded.";
+const GONE: &str = "That draft is no longer there as it was made (it may have been sent, discarded or changed). Nothing was discarded.";
+const SAVING: &str = "A draft is being saved; try again in a moment. Nothing was discarded.";
 
 /// Discard the draft `id` if `key` is the one this app made for it and it is still unsent as made.
 pub fn take_back(m: &mut Model, id: &str, key: &str, fx: &mut Effects<Email>) -> Result<(), Refused> {
@@ -126,6 +134,10 @@ pub fn take_back(m: &mut Model, id: &str, key: &str, fx: &mut Effects<Email>) ->
     let Some(made) = m.composer.made.clone().filter(|made| id_of(made) == id) else {
         return Err(Refused::new("not_taken_back", GONE));
     };
+    // A Save Draft or Cancel is still writing: what it lands is not known yet, and nothing is cleared meanwhile.
+    if m.composer.writing || m.composer.queued.is_some() {
+        return Err(Refused::new("not_taken_back", SAVING));
+    }
     // The person is editing it: an open composer with other, non-empty text. Not Y's draft any more.
     if m.composer.open && !m.composer.text.is_empty() && !is_made_text(&made, &m.composer.text) {
         m.composer.made = None;
