@@ -503,7 +503,7 @@ fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_t
 fn take_back_of_a_pushed_event_removes_the_google_copy_or_says_it_is_still_there() {
     let f = file("copy");
     let id = made(&f, "sha1");
-    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("calendar", "ev-1", "g-77"))));
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
     let press = |_: &TakeBack| Ok(json!({ "deleted": "Review", "id": "ev-1" }));
     // The copy goes: the words say so.
     let removed = std::cell::RefCell::new(Vec::new());
@@ -531,21 +531,24 @@ fn a_slow_google_delete_holds_up_no_other_receipt() {
     assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
     let (entered, in_google) = channel::<()>();
     let (release, hold) = channel::<()>();
+    let hold = std::sync::Mutex::new(hold);
     std::thread::scope(|s| {
         let taking = s.spawn(|| {
             take_back_with(&f, &id, &|_: &TakeBack| Ok(json!({ "deleted": "Review", "id": "ev-1" })), &|_| {
                 entered.send(()).unwrap();
-                hold.recv().unwrap(); // Google does not answer until the test lets it
+                hold.lock().unwrap().recv().unwrap(); // Google does not answer until the test lets it
                 Ok(())
             })
         });
         in_google.recv_timeout(Duration::from_secs(10)).expect("the take-back reached Google");
         // While Google is asked: another receipt is written, a push is counted, an object is added.
         let (done, finished) = channel::<()>();
-        let others = s.spawn(|| {
-            write_at(&f, draft("calendar", "add_event", None)).unwrap();
-            assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-2", "g-78"))));
-            assert!(said_with(&f, "calendar", "add_event", &event("ev-3"), "", "the companion"));
+        let fr = &f;
+        let others = s.spawn(move || {
+            let f = fr;
+            write_at(f, draft("calendar", "add_event", None)).unwrap();
+            assert!(left_at(f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-2", "g-78"))));
+            assert!(said_with(f, "calendar", "add_event", &event("ev-3"), "", "the companion"));
             done.send(()).unwrap();
         });
         let waited = finished.recv_timeout(Duration::from_secs(10));
