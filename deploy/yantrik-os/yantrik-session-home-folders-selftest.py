@@ -5,6 +5,7 @@ xdg-user-dirs-update on PATH and once with none. Run:
 python3 deploy/yantrik-os/yantrik-session-home-folders-selftest.py"""
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -30,7 +31,16 @@ def section():
 
 class HomeFolders(unittest.TestCase):
     def run_section(self, home, bin_dir=None):
-        path = "/usr/bin:/bin" if bin_dir is None else bin_dir + ":/usr/bin:/bin"
+        # With no bin_dir, a PATH holding only the commands the section needs, so a real
+        # xdg-user-dirs-update installed on this machine is not found.
+        if bin_dir is None:
+            bin_dir = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, bin_dir, True)
+            for tool in ("sh", "mkdir"):
+                os.symlink(shutil.which(tool), os.path.join(bin_dir, tool))
+            path = bin_dir
+        else:
+            path = bin_dir + ":/usr/bin:/bin"
         env = {"HOME": home, "PATH": path}
         run = subprocess.run(["sh", "-eu", "-c", section()], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
