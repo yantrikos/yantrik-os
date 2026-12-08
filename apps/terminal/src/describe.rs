@@ -68,7 +68,12 @@ fn layouts(m: &Model) -> Vec<serde_json::Value> {
 
 pub fn view(m: &Model) -> View {
     let notice = m.notice.clone();
-    let Some(tab) = m.tab() else {
+    // A Mind that opened a tab of its own reads that one, wherever the person's keyboard is.
+    let tab = crate::owner::of_caller()
+        .and_then(|o| crate::update::panes::mind_target(m, o))
+        .and_then(|i| m.tabs.get(i))
+        .or_else(|| m.tab());
+    let Some(tab) = tab else {
         let mut summary = "Terminal \u{2014} no shell is open; `new_tab` starts one".to_string();
         if !notice.is_empty() {
             summary.push_str(&format!(" \u{b7} {notice}"));

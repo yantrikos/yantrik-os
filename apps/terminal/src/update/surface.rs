@@ -107,7 +107,7 @@ pub fn open_directory(m: &mut Model, fx: &mut Fx, given: String, owner: Option<c
     if let Err(why) = yantrik_ipc_contracts::home_paths::workshops::refuse(&given) {
         return refuse(m, fx, why);
     }
-    if let Some(full) = tabs_full(m.tabs.len() + m.spawning) {
+    if let Some(full) = tabs_full(m.tabs.len() + m.spawning + m.reserved()) {
         return refuse(m, fx, full);
     }
     tabs::start(m, fx, Why::Directory(given), Some(dir), owner);

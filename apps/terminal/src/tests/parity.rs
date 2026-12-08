@@ -39,14 +39,14 @@ fn before() -> Vec<Golden> {
         Golden {
             name: "new_tab",
             risk: "sensitive",
-            description: r####"Start another interactive shell in a new tab, in the same directory as the tab that is active now, and make the new one active. Up to 32 tabs."####,
+            description: r####"Start another interactive shell in a new tab, in the same directory as the tab that is active now, and make the new one active. Up to 32 tabs. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."####,
             deferred: false,
             params: vec![],
         },
         Golden {
             name: "open_directory",
             risk: "sensitive",
-            description: r####"Start an interactive shell in a new tab whose working directory is this path, make it active, and bring the Terminal window to the front."####,
+            description: r####"Start an interactive shell in a new tab whose working directory is this path, make it active, and bring the Terminal window to the front. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."####,
             deferred: false,
             params: vec![("directory", "string", true, r####"An absolute path to an existing folder; symlinks are resolved. It is refused if it is relative, missing, or not a folder."####)],
         },

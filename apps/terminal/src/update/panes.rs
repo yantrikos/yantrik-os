@@ -59,6 +59,9 @@ fn start_pane(m: &mut Model, fx: &mut Fx, gid: u64, at: Option<usize>, focus: bo
 
 /// `set_layout`, the layout picker and its buttons: this many panes in a tab.
 pub fn set_layout(m: &mut Model, fx: &mut Fx, tab: Option<usize>, want: usize, owner: Option<Owner>) {
+    if m.planned < m.plan.len() {
+        return refuse(m, fx, STILL_STARTING);
+    }
     if !(1..=MAX_PANES).contains(&want) {
         return refuse(m, fx, "`panes` is how many panes the tab has, from 1 to 6.");
     }
@@ -92,6 +95,11 @@ pub fn set_layout(m: &mut Model, fx: &mut Fx, tab: Option<usize>, want: usize, o
 
 /// `split_pane` and the split keys: one more pane, placed after the focused one.
 pub fn split(m: &mut Model, fx: &mut Fx, how: Split, owner: Option<Owner>) {
+    // A saved layout is still being made: its tab is not finished, and a pane added now would
+    // take a place the plan owes.
+    if m.planned < m.plan.len() {
+        return refuse(m, fx, STILL_STARTING);
+    }
     let Some(g) = m.active_group() else {
         return refuse(m, fx, NO_TAB);
     };
@@ -178,13 +186,12 @@ pub fn focus_at(m: &mut Model, fx: &mut Fx, index: usize, owner: Option<Owner>) 
     answers::settle(m, fx, body(m, gid));
 }
 
-/// The shell a Mind's `run` or `send_input` goes to, as an index into the tabs: the pane it
-/// last opened or moved to if that is in the tab in front, else the tab in front if the Mind
+/// The shell a Mind's `run` or `send_input` goes to, as an index into the tabs: the pane or tab it
+/// last opened or moved to (wherever the person's keyboard is), else the tab in front if the Mind
 /// opened it. `None` when neither is the Mind's own.
 pub fn mind_target(m: &Model, owner: Owner) -> Option<usize> {
     let ours = |t: &crate::model::Tab| t.outside && t.owner == Some(owner);
-    let group = m.tab()?.group;
-    let pane = m.mind_focus.get(&owner).and_then(|id| m.index_of(*id)).filter(|&i| m.tabs[i].group == group && ours(&m.tabs[i]));
+    let pane = m.mind_focus.get(&owner).and_then(|id| m.index_of(*id)).filter(|&i| ours(&m.tabs[i]));
     pane.or_else(|| m.tab().filter(|t| ours(t)).map(|_| m.active))
 }
 
@@ -274,7 +281,7 @@ pub fn changed(m: &mut Model, fx: &mut Fx) {
 /// Where a shell that has just started goes: the window tab it was started for, or a tab of its
 /// own. `None` when its tab has gone, so the shell is not wanted. Returns the group, and whether
 /// the shell takes the keyboard.
-pub fn admit(m: &mut Model, why: &Why, id: u64) -> Option<(u64, bool)> {
+pub fn admit(m: &mut Model, why: &Why, id: u64, owner: Option<Owner>) -> Option<(u64, bool)> {
     match why {
         Why::Pane { group, at, focus } => {
             let g = m.group_mut(*group)?;
@@ -301,7 +308,8 @@ pub fn admit(m: &mut Model, why: &Why, id: u64) -> Option<(u64, bool)> {
             m.next_group += 1;
             let gid = m.next_group;
             m.groups.push(Group::new(gid, id));
-            Some((gid, true))
+            // A Mind's tab never takes the keyboard from the person (unless there is no tab).
+            Some((gid, owner.is_none() || m.tabs.is_empty()))
         }
     }
 }
@@ -319,16 +327,32 @@ pub fn forget(m: &mut Model, id: u64, gid: u64) -> bool {
     let Some(gi) = m.groups.iter().position(|g| g.id == gid) else {
         return true;
     };
-    let g = &mut m.groups[gi];
-    let at = g.panes.iter().position(|p| *p == id);
-    g.panes.retain(|p| *p != id);
-    if g.panes.is_empty() {
+    let at = m.groups[gi].panes.iter().position(|p| *p == id);
+    m.groups[gi].panes.retain(|p| *p != id);
+    if m.groups[gi].panes.is_empty() {
         m.groups.remove(gi);
         return true;
     }
+    let mine = |p: &u64| m.tab_by_id(*p).is_some_and(|t| t.owner.is_none());
+    let g = &m.groups[gi];
+    // The keyboard goes to the nearest pane of the person's, the one before first: a pane that
+    // closes never hands what is typed (and typing to all) to a Mind's pane. Only when none of
+    // the person's is left does it fall to a Mind's, and then typing to all is over.
+    let focus = (g.focus == id).then(|| {
+        let at = at.unwrap_or(0);
+        let order = (0..g.panes.len()).map(|d| (at.saturating_sub(1 + d), at + d)).flat_map(|(a, b)| [a, b]);
+        let near = order.filter_map(|i| g.panes.get(i).copied());
+        let near: Vec<u64> = near.collect();
+        near.iter().copied().find(&mine).unwrap_or(near[0])
+    });
+    let any_mine = g.panes.iter().any(mine);
+    let g = &mut m.groups[gi];
     g.sizes = Sizes::equal(g.panes.len());
-    if g.focus == id {
-        g.focus = g.panes[at.unwrap_or(0).saturating_sub(1).min(g.panes.len() - 1)];
+    if let Some(f) = focus {
+        g.focus = f;
+    }
+    if !any_mine {
+        g.broadcast = false;
     }
     false
 }
@@ -340,9 +364,14 @@ pub fn forget(m: &mut Model, id: u64, gid: u64) -> bool {
 pub fn restore_next(m: &mut Model, fx: &mut Fx, tab: usize, pane: usize, group: Option<u64>) {
     let last = m.kept.tabs.get(tab).map_or(0, |t| t.folders.len());
     if let (Some(t), Some(gid), true) = (m.kept.tabs.get(tab).cloned(), group, pane + 1 == last) {
+        let mine: Vec<u64> = m.groups.iter().find(|g| g.id == gid).map_or_else(Vec::new, |g| {
+            g.panes.iter().copied().filter(|p| m.tab_by_id(*p).is_some_and(|t| t.owner.is_none())).collect()
+        });
         if let Some(g) = m.group_mut(gid) {
             g.sizes = t.sizes.clone().sane(g.panes.len());
-            g.focus = g.panes.get(t.focus).copied().unwrap_or(g.focus);
+            // By pane, never by place: whatever else is in the tab, the keyboard starts in a
+            // pane of the person's.
+            g.focus = mine.get(t.focus).or(mine.first()).copied().unwrap_or(g.focus);
         }
     }
     m.planned += 1;

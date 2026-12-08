@@ -410,7 +410,7 @@ fn a_mind_that_splits_while_typing_goes_to_all_panes_takes_nothing_the_person_ty
     assert_eq!(f.focus(), 0, "the keyboard is still the person's");
     assert!(f.app.ui(|ui| ui.get_broadcast_on()));
     f.app.run(Command::Input(b"echo SECRET_FOR_PERSONS\r".to_vec()));
-    f.until("the person's panes have it", |f| [0, 1].iter().all(|&i| f.screens()[i].contains("SECRET_FOR_PERSONS")) || f.screens()[0].contains("SECRET_FOR_PERSONS"));
+    f.until("the person's panes have it", |f| [0, 2].iter().all(|&i| f.screens()[i].contains("SECRET_FOR_PERSONS")));
     f.quiet();
     let mind = f.app.model(|m| m.panes_of(m.active_group().unwrap()).position(|t| t.owner.is_some()).unwrap());
     assert!(!f.screens()[mind].contains("SECRET_FOR_PERSONS"), "the Mind's pane received nothing");
@@ -627,4 +627,119 @@ fn a_layout_call_that_has_to_ask_is_told_so_and_closes_only_what_was_checked() {
     f.do_(Do::ConfirmClose);
     f.until("the checked pane gone", |f| f.app.model(move |m| m.tab_by_id(doomed).is_none()));
     assert_eq!(f.panes(), 3, "only the checked pane closed; the new one stayed");
+}
+
+#[test]
+fn closing_the_focused_pane_never_hands_the_keyboard_to_a_minds_pane() {
+    let f = open();
+    f.layout(2);
+    f.agent("split_pane", json!({ "direction": "right" })).unwrap();
+    f.until("three panes", |f| f.panes() == 3);
+    f.act("set_layout", json!({ "panes": 4 })).unwrap();
+    f.until("four panes", |f| f.panes() == 4);
+    // Order: person, Mind, person, person.
+    let owners: Vec<bool> = f.app.model(|m| m.panes_of(m.active_group().unwrap()).map(|t| t.owner.is_some()).collect());
+    assert_eq!(owners, vec![false, true, false, false]);
+    f.go_to(2);
+    f.do_(Do::Broadcast);
+    assert!(f.app.ui(|ui| ui.get_broadcast_on()));
+    f.do_(Do::ClosePane);
+    f.until("three panes", |f| f.panes() == 3);
+    let (focus_is_mind, broadcast) = f.app.model(|m| {
+        let g = m.active_group().unwrap();
+        (m.tab_by_id(g.focus).unwrap().owner.is_some(), g.broadcast)
+    });
+    assert!(!focus_is_mind, "the keyboard went to a pane of the person's");
+    assert!(broadcast, "typing in all panes goes on with two of the person's left");
+    f.app.run(Command::Input(b"echo AFTER_CLOSE\r".to_vec()));
+    f.until("the person's panes have it", |f| f.screens().iter().filter(|s| s.contains("AFTER_CLOSE")).count() >= 2);
+    f.quiet();
+    assert!(!f.screens()[1].contains("AFTER_CLOSE"), "the Mind's pane received nothing");
+}
+
+#[test]
+fn the_keyboard_falls_to_a_minds_pane_only_when_no_pane_of_the_persons_is_left() {
+    let f = open();
+    f.agent("split_pane", json!({ "direction": "right" })).unwrap();
+    f.until("two panes", |f| f.panes() == 2);
+    f.do_(Do::ClosePane);
+    f.until("one pane", |f| f.panes() == 1);
+    assert!(f.app.model(|m| m.tab().unwrap().owner.is_some()), "nothing else was left");
+    assert!(!f.app.model(|m| m.active_group().unwrap().broadcast));
+}
+
+#[test]
+fn a_focused_pane_is_marked_beside_ember_and_gold() {
+    let f = open();
+    f.layout(2);
+    f.agent("split_pane", json!({ "direction": "right" })).unwrap();
+    f.until("three panes", |f| f.panes() == 3);
+    f.go_to(0);
+    f.do_(Do::Broadcast);
+    let focused = f.app.ui(|ui| ui.get_panes().iter().filter(|p| p.focused).map(|p| p.edge).collect::<Vec<_>>());
+    assert_eq!(focused, vec![2], "the focused pane is flagged and Ember");
+    f.go_to(1);
+    let focused = f.app.ui(|ui| ui.get_panes().iter().filter(|p| p.focused).map(|p| p.edge).collect::<Vec<_>>());
+    assert_eq!(focused, vec![3], "the focused Mind's pane is flagged and gold");
+}
+
+#[test]
+fn a_pane_that_did_not_change_is_not_redrawn() {
+    let f = open();
+    f.layout(2);
+    f.go_to(1);
+    let revs = |f: &Fixture| f.app.ui(|ui| ui.get_panes().iter().map(|p| p.rev).collect::<Vec<_>>());
+    let before = revs(&f);
+    f.type_until("echo ONLY_THE_SECOND\r", "ONLY_THE_SECOND");
+    f.quiet();
+    let after = revs(&f);
+    assert_eq!(before[0], after[0], "the quiet pane's row was left alone");
+    assert_ne!(before[1], after[1], "the busy one was redrawn");
+}
+
+#[test]
+fn a_mind_never_takes_the_keyboard_with_a_tab_either() {
+    let f = open();
+    f.agent("new_tab", json!({})).unwrap();
+    assert!(!f.app.model(|m| m.tab().unwrap().outside), "the person's tab stays in front");
+    assert_eq!(f.tabs(), 2);
+    let dir = folder(&f.paths, "minds dir");
+    f.agent("open_directory", json!({ "directory": dir.display().to_string() })).unwrap();
+    assert!(!f.app.model(|m| m.tab().unwrap().outside));
+    assert_eq!(f.tabs(), 3);
+    assert!(f.agent("run", json!({ "command": "echo LANDS_IN_ITS_TAB" })).unwrap()["output"].as_str().unwrap().contains("LANDS_IN_ITS_TAB"));
+    f.quiet();
+    assert!(!f.screen().contains("LANDS_IN_ITS_TAB"));
+}
+
+#[test]
+fn nothing_opens_in_a_tab_while_its_layout_is_still_being_restored() {
+    environment();
+    let paths = Paths::temporary(Terminal::ID);
+    {
+        let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
+        f.until("a shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
+        f.layout(3);
+        f.act("new_tab", json!({})).unwrap();
+        f.layout(2);
+        f.quiet();
+        f.app.run_writes();
+        assert_eq!(f.app.committed_settings().tabs.len(), 2);
+    }
+    let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths };
+    // Under the limit, so a tab is allowed; a layout change or a split is not, until it is whole.
+    let split = f.app.act("split_pane", json!({ "direction": "right" })).unwrap();
+    let layout = f.app.act("set_layout", json!({ "panes": 6 })).unwrap();
+    let open = f.app.act("open_directory", json!({ "directory": "/" })).unwrap();
+    let tab = f.app.act("new_tab", json!({})).unwrap();
+    f.until("the saved shells", |f| f.tabs() >= 5);
+    f.quiet();
+    assert_eq!(split.settle().unwrap_err(), crate::update::panes::STILL_STARTING);
+    assert_eq!(layout.settle().unwrap_err(), crate::update::panes::STILL_STARTING);
+    open.settle().unwrap();
+    tab.settle().unwrap();
+    f.until("everything landed", |f| f.tabs() == 7);
+    let mut counts = f.app.model(|m| m.groups.iter().map(|g| g.panes.len()).collect::<Vec<_>>());
+    counts.sort();
+    assert_eq!(counts, vec![1, 1, 2, 3], "the saved panes did not join the tabs opened meanwhile");
 }

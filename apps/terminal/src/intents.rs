@@ -143,7 +143,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
                 "new_tab",
                 format!(
                     "Start another interactive shell in a new tab, in the same directory as the tab \
-                     that is active now, and make the new one active. Up to {MAX_TABS} tabs."
+                     that is active now, and make the new one active. Up to {MAX_TABS} tabs. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."
                 ),
             )
             .risk("sensitive"),
@@ -153,7 +153,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
             act(
                 "open_directory",
                 "Start an interactive shell in a new tab whose working directory is this path, make \
-                 it active, and bring the Terminal window to the front.",
+                 it active, and bring the Terminal window to the front. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there.",
             )
             .risk("sensitive")
             .arg(arg(

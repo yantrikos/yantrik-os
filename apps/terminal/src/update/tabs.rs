@@ -132,7 +132,7 @@ pub fn spawned(m: &mut Model, fx: &mut Fx, spawned: Spawned) {
     }
     m.serial += 1;
     let id = m.serial;
-    let Some((group, focus)) = panes::admit(m, &why, id) else {
+    let Some((group, focus)) = panes::admit(m, &why, id, owner) else {
         // The tab it was started for has gone meanwhile, or is full.
         session.hang_up();
         m.dying.push(session);
@@ -151,14 +151,16 @@ pub fn spawned(m: &mut Model, fx: &mut Fx, spawned: Spawned) {
     }
     m.notice.clear();
     fx.changed(PART_NOTICE);
-    m.focus += 1;
-    fx.changed(PART_FOCUS);
+    if focus {
+        m.focus += 1;
+        fx.changed(PART_FOCUS);
+    }
     frame::catch_up(m, fx);
     if let Why::Directory(_) = &why {
         m.raises += 1;
         fx.changed(PART_RAISE);
     }
-    if let (Some(owner), Why::Pane { .. }) = (owner, &why) {
+    if let Some(owner) = owner {
         // The Mind's own view of where it works; the person's keyboard stays where it was.
         m.mind_focus.insert(owner, id);
     }
