@@ -49,22 +49,21 @@ fn every_action_with_a_take_back_row_is_on_the_make_list() {
     }
 }
 
-/// Each exempt action runs unasked and leaves a receipt with a take-back; a make whose app returns no
-/// take-back leaves no receipt and (see `mind_mode_make_tests`) asks.
+/// Each exempt action leaves a receipt with a take-back when its app says what it made, and none when the app
+/// gives no usable key (it asks again, see `mind_mode_make_tests`).
 #[test]
-fn an_exempt_make_leaves_a_receipt_with_a_take_back_and_an_unbacked_one_leaves_none() {
+fn an_exempt_make_leaves_a_receipt_with_a_take_back_and_one_with_no_key_leaves_none() {
     let f = file("make-never-change");
-    for m in MAKES.iter().filter(|m| m.take_back) {
-        let answer = event("ev-make");
+    for (i, m) in MAKES.iter().enumerate() {
+        let kind = match m.app { "calendar" => "event", "notes" => "note", _ => "draft" };
+        let id = format!("obj-{i}");
+        let answer = json!({ "object": { "kind": kind, "id": id, "label": "Dentist" }, "take_back": { "args": { "id": id, "key": key() } } });
         assert!(said(&f, m.app, m.action, &answer), "{}.{}", m.app, m.action);
         let r = fold(&f).into_iter().find(|r| r.app == m.app && r.action == m.action).expect("a receipt");
-        assert_eq!(r.object.as_ref().map(|o| o.id.as_str()), Some("ev-make"));
+        assert_eq!(r.object.as_ref().map(|o| o.id.as_str()), Some(id.as_str()));
         assert!(r.take_back.is_some(), "{}.{} can be taken back", m.app, m.action);
+        // No key, no receipt: the take-back is the app's, never made up here.
+        let keyless = json!({ "object": { "kind": kind, "id": format!("{id}-b"), "label": "x" }, "take_back": { "args": {} } });
+        assert!(!said(&f, m.app, m.action, &keyless), "{}.{}: no key", m.app, m.action);
     }
-    let before = fold(&f).len();
-    for m in MAKES.iter().filter(|m| !m.take_back) {
-        let answer = json!({ "object": { "kind": "note", "id": "n.md", "label": "n" }, "take_back": { "args": { "key": key() } } });
-        assert!(!said(&f, m.app, m.action, &answer), "{}.{} has no take-back row, so no receipt is kept", m.app, m.action);
-    }
-    assert_eq!(fold(&f).len(), before);
 }

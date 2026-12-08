@@ -52,6 +52,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Email>) -> Resul
         Command::OriginalOpened(sentence) => say(m, fx, sentence),
         Command::ComposeNew => compose::compose_new(m, fx),
         Command::Compose { to, subject, body } => compose::compose(m, to, subject, body, fx),
+        Command::TakeBackDraft { id, key } => return crate::take_back::take_back(m, &id, &key, fx),
         Command::Reply { all } => compose::reply(m, all, fx),
         Command::Forward => compose::forward(m, fx),
         Command::Edited { text, query } => {

@@ -161,10 +161,13 @@ pub struct Draft<'a> {
 
 /// The action an app answers a take-back with, and the word its confirming reply carries, for what
 /// `app`'s `action` made, pressed with the object's id and the key the app made for it. The only place
-/// a take-back is named: adding an app is adding a row. Notes has no row until it keeps a key.
+/// a take-back is named: adding an app is adding a row.
 fn take_back_for(app: &str, action: &str, object: &Object, key: &str) -> Option<(TakeBack, &'static str)> {
     let (act, confirms) = match (app, action, object.kind.as_str()) {
         ("calendar", "add_event", "event") => ("take_back_event", "deleted"),
+        // Notes moves it to the Trash, only while it still says what Y wrote; Email discards the draft, never a sent one (#1554).
+        ("notes", "new_note", "note") => ("take_back_note", "trashed"),
+        ("email", "compose", "draft") => ("take_back_draft", "discarded"),
         _ => return None,
     };
     let key = Some(key).filter(|k| !k.is_empty() && k.len() <= 128 && k.chars().all(|c| c.is_ascii_hexdigit()))?;

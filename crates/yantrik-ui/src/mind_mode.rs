@@ -195,7 +195,7 @@ impl Mode {
     pub fn meaning(self) -> &'static str {
         match self {
             Mode::Plan => "Look, don't touch. It can read anything and change nothing.",
-            Mode::Ask => "It asks before any change, send or delete. A new event it makes can be taken back.",
+            Mode::Ask => "It asks before any change, send or delete. A new event, note or draft it makes can be taken back.",
             Mode::Auto => "It gets on with things. You are still asked about the destructive ones, and once per session before it runs commands.",
             Mode::Bypass => "It does not ask, except before anything an app marks as impossible to undo, such as a purchase or a calendar delete, and before sending mail, typing into web pages and the rest of the always-asked list. Commands run unasked and are written to the audit log. Once a conversation has read something private, its first command asks once, and your answer covers the rest of that conversation.",
             Mode::BypassAll => "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded. An app opened in Mind View still fails closed, so it keeps asking.",
@@ -3002,7 +3002,7 @@ mod mind_mode_tests {
         let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 }, "");
         assert_eq!(
             none,
-            "Yantrik is back to \u{201c}Ask me first\u{201d}. It asks before any change, send or delete. A new event it makes can be taken back. \
+            "Yantrik is back to \u{201c}Ask me first\u{201d}. It asks before any change, send or delete. A new event, note or draft it makes can be taken back. \
              Nothing ran without asking while bypass was on."
         );
 

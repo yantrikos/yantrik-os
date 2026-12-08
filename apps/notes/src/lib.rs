@@ -33,6 +33,7 @@ mod notice;
 mod pane;
 mod recovery;
 mod store;
+mod take_back_key;
 mod undo;
 mod update;
 mod view;
@@ -95,6 +96,10 @@ impl App for Notes {
             }
             Startup::handed_over(claim::ALREADY_RUNNING)
         })?;
+        // One secret for the process under test: every test app starts here, and a key must outlive the next one starting.
+        if !cfg!(test) {
+            take_back_key::init(boot.paths.state_dir());
+        }
         let recovery = recovery::Recovery::read(&boot.drafts, vault.dir(), boot.paths.state_dir());
         let mut m = Model::new(vault, claim, recovery);
         m.for_mind = boot.for_mind;
