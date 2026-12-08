@@ -495,22 +495,23 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
         }
     };
 
-    // The person's own call (no token) tells the shell nothing.
+    // A plain caller on the socket (the person's `yos`, the companion, a mind with no token) is told too: the
+    // app cannot tell them apart, the shell sorts them (#1557).
     let reply = rpc("app.act", None);
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(heard.lock().unwrap().is_empty(), "the person's own call");
+    waited(1);
+    assert_eq!(heard.lock().unwrap().len(), 1, "a caller with no token is reported");
 
     // An agent's call tells it once, with the final answer's object and key, not the placeholder.
     let reply = rpc("app.act", Some("tok-made-1"));
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
-    waited(1);
-    assert_eq!(*heard.lock().unwrap(), [("make".to_string(), "ev-1".to_string(), "ab12".to_string())]);
+    waited(2);
+    assert_eq!(*heard.lock().unwrap(), [("make".to_string(), "ev-1".to_string(), "ab12".to_string()); 2]);
 
     // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
     let press = crate::control::PRESS_METHOD;
     let _ = rpc(press, Some("tok-made-1"));
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(heard.lock().unwrap().len(), 1, "a press records nothing");
+    assert_eq!(heard.lock().unwrap().len(), 2, "a press records nothing");
     crate::control::made::tell_with(None);
 }
