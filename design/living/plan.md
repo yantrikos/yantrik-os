@@ -174,7 +174,7 @@ Unchanged from round 1, except its one word: on no match the panel offers "Ask Y
      `YReceiptRow` in each state; the diamond.
 - **Check.** The lint and the architecture check pass. The scene's PNG is on the PR. On the VM the desk
   and the dock look as before, except the diamond (two screenshots).
-- **Built or to build.** To build. The colour and the tick are built.
+- **Built or to build.** Built: `InkTokens`, `YInk`, `YReceiptRow`, `YDiamond` (the Ember diamond; `YIndicator` and the dock's Y wear it), the `ink` lint rule, the `ink-reference` scene (`design/living/evidence/s6-ink-reference.png`). Not yet used by an app: S7 onward put `YInk` on screens.
 
 ### S7. The reveal: every app can dim itself (new)
 - **Do.**
