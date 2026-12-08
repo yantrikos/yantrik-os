@@ -489,12 +489,11 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
         }
         call(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string())
     };
+    // Wait on what is meant: everything made has been told and the worker is idle (the queue is empty).
     let waited = |n: usize| {
-        for _ in 0..200 {
-            if heard.lock().unwrap().len() >= n {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !(heard.lock().unwrap().len() >= n && crate::control::made::is_quiet("caller-test")) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
         }
     };
 
@@ -511,8 +510,8 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
         assert!(cgroup.is_some() && started.is_some());
         assert_eq!((first.cgroup, first.started, first.pid), (cgroup, started, Some(std::process::id())), "read during the call, kept in the report");
     }
-    // Let the worker take it off the queue: the same object queued while it is still there is one entry.
-    std::thread::sleep(Duration::from_millis(400));
+    // `waited` has seen the worker take it off the queue and go idle: the same object queued while it is
+    // still there would be one entry.
 
     // An agent's call tells it once, with the final answer's object and key, not the placeholder.
     let reply = rpc("app.act", Some("tok-made-1"));
@@ -523,7 +522,7 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
     let press = crate::control::PRESS_METHOD;
     let _ = rpc(press, Some("tok-made-1"));
-    std::thread::sleep(Duration::from_millis(300));
+    waited(2);
     assert_eq!(heard.lock().unwrap().len(), 2, "a press records nothing");
     crate::control::made::tell_with(None);
 }

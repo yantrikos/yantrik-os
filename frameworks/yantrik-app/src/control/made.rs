@@ -104,11 +104,22 @@ fn enqueue(file: &Path, entry: Entry) -> std::io::Result<()> {
     write(file, &all)
 }
 
+/// Take what was told off the queue. A write that fails is tried again: an entry left behind after the
+/// shell confirmed it would be told a second time.
 fn remove(file: &Path, entry: &Entry) {
     let _one = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let rest: Vec<Entry> = read(file).into_iter().filter(|e| !e.same_object(entry)).collect();
-    let _ = write(file, &rest);
+    for _ in 0..3 {
+        if write(file, &rest).is_ok() {
+            return;
+        }
+    }
+    tracing::warn!("what the shell confirmed could not be taken off the queue; it may be told again");
 }
+
+/// Held from the moment an entry is read as still queued until it is off the queue, so that however many
+/// workers there are, and whatever snapshot of the queue each took, a thing is told once (#1580).
+static DELIVERING: Mutex<()> = Mutex::new(());
 
 /// Tell the shell of everything queued, oldest first, until it has confirmed each or `rounds` are used up,
 /// waiting `wait` (doubling) between rounds. What the shell confirms leaves the queue.
@@ -121,6 +132,11 @@ fn deliver(file: &Path, tell: &dyn Fn(&Made<'_>) -> Result<(), String>, sleep: &
             return true;
         }
         for entry in &pending {
+            // A worker's snapshot can be old: another may have told this since. Look again, under the lock.
+            let _one = DELIVERING.lock().unwrap_or_else(|e| e.into_inner());
+            if !read(file).iter().any(|e| e == entry) {
+                continue;
+            }
             let told = tell(&Made { action: &entry.action, object: &entry.object, key: &entry.key, caller: &entry.caller, who: entry.who.clone(), args_sha: &entry.args_sha, grant: &entry.grant, made_by: &entry.made_by });
             match told {
                 Ok(()) => remove(file, entry),
@@ -164,6 +180,12 @@ fn entry_for(who: Option<&Caller>, by_agent: bool, action: &str, facts_of_act: &
 }
 
 static WORKING: AtomicBool = AtomicBool::new(false);
+
+/// For the tests: the queue of `app_id` is empty and no worker is running, so everything made has been told.
+#[cfg(test)]
+pub(crate) fn is_quiet(app_id: &str) -> bool {
+    !WORKING.load(Ordering::SeqCst) && read(&queue_file(app_id)).is_empty()
+}
 
 /// How the shell is told: the real call, or a test's stand-in.
 type Tell = dyn Fn(&Made<'_>) -> Result<(), String> + Send + Sync;
@@ -374,6 +396,30 @@ mod tests {
         std::os::unix::fs::symlink(f.with_file_name("elsewhere"), &temp).unwrap();
         assert!(enqueue(&f, entry("ev-x")).is_err(), "a link where the temporary file goes is refused");
         assert!(!f.with_file_name("elsewhere").exists());
+    }
+
+    #[test]
+    fn workers_that_overlap_tell_a_thing_once() {
+        use std::sync::atomic::AtomicUsize;
+        let f = file("overlap");
+        enqueue(&f, entry("ev-1")).unwrap();
+        let told = AtomicUsize::new(0);
+        let tell = |_: &Made<'_>| {
+            told.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(50)); // the shell takes its time; the others read the queue meanwhile
+            Ok(())
+        };
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    barrier.wait();
+                    assert!(deliver(&f, &tell, &|_| {}, 3));
+                });
+            }
+        });
+        assert_eq!(told.load(Ordering::SeqCst), 1, "four workers on one entry, one telling");
+        assert!(read(&f).is_empty());
     }
 
     #[test]
