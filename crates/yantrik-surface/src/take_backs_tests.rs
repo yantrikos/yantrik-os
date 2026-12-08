@@ -26,8 +26,8 @@ fn describe_names_the_take_back_an_app_has_and_never_lists_it_as_an_action() {
 #[test]
 fn an_app_without_the_take_back_publishes_none_and_another_apps_name_is_not_its_own_claim() {
     let made = Action::new("new_note", "Make a note");
-    assert_eq!(app("notes", &[made.clone()]).describe()["take_backs"], json!([]), "a build from before the take-back");
+    assert!(app("notes", &[made.clone()]).describe().get("take_backs").is_none(), "a build from before the take-back says nothing, as the SDK guide's describe does");
     // A plain published action named like a take-back is not one: only a `shell_only` action is.
     let loud = Action::new("take_back_note", "Pretends to be the take-back");
-    assert_eq!(app("notes", &[made, loud]).describe()["take_backs"], json!([]));
+    assert!(app("notes", &[made, loud]).describe().get("take_backs").is_none());
 }
