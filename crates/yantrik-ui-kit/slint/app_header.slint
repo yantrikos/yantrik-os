@@ -163,6 +163,9 @@ export component AppHeader inherits Rectangle {
     // A sentence under the slider, for when the setting cannot show yet. Empty draws nothing.
     in property <string> menu-slider-note: "";
     callback menu-slider(int);
+    // The most the More menu may be: an app in a small window sets it to what its window has
+    // left, and the menu scrolls its list instead of running off the window.
+    in property <length> menu-max-height: 420px;
     property <bool> has-overflow: root.actions.length > root.inline-count;
     property <int> menu-index: root.inline-count;
     // The inline action the pointer is on, and its centre within the header, for its tooltip.
@@ -492,7 +495,9 @@ export component AppHeader inherits Rectangle {
         x: max(0px, root.width - self.width - (root.controls-shown ? 120px : 12px));
         y: root.height - 2px;
         width: 252px;
-        height: min(420px, menu-items.preferred-height);
+        // What the slider row takes below the list, and nothing without one.
+        property <length> slider-room: root.menu-slider-label != "" ? slider-block.preferred-height : 0px;
+        height: min(root.menu-max-height, menu-items.preferred-height + self.slider-room);
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.bg-elevated;
@@ -520,7 +525,7 @@ export component AppHeader inherits Rectangle {
                 }
             }
             Flickable {
-                width: 100%; height: 100%;
+                width: 100%; height: parent.height - overflow-menu.slider-room;
                 viewport-width: self.width;
                 viewport-height: menu-items.preferred-height;
                 viewport-y: -min(max(0px, self.viewport-height - self.height), max(0, root.menu-index - root.inline-count - 5) * 34px);
@@ -553,22 +558,31 @@ export component AppHeader inherits Rectangle {
                             clicked => { root.action(a.id); overflow-menu.close(); }
                         }
                     }
-                    if root.menu-slider-label != "" : VerticalLayout {
-                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 8px; spacing: 4px;
-                        HorizontalLayout {
-                            Text { text: root.menu-slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
-                            Text { text: root.menu-slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
-                        }
-                        YSlider {
-                            height: 24px;
-                            label: root.menu-slider-label;
-                            value: root.menu-slider-value;
-                            max: root.menu-slider-max;
-                            changed(v) => { root.menu-slider(v); }
-                        }
-                        if root.menu-slider-note != "" : Text { text: root.menu-slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
-                    }
                 }
+            }
+            // The slider is pinned under the list, outside what scrolls: the list's height and
+            // the scroll offset belong to the actions, so a row inside it was cut off whenever
+            // the menu was taller than the window allowed (#1578). It is always whole, and the
+            // list takes the room that is left.
+            slider-block := VerticalLayout {
+                x: 0px;
+                y: parent.height - self.height;
+                width: parent.width;
+                height: overflow-menu.slider-room;
+                padding-left: 16px; padding-right: 16px; padding-top: 6px; padding-bottom: 8px; spacing: 4px;
+                if root.menu-slider-label != "" : Rectangle { height: 1px; background: Theme.separator; }
+                if root.menu-slider-label != "" : HorizontalLayout {
+                    Text { text: root.menu-slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: root.menu-slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
+                }
+                if root.menu-slider-label != "" : YSlider {
+                    height: 24px;
+                    label: root.menu-slider-label;
+                    value: root.menu-slider-value;
+                    max: root.menu-slider-max;
+                    changed(v) => { root.menu-slider(v); }
+                }
+                if root.menu-slider-note != "" && root.menu-slider-label != "" : Text { text: root.menu-slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
             }
         }
     }

@@ -109,6 +109,7 @@ export component TerminalWorkbench inherits Rectangle {
                 menu-slider-max: 40;
                 menu-slider-readout: root.see-through-readout;
                 menu-slider-note: root.see-through-note;
+                menu-max-height: max(160px, root.height - 56px);
                 menu-slider(v) => { root.see-through-set(v); }
                 app-id: "terminal"; title: "Terminal"; icon: Icons.terminal; subtitle: root.directory;
                 actions: [
