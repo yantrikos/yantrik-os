@@ -77,7 +77,7 @@ fn gateway(always: bool) -> (Gateway, Arc<RefusesTopP>, String) {
 }
 
 fn ask() -> Value {
-    json!({"model": "anthropic/claude-sonnet-5-5", "messages": [{"role": "user", "content": "What is 17 times 23?"}], "temperature": 0.7, "top_p": 0.9, "max_tokens": 64})
+    json!({"model": "elsewhere/claude-sonnet-5-5", "messages": [{"role": "user", "content": "What is 17 times 23?"}], "temperature": 0.7, "top_p": 0.9, "max_tokens": 64})
 }
 
 #[test]
@@ -98,10 +98,10 @@ fn a_refused_top_p_is_resent_once_without_it_and_both_calls_are_logged() {
     let rows: Vec<_> = g.log.recent().into_iter().filter(|c| c.harness == "mind").collect();
     assert_eq!(rows.len(), 2, "both calls are in the log");
     assert_eq!((rows[0].status, rows[0].outcome.as_str(), rows[0].resent_why.as_deref()), (400, "param_refused", None));
-    assert_eq!(rows[0].dropped, vec!["temperature".to_string()], "the first call is logged as it was sent: it carried top_p");
+    assert!(rows[0].dropped.is_empty(), "the first call is logged as it was sent: it carried top_p");
     assert_eq!((rows[1].status, rows[1].resent_why.as_deref()), (200, Some("param_refused")));
     assert_eq!(rows[0].rid, rows[1].rid);
-    assert_eq!(rows[1].dropped, vec!["temperature".to_string(), "top_p".to_string()], "Claude 5 never takes temperature (known), top_p was the 400");
+    assert_eq!(rows[1].dropped, vec!["top_p".to_string()], "the 400 named top_p");
 
     let (status, _) = answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), ask()));
     assert_eq!(status, 200);
@@ -133,8 +133,8 @@ fn refusals_that_come_one_at_a_time_are_each_resent_and_the_union_is_remembered(
         template_refused: Default::default(),
         params_refused: Default::default(), health: Default::default(), holds: Default::default(),
     };
-    // A model the gateway does not know to refuse `temperature`, so the provider's 400 is the first word.
-    let ask = || json!({"model": "anthropic/claude-sonnet-4-5", "messages": [{"role": "user", "content": "What is 17 times 23?"}], "temperature": 0.7, "top_p": 0.9, "max_tokens": 64});
+    // An account that is not Anthropic's, so the provider's 400 is the first word.
+    let ask = || json!({"model": "elsewhere/claude-sonnet-4-5", "messages": [{"role": "user", "content": "What is 17 times 23?"}], "temperature": 0.7, "top_p": 0.9, "max_tokens": 64});
     let (status, body) = answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), ask()));
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("391"), "{body}");
@@ -162,4 +162,39 @@ fn refusals_that_come_one_at_a_time_are_each_resent_and_the_union_is_remembered(
     let sent = upstream.sent.lock().unwrap();
     assert_eq!(sent.len(), 4, "the next turn is one call");
     assert!(sent[3].get("temperature").is_none() && sent[3].get("top_p").is_none());
+}
+
+#[test]
+fn an_anthropic_account_is_sent_no_sampling_at_all_and_answers_the_first_call() {
+    let (g, upstream, mind) = gateway(false);
+    let mut asked = ask();
+    asked["model"] = json!("anthropic/claude-opus-5-5");
+    asked["top_k"] = json!(40);
+    let (status, body) = answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), asked));
+    assert_eq!(status, 200, "{body}");
+    let sent = upstream.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "no refused call before the answered one");
+    for p in yantrik_ml::refusal::SAMPLING_PARAMETERS {
+        assert!(sent[0].get(p).is_none(), "{p}");
+    }
+    assert_eq!(sent[0]["max_tokens"], 64, "nothing else was taken out");
+}
+
+#[test]
+fn what_another_account_refused_is_still_dropped_after_a_restart() {
+    let path = std::env::temp_dir().join(format!("gateway-resend-restart-{}", std::process::id())).join("gateway-refused.json");
+    let _ = std::fs::remove_file(&path);
+    let (g, upstream, mind) = gateway(false);
+    let g = Gateway { params_refused: Arc::new(crate::refused_store::Remembered::with_state(path.clone())), ..g };
+    assert_eq!(answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), ask())).0, 200);
+    assert_eq!(upstream.sent.lock().unwrap().len(), 2, "the first run pays for the 400");
+
+    // A new run: a new gateway, the same file.
+    let (g, upstream, mind) = gateway(false);
+    let g = Gateway { params_refused: Arc::new(crate::refused_store::Remembered::with_state(path)), ..g };
+    assert_eq!(answer(&g, &request("POST", "/v1/chat/completions", Some(&mind), ask())).0, 200);
+    let sent = upstream.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "a single call, no 400 before it");
+    assert!(sent[0].get("top_p").is_none());
+    assert!(sent[0].get("temperature").is_some(), "only what was refused is left out");
 }

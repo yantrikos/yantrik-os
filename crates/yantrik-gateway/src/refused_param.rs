@@ -24,7 +24,7 @@ use crate::upstream::Reply;
 const ERROR_PEEK: u64 = 16 * 1024;
 /// What the first try is logged with, and what the second is marked with.
 /// The most models remembered as refusing a parameter (as `yantrik_ml::refusal` caps its own).
-const MOST_REMEMBERED: usize = 64;
+pub(crate) const MOST_REMEMBERED: usize = 64;
 pub(crate) const PARAM_REFUSED: &str = "param_refused";
 
 impl Gateway {
@@ -75,9 +75,10 @@ impl Gateway {
                     if remembered.contains_key(&model_id) || remembered.len() < MOST_REMEMBERED {
                         let entry = remembered.entry(model_id.clone()).or_default();
                         entry.extend(all_dropped.iter().filter(|p| !entry.contains(p)).collect::<Vec<_>>());
+                        self.params_refused.save(&remembered);
                     }
                 }
-                tracing::info!(model = %model_id, params = ?all_dropped, "the model's provider refused these parameters; they are sent no more this run");
+                tracing::info!(model = %model_id, params = ?all_dropped, "the model's provider refused these parameters; they are sent no more");
             }
             return Ok(reply);
         }
