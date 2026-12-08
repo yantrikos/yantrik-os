@@ -2,7 +2,7 @@
 //
 // "● Minds", and "· 2 need you" in amber when any mind has an unresolved request. While an
 // approval card waits — any card, the shell's corner card for a caller that is no agent included —
-// it reads "● 1 approval" instead, the dot and the words in amber (design sign-off, 4 October,
+// it reads "1 approval" instead, the Ember diamond (YDiamond) and the words in Ember (design sign-off, 4 October,
 // item 7). It counts MINDS,
 // not requests (minds-surfaces spec, shared contract): the tooltip gives the scope, "1 mind has
 // 3 requests". There is no roster here; the workroom is where the minds are listed, and a click
@@ -16,6 +16,7 @@
 // Input: pointer click, Tab to reach it, Space/Enter to press, a tooltip after one resting
 // pointer. The tooltip's delay is one single-shot Timer that stops itself, like YIndicator's.
 import { Theme } from "theme.slint";
+import { YDiamond } from "../y_diamond.slint";
 
 export component MindsChip inherits Rectangle {
     // Minds with an unresolved request, and the requests in all.
@@ -82,14 +83,19 @@ export component MindsChip inherits Rectangle {
         spacing: Theme.sp-2;
         alignment: center;
 
-        Rectangle {
+        // Needs you is a diamond, never a bare dot (YDiamond); a mind at rest is the teal dot.
+        if root.approvals > 0 : YDiamond {
+            size: 8px;
+            vertical-stretch: 0;
+        }
+        if root.approvals == 0 : Rectangle {
             width: Theme.bar-chip-dot;
             Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: Theme.bar-chip-dot;
                 height: Theme.bar-chip-dot;
                 border-radius: self.height / 2;
-                background: root.approvals > 0 ? Theme.needs-you : Theme.mind-teal;
+                background: Theme.mind-teal;
             }
         }
         Text {

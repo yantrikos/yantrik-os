@@ -6,7 +6,7 @@
 //       label: "";                      // optional text beside the glyph, e.g. "45%"
 //       tooltip: "Volume 62%";          // what it says on hover, and what assistive tech reads
 //       active: Shell.sound-open;       // its popover is open: the highlight stays on
-//       attention: Network.captive;     // an amber dot: something here needs a look
+//       attention: Network.captive;     // an Ember diamond (YDiamond): something here needs a look
 //       clicked => { Shell.sound-open = !Shell.sound-open; }
 //       middle-clicked => { Audio.toggle-mute(); }
 //       scrolled(steps) => { Audio.nudge(steps); }       // +1 per wheel click up
@@ -30,12 +30,13 @@
 // A glyph that is more than a path (the battery's fill follows the level) puts its extra
 // shapes inside the indicator as children; they are drawn in the glyph's own box.
 //
-// States: rest, hover, pressed, active (popover open), keyboard focus, attention dot, disabled
+// States: rest, hover, pressed, active (popover open), keyboard focus, attention diamond, disabled
 // (dimmed, inert). Accessible role button; `active` is reported as expanded.
 import { Theme } from "theme.slint";
 import { Icon } from "icon.slint";
 import { YWheelArea } from "y_wheel.slint";
 import { YTooltip } from "y_tooltip.slint";
+import { YDiamond } from "y_diamond.slint";
 
 export component YIndicator inherits Rectangle {
     in property <string> icon: "";
@@ -46,6 +47,8 @@ export component YIndicator inherits Rectangle {
     in property <string> tooltip: "";
     in property <bool> active: false;
     in property <bool> attention: false;
+    // The word beside the diamond while `attention` is on ("Needs you"); empty draws the mark alone.
+    in property <string> attention-word: "";
     in property <bool> enabled: true;
     in property <bool> tooltip-above: true;
     // Hang the tooltip from the indicator's right edge instead of centring it, for the one at the
@@ -150,13 +153,11 @@ export component YIndicator inherits Rectangle {
                 thickness: Theme.icon-stroke;
                 y: (parent.height - self.height) / 2;
             }
-            if root.attention : Rectangle {
+            // "Needs you" is an Ember diamond (and a word when `attention-word` is set), never a dot.
+            if root.attention : YDiamond {
                 x: parent.width - Theme.bar-dot / 2;
                 y: (parent.height - Theme.bar-icon-size) / 2 - Theme.bar-dot / 2;
-                width: Theme.bar-dot;
-                height: Theme.bar-dot;
-                border-radius: self.height / 2;
-                background: Theme.color-warning;
+                size: Theme.bar-dot;
             }
             // Drawn over the glyph, in exactly its square (the glyph is centred in the row, so
             // this is too): the battery's fill and bolt. Anything placed here is decoration for
@@ -169,6 +170,13 @@ export component YIndicator inherits Rectangle {
             }
         }
 
+        if root.attention && root.attention-word != "" : Text {
+            text: root.attention-word;
+            color: Theme.text-secondary;
+            font-size: Theme.fs-caption;
+            font-weight: Theme.fw-body-strong;
+            vertical-alignment: center;
+        }
         if root.label != "" : Text {
             text: root.label;
             color: root.fg;
