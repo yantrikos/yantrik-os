@@ -182,7 +182,7 @@ fn an_anthropic_account_is_sent_no_sampling_at_all_and_answers_the_first_call() 
 
 #[test]
 fn what_another_account_refused_is_still_dropped_after_a_restart() {
-    let path = std::env::temp_dir().join(format!("gateway-refused-restart-{}", std::process::id())).join("gateway-refused.json");
+    let path = std::env::temp_dir().join(format!("gateway-resend-restart-{}", std::process::id())).join("gateway-refused.json");
     let _ = std::fs::remove_file(&path);
     let (g, upstream, mind) = gateway(false);
     let g = Gateway { params_refused: Arc::new(crate::refused_store::Remembered::with_state(path.clone())), ..g };
