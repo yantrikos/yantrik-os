@@ -2261,8 +2261,9 @@ pub fn publish(
     let surface = crate::control_levels_actions::actions(surface, ui);
     // "Prepare for me", the theme, the desktop's icons, the network mark, Wi-Fi and power: see `control_desk`.
     let surface = crate::control_desk::actions(surface, ui);
-    // Questions that do nothing themselves: `send_mail`, the four companion questions (#1311) and `allow_location_lookup` (#1171).
+    // Hold Y's reveal: `reveal {on}`, the person's only.
     let surface = crate::control_reveal::actions(surface);
+    // Questions that do nothing themselves: `send_mail`, the four companion questions (#1311) and `allow_location_lookup` (#1171).
     let surface = crate::control_receipts::actions(crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface)))), ui)));
     // The window overview (Super+Tab): open_switcher, switcher_move, switcher_commit, switcher_cancel.
     let surface = crate::control_switcher::actions(surface, ui);
