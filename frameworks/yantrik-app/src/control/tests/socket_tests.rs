@@ -506,7 +506,7 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     let reply = rpc("app.act", Some("tok-made-1"));
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
     waited(2);
-    assert_eq!(*heard.lock().unwrap(), [("make".to_string(), "ev-1".to_string(), "ab12".to_string()); 2]);
+    assert_eq!(*heard.lock().unwrap(), vec![("make".to_string(), "ev-1".to_string(), "ab12".to_string()); 2]);
 
     // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
     let press = crate::control::PRESS_METHOD;
