@@ -59,3 +59,24 @@ pub(crate) fn gated_act(ctx: &ToolContext, app: &str, action: &str, args: &Value
     crate::app_guard::require_bound(app)?;
     act_asking(&Desk::session(), app, action, args, expect, &purpose)
 }
+
+/// A companion tool's own act on an app, for a thing the tool exists to make (`calendar_create_event`
+/// makes an event through Calendar's `add_event`, #1557): the app is started if need be and asked
+/// through `app.act`, putting a card up when the app says to. Not for a model's `app_action`, which
+/// goes through [`gated_act`] and its allow list: this is for a tool whose own name is the act, and
+/// whose call names the app and the action as fixed text. `Ok` is the app's reply; `Err` a sentence.
+pub fn act_for_own_tool(app: &str, action: &str, args: &Value, purpose: &str) -> Result<Value, String> {
+    crate::app_start::ensure(app, true)?;
+    crate::app_guard::require_bound(app)?;
+    act_asking(&Desk::session(), app, action, args, "", purpose)
+}
+
+/// Tell the shell that something left this machine by the companion's own hand: `what` went `to` a service
+/// outside it (`record_left`). The shell writes a receipt that counts in `left_today`, and answers only a
+/// call that came from its own process with no token (the companion); no one else's word counts a send.
+pub fn tell_the_shell_it_left(app: &str, action: &str, to: &str) -> Result<(), String> {
+    let call = json!({ "action": "record_left", "args": { "app": app, "action": action, "to": to } });
+    let reply = Desk::session().client("app-shell", std::time::Duration::from_secs(10)).call("app.act", call).map_err(|e| e.message)?;
+    let said = reply.get("result").filter(|r| r.is_object()).unwrap_or(&reply);
+    said["recorded"].as_bool().filter(|r| *r).map(|_| ()).ok_or_else(|| "the shell did not say it counted it".to_string())
+}

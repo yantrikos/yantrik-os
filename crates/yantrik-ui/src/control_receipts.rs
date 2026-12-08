@@ -50,8 +50,26 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .arg(Param::text("action").describe("The action that made it"))
             .arg(Param::text("object_json").describe("The answer's `object`: {kind, id, label}, as JSON text"))
             .arg(Param::text("key").describe("The key the app made for the take-back"))
-            .arg(Param::text("caller").optional().describe("The caller as the app saw it, as a sentence")),
+            .arg(Param::text("caller").optional().describe("The caller as the app saw it, as a sentence"))
+            .arg(Param::integer("pid").optional().describe("The caller's process id as the app's socket saw it; the shell sorts the caller by it"))
+            .arg(Param::integer("uid").optional().describe("The caller's account as the app's socket saw it"))
+            .arg(Param::flag("token").optional().describe("Whether the call carried an agent token (never the token)"))
+            .arg(Param::flag("mind_account").optional().describe("Whether the kernel said the caller is the mind account"))
+            .arg(Param::text("args_sha").optional().describe("SHA-256 of the act's arguments; a report joins a receipt only on this"))
+            .arg(Param::text("made_by").optional().describe("Who made it, as the app recorded it")),
             made,
+        )
+        .action(
+            Action::new(
+                "record_left",
+                "Called by the companion, from the shell's own process, after something it did sent a thing out of this machine (an event pushed to \
+                 Google Calendar): the shell keeps a receipt and counts it in `left_today`. Any other caller is refused. It allows nothing and runs nothing.",
+            )
+            .risk("standard")
+            .arg(Param::text("app").describe("The app whose thing left, `calendar`"))
+            .arg(Param::text("action").describe("What left, `push_to_google`"))
+            .arg(Param::text("to").describe("Where it went, as the sentence names it")),
+            left,
         )
         .action(
         Action::new(
@@ -84,7 +102,25 @@ fn refusal(app: Option<&'static str>, carries_token: bool, mind_account: bool) -
     app.is_none().then_some("refused: only the installed program of an app that can be taken back from says what it made.")
 }
 
-/// `record_made`: the receipt for a thing an app says a helper made through it.
+/// Who the app's caller was, sorted as the shell sorts any caller (`mind_view::classify`) from the facts the
+/// app sent: its pid (this process's own is the companion, never the person), its account, whether a token
+/// came. `attached` finds the attached mind of a pid by its cgroup (`mind_view_launched::attached_mind`).
+fn requester_of(args: &Value, attached: impl Fn(u32, Option<u32>) -> Option<String>) -> crate::mind_view::Requester {
+    use crate::mind_view::{classify, CallerFacts, Requester};
+    let number = |k: &str| args[k].as_u64().and_then(|n| u32::try_from(n).ok());
+    let (pid, uid, token) = (number("pid").filter(|p| *p > 0), number("uid"), args["token"].as_bool().unwrap_or(false));
+    let own = std::process::id();
+    // A token with no process to name is still an agent: `classify` reads a missing pid as a click.
+    if token && pid.is_none() {
+        return Requester::Mind("an agent".into());
+    }
+    let mind_account = args["mind_account"].as_bool().unwrap_or(false) || uid.is_some_and(yantrik_ipc_transport::mind_door::is_mind);
+    let attached_mind = pid.filter(|p| !token && *p != own).and_then(|p| attached(p, uid));
+    classify(&CallerFacts { pid, agent: token.then_some(true), attached_mind, mind_account }, own)
+}
+
+/// `record_made`: the receipt for a thing an app says a helper made through it. For the person's own act
+/// (the app cannot tell the person's `yos` from the companion) it writes nothing and says so.
 fn made(args: &Value) -> Result<Value, String> {
     let peer = yantrik_app_runtime::control::caller();
     let mind_account = peer.is_some_and(|c| c.the_mind || yantrik_ipc_transport::mind_door::is_mind(c.uid));
@@ -96,9 +132,31 @@ fn made(args: &Value) -> Result<Value, String> {
     let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let object: Value = serde_json::from_str(&field("object_json")).map_err(|e| format!("`object_json` is not JSON ({e})"))?;
     let (object, _) = receipts::object_of(&json!({ "object": object })).ok_or("`object_json` names no object")?;
-    let caller = receipts::clean(&field("caller")).unwrap_or_else(|| "a helper".into());
-    let kept = app.is_some_and(|app| receipts::made(app, &field("action"), object, &field("key"), &caller));
-    if kept { Ok(json!({ "recorded": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
+    let who = match requester_of(args, crate::mind_view_launched::attached_mind) {
+        crate::mind_view::Requester::Mind(name) => name,
+        crate::mind_view::Requester::Person => return Ok(json!({ "recorded": true, "receipt": false })),
+    };
+    let (verified, action, sha) = (receipts::clean(&who).unwrap_or_else(|| "a helper".into()), field("action"), field("args_sha"));
+    // Named as the app recorded the maker ("agent mind:7") when it said; else as the app saw the caller.
+    let claimed = receipts::clean(&field("made_by")).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
+    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, args_sha: &sha };
+    let kept = app.is_some_and(|app| receipts::made(app, object, &field("key"), &said));
+    if kept { Ok(json!({ "recorded": true, "receipt": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
+}
+
+/// `record_left`: the companion's push to Google, as a send. Only the companion (this process, no token) may say
+/// so, and only for the one thing that leaves by its hand.
+fn left(args: &Value) -> Result<Value, String> {
+    use crate::mind_view::{requester_now, Requester};
+    let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let companion = Requester::Mind("the companion".into());
+    if yantrik_app_runtime::control::agent_is_calling() || requester_now() != companion {
+        return Err("refused: only the companion says what left by its own hand.".into());
+    }
+    if (field("app").as_str(), field("action").as_str()) != ("calendar", "push_to_google") {
+        return Err("refused: the companion's hand sends nothing but an event to Google Calendar.".into());
+    }
+    if receipts::left("calendar", "push_to_google", &field("to"), "the companion") { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
 }
 
 /// One receipt as `describe shell` shows it. For an agent reader: what and when, not whose or which.
@@ -125,12 +183,12 @@ pub fn left_today(for_agent: bool) -> Value {
     let sends: Vec<Sent> = receipts::since(start)
         .iter()
         .filter(|r| r.state == State::Sent || (r.state == State::TakenBack && receipts::is_send(&r.app, &r.action)))
-        .map(|r| Sent { chat: r.action == "send_chat_message", names: r.recipients.clone(), asked: r.source == "grant" })
+        .map(|r| Sent { chat: r.action == "send_chat_message", event: r.action == "push_to_google", names: r.recipients.clone(), asked: r.source == "grant" })
         .collect();
     let connections = crate::left_today::connections_today(&day);
     let count = connections.as_ref().map(|c| c.iter().map(|(_, n)| n).sum::<u64>());
-    let (emails, chats) = (sends.iter().filter(|s| !s.chat).count(), sends.iter().filter(|s| s.chat).count());
-    let counts = json!({ "emails": emails, "chat_messages": chats, "connections": count, "connections_known": connections.is_some() });
+    let (emails, chats, events) = (sends.iter().filter(|s| !s.chat && !s.event).count(), sends.iter().filter(|s| s.chat).count(), sends.iter().filter(|s| s.event).count());
+    let counts = json!({ "emails": emails, "chat_messages": chats, "events_to_google": events, "connections": count, "connections_known": connections.is_some() });
     if for_agent {
         return counts;
     }
@@ -165,6 +223,32 @@ mod tests {
         assert!(refusal(None, false, false).is_some(), "a program that is not the installed app");
         assert!(refusal(Some("calendar"), true, false).is_some(), "an agent token");
         assert!(refusal(Some("calendar"), false, true).is_some(), "the mind account");
+    }
+
+    #[test]
+    fn the_caller_the_app_reports_is_sorted_like_any_other_and_its_own_pid_is_never_the_person() {
+        use crate::mind_view::Requester::{Mind, Person};
+        let none = |_: u32, _: Option<u32>| None;
+        let own = u64::from(std::process::id());
+        // The companion: this process, no token. Never the person.
+        assert_eq!(requester_of(&json!({ "pid": own, "uid": 1000, "token": false }), none), Mind("the companion".into()));
+        // A mind with no token, found by its cgroup (Hermes, Pi through yos-mcp).
+        let hermes = |pid: u32, _: Option<u32>| (pid == 4242).then(|| "Hermes".to_string());
+        assert_eq!(requester_of(&json!({ "pid": 4242, "uid": 1000, "token": false }), hermes), Mind("Hermes".into()));
+        // The person's own `yos`: not attached to any mind.
+        assert_eq!(requester_of(&json!({ "pid": 4300, "uid": 1000, "token": false }), hermes), Person);
+        // A token, with or without a process to name; and the mind account before everything.
+        assert_eq!(requester_of(&json!({ "pid": 4300, "token": true }), none), Mind("an agent".into()));
+        assert_eq!(requester_of(&json!({ "token": true }), none), Mind("an agent".into()));
+        assert_eq!(requester_of(&json!({ "pid": 4300, "mind_account": true }), none), Mind("a mind".into()));
+        // Nothing said is a click, the person.
+        assert_eq!(requester_of(&json!({}), none), Person);
+    }
+
+    #[test]
+    fn only_the_companion_says_what_left_by_its_hand() {
+        let src = include_str!("control_receipts.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(src.contains("requester_now() != companion") && src.contains("(\"calendar\", \"push_to_google\")"));
     }
 
     #[test]

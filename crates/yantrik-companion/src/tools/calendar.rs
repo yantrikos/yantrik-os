@@ -587,7 +587,7 @@ impl CalendarCreateEventTool {
 
         // The service first, always. It owns the event, and its answer carries the id everything
         // else on this machine will name the event by.
-        let stored = match self.cal.backend.create(&params) {
+        let stored = match self.cal.backend.make(&params) {
             Ok(event) => event,
             Err(e) => return format!("The event was NOT created: {e}"),
         };
@@ -657,12 +657,9 @@ impl CalendarCreateEventTool {
         );
         match remote {
             Ok(event) => {
-                let record = self.cal.backend.update(&UpdateEventParams {
-                    id: stored.id.clone(),
-                    remote_id: Some(event.id.clone()),
-                    ..Default::default()
-                });
-                match record {
+                // It left this machine: the shell counts it in `left_today` and keeps a receipt (#1557).
+                if let Err(why) = crate::calendar::left::to_google(&event.id) { tracing::warn!(%why, "the shell was not told of a push to Google"); }
+                match self.cal.backend.update(&UpdateEventParams { id: stored.id.clone(), remote_id: Some(event.id.clone()), ..Default::default() }) {
                     Ok(_) => format!("Also on Google Calendar ({}).\n", event.id),
                     Err(e) => format!(
                         "On Google Calendar ({}), but this machine could not record that: {e}. \

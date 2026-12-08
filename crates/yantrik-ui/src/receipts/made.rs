@@ -1,0 +1,109 @@
+//! What an app says a helper made, and what the shell's own pass made (#1545, #1557): the receipt for the
+//! thing, written once. Split from `receipts.rs`, whose private items it uses as a child module.
+
+use super::*;
+
+/// The programs that may say an app made something, by app: the installed program the kernel names for
+/// the caller of `record_made` (`control_receipts`). One row for each app that has a row in
+/// [`take_back_for`].
+pub const MADE_BY: &[(&str, &str)] = &[("calendar", "yantrik-calendar")];
+
+/// The app whose installed program `is_it` says is calling: the first row of [`MADE_BY`] it answers for.
+pub fn app_of(is_it: impl Fn(&str) -> bool) -> Option<&'static str> {
+    MADE_BY.iter().find(|(_, binary)| is_it(binary)).map(|(app, _)| *app)
+}
+
+/// The installed program of `app`, which must answer a press for it ([`MADE_BY`]).
+pub fn program_of(app: &str) -> Option<&'static str> {
+    MADE_BY.iter().find(|(a, _)| *a == app).map(|(_, binary)| *binary)
+}
+
+/// How long after a receipt for an act was written the app's word that it made something is joined to it
+/// (rather than being a receipt of its own).
+const JOIN_WITHIN: u64 = 120;
+
+/// What the app said, besides the object and the key.
+pub struct Said<'a> {
+    pub action: &'a str,
+    /// The helper as the app or its answer named it ("agent mind:7"; else what the app saw of the caller).
+    pub claimed: &'a str,
+    /// The helper as the shell sorted the caller (`mind_view::classify`): "the companion", "Hermes", "an agent".
+    pub verified: &'a str,
+    /// SHA-256 of the act's arguments (`unasked_audit::sha_of`); a report joins only on this.
+    pub args_sha: &'a str,
+}
+
+/// An app says it made `object` by `action`, for a helper, and kept `key` for its take-back (`record_made`).
+/// The shell has already established which app is speaking and sorted the caller. One receipt for the thing:
+/// it completes a receipt written for the same act a moment ago (a spent grant, a line for an act run
+/// unasked) that has no object yet **and the same hash of arguments**, else it is a receipt of its own that
+/// names this helper. Said again for the same object it changes nothing, in any file of today. `false` when
+/// the table has no take-back for it (an unknown app, action, kind or key).
+pub fn made(app: &str, object: Object, key: &str, said: &Said<'_>) -> bool {
+    made_at(&path(), app, object, key, said)
+}
+
+pub(super) fn made_at(file: &Path, app: &str, object: Object, key: &str, said: &Said<'_>) -> bool {
+    let action = said.action;
+    if take_back_for(app, action, &object, key).is_none() {
+        return false;
+    }
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    // In any file of the day, so a retry after a rotation does not make a second receipt for the object.
+    if has_object(file, app, &object) {
+        return true;
+    }
+    let now = crate::mind_mode::unix_now();
+    let hash = Some(said.args_sha).filter(|h| !h.is_empty());
+    let id = match fold(file).iter().rev().find(|r| hash.is_some() && r.args_sha.as_deref() == hash && r.app == app && r.action == action && r.object.is_none() && r.state == State::Done && now.saturating_sub(r.unix) <= JOIN_WITHIN && r.source != "made") {
+        Some(r) => r.id.clone(),
+        None => {
+            let draft = Draft { source: "made", claimed: said.claimed, verified: said.verified, app, action, card: None, args_sha: hash, sent: false, object: None, recipients: Vec::new() };
+            match write_unlocked(file, draft) {
+                Some(id) => id,
+                None => return false,
+            }
+        }
+    };
+    let line = json!({ "kind": "object", "id": id, "key": key, "object": { "kind": object.kind, "id": object.id, "label": object.label } });
+    match append(file, &line) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not add an object to a receipt");
+            false
+        }
+    }
+}
+
+/// Whether a receipt of `app` already names `object`, in the live file or a file renamed today.
+fn has_object(file: &Path, app: &str, object: &Object) -> bool {
+    day_files(file).iter().any(|f| fold(f).iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind)))
+}
+
+/// The shell's own pass made `object` (a promise read from a note, Hold Y S4): the same kind of receipt as
+/// [`made`] writes, for a thing no app made, so with no app's key there is no take-back ("cannot"; the line
+/// in the note is where it is undone). One receipt for the object: said again it changes nothing. `false`
+/// when it could not be written.
+pub fn made_own(app: &str, action: &str, object: Object) -> bool {
+    made_own_at(&path(), app, action, object)
+}
+
+pub(super) fn made_own_at(file: &Path, app: &str, action: &str, object: Object) -> bool {
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    if has_object(file, app, &object) {
+        return true;
+    }
+    let draft = Draft { source: "made", claimed: "the shell", verified: "the shell's own pass", app, action, card: None, args_sha: None, sent: false, object: Some(object), recipients: Vec::new() };
+    write_unlocked(file, draft).is_some()
+}
+
+/// Something left this machine by the companion's hand (a push to Google): a receipt in the state `sent`
+/// that counts in `left_today`, naming where it went. No object and no take-back: it cannot be called back.
+pub fn left(app: &str, action: &str, to: &str, who: &str) -> bool {
+    left_at(&path(), app, action, to, who)
+}
+
+pub(super) fn left_at(file: &Path, app: &str, action: &str, to: &str, who: &str) -> bool {
+    let recipients = clean(to).into_iter().collect();
+    write_at(file, Draft { source: "pushed", claimed: who, verified: who, app, action, card: None, args_sha: None, sent: true, object: None, recipients }).is_some()
+}

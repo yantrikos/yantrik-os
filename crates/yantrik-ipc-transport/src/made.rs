@@ -11,6 +11,10 @@
 use serde_json::Value;
 use std::time::Duration;
 
+/// The words an app's refusal of a take-back carries when the object is already gone, so the shell can mark
+/// the receipt (#1557); the app and the shell both read this one constant.
+pub const NO_LONGER_THERE: &str = "is no longer there";
+
 /// The shell action the app calls.
 pub const ACTION: &str = "record_made";
 
@@ -26,6 +30,38 @@ pub struct Made<'a> {
     pub key: &'a str,
     /// The caller as the app saw it: a sentence, never an agent token.
     pub caller: &'a str,
+    /// The caller's facts, for the shell to sort (`mind_view::classify`): the app does not decide who
+    /// the person is, because the companion calls from the shell's own process with no token.
+    pub who: Who,
+    /// SHA-256 of the act's arguments ([`sha_of_args`]); a report joins a receipt only on this.
+    pub args_sha: &'a str,
+    /// Who made the object, as the app recorded it ("agent mind:7"); empty when it did not say.
+    pub made_by: &'a str,
+}
+
+/// The caller as the app's socket saw it. A pid is a claim of the installed app, not of the caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Who {
+    pub pid: Option<u32>,
+    pub uid: Option<u32>,
+    /// Whether the call carried an agent token (never the token).
+    pub token: bool,
+    /// Whether the kernel says the caller is the mind account (decided at accept, never re-read).
+    pub mind_account: bool,
+}
+
+/// The hash of an act's arguments: the same text `unasked_audit::sha_of` hashes in the shell (the
+/// args object as JSON), so the app's report and the shell's receipt can be matched.
+pub fn sha_of_args(args: Option<&Value>) -> String {
+    use sha2::{Digest, Sha256};
+    let text = args.cloned().unwrap_or(Value::Null).to_string();
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Who made the object, as the app's answer says (`made_by`).
+pub fn made_by_in(reply: &Value) -> String {
+    let answer = reply.get("result").filter(|r| r.get("object").is_some()).unwrap_or(reply);
+    answer["made_by"].as_str().unwrap_or_default().to_string()
 }
 
 /// The object and the key an app's answer carries, when it names both: the answer is the action's
@@ -37,16 +73,18 @@ pub fn made_in(reply: &Value) -> Option<(Value, String)> {
     Some((object, key))
 }
 
-/// Whether this call is one to tell the shell about: a caller that was not the person. An agent's token,
-/// or the mind account; a plain same-account caller is the person's own `yos` or window.
-pub fn is_by_a_helper(carries_agent_token: bool, mind_account: bool) -> bool {
-    carries_agent_token || mind_account
+/// Whether this call is one to tell the shell about. Any call that arrived on the socket: the app cannot
+/// tell the person's `yos` from the companion (both are plain same-account callers), so the shell sorts
+/// them and writes nothing for the person. No peer at all is a click.
+pub fn is_worth_telling(peer_known: bool, carries_agent_token: bool) -> bool {
+    peer_known || carries_agent_token
 }
 
 /// The `app.act` params of the call: no `app`, no agent token.
 pub fn request_params(m: &Made<'_>) -> Value {
     serde_json::json!({ "action": ACTION, "args": {
         "action": m.action, "object_json": m.object.to_string(), "key": m.key, "caller": m.caller,
+        "pid": m.who.pid, "uid": m.who.uid, "token": m.who.token, "mind_account": m.who.mind_account, "args_sha": m.args_sha, "made_by": m.made_by,
     } })
 }
 
@@ -100,14 +138,24 @@ mod tests {
 
     #[test]
     fn only_a_helper_is_told_of_and_the_call_names_no_app_and_carries_no_token() {
-        assert!(is_by_a_helper(true, false) && is_by_a_helper(false, true));
-        assert!(!is_by_a_helper(false, false), "the person's own call");
-        let (object, params) = (json!({ "kind": "event", "id": "ev-1", "label": "x" }), ());
-        let _ = params;
-        let sent = request_params(&Made { action: "add_event", object: &object, key: "ab12", caller: "an agent" });
+        assert!(is_worth_telling(true, false) && is_worth_telling(false, true));
+        assert!(!is_worth_telling(false, false), "a click: no socket call at all");
+        let object = json!({ "kind": "event", "id": "ev-1", "label": "x" });
+        let who = Who { pid: Some(42), uid: Some(1000), token: true, mind_account: false };
+        let sent = request_params(&Made { action: "add_event", object: &object, key: "ab12", caller: "an agent", who, args_sha: "ff", made_by: "agent mind:7" });
         assert_eq!(sent["action"], "record_made");
         let args = sent["args"].as_object().unwrap();
         assert!(!args.contains_key("app") && !args.contains_key("agent_token"), "{args:?}");
-        assert_eq!(args["key"], "ab12");
+        assert_eq!((args["key"].as_str(), args["pid"].as_u64(), args["token"].as_bool(), args["made_by"].as_str()), (Some("ab12"), Some(42), Some(true), Some("agent mind:7")));
+    }
+
+    #[test]
+    fn the_arguments_hash_is_the_shells_and_the_creator_is_read_from_the_answer() {
+        let args = json!({ "title": "x", "date": "2026-09-24" });
+        assert_eq!(sha_of_args(Some(&args)).len(), 64);
+        assert_eq!(sha_of_args(Some(&args)), sha_of_args(Some(&json!({ "date": "2026-09-24", "title": "x" }))), "key order is not content");
+        assert_ne!(sha_of_args(Some(&args)), sha_of_args(Some(&json!({ "title": "y", "date": "2026-09-24" }))));
+        assert_eq!(made_by_in(&json!({ "result": { "object": {}, "made_by": "agent mind:7" } })), "agent mind:7");
+        assert_eq!(made_by_in(&answer()), "");
     }
 }

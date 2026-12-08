@@ -53,12 +53,17 @@ type Seen = (PathBuf, u64, u64, Option<std::time::SystemTime>, usize);
 static INDEX: Mutex<Option<(Seen, Vec<Receipt>)>> = Mutex::new(None);
 
 /// What a receipt is for.
+mod made;
+pub use made::{app_of, left, made, made_own, program_of, Said, MADE_BY};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Done,
     /// It left this machine and cannot be called back.
     Sent,
     TakenBack,
+    /// The app says the object is no longer there (it was removed some other way): nothing is left to take back.
+    Gone,
 }
 
 impl State {
@@ -67,6 +72,7 @@ impl State {
             State::Done => "done",
             State::Sent => "sent",
             State::TakenBack => "taken_back",
+            State::Gone => "gone",
         }
     }
 }
@@ -162,9 +168,9 @@ fn take_back_for(app: &str, action: &str, object: &Object, key: &str) -> Option<
     Some((TakeBack { app: app.into(), action: act.into(), args: json!({ "id": object.id, "key": key }) }, confirms))
 }
 
-/// Whether the action sends something out of this machine: mail and chat.
+/// Whether the action sends something out of this machine: mail, chat, and an event pushed to Google.
 pub fn is_send(app: &str, action: &str) -> bool {
-    app == "shell" && matches!(action, "send_mail" | "send_chat_message")
+    (app == "shell" && matches!(action, "send_mail" | "send_chat_message")) || (app == "calendar" && action == "push_to_google")
 }
 
 /// An object id or label as kept: bounded, one line, no control characters; `None` when empty.
@@ -236,6 +242,11 @@ fn fold(path: &Path) -> Vec<Receipt> {
             Some("taken_back") => {
                 if let (Some(id), Some(at)) = (v["id"].as_str(), v["unix"].as_u64()) {
                     all.iter_mut().filter(|r| r.id == id && r.state == State::Done).for_each(|r| (r.state, r.taken_back_unix) = (State::TakenBack, Some(at)));
+                }
+            }
+            Some("gone") => {
+                if let Some(id) = v["id"].as_str() {
+                    all.iter_mut().filter(|r| r.id == id && r.state == State::Done).for_each(|r| r.state = State::Gone);
                 }
             }
             _ => {}
@@ -392,7 +403,8 @@ pub fn grant_spent(id: &str, app: &str, action: &str, args: &Value) {
     let (claimed, verified) = card.as_ref().map(|c| (c.requester.as_str(), c.verified.line.as_str())).unwrap_or(("", ""));
     let sent = is_send(app, action);
     let recipients = if sent { recipients_of(args) } else { Vec::new() };
-    write(Draft { source: "grant", claimed, verified, app, action, card: Some(id), args_sha: None, sent, object: None, recipients });
+    let sha = crate::unasked_audit::sha_of(args);
+    write(Draft { source: "grant", claimed, verified, app, action, card: Some(id), args_sha: Some(&sha), sent, object: None, recipients });
 }
 
 /// A prepare job ended having written something (`prepare_work`): one receipt per folder, no
@@ -412,77 +424,6 @@ fn recipients_of(args: &Value) -> Vec<String> {
         out.extend(text.split([',', ';']).map(crate::left_today::first_name).filter(|n| !n.is_empty()));
     }
     out
-}
-
-/// The programs that may say an app made something, by app: the installed program the kernel names for
-/// the caller of `record_made` (`control_receipts`). One row for each app that has a row in
-/// [`take_back_for`].
-pub const MADE_BY: &[(&str, &str)] = &[("calendar", "yantrik-calendar")];
-
-/// The app whose installed program `is_it` says is calling: the first row of [`MADE_BY`] it answers for.
-pub fn app_of(is_it: impl Fn(&str) -> bool) -> Option<&'static str> {
-    MADE_BY.iter().find(|(_, binary)| is_it(binary)).map(|(app, _)| *app)
-}
-
-/// How long after a receipt for an act was written the app's word that it made something is joined to it
-/// (rather than being a receipt of its own).
-const JOIN_WITHIN: u64 = 120;
-
-/// An app says it made `object` by `action`, for a caller that was not the person, and kept `key` for its
-/// take-back (`record_made`). The shell has already established which app is speaking. One receipt for the
-/// thing: it completes a receipt written for the same act a moment ago (a spent grant, a line for an act run
-/// unasked) that has no object yet, else it is a receipt of its own. Said again for the same object it
-/// changes nothing. `false` when the table has no take-back for it (an unknown app, action, kind or key).
-pub fn made(app: &str, action: &str, object: Object, key: &str, caller: &str) -> bool {
-    made_at(&path(), app, action, object, key, caller)
-}
-
-fn made_at(file: &Path, app: &str, action: &str, object: Object, key: &str, caller: &str) -> bool {
-    if take_back_for(app, action, &object, key).is_none() {
-        return false;
-    }
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let all = fold(file);
-    if all.iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind)) {
-        return true;
-    }
-    let now = crate::mind_mode::unix_now();
-    let id = match all.iter().rev().find(|r| r.app == app && r.action == action && r.object.is_none() && r.state == State::Done && now.saturating_sub(r.unix) <= JOIN_WITHIN && r.source != "made") {
-        Some(r) => r.id.clone(),
-        None => {
-            let draft = Draft { source: "made", claimed: caller, verified: caller, app, action, card: None, args_sha: None, sent: false, object: None, recipients: Vec::new() };
-            match write_unlocked(file, draft) {
-                Some(id) => id,
-                None => return false,
-            }
-        }
-    };
-    let line = json!({ "kind": "object", "id": id, "key": key, "object": { "kind": object.kind, "id": object.id, "label": object.label } });
-    match append(file, &line) {
-        Ok(()) => true,
-        Err(e) => {
-            tracing::warn!(error = %e, "could not add an object to a receipt");
-            false
-        }
-    }
-}
-
-/// The shell's own pass made `object` (a promise read from a note, Hold Y S4): the same kind of receipt as
-/// [`made`] writes, for a thing no app made, so with no app's key there is no take-back ("cannot"; the line
-/// in the note is where it is undone). One receipt for the object: said again it changes nothing. `false`
-/// when it could not be written.
-pub fn made_own(app: &str, action: &str, object: Object) -> bool {
-    made_own_at(&path(), app, action, object)
-}
-
-fn made_own_at(file: &Path, app: &str, action: &str, object: Object) -> bool {
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    // In any file of the day, so a rotation does not make a second receipt for the same object.
-    if day_files(file).iter().any(|f| fold(f).iter().any(|r| r.app == app && r.object.as_ref().is_some_and(|o| o.id == object.id && o.kind == object.kind))) {
-        return true;
-    }
-    let draft = Draft { source: "made", claimed: "the shell", verified: "the shell's own pass", app, action, card: None, args_sha: None, sent: false, object: Some(object), recipients: Vec::new() };
-    write_unlocked(file, draft).is_some()
 }
 
 /// Today's receipts, oldest first, from `since` (unix seconds).
@@ -516,6 +457,12 @@ fn answer_of(reply: &Value) -> &Value {
     reply.get("result").filter(|r| r.is_object()).unwrap_or(reply)
 }
 
+/// What an error from `press` starts with when nothing was sent to the app (so there is nothing to check).
+pub const NOT_PRESSED: &str = "Nothing was pressed: ";
+
+/// What every take-back that is not known to have worked says last.
+const CHECK: &str = "Check whether it is still there";
+
 /// Press the take-back recorded for receipt `id`. `press` sends the app its action (it is
 /// `wire::app_act::press_blocking`). Refused, with nothing pressed, when the id is not a receipt of
 /// ours, when it is not `done`, when it has no take-back, when the take-back is not the one the table
@@ -534,6 +481,7 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
         match receipt.state {
             State::TakenBack => return Err("That has been taken back already.".into()),
             State::Sent => return Err("That has left this machine and cannot be taken back.".into()),
+            State::Gone => return Err("That is no longer there, so there is nothing to take back.".into()),
             State::Done => {}
         }
         // Derived from the table and the app's key, whatever the file holds: nothing else is pressed.
@@ -555,8 +503,16 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
             append_in_place(&kept_in, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
         }
         // The app answered, with no word that it was done: not known either way, and said so.
-        Ok(_) => Err(format!("{} answered, but not that it was taken back. Check whether it is still there; the receipt stays as it was.", tb.app())),
-        Err(why) => Err(why.clone()),
+        Ok(_) => Err(format!("{} answered, but not that it was taken back. {CHECK}; the receipt stays as it was.", tb.app())),
+        // The app says it is not there: whatever was pressed before, there is nothing left to take back.
+        Err(why) if why.contains(yantrik_ipc_transport::made::NO_LONGER_THERE) => {
+            let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+            let marked = append_in_place(&kept_in, &json!({ "kind": "gone", "id": receipt.id, "unix": crate::mind_mode::unix_now() }));
+            Err(format!("{} says that is no longer there, so there is nothing to take back{}.", tb.app(), if marked.is_ok() { "" } else { " (the receipt could not be marked)" }))
+        }
+        // A timeout or any other error: the app may have started the removal, so the person is told to look.
+        Err(why) if why.starts_with(NOT_PRESSED) => Err(why.clone()),
+        Err(why) => Err(format!("{why} {CHECK}; the receipt stays as it was.")),
     };
     PRESSING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != id);
     result

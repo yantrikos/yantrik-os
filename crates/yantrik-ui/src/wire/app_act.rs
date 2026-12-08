@@ -93,13 +93,18 @@ pub fn press_message(ui: &App, message: &BriefMessage, key: &str, say: Say) {
 pub fn press_blocking(press: &crate::receipts::TakeBack) -> Result<serde_json::Value, String> {
     let (app, action, args) = (press.app(), press.action(), press.args());
     let installed = crate::apps::Catalogue::shared().get();
-    let (surface, _) = button_route(app, &installed).ok_or("this desktop does not open that app")?;
+    let not_pressed = |why: String| format!("{}{why}", crate::receipts::NOT_PRESSED);
+    let (surface, _) = button_route(app, &installed).ok_or_else(|| not_pressed("this desktop does not open that app.".into()))?;
     let address = format!("app-{surface}");
     if !yantrik_app_runtime::service::is_up(&address) {
-        return Err(format!("{app} is closed. Open it and press Take back again."));
+        return Err(not_pressed(format!("{app} is closed. Open it and press Take back again.")));
     }
+    // Only the installed program of that app may answer: the press carries the app's own key, and a confirmation
+    // from another program of this account would be taken for the app's (the same check `record_made` makes).
+    let binary = crate::receipts::program_of(app).ok_or_else(|| not_pressed("that app has no take-back.".into()))?;
     SyncRpcClient::clear_breaker(&yantrik_ipc_transport::RpcServer::default_address(&address));
-    SyncRpcClient::for_service(&address).with_timeout(ANSWER_WITHIN).call(PRESS, serde_json::json!({ "action": action, "args": args })).map_err(|e| e.message)
+    let client = SyncRpcClient::for_service(&address).with_timeout(ANSWER_WITHIN).expecting_installed_helper(binary);
+    client.call(PRESS, serde_json::json!({ "action": action, "args": args })).map_err(|e| if e.message.contains("this answers ") { not_pressed(e.message) } else { e.message })
 }
 
 fn send(ui: &App, app: &str, method: &'static str, action: &str, args: serde_json::Value, key: &str, say: Say) {

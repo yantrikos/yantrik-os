@@ -65,6 +65,9 @@ pub struct AddAsk {
     pub duration_min: Option<i32>,
     pub all_day: bool,
     pub reminder_minutes: Option<u32>,
+    pub location: Option<String>,
+    /// Email addresses of the people invited.
+    pub attendees: Vec<String>,
     pub caller: Caller,
 }
 
@@ -94,7 +97,9 @@ impl AddAsk {
                 .into());
         }
         let notes = args["notes"].as_str().unwrap_or_default().to_string();
-        Ok(AddAsk { title, date, time, notes, duration_min, all_day, reminder_minutes, caller })
+        let location = given(args, "location");
+        let attendees = given(args, "attendees").map(|t| t.split([',', ';']).map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect()).unwrap_or_default();
+        Ok(AddAsk { title, date, time, notes, duration_min, all_day, reminder_minutes, location, attendees, caller })
     }
 }
 

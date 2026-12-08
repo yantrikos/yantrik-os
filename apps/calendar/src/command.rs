@@ -45,6 +45,8 @@ pub struct Saved {
     pub date: String,
     pub time: String,
     pub all_day: bool,
+    /// Who made it, as the store recorded ("agent mind:7"); `None` for the person's own form.
+    pub creator: Option<String>,
     /// The id the store gave the event and the reminder lead it recorded.
     pub result: Result<(String, u32), String>,
     /// The opening of the form that was saved (`Form::generation`); unused for `add_event`.
