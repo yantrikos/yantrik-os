@@ -22,7 +22,7 @@ pub fn remember_accounts(accounts: &[EmailAccountConfig], preferred: Option<&str
 /// Tell the shell one event was pushed to Google (`object_id` is the event here, `remote_id` the copy there, so
 /// that Take back can remove the copy). Asked up to [`TRIES`] times; `Err` says why the push is not counted.
 pub fn to_google(object_id: &str, remote_id: &str) -> Result<(), String> {
-    tell(TRIES, &|| yantrik_companion_tools::app_act::tell_the_shell_it_left("calendar", "push_to_google", GOOGLE, object_id, remote_id), &std::thread::sleep)
+    tell(TRIES, &|| yantrik_companion_tools::app_act::tell_the_shell_it_left("push_to_google", GOOGLE, object_id, remote_id), &std::thread::sleep)
 }
 
 fn tell(tries: u32, ask: &dyn Fn() -> Result<(), String>, pause: &dyn Fn(std::time::Duration)) -> Result<(), String> {

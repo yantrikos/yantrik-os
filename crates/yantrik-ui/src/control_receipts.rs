@@ -69,7 +69,6 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                  Google Calendar): the shell keeps a receipt and counts it in `left_today`. Any other caller is refused. It allows nothing and runs nothing.",
             )
             .risk("standard")
-            .arg(Param::text("app").describe("The app whose thing left, `calendar`"))
             .arg(Param::text("action").describe("What left, `push_to_google`"))
             .arg(Param::text("to").describe("Where it went, as the sentence names it"))
             .arg(Param::text("object_id").optional().describe("The event here, so that Take back can remove the copy"))
@@ -217,7 +216,8 @@ fn left(args: &Value) -> Result<Value, String> {
     if yantrik_app_runtime::control::agent_is_calling() || requester_now() != companion {
         return Err("refused: only the companion says what left by its own hand.".into());
     }
-    if (said("app").as_str(), said("action").as_str()) != ("calendar", "push_to_google") {
+    // The app is not read from the call: the only thing that leaves by the companion's hand is a calendar event.
+    if said("action") != "push_to_google" {
         return Err("refused: the companion's hand sends nothing but an event to Google Calendar.".into());
     }
     let copy = (said("object_id"), said("remote_id"));
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn only_the_companion_says_what_left_by_its_hand() {
         let src = include_str!("control_receipts.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(src.contains("requester_now() != companion") && src.contains("(\"calendar\", \"push_to_google\")"));
+        assert!(src.contains("requester_now() != companion") && src.contains("said(\"action\") != \"push_to_google\""));
     }
 
     #[test]
@@ -357,6 +357,7 @@ mod tests {
         assert_eq!(receipts::app_of(|_| false), None);
         // `made` never reads `app` from the call: its arguments are the action, the object, the key, the caller.
         let src = include_str!("control_receipts.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(!src.contains("field(\"app\")") && !src.contains("[\"app\"]"));
+        // No handler in this file reads `app` from its arguments, under any name for the reader.
+        assert!(!src.contains("(\"app\")") && !src.contains("[\"app\"]"), "an argument named app is read, or declared, here");
     }
 }
