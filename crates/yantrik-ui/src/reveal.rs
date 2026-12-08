@@ -66,9 +66,17 @@ impl Clock {
         (self.turn, self.stamp(now_ms))
     }
 
-    /// The next stamp for generation `turn`, or `None` when something newer began (the hold ended).
+    /// The next stamp for generation `turn`, or `None` when something newer began (the hold ended) or
+    /// the hold has lasted [`MAX_HOLD`]: then the apps' leases end the dim by themselves, so a release
+    /// that never came (the dock torn down mid-hold) cannot keep the windows dimmed.
     pub fn renew(&mut self, turn: u64, now_ms: u64) -> Option<u64> {
-        (self.turn == turn).then(|| self.stamp(now_ms))
+        let within = now_ms.saturating_sub(self.begun_ms) < MAX_HOLD.as_millis() as u64;
+        (self.is_current(turn) && within).then(|| self.stamp(now_ms))
+    }
+
+    /// Whether `turn` is still the latest press or release.
+    pub fn is_current(&self, turn: u64) -> bool {
+        self.turn == turn
     }
 
     /// Rising, and never below the wall clock, so a restarted shell stamps above its last life.
