@@ -35,7 +35,7 @@ const ONE_PANE: &str = "This tab has one pane; pick a layout with more first.";
 
 /// The refusal for starting `more` sessions, or `None` when there is room.
 fn full(m: &Model, more: usize) -> Option<&'static str> {
-    (m.tabs.len() + m.spawning + more > MAX_TABS).then_some(SESSIONS_FULL)
+    (m.tabs.len() + m.spawning + m.reserved() + more > MAX_TABS).then_some(SESSIONS_FULL)
 }
 
 /// Start one more pane for the window tab `gid`, in the folder its focused pane is in.
@@ -119,7 +119,8 @@ pub fn split(m: &mut Model, fx: &mut Fx, how: Split, owner: Option<Owner>) {
         }
     };
     let gid = g.id;
-    start_pane(m, fx, gid, Some(at.min(m.group(gid).map_or(0, |g| g.panes.len()))), true, owner);
+    // A Mind's pane never takes the keyboard: only the person's key or press does that.
+    start_pane(m, fx, gid, Some(at.min(m.group(gid).map_or(0, |g| g.panes.len()))), owner.is_none(), owner);
 }
 
 /// The keyboard goes to this shell, and what belonged to the last pane (Find's matches, the
@@ -154,7 +155,9 @@ pub fn move_focus(m: &mut Model, fx: &mut Fx, way: Way) {
     }
 }
 
-/// A click, or `focus_pane`: the pane at this place in the active tab.
+/// A click, or `focus_pane`: the pane at this place in the active tab. A person's moves the
+/// keyboard. A Mind's only says where the Mind works (`Model::mind_focus`): its `run` and
+/// `send_input` go there, and the person's keyboard, and what they type, stay where they are.
 pub fn focus_at(m: &mut Model, fx: &mut Fx, index: usize, owner: Option<Owner>) {
     let Some(g) = m.active_group() else {
         return refuse(m, fx, NO_TAB);
@@ -163,13 +166,26 @@ pub fn focus_at(m: &mut Model, fx: &mut Fx, index: usize, owner: Option<Owner>) 
         let last = g.panes.len() - 1;
         return refuse(m, fx, format!("This tab has panes 0 to {last}; there is no pane {index}."));
     };
+    let gid = g.id;
     if let Some(owner) = owner {
         if !m.tab_by_id(id).is_some_and(|t| t.outside && t.owner == Some(owner)) {
             return refuse(m, fx, NOT_YOUR_PANE);
         }
+        m.mind_focus.insert(owner, id);
+        return answers::settle(m, fx, body(m, gid));
     }
     focus_tab(m, fx, id);
-    answers::settle(m, fx, body(m, m.tab().map_or(0, |t| t.group)));
+    answers::settle(m, fx, body(m, gid));
+}
+
+/// The shell a Mind's `run` or `send_input` goes to, as an index into the tabs: the pane it
+/// last opened or moved to if that is in the tab in front, else the tab in front if the Mind
+/// opened it. `None` when neither is the Mind's own.
+pub fn mind_target(m: &Model, owner: Owner) -> Option<usize> {
+    let ours = |t: &crate::model::Tab| t.outside && t.owner == Some(owner);
+    let group = m.tab()?.group;
+    let pane = m.mind_focus.get(&owner).and_then(|id| m.index_of(*id)).filter(|&i| m.tabs[i].group == group && ours(&m.tabs[i]));
+    pane.or_else(|| m.tab().filter(|t| ours(t)).map(|_| m.active))
 }
 
 pub fn scroll_at(m: &mut Model, fx: &mut Fx, index: usize, lines: i32) {
@@ -263,6 +279,9 @@ pub fn admit(m: &mut Model, why: &Why, id: u64) -> Option<(u64, bool)> {
         Why::Pane { group, at, focus } => {
             let g = m.group_mut(*group)?;
             g.pending = g.pending.saturating_sub(1);
+            if g.panes.len() >= MAX_PANES {
+                return None;
+            }
             let at = at.unwrap_or(g.panes.len()).min(g.panes.len());
             g.panes.insert(at, id);
             g.sizes = Sizes::equal(g.panes.len());
@@ -271,11 +290,12 @@ pub fn admit(m: &mut Model, why: &Why, id: u64) -> Option<(u64, bool)> {
             }
             Some((*group, *focus))
         }
-        Why::Restore { pane, .. } if *pane > 0 => {
-            let g = m.groups.last_mut()?;
+        // The tab the saved layout is making: never another one, and never past six panes.
+        Why::Restore { group: Some(group), .. } => {
+            let g = m.group_mut(*group).filter(|g| g.panes.len() < MAX_PANES)?;
             g.panes.push(id);
             g.sizes = Sizes::equal(g.panes.len());
-            Some((g.id, false))
+            Some((*group, false))
         }
         _ => {
             m.next_group += 1;
@@ -313,21 +333,27 @@ pub fn forget(m: &mut Model, id: u64, gid: u64) -> bool {
     false
 }
 
-/// What the saved layout asks for next, once a shell of it has landed: the next shell, or, when
-/// the plan is done, its sizes, its focus and the tab that was in front.
-pub fn restore_next(m: &mut Model, fx: &mut Fx, tab: usize, pane: usize) {
-    let kept = m.kept.tabs.get(tab).cloned();
-    if let (Some(t), true) = (kept, pane + 1 == m.kept.tabs.get(tab).map_or(0, |t| t.folders.len())) {
-        if let Some(g) = m.groups.last_mut() {
+/// What the saved layout asks for next, once a shell of it has landed or failed: the next shell,
+/// or, when the plan is done, the sizes, the focus and the tab that was in front. `group` is the
+/// window tab this saved tab has made so far, if any. Every way a shell can fail comes here, so
+/// the plan always finishes.
+pub fn restore_next(m: &mut Model, fx: &mut Fx, tab: usize, pane: usize, group: Option<u64>) {
+    let last = m.kept.tabs.get(tab).map_or(0, |t| t.folders.len());
+    if let (Some(t), Some(gid), true) = (m.kept.tabs.get(tab).cloned(), group, pane + 1 == last) {
+        if let Some(g) = m.group_mut(gid) {
             g.sizes = t.sizes.clone().sane(g.panes.len());
             g.focus = g.panes.get(t.focus).copied().unwrap_or(g.focus);
         }
     }
     m.planned += 1;
-    if let Some(next) = m.plan.get(m.planned).cloned() {
-        tabs::start(m, fx, Why::Restore { tab: next.tab, pane: next.pane }, Some(next.dir), None);
+    let room = m.tabs.len() + m.spawning < MAX_TABS;
+    if let Some(next) = m.plan.get(m.planned).cloned().filter(|_| room) {
+        // Panes of the same saved tab go to the tab made for it; a new saved tab starts its own.
+        let group = if next.tab == tab { group } else { None };
+        tabs::start(m, fx, Why::Restore { tab: next.tab, pane: next.pane, group }, Some(next.dir), None);
         return;
     }
+    m.planned = m.plan.len();
     let want = m.kept.active.min(m.groups.len().saturating_sub(1));
     if let Some(id) = m.groups.get(want).map(|g| g.focus) {
         if let Some(i) = m.index_of(id) {
@@ -351,9 +377,11 @@ pub fn keep(m: &mut Model, fx: &mut Fx) {
     }
 }
 
-/// The panes of tab `gid` past the first `keep` go, after asking if one has a job running.
-pub fn shrink(m: &mut Model, fx: &mut Fx, gid: u64, keep: usize) {
-    let ids: Vec<u64> = m.group(gid).map(|g| g.panes.iter().skip(keep).copied().collect()).unwrap_or_default();
+/// The panes the question was about go, and no others: a pane added while it was open is a pane
+/// nobody checked.
+pub fn shrink(m: &mut Model, fx: &mut Fx, gid: u64) {
+    let ids = std::mem::take(&mut m.asked);
+    let ids: Vec<u64> = ids.into_iter().filter(|id| m.tab_by_id(*id).is_some_and(|t| t.group == gid)).collect();
     for id in ids {
         tabs::remove(m, fx, id);
     }

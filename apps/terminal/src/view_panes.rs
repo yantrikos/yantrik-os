@@ -5,7 +5,9 @@
 //! has the gold edge and the Mind's name, every pane that takes the typing wears Ember, and the
 //! one with the keyboard has the accent edge. In a window drawn for a Mind nothing is shown.
 
-use slint::{ModelRc, VecModel};
+use std::hash::{Hash, Hasher};
+
+use slint::{Model as _, ModelRc, VecModel};
 use yantrik_app::for_mind::HIDDEN;
 
 use crate::layout;
@@ -53,58 +55,79 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
     let rects = g.rects();
     let pad = if n == 1 || g.zoomed { PAD_ONE } else { PAD_MANY };
     let rgb = |(r, g, b)| slint::Color::from_rgb_u8(r, g, b);
-    let panes: Vec<PaneView> = m
-        .panes_of(g)
-        .zip(rects)
-        .map(|(tab, rect)| {
-            let focused = tab.id == g.focus;
-            let mind = tab.owner.is_some();
-            let shown = rect.w > 0.0 && rect.h > 0.0;
-            let snap = (shown && !m.for_mind).then(|| tab.session.snapshot());
-            PaneView {
-                x: rect.x,
-                y: rect.y,
-                w: rect.w,
-                h: rect.h,
-                pad,
-                runs: ModelRc::new(VecModel::from(
-                    snap.as_ref()
-                        .map(|s| {
-                            s.runs
-                                .iter()
-                                .map(|r| TerminalRun {
-                                    text: r.text.as_str().into(),
-                                    row: r.row.into(),
-                                    col: r.col.into(),
-                                    columns: r.width.into(),
-                                    fg: rgb(r.fg),
-                                    bg: rgb(r.bg),
-                                    bold: r.bold,
-                                    underline: r.underline,
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default(),
-                )),
-                cursor_row: snap.as_ref().map_or(0, |s| s.cursor.0.into()),
-                cursor_col: snap.as_ref().map_or(0, |s| s.cursor.1.into()),
-                cursor_visible: snap.as_ref().is_some_and(|s| s.cursor_visible),
-                alive: snap.as_ref().is_some_and(|s| s.alive),
-                focused,
-                edge: if n < 2 {
-                    0
-                } else if mind {
-                    3
-                } else if g.broadcast {
-                    2
-                } else {
-                    i32::from(focused)
-                },
-                label: tab.owner.map(mind_name).unwrap_or_default().into(),
-                match_row: if focused { m.match_row } else { -1 },
+    // One model for the window's life: a pane is redrawn only when what it is drawn from moved,
+    // so one busy pane does not rebuild the others every frame.
+    let current = ui.get_panes();
+    let kept = current.as_any().downcast_ref::<VecModel<PaneView>>().filter(|v| v.row_count() == n);
+    let fresh = VecModel::<PaneView>::default();
+    for (i, (tab, rect)) in m.panes_of(g).zip(rects).enumerate() {
+        let focused = tab.id == g.focus;
+        let mind = tab.owner.is_some();
+        let shown = rect.w > 0.0 && rect.h > 0.0;
+        let match_row = if focused { m.match_row } else { -1 };
+        let edge = if n < 2 {
+            0
+        } else if mind {
+            3
+        } else if g.broadcast {
+            2
+        } else {
+            i32::from(focused)
+        };
+        let mut seen = std::collections::hash_map::DefaultHasher::new();
+        (tab.id, tab.session.revision(), tab.session.geometry(), tab.session.alive(), m.for_mind).hash(&mut seen);
+        (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), pad.to_bits()).hash(&mut seen);
+        (focused, edge, match_row, tab.owner).hash(&mut seen);
+        let rev = (seen.finish() & 0x7fff_ffff) as i32;
+        if let Some(v) = kept {
+            if v.row_data(i).is_some_and(|row| row.rev == rev) {
+                continue;
             }
-        })
-        .collect();
+        }
+        let snap = (shown && !m.for_mind).then(|| tab.session.snapshot());
+        let view = PaneView {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+            pad,
+            runs: ModelRc::new(VecModel::from(
+                snap.as_ref()
+                    .map(|s| {
+                        s.runs
+                            .iter()
+                            .map(|r| TerminalRun {
+                                text: r.text.as_str().into(),
+                                row: r.row.into(),
+                                col: r.col.into(),
+                                columns: r.width.into(),
+                                fg: rgb(r.fg),
+                                bg: rgb(r.bg),
+                                bold: r.bold,
+                                underline: r.underline,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            )),
+            cursor_row: snap.as_ref().map_or(0, |s| s.cursor.0.into()),
+            cursor_col: snap.as_ref().map_or(0, |s| s.cursor.1.into()),
+            cursor_visible: snap.as_ref().is_some_and(|s| s.cursor_visible),
+            alive: snap.as_ref().is_some_and(|s| s.alive),
+            focused,
+            edge,
+            label: tab.owner.map(mind_name).unwrap_or_default().into(),
+            match_row,
+            rev,
+        };
+        match kept {
+            Some(v) => v.set_row_data(i, view),
+            None => fresh.push(view),
+        }
+    }
+    if kept.is_none() {
+        ui.set_panes(ModelRc::new(fresh));
+    }
     let dividers: Vec<DividerView> = if g.zoomed {
         Vec::new()
     } else {
@@ -113,7 +136,6 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
             .map(|d| DividerView { x: d.at.x, y: d.at.y, w: d.at.w, h: d.at.h, vertical: d.vertical })
             .collect()
     };
-    ui.set_panes(ModelRc::new(VecModel::from(panes)));
     ui.set_dividers(ModelRc::new(VecModel::from(dividers)));
     ui.set_layout_count(n as i32);
     ui.set_zoomed(g.zoomed);

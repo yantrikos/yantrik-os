@@ -189,13 +189,15 @@ pub fn actions() -> Vec<(Action, Parse)> {
         (
             act(
                 "split_pane",
-                "Add one pane to the tab in front, after the focused one, with a fresh shell in the same folder, and \
-                 move the keyboard to it (up to 6 panes). A Mind's pane is its own: it carries the Mind's name and a \
-                 gold edge, and the person's typing in all panes never reaches it.",
+                "Add one pane to the tab in front, with a fresh shell in the same folder (up to 6 panes). The tab is always \
+                 one of the six layouts, so the new pane lands where that layout puts it: `describe` lists the panes \
+                 in order. A person's split moves the keyboard to the new pane; a Mind's never does, and `focus_pane` \
+                 moves the Mind's own `run` there. A Mind's pane carries a gold edge and a name, and the person's \
+                 typing in all panes never reaches it.",
             )
             .risk("standard")
             .arg(Param::one_of("direction", &["right", "down"]).describe(
-                "right puts the new shell after the focused pane; down puts it after the focused pane's row or column.",
+                "right puts the new pane next in the order after the focused pane; down puts it after the end of the focused pane's row or column. Neither promises a side: the six layouts decide where it is drawn.",
             )),
             |a| {
                 Command::SplitPane(match a.raw().get("direction").and_then(Value::as_str) {
@@ -208,7 +210,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
             act(
                 "focus_pane",
                 "Move the keyboard to a pane of the tab in front, so `run` and `send_input` go to it. A Mind can only move \
-                 to a pane it opened itself, never to the person's.",
+                 to a pane it opened itself, and for a Mind it moves only where its own `run` goes: the person's keyboard stays put.",
             )
             .risk("standard")
             .arg(Param::integer("pane").describe("Which pane, counting from 0 in the order `describe` lists them.")),

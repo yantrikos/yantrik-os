@@ -338,10 +338,11 @@ fn a_minds_pane_is_its_own_and_never_gets_what_the_person_types_to_all() {
     f.quiet();
     let (mind, outside) = f.app.model(|m| {
         let g = m.active_group().unwrap();
-        let t = m.tab_by_id(g.focus).unwrap();
+        let t = m.tab_by_id(g.panes[1]).unwrap();
         (t.owner.is_some(), t.outside)
     });
-    assert!(mind && outside, "the new pane is the Mind's, in the outside view, and has the keyboard");
+    assert!(mind && outside, "the new pane is the Mind's, in the outside view");
+    assert_eq!(f.focus(), 0, "and the person's keyboard stayed where it was");
     let drawn = f.drawn();
     assert_eq!(drawn.iter().filter(|p| p.4 == 3).count(), 1, "one pane with the gold edge");
     let label = f.app.ui(|ui| ui.get_panes().iter().find(|p| p.edge == 3).map(|p| p.label.to_string()).unwrap());
@@ -350,6 +351,9 @@ fn a_minds_pane_is_its_own_and_never_gets_what_the_person_types_to_all() {
     assert_eq!(f.state()["layouts"][0]["panes_detail"][0]["owner"], json!("person"));
     // The Mind types into its own pane, and only there.
     assert!(f.agent("run", json!({ "command": "echo MINDS_OWN" })).unwrap()["output"].as_str().unwrap().contains("MINDS_OWN"));
+    assert!(f.screens()[1].contains("MINDS_OWN") && !f.screens()[0].contains("MINDS_OWN"), "it went to the Mind's pane, not the person's");
+    f.agent("focus_pane", json!({ "pane": 1 })).unwrap();
+    assert_eq!(f.focus(), 0, "a Mind's focus_pane never moves the person's keyboard");
     // It cannot go to the person's panes, or turn the toggle on.
     assert_eq!(f.agent("focus_pane", json!({ "pane": 0 })).unwrap_err(), NOT_YOUR_PANE);
     f.app.run(Command::FromMind(1, Box::new(Command::Do(Do::Broadcast))));
@@ -385,9 +389,45 @@ fn a_mind_cannot_hand_input_to_the_persons_pane_by_asking_for_a_layout() {
     let owners: Vec<_> = f.app.model(|m| m.panes_of(m.active_group().unwrap()).map(|t| t.owner.is_some()).collect());
     assert_eq!(owners, vec![false, true, true], "the person's pane stays theirs; the new ones are the Mind's");
     assert_eq!(f.focus(), 0, "growing does not take the keyboard");
-    assert_eq!(f.agent("run", json!({ "command": "echo NO" })).unwrap_err(), crate::update::NOT_YOURS);
-    f.agent("focus_pane", json!({ "pane": 2 })).unwrap();
-    assert_eq!(f.focus(), 2);
+    // Its input goes to a pane of its own, never the person's, and the keyboard stays put.
+    assert!(f.agent("run", json!({ "command": "echo NOT_THE_PERSONS" })).unwrap()["output"].as_str().unwrap().contains("NOT_THE_PERSONS"));
+    f.quiet();
+    assert!(!f.screens()[0].contains("NOT_THE_PERSONS"));
+    f.agent("focus_pane", json!({ "pane": 1 })).unwrap();
+    assert_eq!(f.focus(), 0);
+    assert!(f.screens()[1].contains("NOT_THE_PERSONS") || f.screens()[2].contains("NOT_THE_PERSONS"));
+    assert_eq!(f.agent("focus_pane", json!({ "pane": 0 })).unwrap_err(), NOT_YOUR_PANE);
+}
+
+#[test]
+fn a_mind_that_splits_while_typing_goes_to_all_panes_takes_nothing_the_person_types() {
+    let f = open();
+    f.layout(2);
+    f.do_(Do::Broadcast);
+    f.agent("split_pane", json!({ "direction": "down" })).unwrap();
+    f.until("three panes", |f| f.panes() == 3);
+    f.quiet();
+    assert_eq!(f.focus(), 0, "the keyboard is still the person's");
+    assert!(f.app.ui(|ui| ui.get_broadcast_on()));
+    f.app.run(Command::Input(b"echo SECRET_FOR_PERSONS\r".to_vec()));
+    f.until("the person's panes have it", |f| [0, 1].iter().all(|&i| f.screens()[i].contains("SECRET_FOR_PERSONS")) || f.screens()[0].contains("SECRET_FOR_PERSONS"));
+    f.quiet();
+    let mind = f.app.model(|m| m.panes_of(m.active_group().unwrap()).position(|t| t.owner.is_some()).unwrap());
+    assert!(!f.screens()[mind].contains("SECRET_FOR_PERSONS"), "the Mind's pane received nothing");
+}
+
+#[test]
+fn a_line_the_person_is_halfway_through_stays_in_their_pane_when_a_mind_splits() {
+    let f = open();
+    f.type_until("echo HALF", "echo HALF");
+    f.agent("split_pane", json!({ "direction": "right" })).unwrap();
+    f.until("two panes", |f| f.panes() == 2);
+    f.quiet();
+    assert_eq!(f.focus(), 0);
+    f.app.run(Command::Input(b"WAY\r".to_vec()));
+    f.until("the line finished in their pane", |f| f.screens()[0].contains("HALFWAY"));
+    f.quiet();
+    assert!(!f.screens()[1].contains("WAY"), "none of it reached the Mind's pane");
 }
 
 #[test]
@@ -536,4 +576,55 @@ fn six_busy_panes_cost_of_a_frame() {
     f.app.run(Command::Input(b"x".to_vec()));
     f.quiet();
     println!("a key in the focused pane, to applied: {:.2} ms", ms(t.elapsed()));
+}
+
+#[test]
+fn a_restore_in_progress_holds_its_places_and_its_tabs() {
+    environment();
+    let paths = Paths::temporary(Terminal::ID);
+    {
+        let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
+        f.until("a shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
+        f.layout(6);
+        f.act("new_tab", json!({})).unwrap();
+        f.layout(6);
+        f.open_tabs(MAX_TABS - 13);
+        assert_eq!(f.tabs(), MAX_TABS - 1);
+        f.act("split_pane", json!({ "direction": "right" })).unwrap();
+        f.until("32 sessions", |f| f.tabs() == MAX_TABS);
+        f.quiet();
+        f.app.run_writes();
+        assert_eq!(f.app.committed_settings().tabs.iter().map(|t| t.folders.len()).sum::<usize>(), MAX_TABS);
+    }
+    let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths };
+    // Asked for while the layout is still being started: refused, because its shells are owed places.
+    let asked: Vec<_> = (0..4).map(|_| f.app.act("new_tab", json!({})).unwrap()).collect();
+    f.until("every saved shell", |f| f.tabs() == MAX_TABS);
+    f.quiet();
+    for a in asked {
+        assert!(a.settle().is_err(), "no tab was started past the saved layout");
+    }
+    assert_eq!(f.tabs(), MAX_TABS);
+    let counts = f.app.model(|m| m.groups.iter().map(|g| g.panes.len()).collect::<Vec<_>>());
+    assert!(counts.iter().all(|&n| n <= MAX_PANES), "{counts:?}");
+    assert_eq!(&counts[..2], &[6, 6], "each saved tab came back whole, in its own tab");
+}
+
+#[test]
+fn a_layout_call_that_has_to_ask_is_told_so_and_closes_only_what_was_checked() {
+    let f = open();
+    f.layout(3);
+    f.go_to(2);
+    f.start_job("sleep 30");
+    let doomed = f.app.model(|m| m.tab().unwrap().id);
+    f.go_to(0);
+    let told = f.act("set_layout", json!({ "panes": 2 })).unwrap();
+    assert_eq!(told["asking"], json!(true), "{told}");
+    assert_eq!(told["panes"], json!(3), "nothing is closed yet, and the answer is this call's own");
+    // A pane added while the question is open was never checked.
+    f.app.run(Command::Do(Do::SplitRight));
+    f.until("a fourth pane", |f| f.panes() == 4);
+    f.do_(Do::ConfirmClose);
+    f.until("the checked pane gone", |f| f.app.model(move |m| m.tab_by_id(doomed).is_none()));
+    assert_eq!(f.panes(), 3, "only the checked pane closed; the new one stayed");
 }

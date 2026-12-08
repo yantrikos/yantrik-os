@@ -27,7 +27,7 @@ pub const NOT_STARTED: &str = "Terminal could not start the shell. Try again.";
 
 /// Start a shell beside the active one, in the folder it is sitting in.
 pub fn new_tab(m: &mut Model, fx: &mut Fx, why: Why, owner: Option<crate::owner::Owner>) {
-    if let Some(full) = tabs_full(m.tabs.len() + m.spawning) {
+    if let Some(full) = tabs_full(m.tabs.len() + m.spawning + m.reserved()) {
         return refuse(m, fx, full);
     }
     start(m, fx, why, None, owner);
@@ -36,13 +36,19 @@ pub fn new_tab(m: &mut Model, fx: &mut Fx, why: Why, owner: Option<crate::owner:
 /// Start a shell, in `dir` if one is given, else where the active shell is.
 pub fn start(m: &mut Model, fx: &mut Fx, why: Why, dir: Option<PathBuf>, owner: Option<crate::owner::Owner>) {
     m.spawning += 1;
-    let dir = match why {
-        Why::Restore { .. } => dir.filter(|d| d.is_dir()),
-        _ => dir,
-    };
     let (rows, cols, notify) = (m.rows, m.cols, m.hub.notifier());
     let active = m.session().cloned();
-    fx.spawn_or(Command::SpawnLost, move |_| {
+    let lost = match &why {
+        Why::Restore { tab, pane, group } => Command::RestoreLost { tab: *tab, pane: *pane, group: *group },
+        _ => Command::SpawnLost,
+    };
+    fx.spawn_or(lost, move |_| {
+        // A saved folder that is gone is not a reason to lose the layout; looked at here, on the
+        // worker, because a dead mount would hold the window.
+        let dir = match why {
+            Why::Restore { .. } => dir.filter(|d| d.is_dir()),
+            _ => dir,
+        };
         Command::Spawned(Box::new(Spawned { why, owner, result: spawn(dir, active, rows, cols, notify, owner.is_some()) }))
     });
 }
@@ -52,10 +58,14 @@ pub fn first(m: &Model, fx: &mut Fx) {
     let (rows, cols, notify): (u16, u16, Arc<dyn Fn() + Send + Sync>) = (m.rows, m.cols, m.hub.notifier());
     // A saved layout starts with its first shell; the rest follow as each lands (`panes::restore_next`).
     let (why, dir) = match m.plan.first() {
-        Some(p) => (Why::Restore { tab: p.tab, pane: p.pane }, Some(p.dir.clone())),
+        Some(p) => (Why::Restore { tab: p.tab, pane: p.pane, group: None }, Some(p.dir.clone())),
         None => (Why::First, None),
     };
-    fx.spawn_or(Command::SpawnLost, move |_| {
+    let lost = match &why {
+        Why::Restore { tab, pane, group } => Command::RestoreLost { tab: *tab, pane: *pane, group: *group },
+        _ => Command::SpawnLost,
+    };
+    fx.spawn_or(lost, move |_| {
         // A folder that is gone is not a reason to lose the layout: the shell opens where it would.
         let dir = dir.filter(|d| d.is_dir());
         Command::Spawned(Box::new(Spawned { why, owner: None, result: spawn(dir, None, rows, cols, notify, false) }))
@@ -97,9 +107,9 @@ pub fn spawned(m: &mut Model, fx: &mut Fx, spawned: Spawned) {
                 panes::pane_lost(m, group);
             }
             // A saved layout goes on with the shells it still can start.
-            if let Why::Restore { tab, pane } = why {
+            if let Why::Restore { tab, pane, group } = why {
                 refuse(m, fx, sentence);
-                return panes::restore_next(m, fx, tab, pane);
+                return panes::restore_next(m, fx, tab, pane, group);
             }
             return refuse(m, fx, sentence);
         }
@@ -114,14 +124,21 @@ pub fn spawned(m: &mut Model, fx: &mut Fx, spawned: Spawned) {
     if let Some(full) = tabs_full(m.tabs.len()) {
         session.hang_up();
         m.dying.push(session);
+        if let Why::Restore { tab, pane, group } = why {
+            refuse(m, fx, full);
+            return panes::restore_next(m, fx, tab, pane, group);
+        }
         return refuse(m, fx, full);
     }
     m.serial += 1;
     let id = m.serial;
     let Some((group, focus)) = panes::admit(m, &why, id) else {
-        // The tab it was started for has gone meanwhile.
+        // The tab it was started for has gone meanwhile, or is full.
         session.hang_up();
         m.dying.push(session);
+        if let Why::Restore { tab, pane, group } = why {
+            panes::restore_next(m, fx, tab, pane, group);
+        }
         return life::settle(m, fx);
     };
     let revision = session.revision();
@@ -141,9 +158,14 @@ pub fn spawned(m: &mut Model, fx: &mut Fx, spawned: Spawned) {
         m.raises += 1;
         fx.changed(PART_RAISE);
     }
-    if let Why::Restore { tab, pane } = why {
-        panes::restore_next(m, fx, tab, pane);
+    if let (Some(owner), Why::Pane { .. }) = (owner, &why) {
+        // The Mind's own view of where it works; the person's keyboard stays where it was.
+        m.mind_focus.insert(owner, id);
     }
+    if let Why::Restore { tab, pane, .. } = why {
+        panes::restore_next(m, fx, tab, pane, Some(group));
+    }
+    panes::keep(m, fx);
     if answers::owed(fx) {
         let reply = Reply { tab: id, body: answers::shell_body(&session, &facts) };
         let mut body = answers::landed(m, reply);

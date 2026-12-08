@@ -5,7 +5,7 @@
 // The edge says whose the pane is and what it is doing, never by dimming the others (dimming is
 // Hold Y's): 0 none, 1 the pane with the keyboard (a 2px accent edge), 2 Ember, the pane takes
 // what is typed into several (`Theme.needs-you`), 3 a Mind's own pane (the gold of presence, and
-// its name on a plate in the corner). A focused pane that wears Ember or gold keeps a thin accent
+// its name on a plate in the corner). A focused pane that wears Ember or gold keeps a 2px accent
 // line just inside it, so the keyboard is never lost. Draws over the pane and lets every click
 // through.
 import { Theme } from "theme.slint";
@@ -25,7 +25,7 @@ export component YPaneFrame inherits Rectangle {
         y: 2px;
         width: parent.width - 4px;
         height: parent.height - 4px;
-        border-width: 1px;
+        border-width: 2px;
         border-color: Theme.accent;
     }
     if root.edge == 3 && root.label != "" : Rectangle {

@@ -90,7 +90,12 @@ fn arm(m: &mut Model, fx: &mut Fx) {
 
 /// Something happened in the active shell that the screen has not shown yet (a key went in).
 pub fn mark_due(m: &mut Model, fx: &mut Fx) {
-    if let Some(tab) = m.tabs.get_mut(m.active) {
+    mark_due_at(m, fx, m.active);
+}
+
+/// The same for the shell at `at`.
+pub fn mark_due_at(m: &mut Model, fx: &mut Fx, at: usize) {
+    if let Some(tab) = m.tabs.get_mut(at) {
         tab.due = true;
         arm(m, fx);
     }

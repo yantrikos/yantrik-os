@@ -33,6 +33,15 @@ pub fn active_is_theirs(m: &Model, owner: Owner) -> bool {
 
 pub fn apply(m: &mut Model, fx: &mut Fx, owner: Owner, command: Command) {
     match command {
+        // Its own pane in the tab in front is where its input goes, wherever the person's keyboard is.
+        Command::Run(line) if panes::mind_target(m, owner).is_some() => {
+            let at = panes::mind_target(m, owner).unwrap_or(m.active);
+            surface::run_at(m, fx, line, at)
+        }
+        Command::SendInput(text) if panes::mind_target(m, owner).is_some() => {
+            let at = panes::mind_target(m, owner).unwrap_or(m.active);
+            surface::send_input_at(m, fx, text, at)
+        }
         Command::Run(_) | Command::SendInput(_) if m.tab().is_some_and(|t| t.outside && t.owner != Some(owner)) => refuse(m, fx, NOT_THE_SAME_MIND),
         Command::Run(_) | Command::SendInput(_) if m.tab().is_some() && !active_is_theirs(m, owner) => refuse(m, fx, NOT_YOURS),
         Command::Run(line) => surface::run(m, fx, line),

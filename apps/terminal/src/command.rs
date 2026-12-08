@@ -98,7 +98,8 @@ pub enum Why {
     /// (the end if none), and `focus` whether it takes the keyboard.
     Pane { group: u64, at: Option<usize>, focus: bool },
     /// A shell a saved layout asked for: the `pane`th of the `tab`th window tab.
-    Restore { tab: usize, pane: usize },
+    /// `group` is the window tab its earlier panes made, once there is one.
+    Restore { tab: usize, pane: usize, group: Option<u64> },
 }
 
 /// Which way a split is made. The layouts are the six of `layout.rs`, so this says where the new
@@ -170,6 +171,8 @@ pub enum Command {
     SpawnLost,
     /// A pane was being started for this window tab and the worker never answered.
     PaneLost(u64),
+    /// A shell of a saved layout was being started and the worker never answered.
+    RestoreLost { tab: usize, pane: usize, group: Option<u64> },
     Answered(Box<Reply>),
     AnswerLost,
     Probed { tab: u64, facts: Facts },

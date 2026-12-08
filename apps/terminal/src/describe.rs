@@ -18,8 +18,8 @@ use crate::{layout, view_panes};
 pub const KEYS: &[(&str, &str)] = &[
     ("Ctrl+Shift+T", "new tab"),
     ("Ctrl+Shift+W", "close the pane (the tab, if it is the only one)"),
-    ("Ctrl+Shift+D", "split right"),
-    ("Ctrl+Shift+E", "split down"),
+    ("Ctrl+Shift+D", "add a pane after this one (the six layouts decide where it lands)"),
+    ("Ctrl+Shift+E", "add a pane after this pane's row or column (the six layouts decide where it lands)"),
     ("Alt+Left/Right/Up/Down", "move to the pane in that direction"),
     ("Ctrl+Shift+Enter", "zoom the focused pane to the whole window, and back"),
     ("Ctrl+Shift+=", "make every pane the same size (larger text, with one pane)"),

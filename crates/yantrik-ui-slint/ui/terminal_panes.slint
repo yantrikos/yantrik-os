@@ -18,6 +18,8 @@ export struct PaneView {
     edge: int,
     label: string,
     match-row: int,
+    // What the pane was drawn from; the app redraws a pane only when this moves.
+    rev: int,
 }
 
 // One line between two panes: where (shares of the window) and which way it moves.

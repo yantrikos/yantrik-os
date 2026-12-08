@@ -84,8 +84,8 @@ pub struct Tab {
 pub enum Subject {
     /// One shell, by its id: a tab with no split, or one pane of a split.
     Tab(u64),
-    /// Every pane of a window tab after the first `keep` of them (0 closes the tab).
-    Panes(u64, usize),
+    /// The panes of this window tab that were checked (`Model::asked`), and no others.
+    Panes(u64),
     Window(WindowId),
     Quit,
 }
@@ -140,6 +140,12 @@ pub struct Model {
     /// The shells a saved layout asks for, started one after another, and how far along that is.
     pub plan: Vec<crate::saved::Planned>,
     pub planned: usize,
+    /// The panes a question about closing several is about: the ones that were checked, so a pane
+    /// added while the question is open is never closed unasked.
+    pub asked: Vec<u64>,
+    /// The pane each Mind last moved to (`focus_pane`) or opened. A Mind's own view of where it
+    /// works: it never moves the person's keyboard.
+    pub mind_focus: std::collections::HashMap<crate::owner::Owner, u64>,
     /// What the settings file holds, so a save is only made when something moved.
     pub kept: crate::saved::Saved,
 
@@ -193,6 +199,8 @@ impl Model {
             plan: Vec::new(),
             planned: 0,
             kept: crate::saved::Saved::default(),
+            asked: Vec::new(),
+            mind_focus: std::collections::HashMap::new(),
             query: String::new(),
             matches: Vec::new(),
             match_index: 0,
@@ -219,6 +227,12 @@ impl Model {
     pub fn restore(&mut self, saved: crate::saved::Saved) {
         self.plan = saved.plan();
         self.kept = saved;
+    }
+
+    /// Shells a saved layout still has to start, beyond the one on its way: they count toward the
+    /// limit from the first, so nothing opened meanwhile can take their places.
+    pub fn reserved(&self) -> usize {
+        self.plan.len().saturating_sub(self.planned + 1)
     }
 
     pub fn tab(&self) -> Option<&Tab> {

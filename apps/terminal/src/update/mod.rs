@@ -85,6 +85,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         Command::SetLayout { tab, panes: n } => panes::set_layout(m, fx, tab, n, None),
         Command::SplitPane(how) => panes::split(m, fx, how, None),
         Command::FocusPane(i) => panes::focus_at(m, fx, i, None),
+        Command::RestoreLost { tab, pane, group } => {
+            tabs::spawn_lost(m, fx);
+            panes::restore_next(m, fx, tab, pane, group);
+        }
         Command::PaneLost(group) => {
             panes::pane_lost(m, group);
             tabs::spawn_lost(m, fx);
