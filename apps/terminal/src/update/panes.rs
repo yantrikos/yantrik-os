@@ -252,6 +252,7 @@ pub fn changed(m: &mut Model, fx: &mut Fx) {
     m.shown.clear();
     fx.changed(PART_PANES);
     frame::catch_up(m, fx);
+    keep(m, fx);
 }
 
 /// Where a shell that has just started goes: the window tab it was started for, or a tab of its
@@ -339,7 +340,8 @@ pub fn restore_next(m: &mut Model, fx: &mut Fx, tab: usize, pane: usize) {
 
 /// The settings file holds what the window holds, if that differs.
 pub fn keep(m: &mut Model, fx: &mut Fx) {
-    if m.for_mind {
+    // While a saved layout is still being started, the window holds only part of it.
+    if m.for_mind || m.planned < m.plan.len() {
         return;
     }
     let now = Saved::of(m);

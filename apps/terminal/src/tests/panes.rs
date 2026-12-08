@@ -1,0 +1,500 @@
+//! Panes (#1563): layouts, focus, zoom, sizes, "Type in all panes", a Mind's panes, the 32-session
+//! limit and the layout coming back. Every pane is a real shell on its own PTY.
+
+use serde_json::json;
+use slint::Model as _;
+use yantrik_app::{App, Paths};
+use yantrik_testing::TestApp;
+
+use super::{environment, folder, open, Fixture, PROMPT};
+use crate::command::{Command, Do};
+use crate::keys::{self, Pressed, Stroke};
+use crate::layout::{Way, MAX_PANES};
+use crate::model::MAX_TABS;
+use crate::update::panes::{AT_MOST, MIND_CLOSES_NONE, NOT_YOUR_PANE, SESSIONS_FULL};
+use crate::Terminal;
+
+impl Fixture {
+    fn panes(&self) -> usize {
+        self.app.model(|m| m.pane_count())
+    }
+
+    /// Each pane's screen, in pane order.
+    fn screens(&self) -> Vec<String> {
+        self.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.snapshot().text).collect()).unwrap_or_default())
+    }
+
+    fn focus(&self) -> usize {
+        self.app.model(|m| m.active_group().map_or(0, |g| g.focus_index()))
+    }
+
+    /// `n` panes in the tab in front, each at a prompt.
+    fn layout(&self, n: usize) {
+        self.act("set_layout", json!({ "panes": n })).unwrap();
+        self.until(&format!("{n} panes at a prompt"), |f| f.panes() == n && f.screens().iter().all(|s| s.contains(PROMPT)));
+    }
+
+    fn do_(&self, d: Do) {
+        self.app.run(Command::Do(d));
+        self.quiet();
+    }
+
+    fn go_to(&self, pane: usize) {
+        self.app.run(Command::FocusAt(pane as i32));
+        self.quiet();
+        assert_eq!(self.focus(), pane);
+    }
+
+    fn pids_of_panes(&self) -> Vec<u32> {
+        self.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.pid()).collect()).unwrap_or_default())
+    }
+
+    /// The panes as the window was told to draw them: (x, y, w, h, edge).
+    fn drawn(&self) -> Vec<(f32, f32, f32, f32, i32)> {
+        self.app.ui(|ui| ui.get_panes().iter().map(|p| (p.x, p.y, p.w, p.h, p.edge)).collect())
+    }
+}
+
+#[test]
+fn each_layout_opens_that_many_shells_each_with_a_prompt() {
+    let f = open();
+    assert_eq!(f.panes(), 1);
+    for n in [2, 3, 4, 5, 6, 1, 4] {
+        f.layout(n);
+        assert_eq!(f.drawn().len(), n, "the window draws {n} panes");
+        assert_eq!(f.app.ui(|ui| ui.get_layout_count()), n as i32);
+        assert_eq!(f.tabs(), n, "every pane is a session");
+        assert_eq!(f.state()["tabs"], json!(1), "and still one tab of the window");
+        assert_eq!(f.state()["sessions"], json!(n));
+    }
+}
+
+#[test]
+fn the_layout_buttons_are_the_pickers_ids() {
+    let f = open();
+    f.app.ui(|ui| ui.invoke_action("layout-4".into()));
+    f.until("four panes", |f| f.panes() == 4 && f.screens().iter().all(|s| s.contains(PROMPT)));
+    assert_eq!(crate::command::Do::of("layout-6"), Some(Do::Layout(6)));
+    assert_eq!(crate::command::Do::of("layout-7"), None);
+    assert_eq!(crate::command::Do::of("layout-0"), None);
+}
+
+#[test]
+fn more_panes_keeps_the_existing_ones_and_opens_fresh_shells_in_the_current_folder() {
+    let f = open();
+    let dir = folder(&f.paths, "grow here");
+    f.act("open_directory", json!({ "directory": dir.display().to_string() })).unwrap();
+    f.layout(2);
+    let before = f.pids_of_panes();
+    f.layout(4);
+    let after = f.pids_of_panes();
+    assert_eq!(&after[..2], &before[..], "the first two are the same shells");
+    let dirs = f.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.facts.cwd.clone()).collect::<Vec<_>>()).unwrap());
+    assert!(dirs.iter().all(|d| *d == dir), "every new shell opened in {dir:?}, got {dirs:?}");
+}
+
+#[test]
+fn the_layout_that_is_already_there_changes_nothing() {
+    let f = open();
+    f.layout(3);
+    let pids = f.pids_of_panes();
+    f.act("set_layout", json!({ "panes": 3 })).unwrap();
+    assert_eq!(f.pids_of_panes(), pids);
+    for bad in [0, 7] {
+        let why = f.act("set_layout", json!({ "panes": bad })).unwrap_err();
+        assert!(why.contains("1 to 6"), "{why}");
+    }
+    assert_eq!(f.act("set_layout", json!({ "panes": 2, "tab": 5 })).unwrap_err(), "There is no tab 5: the tabs are numbered from 0 to 0.");
+}
+
+#[test]
+fn fewer_panes_asks_first_when_a_closed_one_has_a_job_running() {
+    let f = open();
+    f.layout(3);
+    f.go_to(2);
+    f.start_job("sleep 30");
+    f.go_to(0);
+    f.app.run(Command::Do(Do::Layout(2)));
+    f.until("the question", |f| f.app.model(|m| m.asking()));
+    assert_eq!(f.panes(), 3, "nothing closed yet");
+    assert_eq!(f.app.ui(|ui| ui.get_close_heading().to_string()), "Close these panes?");
+    assert!(f.app.ui(|ui| ui.get_close_said().to_string()).contains("one pane"));
+    f.do_(Do::CancelClose);
+    assert_eq!(f.panes(), 3, "kept");
+    f.app.run(Command::Do(Do::Layout(2)));
+    f.until("the question again", |f| f.app.model(|m| m.asking()));
+    f.do_(Do::ConfirmClose);
+    f.until("two panes", |f| f.panes() == 2);
+    // A pane with nothing running goes without a question.
+    f.app.run(Command::Do(Do::Layout(1)));
+    f.until("one pane", |f| f.panes() == 1);
+    assert!(!f.app.model(|m| m.asking()));
+}
+
+#[test]
+fn closing_a_pane_closes_the_tab_when_it_is_the_last_one() {
+    let f = open();
+    f.layout(2);
+    f.go_to(1);
+    f.do_(Do::ClosePane);
+    f.until("one pane", |f| f.panes() == 1);
+    assert_eq!(f.focus(), 0);
+    f.do_(Do::ClosePane);
+    f.until("no tab", |f| f.tabs() == 0);
+    assert_eq!(f.state()["tabs"], json!(0));
+}
+
+#[test]
+fn closing_a_tab_with_panes_asks_once_for_all_of_them() {
+    let f = open();
+    f.layout(3);
+    f.go_to(1);
+    f.start_job("sleep 30");
+    f.app.run(Command::CloseTab(0));
+    f.until("the question", |f| f.app.model(|m| m.asking()));
+    f.do_(Do::ConfirmClose);
+    f.until("no tab", |f| f.tabs() == 0);
+}
+
+#[test]
+fn focus_moves_by_direction_and_stops_at_the_edge() {
+    let f = open();
+    f.layout(4);
+    assert_eq!(f.focus(), 0);
+    f.do_(Do::Focus(Way::Right));
+    assert_eq!(f.focus(), 1);
+    f.do_(Do::Focus(Way::Down));
+    assert_eq!(f.focus(), 3);
+    f.do_(Do::Focus(Way::Left));
+    assert_eq!(f.focus(), 2);
+    f.do_(Do::Focus(Way::Left));
+    assert_eq!(f.focus(), 2, "nothing further left");
+    f.do_(Do::Focus(Way::Up));
+    assert_eq!(f.focus(), 0);
+    // The shell the keyboard is in is the focused pane's, so what is typed goes there.
+    f.type_until("echo ONLY_HERE\r", "ONLY_HERE");
+    let screens = f.screens();
+    assert!(screens[0].contains("ONLY_HERE") && screens[1..].iter().all(|s| !s.contains("ONLY_HERE")));
+}
+
+#[test]
+fn a_click_and_focus_pane_move_the_keyboard_and_the_edge_follows() {
+    let f = open();
+    f.layout(3);
+    assert!(f.drawn().iter().enumerate().all(|(i, p)| p.4 == i32::from(i == 0)), "the accent edge is on the focused pane only");
+    f.app.ui(|ui| ui.invoke_pane_clicked(2));
+    f.quiet();
+    assert_eq!(f.focus(), 2);
+    assert!(f.drawn().iter().enumerate().all(|(i, p)| p.4 == i32::from(i == 2)));
+    f.act("focus_pane", json!({ "pane": 1 })).unwrap();
+    assert_eq!(f.focus(), 1);
+    assert!(f.act("focus_pane", json!({ "pane": 9 })).unwrap_err().contains("panes 0 to 2"));
+}
+
+#[test]
+fn the_keys_are_the_ones_the_help_lists() {
+    use slint::platform::Key;
+    use slint::private_unstable_api::re_exports::KeyEvent;
+    let key = |text: slint::SharedString, ctrl: bool, shift: bool, alt: bool| {
+        let mut e = KeyEvent::default();
+        e.text = text.into();
+        e.modifiers.control = ctrl;
+        e.modifiers.shift = shift;
+        e.modifiers.alt = alt;
+        e
+    };
+    let window = |panes| keys::Window { asking: false, finding: false, application: false, rows: 24, has_shell: true, panes };
+    let stroke = |e: &KeyEvent, panes| keys::shortcut(e, &window(panes));
+    let do_ = |d| Some(Pressed::Command(Stroke::Do(d)));
+    assert_eq!(stroke(&key("d".into(), true, true, false), 1), do_(Do::SplitRight));
+    assert_eq!(stroke(&key("e".into(), true, true, false), 1), do_(Do::SplitDown));
+    assert_eq!(stroke(&key("w".into(), true, true, false), 2), do_(Do::Close));
+    assert_eq!(stroke(&key(Key::Return.into(), true, true, false), 2), do_(Do::ZoomPane));
+    assert_eq!(stroke(&key("+".into(), true, true, false), 3), do_(Do::Equalize));
+    assert_eq!(stroke(&key("=".into(), true, true, false), 3), do_(Do::Equalize));
+    assert_eq!(stroke(&key("+".into(), true, true, false), 1), do_(Do::ZoomIn), "larger text, with one pane, as it was");
+    for (k, way) in [(Key::LeftArrow, Way::Left), (Key::RightArrow, Way::Right), (Key::UpArrow, Way::Up), (Key::DownArrow, Way::Down)] {
+        let e = key(k.into(), false, false, true);
+        assert_eq!(stroke(&e, 4), do_(Do::Focus(way)));
+        assert_eq!(stroke(&e, 1), None, "with one pane Alt and an arrow go to the shell as they did");
+    }
+}
+
+#[test]
+fn zoom_fills_the_window_with_the_focused_pane_and_back() {
+    let f = open();
+    f.do_(Do::ZoomPane);
+    assert!(f.notice().contains("one pane"), "nothing to zoom in a tab of one");
+    assert!(!f.app.model(|m| m.active_group().unwrap().zoomed));
+    f.layout(4);
+    f.go_to(3);
+    f.do_(Do::ZoomPane);
+    let drawn = f.drawn();
+    assert_eq!(drawn[3], (0.0, 0.0, 1.0, 1.0, 1), "the focused pane is the whole window");
+    assert!(drawn[..3].iter().all(|p| p.2 == 0.0 || p.3 == 0.0), "the others wait behind it");
+    assert_eq!(f.app.ui(|ui| ui.get_dividers().row_count()), 0, "no dividers while zoomed");
+    assert!(f.app.ui(|ui| ui.get_zoomed()));
+    // Moving focus keeps the zoom with it.
+    f.do_(Do::Focus(Way::Left));
+    assert_eq!(f.focus(), 2);
+    f.do_(Do::ZoomPane);
+    let drawn = f.drawn();
+    assert_eq!((drawn[0].2, drawn[0].3), (0.5, 0.5), "back to the layout");
+    assert_eq!(f.app.ui(|ui| ui.get_dividers().row_count()), 3);
+}
+
+#[test]
+fn dividers_resize_and_equal_sizes_restore() {
+    let f = open();
+    f.layout(2);
+    f.app.run(Command::Divider(0, 0.2));
+    f.quiet();
+    let drawn = f.drawn();
+    assert!((drawn[0].2 - 0.7).abs() < 1e-4 && (drawn[1].2 - 0.3).abs() < 1e-4, "{drawn:?}");
+    assert!((drawn[1].0 - 0.7).abs() < 1e-4);
+    f.app.run(Command::Divider(0, 9.0));
+    f.quiet();
+    assert!(f.drawn()[1].2 >= 0.12 - 1e-4, "a pane never goes below its least share");
+    f.app.run(Command::Divider(7, 0.1));
+    f.quiet();
+    f.do_(Do::Equalize);
+    let drawn = f.drawn();
+    assert_eq!((drawn[0].2, drawn[1].2), (0.5, 0.5));
+}
+
+#[test]
+fn every_pane_is_told_how_much_room_it_has() {
+    let f = open();
+    f.layout(2);
+    f.app.run(Command::Canvas { width: 1000.0, height: 600.0, cell_width: 8.0, cell_height: 20.0 });
+    f.quiet();
+    let sizes: Vec<_> = f.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.geometry().1).collect::<Vec<_>>()).unwrap());
+    assert_eq!(sizes, vec![(29, 60), (29, 60)]);
+    f.app.run(Command::Divider(0, 0.2));
+    f.quiet();
+    let sizes: Vec<_> = f.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.geometry().1).collect::<Vec<_>>()).unwrap());
+    assert_eq!(sizes, vec![(29, 85), (29, 35)]);
+}
+
+#[test]
+fn find_acts_on_the_focused_pane() {
+    let f = open();
+    f.layout(2);
+    f.go_to(1);
+    f.type_until("echo NEEDLE_IN_ONE\r", "NEEDLE_IN_ONE");
+    f.app.run(Command::Search("NEEDLE_IN_ONE".into()));
+    f.quiet();
+    assert!(f.app.model(|m| !m.matches.is_empty()), "found in the focused pane");
+    f.go_to(0);
+    assert!(f.app.model(|m| m.matches.is_empty() && m.query.is_empty()), "what belonged to the other pane is dropped");
+    f.app.run(Command::Search("NEEDLE_IN_ONE".into()));
+    f.quiet();
+    assert!(f.app.model(|m| m.matches.is_empty()), "the other pane does not have it");
+}
+
+#[test]
+fn typing_in_all_panes_reaches_every_pane_of_the_persons_and_shows_it() {
+    let f = open();
+    f.do_(Do::Broadcast);
+    assert!(f.notice().contains("two or more panes"), "needs panes to type into");
+    f.layout(4);
+    f.do_(Do::Broadcast);
+    assert!(f.app.ui(|ui| ui.get_broadcast_on()));
+    assert_eq!(f.app.ui(|ui| ui.get_broadcast_count()), 4, "\"Typing into 4 panes\"");
+    assert!(f.drawn().iter().all(|p| p.4 == 2), "every pane has an Ember frame");
+    f.app.run(Command::Input(b"echo ALL_SAW_IT\r".to_vec()));
+    f.until("every pane shows it", |f| f.screens().iter().all(|s| s.matches("ALL_SAW_IT").count() >= 2));
+    f.app.run(Command::Paste("echo PASTED_TO_ALL\r".into()));
+    f.until("pasted everywhere", |f| f.screens().iter().all(|s| s.contains("PASTED_TO_ALL")));
+    f.do_(Do::Broadcast);
+    assert!(!f.app.ui(|ui| ui.get_broadcast_on()));
+    assert!(f.drawn().iter().enumerate().all(|(i, p)| p.4 == i32::from(i == 0)));
+    f.app.run(Command::Input(b"echo JUST_ONE\r".to_vec()));
+    f.until("the focused pane shows it", |f| f.screens()[0].contains("JUST_ONE"));
+    f.quiet();
+    assert!(f.screens()[1..].iter().all(|s| !s.contains("JUST_ONE")), "and the others do not");
+}
+
+#[test]
+fn typing_in_all_panes_ends_when_there_are_not_two_panes_left() {
+    let f = open();
+    f.layout(2);
+    f.do_(Do::Broadcast);
+    assert!(f.app.ui(|ui| ui.get_broadcast_on()));
+    f.app.run(Command::Do(Do::Layout(1)));
+    f.until("one pane", |f| f.panes() == 1);
+    assert!(!f.app.ui(|ui| ui.get_broadcast_on()));
+    assert!(!f.app.model(|m| m.active_group().unwrap().broadcast));
+}
+
+#[test]
+fn a_minds_pane_is_its_own_and_never_gets_what_the_person_types_to_all() {
+    let f = open();
+    f.layout(2);
+    f.agent("split_pane", json!({ "direction": "right" })).unwrap();
+    f.until("three panes", |f| f.panes() == 3);
+    f.quiet();
+    let (mind, outside) = f.app.model(|m| {
+        let g = m.active_group().unwrap();
+        let t = m.tab_by_id(g.focus).unwrap();
+        (t.owner.is_some(), t.outside)
+    });
+    assert!(mind && outside, "the new pane is the Mind's, in the outside view, and has the keyboard");
+    let drawn = f.drawn();
+    assert_eq!(drawn.iter().filter(|p| p.4 == 3).count(), 1, "one pane with the gold edge");
+    let label = f.app.ui(|ui| ui.get_panes().iter().find(|p| p.edge == 3).map(|p| p.label.to_string()).unwrap());
+    assert!(label.starts_with("Mind "), "it carries the Mind's name: {label}");
+    assert_eq!(f.state()["layouts"][0]["panes_detail"][1]["owner"], json!(label));
+    assert_eq!(f.state()["layouts"][0]["panes_detail"][0]["owner"], json!("person"));
+    // The Mind types into its own pane, and only there.
+    assert!(f.agent("run", json!({ "command": "echo MINDS_OWN" })).unwrap()["output"].as_str().unwrap().contains("MINDS_OWN"));
+    // It cannot go to the person's panes, or turn the toggle on.
+    assert_eq!(f.agent("focus_pane", json!({ "pane": 0 })).unwrap_err(), NOT_YOUR_PANE);
+    f.app.run(Command::FromMind(1, Box::new(Command::Do(Do::Broadcast))));
+    f.quiet();
+    assert!(!f.app.model(|m| m.active_group().unwrap().broadcast), "a Mind cannot turn on typing in all panes");
+    assert!(f.notice().contains("not something a Mind asks"), "{}", f.notice());
+    // The person turns it on from a pane of theirs: two panes take it, the Mind's does not.
+    f.go_to(0);
+    f.do_(Do::Broadcast);
+    assert_eq!(f.app.ui(|ui| ui.get_broadcast_count()), 2);
+    let edges: Vec<_> = f.drawn().iter().map(|p| p.4).collect();
+    assert_eq!(edges, vec![2, 3, 2], "Ember on the person's panes, gold on the Mind's");
+    f.app.run(Command::Input(b"echo TO_THE_PERSONS\r".to_vec()));
+    f.until("both of the person's show it", |f| [0, 2].iter().all(|&i| f.screens()[i].contains("TO_THE_PERSONS")));
+    f.quiet();
+    assert!(!f.screens()[1].contains("TO_THE_PERSONS"), "the Mind's pane never receives it");
+    // The person typing while in the Mind's pane goes to that pane alone.
+    f.go_to(1);
+    f.app.run(Command::Input(b"echo ONLY_MINDS\r".to_vec()));
+    f.until("the Mind's pane has it", |f| f.screens()[1].contains("ONLY_MINDS"));
+    f.quiet();
+    assert!(f.screens().iter().enumerate().all(|(i, s)| i == 1 || !s.contains("ONLY_MINDS")));
+    // And the Mind never closes a pane through set_layout.
+    assert_eq!(f.agent("set_layout", json!({ "panes": 1 })).unwrap_err(), MIND_CLOSES_NONE);
+    assert_eq!(f.panes(), 3);
+}
+
+#[test]
+fn a_mind_cannot_hand_input_to_the_persons_pane_by_asking_for_a_layout() {
+    let f = open();
+    f.agent("set_layout", json!({ "panes": 3 })).unwrap();
+    f.until("three panes", |f| f.panes() == 3);
+    let owners: Vec<_> = f.app.model(|m| m.panes_of(m.active_group().unwrap()).map(|t| t.owner.is_some()).collect());
+    assert_eq!(owners, vec![false, true, true], "the person's pane stays theirs; the new ones are the Mind's");
+    assert_eq!(f.focus(), 0, "growing does not take the keyboard");
+    assert_eq!(f.agent("run", json!({ "command": "echo NO" })).unwrap_err(), crate::update::NOT_YOURS);
+    f.agent("focus_pane", json!({ "pane": 2 })).unwrap();
+    assert_eq!(f.focus(), 2);
+}
+
+#[test]
+fn a_tab_holds_six_panes_and_the_thirty_two_session_limit_counts_panes() {
+    let f = open();
+    f.layout(MAX_PANES);
+    assert_eq!(f.act("split_pane", json!({ "direction": "right" })).unwrap_err(), AT_MOST);
+    f.layout(1);
+    f.open_tabs(MAX_TABS - 2);
+    assert_eq!(f.tabs(), MAX_TABS - 1);
+    // One session is left: one split fits, a layout of three needs two.
+    let pids = f.pids();
+    assert_eq!(f.act("set_layout", json!({ "panes": 3 })).unwrap_err(), SESSIONS_FULL);
+    assert_eq!(f.pids(), pids, "refused whole: no shell was started");
+    f.act("split_pane", json!({ "direction": "down" })).unwrap();
+    f.until("32 sessions", |f| f.tabs() == MAX_TABS);
+    assert_eq!(f.act("split_pane", json!({ "direction": "right" })).unwrap_err(), SESSIONS_FULL);
+    assert_eq!(f.act("set_layout", json!({ "panes": 4 })).unwrap_err(), SESSIONS_FULL);
+    assert_eq!(f.notice(), SESSIONS_FULL, "and the window says so");
+    assert!(SESSIONS_FULL.contains("32 sessions"), "the sentence names the limit");
+    f.act("new_tab", json!({})).unwrap_err();
+}
+
+#[test]
+fn the_layout_and_folders_come_back_and_nothing_else() {
+    environment();
+    let paths = Paths::temporary(Terminal::ID);
+    let (one, two) = (folder(&paths, "alpha"), folder(&paths, "beta"));
+    let sizes;
+    {
+        let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
+        f.until("the first shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
+        f.layout(3);
+        for (pane, dir) in [(1, &one), (2, &two)] {
+            f.go_to(pane);
+            f.act("run", json!({ "command": format!("cd '{}' && echo SCROLLBACK_{pane}", dir.display()) })).unwrap();
+        }
+        f.until("the folders seen", |f| f.app.model(|m| m.panes_of(m.active_group().unwrap()).skip(1).map(|t| t.facts.cwd.clone()).collect::<Vec<_>>()) == vec![one.clone(), two.clone()]);
+        f.app.run(Command::Divider(0, 0.1));
+        f.go_to(1);
+        f.quiet();
+        sizes = f.app.model(|m| m.active_group().unwrap().sizes.clone());
+        f.app.run_writes();
+        assert!(f.app.committed_settings().tabs.len() == 1, "kept: {:?}", f.app.committed_settings());
+        f.app.run(Command::QuitRequested);
+        f.until("the quit settled", |f| f.app.exit_reason().is_some() || f.app.model(|m| m.asking() || m.leaving()));
+        if f.app.model(|m| m.asking()) {
+            f.do_(Do::ConfirmClose);
+        }
+        f.app.run_writes();
+    }
+    let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths };
+    f.until("the layout back", |f| f.panes() == 3 && f.screens().iter().all(|s| s.contains(PROMPT)));
+    let dirs = f.app.model(|m| m.panes_of(m.active_group().unwrap()).map(|t| t.facts.cwd.clone()).collect::<Vec<_>>());
+    assert_eq!(dirs[1], one);
+    assert_eq!(dirs[2], two);
+    assert_eq!(f.app.model(|m| m.active_group().unwrap().sizes.clone()), sizes, "the sizes");
+    assert_eq!(f.focus(), 1, "and the pane that had the keyboard");
+    assert!(f.screens().iter().all(|s| !s.contains("SCROLLBACK")), "no scrollback comes back");
+    assert_eq!(f.state()["tabs"], json!(1));
+}
+
+#[test]
+fn a_window_of_single_tabs_keeps_nothing() {
+    let f = open();
+    f.open_tabs(2);
+    f.app.run_writes();
+    assert_eq!(f.app.committed_settings(), crate::saved::Saved::default());
+    f.layout(2);
+    f.app.run_writes();
+    assert_eq!(f.app.committed_settings().tabs.len(), 3, "once any tab is split the whole window is kept");
+    f.app.run(Command::Do(Do::Layout(1)));
+    f.until("one pane", |f| f.panes() == 1);
+    f.app.run_writes();
+    assert_eq!(f.app.committed_settings(), crate::saved::Saved::default(), "split no more, kept no more");
+}
+
+#[test]
+fn a_saved_file_is_not_trusted() {
+    use crate::layout::Sizes;
+    use crate::saved::{Saved, SavedTab};
+    let tab = |n: usize| SavedTab { folders: vec!["/".into(); n], sizes: Sizes::default(), focus: 99 };
+    let s = Saved { tabs: vec![tab(0), tab(9), tab(2)], active: 40 }.sane();
+    assert_eq!(s.tabs.len(), 2, "a tab with no folders goes");
+    assert_eq!(s.tabs[0].folders.len(), MAX_PANES, "six panes at most");
+    assert_eq!(s.tabs[0].sizes, Sizes::equal(6), "sizes that do not fit are made equal");
+    assert_eq!(s.tabs[0].focus, 5);
+    assert_eq!(s.active, 1);
+    let many = Saved { tabs: (0..20).map(|_| tab(6)).collect(), active: 0 }.sane();
+    assert!(many.plan().len() <= MAX_TABS, "never more shells than the limit");
+}
+
+#[test]
+fn a_folder_that_has_gone_does_not_lose_the_layout() {
+    environment();
+    let paths = Paths::temporary(Terminal::ID);
+    let gone = folder(&paths, "soon gone");
+    {
+        let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
+        f.until("a shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
+        f.layout(2);
+        f.go_to(1);
+        f.act("run", json!({ "command": format!("cd '{}'", gone.display()) })).unwrap();
+        let want = gone.clone();
+        f.until("seen", move |f| f.app.model({ let want = want.clone(); move |m| m.tab().unwrap().facts.cwd == want }));
+        f.quiet();
+        f.app.run_writes();
+    }
+    std::fs::remove_dir_all(&gone).unwrap();
+    let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths };
+    f.until("both panes", |f| f.panes() == 2 && f.screens().iter().all(|s| s.contains(PROMPT)));
+}

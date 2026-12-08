@@ -133,6 +133,7 @@ pub fn probed(m: &mut Model, fx: &mut Fx, id: u64, facts: Facts) {
     if moved {
         fx.changed(PART_SCREEN);
         catch_up(m, fx);
+        super::panes::keep(m, fx);
     }
     if again {
         arm(m, fx);
