@@ -15,11 +15,12 @@ use yantrik_app::for_mind::HIDDEN;
 
 use crate::command::{Command, Do};
 use crate::keys::{self, Pressed};
+use crate::view_panes;
 use crate::model::{
-    title_of, Model, PART_DIALOG, PART_EXPLAIN, PART_FIND, PART_FOCUS, PART_FONT, PART_NOTICE, PART_RAISE,
-    PART_SCREEN, PART_TABS,
+    Model, PART_DIALOG, PART_EXPLAIN, PART_FIND, PART_FOCUS, PART_FONT, PART_NOTICE, PART_RAISE,
+    PART_PANES, PART_SCREEN, PART_TABS,
 };
-use crate::{SessionTab, Terminal, TerminalApp, TerminalRun};
+use crate::{SessionTab, Terminal, TerminalApp};
 
 pub fn wire(cx: &Cx<Terminal>) {
     // The shells wake the app through the hub: it needs the core's door, which exists now.
@@ -34,6 +35,13 @@ pub fn wire(cx: &Cx<Terminal>) {
     ui.on_select_tab(cx.cmd1(Command::SelectTab));
     ui.on_close_tab(cx.cmd1(Command::CloseTab));
     ui.on_resized(cx.cmd2(Command::Resized));
+    let measured = cx.clone();
+    ui.on_canvas_measured(move |width, height, cell_width, cell_height| {
+        measured.run(Command::Canvas { width, height, cell_width, cell_height })
+    });
+    ui.on_pane_clicked(cx.cmd1(Command::FocusAt));
+    ui.on_pane_scrolled(cx.cmd2(Command::ScrollPane));
+    ui.on_divider_dropped(cx.cmd2(Command::Divider));
     ui.on_scroll(cx.cmd1(Command::Scroll));
     ui.on_search(cx.cmd1(|q: SharedString| Command::Search(q.to_string())));
     ui.on_paste_text(cx.cmd1(|t: SharedString| Command::Paste(t.to_string())));
@@ -53,6 +61,7 @@ fn key(cx: &Cx<Terminal>, event: &KeyEvent, typed: bool) -> EventResult {
         application: m.session().is_some_and(|s| s.application_cursor()),
         rows: m.rows,
         has_shell: m.session().is_some(),
+        panes: m.pane_count(),
     });
     let pressed = if typed { keys::pressed(event, &window) } else { keys::shortcut(event, &window).unwrap_or(Pressed::Ignored) };
     match pressed {
@@ -72,10 +81,12 @@ pub fn render(ui: &TerminalApp, m: &Model, changed: &Changed) {
     if changed.has(PART_SCREEN) {
         screen(ui, m);
     }
+    if changed.has(PART_SCREEN) || changed.has(PART_PANES) {
+        view_panes::draw(ui, m);
+    }
     if changed.has(PART_FIND) {
         ui.set_match_count(m.matches.len() as i32);
         ui.set_match_index(if m.matches.is_empty() { 0 } else { m.match_index as i32 + 1 });
-        ui.set_match_row(m.match_row);
         // The query is set only where it differs, so the caret stays where it is.
         if ui.get_query().as_str() != m.query {
             ui.set_query(m.query.as_str().into());
@@ -110,13 +121,12 @@ pub fn render(ui: &TerminalApp, m: &Model, changed: &Changed) {
 
 fn tabs(ui: &TerminalApp, m: &Model) {
     let rows: Vec<SessionTab> = m
-        .tabs
+        .groups
         .iter()
-        .enumerate()
-        .map(|(i, t)| SessionTab {
-            title: if m.for_mind { HIDDEN.into() } else { title_of(&t.facts.cwd).into() },
-            active: i == m.active,
-            alive: t.session.alive(),
+        .map(|g| SessionTab {
+            title: view_panes::tab_title(m, g).into(),
+            active: m.active_group().is_some_and(|a| a.id == g.id),
+            alive: view_panes::tab_alive(m, g),
         })
         .collect();
     ui.set_tabs(ModelRc::new(VecModel::from(rows)));
@@ -125,18 +135,14 @@ fn tabs(ui: &TerminalApp, m: &Model) {
 /// The active shell's screen, its cursor and the status line under it.
 fn screen(ui: &TerminalApp, m: &Model) {
     let Some(tab) = m.tab() else {
-        ui.set_runs(ModelRc::default());
         ui.set_screen_text("".into());
         ui.set_alive(false);
         ui.set_status(if m.spawning > 0 { "Starting shell\u{2026}" } else { "No sessions" }.into());
-        ui.set_cursor_visible(false);
         ui.set_directory("".into());
         return;
     };
     if m.for_mind {
-        ui.set_runs(ModelRc::default());
         ui.set_screen_text(HIDDEN.into());
-        ui.set_cursor_visible(false);
         ui.set_alive(tab.session.alive());
         ui.set_status(HIDDEN.into());
         ui.set_directory(HIDDEN.into());
@@ -145,9 +151,6 @@ fn screen(ui: &TerminalApp, m: &Model) {
     let snap = tab.session.snapshot();
     ui.set_directory(tab.facts.cwd.to_string_lossy().into_owned().into());
     ui.set_screen_text(snap.text.into());
-    ui.set_cursor_row(snap.cursor.0.into());
-    ui.set_cursor_col(snap.cursor.1.into());
-    ui.set_cursor_visible(snap.cursor_visible);
     ui.set_alive(snap.alive);
     ui.set_scrollback(snap.scrollback as i32);
     ui.set_status(
@@ -164,20 +167,4 @@ fn screen(ui: &TerminalApp, m: &Model) {
         }
         .into(),
     );
-    let rgb = |(r, g, b)| slint::Color::from_rgb_u8(r, g, b);
-    ui.set_runs(ModelRc::new(VecModel::from(
-        snap.runs
-            .into_iter()
-            .map(|r| TerminalRun {
-                text: r.text.into(),
-                row: r.row.into(),
-                col: r.col.into(),
-                columns: r.width.into(),
-                fg: rgb(r.fg),
-                bg: rgb(r.bg),
-                bold: r.bold,
-                underline: r.underline,
-            })
-            .collect::<Vec<_>>(),
-    )));
 }

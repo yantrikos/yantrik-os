@@ -272,6 +272,18 @@ pub fn search_emails(conn: &Connection, account_id: i64, query: &str, limit: usi
 /// this is a webinar, and the rest add rows, not meaning.
 pub const MAX_PARTICIPANTS: usize = 12;
 
+/// The people who wrote to the person since `since_ts`: (name, address, when last), newest first, at most
+/// `limit`. What the people table (`yantrik_brain::people`) learns the correspondents from.
+pub fn correspondents_since(conn: &Connection, since_ts: f64, limit: usize) -> Vec<(String, String, f64)> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT COALESCE(MAX(from_name), ''), lower(from_addr), MAX(date_ts) FROM emails \
+         WHERE date_ts >= ?1 AND from_addr != '' AND lower(from_addr) NOT IN (SELECT lower(email) FROM email_accounts) GROUP BY lower(from_addr) ORDER BY MAX(date_ts) DESC LIMIT ?2",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map(rusqlite::params![since_ts, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+}
+
 /// The address of the account with this id in the cache.
 pub fn account_address(conn: &Connection, account_id: i64) -> Option<String> {
     conn.query_row("SELECT email FROM email_accounts WHERE id = ?1", rusqlite::params![account_id], |row| row.get(0)).ok()
@@ -437,4 +449,24 @@ pub fn count_unread(conn: &Connection, account_id: i64, folder: &str) -> i64 {
         rusqlite::params![account_id, folder],
         |row| row.get(0),
     ).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod correspondents_tests {
+    use super::*;
+
+    #[test]
+    fn correspondents_are_the_people_who_wrote_newest_first_and_never_the_person() {
+        let c = Connection::open_in_memory().unwrap();
+        init_tables(&c);
+        let me = ensure_account(&c, "Me", "me@example.test", "imap");
+        upsert_email(&c, me, 1, "INBOX", "Priya@Example.test", "Priya Rao", "me@example.test", "a", 100.0, "", true, "m1", "");
+        upsert_email(&c, me, 2, "INBOX", "priya@example.test", "Priya Rao", "me@example.test", "b", 300.0, "", true, "m2", "");
+        upsert_email(&c, me, 3, "INBOX", "anil@example.test", "", "me@example.test", "c", 200.0, "", true, "m3", "");
+        upsert_email(&c, me, 4, "Sent", "me@example.test", "Me", "anil@example.test", "d", 400.0, "", true, "m4", "");
+        upsert_email(&c, me, 5, "INBOX", "old@example.test", "Old", "me@example.test", "e", 10.0, "", true, "m5", "");
+        let got = correspondents_since(&c, 50.0, 10);
+        assert_eq!(got, vec![("Priya Rao".into(), "priya@example.test".into(), 300.0), ("".into(), "anil@example.test".into(), 200.0)]);
+        assert_eq!(correspondents_since(&c, 50.0, 1).len(), 1);
+    }
 }

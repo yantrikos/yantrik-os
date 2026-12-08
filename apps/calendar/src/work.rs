@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::NaiveDate;
-use yantrik_ipc_contracts::calendar::{
+use yantrik_ipc_contracts::calendar::{Attendee, AttendeeStatus, 
     CalendarEvent, CalendarRevision, CreateEventParams, UpdateEventParams, MAX_REMINDER_MINUTES,
 };
 
@@ -267,6 +267,9 @@ pub struct NewEvent {
     pub notes: String,
     pub all_day: bool,
     pub reminder_minutes: Option<u32>,
+    pub location: Option<String>,
+    /// Email addresses; each is stored as a pending invitation.
+    pub attendees: Vec<String>,
     pub creator: Option<String>,
 }
 
@@ -278,10 +281,10 @@ pub fn create(api: &dyn CalendarApi, new: &NewEvent) -> Result<(String, u32), St
             start: new.start.clone(),
             end: new.end.clone(),
             description: new.notes.clone(),
-            location: None,
+            location: new.location.clone(),
             color: String::new(),
             is_all_day: new.all_day,
-            attendees: Vec::new(),
+            attendees: new.attendees.iter().map(|email| Attendee { name: String::new(), email: email.clone(), status: AttendeeStatus::Pending }).collect(),
             creator: new.creator.clone(),
             reminder_minutes: new.reminder_minutes,
         },

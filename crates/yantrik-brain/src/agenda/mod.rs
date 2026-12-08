@@ -7,6 +7,7 @@
 //! - [`gather`]   — mirrors five other stores into the table (reads them, never writes them)
 //! - [`senses`]   — mirrors the calendar and the notes library (what the person is doing this week)
 //! - [`notes_dir`] — reads the notes library's `.md` files (read-only), for `senses`
+//! - [`promise_from_note`] — a note's line read as a promise to a person, with a time
 //! - [`prepare`]  — the first anticipate rule: an event soon, a linked note with open items
 //! - [`told`]     — "What's going on": the note a mind starts every turn with
 //! - [`tick`]     — one pass for the shell's Think arm: the switches, then `gather`, then `senses`
@@ -17,6 +18,7 @@ pub mod describe;
 pub mod gather;
 pub mod notes_dir;
 pub mod prepare;
+pub mod promise_from_note;
 pub mod salience;
 pub mod senses;
 pub mod store;
@@ -28,6 +30,8 @@ pub mod told;
 mod test_support;
 #[cfg(test)]
 mod tests_gather;
+#[cfg(test)]
+mod tests_promise_from_note;
 #[cfg(test)]
 mod tests_prepare;
 #[cfg(test)]
@@ -43,7 +47,7 @@ mod tests_store;
 #[cfg(test)]
 mod tests_told;
 
-pub use describe::describe;
+pub use describe::{describe, redact_for_agent};
 pub use gather::{gather, GatherReport, SourceReport};
 pub use salience::{ranked, salience, Salience, UrgencyFn};
 pub use store::{migrate, Entry, NewEntry};

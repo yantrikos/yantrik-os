@@ -53,6 +53,8 @@ pub struct CalEvent {
     pub start: f64,
     /// How many other people are on it (its attendees).
     pub others: usize,
+    /// Those others as (name, address), either may be empty: what the people table (`people`) is built from.
+    pub attendees: Vec<(String, String)>,
 }
 
 /// One note, as the caller read it: no text, only what the agenda may keep.

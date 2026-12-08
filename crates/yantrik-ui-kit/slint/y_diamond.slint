@@ -21,12 +21,13 @@ export component YDiamond inherits HorizontalLayout {
     accessible-role: text;
     accessible-label: root.word != "" ? root.word : "Needs you";
 
+    // The box fills the row's height and the mark sits in its middle, so in a bar chip it lines up
+    // with the word beside it instead of riding on the top edge.
     Rectangle {
         width: root.size + 4px;
-        height: root.size + 4px;
-        vertical-stretch: 0;
+        min-height: root.size + 4px;
         Path {
-            x: 2px; y: 2px;
+            x: 2px; y: (parent.height - root.size) / 2;
             width: root.size; height: root.size;
             viewbox-width: 2; viewbox-height: 2;
             commands: "M 1 0 L 2 1 L 1 2 L 0 1 Z";

@@ -626,7 +626,7 @@ impl ServiceHandler for ControlRpc {
         // read is a describe of the app's state, and a state that tells an agent less than the
         // person (the shell's, #475) has to know it is an agent reading, token and all.
         let token = params.get(AGENT_TOKEN).and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-        let (act, by_agent) = (params.get("action").and_then(|v| v.as_str()).unwrap_or_default().to_string(), token.is_some());
+        let (act, by_agent, facts) = (params.get("action").and_then(|v| v.as_str()).unwrap_or_default().to_string(), token.is_some(), made::act_facts(&params, who.as_ref()));
         // Nothing left over from an earlier call on this thread can be taken for this one's.
         LATER_HANDED.with(|cell| cell.borrow_mut().take());
         let answer = self.dispatch(method, params, who);
@@ -648,7 +648,7 @@ impl ServiceHandler for ControlRpc {
         };
         // On the final reply, which is when an explicit-settle action's object and key exist; `app.act` only.
         if let (Ok(reply), "app.act") = (&done, method) {
-            made::after_act(&self.app_id, who, by_agent, &act, reply);
+            made::after_act(&self.app_id, who, by_agent, &act, facts, reply);
         }
         done
     }
@@ -945,11 +945,9 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
                         actions = action_count,
                         "Control surface listening (app.describe / app.act)"
                     );
+                    made::at_start(&app_id);
                     if let Err(e) = RpcServer::new(&address)
-                        .serve(Arc::new(ControlRpc {
-                            service_id: service_id.clone(),
-                            app_id,
-                        }))
+                        .serve(Arc::new(ControlRpc { service_id: service_id.clone(), app_id }))
                         .await
                     {
                         tracing::warn!(error = %e, "Control surface stopped");

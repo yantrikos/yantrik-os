@@ -71,6 +71,7 @@ fn write_landed(command: &Command) -> bool {
             | Command::Moved(_)
             | Command::Kept(_)
             | Command::Declined(_)
+            | Command::Gone(_)
             | Command::WorkFailed(Work::Save(_) | Work::Remove(_) | Work::Change)
     )
 }
@@ -112,6 +113,11 @@ fn dispatch(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused>
             m.notice.kept(kept.refused, &kept.title, kept.who.as_deref(), &kept.id);
             fx.changed(crate::model::PART_NOTICE);
             fx.settle(Err(Refused::new("not_yours", kept.why)));
+            Ok(())
+        }
+        Command::Gone(id) => {
+            fx.changed(NOTHING);
+            crate::answers::settle(m, fx, serde_json::json!({ "gone": true, "id": id }));
             Ok(())
         }
         Command::Declined(why) => {

@@ -60,7 +60,7 @@ fn the_screen_the_folders_and_the_tab_titles_are_hidden_and_nothing_can_be_typed
     assert_eq!(d["state"]["directory"], json!(HIDDEN));
     let (text, runs, title) = app.ui(|ui| {
         use slint::Model as _;
-        (ui.get_screen_text().to_string(), ui.get_runs().row_count(), ui.get_tabs().row_data(0).map(|t| t.title.to_string()))
+        (ui.get_screen_text().to_string(), (0..ui.get_panes().row_count()).map(|i| ui.get_panes().row_data(i).map_or(0, |p| p.runs.row_count())).sum::<usize>(), ui.get_tabs().row_data(0).map(|t| t.title.to_string()))
     });
     assert_eq!(text, HIDDEN);
     assert_eq!(runs, 0);

@@ -6,6 +6,10 @@
 //! short form of the reason. Titles and counts only: nothing of a note's text, and an entry whose
 //! title is not the person's own words to show (`title_public`) is left out. An empty agenda, a
 //! private desktop or the Brain switch off give no note at all.
+//!
+//! A promise read from a note (`promise_from_note`) is left out while it is `inferred`, so no harness sees
+//! it on any turn; once the person confirms it, it is one line, "Promise to <first name>" and when, with
+//! the line itself never in the note.
 
 use rusqlite::Connection;
 
@@ -57,8 +61,19 @@ pub fn told(conn: &Connection, now: f64, switches: Switches, when: impl Fn(f64) 
         if !e.title_public || e.title.trim().is_empty() || !current(&e, now) {
             continue;
         }
-        let line = match e.kind {
-            Kind::NoteTodo => {
+        let promised = (e.source == super::promise_from_note::SOURCE).then(|| super::store::promise_state(conn, e.id).unwrap_or((true, String::new())));
+        if promised.as_ref().is_some_and(|(inferred, _)| *inferred) {
+            continue;
+        }
+        let line = match (e.kind, promised) {
+            (_, Some((_, who))) => {
+                let first = crate::people::short_name(&who);
+                match e.due_at {
+                    Some(due) => format!("- Promise to {first}, {}", when(due)),
+                    None => format!("- Promise to {first}"),
+                }
+            }
+            (Kind::NoteTodo, None) => {
                 let extra = reason_of(conn, e.id).map(|r| short_note_reason(&r)).unwrap_or_default();
                 format!("- {}: {}", e.title.trim(), extra)
             }
