@@ -50,6 +50,7 @@ import { Theme } from "theme.slint";
 import { AppHeader, AppAction } from "app_header.slint";
 import { WindowChrome } from "window_chrome.slint";
 import { Reveal } from "reveal.slint";
+import { YRevealBar } from "y_reveal_bar.slint";
 
 export { WindowChrome, Reveal }
 
@@ -135,6 +136,15 @@ export component AppWindow inherits Window {
         opacity: root.dims-by-row ? 1.0 : Reveal.rest;
         // A cut, not a fade, until the cost of a fade over a whole tree is measured on the software renderer.
         @children
+    }
+
+    // An app that draws its own header (`show-bar: false`) has it inside the dimmed content, with its
+    // controls: while the reveal shows, the count is drawn over it, outside the dim. (Mind Desk
+    // does not inherit this window and is left out of the reveal on purpose.)
+    if !root.show-bar && Reveal.on : YRevealBar {
+        x: 0px;
+        y: 0px;
+        width: root.width;
     }
 
     // The hairline. Last, so it is drawn over the app's own edge; a Rectangle takes no input,

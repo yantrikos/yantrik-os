@@ -1,4 +1,4 @@
-// YHold — "held" as a thing a pointer area can ask: pressed for `InkTokens.hold`, and the click
+// YHold — "held" as a thing a pointer area can ask: pressed for 250 ms (`InkTokens.hold`), and the click
 // that follows is not a click. Used by the dock's Y (Hold Y: the reveal).
 //
 //   hold := YHold { pressed: touch.pressed; held(on) => { ... } }
@@ -7,8 +7,6 @@
 //
 // `held(true)` fires once the press has lasted `InkTokens.hold`; `held(false)` when it ends, by
 // release or cancel. Nothing ticks while nothing is pressed.
-import { InkTokens } from "ink_tokens.slint";
-
 export component YHold inherits Rectangle {
     in property <bool> pressed: false;
     out property <bool> holding: false;
@@ -18,7 +16,9 @@ export component YHold inherits Rectangle {
     height: 0px;
 
     Timer {
-        interval: InkTokens.hold;
+        // `InkTokens.hold`, written out because the idle lint reads a Timer's rate as a number; the
+        // design lint's `y_hold_waits_the_ink_hold` keeps the two equal.
+        interval: 250ms;
         running: root.pressed && !root.holding;
         triggered => { root.holding = true; root.suppress = true; root.held(true); }
     }

@@ -320,3 +320,17 @@ fn the_rules_see_what_they_are_meant_to() {
     // Comments and strings are not markup.
     assert_eq!(hex_colours(&strip("// #ffffff\ntext: \"#ffffff\";")), 0);
 }
+
+/// `YHold` writes its wait as a number (the idle lint must read a Timer's rate); the number is the
+/// ink's own, `InkTokens.hold`.
+#[test]
+fn y_hold_waits_the_ink_hold() {
+    let read = |path: &str| std::fs::read_to_string(repo().join(path)).unwrap();
+    let tokens = read("crates/yantrik-design-tokens/slint/ink_tokens.slint");
+    let hold = read("crates/yantrik-ui-kit/slint/y_hold.slint");
+    let wait = |src: &str, key: &str| {
+        let at = src.find(key).unwrap_or_else(|| panic!("{key}"));
+        src[at + key.len()..].trim_start().split(|c| c == ';').next().unwrap().trim().to_string()
+    };
+    assert_eq!(wait(&tokens, "out property <duration> hold:"), wait(&hold, "interval:"));
+}

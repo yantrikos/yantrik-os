@@ -9,6 +9,9 @@ import { WindowChrome } from "@yantrik-kit/window_chrome.slint";
 import { Reveal } from "@yantrik-kit/reveal.slint";
 import { DeskHeader, DeskStrip, DeskFooter } from "desk.slint";
 
+// Mind Desk inherits `Window`, not the kit's `AppWindow`, so nothing in it dims: it is left out of
+// the reveal on purpose (S7). It exports `Reveal` only so `window!` finds the global; the shell's
+// order is accepted and no element reads it.
 export { ThemeMode, AccentPreset, WindowChrome, Reveal }
 
 export component MindDeskApp inherits Window {

@@ -1,10 +1,4 @@
-// Yantrik OS — AI-native desktop shell.
-// Screen states: 0=boot, 1=desktop, 2=onboarding, 3=lock, 4=bond, 5=personality,
-//   6=memory, 7=settings, 8=files, 9=notifications, 10=system,
-//   11=image_viewer, 12=text_editor, 13=media_player, 14=terminal, 15=notes, 16=about,
-//   17=email, 18=calendar, 19=weather, 20=music_player, 21=package_manager, 22=network_manager, 23=system_monitor,
-//   24=download_manager, 25=snippet_manager, 26=container_manager, 27=device_dashboard, 28=permission_dashboard,
-//   29=spreadsheet, 30=document_editor, 31=presentation.
+// Yantrik OS — AI-native desktop shell. Screen numbers: see SCREENS.md beside this file.
 // The AI IS the shell — Intent Lens is the primary interaction.
 
 import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale } from "theme.slint";
@@ -1470,6 +1464,8 @@ export component App inherits Window {
     callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
+    // The dock's gold Y held (true) and let go (false): the reveal (crates/yantrik-ui/src/reveal.rs).
+    callback y-held(bool);
     // Every app window away and the desktop shown; pressed again, the same windows back (#241).
     callback show-desktop();
     callback close-lens();
@@ -3265,6 +3261,7 @@ export component App inherits Window {
                 // desktop first, as Apps does (#219, #241). The shell's handler for the Lens
                 // opening brings the window forward over whatever app is in front.
                 cards-waiting: root.cards-pending;
+                y-held(on) => { root.y-held(on); }
                 open-companion => {
                     if (!root.lens-open) {
                         if (root.current-screen != 1) {

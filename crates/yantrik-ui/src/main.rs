@@ -247,9 +247,11 @@ mod one_line;
 mod prepare_moment;
 mod prepare_work;
 mod receipts;
+mod person_only;
 mod reveal;
 mod control_receipts;
 mod control_reveal;
+mod control_desk;
 #[cfg(test)]
 mod receipts_spend_tests;
 mod left_today;

@@ -1,37 +1,113 @@
 //! Hold Y: every window of ours dims except what Y wrote, changed or prepared today
 //! (design/living/plan.md, S7). The shell's side: who is open, what is Y's in each, and the call.
 //!
-//! For each open window of ours (`toplevel_watch`, `FRAMEWORK_APPS`) it calls `app.reveal` on that
-//! app's socket, each on its own thread with a [`LIMIT`] of 200 ms, and passes that app's object
-//! ids from today's receipts. An app that does not answer in time is left as it was and named in
-//! the log; the others are not held up. The shell's own screens set the same `Reveal` global
-//! in-process, in the same press.
+//! **A lease, not a switch.** Holding the dock's Y starts a worker that sends every open app of
+//! ours an `app.reveal` order and sends it again every [`RENEW`] while Y is held. Each order
+//! carries `seq` (stamped here, always rising, so an order that arrives late is dropped by the app)
+//! and `lasts_ms` ([`LEASE`]): an `on` ends by itself in the app when it is not renewed, so a
+//! release that never arrives, or a shell that dies while Y is held, leaves a window dimmed for
+//! about three seconds, not for ever. An `off` has no deadline and is safe to repeat; it is retried
+//! once for an app that did not answer. At start the shell sends `off` to every app of ours.
+//! An app whose window appears during a hold is told on the next renewal (the window list is read
+//! again each time); one that was already open gets its window dimmed by the app itself.
 //!
-//! Only this process may call it: the app refuses any caller that is not the installed shell, and
-//! any call that carries a helper's token (`frameworks/yantrik-app/src/control/reveal.rs`).
-//! The trigger is a hold of the dock's Y for `InkTokens.hold` (holding shows, release restores) and
-//! the `reveal` action of the shell's surface, for tests.
+//! What a call can and cannot promise: each call has a [`LIMIT`] of 200 ms here, and the app may
+//! still draw an order the shell gave up on (it answers on its own UI thread). The log says which
+//! apps did not answer in time, never that they were "left as they were".
+//!
+//! Only the shell may call: the app refuses any caller that is not the installed shell, and any
+//! call that carries a helper's token (`frameworks/yantrik-app/src/control/reveal.rs`). The shell's
+//! own `reveal` action is the person's alone (`person_only`).
+//!
+//! Not in S7: the shell's own screens (the desk and the rest) are not dimmed here. They belong to
+//! S18, which gives them something that reads the global.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use slint::ComponentHandle;
-use yantrik_ipc_contracts::framework_apps::by_program;
+use yantrik_ipc_contracts::framework_apps::{by_program, FRAMEWORK_APPS};
 
 use crate::receipts::{self, Receipt, State};
 use crate::App;
 
 /// How long one app has to answer.
 pub const LIMIT: Duration = Duration::from_millis(200);
+/// How long an `on` lasts in an app without a renewal.
+pub const LEASE: Duration = Duration::from_millis(3_000);
+/// How often the shell renews it while Y is held.
+pub const RENEW: Duration = Duration::from_millis(1_000);
 
 /// The method, as the framework spells it.
 const METHOD: &str = "app.reveal";
 
-/// What the shell's own screens are called in the receipts.
-const SHELL: &str = "shell";
+/// The shell's stamps and which order is the latest. One lock, so that an `on` cannot be stamped
+/// after the `off` that ended its hold.
+#[derive(Debug, Default)]
+pub struct Clock {
+    /// Bumped by every press and release: a worker renews only while its own generation is current.
+    turn: u64,
+    seq: u64,
+}
+
+impl Clock {
+    /// A new order is starting: the generation that owns it and its stamp.
+    pub fn begin(&mut self, now_ms: u64) -> (u64, u64) {
+        self.turn += 1;
+        (self.turn, self.stamp(now_ms))
+    }
+
+    /// The next stamp for generation `turn`, or `None` when something newer began (the hold ended).
+    pub fn renew(&mut self, turn: u64, now_ms: u64) -> Option<u64> {
+        (self.turn == turn).then(|| self.stamp(now_ms))
+    }
+
+    /// Rising, and never below the wall clock, so a restarted shell stamps above its last life.
+    fn stamp(&mut self, now_ms: u64) -> u64 {
+        self.seq = (self.seq + 1).max(now_ms);
+        self.seq
+    }
+}
+
+static CLOCK: Mutex<Clock> = Mutex::new(Clock { turn: 0, seq: 0 });
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn begin() -> (u64, u64) {
+    CLOCK.lock().unwrap_or_else(|e| e.into_inner()).begin(now_ms())
+}
+
+fn renew(turn: u64) -> Option<u64> {
+    CLOCK.lock().unwrap_or_else(|e| e.into_inner()).renew(turn, now_ms())
+}
+
+/// What `describe shell` says: whether the reveal is on, how many of Y's things the apps were told
+/// about, and how many apps answered the last order.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Shown {
+    on: bool,
+    count: usize,
+    apps_told: usize,
+    /// Apps that answered an `on` in this hold: the `off` goes to them too, open window or not.
+    told: BTreeSet<String>,
+}
+
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+
+fn shown(update: impl FnOnce(&mut Shown)) {
+    let mut kept = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    update(kept.get_or_insert_with(Shown::default));
+}
+
+/// The `reveal` entry of `describe shell`: `{on, count, apps_told}`.
+pub fn describe() -> Value {
+    let kept = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    json!({ "on": kept.on, "count": kept.count, "apps_told": kept.apps_told })
+}
 
 /// The object ids that are Y's today, by app: a receipt that made something and was not taken back.
 /// Oldest first, each id once. Pure, so it is tested without a machine.
@@ -66,6 +142,15 @@ pub fn open_apps(windows: &[crate::toplevel_watch::TopWindow]) -> Vec<&'static s
     apps
 }
 
+/// The params of one `app.reveal` call. An `off` carries no lease: it has no deadline.
+pub fn order(on: bool, since: u64, ids: &[String], seq: u64) -> Value {
+    let mut params = json!({ "on": on, "since": since, "ids": ids, "seq": seq });
+    if on {
+        params["lasts_ms"] = json!(LEASE.as_millis() as u64);
+    }
+    params
+}
+
 /// One app's answer: how many of its windows it reached, or why it was not reached.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reached {
@@ -74,23 +159,21 @@ pub struct Reached {
 }
 
 /// The call to one app, on this thread: its socket found, `app.reveal` sent, `limit` over all of it.
-fn call_one(app: &str, on: bool, since: u64, ids: &[String], limit: Duration) -> Result<u64, String> {
+fn call_one(app: &str, params: Value, limit: Duration) -> Result<u64, String> {
     let by = Instant::now() + limit;
     let dir = yantrik_ipc_transport::server::socket_dir();
     let address = crate::control_approvals::surface_address_by(&dir, app, by).ok_or("it did not answer")?;
     let left = by.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-    let reply = yantrik_ipc_transport::SyncRpcClient::new(&address)
-        .with_timeout(left)
-        .call(METHOD, json!({ "on": on, "since": since, "ids": ids }))
-        .map_err(|e| e.message)?;
+    let reply = yantrik_ipc_transport::SyncRpcClient::new(&address).with_timeout(left).call(METHOD, params).map_err(|e| e.message)?;
     Ok(reply["windows"].as_u64().unwrap_or(0))
 }
 
 /// Every app in `apps` called at once, each on its own thread, and the answers gathered until
-/// `limit` is over: a slow app is `Err("too slow")` and does not hold the rest.
-pub fn call_all(apps: &[&str], on: bool, since: u64, ids: &BTreeMap<String, Vec<String>>, limit: Duration) -> Vec<Reached> {
+/// `limit` is over: an app that did not answer in time is `Err("too slow")` and does not hold the
+/// rest. `ids` is each app's own list; `since`, `on` and `seq` are the same for all.
+pub fn call_all(apps: &[&str], on: bool, since: u64, seq: u64, ids: &BTreeMap<String, Vec<String>>, limit: Duration) -> Vec<Reached> {
     let ids = ids.clone();
-    call_all_with(apps, limit, move |app| call_one(app, on, since, ids.get(app).map_or(&[][..], |v| v.as_slice()), limit))
+    call_all_with(apps, limit, move |app| call_one(app, order(on, since, ids.get(app).map_or(&[][..], |v| v.as_slice()), seq), limit))
 }
 
 /// [`call_all`] with the call itself given, so the threads and the limit are tested without sockets.
@@ -112,79 +195,104 @@ pub fn call_all_with(apps: &[&str], limit: Duration, call: impl Fn(&str) -> Resu
             Err(_) => break,
         }
     }
-    let slow: Vec<String> = apps.iter().filter(|a| !got.iter().any(|r| r.app == **a)).map(|a| a.to_string()).collect();
-    got.extend(slow.into_iter().map(|app| Reached { app, windows: Err("too slow".into()) }));
+    let missing: Vec<Reached> = apps.iter().filter(|a| !got.iter().any(|r| r.app == **a)).map(|app| Reached { app: app.to_string(), windows: Err("too slow".into()) }).collect();
+    got.extend(missing);
     got
 }
 
-/// What the person's day holds, read once for one press: the receipts from local midnight.
-fn today_ids() -> (u64, BTreeMap<String, Vec<String>>) {
+/// Today's receipts from local midnight, and the apps open now: read in the worker, never on the UI thread.
+fn today() -> (u64, BTreeMap<String, Vec<String>>, Vec<&'static str>) {
     let since = crate::control_receipts::day_start();
-    (since, ids_by_app(&receipts::since(since)))
-}
-
-thread_local! {
-    /// The shell's own window, for the in-process global. UI thread only.
-    static UI: RefCell<Option<slint::Weak<App>>> = const { RefCell::new(None) };
-}
-
-/// Set the shell's own `Reveal` global, here, now.
-fn in_process(on: bool, ids: &[String]) {
-    UI.with(|cell| {
-        let Some(ui) = cell.borrow().as_ref().and_then(|w| w.upgrade()) else { return };
-        let reveal = ui.global::<crate::Reveal>();
-        reveal.set_on(on);
-        reveal.set_count(ids.len() as i32);
-        let ids: Vec<slint::SharedString> = ids.iter().map(|id| id.as_str().into()).collect();
-        reveal.set_ids(slint::ModelRc::new(slint::VecModel::from(ids)));
-    });
-}
-
-/// Turn the reveal on or off: the shell's screens now (on the UI thread), then every open app
-/// window of ours on threads. Returns the work for the apps, to run off the UI thread, so a slow
-/// app never holds the UI. The log line carries the time the last window was told, for the VM check.
-pub fn set(on: bool) -> impl FnOnce() -> Value + Send + 'static {
-    let started = Instant::now();
-    let (since, ids) = if on { today_ids() } else { (0, BTreeMap::new()) };
-    in_process(on, ids.get(SHELL).map_or(&[][..], |v| v.as_slice()));
     let apps = open_apps(&crate::toplevel_watch::windows().unwrap_or_default());
-    move || {
-        let reached = call_all(&apps, on, since, &ids, LIMIT);
-        let windows: u64 = reached.iter().filter_map(|r| r.windows.as_ref().ok()).sum();
-        let took_ms = started.elapsed().as_millis() as u64;
-        tracing::info!(on, apps = apps.len(), windows, took_ms, "reveal: the last window told");
-        for r in reached.iter().filter(|r| r.windows.is_err()) {
-            tracing::warn!(app = %r.app, why = ?r.windows, "reveal: an app was left as it was");
-        }
-        json!({
-            "on": on,
-            "took_ms": took_ms,
-            "apps": reached.iter().map(|r| match &r.windows {
-                Ok(n) => json!({ "app": r.app, "windows": n, "count": ids.get(&r.app).map_or(0, Vec::len) }),
-                Err(why) => json!({ "app": r.app, "left_as_it_was": why }),
-            }).collect::<Vec<_>>(),
-        })
-    }
+    (since, ids_by_app(&receipts::since(since)), apps)
 }
 
-/// The dock's Y held (`true`) and let go (`false`): the press, with the apps called off the UI thread.
-pub fn wire(ui: &App) {
-    UI.with(|cell| *cell.borrow_mut() = Some(ui.as_weak()));
-    ui.on_y_held(move |on| {
-        let work = set(on);
-        std::thread::spawn(move || {
-            let _ = work();
-        });
+/// One round of an `on`: every open app told, what the shell says about it updated, and the log.
+fn round_on(seq: u64, started: Instant, first: bool) {
+    let (since, ids, apps) = today();
+    let reached = call_all(&apps, true, since, seq, &ids, LIMIT);
+    let answered: Vec<&Reached> = reached.iter().filter(|r| r.windows.is_ok()).collect();
+    let count: usize = answered.iter().map(|r| ids.get(&r.app).map_or(0, Vec::len)).sum();
+    shown(|s| {
+        s.on = true;
+        s.count = count;
+        s.apps_told = answered.len();
+        s.told.extend(answered.iter().map(|r| r.app.clone()));
     });
+    if first {
+        tracing::info!(apps = apps.len(), answered = answered.len(), took_ms = started.elapsed().as_millis() as u64, "reveal: the last window told");
+    }
+    for r in reached.iter().filter(|r| r.windows.is_err()) {
+        tracing::warn!(app = %r.app, why = ?r.windows, "reveal: an app did not answer in time; its window follows the next renewal or its lease");
+    }
 }
 
-/// The shell's `reveal {on}` action, for tests: only the person's own, never a helper's.
-pub fn act(on: bool, agent_calling: bool) -> Result<Value, String> {
-    if agent_calling {
-        return Err("Only the person can dim their windows. Nothing was changed.".into());
+/// The hold: told now, and again every [`RENEW`] until the hold's generation is no longer current.
+fn hold(turn: u64, mut seq: u64) {
+    let started = Instant::now();
+    let mut first = true;
+    loop {
+        round_on(seq, started, first);
+        first = false;
+        std::thread::sleep(RENEW);
+        match renew(turn) {
+            Some(next) => seq = next,
+            None => break,
+        }
     }
-    let work = set(on);
-    yantrik_app_runtime::control::answer_later(move || Ok(work())).map(|()| json!({ "answering": "off the UI thread" })).or_else(|work| work())
+}
+
+/// The release: `off` to every app told in this hold and every app open now, once more for any that did
+/// not answer. It has no deadline in the app, so a repeat is harmless.
+fn release(seq: u64, started: Instant) {
+    let (since, _, open) = today();
+    let told: Vec<String> = SHOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.told.iter().cloned().collect()).unwrap_or_default();
+    let mut apps: Vec<&str> = open.clone();
+    apps.extend(told.iter().map(String::as_str).filter(|t| !open.iter().any(|o| o == t)));
+    let none = BTreeMap::new();
+    let mut reached = call_all(&apps, false, since, seq, &none, LIMIT);
+    let failed: Vec<String> = reached.iter().filter(|r| r.windows.is_err()).map(|r| r.app.clone()).collect();
+    if !failed.is_empty() {
+        let again: Vec<&str> = failed.iter().map(String::as_str).collect();
+        let second = call_all(&again, false, since, seq, &none, LIMIT);
+        reached.retain(|r| !failed.contains(&r.app));
+        reached.extend(second);
+    }
+    let answered = reached.iter().filter(|r| r.windows.is_ok()).count();
+    shown(|s| *s = Shown { on: false, count: 0, apps_told: answered, told: BTreeSet::new() });
+    for r in reached.iter().filter(|r| r.windows.is_err()) {
+        tracing::warn!(app = %r.app, why = ?r.windows, "reveal: an app did not take the off; its lease ends the dim");
+    }
+    tracing::info!(apps = apps.len(), answered, took_ms = started.elapsed().as_millis() as u64, "reveal: off");
+}
+
+/// Turn the reveal on (Y held) or off (let go). Returns at once: the calls go out on worker threads,
+/// and `describe shell` says how many apps answered.
+pub fn act(on: bool) -> Value {
+    let started = Instant::now();
+    let (turn, seq) = begin();
+    if on {
+        std::thread::spawn(move || hold(turn, seq));
+    } else {
+        std::thread::spawn(move || release(seq, started));
+    }
+    json!({ "on": on, "seq": seq })
+}
+
+/// At start: every app of ours is told `off`, so a reveal left by an earlier shell does not outlive it.
+fn start_clean() {
+    let (_, seq) = begin();
+    let apps: Vec<&str> = FRAMEWORK_APPS.iter().map(|a| a.id).collect();
+    let reached = call_all(&apps, false, 0, seq, &BTreeMap::new(), LIMIT);
+    tracing::info!(answered = reached.iter().filter(|r| r.windows.is_ok()).count(), "reveal: every open app of ours told off at start");
+}
+
+/// The dock's Y held (`true`) and let go (`false`).
+pub fn wire(ui: &App) {
+    ui.on_y_held(|on| {
+        act(on);
+    });
+    std::thread::spawn(start_clean);
 }
 
 #[cfg(test)]

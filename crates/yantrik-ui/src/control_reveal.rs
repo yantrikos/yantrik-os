@@ -14,7 +14,12 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
         .arg(Param::flag("on").describe("true dims, false restores")),
         |args| {
             let on = args.get("on").and_then(serde_json::Value::as_bool).ok_or("reveal needs `on`: true or false.")?;
-            crate::reveal::act(on, yantrik_app_runtime::control::agent_is_calling())
+            // The person's own, as `take_back` is: a token is not enough, a Mind View process or the companion
+            // is a Mind too (`person_only`).
+            if !crate::person_only::is_the_person(yantrik_app_runtime::control::agent_is_calling(), &crate::mind_view::requester_now()) {
+                return Err("Only the person can dim their windows. Nothing was changed.".into());
+            }
+            Ok(crate::reveal::act(on))
         },
     )
 }
