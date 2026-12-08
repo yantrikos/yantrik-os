@@ -11,8 +11,8 @@ export component TerminalApp inherits AppWindow {
     preferred-width: 1000px; preferred-height: 680px;
     min-width: 640px; min-height: 400px;
     default-font-family: Theme.font-ui;
-    // The terminal's own ground, #10171e, under every pane: the kit draws it at `see-through`.
-    ground: #10171e;
+    // The terminal's own ground, under every pane: the kit draws it at `see-through`.
+    ground: workbench.ground-color;
     init => { AppIdentity.id = "terminal"; }
     in property <[SessionTab]> tabs <=> workbench.tabs;
     in property <[PaneView]> panes <=> workbench.panes;

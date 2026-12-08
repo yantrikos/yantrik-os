@@ -38,6 +38,8 @@ export component TerminalWorkbench inherits Rectangle {
     in property <int> see-through-step: 40;
     in property <string> see-through-readout: "100%";
     callback see-through-set(int);
+    // The terminal's own ground, under every pane; the window draws it at `see-through`.
+    out property <color> ground-color: #10171e;
     in-out property <bool> show-search: false;
     in-out property <string> query;
     in property <int> match-count;
@@ -192,7 +194,7 @@ export component TerminalWorkbench inherits Rectangle {
                 stop => { root.action("broadcast"); terminal-keys.focus(); }
             }
             canvas := Rectangle {
-                background: root.see-through < 1.0 ? transparent : #10171e; clip: true; vertical-stretch: 1;
+                background: root.see-through < 1.0 ? transparent : root.ground-color; clip: true; vertical-stretch: 1;
                 terminal-keys := FocusScope {
                     key-pressed(event) => { return root.input(event); }
                     TerminalPaneGrid {

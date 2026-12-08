@@ -32,6 +32,7 @@ mod panes;
 mod parity;
 mod private_mode;
 mod rest;
+mod see_through;
 mod surface;
 mod tabs;
 
