@@ -14,6 +14,8 @@ hex 4 crates/yantrik-ui-slint/ui/email.slint
 hex 1 crates/yantrik-ui-slint/ui/file_browser.slint
 hex 12 crates/yantrik-ui-slint/ui/settings.slint
 hex 11 crates/yantrik-ui-slint/ui/terminal_workbench.slint
+hex 1 crates/yantrik-y/ui/y.slint
+ink 1 crates/yantrik-y/ui/y.slint
 private-control 1 apps/container-manager/ui/container_manager.slint
 private-control 1 apps/image-viewer/ui/image_viewer.slint
 private-control 1 crates/yantrik-ui-slint/ui/about.slint
@@ -65,6 +67,8 @@ px-font 1 crates/yantrik-ui-slint/ui/login.slint
 px-font 5 crates/yantrik-ui-slint/ui/notes_editor.slint
 px-font 21 crates/yantrik-ui-slint/ui/settings.slint
 px-font 8 crates/yantrik-ui-slint/ui/terminal_workbench.slint
+px-font 2 crates/yantrik-y/ui/answer.slint
+px-font 5 crates/yantrik-y/ui/y.slint
 std-widgets 1 apps/arcade/ui/app.slint
 std-widgets 1 apps/notes/ui/app.slint
 std-widgets 1 apps/studio/ui/app.slint
