@@ -3,7 +3,7 @@ use crate::mind_mode::{Bypass, Declared, Decision, Mode, Modes};
 use std::time::Instant;
 use yantrik_ipc_transport::make_list::MAKES;
 
-const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false };
+const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false };
 const MODES: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll];
 
 fn in_mode(mode: Mode, now: Instant) -> Modes {
@@ -16,23 +16,44 @@ fn decide(modes: &Modes, grade: &str, app: &str, action: &str, declared: Declare
     modes.decide(grade, app, action, declared, "dangerous", now)
 }
 
-/// Every listed make runs without a card in Ask and Auto, and is refused in Look only. A make whose app returns
-/// no take-back asks (`unbacked`, tested end to end at the door in `yantrik-ipc-transport`, which the shell
-/// reads the same way): the `take_back: false` arm below is live the day a flag in the list is turned off.
+/// Every listed make whose app publishes its take-back (`Declared::take_back`) runs without a card in Ask and Auto,
+/// and is refused in Look only. One whose app publishes none asks in Ask and Auto, and a session rule answers it
+/// like any other `standard` ask; the bypasses run it, as they run everything not impossible to undo.
 #[test]
-fn every_listed_make_runs_without_a_card_in_ask_and_auto_while_it_has_a_take_back() {
+fn a_listed_make_runs_without_a_card_only_while_its_app_publishes_the_take_back() {
     let now = Instant::now();
+    let backed = Declared { take_back: true, ..Declared::default() };
     for m in &MAKES {
         for mode in MODES {
-            let d = decide(&in_mode(mode, now), "standard", m.app, m.action, Declared::default(), now);
-            match (mode, m.take_back) {
-                (Mode::Plan, _) => assert!(matches!(d, Decision::Refuse { .. }), "plan: nothing is made"),
-                (Mode::Ask | Mode::Auto, true) => assert_eq!(d, Decision::Run { unasked: false }, "{mode:?}: {}.{}", m.app, m.action),
-                (Mode::Ask | Mode::Auto, false) => assert_eq!(d, Decision::Ask, "{mode:?}: {}.{} has no take-back", m.app, m.action),
-                (_, true) => assert_eq!(d, Decision::Run { unasked: false }),
-                (_, false) => assert!(matches!(d, Decision::Run { .. })),
+            let with = decide(&in_mode(mode, now), "standard", m.app, m.action, backed, now);
+            let without = decide(&in_mode(mode, now), "standard", m.app, m.action, Declared::default(), now);
+            match mode {
+                Mode::Plan => assert!(matches!((&with, &without), (Decision::Refuse { .. }, Decision::Refuse { .. })), "plan: nothing is made"),
+                Mode::Ask | Mode::Auto => {
+                    assert_eq!(with, Decision::Run { unasked: false }, "{mode:?}: {}.{}", m.app, m.action);
+                    assert_eq!(without, Decision::Ask, "{mode:?}: {}.{} publishes no take-back", m.app, m.action);
+                }
+                Mode::Bypass | Mode::BypassAll => {
+                    assert!(matches!(with, Decision::Run { .. }) && matches!(without, Decision::Run { .. }), "{mode:?}");
+                }
             }
         }
+        let mut ruled = in_mode(Mode::Ask, now);
+        ruled.person_add_rule_at(m.app, m.action, "standard", "Make one", now).unwrap();
+        assert_eq!(decide(&ruled, "standard", m.app, m.action, Declared::default(), now), Decision::Run { unasked: true }, "a session rule answers it");
+    }
+}
+
+/// An action off the list is never quieted or tightened by `take_back`: a `standard` change runs in Ask either way,
+/// and a `sensitive` one asks either way.
+#[test]
+fn the_take_back_flag_changes_nothing_for_an_action_off_the_list() {
+    let now = Instant::now();
+    let ask = in_mode(Mode::Ask, now);
+    for flag in [false, true] {
+        let declared = Declared { take_back: flag, ..Declared::default() };
+        assert_eq!(decide(&ask, "standard", "notes", "append", declared, now), Decision::Run { unasked: false });
+        assert_eq!(decide(&ask, "sensitive", "calendar", "update_event", declared, now), Decision::Ask);
     }
 }
 
@@ -42,7 +63,8 @@ fn every_listed_make_runs_without_a_card_in_ask_and_auto_while_it_has_a_take_bac
 fn in_ask_a_make_runs_and_a_change_a_delete_and_a_send_ask() {
     let now = Instant::now();
     let ask = in_mode(Mode::Ask, now);
-    assert_eq!(decide(&ask, "standard", "calendar", "add_event", Declared::default(), now), Decision::Run { unasked: false });
+    let backed = Declared { take_back: true, ..Declared::default() };
+    assert_eq!(decide(&ask, "standard", "calendar", "add_event", backed, now), Decision::Run { unasked: false });
     assert_eq!(decide(&ask, "sensitive", "calendar", "update_event", Declared::default(), now), Decision::Ask);
     assert_eq!(decide(&ask, "sensitive", "calendar", "delete_event", GONE, now), Decision::Ask);
     assert_eq!(decide(&ask, "sensitive", "shell", "send_mail", Declared::default(), now), Decision::Ask);
@@ -58,5 +80,5 @@ fn a_send_and_a_delete_ask_in_every_mode_below_full_bypass() {
         assert_eq!(decide(&modes, "sensitive", "shell", "send_mail", Declared::default(), now), Decision::Ask, "{mode:?} send");
         assert_eq!(decide(&modes, "sensitive", "calendar", "delete_event", GONE, now), Decision::Ask, "{mode:?} delete");
     }
-    assert_eq!(decide(&in_mode(Mode::Ask, now), "sensitive", "calendar", "add_event", Declared::default(), now), Decision::Ask);
+    assert_eq!(decide(&in_mode(Mode::Ask, now), "sensitive", "calendar", "add_event", Declared { take_back: true, ..Declared::default() }, now), Decision::Ask);
 }

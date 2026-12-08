@@ -1,7 +1,7 @@
 //! #1554, make never change: the list of exempt make actions (`yantrik_ipc_transport::make_list`)
 //! and the receipts' take-back table (`take_back_for`) say the same thing.
 use super::*;
-use yantrik_ipc_transport::make_list::{is_make, unbacked, MAKES};
+use yantrik_ipc_transport::make_list::{is_make, MAKES};
 
 fn file(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("yantrik-receipts-{name}-{}", std::process::id()));
@@ -21,20 +21,21 @@ fn said(f: &Path, app: &str, action: &str, answer: &Value) -> bool {
     object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent", verified: "an agent", args_sha: "", grant: "" }))
 }
 
-fn probe(app: &str, action: &str) -> bool {
-    ["event", "note", "draft", "file"].iter().any(|kind| {
+/// The take-back action `take_back_for` presses for `app.action`, whatever kind of object it made.
+fn pressed_for(app: &str, action: &str) -> Option<String> {
+    ["event", "note", "draft", "file"].iter().find_map(|kind| {
         let object = Object { kind: kind.to_string(), id: "x".into(), label: "x".into() };
-        take_back_for(app, action, &object, &"ab".repeat(32)).is_some()
+        take_back_for(app, action, &object, &"ab".repeat(32)).map(|t| t.0.action)
     })
 }
 
-/// A row added to `take_back_for` and forgotten in the list (or the other way round) fails here, so
-/// the shell never runs unasked something the receipt cannot take back.
+/// A row added to `take_back_for` and forgotten in the list (or the other way round, or named differently)
+/// fails here, so the shell never lets through something the receipt cannot take back, and the name the app
+/// is asked to publish is the one the receipt presses.
 #[test]
-fn a_make_action_is_marked_backed_exactly_when_the_receipts_have_a_take_back_for_it() {
+fn a_make_names_the_take_back_the_receipts_press() {
     for m in &MAKES {
-        assert_eq!(m.take_back, probe(m.app, m.action), "{}.{}: the list and take_back_for disagree", m.app, m.action);
-        assert_eq!(unbacked(m.app, m.action), !m.take_back);
+        assert_eq!(pressed_for(m.app, m.action).as_deref(), Some(m.take_back), "{}.{}: the list and take_back_for disagree", m.app, m.action);
     }
 }
 
@@ -43,7 +44,7 @@ fn a_make_action_is_marked_backed_exactly_when_the_receipts_have_a_take_back_for
 #[test]
 fn every_action_with_a_take_back_row_is_on_the_make_list() {
     for (app, action) in [("calendar", "add_event"), ("calendar", "update_event"), ("calendar", "delete_event"), ("notes", "new_note"), ("email", "compose"), ("notes", "append")] {
-        if probe(app, action) {
+        if pressed_for(app, action).is_some() {
             assert!(is_make(app, action), "{app}.{action} has a take-back, so it must be on the make list");
         }
     }
@@ -66,4 +67,15 @@ fn an_exempt_make_leaves_a_receipt_with_a_take_back_and_one_with_no_key_leaves_n
         let keyless = json!({ "object": { "kind": kind, "id": format!("{id}-b"), "label": "x" }, "take_back": { "args": {} } });
         assert!(!said(&f, m.app, m.action, &keyless), "{}.{}: no key", m.app, m.action);
     }
+}
+
+/// A listed make with no receipt object says so in words, not with the bare "cannot".
+#[test]
+fn a_receipt_for_a_make_with_no_take_back_says_why() {
+    let f = file("make-words");
+    write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", app: "notes", action: "new_note", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
+    write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", app: "shell", action: "set_theme", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
+    let shown: Vec<_> = fold(&f).iter().map(|r| (r.app.clone(), r.to_json()["take_back"].clone())).collect();
+    assert!(shown.contains(&("notes".into(), json!(yantrik_ipc_transport::make_list::NO_TAKE_BACK))), "{shown:?}");
+    assert!(shown.contains(&("shell".into(), json!("cannot"))), "{shown:?}");
 }

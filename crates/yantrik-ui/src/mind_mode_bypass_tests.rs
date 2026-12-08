@@ -2,8 +2,8 @@
 
 use super::*;
 
-const AGENT_RUN: Declared = Declared { cannot_be_undone: false, open_ended: true };
-const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false };
+const AGENT_RUN: Declared = Declared { cannot_be_undone: false, open_ended: true, take_back: false };
+const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false };
 const MODES: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll];
 
 fn in_mode(mode: Mode, now: Instant) -> Modes {

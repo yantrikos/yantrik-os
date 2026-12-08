@@ -89,7 +89,7 @@ fn the_conversation_press_makes_no_session_rule() {
     assert!(src.contains("card.filter(|c| !conversation && !crate::approval_whole::is_question("), "no rule on a conversation press");
     assert!(src.contains("let conversation = match approvals::grant_for_session(&id) {"));
 
-    let open = Declared { cannot_be_undone: false, open_ended: true };
+    let open = Declared { cannot_be_undone: false, open_ended: true, take_back: false };
     let t0 = Instant::now();
     let later = t0 + Duration::from_secs(16 * 60);
     let lapse = |rule: bool| {

@@ -29,6 +29,7 @@
 //! limit) can add a misleading row, but a take-back is only ever the table's action with the app's own key,
 //! and the app refuses a key it did not make.
 
+use yantrik_ipc_transport::make_list;
 use crate::audit_store::{private_dir, private_file};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -139,7 +140,7 @@ impl Receipt {
             "app": self.app, "action": self.action,
             "object": self.object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
             "card": self.card,
-            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!("cannot")),
+            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!(if make_list::is_make(&self.app, &self.action) { make_list::NO_TAKE_BACK } else { "cannot" })),
             "state": self.state.as_str(), "taken_back_unix": self.taken_back_unix,
         })
     }

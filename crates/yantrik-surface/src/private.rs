@@ -220,6 +220,9 @@ where
     pub fn describe_in(&self, private: bool) -> Value {
         let view = self.published(private);
         let mut answer = yantrik_ipc_contracts::control_surface::describe_json(self.app_id(), &view, &self.specs());
+        // Which of the shell's take-backs this app has (#1554): names only, of `shell_only` actions that no caller
+        // can press; the shell reads them to know a make it is about to allow can be taken back.
+        answer["take_backs"] = yantrik_ipc_transport::make_list::take_back_actions().filter(|n| self.is_hidden(n)).collect::<Vec<_>>().into();
         if private {
             mark(&mut answer);
         }

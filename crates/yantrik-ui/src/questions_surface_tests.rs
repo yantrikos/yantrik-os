@@ -109,7 +109,7 @@ fn the_companions_chat_send_reaches_a_card_in_every_mode() {
     let plan = in_mode(Mode::Plan, now).decide(q.grade, "shell", name, true, "dangerous", now);
     assert!(matches!(plan, Decision::Refuse { .. }));
     // And the Lens's `send_message` is asked about as it was on `main`: as an open-ended standard action.
-    let lens = |mode| in_mode(mode, now).decide("standard", "shell", "send_message", Declared { cannot_be_undone: false, open_ended: true }, "dangerous", now);
+    let lens = |mode| in_mode(mode, now).decide("standard", "shell", "send_message", Declared { cannot_be_undone: false, open_ended: true, take_back: false }, "dangerous", now);
     assert!(matches!(lens(Mode::BypassAll), Decision::Run { .. }), "full bypass runs the Lens's send as before");
 }
 
@@ -153,7 +153,7 @@ fn nothing_else_changed() {
         for mode in [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll] {
             let modes = in_mode(mode, now);
             for (cannot_be_undone, open_ended) in [(false, false), (true, false), (false, true), (true, true)] {
-                let declared = Declared { cannot_be_undone, open_ended };
+                let declared = Declared { cannot_be_undone, open_ended, take_back: false };
                 let this = kind(modes.decide(grade, app, action, declared, "dangerous", now));
                 let neutral = kind(modes.decide(grade, app, "zz_on_no_list", declared, "dangerous", now));
                 assert_eq!(this, neutral, "{app}.{action} ({grade}) in {mode:?}, declared {declared:?}: not decided as an action on no list");
