@@ -180,3 +180,43 @@ fn two_composes_of_the_same_words_have_different_ids_and_an_edit_clears_the_nonc
     assert!(press(&app, &second).is_err(), "edited and put back is still a different draft");
     assert!(app.model(|m| m.composer.made.is_none()));
 }
+
+#[test]
+fn compose_while_the_persons_draft_is_still_being_saved_refuses_and_their_draft_is_on_file() {
+    let app = started(&with_inbox());
+    let file = app.paths().data_dir().join(crate::files::DRAFT);
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(&app, &person_draft());
+    app.ui(|ui| ui.invoke_cancel_compose());
+    // The composer is closed and the Save is still running: `kept` has not changed yet.
+    let refused = act(&app, "compose", json!({ "to": "mom@example.com", "subject": "Sunday", "body": "Lunch?" })).unwrap_err();
+    assert_eq!(refused, "A draft is being saved; I'd write over it. Ask the person first.");
+    quiet(&app);
+    assert_eq!(crate::state::load_draft(&file).unwrap(), Some(person_draft()), "theirs is the draft on file");
+}
+
+#[test]
+fn an_open_composer_edited_after_save_draft_is_not_taken_back_and_the_file_keeps_ys_text() {
+    let app = started(&with_inbox());
+    let file = app.paths().data_dir().join(crate::files::DRAFT);
+    let answer = made(&app);
+    app.ui(|ui| ui.invoke_save_draft());
+    quiet(&app);
+    let ys = Draft { to: "mom@example.com".into(), subject: "Sunday".into(), body: "Lunch?".into(), ..Draft::default() };
+    assert_eq!(crate::state::load_draft(&file).unwrap(), Some(ys.clone()));
+    // The person keeps typing in the open composer.
+    type_into_composer(&app, &Draft { body: "Lunch? Or dinner?".into(), ..ys.clone() });
+    let refused = press(&app, &answer).unwrap_err();
+    assert!(refused.contains("Nothing was discarded"), "{refused}");
+    assert_eq!(crate::state::load_draft(&file).unwrap(), Some(ys), "the file still holds Y's text");
+    assert_eq!(app.ui(|ui| ui.get_compose_body()), "Lunch? Or dinner?", "and their edit is still open");
+}
+
+/// Email publishes its take-back by name (#1554), and never as an action a caller can call.
+#[test]
+fn describe_names_the_take_back_and_does_not_list_it_as_an_action() {
+    let app = started(&with_inbox());
+    let described = app.describe();
+    assert!(described["take_backs"].as_array().unwrap().iter().any(|n| n == "take_back_draft"), "{}", described["take_backs"]);
+    assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_draft"));
+}

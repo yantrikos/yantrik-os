@@ -81,7 +81,9 @@ pub fn settle(m: &mut Model) {
     let Some(made) = &m.composer.made else { return };
     let in_composer = m.composer.open && is_made_text(made, &m.composer.text);
     let on_file = matches!(&m.composer.kept, Ok(Some(d)) if is_made_text(made, d));
-    if m.composer.sending.is_some() || !(in_composer || on_file) {
+    // An open composer holding other, non-empty text is the person's edit of the draft Y made.
+    let edited = m.composer.open && !m.composer.text.is_empty() && !in_composer;
+    if m.composer.sending.is_some() || edited || !(in_composer || on_file) {
         m.composer.made = None;
     }
 }
@@ -94,6 +96,9 @@ pub fn would_reach(m: &Model) -> Option<String> {
     let c = &m.composer;
     if c.open && !c.text.is_empty() {
         return Some(format!("You have a draft open; I'd replace it. {WHY}"));
+    }
+    if c.writing || c.queued.is_some() {
+        return Some(format!("A draft is being saved; I'd write over it. {WHY}"));
     }
     if c.sending.is_some() || c.unsure || c.kept_unsure {
         return Some(format!("A draft may already have been sent; I'd replace it. {WHY}"));
@@ -121,6 +126,11 @@ pub fn take_back(m: &mut Model, id: &str, key: &str, fx: &mut Effects<Email>) ->
     let Some(made) = m.composer.made.clone().filter(|made| id_of(made) == id) else {
         return Err(Refused::new("not_taken_back", GONE));
     };
+    // The person is editing it: an open composer with other, non-empty text. Not Y's draft any more.
+    if m.composer.open && !m.composer.text.is_empty() && !is_made_text(&made, &m.composer.text) {
+        m.composer.made = None;
+        return Err(Refused::new("not_taken_back", GONE));
+    }
     // In the composer only while it is still open: a message that was sent leaves its text behind in a closed one.
     let in_composer = m.composer.open && !m.composer.text.is_empty() && is_made_text(&made, &m.composer.text);
     let on_file = matches!(&m.composer.kept, Ok(Some(d)) if is_made_text(&made, d));
