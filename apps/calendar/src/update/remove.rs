@@ -88,6 +88,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             fx.spawn_or(Command::WorkFailed(Work::Remove(None)), move |_| {
                 let event = match calls::get(api.as_ref(), &id) {
                     Ok(event) => event,
+                    // Told apart from a service that did not answer: only a store that says it has no such event.
+                    Err(_) if matches!(calls::still_there(api.as_ref(), &id), Ok(false)) => return Command::Gone(id),
                     Err(e) => return Command::Declined(e),
                 };
                 // Only what a helper made: an event with no creator on record is the person's.

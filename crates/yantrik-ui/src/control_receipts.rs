@@ -50,8 +50,31 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .arg(Param::text("action").describe("The action that made it"))
             .arg(Param::text("object_json").describe("The answer's `object`: {kind, id, label}, as JSON text"))
             .arg(Param::text("key").describe("The key the app made for the take-back"))
-            .arg(Param::text("caller").optional().describe("The caller as the app saw it, as a sentence")),
+            .arg(Param::text("caller").optional().describe("The caller as the app saw it, as a sentence"))
+            .arg(Param::integer("pid").optional().describe("The caller's process id as the app's socket saw it; the shell sorts the caller by it"))
+            .arg(Param::integer("uid").optional().describe("The caller's account as the app's socket saw it"))
+            .arg(Param::flag("token").optional().describe("Whether the call carried an agent token (never the token)"))
+            .arg(Param::flag("mind_account").optional().describe("Whether the kernel said the caller is the mind account"))
+            .arg(Param::text("cgroup").optional().describe("The caller's cgroup text, read by the app while the call was open"))
+            .arg(Param::integer("started").optional().describe("The caller's process start time, read by the app while the call was open"))
+            .arg(Param::text("grant").optional().describe("The grant (card id) the act spent, if it was asked"))
+            .arg(Param::text("args_sha").optional().describe("SHA-256 of the act's arguments; a report joins a receipt only on this"))
+            .arg(Param::text("made_by").optional().describe("Who made it, as the app recorded it")),
             made,
+        )
+        .action(
+            Action::new(
+                "record_left",
+                "Called by the companion, from the shell's own process, after something it did sent a thing out of this machine (an event pushed to \
+                 Google Calendar): the shell keeps a receipt and counts it in `left_today`. Any other caller is refused. It allows nothing and runs nothing.",
+            )
+            .risk("standard")
+            .arg(Param::text("app").describe("The app whose thing left, `calendar`"))
+            .arg(Param::text("action").describe("What left, `push_to_google`"))
+            .arg(Param::text("to").describe("Where it went, as the sentence names it"))
+            .arg(Param::text("object_id").optional().describe("The event here, so that Take back can remove the copy"))
+            .arg(Param::text("remote_id").optional().describe("The copy's id at the service")),
+            left,
         )
         .action(
         Action::new(
@@ -68,7 +91,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             }
             // A helper may not press its own, or another's, take-back: the press is the person's.
             may_press(yantrik_app_runtime::control::agent_is_calling(), &crate::mind_view::requester_now())?;
-            let work = move || receipts::take_back(&id, &|t| crate::wire::app_act::press_blocking(t)).map(|said| json!({ "taken_back": true, "said": said }));
+            let work = move || receipts::take_back(&id, &|t| crate::wire::app_act::press_blocking(t), &|remote| yantrik_companion::calendar::left::remove_from_google(remote)).map(|said| json!({ "taken_back": true, "said": said }));
             answer_later(work).map(|()| json!({ "answering": "off the UI thread" })).or_else(|work| work())
         },
     )
@@ -84,7 +107,82 @@ fn refusal(app: Option<&'static str>, carries_token: bool, mind_account: bool) -
     app.is_none().then_some("refused: only the installed program of an app that can be taken back from says what it made.")
 }
 
-/// `record_made`: the receipt for a thing an app says a helper made through it.
+/// How the shell sorted the caller of an act an app reports.
+#[derive(Debug, PartialEq, Eq)]
+enum Sorted {
+    /// The person's own press or `yos`: no receipt.
+    Person,
+    /// A helper, named as far as the shell could tell.
+    Helper(String),
+    /// Nothing about the caller was captured while it was connected (or its pid is another process's now):
+    /// the thing was made by someone, so the receipt is kept, and it names no one.
+    Unknown,
+}
+
+/// The facts the shell can check about processes, so each way of sorting is a test.
+struct Machine<'a> {
+    own_pid: u32,
+    own_started: Option<u64>,
+    /// When `pid` started, as `/proc` says now.
+    started_now: &'a dyn Fn(u32) -> Option<u64>,
+    /// The attached mind a live process belongs to by its ancestry (the harness walk).
+    harness: &'a dyn Fn(u32) -> Option<String>,
+    /// Whether the companion made this call (app, action, hash).
+    own_call: &'a dyn Fn(&str, &str, &str) -> bool,
+    /// The attached mind of `pid`, by the cgroup text captured at call time.
+    by_cgroup: &'a dyn Fn(u32, Option<String>, &str, Option<u32>) -> Option<String>,
+}
+
+/// Who the app's caller was, from the facts the app captured **while the connection was open** (pid, account,
+/// whether a token came, the cgroup text, the process start time), sorted with `mind_view::classify`. `/proc` is
+/// read now only to see that the pid is still the same process (same start time); a caller that has exited, or
+/// whose pid was reused, is sorted from what was captured. The shell's own pid is the companion only for a call
+/// the companion noted (`was_own_call`); any other call from this process is the person's press.
+fn sort_caller(app: &str, args: &Value, m: &Machine<'_>) -> Sorted {
+    use crate::mind_view::{classify, CallerFacts, Requester};
+    let number = |k: &str| args[k].as_u64().and_then(|n| u32::try_from(n).ok());
+    let (pid, uid, token) = (number("pid").filter(|p| *p > 0), number("uid"), args["token"].as_bool().unwrap_or(false));
+    let mind_account = args["mind_account"].as_bool().unwrap_or(false) || uid.is_some_and(yantrik_ipc_transport::mind_door::is_mind);
+    let named = |r: Requester| match r {
+        Requester::Person => Sorted::Person,
+        Requester::Mind(name) => Sorted::Helper(name),
+    };
+    // A token, or the mind account: by what it is, whatever /proc says. `classify` reads a missing pid as a click.
+    if token || mind_account {
+        let facts = CallerFacts { pid: pid.or(Some(m.own_pid.wrapping_add(1))), agent: token.then_some(true), attached_mind: None, mind_account };
+        return named(classify(&facts, m.own_pid));
+    }
+    let Some(pid) = pid else { return Sorted::Person };
+    let started = args["started"].as_u64();
+    if pid == m.own_pid {
+        return match (started.is_some() && started == m.own_started, (m.own_call)(app, args["action"].as_str().unwrap_or_default(), args["args_sha"].as_str().unwrap_or_default())) {
+            (true, true) => named(classify(&CallerFacts { pid: Some(pid), agent: None, attached_mind: None, mind_account: false }, m.own_pid)),
+            (true, false) => Sorted::Person,
+            (false, _) => Sorted::Unknown,
+        };
+    }
+    let Some(cgroup) = args["cgroup"].as_str() else { return Sorted::Unknown };
+    // The harness walk is for a process that is still the one that called.
+    let same = started.is_some() && (m.started_now)(pid) == started;
+    let resolved = same.then(|| (m.harness)(pid)).flatten();
+    match (m.by_cgroup)(pid, resolved, cgroup, uid) {
+        Some(name) => Sorted::Helper(name),
+        None => Sorted::Person,
+    }
+}
+
+/// [`sort_caller`] on this machine.
+fn sort_caller_here(app: &str, args: &Value) -> Sorted {
+    let own = std::process::id();
+    let started_now = |pid: u32| yantrik_ipc_transport::made::capture(pid).1;
+    let harness = |pid: u32| crate::caller_identity::resolve(pid as i32).attached_mind;
+    let own_call = |app: &str, action: &str, sha: &str| yantrik_companion::calendar::left::was_own_call(app, action, sha);
+    let by_cgroup = |pid: u32, resolved: Option<String>, cgroup: &str, uid: Option<u32>| crate::mind_view_launched::attached_mind_from(pid, resolved, cgroup, uid);
+    sort_caller(app, args, &Machine { own_pid: own, own_started: started_now(own), started_now: &started_now, harness: &harness, own_call: &own_call, by_cgroup: &by_cgroup })
+}
+
+/// `record_made`: the receipt for a thing an app says a helper made through it. For the person's own act
+/// (the app cannot tell the person's `yos` from the companion) it writes nothing and says so.
 fn made(args: &Value) -> Result<Value, String> {
     let peer = yantrik_app_runtime::control::caller();
     let mind_account = peer.is_some_and(|c| c.the_mind || yantrik_ipc_transport::mind_door::is_mind(c.uid));
@@ -96,9 +194,34 @@ fn made(args: &Value) -> Result<Value, String> {
     let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let object: Value = serde_json::from_str(&field("object_json")).map_err(|e| format!("`object_json` is not JSON ({e})"))?;
     let (object, _) = receipts::object_of(&json!({ "object": object })).ok_or("`object_json` names no object")?;
-    let caller = receipts::clean(&field("caller")).unwrap_or_else(|| "a helper".into());
-    let kept = app.is_some_and(|app| receipts::made(app, &field("action"), object, &field("key"), &caller));
-    if kept { Ok(json!({ "recorded": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
+    let who = match sort_caller_here(app.unwrap_or_default(), args) {
+        Sorted::Helper(name) => name,
+        Sorted::Unknown => receipts::UNIDENTIFIED.to_string(),
+        Sorted::Person => return Ok(json!({ "recorded": true, "receipt": false })),
+    };
+    let (verified, action, sha) = (receipts::clean(&who).unwrap_or_else(|| "a helper".into()), field("action"), field("args_sha"));
+    // Named as the app recorded the maker ("agent mind:7") when it said; else as the app saw the caller.
+    let claimed = receipts::clean(&field("made_by")).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
+    let grant = field("grant");
+    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, args_sha: &sha, grant: &grant };
+    let kept = app.is_some_and(|app| receipts::made(app, object, &field("key"), &said));
+    if kept { Ok(json!({ "recorded": true, "receipt": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
+}
+
+/// `record_left`: the companion's push to Google, as a send. Only the companion (this process, no token) may say
+/// so, and only for the one thing that leaves by its hand.
+fn left(args: &Value) -> Result<Value, String> {
+    use crate::mind_view::{requester_now, Requester};
+    let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let companion = Requester::Mind("the companion".into());
+    if yantrik_app_runtime::control::agent_is_calling() || requester_now() != companion {
+        return Err("refused: only the companion says what left by its own hand.".into());
+    }
+    if (field("app").as_str(), field("action").as_str()) != ("calendar", "push_to_google") {
+        return Err("refused: the companion's hand sends nothing but an event to Google Calendar.".into());
+    }
+    let copy = (field("object_id"), field("remote_id"));
+    if receipts::left("calendar", "push_to_google", &field("to"), "the companion", Some((&copy.0, &copy.1))) { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
 }
 
 /// One receipt as `describe shell` shows it. For an agent reader: what and when, not whose or which.
@@ -125,12 +248,12 @@ pub fn left_today(for_agent: bool) -> Value {
     let sends: Vec<Sent> = receipts::since(start)
         .iter()
         .filter(|r| r.state == State::Sent || (r.state == State::TakenBack && receipts::is_send(&r.app, &r.action)))
-        .map(|r| Sent { chat: r.action == "send_chat_message", names: r.recipients.clone(), asked: r.source == "grant" })
+        .map(|r| Sent { chat: r.action == "send_chat_message", event: r.action == "push_to_google", names: r.recipients.clone(), asked: r.source == "grant" })
         .collect();
     let connections = crate::left_today::connections_today(&day);
     let count = connections.as_ref().map(|c| c.iter().map(|(_, n)| n).sum::<u64>());
-    let (emails, chats) = (sends.iter().filter(|s| !s.chat).count(), sends.iter().filter(|s| s.chat).count());
-    let counts = json!({ "emails": emails, "chat_messages": chats, "connections": count, "connections_known": connections.is_some() });
+    let (emails, chats, events) = (sends.iter().filter(|s| !s.chat && !s.event).count(), sends.iter().filter(|s| s.chat).count(), sends.iter().filter(|s| s.event).count());
+    let counts = json!({ "emails": emails, "chat_messages": chats, "events_to_google": events, "connections": count, "connections_known": connections.is_some() });
     if for_agent {
         return counts;
     }
@@ -165,6 +288,61 @@ mod tests {
         assert!(refusal(None, false, false).is_some(), "a program that is not the installed app");
         assert!(refusal(Some("calendar"), true, false).is_some(), "an agent token");
         assert!(refusal(Some("calendar"), false, true).is_some(), "the mind account");
+    }
+
+    /// A machine of the test's own: this process is 100 (started at tick 5000); 4242 is Hermes's (cgroup `hermes`),
+    /// anything else with a captured cgroup is the person's; what is running now is whatever `now` says.
+    fn sorted(args: Value, now: impl Fn(u32) -> Option<u64>, own_call: bool) -> Sorted {
+        let by_cgroup = |_: u32, resolved: Option<String>, cgroup: &str, _: Option<u32>| resolved.or_else(|| cgroup.contains("hermes").then(|| "Hermes".to_string()));
+        sort_caller("calendar", &args, &Machine { own_pid: 100, own_started: Some(5000), started_now: &now, harness: &|_| None, own_call: &|_, _, _| own_call, by_cgroup: &by_cgroup })
+    }
+
+    #[test]
+    fn the_caller_is_sorted_from_what_was_captured_while_it_was_connected() {
+        let gone = |_: u32| None;
+        // A mind with no token that has exited by now: named from the cgroup the app read during the call.
+        let hermes = json!({ "pid": 4242, "uid": 1000, "started": 70, "cgroup": "0::/user.slice/hermes.scope\n" });
+        assert_eq!(sorted(hermes, gone, false), Sorted::Helper("Hermes".into()));
+        // The person's own `yos` that has exited: a captured cgroup that names no mind is the person, whatever /proc says now.
+        let person = json!({ "pid": 4300, "uid": 1000, "started": 71, "cgroup": "0::/user.slice/session-2.scope\n" });
+        assert_eq!(sorted(person.clone(), gone, false), Sorted::Person);
+        // Its pid reused by a mind's process since: still the person (the live start time differs, nothing is read from it).
+        assert_eq!(sorted(person, |_| Some(99_999), false), Sorted::Person);
+        // Nothing captured (the caller was gone before the app could read it): a receipt, naming no one.
+        assert_eq!(sorted(json!({ "pid": 4300, "uid": 1000 }), gone, false), Sorted::Unknown);
+        // A token, the mind account, a click.
+        assert_eq!(sorted(json!({ "pid": 4300, "token": true }), gone, false), Sorted::Helper("an agent".into()));
+        assert_eq!(sorted(json!({ "token": true }), gone, false), Sorted::Helper("an agent".into()));
+        assert_eq!(sorted(json!({ "pid": 4300, "mind_account": true }), gone, false), Sorted::Helper("a mind".into()));
+        assert_eq!(sorted(json!({}), gone, false), Sorted::Person);
+    }
+
+    #[test]
+    fn a_captured_cgroup_is_sorted_by_the_real_rules_for_the_person_and_for_a_mind() {
+        use crate::mind_view_launched::attached_mind_with;
+        // The shell's own login-session scope, the person's terminal in it, and a Mind View scope under the manager.
+        const OWN: &str = "0::/user.slice/user-1000.slice/session-2.scope\n";
+        const MIND_VIEW: &str = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/yantrik-mindview-70-1-0.scope\n";
+        let sorted = |captured: &str| attached_mind_with(4300, |_| None, |_| Some(captured.to_string()), Some(OWN), Some(1000), Some(1000));
+        assert_eq!(sorted(OWN), None, "a caller in the shell's own session that has since exited is the person");
+        assert!(sorted(MIND_VIEW).is_some(), "an app launched in Mind View is a mind, named or not");
+        assert!(sorted("0::/system.slice/other.service\n").is_some(), "anything else fails closed");
+    }
+
+    #[test]
+    fn the_shells_own_process_is_the_companion_only_for_a_call_the_companion_made() {
+        let own = json!({ "pid": 100, "uid": 1000, "started": 5000, "action": "add_event", "args_sha": "ab" });
+        assert_eq!(sorted(own.clone(), |_| None, true), Sorted::Helper("the companion".into()));
+        assert_eq!(sorted(own, |_| None, false), Sorted::Person, "a notification button's press from this process");
+        // The same pid but not the same process (the shell restarted since): not the companion, not the person.
+        let old = json!({ "pid": 100, "uid": 1000, "started": 4000, "action": "add_event", "args_sha": "ab" });
+        assert_eq!(sorted(old, |_| None, true), Sorted::Unknown);
+    }
+
+    #[test]
+    fn only_the_companion_says_what_left_by_its_hand() {
+        let src = include_str!("control_receipts.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(src.contains("requester_now() != companion") && src.contains("(\"calendar\", \"push_to_google\")"));
     }
 
     #[test]
