@@ -256,8 +256,13 @@ const CONTROL: &str = "frameworks/yantrik-app/src/control.rs";
 fn names_the_press(line: &str) -> bool {
     // A comment says the name, as this file's own do; it sends nothing.
     !line.trim_start().starts_with("//")
-        && (line.contains(METHOD) || (line.contains("\"app") && line.contains("press\"")))
+        && (line.contains(METHOD) || line.contains(CONSTANT) || (line.contains("\"app") && line.contains("press\"")))
 }
+
+/// The framework's name for the method (`PRESS_METHOD`): a press sent through it is as much a press as
+/// one that spells the name, so the scan reads it too. Allowed where the framework dispatches presses
+/// (`CONTROL`) and in tests, which are cut from the scan.
+const CONSTANT: &str = concat!("PRESS", "_METHOD");
 
 #[test]
 fn the_press_is_spelled_and_sent_in_the_shell_only_by_app_act() {
@@ -361,6 +366,8 @@ mod scanner {
         ] {
             assert!(names_the_press(line), "{line}");
         }
+        assert!(names_the_press("let m = yantrik_app::control::PRESS_METHOD;"), "the constant is the name");
+        assert!(names_the_press("client.call(PRESS_METHOD, args)"));
         assert!(!names_the_press("let m = \"app.act\";"));
         assert!(!names_the_press("/// Only `app.press` runs it."), "a comment names it and sends nothing");
     }

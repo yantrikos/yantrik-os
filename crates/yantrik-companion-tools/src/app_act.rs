@@ -59,3 +59,72 @@ pub(crate) fn gated_act(ctx: &ToolContext, app: &str, action: &str, args: &Value
     crate::app_guard::require_bound(app)?;
     act_asking(&Desk::session(), app, action, args, expect, &purpose)
 }
+
+/// A companion tool's own act on an app, for a thing the tool exists to make (`calendar_create_event`
+/// makes an event through Calendar's `add_event`, #1557): the app is started if need be and asked
+/// through `app.act`, putting a card up when the app says to. Not for a model's `app_action`, which
+/// goes through [`gated_act`] and its allow list: this is for a tool whose own name is the act, and
+/// whose call names the app and the action as fixed text. `Ok` is the app's reply; `Err` a sentence.
+pub fn act_for_own_tool(app: &str, action: &str, args: &Value, purpose: &str) -> Result<Value, String> {
+    crate::app_start::ensure(app, true)?;
+    crate::app_guard::require_bound(app)?;
+    note_own_call(app, action, args);
+    act_asking(&Desk::session(), app, action, args, "", purpose)
+}
+
+/// Tell the shell that something left this machine by the companion's own hand: `what` went `to` a service
+/// outside it (`record_left`). The shell writes a receipt that counts in `left_today`, and answers only a
+/// call that came from its own process with no token (the companion); no one else's word counts a send.
+///
+/// `object_id` is the thing here and `remote_id` its copy there, so that Take back can remove the copy.
+pub fn tell_the_shell_it_left(action: &str, to: &str, object_id: &str, remote_id: &str) -> Result<(), String> {
+    let call = json!({ "action": "record_left", "args": { "action": action, "to": to, "object_id": object_id, "remote_id": remote_id } });
+    let reply = Desk::session().client("app-shell", std::time::Duration::from_secs(10)).call("app.act", call).map_err(|e| e.message)?;
+    let said = reply.get("result").filter(|r| r.is_object()).unwrap_or(&reply);
+    said["recorded"].as_bool().filter(|r| *r).map(|_| ()).ok_or_else(|| "the shell did not say it counted it".to_string())
+}
+
+/// The companion's own acts on apps, noted before each call: (app, action, hash of the arguments, when). The
+/// shell's own process calls apps for other reasons too (a notification button), so when an app reports
+/// something made by this process, only a call noted here is the companion's; anything else is the person's press.
+static OWN_CALLS: std::sync::Mutex<Vec<(String, String, String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+const OWN_CALL_KEPT: std::time::Duration = std::time::Duration::from_secs(900);
+
+fn note_own_call(app: &str, action: &str, args: &Value) {
+    let mut list = OWN_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|c| c.3.elapsed() < OWN_CALL_KEPT);
+    let excess = (list.len() + 1).saturating_sub(64);
+    list.drain(..excess);
+    list.push((app.into(), action.into(), yantrik_ipc_transport::made::sha_of_args(Some(args)), std::time::Instant::now()));
+}
+
+/// Whether the companion made this call (app, action, hash of the arguments): spent once, so one noted call
+/// vouches for one report.
+pub fn was_own_call(app: &str, action: &str, args_sha: &str) -> bool {
+    let mut list = OWN_CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|c| c.3.elapsed() < OWN_CALL_KEPT);
+    match list.iter().position(|c| c.0 == app && c.1 == action && c.2 == args_sha) {
+        Some(at) => {
+            list.remove(at);
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod own_call_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_noted_call_is_the_companions_and_it_vouches_once() {
+        let args = json!({ "title": "own-call-test" });
+        let sha = yantrik_ipc_transport::made::sha_of_args(Some(&args));
+        assert!(!was_own_call("calendar", "add_event", &sha), "nothing noted: the person's press");
+        note_own_call("calendar", "add_event", &args);
+        assert!(!was_own_call("calendar", "add_event", "other"), "another act's arguments");
+        assert!(!was_own_call("notes", "add_event", &sha), "another app");
+        assert!(was_own_call("calendar", "add_event", &sha));
+        assert!(!was_own_call("calendar", "add_event", &sha), "spent");
+    }
+}

@@ -28,6 +28,12 @@ pub trait CalendarBackend: Send + Sync {
     fn list(&self, params: &EventsParams) -> Result<Vec<CalendarEvent>, String>;
     fn get(&self, id: &str) -> Result<CalendarEvent, String>;
     fn create(&self, params: &CreateEventParams) -> Result<CalendarEvent, String>;
+    /// An event a helper makes through the tools: [`create`](Self::create) unless the store goes through
+    /// the Calendar app so that the act has a take-back key and a receipt (#1557). The migration of old
+    /// rows and every other bulk write use `create`, which makes no receipt.
+    fn make(&self, params: &CreateEventParams) -> Result<CalendarEvent, String> {
+        self.create(params)
+    }
     fn update(&self, params: &UpdateEventParams) -> Result<CalendarEvent, String>;
     fn delete(&self, id: &str) -> Result<(), String>;
     fn upsert_remote(&self, params: &UpsertRemoteEventParams) -> Result<CalendarEvent, String>;
@@ -66,6 +72,17 @@ impl CalendarBackend for ServiceCalendar {
 
     fn create(&self, params: &CreateEventParams) -> Result<CalendarEvent, String> {
         Self::call(method::CREATE_EVENT, params)
+    }
+
+    /// Through Calendar's own `add_event`, as any helper's act: the app mints the take-back key and the
+    /// shell writes the receipt. There is no fallback to the service; an app that cannot be reached is
+    /// an event not made, said so.
+    fn make(&self, params: &CreateEventParams) -> Result<CalendarEvent, String> {
+        super::via_app::make(
+            &|args| yantrik_companion_tools::app_act::act_for_own_tool("calendar", "add_event", args, super::via_app::PURPOSE),
+            &|id| self.get(id),
+            params,
+        )
     }
 
     fn update(&self, params: &UpdateEventParams) -> Result<CalendarEvent, String> {
