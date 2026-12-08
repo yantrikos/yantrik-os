@@ -40,10 +40,12 @@ const KIT: &str = "crates/yantrik-ui-kit/slint/";
 const CONTROL_SUFFIXES: &[&str] = &["Button", "Btn", "Chip", "Pill", "Badge", "Card"];
 
 /// The only files that may name `Theme.presence` (Y's gold): the kit's `YInk` and `YReceiptRow`,
-/// the desk's sentence, the dock's Y, the brand mark, and the hand (a window of its own, S16).
+/// the desk's sentence, the dock's Y, the brand mark, a Mind's Terminal pane, and the hand (a window of its own, S16).
 const INK_OWNERS: &[&str] = &[
     "crates/yantrik-ui-kit/slint/y_ink.slint",
     "crates/yantrik-ui-kit/slint/y_receipt_row.slint",
+    // A Mind's pane in the Terminal wears the gold edge and its name (#1563): where Y is working.
+    "crates/yantrik-ui-kit/slint/y_pane_frame.slint",
     "crates/yantrik-ui-slint/ui/components/one_true_line.slint",
     "crates/yantrik-ui-slint/ui/components/grounded_dock.slint",
     "crates/yantrik-ui-slint/ui/components/yantrik_mark.slint",
