@@ -1,6 +1,8 @@
 //! Panes (#1563): layouts, focus, zoom, sizes, "Type in all panes", a Mind's panes, the 32-session
 //! limit and the layout coming back. Every pane is a real shell on its own PTY.
 
+use std::time::Duration;
+
 use serde_json::json;
 use slint::Model as _;
 use yantrik_app::{App, Paths};
@@ -497,4 +499,41 @@ fn a_folder_that_has_gone_does_not_lose_the_layout() {
     std::fs::remove_dir_all(&gone).unwrap();
     let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths };
     f.until("both panes", |f| f.panes() == 2 && f.screens().iter().all(|s| s.contains(PROMPT)));
+}
+
+/// Not a pass/fail check: what one frame costs on the UI thread with `yes` running in all six
+/// panes, headless (no renderer). The renderer's own time is measured on the test VM.
+/// `cargo test -p yantrik-terminal six_busy -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn six_busy_panes_cost_of_a_frame() {
+    let f = open();
+    f.layout(6);
+    f.app.run(Command::Canvas { width: 1280.0, height: 700.0, cell_width: 8.4, cell_height: 21.0 });
+    for pane in 0..6 {
+        f.go_to(pane);
+        f.app.run(Command::Input(b"yes\r".to_vec()));
+        f.quiet();
+    }
+    let mut frames = Vec::new();
+    let end = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < end {
+        f.app.advance(Duration::from_millis(20));
+        let t = std::time::Instant::now();
+        f.app.tick();
+        f.app.run_jobs();
+        frames.push(t.elapsed());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    frames.sort();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    println!("frames {} median {:.2} ms p95 {:.2} ms max {:.2} ms", frames.len(), ms(frames[frames.len() / 2]), ms(frames[frames.len() * 95 / 100]), ms(*frames.last().unwrap()));
+    // Typing in the focused pane while the others print.
+    f.go_to(0);
+    f.app.run(Command::Input(vec![3]));
+    f.quiet();
+    let t = std::time::Instant::now();
+    f.app.run(Command::Input(b"x".to_vec()));
+    f.quiet();
+    println!("a key in the focused pane, to applied: {:.2} ms", ms(t.elapsed()));
 }
