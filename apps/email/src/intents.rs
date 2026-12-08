@@ -144,7 +144,7 @@ pub fn table(table: &mut Intents<Email>) {
         // What it made, and the one press that discards it again: the receipt's (#1545, #1554).
         .reply(|m: &Model| {
             let mut answer = json!({ "drafted": true, "note": "waiting for the user to send it" });
-            if let (Some(a), Some(made)) = (answer.as_object_mut(), crate::take_back::made(&m.composer.text).as_object()) {
+            if let (Some(a), Some(made)) = (answer.as_object_mut(), crate::take_back::made(m).as_object()) {
                 a.extend(made.clone());
             }
             answer

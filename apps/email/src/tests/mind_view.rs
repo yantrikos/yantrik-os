@@ -180,8 +180,7 @@ fn the_composer_in_a_mind_view_window_does_not_show_the_saved_draft() {
     app.ui(|ui| ui.invoke_compose_new());
     quiet(&app);
     assert!(!window_text(&app).contains(SENTINEL), "{}", window_text(&app));
-    // The compose call fills the composer and the kept Cc and Bcc must not stay on screen.
-    app.run(Command::Compose { to: "m@x".into(), subject: "hi".into(), body: "there".into() });
+    // Compose opened the kept draft; its Cc and Bcc must not be on screen. (`compose` itself refuses over a kept draft.)
     quiet(&app);
     let text = window_text(&app);
     assert!(!text.contains(SENTINEL), "{text}");
@@ -203,7 +202,11 @@ fn a_mind_view_window_does_not_write_the_person_s_draft_when_it_ends() {
     for for_mind in [false, true] {
         let (app, file, draft) = with_draft_kept(&mailbox(), for_mind);
         let before = std::fs::read(&file).unwrap();
-        app.run(Command::Compose { to: "m@x".into(), subject: "hi".into(), body: "there".into() });
+        app.ui(|ui| ui.invoke_compose_new());
+        app.ui(|ui| {
+            ui.set_compose_body("there".into());
+            ui.invoke_edited();
+        });
         quiet(&app);
         let paths = app.paths();
         app.event(yantrik_app::app::Event::ExitRequested(yantrik_app::app::ExitReason::Logout));
@@ -221,19 +224,20 @@ fn a_mind_view_window_does_not_write_the_person_s_draft_when_it_ends() {
     assert_eq!(at_restart[1].0, at_restart[1].1, "a Mind's composer left nothing in the lane");
 }
 
-/// `compose` is an intent: in a Mind's instance it leaves the composer as it does anywhere, the
-/// kept draft's Cc and Bcc included. Only the window's rendering of it is masked.
+/// `compose` is an intent: over the person's kept draft it refuses, in a Mind's instance as anywhere, and the
+/// kept draft's Cc and Bcc stay as they were (#1554).
 #[test]
-fn compose_leaves_the_same_composer_in_a_mind_view_window_as_anywhere() {
+fn compose_refuses_over_a_kept_draft_in_a_mind_view_window_as_anywhere() {
     let mut got = Vec::new();
     for for_mind in [false, true] {
         let (app, _, _) = with_draft_kept(&mailbox(), for_mind);
-        let answer = super::act(&app, "compose", json!({ "to": "m@x", "subject": "hi", "body": "there" })).unwrap();
+        let refused = super::act(&app, "compose", json!({ "to": "m@x", "subject": "hi", "body": "there" })).unwrap_err();
         quiet(&app);
-        got.push((answer, app.model(|m| m.composer.text.clone()), app.describe()));
+        got.push((refused, app.model(|m| m.composer.kept.clone()), app.describe()));
     }
     assert_eq!(got[0], got[1]);
-    assert!(got[0].1.cc.contains(SENTINEL), "the kept Cc is still on the draft");
+    assert!(got[0].0.contains("saved draft"), "{}", got[0].0);
+    assert!(matches!(&got[0].1, Ok(Some(d)) if d.cc.contains(SENTINEL)), "the kept Cc is still on the draft");
 }
 
 #[test]

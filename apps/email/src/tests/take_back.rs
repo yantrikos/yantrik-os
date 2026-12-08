@@ -1,6 +1,7 @@
 //! #1554: a draft a helper made with `compose` is taken back by the shell's press, and nothing else is.
 
 use serde_json::{json, Value};
+use yantrik_app::App;
 use yantrik_testing::Call;
 
 use super::compose::type_into_composer;
@@ -77,4 +78,105 @@ fn a_draft_that_was_already_sent_is_refused_and_nothing_sent_is_touched() {
     assert!(refused.contains("sent"), "{refused}");
     assert_eq!(mail.asked_for("email.send_message").len(), 1);
     let _ = notice(&app);
+}
+
+/// A person's draft kept on file by Cancel, then the composer closed.
+fn with_kept_draft(app: &yantrik_testing::TestApp<Email>, d: &Draft) {
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(app, d);
+    app.ui(|ui| ui.invoke_cancel_compose());
+    quiet(app);
+}
+
+fn person_draft() -> Draft {
+    Draft { to: "ananya@example.com".into(), cc: "boss@example.com".into(), bcc: "me@example.com".into(), subject: "Plans".into(), body: "Mine.".into() }
+}
+
+#[test]
+fn compose_with_a_kept_draft_refuses_and_leaves_that_draft_untouched() {
+    let app = started(&with_inbox());
+    let file = app.paths().data_dir().join(crate::files::DRAFT);
+    with_kept_draft(&app, &person_draft());
+    let refused = act(&app, "compose", json!({ "to": "mom@example.com", "subject": "Sunday", "body": "Lunch?" })).unwrap_err();
+    assert!(refused.contains("saved draft") && refused.contains("Ask the person first"), "{refused}");
+    assert!(!app.ui(|ui| ui.get_is_composing()), "nothing was opened");
+    assert_eq!(crate::state::load_draft(&file).unwrap(), Some(person_draft()), "their draft on file is as they left it");
+    app.ui(|ui| ui.invoke_compose_new());
+    assert_eq!((app.ui(|ui| ui.get_compose_cc()).to_string(), app.ui(|ui| ui.get_compose_body()).to_string()), ("boss@example.com".to_string(), "Mine.".to_string()));
+}
+
+#[test]
+fn compose_over_a_non_empty_open_composer_refuses_and_changes_nothing() {
+    let app = started(&with_inbox());
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(&app, &person_draft());
+    let refused = act(&app, "compose", json!({ "to": "mom@example.com", "subject": "Sunday", "body": "Lunch?" })).unwrap_err();
+    assert_eq!(refused, "You have a draft open; I'd replace it. Ask the person first.");
+    assert_eq!((app.ui(|ui| ui.get_compose_body()).to_string(), app.ui(|ui| ui.get_compose_bcc()).to_string()), ("Mine.".to_string(), "me@example.com".to_string()));
+}
+
+#[test]
+fn compose_over_a_kept_draft_that_may_already_have_been_sent_refuses() {
+    let mail = with_inbox().answering("email.send_message", json!({}));
+    let paths = yantrik_app::Paths::temporary(Email::ID);
+    let (app, _) = super::start_at(paths.clone(), &mail, yantrik_app::mind::fake::FakeMind::new());
+    quiet(&app);
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(&app, &person_draft());
+    app.ui(|ui| ui.invoke_send_email("ananya@example.com".into(), "".into(), "".into(), "Plans".into(), "Mine.".into()));
+    let _ = app.shutdown();
+    drop(app);
+    let (again, _) = super::start_at(paths, &mail, yantrik_app::mind::fake::FakeMind::new());
+    quiet(&again);
+    let refused = act(&again, "compose", json!({ "to": "mom@example.com", "subject": "Sunday", "body": "Lunch?" })).unwrap_err();
+    assert!(refused.contains("may already have been sent") || refused.contains("saved draft") || refused.contains("unsent message"), "{refused}");
+    assert!(!again.ui(|ui| ui.get_is_composing()));
+}
+
+#[test]
+fn y_draft_has_no_cc_or_bcc_and_a_take_back_afterwards_leaves_no_residue_for_a_later_draft() {
+    let app = started(&with_inbox());
+    let answer = made(&app);
+    assert_eq!((app.ui(|ui| ui.get_compose_cc()).to_string(), app.ui(|ui| ui.get_compose_bcc()).to_string()), (String::new(), String::new()));
+    press(&app, &answer).unwrap();
+    assert!(!app.ui(|ui| ui.get_is_composing()));
+    // The person writes their own draft next: the old receipt cannot reach it.
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(&app, &person_draft());
+    assert!(press(&app, &answer).is_err());
+    assert_eq!(app.ui(|ui| ui.get_compose_body()), "Mine.");
+}
+
+#[test]
+fn an_identical_draft_retyped_after_the_original_was_discarded_is_not_taken_back() {
+    let app = started(&with_inbox());
+    let answer = made(&app);
+    app.ui(|ui| ui.invoke_cancel_compose());
+    quiet(&app);
+    // The person discards what was kept, then types the very same words again.
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(&app, &Draft { to: "mom@example.com".into(), subject: "Sunday".into(), body: "Lunch?".into(), ..Draft::default() });
+    app.ui(|ui| ui.invoke_cancel_compose());
+    quiet(&app);
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(&app, &Draft::default());
+    app.ui(|ui| ui.invoke_cancel_compose());
+    quiet(&app);
+    app.ui(|ui| ui.invoke_compose_new());
+    type_into_composer(&app, &Draft { to: "mom@example.com".into(), subject: "Sunday".into(), body: "Lunch?".into(), ..Draft::default() });
+    assert!(press(&app, &answer).is_err(), "the old receipt names a draft that is gone");
+    assert_eq!(app.ui(|ui| ui.get_compose_body()), "Lunch?");
+}
+
+#[test]
+fn two_composes_of_the_same_words_have_different_ids_and_an_edit_clears_the_nonce() {
+    let app = started(&with_inbox());
+    let first = made(&app);
+    press(&app, &first).unwrap();
+    let second = made(&app);
+    assert_ne!(first["object"]["id"], second["object"]["id"]);
+    type_into_composer(&app, &Draft { to: "mom@example.com".into(), subject: "Sunday".into(), body: "Lunch? x".into(), ..Draft::default() });
+    type_into_composer(&app, &Draft { to: "mom@example.com".into(), subject: "Sunday".into(), body: "Lunch?".into(), ..Draft::default() });
+    assert!(press(&app, &second).is_err(), "edited and put back is still a different draft");
+    assert!(app.model(|m| m.composer.made.is_none()));
 }

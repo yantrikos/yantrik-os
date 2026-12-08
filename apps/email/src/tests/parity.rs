@@ -275,6 +275,7 @@ fn the_summary_says_what_it_always_said() {
 
     act(&app, "compose", json!({ "to": "", "subject": "Hi", "body": "Hello" })).unwrap();
     assert_eq!(summary(&app), "Email — composing to (nobody yet)");
+    app.run(crate::command::Command::Edited { text: crate::state::Draft::default(), query: String::new() });
     act(&app, "compose", json!({ "to": "ananya@example.com", "subject": "Hi", "body": "Hello" })).unwrap();
     assert_eq!(summary(&app), "Email — composing to ananya@example.com");
 }

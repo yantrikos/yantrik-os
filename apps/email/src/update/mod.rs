@@ -21,6 +21,13 @@ mod pick;
 mod setup;
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Email>) -> Result<(), Refused> {
+    let done = step(m, command, fx);
+    // A draft a helper made stays takeable only while it is exactly as made (#1554).
+    crate::take_back::settle(m);
+    done
+}
+
+fn step(m: &mut Model, command: Command, fx: &mut Effects<Email>) -> Result<(), Refused> {
     // What would show or carry mail where a Mind looks is refused (`mind_view::refuses`).
     for_mind::refuse_if(m.for_mind, mind_view::refuses(&command))?;
     // Every command says what it drew. The composer's text and the setup fields are the window's
@@ -51,7 +58,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Email>) -> Resul
         Command::OpenOriginal => message::open_original(m, fx),
         Command::OriginalOpened(sentence) => say(m, fx, sentence),
         Command::ComposeNew => compose::compose_new(m, fx),
-        Command::Compose { to, subject, body } => compose::compose(m, to, subject, body, fx),
+        Command::Compose { to, subject, body } => return compose::compose(m, to, subject, body, fx),
         Command::TakeBackDraft { id, key } => return crate::take_back::take_back(m, &id, &key, fx),
         Command::Reply { all } => compose::reply(m, all, fx),
         Command::Forward => compose::forward(m, fx),
