@@ -112,9 +112,8 @@ pub fn call_all_with(apps: &[&str], limit: Duration, call: impl Fn(&str) -> Resu
             Err(_) => break,
         }
     }
-    for app in apps.iter().filter(|a| !got.iter().any(|r| r.app == **a)) {
-        got.push(Reached { app: app.to_string(), windows: Err("too slow".into()) });
-    }
+    let slow: Vec<String> = apps.iter().filter(|a| !got.iter().any(|r| r.app == **a)).map(|a| a.to_string()).collect();
+    got.extend(slow.into_iter().map(|app| Reached { app, windows: Err("too slow".into()) }));
     got
 }
 
