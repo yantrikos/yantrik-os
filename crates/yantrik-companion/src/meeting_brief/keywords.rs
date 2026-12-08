@@ -47,23 +47,5 @@ pub fn display_name(name: &str, email: &str) -> String {
         .join(" ")
 }
 
-/// The ways one person is written in a note or a promise: the whole name when it has more than
-/// one word, and the first word when it is long enough to mean something.
-pub fn person_terms(name: &str) -> Vec<String> {
-    let name = name.trim();
-    let mut out = Vec::new();
-    if name.split_whitespace().count() > 1 {
-        out.push(name.to_string());
-    }
-    if let Some(first) = name.split_whitespace().next() {
-        if first.chars().count() >= 3 && !out.iter().any(|t| t.eq_ignore_ascii_case(first)) {
-            out.push(first.to_string());
-        }
-    }
-    out
-}
-
-/// The first word of a name, for a line that says "You told Ravi".
-pub fn short_name(name: &str) -> String {
-    name.split_whitespace().next().unwrap_or(name).to_string()
-}
+/// The ways one person is written in a note or a promise: the one matcher (`yantrik_brain::people`).
+pub use yantrik_brain::people::short_name;

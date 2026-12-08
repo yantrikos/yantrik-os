@@ -4,13 +4,13 @@ use std::time::{Duration, SystemTime};
 
 use super::emails::{self, EmailSource, Mail};
 use super::files::{self, FileRoots, MAX_ENTRIES};
-use super::keywords::{person_terms, title_keywords};
+use super::keywords::title_keywords;
 use super::local::{EmailCache, WorldModelPromises};
 use super::model::{age, Open, LOOKBACK_DAYS};
 use super::notes::{self, NoteHit, NoteSource};
 use super::promises::{self, Promise, PromiseSource};
 use super::tests::{db, own, ME};
-use super::window::Person;
+use super::window::{table, Person};
 use crate::world_model::{Commitment, CommitmentSource, CommitmentStatus, WorldModel};
 
 const NOW: i64 = 1_800_000_000;
@@ -117,9 +117,12 @@ fn stop_words_and_short_words_are_not_keywords() {
 
 #[test]
 fn a_person_is_searched_by_the_whole_name_and_the_first() {
-    assert_eq!(person_terms("Maya Chen"), ["Maya Chen", "Maya"]);
-    assert_eq!(person_terms("Ravi"), ["Ravi"]);
-    assert!(person_terms("Al").is_empty());
+    let known = table(&[person("Maya Chen", "maya@work.test"), person("Ravi", "ravi@work.test"), person("Al", "al@work.test")]);
+    assert_eq!(known.terms("Maya Chen"), ["Maya Chen", "Maya"]);
+    assert_eq!(known.terms("Ravi"), ["Ravi"]);
+    assert!(known.terms("Al").is_empty());
+    let twins = table(&[person("Maya Chen", "maya@work.test"), person("Maya Ortiz", "mo@work.test")]);
+    assert_eq!(twins.terms("Maya Chen"), ["Maya Chen"], "a first name two people share is not searched");
     assert_eq!(super::keywords::display_name("", "maya.chen@work.test"), "Maya Chen");
 }
 
@@ -449,4 +452,20 @@ fn a_walk_past_its_deadline_stops_where_it_is() {
     let (_, all) = files::section_by(&FileRoots::in_home(&h), &words(&["file"]), SystemTime::now(), std::time::Instant::now() + Duration::from_secs(30));
     assert_eq!(all.entries, 200);
     let _ = std::fs::remove_dir_all(h);
+}
+
+#[test]
+fn the_person_on_their_own_invitation_is_not_in_the_people_table() {
+    use yantrik_brain::people::{Match, People};
+    let me = super::window::Own::new(["priya.s@home.test".to_string()], "Priya S");
+    let seen = [("Priya S", "ps@work.test"), ("Priya S", "priya.s@home.test"), ("Priya Rao", "priya@example.test")];
+    let mut table = People::new();
+    for (name, email) in seen {
+        me.see_other(&mut table, name, email, 1000.0);
+    }
+    assert_eq!(table.len(), 1, "the person is not a row, by name or by address");
+    match table.first_name("Priya", 1000.0) {
+        Match::One(p) => assert_eq!(p.address(), Some("priya@example.test"), "so 'Priya' is the contact, not the person"),
+        other => panic!("{other:?}"),
+    }
 }

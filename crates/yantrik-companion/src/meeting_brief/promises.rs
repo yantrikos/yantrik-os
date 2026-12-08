@@ -1,8 +1,8 @@
 //! Section 3: open promises between the person and someone on the invitation, in both directions.
 
-use super::keywords::{person_terms, short_name};
+use super::keywords::short_name;
 use super::model::{clamp, Open, Row, MAX_PROMISES, MAX_ROW_CHARS};
-use super::window::Person;
+use super::window::{table, Person};
 
 /// The most people whose promises are looked up.
 const MAX_PEOPLE: usize = 6;
@@ -27,9 +27,10 @@ pub trait PromiseSource {
 /// Up to three rows: "You told Ravi: send the Q4 numbers", "Maya said: share the deck".
 pub fn section(source: &dyn PromiseSource, people: &[Person]) -> Result<Vec<Row>, String> {
     let mut rows: Vec<Row> = Vec::new();
+    let known = table(people);
     for person in people.iter().take(MAX_PEOPLE) {
         let name = short_name(&person.name);
-        for term in person_terms(&person.name) {
+        for term in known.terms(&person.name) {
             for p in source.made_to(&term)? {
                 push(&mut rows, format!("You told {name}: {}", p.text), p.open);
             }

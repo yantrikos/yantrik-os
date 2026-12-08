@@ -10,7 +10,7 @@ use super::tick::Switches;
 const ON: Switches = Switches { private: false, enabled: true };
 
 fn ev(id: &str, title: &str, start: f64) -> CalEvent {
-    CalEvent { id: id.into(), title: title.into(), start, others: 0 }
+    CalEvent { id: id.into(), title: title.into(), start, others: 0, attendees: Vec::new() }
 }
 fn note(id: &str, title: &str, items: &[&str]) -> NoteInfo {
     let items: Vec<String> = items.iter().map(|s| s.to_string()).collect();

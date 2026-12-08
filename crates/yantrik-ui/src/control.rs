@@ -800,8 +800,7 @@ pub fn publish(
                     let q = crate::wire::agents::questions_for_describe();
                     if agent_reading { without_fields(q, &["prompt", "options"]) } else { q }
                 })
-                // What went wrong on this machine, newest first: the local records a person
-                // or a mind can choose to send with `report_problem`. Reading them sends nothing.
+                // What went wrong on this machine, newest first: records a person or a mind may send with `report_problem`; reading them sends nothing.
                 .with("problems", crate::wire::problem_report::for_describe())
                 // Every agent, one conversation with one mind: its state, what it has run and
                 // what it is waiting on, with the counts the Agents screen's tabs show.
@@ -819,7 +818,7 @@ pub fn publish(
                 // Every recipe the companion holds that is not a never-run built-in: its status,
                 // the step it is on and what it waits for. `answer_recipe` and its siblings act.
                 .with("recipes", crate::recipes::for_describe())
-                .with("agenda", crate::agenda_tick::for_describe()) // what is on this week, ranked (#1416)
+                .with("agenda", crate::agenda_tick::for_describe_to(agent_reading)) // what is on this week, ranked (#1416)
                 // The owner's standing policy for callers on the socket, so a bridge can read
                 // it instead of provoking a `CEILING:` refusal to find out. An approval cannot
                 // exceed this, and a question the machine will refuse to answer should never

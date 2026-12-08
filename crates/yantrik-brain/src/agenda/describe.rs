@@ -42,6 +42,7 @@ pub fn describe(conn: &Connection, now: f64) -> rusqlite::Result<Value> {
                 s.terms.iter().map(|(n, v)| ((*n).to_string(), json!(v))).collect();
             let mut o = Map::new();
             o.insert("kind".into(), json!(e.kind.as_str()));
+            o.insert("source".into(), json!(e.source));
             o.insert("state".into(), json!(e.state.as_str()));
             o.insert("next_step".into(), json!(e.next_step.as_str()));
             o.insert("score".into(), json!(s.total));
@@ -70,6 +71,7 @@ pub fn describe(conn: &Connection, now: f64) -> rusqlite::Result<Value> {
         "by_next_step": by_next,
         "updated_at": updated_at,
         "top": top,
+        "promises": promises(conn, now),
         "moments": super::prepare::describe(conn).unwrap_or_default(),
     }))
 }
@@ -77,4 +79,49 @@ pub fn describe(conn: &Connection, now: f64) -> rusqlite::Result<Value> {
 fn bump(m: &mut Map<String, Value>, key: &str, by: i64) {
     let cur = m.get(key).and_then(Value::as_i64).unwrap_or(0);
     m.insert(key.to_string(), json!(cur + by));
+}
+
+/// The open promises read from notes: what, to whom (and whether the match is sure), when due, and
+/// that each is still inferred. Their lines are the person's own words, shown as the entry's title.
+fn promises(conn: &Connection, now: f64) -> Vec<Value> {
+    super::store::note_promises(conn, super::promise_from_note::SOURCE)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| {
+            let to = match p.person_state.as_str() {
+                "matched" => p.person.clone(),
+                _ => format!("{} (who?)", p.person),
+            };
+            let mut o = Map::new();
+            o.insert("title".into(), json!(p.title));
+            o.insert("to".into(), json!(to));
+            o.insert("person".into(), json!(p.person));
+            o.insert("person_id".into(), json!(p.person_id));
+            o.insert("match".into(), json!(p.person_state));
+            o.insert("inferred".into(), json!(p.inferred));
+            o.insert("note".into(), json!(p.note));
+            if let Some(due) = p.due_at {
+                o.insert("due_at".into(), json!(due));
+                o.insert("when".into(), json!(if due >= now { format!("in {}", in_words(due - now)) } else { format!("{} ago", in_words(now - due)) }));
+            }
+            Value::Object(o)
+        })
+        .collect()
+}
+
+/// What an agent reader of `describe shell` gets of an agenda `describe` made: the promises read from notes
+/// are the person's own lines and the names of people, so it reads how many there are, and a top entry that
+/// is one keeps its kind, score and time but loses its title and its reason.
+pub fn redact_for_agent(v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    let n = o.get("promises").and_then(Value::as_array).map_or(0, Vec::len);
+    o.insert("promises".into(), json!({ "count": n }));
+    for e in o.get_mut("top").and_then(Value::as_array_mut).into_iter().flatten() {
+        if e["source"] == super::promise_from_note::SOURCE {
+            if let Some(e) = e.as_object_mut() {
+                e.remove("title");
+                e.insert("reason".into(), json!("A promise read from a note."));
+            }
+        }
+    }
 }

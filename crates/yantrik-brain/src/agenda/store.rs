@@ -87,6 +87,21 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if !has_others {
         conn.execute_batch("ALTER TABLE agenda ADD COLUMN others INTEGER NOT NULL DEFAULT 0;")?;
     }
+    // A promise read from a note's line (`promise_from_note`): to whom, how sure the match is, and
+    // whether the person has not yet confirmed it (`inferred`, until they press Right).
+    let has_person: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('agenda') WHERE name = 'person'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has_person {
+        conn.execute_batch(
+            "ALTER TABLE agenda ADD COLUMN person TEXT;
+             ALTER TABLE agenda ADD COLUMN person_id TEXT;
+             ALTER TABLE agenda ADD COLUMN person_state TEXT;
+             ALTER TABLE agenda ADD COLUMN inferred INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     // Partial: it holds only the active agenda, so reading it costs the active agenda however
     // much closed history the table has.
     conn.execute_batch(
@@ -413,4 +428,58 @@ pub fn set_others(conn: &Connection, source: &str, source_id: &str, others: usiz
     conn.prepare_cached("UPDATE agenda SET others = ?3 WHERE source = ?1 AND source_id = ?2 AND others != ?3")?
         .execute(params![source, source_id, others as i64])?;
     Ok(())
+}
+
+/// Records to whom a promise read from a note is. Whether it is still inferred is not touched here: that is
+/// written once, when the promise is made ([`mark_inferred`]), and cleared only by the person's Right press.
+pub fn set_person(conn: &Connection, source: &str, source_id: &str, person: &str, person_id: Option<&str>, state: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached(
+        "UPDATE agenda SET person = ?3, person_id = ?4, person_state = ?5 WHERE source = ?1 AND source_id = ?2 \
+         AND (person IS NOT ?3 OR person_id IS NOT ?4 OR person_state IS NOT ?5)",
+    )?
+    .execute(params![source, source_id, person, person_id, state])?;
+    Ok(())
+}
+
+/// A promise just read from a note is inferred until the person confirms it.
+pub fn mark_inferred(conn: &Connection, source: &str, source_id: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached("UPDATE agenda SET inferred = 1 WHERE source = ?1 AND source_id = ?2")?.execute(params![source, source_id])?;
+    Ok(())
+}
+
+/// For an entry that is a promise read from a note: whether it is still inferred, and the person it is to.
+pub fn promise_state(conn: &Connection, id: i64) -> Option<(bool, String)> {
+    conn.query_row("SELECT inferred, COALESCE(person, '') FROM agenda WHERE id = ?1", params![id], |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?))).ok()
+}
+
+/// One open promise read from a note, as `describe` lists it.
+#[derive(Debug, Clone)]
+pub struct PromiseRow {
+    pub title: String,
+    pub person: String,
+    pub person_id: Option<String>,
+    pub person_state: String,
+    pub inferred: bool,
+    pub due_at: Option<f64>,
+    pub note: String,
+}
+
+/// The open promises read from notes, soonest due first (undated last).
+pub fn note_promises(conn: &Connection, source: &str) -> rusqlite::Result<Vec<PromiseRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT title, COALESCE(person, ''), person_id, COALESCE(person_state, ''), inferred, due_at, source_id FROM agenda \
+         WHERE source = ?1 AND is_open = 1 ORDER BY due_at IS NULL, due_at, source_id LIMIT 50",
+    )?;
+    let rows = stmt.query_map(params![source], |r| {
+        Ok(PromiseRow {
+            title: r.get(0)?,
+            person: r.get(1)?,
+            person_id: r.get(2)?,
+            person_state: r.get(3)?,
+            inferred: r.get::<_, i64>(4)? != 0,
+            due_at: r.get(5)?,
+            note: r.get::<_, String>(6)?.rsplitn(3, '#').nth(2).unwrap_or_default().to_string(),
+        })
+    })?;
+    Ok(rows.flatten().collect())
 }

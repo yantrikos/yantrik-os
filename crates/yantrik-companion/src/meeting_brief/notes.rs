@@ -1,8 +1,8 @@
 //! Section 2: the person's notes that mention the meeting's words or its people.
 
-use super::keywords::{person_terms, title_keywords};
+use super::keywords::title_keywords;
 use super::model::{clamp, Open, Row, MAX_NOTES, MAX_ROW_CHARS};
-use super::window::Person;
+use super::window::{table, Person};
 
 /// The most searches one meeting makes of the notes service. It reads every note per search.
 pub const MAX_QUERIES: usize = 8;
@@ -26,8 +26,9 @@ pub trait NoteSource {
 /// The searches a meeting makes: the title's words first, then each person's name.
 pub fn queries(title: &str, people: &[Person]) -> Vec<String> {
     let mut out = title_keywords(title);
+    let known = table(people);
     for p in people {
-        for term in person_terms(&p.name) {
+        for term in known.terms(&p.name) {
             if !out.iter().any(|q| q.eq_ignore_ascii_case(&term)) {
                 out.push(term);
             }

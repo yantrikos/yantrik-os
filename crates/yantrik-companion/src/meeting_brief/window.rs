@@ -29,11 +29,23 @@ impl Own {
     /// counts even beside an address, because with no email account set up the person's entry on
     /// their own invitation has an address this machine has never heard of.
     fn is_me(&self, a: &Attendee) -> bool {
-        let email = a.email.trim().to_lowercase();
+        self.is_person(&a.name, &a.email)
+    }
+
+    /// Whether `name` at `email` is the person: the one identity, for the brief and for the people table.
+    pub fn is_person(&self, name: &str, email: &str) -> bool {
+        let email = email.trim().to_lowercase();
         if !email.is_empty() && self.addresses.contains(&email) {
             return true;
         }
-        !self.name.is_empty() && a.name.trim().to_lowercase() == self.name
+        !self.name.is_empty() && name.trim().to_lowercase() == self.name
+    }
+
+    /// Adds someone seen to the people table, unless they are the person: the table is of other people.
+    pub fn see_other(&self, table: &mut yantrik_brain::people::People, name: &str, email: &str, at: f64) {
+        if !self.is_person(name, email) {
+            table.see(name, email, at);
+        }
     }
 
     /// Whether `address` is one of the person's own.
@@ -48,6 +60,12 @@ pub struct Person {
     pub name: String,
     /// Lower case; may be empty for a name typed without an address.
     pub email: String,
+}
+
+/// The invitation's people as the one matcher's table (`yantrik_brain::people`), all seen now: what
+/// every section reads its search terms from, so a first name two of them share is not searched.
+pub fn table(people: &[Person]) -> yantrik_brain::people::People {
+    yantrik_brain::people::People::of_invitation(people.iter().map(|p| (p.name.as_str(), p.email.as_str())), 0.0)
 }
 
 /// An event that is due a brief, with what the brief is made from.
