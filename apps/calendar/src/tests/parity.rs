@@ -69,6 +69,8 @@ const BEFORE: &[Golden] = &[
             ("time", "string", false, r#"HH:MM, 24-hour; needed unless `all_day` is set"#),
             ("notes", "string", false, r#""#),
             ("duration_min", "integer", false, r#"How long it runs, in minutes; an hour when not given"#),
+            ("location", "string", false, r#"Where it is"#),
+            ("attendees", "string", false, r#"Email addresses of the people invited, separated by commas"#),
             ("all_day", "boolean", false, r#"A whole day rather than a time; `time` and `duration_min` are not used with it"#),
             ("reminder_minutes", "integer", false, r#"How many minutes before it starts to announce it; ten when not given. All-day events are not announced"#),
         ],

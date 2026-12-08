@@ -236,7 +236,9 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             // What it made, and the one press that takes it off again: the receipt's (#1545).
             answer["object"] = json!({ "kind": "event", "id": id, "label": saved.title });
             // Who made it, as the store recorded it: the receipt names that helper (#1557).
-            answer["made_by"] = json!(saved.creator);
+            if let Some(creator) = &saved.creator {
+                answer["made_by"] = json!(creator);
+            }
             answer["take_back"] = json!({ "action": "take_back_event", "args": { "id": id, "key": crate::take_back_key::mint(&id) } });
             answers::settle(m, fx, answer);
         }

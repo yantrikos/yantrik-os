@@ -274,3 +274,17 @@ fn the_shells_take_back_removes_only_what_a_helper_made_and_no_caller_can_act_it
     assert!(!f.store.stored().iter().any(|e| e.id == id));
     assert!(press(&id, &key).is_err());
 }
+
+#[test]
+fn add_event_keeps_a_place_and_the_people_and_names_who_made_it() {
+    let f = open(a_week());
+    let made = f
+        .app
+        .act_as(Call::new("add_event", json!({ "title": "Review", "date": "2026-09-30", "time": "10:00", "location": "Room 4", "attendees": "a@example.com, b@example.com" })).as_agent("mind:7"))
+        .unwrap();
+    let answer = f.settled(made).unwrap();
+    assert_eq!(answer["made_by"], "agent mind:7", "the receipt names the helper the store recorded");
+    let e = f.store.stored().into_iter().find(|e| e.title == "Review").unwrap();
+    assert_eq!(e.location.as_deref(), Some("Room 4"));
+    assert_eq!(e.attendees.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["a@example.com", "b@example.com"]);
+}
