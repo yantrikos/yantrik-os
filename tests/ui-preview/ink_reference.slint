@@ -47,6 +47,26 @@ export component InkReference inherits Window {
             Label { text: "The diamond: needs you"; }
             YDiamond { word: "Waiting on you: 1"; }
             YDiamond { }
+            Label { text: "The dock's Y tile with the needs-you badge (and without)"; }
+            HorizontalLayout {
+                spacing: 24px;
+                alignment: start;
+                for badge in [true, false] : Rectangle {
+                    width: 48px; height: 48px;
+                    Rectangle {
+                        x: 0px; y: 0px; width: 48px; height: 48px;
+                        border-radius: Theme.r-md;
+                        background: Theme.dock-bar;
+                        Rectangle {
+                            x: 4px; y: 4px; width: 40px; height: 40px; border-radius: Theme.r-md;
+                            background: Theme.presence.with-alpha(0.16);
+                        }
+                    }
+                    if badge : YDiamond {
+                        x: 48px - self.width + 2px; y: -2px; width: 14px; size: 10px; ring: Theme.dock-bar;
+                    }
+                }
+            }
         }
         VerticalLayout {
             spacing: 0px;

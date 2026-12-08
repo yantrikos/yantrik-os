@@ -139,12 +139,14 @@ component DockBtn inherits Rectangle {
         }
     }
 
-    // A mind needs the person: the Ember diamond (YDiamond), centred under the tile, never on it.
+    // A mind needs the person: the Ember diamond (YDiamond), a badge on the tile's top-right corner,
+    // fully on screen; the tile's tooltip carries the words.
     if root.needs-you : YDiamond {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height + Theme.dock-icon) / 2;
-        width: Theme.dock-dot + 6px;
-        size: Theme.dock-dot + 2px;
+        x: (parent.width + Theme.dock-icon) / 2 - self.width + 2px;
+        y: (parent.height - Theme.dock-icon) / 2 - 2px;
+        width: 14px;
+        size: 10px;
+        ring: Theme.dock-bar;
     }
 
     // Keyboard focus ring: 2px white, on the button, not the tile inside it.

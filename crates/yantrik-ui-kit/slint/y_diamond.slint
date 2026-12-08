@@ -5,13 +5,16 @@
 // the software renderer cannot rotate a square.
 //
 // Usage
-//   YDiamond { }                       // the mark alone, 8px (the dock's Y wears it)
+//   YDiamond { }                       // the mark alone, 8px
+//   YDiamond { size: 10px; ring: Theme.dock-bar; }   // the dock's Y wears it, a badge on the tile's corner
 //   YDiamond { word: "Waiting on you"; }   // the mark, then the word in the secondary colour
 import { Theme } from "theme.slint";
 
 export component YDiamond inherits HorizontalLayout {
     in property <string> word: "";
     in property <length> size: 8px;
+    // A ring in the ground's colour so the mark reads on a tile (the dock's Y). Transparent: none.
+    in property <color> ring: transparent;
     spacing: Theme.sp-1;
     alignment: start;
 
@@ -28,6 +31,8 @@ export component YDiamond inherits HorizontalLayout {
             viewbox-width: 2; viewbox-height: 2;
             commands: "M 1 0 L 2 1 L 1 2 L 0 1 Z";
             fill: Theme.needs-you;
+            stroke: root.ring;
+            stroke-width: 2px;
         }
     }
     if root.word != "" : Text {
