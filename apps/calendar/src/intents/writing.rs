@@ -34,6 +34,8 @@ pub fn table(table: &mut Intents<Calendar>) {
                 // The contract carries `is_all_day` and nothing on this surface could set it, so
                 // a whole-day event asked for here was stored as a one-hour appointment at
                 // whatever time happened to be passed.
+                .arg(Param::text("end_date").describe("YYYY-MM-DD, the last day when it runs past its first; for an all-day event, the last day it covers").optional())
+                .arg(Param::text("end_time").describe("HH:MM, 24-hour, when a timed event ends; on `date` unless `end_date` says another day. Not with `duration_min`").optional())
                 .arg(Param::text("location").describe("Where it is").optional())
                 .arg(Param::text("attendees").describe("Email addresses of the people invited, separated by commas").optional())
                 .arg(Param::flag("all_day")

@@ -71,7 +71,9 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .risk("standard")
             .arg(Param::text("app").describe("The app whose thing left, `calendar`"))
             .arg(Param::text("action").describe("What left, `push_to_google`"))
-            .arg(Param::text("to").describe("Where it went, as the sentence names it")),
+            .arg(Param::text("to").describe("Where it went, as the sentence names it"))
+            .arg(Param::text("object_id").optional().describe("The event here, so that Take back can remove the copy"))
+            .arg(Param::text("remote_id").optional().describe("The copy's id at the service")),
             left,
         )
         .action(
@@ -89,7 +91,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             }
             // A helper may not press its own, or another's, take-back: the press is the person's.
             may_press(yantrik_app_runtime::control::agent_is_calling(), &crate::mind_view::requester_now())?;
-            let work = move || receipts::take_back(&id, &|t| crate::wire::app_act::press_blocking(t)).map(|said| json!({ "taken_back": true, "said": said }));
+            let work = move || receipts::take_back(&id, &|t| crate::wire::app_act::press_blocking(t), &|remote| yantrik_companion::calendar::left::remove_from_google(remote)).map(|said| json!({ "taken_back": true, "said": said }));
             answer_later(work).map(|()| json!({ "answering": "off the UI thread" })).or_else(|work| work())
         },
     )
@@ -218,7 +220,8 @@ fn left(args: &Value) -> Result<Value, String> {
     if (field("app").as_str(), field("action").as_str()) != ("calendar", "push_to_google") {
         return Err("refused: the companion's hand sends nothing but an event to Google Calendar.".into());
     }
-    if receipts::left("calendar", "push_to_google", &field("to"), "the companion") { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
+    let copy = (field("object_id"), field("remote_id"));
+    if receipts::left("calendar", "push_to_google", &field("to"), "the companion", Some((&copy.0, &copy.1))) { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
 }
 
 /// One receipt as `describe shell` shows it. For an agent reader: what and when, not whose or which.

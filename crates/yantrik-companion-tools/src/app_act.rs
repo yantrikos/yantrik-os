@@ -75,8 +75,10 @@ pub fn act_for_own_tool(app: &str, action: &str, args: &Value, purpose: &str) ->
 /// Tell the shell that something left this machine by the companion's own hand: `what` went `to` a service
 /// outside it (`record_left`). The shell writes a receipt that counts in `left_today`, and answers only a
 /// call that came from its own process with no token (the companion); no one else's word counts a send.
-pub fn tell_the_shell_it_left(app: &str, action: &str, to: &str) -> Result<(), String> {
-    let call = json!({ "action": "record_left", "args": { "app": app, "action": action, "to": to } });
+///
+/// `object_id` is the thing here and `remote_id` its copy there, so that Take back can remove the copy.
+pub fn tell_the_shell_it_left(app: &str, action: &str, to: &str, object_id: &str, remote_id: &str) -> Result<(), String> {
+    let call = json!({ "action": "record_left", "args": { "app": app, "action": action, "to": to, "object_id": object_id, "remote_id": remote_id } });
     let reply = Desk::session().client("app-shell", std::time::Duration::from_secs(10)).call("app.act", call).map_err(|e| e.message)?;
     let said = reply.get("result").filter(|r| r.is_object()).unwrap_or(&reply);
     said["recorded"].as_bool().filter(|r| *r).map(|_| ()).ok_or_else(|| "the shell did not say it counted it".to_string())

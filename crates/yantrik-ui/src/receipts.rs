@@ -57,6 +57,7 @@ mod made;
 pub use made::{app_of, left, made, made_own, program_of, Said, MADE_BY};
 #[cfg(test)]
 use made::{left_at, made_at, made_own_at};
+use made::copy_of;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -470,11 +471,20 @@ const CHECK: &str = "Check whether it is still there";
 /// ours, when it is not `done`, when it has no take-back, when the take-back is not the one the table
 /// names for that app, action and object, or when the same receipt is being pressed now. Marked only
 /// on the app's confirming reply; any other reply leaves the receipt as it was.
-pub fn take_back(id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>) -> Result<String, String> {
-    take_back_at(&path(), id, press)
+///
+/// `remove_copy` removes the Google copy of an event that was pushed (`record_left` named it): Take back is the
+/// person's own press, so it is their word for that too. When it cannot, the local removal stands and the words
+/// say the copy is still there; "Taken back" is never said over a copy that exists.
+pub fn take_back(id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>, remove_copy: &dyn Fn(&str) -> Result<(), String>) -> Result<String, String> {
+    take_back_with(&path(), id, press, remove_copy)
 }
 
+#[cfg(test)]
 fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>) -> Result<String, String> {
+    take_back_with(file, id, press, &|_| Err("no Google account in this test".into()))
+}
+
+fn take_back_with(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value, String>, remove_copy: &dyn Fn(&str) -> Result<(), String>) -> Result<String, String> {
     let (receipt, tb, confirms, kept_in) = {
         let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         // In the live file, or in a file renamed since today began (the day's receipts are all takeable back).
@@ -502,7 +512,16 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
             let line = json!({ "kind": "taken_back", "id": receipt.id, "unix": crate::mind_mode::unix_now() });
             // The words are the app's own reply (the real title), never a label from anywhere else.
             let what = clean(a[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
-            append_in_place(&kept_in, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
+            let copy = receipt.object.as_ref().and_then(|o| copy_of(file, &o.id));
+            let said = match copy.as_deref().map(remove_copy) {
+                None => format!("Taken back: {what}."),
+                Some(Ok(())) => format!("Taken back: {what}. Its copy in Google Calendar is removed too."),
+                Some(Err(why)) => {
+                    tracing::warn!(%why, "the Google copy of a taken-back event could not be removed");
+                    format!("Removed here: {what}. The copy in Google Calendar is still there; remove it there.")
+                }
+            };
+            append_in_place(&kept_in, &line).map(|()| said).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
         }
         // The app's structured word that the object is not there (`gone: true`, never a phrase in a sentence a
         // helper's title could forge): whatever was pressed before, there is nothing left to take back.

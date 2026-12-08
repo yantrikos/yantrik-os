@@ -15,16 +15,20 @@ use super::stamps;
 pub const PURPOSE: &str = "Put an event on the calendar";
 
 /// `add_event`'s arguments for `p`: the title, the day, the clock, how long, and the optional rest.
-/// An event that would run past midnight is kept to its day by the app, as every caller's is.
+/// The whole span goes through: an end on a later day is `end_date`, a timed event's end is `end_time`.
 pub fn add_event_args(p: &CreateEventParams) -> Result<Value, String> {
     let date = stamps::date_of(&p.start);
+    let last = stamps::date_of(&p.end);
     let mut args = json!({ "title": p.title, "date": date });
+    if last != date {
+        args["end_date"] = json!(last);
+    }
     if p.is_all_day {
         args["all_day"] = json!(true);
     } else {
         let (start, end) = (parse(&p.start)?, parse(&p.end)?);
         args["time"] = json!(start.format("%H:%M").to_string());
-        args["duration_min"] = json!((end - start).num_minutes().max(0));
+        args["end_time"] = json!(end.format("%H:%M").to_string());
         if let Some(minutes) = p.reminder_minutes {
             args["reminder_minutes"] = json!(minutes);
         }
@@ -56,7 +60,20 @@ pub fn id_of(reply: &Value) -> Option<String> {
 pub fn make(act: &dyn Fn(&Value) -> Result<Value, String>, get: &dyn Fn(&str) -> Result<CalendarEvent, String>, p: &CreateEventParams) -> Result<CalendarEvent, String> {
     let reply = act(&add_event_args(p)?)?;
     let id = id_of(&reply).ok_or_else(|| "Calendar answered, but did not say which event it stored".to_string())?;
-    get(&id)
+    get(&id).map_err(|e| made_but_unread(&id, &e))
+}
+
+/// What the tool says when Calendar made the event but it could not be read back: it exists, it has a receipt,
+/// and making it again would put a second one beside it.
+pub const MADE: &str = "The event was made";
+
+pub fn made_but_unread(id: &str, why: &str) -> String {
+    format!("{MADE} (ID: {id}), but could not be read back ({why}). It is on the calendar: do not make it again; calendar_list_events shows it.")
+}
+
+/// A failed make, as the tool says it: an event that was made is never reported as not made.
+pub fn say_failure(why: &str) -> String {
+    if why.starts_with(MADE) { why.to_string() } else { format!("The event was NOT created: {why}") }
 }
 
 #[cfg(test)]
@@ -82,7 +99,7 @@ mod tests {
     #[test]
     fn the_event_is_asked_for_in_the_apps_own_words() {
         let args = add_event_args(&params()).unwrap();
-        assert_eq!(args, json!({ "title": "Review", "date": "2026-03-10", "time": "14:00", "duration_min": 90, "reminder_minutes": 30, "notes": "agenda", "location": "Room 4", "attendees": "a@example.com, b@example.com" }));
+        assert_eq!(args, json!({ "title": "Review", "date": "2026-03-10", "time": "14:00", "end_time": "15:30", "reminder_minutes": 30, "notes": "agenda", "location": "Room 4", "attendees": "a@example.com, b@example.com" }));
     }
 
     #[test]
@@ -90,7 +107,18 @@ mod tests {
         let mut p = params();
         (p.is_all_day, p.start, p.end) = (true, "2026-03-10T00:00:00".into(), "2026-03-10T23:59:59".into());
         let args = add_event_args(&p).unwrap();
-        assert_eq!((args["all_day"].as_bool(), args.get("time"), args.get("duration_min"), args.get("reminder_minutes")), (Some(true), None, None, None));
+        assert_eq!((args["all_day"].as_bool(), args.get("time"), args.get("end_time"), args.get("reminder_minutes")), (Some(true), None, None, None));
+        assert!(args.get("end_date").is_none(), "one day");
+        p.end = "2026-03-12T23:59:59".into();
+        assert_eq!(add_event_args(&p).unwrap()["end_date"], "2026-03-12", "three days, not one");
+    }
+
+    #[test]
+    fn a_timed_event_past_midnight_keeps_its_end() {
+        let mut p = params();
+        (p.start, p.end) = ("2026-03-10T22:00:00".into(), "2026-03-11T06:30:00".into());
+        let args = add_event_args(&p).unwrap();
+        assert_eq!((args["end_date"].as_str(), args["end_time"].as_str()), (Some("2026-03-11"), Some("06:30")));
     }
 
     #[test]
@@ -98,7 +126,10 @@ mod tests {
         let stored = std::cell::RefCell::new(Vec::new());
         let act = |args: &Value| -> Result<Value, String> { stored.borrow_mut().push(args.clone()); Ok(json!({ "result": { "added": "Review", "id": "ev-9" } })) };
         let get = |id: &str| -> Result<CalendarEvent, String> { Err(format!("read {id}")) };
-        assert_eq!(make(&act, &get, &params()).unwrap_err(), "read ev-9");
+        let said = make(&act, &get, &params()).unwrap_err();
+        assert!(said.starts_with(MADE) && said.contains("ev-9") && said.contains("do not make it again"), "{said}");
+        assert_eq!(say_failure(&said), said, "never reported as not made");
+        assert_eq!(say_failure("no"), "The event was NOT created: no");
         assert_eq!(stored.borrow().len(), 1);
         let refused = |_: &Value| -> Result<Value, String> { Err("The person said no".into()) };
         assert_eq!(make(&refused, &get, &params()).unwrap_err(), "The person said no");

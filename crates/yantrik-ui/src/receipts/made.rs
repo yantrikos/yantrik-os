@@ -125,11 +125,24 @@ pub(super) fn made_own_at(file: &Path, app: &str, action: &str, object: Object) 
 
 /// Something left this machine by the companion's hand (a push to Google): a receipt in the state `sent`
 /// that counts in `left_today`, naming where it went. No object and no take-back: it cannot be called back.
-pub fn left(app: &str, action: &str, to: &str, who: &str) -> bool {
-    left_at(&path(), app, action, to, who)
+pub fn left(app: &str, action: &str, to: &str, who: &str, copy: Option<(&str, &str)>) -> bool {
+    left_at(&path(), app, action, to, who, copy)
 }
 
-pub(super) fn left_at(file: &Path, app: &str, action: &str, to: &str, who: &str) -> bool {
+/// `copy` is (the object here, its copy there): kept as a line of its own, so that Take back of the object can
+/// remove the copy ([`copy_of`]).
+pub(super) fn left_at(file: &Path, app: &str, action: &str, to: &str, who: &str, copy: Option<(&str, &str)>) -> bool {
+    if let Some((object, remote)) = copy.filter(|(o, r)| !o.is_empty() && !r.is_empty()) {
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = append(file, &json!({ "kind": "google_copy", "object": object, "remote": remote })) {
+            tracing::warn!(error = %e, "could not keep where the copy of an event went");
+        }
+    }
     let recipients = clean(to).into_iter().collect();
     write_at(file, Draft { source: "pushed", claimed: who, verified: who, app, action, card: None, args_sha: None, sent: true, object: None, recipients }).is_some()
+}
+
+/// Where the copy of object `object` went (its id there), if it was pushed: read from any file of today.
+pub(super) fn copy_of(file: &Path, object: &str) -> Option<String> {
+    day_files(file).iter().filter_map(|f| read_bounded(f)).flat_map(|t| t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>()).filter(|v| v["kind"] == "google_copy" && v["object"] == object).find_map(|v| v["remote"].as_str().map(str::to_string))
 }

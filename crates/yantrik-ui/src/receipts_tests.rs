@@ -459,7 +459,7 @@ fn a_receipt_for_something_already_gone_is_marked_gone_and_cannot_be_pressed_aga
 fn a_push_to_google_is_a_send_with_a_receipt_that_says_where() {
     let f = file("pushed");
     assert!(is_send("calendar", "push_to_google") && !is_send("calendar", "add_event"));
-    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion"));
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", None));
     let r = &fold(&f)[0];
     assert_eq!((r.state, r.source.as_str(), r.recipients.clone()), (State::Sent, "pushed", vec!["Google Calendar".to_string()]));
     assert_eq!(take_back_at(&f, &r.id, &|_| panic!("nothing is pressed")), Err("That has left this machine and cannot be taken back.".into()));
@@ -497,4 +497,27 @@ fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_t
     write_at(&h, Draft { claimed: "B", ..draft("calendar", "add_event", Some("same")) }).unwrap();
     assert!(object_of(&event("ev-9")).is_some_and(|(o, k)| made_at(&h, "calendar", o, &k, &Said { action: "add_event", claimed: "C", verified: "C", args_sha: "same", grant: "" })));
     assert_eq!(fold(&h).len(), 3, "a receipt of its own, beside the two");
+}
+
+#[test]
+fn take_back_of_a_pushed_event_removes_the_google_copy_or_says_it_is_still_there() {
+    let f = file("copy");
+    let id = made(&f, "sha1");
+    assert!(left_at(&f, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
+    let press = |_: &TakeBack| Ok(json!({ "deleted": "Review", "id": "ev-1" }));
+    // The copy goes: the words say so.
+    let removed = std::cell::RefCell::new(Vec::new());
+    let said = take_back_with(&f, &id, &press, &|remote| { removed.borrow_mut().push(remote.to_string()); Ok(()) }).unwrap();
+    assert_eq!((said.as_str(), removed.borrow().clone()), ("Taken back: Review. Its copy in Google Calendar is removed too.", vec!["g-77".to_string()]));
+    // The copy stays: the local removal stands, and "Taken back" is not said over it.
+    let g = file("copy-stays");
+    let id = made(&g, "sha1");
+    assert!(left_at(&g, "calendar", "push_to_google", "Google Calendar", "the companion", Some(("ev-1", "g-77"))));
+    let said = take_back_with(&g, &id, &press, &|_| Err("Google said no".into())).unwrap();
+    assert_eq!(said, "Removed here: Review. The copy in Google Calendar is still there; remove it there.");
+    assert_eq!(fold(&g).into_iter().find(|r| r.id == id).unwrap().state, State::TakenBack, "the local delete happened");
+    // An event never pushed asks nobody.
+    let h = file("copy-none");
+    let id = made(&h, "sha1");
+    assert_eq!(take_back_with(&h, &id, &press, &|_| panic!("nothing was pushed")).unwrap(), "Taken back: Review.");
 }

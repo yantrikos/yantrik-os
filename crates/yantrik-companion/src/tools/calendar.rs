@@ -41,6 +41,7 @@ pub fn register(reg: &mut ToolRegistry, accounts: Vec<EmailAccountConfig>, cal_a
     if !sync::configured(&accounts) {
         tracing::info!("Calendar: no OAuth2 account — the machine's calendar only, no Google sync");
     }
+    crate::calendar::left::remember_accounts(&accounts, cal_account.as_deref());
     let shared = Arc::new(Calendars {
         accounts,
         preferred: cal_account,
@@ -589,7 +590,7 @@ impl CalendarCreateEventTool {
         // else on this machine will name the event by.
         let stored = match self.cal.backend.make(&params) {
             Ok(event) => event,
-            Err(e) => return format!("The event was NOT created: {e}"),
+            Err(e) => return crate::calendar::via_app::say_failure(&e),
         };
 
         let mut out = format!("Event created: {}\n", stored.title);
@@ -658,15 +659,17 @@ impl CalendarCreateEventTool {
         match remote {
             Ok(event) => {
                 // It left this machine: the shell counts it in `left_today` and keeps a receipt (#1557).
-                if let Err(why) = crate::calendar::left::to_google(&event.id) { tracing::warn!(%why, "the shell was not told of a push to Google"); }
-                match self.cal.backend.update(&UpdateEventParams { id: stored.id.clone(), remote_id: Some(event.id.clone()), ..Default::default() }) {
+                let told = crate::calendar::left::to_google(&stored.id, &event.id);
+                let mut said = match self.cal.backend.update(&UpdateEventParams { id: stored.id.clone(), remote_id: Some(event.id.clone()), ..Default::default() }) {
                     Ok(_) => format!("Also on Google Calendar ({}).\n", event.id),
                     Err(e) => format!(
                         "On Google Calendar ({}), but this machine could not record that: {e}. \
                          The next sync will store it a second time.\n",
                         event.id
                     ),
-                }
+                };
+                said.push_str(&crate::calendar::left::note(&told));
+                said
             }
             Err(e) => format!("Kept here, not sent to Google Calendar: {e}\n"),
         }
