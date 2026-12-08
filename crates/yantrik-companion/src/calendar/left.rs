@@ -7,3 +7,9 @@ pub const GOOGLE: &str = "Google Calendar";
 pub fn to_google(remote_id: &str) -> Result<(), String> {
     yantrik_companion_tools::app_act::tell_the_shell_it_left("calendar", "push_to_google", GOOGLE).map_err(|e| format!("{e} (event {remote_id})"))
 }
+
+/// Whether the companion made this call on an app (`record_made` from the shell's own process): see
+/// `yantrik_companion_tools::app_act::was_own_call`.
+pub fn was_own_call(app: &str, action: &str, args_sha: &str) -> bool {
+    yantrik_companion_tools::app_act::was_own_call(app, action, args_sha)
+}

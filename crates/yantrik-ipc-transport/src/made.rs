@@ -40,7 +40,7 @@ pub struct Made<'a> {
 }
 
 /// The caller as the app's socket saw it. A pid is a claim of the installed app, not of the caller.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Who {
     pub pid: Option<u32>,
     pub uid: Option<u32>,
@@ -48,6 +48,23 @@ pub struct Who {
     pub token: bool,
     /// Whether the kernel says the caller is the mind account (decided at accept, never re-read).
     pub mind_account: bool,
+    /// The caller's `/proc/<pid>/cgroup` text and process start time (clock ticks since boot), read by the app
+    /// during the call, while the connection was open: the shell sorts from these, never from a `/proc` read
+    /// made later, when a short-lived caller has exited or its pid has been reused. `None` when unreadable.
+    pub cgroup: Option<String>,
+    pub started: Option<u64>,
+}
+
+/// Field 22 of a `/proc/<pid>/stat` text: when the process started. The name (field 2) may hold spaces and
+/// parentheses, so the fields are counted from the last `)`.
+pub fn start_time_of(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The facts about process `pid` the shell sorts a caller by, read now.
+pub fn capture(pid: u32) -> (Option<String>, Option<u64>) {
+    let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).ok();
+    (read("cgroup"), read("stat").and_then(|s| start_time_of(&s)))
 }
 
 /// The hash of an act's arguments: the same text `unasked_audit::sha_of` hashes in the shell (the
@@ -84,7 +101,7 @@ pub fn is_worth_telling(peer_known: bool, carries_agent_token: bool) -> bool {
 pub fn request_params(m: &Made<'_>) -> Value {
     serde_json::json!({ "action": ACTION, "args": {
         "action": m.action, "object_json": m.object.to_string(), "key": m.key, "caller": m.caller,
-        "pid": m.who.pid, "uid": m.who.uid, "token": m.who.token, "mind_account": m.who.mind_account, "args_sha": m.args_sha, "made_by": m.made_by,
+        "pid": m.who.pid, "uid": m.who.uid, "token": m.who.token, "mind_account": m.who.mind_account, "cgroup": m.who.cgroup, "started": m.who.started, "args_sha": m.args_sha, "made_by": m.made_by,
     } })
 }
 
@@ -141,12 +158,22 @@ mod tests {
         assert!(is_worth_telling(true, false) && is_worth_telling(false, true));
         assert!(!is_worth_telling(false, false), "a click: no socket call at all");
         let object = json!({ "kind": "event", "id": "ev-1", "label": "x" });
-        let who = Who { pid: Some(42), uid: Some(1000), token: true, mind_account: false };
+        let who = Who { pid: Some(42), uid: Some(1000), token: true, mind_account: false, cgroup: Some("0::/x\n".into()), started: Some(77) };
         let sent = request_params(&Made { action: "add_event", object: &object, key: "ab12", caller: "an agent", who, args_sha: "ff", made_by: "agent mind:7" });
         assert_eq!(sent["action"], "record_made");
         let args = sent["args"].as_object().unwrap();
         assert!(!args.contains_key("app") && !args.contains_key("agent_token"), "{args:?}");
+        assert_eq!((args["cgroup"].as_str(), args["started"].as_u64()), (Some("0::/x\n"), Some(77)));
         assert_eq!((args["key"].as_str(), args["pid"].as_u64(), args["token"].as_bool(), args["made_by"].as_str()), (Some("ab12"), Some(42), Some(true), Some("agent mind:7")));
+    }
+
+    #[test]
+    fn the_start_time_is_field_22_even_when_the_name_has_spaces_and_brackets() {
+        let stat = "123 (a (weird) name) S 1 123 123 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 100 18446744073709551615";
+        assert_eq!(start_time_of(stat), Some(987654));
+        assert_eq!(start_time_of("garbage"), None);
+        let (cgroup, started) = capture(std::process::id());
+        assert!(cgroup.is_some() && started.is_some(), "this process can be read");
     }
 
     #[test]

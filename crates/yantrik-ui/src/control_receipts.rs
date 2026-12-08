@@ -55,6 +55,8 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .arg(Param::integer("uid").optional().describe("The caller's account as the app's socket saw it"))
             .arg(Param::flag("token").optional().describe("Whether the call carried an agent token (never the token)"))
             .arg(Param::flag("mind_account").optional().describe("Whether the kernel said the caller is the mind account"))
+            .arg(Param::text("cgroup").optional().describe("The caller's cgroup text, read by the app while the call was open"))
+            .arg(Param::integer("started").optional().describe("The caller's process start time, read by the app while the call was open"))
             .arg(Param::text("args_sha").optional().describe("SHA-256 of the act's arguments; a report joins a receipt only on this"))
             .arg(Param::text("made_by").optional().describe("Who made it, as the app recorded it")),
             made,
@@ -102,21 +104,78 @@ fn refusal(app: Option<&'static str>, carries_token: bool, mind_account: bool) -
     app.is_none().then_some("refused: only the installed program of an app that can be taken back from says what it made.")
 }
 
-/// Who the app's caller was, sorted as the shell sorts any caller (`mind_view::classify`) from the facts the
-/// app sent: its pid (this process's own is the companion, never the person), its account, whether a token
-/// came. `attached` finds the attached mind of a pid by its cgroup (`mind_view_launched::attached_mind`).
-fn requester_of(args: &Value, attached: impl Fn(u32, Option<u32>) -> Option<String>) -> crate::mind_view::Requester {
+/// How the shell sorted the caller of an act an app reports.
+#[derive(Debug, PartialEq, Eq)]
+enum Sorted {
+    /// The person's own press or `yos`: no receipt.
+    Person,
+    /// A helper, named as far as the shell could tell.
+    Helper(String),
+    /// Nothing about the caller was captured while it was connected (or its pid is another process's now):
+    /// the thing was made by someone, so the receipt is kept, and it names no one.
+    Unknown,
+}
+
+/// The facts the shell can check about processes, so each way of sorting is a test.
+struct Machine<'a> {
+    own_pid: u32,
+    own_started: Option<u64>,
+    /// When `pid` started, as `/proc` says now.
+    started_now: &'a dyn Fn(u32) -> Option<u64>,
+    /// The attached mind a live process belongs to by its ancestry (the harness walk).
+    harness: &'a dyn Fn(u32) -> Option<String>,
+    /// Whether the companion made this call (app, action, hash).
+    own_call: &'a dyn Fn(&str, &str, &str) -> bool,
+    /// The attached mind of `pid`, by the cgroup text captured at call time.
+    by_cgroup: &'a dyn Fn(u32, Option<String>, &str, Option<u32>) -> Option<String>,
+}
+
+/// Who the app's caller was, from the facts the app captured **while the connection was open** (pid, account,
+/// whether a token came, the cgroup text, the process start time), sorted with `mind_view::classify`. `/proc` is
+/// read now only to see that the pid is still the same process (same start time); a caller that has exited, or
+/// whose pid was reused, is sorted from what was captured. The shell's own pid is the companion only for a call
+/// the companion noted (`was_own_call`); any other call from this process is the person's press.
+fn sort_caller(app: &str, args: &Value, m: &Machine<'_>) -> Sorted {
     use crate::mind_view::{classify, CallerFacts, Requester};
     let number = |k: &str| args[k].as_u64().and_then(|n| u32::try_from(n).ok());
     let (pid, uid, token) = (number("pid").filter(|p| *p > 0), number("uid"), args["token"].as_bool().unwrap_or(false));
-    let own = std::process::id();
-    // A token with no process to name is still an agent: `classify` reads a missing pid as a click.
-    if token && pid.is_none() {
-        return Requester::Mind("an agent".into());
-    }
     let mind_account = args["mind_account"].as_bool().unwrap_or(false) || uid.is_some_and(yantrik_ipc_transport::mind_door::is_mind);
-    let attached_mind = pid.filter(|p| !token && *p != own).and_then(|p| attached(p, uid));
-    classify(&CallerFacts { pid, agent: token.then_some(true), attached_mind, mind_account }, own)
+    let named = |r: Requester| match r {
+        Requester::Person => Sorted::Person,
+        Requester::Mind(name) => Sorted::Helper(name),
+    };
+    // A token, or the mind account: by what it is, whatever /proc says. `classify` reads a missing pid as a click.
+    if token || mind_account {
+        let facts = CallerFacts { pid: pid.or(Some(m.own_pid.wrapping_add(1))), agent: token.then_some(true), attached_mind: None, mind_account };
+        return named(classify(&facts, m.own_pid));
+    }
+    let Some(pid) = pid else { return Sorted::Person };
+    let started = args["started"].as_u64();
+    if pid == m.own_pid {
+        return match (started.is_some() && started == m.own_started, (m.own_call)(app, args["action"].as_str().unwrap_or_default(), args["args_sha"].as_str().unwrap_or_default())) {
+            (true, true) => named(classify(&CallerFacts { pid: Some(pid), agent: None, attached_mind: None, mind_account: false }, m.own_pid)),
+            (true, false) => Sorted::Person,
+            (false, _) => Sorted::Unknown,
+        };
+    }
+    let Some(cgroup) = args["cgroup"].as_str() else { return Sorted::Unknown };
+    // The harness walk is for a process that is still the one that called.
+    let same = started.is_some() && (m.started_now)(pid) == started;
+    let resolved = same.then(|| (m.harness)(pid)).flatten();
+    match (m.by_cgroup)(pid, resolved, cgroup, uid) {
+        Some(name) => Sorted::Helper(name),
+        None => Sorted::Person,
+    }
+}
+
+/// [`sort_caller`] on this machine.
+fn sort_caller_here(app: &str, args: &Value) -> Sorted {
+    let own = std::process::id();
+    let started_now = |pid: u32| yantrik_ipc_transport::made::capture(pid).1;
+    let harness = |pid: u32| crate::caller_identity::resolve(pid as i32).attached_mind;
+    let own_call = |app: &str, action: &str, sha: &str| yantrik_companion::calendar::left::was_own_call(app, action, sha);
+    let by_cgroup = |pid: u32, resolved: Option<String>, cgroup: &str, uid: Option<u32>| crate::mind_view_launched::attached_mind_from(pid, resolved, cgroup, uid);
+    sort_caller(app, args, &Machine { own_pid: own, own_started: started_now(own), started_now: &started_now, harness: &harness, own_call: &own_call, by_cgroup: &by_cgroup })
 }
 
 /// `record_made`: the receipt for a thing an app says a helper made through it. For the person's own act
@@ -132,9 +191,10 @@ fn made(args: &Value) -> Result<Value, String> {
     let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let object: Value = serde_json::from_str(&field("object_json")).map_err(|e| format!("`object_json` is not JSON ({e})"))?;
     let (object, _) = receipts::object_of(&json!({ "object": object })).ok_or("`object_json` names no object")?;
-    let who = match requester_of(args, crate::mind_view_launched::attached_mind) {
-        crate::mind_view::Requester::Mind(name) => name,
-        crate::mind_view::Requester::Person => return Ok(json!({ "recorded": true, "receipt": false })),
+    let who = match sort_caller_here(app.unwrap_or_default(), args) {
+        Sorted::Helper(name) => name,
+        Sorted::Unknown => "someone the shell could not identify".to_string(),
+        Sorted::Person => return Ok(json!({ "recorded": true, "receipt": false })),
     };
     let (verified, action, sha) = (receipts::clean(&who).unwrap_or_else(|| "a helper".into()), field("action"), field("args_sha"));
     // Named as the app recorded the maker ("agent mind:7") when it said; else as the app saw the caller.
@@ -225,24 +285,41 @@ mod tests {
         assert!(refusal(Some("calendar"), false, true).is_some(), "the mind account");
     }
 
+    /// A machine of the test's own: this process is 100 (started at tick 5000); 4242 is Hermes's (cgroup `hermes`),
+    /// anything else with a captured cgroup is the person's; what is running now is whatever `now` says.
+    fn sorted(args: Value, now: impl Fn(u32) -> Option<u64>, own_call: bool) -> Sorted {
+        let by_cgroup = |_: u32, resolved: Option<String>, cgroup: &str, _: Option<u32>| resolved.or_else(|| cgroup.contains("hermes").then(|| "Hermes".to_string()));
+        sort_caller("calendar", &args, &Machine { own_pid: 100, own_started: Some(5000), started_now: &now, harness: &|_| None, own_call: &|_, _, _| own_call, by_cgroup: &by_cgroup })
+    }
+
     #[test]
-    fn the_caller_the_app_reports_is_sorted_like_any_other_and_its_own_pid_is_never_the_person() {
-        use crate::mind_view::Requester::{Mind, Person};
-        let none = |_: u32, _: Option<u32>| None;
-        let own = u64::from(std::process::id());
-        // The companion: this process, no token. Never the person.
-        assert_eq!(requester_of(&json!({ "pid": own, "uid": 1000, "token": false }), none), Mind("the companion".into()));
-        // A mind with no token, found by its cgroup (Hermes, Pi through yos-mcp).
-        let hermes = |pid: u32, _: Option<u32>| (pid == 4242).then(|| "Hermes".to_string());
-        assert_eq!(requester_of(&json!({ "pid": 4242, "uid": 1000, "token": false }), hermes), Mind("Hermes".into()));
-        // The person's own `yos`: not attached to any mind.
-        assert_eq!(requester_of(&json!({ "pid": 4300, "uid": 1000, "token": false }), hermes), Person);
-        // A token, with or without a process to name; and the mind account before everything.
-        assert_eq!(requester_of(&json!({ "pid": 4300, "token": true }), none), Mind("an agent".into()));
-        assert_eq!(requester_of(&json!({ "token": true }), none), Mind("an agent".into()));
-        assert_eq!(requester_of(&json!({ "pid": 4300, "mind_account": true }), none), Mind("a mind".into()));
-        // Nothing said is a click, the person.
-        assert_eq!(requester_of(&json!({}), none), Person);
+    fn the_caller_is_sorted_from_what_was_captured_while_it_was_connected() {
+        let gone = |_: u32| None;
+        // A mind with no token that has exited by now: named from the cgroup the app read during the call.
+        let hermes = json!({ "pid": 4242, "uid": 1000, "started": 70, "cgroup": "0::/user.slice/hermes.scope\n" });
+        assert_eq!(sorted(hermes, gone, false), Sorted::Helper("Hermes".into()));
+        // The person's own `yos` that has exited: a captured cgroup that names no mind is the person, whatever /proc says now.
+        let person = json!({ "pid": 4300, "uid": 1000, "started": 71, "cgroup": "0::/user.slice/session-2.scope\n" });
+        assert_eq!(sorted(person.clone(), gone, false), Sorted::Person);
+        // Its pid reused by a mind's process since: still the person (the live start time differs, nothing is read from it).
+        assert_eq!(sorted(person, |_| Some(99_999), false), Sorted::Person);
+        // Nothing captured (the caller was gone before the app could read it): a receipt, naming no one.
+        assert_eq!(sorted(json!({ "pid": 4300, "uid": 1000 }), gone, false), Sorted::Unknown);
+        // A token, the mind account, a click.
+        assert_eq!(sorted(json!({ "pid": 4300, "token": true }), gone, false), Sorted::Helper("an agent".into()));
+        assert_eq!(sorted(json!({ "token": true }), gone, false), Sorted::Helper("an agent".into()));
+        assert_eq!(sorted(json!({ "pid": 4300, "mind_account": true }), gone, false), Sorted::Helper("a mind".into()));
+        assert_eq!(sorted(json!({}), gone, false), Sorted::Person);
+    }
+
+    #[test]
+    fn the_shells_own_process_is_the_companion_only_for_a_call_the_companion_made() {
+        let own = json!({ "pid": 100, "uid": 1000, "started": 5000, "action": "add_event", "args_sha": "ab" });
+        assert_eq!(sorted(own.clone(), |_| None, true), Sorted::Helper("the companion".into()));
+        assert_eq!(sorted(own, |_| None, false), Sorted::Person, "a notification button's press from this process");
+        // The same pid but not the same process (the shell restarted since): not the companion, not the person.
+        let old = json!({ "pid": 100, "uid": 1000, "started": 4000, "action": "add_event", "args_sha": "ab" });
+        assert_eq!(sorted(old, |_| None, true), Sorted::Unknown);
     }
 
     #[test]
