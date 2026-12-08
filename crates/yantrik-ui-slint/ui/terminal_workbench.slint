@@ -30,6 +30,14 @@ export component TerminalWorkbench inherits Rectangle {
     in property <string> notice;
     in property <int> scrollback;
     in-out property <int> font-size: 14;
+    // How much of the panes' ground shows, 1.0 being opaque (#1578). Under 1.0 the ground is the
+    // window's (`AppWindow.see-through`), drawn once under this screen, so this screen leaves its
+    // own ground out; its header, tab row and layout picker keep their own colours.
+    in property <float> see-through: 1.0;
+    // The setting in the More menu: 0..see-through-max above the floor, and what it reads.
+    in property <int> see-through-step: 40;
+    in property <string> see-through-readout: "100%";
+    callback see-through-set(int);
     in-out property <bool> show-search: false;
     in-out property <string> query;
     in property <int> match-count;
@@ -63,7 +71,7 @@ export component TerminalWorkbench inherits Rectangle {
         if (!root.show-search) { root.query = ""; root.search(""); terminal-keys.focus(); }
     }
     init => { terminal-keys.focus(); }
-    background: Theme.bg-deep;
+    background: root.see-through < 1.0 ? transparent : Theme.bg-deep;
     min-width: 0px;
     min-height: 0px;
     preferred-width: 0px;
@@ -93,6 +101,11 @@ export component TerminalWorkbench inherits Rectangle {
             spacing: 0px;
             AppHeader {
                 window-bar: root.window-bar;
+                menu-slider-label: "See-through background";
+                menu-slider-value: root.see-through-step;
+                menu-slider-max: 40;
+                menu-slider-readout: root.see-through-readout;
+                menu-slider(v) => { root.see-through-set(v); }
                 app-id: "terminal"; title: "Terminal"; icon: Icons.terminal; subtitle: root.directory;
                 actions: [
                     { id: "new", label: "New tab", icon: Icons.plus, emphasis: 2, disabled: root.tabs.length >= 32 },
@@ -179,7 +192,7 @@ export component TerminalWorkbench inherits Rectangle {
                 stop => { root.action("broadcast"); terminal-keys.focus(); }
             }
             canvas := Rectangle {
-                background: #10171e; clip: true; vertical-stretch: 1;
+                background: root.see-through < 1.0 ? transparent : #10171e; clip: true; vertical-stretch: 1;
                 terminal-keys := FocusScope {
                     key-pressed(event) => { return root.input(event); }
                     TerminalPaneGrid {

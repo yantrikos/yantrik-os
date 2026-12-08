@@ -157,6 +157,9 @@ pub enum Command {
     OpenDirectory(String),
     /// `set_layout`: this many panes in a tab (the active one if none is named, 0 is the first).
     SetLayout { tab: Option<usize>, panes: usize },
+    /// `set_opacity`, or the See-through slider: the percent of the ground that stays. The
+    /// slider can only send a value in range; the action may not, and is refused.
+    SetSeeThrough(Option<i64>),
     /// `split_pane`.
     SplitPane(Split),
     /// `focus_pane`: the pane at this place in the active tab.

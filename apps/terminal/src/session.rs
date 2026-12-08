@@ -456,7 +456,7 @@ impl Session {
                     continue;
                 }
                 let mut fg = color(cell.fgcolor(), (222, 230, 239));
-                let mut bg = color(cell.bgcolor(), (16, 23, 30));
+                let mut bg = color(cell.bgcolor(), crate::see_through::GROUND);
                 if cell.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
                 }

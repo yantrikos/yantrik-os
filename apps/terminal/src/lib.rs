@@ -57,6 +57,7 @@ mod owner;
 mod panes;
 mod probe;
 mod saved;
+pub mod see_through;
 pub mod session;
 mod update;
 mod view;

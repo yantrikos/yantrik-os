@@ -84,6 +84,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         Command::Divider(i, delta) => panes::divider(m, fx, i, delta),
         Command::SetLayout { tab, panes: n } => panes::set_layout(m, fx, tab, n, None),
         Command::SplitPane(how) => panes::split(m, fx, how, None),
+        Command::SetSeeThrough(percent) => crate::see_through::set(m, fx, percent),
         Command::FocusPane(i) => panes::focus_at(m, fx, i, None),
         Command::RestoreLost { tab, pane, group } => {
             tabs::spawn_lost(m, fx);

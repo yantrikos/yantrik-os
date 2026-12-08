@@ -153,6 +153,7 @@ pub fn view(m: &Model) -> View {
                 .map(|t| hide(t.facts.cwd.display().to_string()))
                 .collect::<Vec<_>>(),
         )
+        .with("see_through_percent", m.see_through)
         .with("layouts", layouts(m))
         .with("keys", KEYS.iter().map(|(k, d)| format!("{k}: {d}")).collect::<Vec<_>>())
         .with("execution", "interactive_pty")

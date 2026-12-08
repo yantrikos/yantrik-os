@@ -30,6 +30,7 @@ import { Icon, Icons } from "icon.slint";
 import { YButton } from "y_button.slint";
 import { YSegmented } from "y_segmented.slint";
 import { YTooltip } from "y_tooltip.slint";
+import { YSlider } from "y_slider.slint";
 import { WindowControls } from "window_controls.slint";
 import { AppColor, AppIdentity } from "app_color.slint";
 import { WindowChrome } from "window_chrome.slint";
@@ -152,6 +153,14 @@ export component AppHeader inherits Rectangle {
     // Keep frequent actions on the bar; every remaining action has a named,
     // keyboard-accessible menu entry. Never hide commands in a horizontal scroll.
     property <int> inline-count: root.actions.length > 4 || root.width < 900px ? min(2, root.actions.length) : root.actions.length;
+    // A slider at the foot of the More menu, for one setting an app keeps beside its commands
+    // (the Terminal's see-through background, #1578). No label, no slider. `menu-slider-value`
+    // runs 0..`menu-slider-max`; `menu-slider-readout` is what the person reads beside it.
+    in property <string> menu-slider-label: "";
+    in property <int> menu-slider-value: 0;
+    in property <int> menu-slider-max: 100;
+    in property <string> menu-slider-readout: "";
+    callback menu-slider(int);
     property <bool> has-overflow: root.actions.length > root.inline-count;
     property <int> menu-index: root.inline-count;
     // The inline action the pointer is on, and its centre within the header, for its tooltip.
@@ -540,6 +549,20 @@ export component AppHeader inherits Rectangle {
                             enabled: !a.disabled && !a.loading && !a.separator;
                             mouse-cursor: pointer;
                             clicked => { root.action(a.id); overflow-menu.close(); }
+                        }
+                    }
+                    if root.menu-slider-label != "" : VerticalLayout {
+                        padding-left: 16px; padding-right: 16px; padding-top: 4px; padding-bottom: 8px; spacing: 4px;
+                        HorizontalLayout {
+                            Text { text: root.menu-slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
+                            Text { text: root.menu-slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
+                        }
+                        YSlider {
+                            height: 24px;
+                            label: root.menu-slider-label;
+                            value: root.menu-slider-value;
+                            max: root.menu-slider-max;
+                            changed(v) => { root.menu-slider(v); }
                         }
                     }
                 }
