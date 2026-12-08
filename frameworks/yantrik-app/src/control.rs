@@ -623,9 +623,8 @@ impl ServiceHandler for ControlRpc {
         peer: Option<PeerCred>,
     ) -> Result<serde_json::Value, ServiceError> {
         let who = peer.map(Caller::from);
-        // The agent the call arrived as, kept for the view read again after deferred work: that
-        // read is a describe of the app's state, and a state that tells an agent less than the
-        // person (the shell's, #475) has to know it is an agent reading, token and all.
+        // The agent the call arrived as, kept for the view read again after deferred work (a state
+        // that tells an agent less than the person, #475, has to know it is an agent reading).
         let token = params.get(AGENT_TOKEN).and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
         let (act, by_agent, facts) = (params.get("action").and_then(|v| v.as_str()).unwrap_or_default().to_string(), token.is_some(), made::act_facts(&params, who.as_ref()));
         // Nothing left over from an earlier call on this thread can be taken for this one's.
@@ -747,11 +746,9 @@ impl ControlRpc {
                 })
             }
 
-            // The shell's own press, and the only way to run an action declared `shell_only`
-            // (`yantrik_surface::shell_only`). `app.act` refuses such an action to everyone; this
-            // refuses everything else, and every caller but the shell, in one sentence that
-            // confirms nothing. No agent token is lifted off the call and none is accepted: a
-            // token that arrives is entered below, where the dispatch refuses it.
+            // The shell's own press: the only way to run a `shell_only` action (`app.act` refuses it to
+            // everyone) and it runs nothing else; any other caller gets one sentence that confirms nothing.
+            // No agent token is accepted: one that arrives is entered below, where the dispatch refuses it.
             PRESS_METHOD => {
                 let call = ActCall::parse(&params)?;
                 let action_id = next_action_id(&self.service_id);
@@ -773,11 +770,8 @@ impl ControlRpc {
                 })
             }
 
-            // The sentence about ONE call, in the app's own words (#137). The shell asks this
-            // when it builds an approval card for an action whose describe said `explains`.
-            // Reading, not acting: no ceiling, no mode, no grant, no reach — it changes nothing
-            // and spends nothing, so it takes none of what `app.act` holds a call to. Read on
-            // this thread, spoken on the UI one, like everything else the registry owns.
+            // The sentence about ONE call, in the app's own words (#137), for an approval card whose
+            // describe said `explains`. Reading, not acting: no ceiling, mode, grant or reach.
             "app.explain" => {
                 let action = params["action"].as_str().unwrap_or("").trim().to_string();
                 if action.is_empty() {
@@ -802,14 +796,8 @@ impl ControlRpc {
                 .map_err(refusal)
             }
 
-            // Hold Y: dim this app's windows but what Y made (design/living, S7). The shell's own
-            // press and no other caller's; the work is in `reveal.rs`.
-            reveal::METHOD => {
-                reveal::admit(who, params.get(AGENT_TOKEN).is_some(), reveal::is_the_shell)?;
-                let order = reveal::parse(&params)?;
-                let app = self.app_id.clone();
-                on_ui_thread(who, move |_| reveal::draw(&app, &order)).map_err(unanswered)
-            }
+            // Hold Y (S7): the shell's own press dims this app's windows; the work is in `reveal.rs`.
+            reveal::METHOD => reveal::answer(who, &params, &self.app_id, |app, order| on_ui_thread(who, move |_| reveal::draw(&app, &order)).map_err(unanswered)),
 
             other => Err(ServiceError {
                 code: NO_SUCH_METHOD,

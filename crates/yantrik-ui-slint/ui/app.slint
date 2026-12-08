@@ -50,7 +50,7 @@ import { PackageManager, PackageData, PendingAction } from "package_manager.slin
 import { DeviceDashboardScreen, UsbDeviceData, PciDeviceData, InputDeviceData, StorageDeviceData, DisplayDeviceData } from "device_dashboard.slint";
 import { PermissionDashboardScreen, UserData, GroupData, PermFileData } from "permission_dashboard.slint";
 import { ToastBanner, ToastData, ToastActionData } from "components/toast_banner.slint";
-export { OsdWindow } from "osd_window.slint";
+export { OsdWindow } from "osd_window.slint"; export { Reveal } from "components/reveal.slint";
 // The capture bar (Print) is a window of its own too, and its state a global the status bar's red
 // dot and the toasts read (wire/capture_bar.rs).
 export { CaptureBarWindow } from "capture_bar_window.slint";
@@ -1470,6 +1470,7 @@ export component App inherits Window {
     callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
+    callback y-held(bool);
     // Every app window away and the desktop shown; pressed again, the same windows back (#241).
     callback show-desktop();
     callback close-lens();
@@ -3260,10 +3261,8 @@ export component App inherits Window {
                 // the window's app is pinned and answers with the rows; the menu itself is
                 // drawn at the end of this file, over everything.
                 window-menu(title, app-id, x, y) => { root.window-menu(title, app-id, x, y); }
-                // The chat, from anywhere. The Lens is drawn on the desktop screen, so from any
-                // other screen this used to open nothing a person could see; it goes to the
-                // desktop first, as Apps does (#219, #241). The shell's handler for the Lens
-                // opening brings the window forward over whatever app is in front.
+                // The chat, from anywhere: the desktop first, as Apps does (#219, #241).
+                y-held(on) => { root.y-held(on); }
                 cards-waiting: root.cards-pending;
                 open-companion => {
                     if (!root.lens-open) {

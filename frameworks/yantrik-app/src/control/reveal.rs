@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 use serde_json::{json, Value};
 use yantrik_ipc_contracts::email::ServiceError;
+use yantrik_ipc_transport::gate::AGENT_TOKEN;
 use yantrik_ipc_transport::owner;
 use yantrik_surface::{refusal, Caller};
 
@@ -84,6 +85,17 @@ pub fn admit(who: Option<Caller>, agent_token: bool, judge: fn(Option<Caller>) -
         return Err(refusal(REFUSED.into()));
     }
     Ok(())
+}
+
+/// The whole arm: who may call, the order parsed, then `run` (on the UI thread) with the app's id.
+pub(super) fn answer(
+    who: Option<Caller>,
+    params: &Value,
+    app: &str,
+    run: impl FnOnce(String, Order) -> Result<Value, ServiceError>,
+) -> Result<Value, ServiceError> {
+    admit(who, params.get(AGENT_TOKEN).is_some(), is_the_shell)?;
+    run(app.to_string(), parse(params)?)
 }
 
 /// Draw the order on this process's windows, on the UI thread. `windows` is how many it reached;

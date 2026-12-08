@@ -2270,13 +2270,12 @@ pub fn publish(
     let surface = crate::control_wifi_reconnect::actions(surface, ui);
     // Suspend, hibernate, log out, restart and shut down: the power popover's acts, graded.
     let surface = crate::control_power::actions(surface, ui);
-    // Questions that do nothing themselves: `send_mail`, the four companion questions (#1311) and `allow_location_lookup` (#1171).
-    let surface = crate::control_receipts::actions(crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface)))), ui)));
+    // Questions that do nothing themselves (`send_mail`, #1311, #1171), receipts, and `reveal` (S7).
+    let surface = crate::control_receipts::actions(crate::control_reveal::actions(crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface)))), ui))));
     // The window overview (Super+Tab): open_switcher, switcher_move, switcher_commit, switcher_cancel.
     let surface = crate::control_switcher::actions(surface, ui);
-    // An agent's commands, each in a terminal of its own in its pane — agent_run, agent_job,
-    // agent_input, agent_kill. The agent comes from its token, never an argument. See
-    // `control_agent_terminal` and design/agents-workspace-2026-09-23.md, decision 3.
+    // An agent's commands, each in a terminal of its own — agent_run, agent_job, agent_input, agent_kill;
+    // the agent comes from its token (`control_agent_terminal`, design/agents-workspace-2026-09-23.md).
     let surface = crate::control_agent_terminal::actions(surface);
     // A Mind's sealed workshop: workshop_grant, workshop_revoke, workshop_list, agent_run_sealed (#1120).
     let surface = crate::control_workshop::actions(crate::control_gate_audit::actions(surface));

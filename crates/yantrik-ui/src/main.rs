@@ -247,7 +247,9 @@ mod one_line;
 mod prepare_moment;
 mod prepare_work;
 mod receipts;
+mod reveal;
 mod control_receipts;
+mod control_reveal;
 #[cfg(test)]
 mod receipts_spend_tests;
 mod left_today;
