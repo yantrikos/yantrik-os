@@ -195,7 +195,7 @@ impl Mode {
     pub fn meaning(self) -> &'static str {
         match self {
             Mode::Plan => "Look, don't touch. It can read anything and change nothing.",
-            Mode::Ask => "It asks you before anything that could matter.",
+            Mode::Ask => "It asks before any change, send or delete. A new event it makes can be taken back.",
             Mode::Auto => "It gets on with things. You are still asked about the destructive ones, and once per session before it runs commands.",
             Mode::Bypass => "It does not ask, except before anything an app marks as impossible to undo, such as a purchase or a calendar delete, and before sending mail, typing into web pages and the rest of the always-asked list. Commands run unasked and are written to the audit log. Once a conversation has read something private, its first command asks once, and your answer covers the rest of that conversation.",
             Mode::BypassAll => "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded. An app opened in Mind View still fails closed, so it keeps asking.",
@@ -1007,7 +1007,7 @@ impl Modes {
 
         // The app's other word: the action runs whatever it is given (29 September 2026). Asked
         // about in ask and auto, answered by a session rule; cannot-be-undone wins where both.
-        let open = declared.open_ended && rank > 0 && !irreversible;
+        let open = (declared.open_ended || yantrik_ipc_transport::make_list::unbacked(app, action)) && rank > 0 && !irreversible; // + a make with no take-back (#1554)
 
         // What `ask` mode would have done. This is what the audit log records, and it is also
         // the only place the phrase "unasked" means anything. It carries `irreversible` and
@@ -3002,7 +3002,7 @@ mod mind_mode_tests {
         let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 }, "");
         assert_eq!(
             none,
-            "Yantrik is back to \u{201c}Ask me first\u{201d}. It asks you before anything that could matter. \
+            "Yantrik is back to \u{201c}Ask me first\u{201d}. It asks before any change, send or delete. A new event it makes can be taken back. \
              Nothing ran without asking while bypass was on."
         );
 

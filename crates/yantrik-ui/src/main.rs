@@ -250,6 +250,8 @@ mod receipts;
 mod control_receipts;
 #[cfg(test)]
 mod receipts_spend_tests;
+#[cfg(test)]
+mod mind_mode_make_tests;
 mod left_today;
 // Where the harness host posts a mind's notice and reads the person's feedback on it.
 mod notice_desk;

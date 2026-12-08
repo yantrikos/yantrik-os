@@ -548,3 +548,7 @@ fn take_back_with(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Val
 #[cfg(test)]
 #[path = "receipts_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "receipts_make_tests.rs"]
+mod make_tests;

@@ -725,7 +725,7 @@ pub fn decide(
     // And the app's word that the action runs whatever it is given (Pranab's decision of 29
     // September 2026). Cannot-be-undone wins where an action says both: that one always asks,
     // and this one is answered by a session rule.
-    let open = level > 0 && !irreversible && open_ended(purpose);
+    let open = level > 0 && !irreversible && (open_ended(purpose) || crate::make_list::unbacked(app_id, action));
 
     // Every mode runs what its column says, never less than the socket floor — both bypasses
     // run every grade — and every mode but full bypass asks about anything the app says cannot
@@ -869,7 +869,7 @@ fn grant_refusal(
     const PLAN: &str = "Say what you would do and let the person decide; they switch the mode \
          from the chip in the status bar.";
     let final_word = "its own description says it cannot be undone";
-    let open_word = "its own description says what it runs can do anything you can";
+    let open_word = if crate::make_list::unbacked(app, action) { "it makes something the app cannot take back (#1554)" } else { "its own description says what it runs can do anything you can" };
     if let (Some(above), false) = (held, mode.name == "plan") {
         return format!(
             "GRANT: {app}.{action} is graded `{graded}` and this call answers a turn from the \
