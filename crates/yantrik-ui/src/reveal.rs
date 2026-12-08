@@ -15,6 +15,10 @@
 //! still draw an order the shell gave up on (it answers on its own UI thread). The log says which
 //! apps did not answer in time, never that they were "left as they were".
 //!
+//! The windows stay in view: a press on the dock raises the shell over every app, so when a press turns
+//! into a hold the shell activates the windows that were up before it ([`bring_back`]); a click is left
+//! alone.
+//!
 //! Only the shell may call: the app refuses any caller that is not the installed shell, and any
 //! call that carries a helper's token (`frameworks/yantrik-app/src/control/reveal.rs`). The shell's
 //! own `reveal` action is the person's alone (`person_only`).
@@ -351,9 +355,42 @@ fn start_clean() {
     tracing::info!(answered = reached.iter().filter(|r| r.windows.is_ok()).count(), "reveal: every open app of ours told off at start");
 }
 
+/// How a press on the dock's Y ended up: a click opens the companion, with the shell in front as it
+/// always has; a hold dims the windows, which must stay where the person can see them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Click,
+    Hold,
+}
+
+/// The windows to activate, in order, so a hold keeps the app windows in view. A press on the dock
+/// makes the compositor raise the shell's own toplevel over every app, and dimming windows nobody can
+/// see defeats the gesture. When a press turns into a hold and the shell is in front, the windows that
+/// were up before it are activated again, oldest first, so the one that was in front is on top and
+/// active, as before the press (`toplevel_stack`, the same record a card's hand-back uses). A click
+/// brings nothing back: the shell in front is what it is for. Nothing when no app window was open, or
+/// when the shell is not in front (nothing was raised over them).
+pub fn bring_back(press: Press, shell_in_front: bool, stack: &[u64]) -> Vec<u64> {
+    match press {
+        Press::Hold if shell_in_front => stack.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
+/// A press on the Y became a hold: put the app windows back in front of the shell. Off the UI thread.
+fn keep_windows_visible() {
+    let shell_in_front = crate::toplevel_watch::front().is_some_and(|(_, title)| title == crate::windows::SHELL_WINDOW_TITLE);
+    for id in bring_back(Press::Hold, shell_in_front, &crate::toplevel_watch::restack_ids()) {
+        crate::toplevel_watch::activate(id);
+    }
+}
+
 /// The dock's Y held (`true`) and let go (`false`).
 pub fn wire(ui: &App) {
     ui.on_y_held(|on| {
+        if on {
+            std::thread::spawn(keep_windows_visible);
+        }
         act(on);
     });
     std::thread::spawn(start_clean);

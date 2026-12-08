@@ -160,3 +160,22 @@ fn at_start_every_app_of_ours_is_told_off() {
     assert_eq!(off["on"], false);
     assert!(off.get("life").is_some(), "the shell's life rides with every order");
 }
+
+#[test]
+fn a_hold_brings_the_windows_back_over_the_shell_and_a_click_does_not() {
+    // Notes was in front, then Calendar, then Terminal; the press raised the shell over all three.
+    let recent = [(9u64, "Yantrik OS".to_string()), (3, "Notes".to_string()), (2, "Calendar".to_string()), (1, "Terminal".to_string())];
+    let stack = crate::toplevel_stack::restack(&recent, "Yantrik OS", |_| false);
+    assert_eq!(stack, vec![1, 2, 3], "oldest first, the shell left out");
+
+    let held = bring_back(Press::Hold, true, &stack);
+    assert_eq!(held, vec![1, 2, 3]);
+    assert_eq!(held.last(), Some(&3), "Notes is activated last: on top and active, as before the press");
+    assert!(bring_back(Press::Click, true, &stack).is_empty(), "a click keeps the shell in front, as today");
+}
+
+#[test]
+fn a_hold_with_nothing_to_bring_back_does_nothing() {
+    assert!(bring_back(Press::Hold, true, &[]).is_empty(), "no app window was open");
+    assert!(bring_back(Press::Hold, false, &[1, 2]).is_empty(), "the shell is not in front: nothing was raised over them");
+}
