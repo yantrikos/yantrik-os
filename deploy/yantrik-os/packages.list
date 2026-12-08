@@ -66,9 +66,12 @@ nftables
 # ── Programs the shell shells out to by name ──
 #   swaybg     yantrik-companion-tools/src/wallpaper.rs, and the label Mind View shows while empty
 #   xdg-utils  mime_dispatch.rs and lens.rs call xdg-open to hand a file to its app
+#   xdg-user-dirs  yantrik-session runs xdg-user-dirs-update at the first login (#1569): Downloads,
+#              Pictures, Music and Videos, and the user-dirs.dirs the Files sidebar reads
 #   espeak-ng  the voice fallback when Piper is not the chosen engine
 swaybg
 xdg-utils
+xdg-user-dirs
 espeak-ng
 
 # ── The person's own tools ──

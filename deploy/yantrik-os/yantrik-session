@@ -82,6 +82,28 @@ export EDITOR="${EDITOR:-nano}"
 # Not set here any more: it read and wrote ~/.gitconfig before the lock screen (#548). It is
 # git's system default now, written as root by yantrik-session-install (#680).
 
+# ── The person's standard folders (#1569) ───────────────────────────────────────────────
+# Downloads, Pictures, Music and Videos did not exist on an installed system: the home had
+# Desktop and Documents, and ~/.config/user-dirs.dirs was never written, because nothing ran
+# xdg-user-dirs-update. Browsers, the Files sidebar and every "save to Downloads" flow expect them.
+# Done once, at the first login: while user-dirs.dirs is missing. After that the person's own
+# choices stand (a renamed or deleted folder is not made again). xdg-user-dirs-update is what writes
+# user-dirs.dirs and makes the folders (in the person's language); where it is missing or fails the
+# English folders are made, and the Files sidebar reads them without the file.
+# home-folders begin (the selftest runs this section against a scratch home)
+home_folders() {
+  [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs" ] && return 0
+  if command -v xdg-user-dirs-update >/dev/null 2>&1 && xdg-user-dirs-update; then
+    return 0
+  fi
+  echo "yantrik-session: xdg-user-dirs-update did not run; making the standard folders directly" >&2
+  for dir in Desktop Documents Downloads Music Pictures Videos; do
+    mkdir -p -- "$HOME/$dir" || true
+  done
+}
+home_folders || echo "yantrik-session: the standard folders were not all made (see above)" >&2
+# home-folders end
+
 # ── The desktop's own chrome ────────────────────────────────────────────────────────────
 # For apps the answer is a themed frame rather than no frame. The window theme and the house
 # typeface are data in the person's home, put there by yantrik-session-chrome as this account; it
