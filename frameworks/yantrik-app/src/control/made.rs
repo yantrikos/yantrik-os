@@ -46,6 +46,8 @@ struct Entry {
     caller: String,
     who: Who,
     args_sha: String,
+    /// The grant the act spent, if it was an asked act.
+    grant: String,
     made_by: String,
 }
 
@@ -54,12 +56,12 @@ impl Entry {
         json!({ "action": self.action, "object": self.object, "key": self.key, "caller": self.caller,
             "pid": self.who.pid, "uid": self.who.uid, "token": self.who.token, "mind_account": self.who.mind_account,
             "cgroup": self.who.cgroup, "started": self.who.started,
-            "args_sha": self.args_sha, "made_by": self.made_by })
+            "args_sha": self.args_sha, "grant": self.grant, "made_by": self.made_by })
     }
     fn from_json(v: &Value) -> Option<Entry> {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         let who = Who { pid: v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()), uid: v["uid"].as_u64().and_then(|p| u32::try_from(p).ok()), token: v["token"].as_bool().unwrap_or(false), mind_account: v["mind_account"].as_bool().unwrap_or(false), cgroup: v["cgroup"].as_str().map(str::to_string), started: v["started"].as_u64() };
-        Some(Entry { action: v["action"].as_str()?.into(), object: v["object"].clone(), key: v["key"].as_str()?.into(), caller: text("caller"), who, args_sha: text("args_sha"), made_by: text("made_by") })
+        Some(Entry { action: v["action"].as_str()?.into(), object: v["object"].clone(), key: v["key"].as_str()?.into(), caller: text("caller"), who, args_sha: text("args_sha"), grant: text("grant"), made_by: text("made_by") })
     }
     fn same_object(&self, other: &Entry) -> bool {
         self.action == other.action && self.object["id"] == other.object["id"] && self.object["kind"] == other.object["kind"]
@@ -119,7 +121,7 @@ fn deliver(file: &Path, tell: &dyn Fn(&Made<'_>) -> Result<(), String>, sleep: &
             return true;
         }
         for entry in &pending {
-            let told = tell(&Made { action: &entry.action, object: &entry.object, key: &entry.key, caller: &entry.caller, who: entry.who.clone(), args_sha: &entry.args_sha, made_by: &entry.made_by });
+            let told = tell(&Made { action: &entry.action, object: &entry.object, key: &entry.key, caller: &entry.caller, who: entry.who.clone(), args_sha: &entry.args_sha, grant: &entry.grant, made_by: &entry.made_by });
             match told {
                 Ok(()) => remove(file, entry),
                 Err(why) => tracing::warn!(%why, round, "the shell was not told what was made; it will be again"),
@@ -145,7 +147,7 @@ fn caller_line(who: Option<&Caller>, by_agent: bool) -> String {
 }
 
 /// The entry for a final `app.act` reply, when the caller was a helper and the answer names something made.
-fn entry_for(who: Option<&Caller>, by_agent: bool, action: &str, args_sha: &str, seen: Seen, reply: &Value) -> Option<Entry> {
+fn entry_for(who: Option<&Caller>, by_agent: bool, action: &str, facts_of_act: &Facts, reply: &Value) -> Option<Entry> {
     if !made::is_worth_telling(who.is_some(), by_agent) {
         return None;
     }
@@ -155,10 +157,10 @@ fn entry_for(who: Option<&Caller>, by_agent: bool, action: &str, args_sha: &str,
         uid: who.map(|c| c.uid),
         token: by_agent,
         mind_account: who.is_some_and(|c| c.the_mind || yantrik_ipc_transport::mind_door::is_mind(c.uid)),
-        cgroup: seen.0,
-        started: seen.1,
+        cgroup: facts_of_act.seen.0.clone(),
+        started: facts_of_act.seen.1,
     };
-    Some(Entry { action: action.to_string(), object, key, caller: caller_line(who, by_agent), who: facts, args_sha: args_sha.to_string(), made_by: made::made_by_in(reply) })
+    Some(Entry { action: action.to_string(), object, key, caller: caller_line(who, by_agent), who: facts, args_sha: facts_of_act.sha.clone(), grant: facts_of_act.grant.clone(), made_by: made::made_by_in(reply) })
 }
 
 static WORKING: AtomicBool = AtomicBool::new(false);
@@ -192,9 +194,23 @@ fn queue_file(app_id: &str) -> PathBuf {
 
 /// The final reply to an `app.act` (`action`): queue and tell the shell what it says was made, if the caller was
 /// a helper. Off the caller's thread; the act is done and never waits on this.
-pub(crate) fn after_act(app_id: &str, who: Option<Caller>, by_agent: bool, action: &str, args_sha: &str, seen: Seen, reply: &Value) {
+pub(crate) fn after_act(app_id: &str, who: Option<Caller>, by_agent: bool, action: &str, facts: Facts, reply: &Value) {
     let file = queue_file(app_id);
-    after_act_in(file, who, by_agent, action, args_sha, seen, reply, deliver_in_background);
+    after_act_in(file, who, by_agent, action, &facts, reply, deliver_in_background);
+}
+
+/// What the app saw of one `app.act` call at its start, kept to report what the act made: a hash of its
+/// arguments, the grant it carried, and the caller's process facts.
+#[derive(Default)]
+pub(crate) struct Facts {
+    pub sha: String,
+    pub grant: String,
+    pub seen: Seen,
+}
+
+/// The facts of the call `params`, read at its start, while the caller's connection is open.
+pub(crate) fn act_facts(params: &Value, who: Option<&Caller>) -> Facts {
+    Facts { sha: made::sha_of_args(params.get("args")), grant: params["grant"].as_str().unwrap_or_default().to_string(), seen: seen(who) }
 }
 
 /// What the app saw of the caller's process, read at the start of the call: its cgroup text and start time.
@@ -214,9 +230,8 @@ pub(crate) fn at_start(app_id: &str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn after_act_in(file: PathBuf, who: Option<Caller>, by_agent: bool, action: &str, args_sha: &str, seen: Seen, reply: &Value, start: fn(PathBuf)) {
-    let Some(entry) = entry_for(who.as_ref(), by_agent, action, args_sha, seen, reply) else { return };
+fn after_act_in(file: PathBuf, who: Option<Caller>, by_agent: bool, action: &str, facts: &Facts, reply: &Value, start: fn(PathBuf)) {
+    let Some(entry) = entry_for(who.as_ref(), by_agent, action, facts, reply) else { return };
     if let Err(e) = enqueue(&file, entry) {
         tracing::warn!(error = %e, "could not keep what was made to tell the shell");
         return;
@@ -256,8 +271,12 @@ mod tests {
         dir.join("made-queue.jsonl")
     }
 
+    fn facts(sha: &str, cgroup: Option<&str>) -> Facts {
+        Facts { sha: sha.into(), grant: String::new(), seen: (cgroup.map(str::to_string), cgroup.map(|_| 5)) }
+    }
+
     fn entry(id: &str) -> Entry {
-        Entry { action: "add_event".into(), object: json!({ "kind": "event", "id": id, "label": "x" }), key: "ab12".into(), caller: "an agent through yos-mcp".into(), who: Who { pid: Some(7), uid: Some(1000), token: true, mind_account: false, cgroup: Some("0::/x\n".into()), started: Some(9) }, args_sha: "ff".into(), made_by: "agent mind:7".into() }
+        Entry { action: "add_event".into(), object: json!({ "kind": "event", "id": id, "label": "x" }), key: "ab12".into(), caller: "an agent through yos-mcp".into(), who: Who { pid: Some(7), uid: Some(1000), token: true, mind_account: false, cgroup: Some("0::/x\n".into()), started: Some(9) }, args_sha: "ff".into(), grant: String::new(), made_by: "agent mind:7".into() }
     }
 
     fn reply(id: &str) -> Value {
@@ -272,22 +291,22 @@ mod tests {
 
     #[test]
     fn only_a_helpers_call_with_a_made_thing_makes_an_entry() {
-        assert!(entry_for(None, true, "add_event", "ff", (None, None), &reply("ev-1")).is_some(), "an agent token");
-        assert!(entry_for(None, false, "add_event", "ff", (None, None), &reply("ev-1")).is_none(), "the person's own call");
-        assert!(entry_for(None, true, "add_event", "ff", (None, None), &json!({ "result": { "added": "x" } })).is_none(), "nothing made");
-        assert!(entry_for(None, true, "add_event", "ff", (None, None), &json!(null)).is_none(), "an act that has not answered yet");
+        assert!(entry_for(None, true, "add_event", &facts("ff", None), &reply("ev-1")).is_some(), "an agent token");
+        assert!(entry_for(None, false, "add_event", &facts("ff", None), &reply("ev-1")).is_none(), "the person's own call");
+        assert!(entry_for(None, true, "add_event", &facts("ff", None), &json!({ "result": { "added": "x" } })).is_none(), "nothing made");
+        assert!(entry_for(None, true, "add_event", &facts("ff", None), &json!(null)).is_none(), "an act that has not answered yet");
     }
 
     #[test]
     fn a_plain_caller_with_no_token_is_reported_for_the_shell_to_sort() {
         let caller = Caller { pid: 4242, uid: 1000, gid: 1000, the_mind: false };
-        let e = entry_for(Some(&caller), false, "add_event", "ab", (Some("0::/user.slice/x\n".into()), Some(5)), &json!({ "result": { "object": { "kind": "event", "id": "ev-1", "label": "x" }, "take_back": { "args": { "key": "k" } }, "made_by": "yantrik-ui" } })).expect("the companion calls with no token");
+        let e = entry_for(Some(&caller), false, "add_event", &facts("ab", Some("0::/user.slice/x\n")), &json!({ "result": { "object": { "kind": "event", "id": "ev-1", "label": "x" }, "take_back": { "args": { "key": "k" } }, "made_by": "yantrik-ui" } })).expect("the companion calls with no token");
         assert_eq!((e.who.pid, e.who.uid, e.who.token, e.who.mind_account), (Some(4242), Some(1000), false, false));
         assert_eq!((e.args_sha.as_str(), e.made_by.as_str()), ("ab", "yantrik-ui"));
         let back = Entry::from_json(&e.to_json()).unwrap();
         assert_eq!((back.who, back.args_sha, back.made_by), (e.who, e.args_sha, e.made_by), "the queue file keeps the facts");
         let mind = Caller { the_mind: true, ..caller };
-        assert!(entry_for(Some(&mind), false, "add_event", "ab", (None, None), &reply("ev-1")).unwrap().who.mind_account);
+        assert!(entry_for(Some(&mind), false, "add_event", &facts("ab", None), &reply("ev-1")).unwrap().who.mind_account);
     }
 
     #[test]
@@ -361,10 +380,10 @@ mod tests {
     fn a_helpers_act_is_queued_once_and_the_persons_is_not() {
         fn start(_: PathBuf) {}
         let f = file("after");
-        after_act_in(f.clone(), None, false, "add_event", "ff", (None, None), &reply("ev-1"), start);
+        after_act_in(f.clone(), None, false, "add_event", &facts("ff", None), &reply("ev-1"), start);
         assert!(read(&f).is_empty());
-        after_act_in(f.clone(), None, true, "add_event", "ff", (None, None), &reply("ev-1"), start);
-        after_act_in(f.clone(), None, true, "add_event", "ff", (None, None), &reply("ev-1"), start);
+        after_act_in(f.clone(), None, true, "add_event", &facts("ff", None), &reply("ev-1"), start);
+        after_act_in(f.clone(), None, true, "add_event", &facts("ff", None), &reply("ev-1"), start);
         assert_eq!(read(&f).len(), 1);
     }
 }

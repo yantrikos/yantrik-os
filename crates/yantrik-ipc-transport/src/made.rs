@@ -35,6 +35,8 @@ pub struct Made<'a> {
     pub who: Who,
     /// SHA-256 of the act's arguments ([`sha_of_args`]); a report joins a receipt only on this.
     pub args_sha: &'a str,
+    /// The grant (the card's id) the act spent, when it was an asked act: a report joins that card's receipt.
+    pub grant: &'a str,
     /// Who made the object, as the app recorded it ("agent mind:7"); empty when it did not say.
     pub made_by: &'a str,
 }
@@ -101,7 +103,7 @@ pub fn is_worth_telling(peer_known: bool, carries_agent_token: bool) -> bool {
 pub fn request_params(m: &Made<'_>) -> Value {
     serde_json::json!({ "action": ACTION, "args": {
         "action": m.action, "object_json": m.object.to_string(), "key": m.key, "caller": m.caller,
-        "pid": m.who.pid, "uid": m.who.uid, "token": m.who.token, "mind_account": m.who.mind_account, "cgroup": m.who.cgroup, "started": m.who.started, "args_sha": m.args_sha, "made_by": m.made_by,
+        "pid": m.who.pid, "uid": m.who.uid, "token": m.who.token, "mind_account": m.who.mind_account, "cgroup": m.who.cgroup, "started": m.who.started, "args_sha": m.args_sha, "grant": m.grant, "made_by": m.made_by,
     } })
 }
 
@@ -159,7 +161,7 @@ mod tests {
         assert!(!is_worth_telling(false, false), "a click: no socket call at all");
         let object = json!({ "kind": "event", "id": "ev-1", "label": "x" });
         let who = Who { pid: Some(42), uid: Some(1000), token: true, mind_account: false, cgroup: Some("0::/x\n".into()), started: Some(77) };
-        let sent = request_params(&Made { action: "add_event", object: &object, key: "ab12", caller: "an agent", who, args_sha: "ff", made_by: "agent mind:7" });
+        let sent = request_params(&Made { action: "add_event", object: &object, key: "ab12", caller: "an agent", who, args_sha: "ff", grant: "g1", made_by: "agent mind:7" });
         assert_eq!(sent["action"], "record_made");
         let args = sent["args"].as_object().unwrap();
         assert!(!args.contains_key("app") && !args.contains_key("agent_token"), "{args:?}");

@@ -31,6 +31,8 @@ pub struct Said<'a> {
     pub verified: &'a str,
     /// SHA-256 of the act's arguments (`unasked_audit::sha_of`); a report joins only on this.
     pub args_sha: &'a str,
+    /// The grant (card id) the act spent: an asked act joins the receipt of that card, and only that one.
+    pub grant: &'a str,
 }
 
 /// An app says it made `object` by `action`, for a helper, and kept `key` for its take-back (`record_made`).
@@ -55,7 +57,24 @@ pub(super) fn made_at(file: &Path, app: &str, object: Object, key: &str, said: &
     }
     let now = crate::mind_mode::unix_now();
     let hash = Some(said.args_sha).filter(|h| !h.is_empty());
-    let id = match fold(file).iter().rev().find(|r| hash.is_some() && r.args_sha.as_deref() == hash && r.app == app && r.action == action && r.object.is_none() && r.state == State::Done && now.saturating_sub(r.unix) <= JOIN_WITHIN && r.source != "made") {
+    let all = fold(file);
+    // Open receipts of this app and action, with no object yet, written a moment ago.
+    let open = |r: &&Receipt| r.app == app && r.action == action && r.object.is_none() && r.state == State::Done && now.saturating_sub(r.unix) <= JOIN_WITHIN && r.source != "made";
+    let found = if !said.grant.is_empty() {
+        // An asked act: the receipt of the card it spent, whatever else matches.
+        all.iter().rev().filter(open).find(|r| r.card.as_deref() == Some(said.grant))
+    } else {
+        // An act run without asking: the same arguments, and the same helper. Two helpers who made the same act
+        // at the same time are told apart by who each receipt names; when that does not settle it, none is joined.
+        let same: Vec<&Receipt> = all.iter().rev().filter(open).filter(|r| hash.is_some() && r.args_sha.as_deref() == hash && r.card.is_none()).collect();
+        let theirs: Vec<&&Receipt> = same.iter().filter(|r| names(&r.claimed, said.verified)).collect();
+        match (same.len(), theirs.len()) {
+            (1, _) => same.first().copied(),
+            (_, 1) => theirs.first().map(|r| **r),
+            _ => None,
+        }
+    };
+    let id = match found {
         Some(r) => r.id.clone(),
         None => {
             let draft = Draft { source: "made", claimed: said.claimed, verified: said.verified, app, action, card: None, args_sha: hash, sent: false, object: None, recipients: Vec::new() };
