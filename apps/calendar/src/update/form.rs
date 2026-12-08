@@ -8,7 +8,7 @@
 
 use serde_json::json;
 use yantrik_app::Refused;
-use yantrik_ipc_contracts::calendar::MAX_REMINDER_MINUTES;
+use yantrik_ipc_contracts::calendar::{CalendarEvent, MAX_REMINDER_MINUTES};
 
 use super::{read_back, show_date, Fx};
 use crate::answers;
@@ -218,7 +218,7 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
     if saved.door == Door::Form {
         m.form.saving = false;
     }
-    let (id, reminder) = match saved.result {
+    let stored = match saved.result {
         Ok(stored) => stored,
         Err(e) => {
             m.notice.say(format!("Could not save “{}”: {e}", saved.title));
@@ -245,7 +245,9 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             m.form.duration_min = DEFAULT_EVENT_MINUTES;
             show_date(m, &saved.date);
             let on = if saved.all_day { saved.date.clone() } else { format!("{} {}", saved.date, saved.time) };
-            let mut answer = json!({ "added": saved.title, "on": on, "id": id, "all_day": saved.all_day });
+            let CalendarEvent { id, reminder_minutes: reminder, description: notes, .. } = stored;
+            // The notes as the store kept them, so a caller can see what it wrote (#1568).
+            let mut answer = json!({ "added": saved.title, "on": on, "id": id, "all_day": saved.all_day, "notes": notes });
             if !saved.all_day {
                 // The lead the store recorded — what the caller asked for, or the default when it
                 // did not say. Not reported for an all-day event, which is never announced: a

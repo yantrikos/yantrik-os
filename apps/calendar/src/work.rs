@@ -273,7 +273,7 @@ pub struct NewEvent {
     pub creator: Option<String>,
 }
 
-pub fn create(api: &dyn CalendarApi, new: &NewEvent) -> Result<(String, u32), String> {
+pub fn create(api: &dyn CalendarApi, new: &NewEvent) -> Result<CalendarEvent, String> {
     calls::create(
         api,
         &CreateEventParams {
