@@ -32,7 +32,7 @@ fn said_with(f: &Path, app: &str, action: &str, answer: &Value, sha: &str, verif
 
 /// A receipt for an event a helper added (a line written for the act), completed by the app's word.
 fn made(f: &Path, sha: &str) -> String {
-    let id = write_at(f, draft("calendar", "add_event", Some(sha))).unwrap();
+    let id = write_at(f, Draft { claimed: "an agent", ..draft("calendar", "add_event", Some(sha)) }).unwrap();
     assert!(said_with(f, "calendar", "add_event", &event("ev-1"), sha, "an agent"));
     id
 }
@@ -124,7 +124,7 @@ fn the_apps_word_makes_one_receipt_when_none_was_written_and_completes_the_one_t
     assert!(all[0].take_back.is_some(), "and it can be taken back");
     assert_eq!(all[0].object.as_ref().map(|o| o.label.as_str()), Some("Review"), "the app's own label");
     // A line written a moment ago for the same act is the receipt; the app's word completes it.
-    let line = write_at(&f, draft("calendar", "add_event", Some("sha"))).unwrap();
+    let line = write_at(&f, Draft { claimed: "the companion", ..draft("calendar", "add_event", Some("sha")) }).unwrap();
     assert!(said_with(&f, "calendar", "add_event", &event("ev-2"), "sha", "the companion"));
     let all = fold(&f);
     assert_eq!(all.len(), 2);
@@ -399,7 +399,7 @@ fn a_rotated_file_does_not_make_a_second_receipt_for_the_same_promise() {
 fn two_helpers_each_add_an_event_and_each_receipt_names_the_right_one() {
     let f = file("attribution");
     // Two acts run unasked in the same minute, with different arguments; each wrote its line.
-    let (a, b) = (write_at(&f, draft("calendar", "add_event", Some("hash-a"))).unwrap(), write_at(&f, draft("calendar", "add_event", Some("hash-b"))).unwrap());
+    let (a, b) = (write_at(&f, Draft { claimed: "the companion", ..draft("calendar", "add_event", Some("hash-a")) }).unwrap(), write_at(&f, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("hash-b")) }).unwrap());
     // The apps report in the other order: each joins on its own hash, not on "the newest".
     assert!(said_with(&f, "calendar", "add_event", &event("ev-b"), "hash-b", "Hermes"));
     assert!(said_with(&f, "calendar", "add_event", &event("ev-a"), "hash-a", "the companion"));
@@ -412,9 +412,9 @@ fn two_helpers_each_add_an_event_and_each_receipt_names_the_right_one() {
     let own = fold(&f).into_iter().find(|r| r.object.as_ref().is_some_and(|o| o.id == "ev-c")).unwrap();
     assert_eq!((own.source.as_str(), own.verified.as_str(), own.args_sha.as_deref()), ("made", "Hermes", Some("hash-c")));
     // No hash at all joins nothing, however recent a line is.
-    write_at(&f, draft("calendar", "add_event", Some("hash-d"))).unwrap();
+    write_at(&f, Draft { claimed: "an agent", ..draft("calendar", "add_event", Some("hash-d")) }).unwrap();
     assert!(said_with(&f, "calendar", "add_event", &event("ev-d"), "", "an agent"));
-    assert_eq!(fold(&f).len(), 4, "a line of its own beside the unjoined one");
+    assert_eq!(fold(&f).len(), 5, "a line of its own beside the unjoined one");
 }
 
 #[test]
@@ -467,7 +467,7 @@ fn a_push_to_google_is_a_send_with_a_receipt_that_says_where() {
 
 #[test]
 fn a_grant_receipt_keeps_the_hash_of_what_was_allowed() {
-    let src = include_str!("receipts.rs").split("#[cfg(test)]").next().unwrap();
+    let src = include_str!("receipts.rs").split("#[path = \"receipts_tests.rs\"]").next().unwrap();
     assert!(src.contains("args_sha: Some(&sha)") && src.contains("unasked_audit::sha_of(args)"), "a spent grant is joined to the app's report by this hash");
 }
 

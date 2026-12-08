@@ -212,16 +212,16 @@ fn made(args: &Value) -> Result<Value, String> {
 /// so, and only for the one thing that leaves by its hand.
 fn left(args: &Value) -> Result<Value, String> {
     use crate::mind_view::{requester_now, Requester};
-    let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let said = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
     let companion = Requester::Mind("the companion".into());
     if yantrik_app_runtime::control::agent_is_calling() || requester_now() != companion {
         return Err("refused: only the companion says what left by its own hand.".into());
     }
-    if (field("app").as_str(), field("action").as_str()) != ("calendar", "push_to_google") {
+    if (said("app").as_str(), said("action").as_str()) != ("calendar", "push_to_google") {
         return Err("refused: the companion's hand sends nothing but an event to Google Calendar.".into());
     }
-    let copy = (field("object_id"), field("remote_id"));
-    if receipts::left("calendar", "push_to_google", &field("to"), "the companion", Some((&copy.0, &copy.1))) { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
+    let copy = (said("object_id"), said("remote_id"));
+    if receipts::left("calendar", "push_to_google", &said("to"), "the companion", Some((&copy.0, &copy.1))) { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
 }
 
 /// One receipt as `describe shell` shows it. For an agent reader: what and when, not whose or which.
