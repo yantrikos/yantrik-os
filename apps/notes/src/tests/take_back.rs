@@ -85,3 +85,11 @@ fn a_take_back_leaves_the_note_the_person_has_open_alone() {
     press(&app, &id, &key).expect("taken back");
     assert_eq!(app.model(|m| m.current().map(|c| c.id().to_string())), Some(other["filename"].as_str().unwrap().to_string()));
 }
+
+#[test]
+fn describe_publishes_the_take_back_by_name_and_not_as_an_action() {
+    let app = started();
+    let described = app.describe();
+    assert_eq!(described["take_backs"], json!(["take_back_note"]));
+    assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_note"));
+}

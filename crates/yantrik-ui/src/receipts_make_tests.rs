@@ -76,6 +76,6 @@ fn a_receipt_for_a_make_with_no_take_back_says_why() {
     write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", app: "notes", action: "new_note", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
     write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", app: "shell", action: "set_theme", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
     let shown: Vec<_> = fold(&f).iter().map(|r| (r.app.clone(), r.to_json()["take_back"].clone())).collect();
-    assert!(shown.contains(&("notes".into(), json!(yantrik_ipc_transport::make_list::NO_TAKE_BACK))), "{shown:?}");
+    assert!(shown.contains(&("notes".into(), json!(yantrik_ipc_transport::make_list::RECEIPT_NO_TAKE_BACK))), "{shown:?}");
     assert!(shown.contains(&("shell".into(), json!("cannot"))), "{shown:?}");
 }

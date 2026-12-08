@@ -140,7 +140,7 @@ impl Receipt {
             "app": self.app, "action": self.action,
             "object": self.object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
             "card": self.card,
-            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!(if make_list::is_make(&self.app, &self.action) { make_list::NO_TAKE_BACK } else { "cannot" })),
+            "take_back": self.take_back.as_ref().map(|t| json!({ "app": t.app, "action": t.action, "args": { "id": t.args["id"] } })).unwrap_or(json!(if make_list::is_make(&self.app, &self.action) { make_list::RECEIPT_NO_TAKE_BACK } else { "cannot" })),
             "state": self.state.as_str(), "taken_back_unix": self.taken_back_unix,
         })
     }

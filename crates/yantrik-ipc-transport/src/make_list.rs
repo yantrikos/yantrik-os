@@ -55,6 +55,9 @@ pub const PREPARED_DIR: &str = "Prepared";
 /// What a card and a receipt say of a listed make whose app gave no take-back.
 pub const NO_TAKE_BACK: &str = "It makes something this app has no take-back for, so it asks first and cannot be taken back.";
 
+/// What a receipt says of a listed make that ran with no take-back from its app: it never claims an ask that did not happen.
+pub const RECEIPT_NO_TAKE_BACK: &str = "This app gave no take-back for it, so it cannot be taken back.";
+
 /// Whether `app.action` is on the list.
 pub fn is_make(app: &str, action: &str) -> bool {
     MAKES.iter().any(|m| m.app == app && m.action == action)

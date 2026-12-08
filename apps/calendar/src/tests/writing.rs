@@ -312,3 +312,11 @@ fn add_event_takes_an_end_across_days_and_refuses_one_before_the_start() {
         assert!(!f.store.stored().iter().any(|e| e.title == bad["title"].as_str().unwrap()), "{bad} stored nothing");
     }
 }
+
+#[test]
+fn describe_publishes_the_take_back_by_name_and_not_as_an_action() {
+    let f = open(a_week());
+    let described = f.app.describe();
+    assert_eq!(described["take_backs"], json!(["take_back_event"]));
+    assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_event"));
+}
