@@ -232,6 +232,11 @@ pub fn run<A: App>() -> ExitCode {
             // A second launch's `present` goes through the core, which knows which windows are open.
             let presenting = Rc::downgrade(core);
             crate::present::install(move || presenting.upgrade().ok_or("the app is closing")?.present());
+            // `app.reveal`: the shell's hold of Y dims every open window of this app.
+            let revealing = Rc::downgrade(core);
+            crate::control::reveal::install(move |order| {
+                revealing.upgrade().map_or(0, |core| core.apply_reveal(order.on, &order.ids))
+            });
             // A logout or a shutdown (SIGTERM, SIGHUP) asks the app, so it can save, rather than
             // killing it (`quit`). Without the handler the signals keep their default.
             if let Err(e) = crate::quit::listen::<A>(core.post(), crate::quit::SIGNAL_DEADLINE) {

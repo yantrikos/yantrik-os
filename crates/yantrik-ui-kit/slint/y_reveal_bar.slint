@@ -1,0 +1,36 @@
+// YRevealBar — what a window that draws its own header says while Y is held.
+//
+// An app that sets `show-bar: false` draws its own AppHeader inside its content, which dims with
+// everything else and keeps its controls. `AppWindow` puts this over that header instead, outside
+// the dimmed content: "n from Y today" or "Nothing from Y today" (`Reveal.words`) in the place of
+// its controls, which cannot be pressed while it shows. Not used by an app that shows the bar,
+// where the kit header carries the same words.
+import { Theme } from "theme.slint";
+import { Reveal } from "reveal.slint";
+
+export component YRevealBar inherits Rectangle {
+    height: Theme.h-app-header;
+    background: Theme.bg-surface;
+    accessible-role: text;
+    accessible-label: Reveal.words;
+
+    // Swallows the pointer: the header under it is dimmed and not for pressing.
+    TouchArea {}
+
+    Text {
+        x: Theme.sp-4;
+        width: parent.width - 2 * Theme.sp-4;
+        height: parent.height;
+        text: Reveal.words;
+        color: Theme.text-primary;
+        font-size: Theme.fs-caption;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.seam;
+    }
+}

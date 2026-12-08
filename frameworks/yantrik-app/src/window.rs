@@ -23,10 +23,13 @@ pub trait Window: slint::ComponentHandle + Sized + 'static {
     fn apply_theme(&self, theme: &ThemeSettings);
     /// The title bar's drag, minimize, maximize and close, wired to the compositor.
     fn connect_chrome(&self);
+    /// Hold Y: the window's `Reveal` global set (`on`, how many are Y's, and which). A window that
+    /// does not export the global ignores it.
+    fn apply_reveal(&self, _on: bool, _ids: &[String]) {}
 }
 
 /// Implements [`Window`] for a generated root component. The root `.slint` must export the
-/// kit's `ThemeMode`, `AccentPreset` and `WindowChrome` globals, and `slint::include_modules!()`
+/// kit's `ThemeMode`, `AccentPreset`, `WindowChrome` and `Reveal` globals, and `slint::include_modules!()`
 /// must be in scope where this is written.
 #[macro_export]
 macro_rules! window {
@@ -42,6 +45,15 @@ macro_rules! window {
             }
             fn connect_chrome(&self) {
                 $crate::window_chrome!(self);
+            }
+            fn apply_reveal(&self, on: bool, ids: &[String]) {
+                use $crate::slint::ComponentHandle as _;
+                let reveal = self.global::<Reveal>();
+                reveal.set_on(on);
+                reveal.set_count(ids.len() as i32);
+                let ids: ::std::vec::Vec<$crate::slint::SharedString> =
+                    ids.iter().map(|id| $crate::slint::SharedString::from(id.as_str())).collect();
+                reveal.set_ids($crate::slint::ModelRc::new($crate::slint::VecModel::from(ids)));
             }
         }
     };

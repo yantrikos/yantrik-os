@@ -175,7 +175,9 @@ use yantrik_surface::{
 };
 
 pub mod private_mode;
+pub mod reveal;
 mod made;
+mod explain;
 
 /// The shell's own press, the one method that runs a `shell_only` action: spelled here and in `wire/app_act.rs`, and by this name anywhere else.
 pub(crate) const PRESS_METHOD: &str = "app.press";
@@ -772,34 +774,13 @@ impl ControlRpc {
                 })
             }
 
-            // The sentence about ONE call, in the app's own words (#137). The shell asks this
-            // when it builds an approval card for an action whose describe said `explains`.
-            // Reading, not acting: no ceiling, no mode, no grant, no reach — it changes nothing
-            // and spends nothing, so it takes none of what `app.act` holds a call to. Read on
-            // this thread, spoken on the UI one, like everything else the registry owns.
-            "app.explain" => {
-                let action = params["action"].as_str().unwrap_or("").trim().to_string();
-                if action.is_empty() {
-                    return Err(refusal("app.explain needs a non-empty `action`".into()));
-                }
-                let args = params
-                    .get("args")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}));
-                on_ui_thread(who, move |reg| {
-                    reg.explain(&action, &args).map(|explanation| {
-                        serde_json::json!({
-                            "app": reg.app_id(),
-                            "action": action,
-                            "explanation": explanation,
-                        })
-                    })
-                })
-                .map_err(unanswered)?
-                // "This action says nothing about one call of itself" is an answer, not a
-                // transport failure: -32602, so the asker draws no line instead of retrying.
-                .map_err(refusal)
-            }
+            // The sentence about ONE call, in the app's own words (#137): see `explain.rs`.
+            "app.explain" => explain::answer(who, &params),
+
+            // Hold Y (S7): the shell's own press dims this app's windows: see `reveal.rs`.
+            reveal::METHOD => reveal::answer(who, &params, &self.app_id, |app, order| {
+                on_ui_thread(who, move |_| reveal::draw(&app, &order)).map_err(unanswered)
+            }),
 
             other => Err(ServiceError {
                 code: NO_SUCH_METHOD,

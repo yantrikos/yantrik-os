@@ -20,6 +20,11 @@ use yantrik_app_runtime::control::{answer_later, Action, App as ControlSurface, 
 use crate::left_today::Sent;
 use crate::receipts::{self, Receipt, State};
 
+/// Local midnight today, as unix seconds (the reveal reads its day from it).
+pub fn day_start() -> u64 {
+    today().0
+}
+
 /// Local midnight today, as unix seconds, and the day's name as the egress ledger keys it.
 fn today() -> (u64, String) {
     use chrono::{Local, TimeZone};
@@ -31,7 +36,7 @@ fn today() -> (u64, String) {
 /// Whether a `take_back` call may press: only the person's own, never an agent's token and never a
 /// requester the shell does not call the person.
 fn may_press(agent_calling: bool, requester: &crate::mind_view::Requester) -> Result<(), String> {
-    if agent_calling || *requester != crate::mind_view::Requester::Person {
+    if !crate::person_only::is_the_person(agent_calling, requester) {
         return Err("Only the person can take something back. Nothing was pressed.".into());
     }
     Ok(())

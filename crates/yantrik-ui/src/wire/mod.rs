@@ -181,6 +181,8 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     window_switcher::wire(ui, ctx);
     crate::control_switcher::wire(ui);
     show_desktop::wire(ui);
+    // Hold Y: the dock's gold Y held dims every window of ours but what Y made (S7).
+    crate::reveal::wire(ui);
     // The desktop's icons (#1030).
     crate::bench::wire(ui, ctx);
     voice_mode::wire(ui, ctx);
