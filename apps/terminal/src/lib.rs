@@ -50,19 +50,24 @@ mod foreground;
 mod hub;
 mod intents;
 mod keys;
+mod layout;
 mod model;
 mod outside;
 mod owner;
+mod panes;
 mod probe;
+mod saved;
 pub mod session;
 mod update;
 mod view;
+mod view_panes;
 mod wait;
 #[cfg(test)]
 mod tests;
 
 pub use command::Command;
 pub use model::{tabs_full, Model, MAX_TABS};
+pub use layout::MAX_PANES;
 pub use session::Session;
 
 slint::include_modules!();
@@ -74,17 +79,20 @@ impl App for Terminal {
     type Ui = TerminalApp;
     type Model = Model;
     type Command = Command;
-    /// Terminal keeps nothing between runs, as before: the text size and the tabs are the
-    /// window's for as long as it is open.
-    type Settings = ();
+    /// Terminal keeps what a split window looked like (`saved.rs`): each pane's folder and the
+    /// sizes, never scrollback, and nothing at all for a window of single tabs.
+    type Settings = saved::Saved;
     /// The control surface's id, as it always was: `yos act terminal ...`.
     const ID: &'static str = "terminal";
 
-    fn model(boot: &Boot<()>) -> Result<Model, Startup> {
+    fn model(boot: &Boot<saved::Saved>) -> Result<Model, Startup> {
         let mut m = Model::new(hub::Hub::default(), boot.mind.clone(), boot.for_mind);
         // The first tab is on its way from the start (`start` asks the worker), so the cap and
         // the end both count it.
         m.spawning = 1;
+        if !boot.for_mind {
+            m.restore(boot.settings.clone().sane());
+        }
         Ok(m)
     }
 
@@ -116,7 +124,7 @@ impl App for Terminal {
         intents::table(table);
     }
 
-    fn event(event: Event<()>, m: &Model) -> Option<Command> {
+    fn event(event: Event<saved::Saved>, m: &Model) -> Option<Command> {
         match event {
             // The person closed the window: with a job running in a shell it asks first.
             Event::CloseRequested(window) => Some(Command::CloseRequested(window)),

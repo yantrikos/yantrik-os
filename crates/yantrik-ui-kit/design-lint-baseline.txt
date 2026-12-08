@@ -13,7 +13,7 @@ hex 1 crates/yantrik-ui-slint/ui/document_editor.slint
 hex 4 crates/yantrik-ui-slint/ui/email.slint
 hex 1 crates/yantrik-ui-slint/ui/file_browser.slint
 hex 12 crates/yantrik-ui-slint/ui/settings.slint
-hex 11 crates/yantrik-ui-slint/ui/terminal_workbench.slint
+hex 6 crates/yantrik-ui-slint/ui/terminal_workbench.slint
 hex 1 crates/yantrik-y/ui/y.slint
 ink 1 crates/yantrik-y/ui/y.slint
 private-control 1 apps/container-manager/ui/container_manager.slint
