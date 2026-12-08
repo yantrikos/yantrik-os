@@ -2259,8 +2259,13 @@ pub fn publish(
     let surface = crate::control_overlays::actions(surface, ui);
     // The media keys' actions: set_volume, set_mute, set_brightness, set_mic_mute, mute_mic, show_caps_lock.
     let surface = crate::control_levels_actions::actions(surface, ui);
-    // "Prepare for me", the theme, the desktop's icons, the network mark, Wi-Fi and power: see `control_desk`.
+    // "Prepare for me", the theme, the desktop's icons and power: see `control_desk`.
     let surface = crate::control_desk::actions(surface, ui);
+    // The network mark's popover as data: set_wifi, disconnect_network, connect_wifi. See
+    // `control_network`, which also says why no action there takes a password.
+    let surface = crate::control_network::actions(surface, ui);
+    // The "Wi-Fi disconnected" notification's two buttons: reconnect_wifi, choose_wifi_network.
+    let surface = crate::control_wifi_reconnect::actions(surface, ui);
     // Hold Y's reveal: `reveal {on}`, the person's only.
     let surface = crate::control_reveal::actions(surface);
     // Questions that do nothing themselves: `send_mail`, the four companion questions (#1311) and `allow_location_lookup` (#1171).
