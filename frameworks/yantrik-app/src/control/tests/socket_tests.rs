@@ -501,6 +501,8 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
     waited(1);
     assert_eq!(heard.lock().unwrap().len(), 1, "a caller with no token is reported");
+    // Let the worker take it off the queue: the same object queued while it is still there is one entry.
+    std::thread::sleep(Duration::from_millis(400));
 
     // An agent's call tells it once, with the final answer's object and key, not the placeholder.
     let reply = rpc("app.act", Some("tok-made-1"));
