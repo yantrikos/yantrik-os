@@ -70,12 +70,14 @@ for v in VECTORS["vectors"]:
     got = "refuse" if refusal and not cards else "ask" if cards else "run"
     check(v["id"], got == v["expect"], (got, refusal, cards))
 
-# The shell's list unreadable (an older shell): every listed make asks in ask and auto, whatever the app says.
-for mode, expect in (("ask", "ask"), ("auto", "ask"), ("bypass", "run")):
+# The shell's list unreadable (an older shell): the bridge's own fallback names the same makes, so a make asks in ask and
+# auto unless its app publishes its take-back, exactly as with the list read.
+for mode in ("ask", "auto", "bypass"):
     for entry in VECTORS["make_list"]:
-        refusal, cards = run(mode, entry["app"], entry["action"], [entry["take_back"]], {})
-        got = "ask" if cards else "run"
-        check("unread list/%s/%s.%s asks until the shell says" % (mode, entry["app"], entry["action"]), got == expect, (got, refusal))
+        for published, expect in (([], "ask" if mode != "bypass" else "run"), ([entry["take_back"]], "run")):
+            refusal, cards = run(mode, entry["app"], entry["action"], published, {})
+            got = "ask" if cards else "run"
+            check("unread list/%s/%s.%s/published=%s" % (mode, entry["app"], entry["action"], bool(published)), got == expect, (got, refusal))
 
 # Off the list: nothing changes, whatever the app publishes.
 for published in ([], ["take_back_note"]):

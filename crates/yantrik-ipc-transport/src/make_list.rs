@@ -121,7 +121,7 @@ mod tests {
         let start = bridge.find("MAKES_IF_UNREAD = (").expect("the fallback is in the bridge");
         let table = bridge[start..].lines().next().unwrap();
         for m in &MAKES {
-            assert!(table.contains(&format!("(\"{}\", \"{}\")", m.app, m.action)), "{}.{} is missing from MAKES_IF_UNREAD", m.app, m.action);
+            assert!(table.contains(&format!("(\"{}\", \"{}\", \"{}\")", m.app, m.action, m.take_back)), "{}.{} is missing from MAKES_IF_UNREAD", m.app, m.action);
         }
         assert_eq!(table.matches("(\"").count(), MAKES.len(), "the bridge names a make this list does not");
         let published = published();

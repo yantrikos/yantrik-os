@@ -2295,23 +2295,24 @@ def action_detail(app, action):
 
 
 # The make actions a shell that does not publish its list (`mind_mode.make_list`) is taken to have: kept equal to
-# `make_list::MAKES` by a test in `yantrik-ipc-transport`. With the list unreadable every one of them asks.
-MAKES_IF_UNREAD = (("calendar", "add_event"), ("notes", "new_note"), ("email", "compose"))
+# `make_list::MAKES` by a test in `yantrik-ipc-transport`. With the list unreadable these are the makes, and each still
+# asks unless its app publishes its take-back, exactly as with the list read.
+MAKES_IF_UNREAD = (("calendar", "add_event", "take_back_event"), ("notes", "new_note", "take_back_note"), ("email", "compose", "take_back_draft"))
 
 
 def unbacked_make(state, app, action, published):
     """Is `app.action` a listed make (#1554) whose app does not publish its take-back, so it asks like an action
     that runs whatever it is given: in `ask` and `auto`, answered by a session rule, never in a bypass
     (`Modes::decide`'s `Declared.take_back`). The list is the shell's (`mind_mode.make_list`, from `make_list::MAKES`);
-    unreadable, every make in `MAKES_IF_UNREAD` asks. Nothing off the list is touched."""
+    a shell that does not publish it is taken to have `MAKES_IF_UNREAD`, so a missing list never lets a make through.
+    Nothing off the list is touched."""
     listed = ((state or {}).get("mind_mode") or {}).get("make_list")
     name = surface_name(app)
-    if not isinstance(listed, list):
-        return (name, action) in MAKES_IF_UNREAD
-    for entry in listed:
-        if isinstance(entry, dict) and (entry.get("app"), entry.get("action")) == (name, action):
-            return str(entry.get("take_back") or "") not in (published or ())
-    return False
+    if isinstance(listed, list):
+        entries = [(e.get("app"), e.get("action"), str(e.get("take_back") or "")) for e in listed if isinstance(e, dict)]
+    else:
+        entries = list(MAKES_IF_UNREAD)
+    return any((a, x) == (name, action) and back not in (published or ()) for a, x, back in entries)
 
 
 def shell_state():
