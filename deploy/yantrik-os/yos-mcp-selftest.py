@@ -213,6 +213,7 @@ revision: c0ffee
        Set how an event repeats. The rule it had, if any, is replaced.
          id: string - the event's id, as list_events reports it
          mode: one of 1 | true | weekly - the repeat rule, as the calendar spells it
+take_backs: take_back_event
 """
 # The shell's own actions, as `describe shell` lists them: opening an app, and an agent's terminal
 # (`agent_run` and `agent_input` sensitive, `agent_job` and `agent_kill` standard, as the shell

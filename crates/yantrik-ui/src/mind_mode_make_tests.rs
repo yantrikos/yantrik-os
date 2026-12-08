@@ -82,3 +82,23 @@ fn a_send_and_a_delete_ask_in_every_mode_below_full_bypass() {
     }
     assert_eq!(decide(&in_mode(Mode::Ask, now), "sensitive", "calendar", "add_event", Declared { take_back: true, ..Declared::default() }, now), Decision::Ask);
 }
+
+/// The bridge reads the same vectors (`yos-mcp-selftest-makes.py`): the shell and the bridge are held to one answer for
+/// a listed make with and without its take-back, and the list in the file is the one the shell publishes.
+#[test]
+fn the_shell_answers_the_make_vectors_the_bridge_is_held_to() {
+    let file: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/make-vectors.json")).unwrap();
+    assert_eq!(file["make_list"], yantrik_ipc_transport::make_list::published(), "the vectors' list is the shell's");
+    assert_eq!(crate::mind_mode::snapshot()["make_list"], file["make_list"], "and `describe shell` publishes it");
+    let now = Instant::now();
+    for v in file["vectors"].as_array().unwrap() {
+        let mode = Mode::parse(v["mode"].as_str().unwrap()).expect("a mode");
+        let declared = Declared { take_back: v["take_back"].as_bool().unwrap(), ..Declared::default() };
+        let got = match decide(&in_mode(mode, now), v["grade"].as_str().unwrap(), v["app"].as_str().unwrap(), v["action"].as_str().unwrap(), declared, now) {
+            Decision::Run { .. } => "run",
+            Decision::Ask => "ask",
+            Decision::Refuse { .. } => "refuse",
+        };
+        assert_eq!(got, v["expect"], "{}", v["id"]);
+    }
+}

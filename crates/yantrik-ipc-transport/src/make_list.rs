@@ -68,6 +68,12 @@ pub fn take_back_actions() -> impl Iterator<Item = &'static str> {
     MAKES.iter().map(|m| m.take_back)
 }
 
+/// The list as the shell publishes it to the bridge (`describe shell`, under `mind_mode.make_list`): the one
+/// source `yos-mcp` reads, so the bridge's decision cannot name a make this list does not.
+pub fn published() -> serde_json::Value {
+    MAKES.iter().map(|m| serde_json::json!({ "app": m.app, "action": m.action, "take_back": m.take_back })).collect()
+}
+
 /// Whether `app.action` is a listed make whose app publishes its take-back (`published`: the names
 /// in its `describe`'s `take_backs`). `false` for anything off the list, which is not this list's to quiet.
 pub fn backed_by(app: &str, action: &str, published: &[String]) -> bool {
@@ -105,6 +111,22 @@ mod tests {
         ] {
             assert!(!is_make(app, action) && !backed_by(app, action, &all), "{app}.{action} is not this list's to quiet");
         }
+    }
+
+    /// The bridge's fallback for a shell that does not publish the list (`MAKES_IF_UNREAD` in `yos-mcp`) names exactly
+    /// these makes, so a make added here and forgotten there fails this test, not a person's Ask.
+    #[test]
+    fn the_bridges_fallback_names_the_same_makes() {
+        let bridge = include_str!("../../../deploy/yantrik-os/yos-mcp");
+        let start = bridge.find("MAKES_IF_UNREAD = (").expect("the fallback is in the bridge");
+        let table = bridge[start..].lines().next().unwrap();
+        for m in &MAKES {
+            assert!(table.contains(&format!("(\"{}\", \"{}\")", m.app, m.action)), "{}.{} is missing from MAKES_IF_UNREAD", m.app, m.action);
+        }
+        assert_eq!(table.matches("(\"").count(), MAKES.len(), "the bridge names a make this list does not");
+        let published = published();
+        assert_eq!(published.as_array().unwrap().len(), MAKES.len());
+        assert_eq!(published[1], serde_json::json!({ "app": "notes", "action": "new_note", "take_back": "take_back_note" }));
     }
 
     #[test]
