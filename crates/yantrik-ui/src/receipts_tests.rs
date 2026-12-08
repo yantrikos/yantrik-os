@@ -442,7 +442,11 @@ fn an_error_from_a_take_back_says_to_check_and_one_that_sent_nothing_does_not() 
 fn a_receipt_for_something_already_gone_is_marked_gone_and_cannot_be_pressed_again() {
     let f = file("gone");
     let id = made(&f, "sha1");
-    let gone = |_: &TakeBack| Err(format!("That event {} (no such event), so nothing was removed.", yantrik_ipc_transport::made::NO_LONGER_THERE));
+    // A sentence that merely says so (an event's title is a helper's word) marks nothing.
+    let titled = |_: &TakeBack| Err("“is no longer there” could not be removed: the calendar timed out".to_string());
+    take_back_at(&f, &id, &titled).unwrap_err();
+    assert_eq!(fold(&f).into_iter().find(|r| r.id == id).unwrap().state, State::Done);
+    let gone = |_: &TakeBack| Ok(json!({ "result": { "gone": true, "id": "ev-1" } }));
     let why = take_back_at(&f, &id, &gone).unwrap_err();
     assert!(why.contains("nothing to take back"), "{why}");
     let r = fold(&f).into_iter().find(|r| r.id == id).unwrap();

@@ -272,7 +272,8 @@ fn the_shells_take_back_removes_only_what_a_helper_made_and_no_caller_can_act_it
     // The shell's press with the key the app gave removes it and says so; a second press finds nothing.
     assert_eq!(press(&id, &key).unwrap(), json!({ "deleted": "By helper", "id": id }));
     assert!(!f.store.stored().iter().any(|e| e.id == id));
-    assert!(press(&id, &key).is_err());
+    // A second press finds the store holding no such event: a structured word, not a refusal sentence.
+    assert_eq!(press(&id, &key).unwrap(), json!({ "gone": true, "id": id }));
 }
 
 #[test]

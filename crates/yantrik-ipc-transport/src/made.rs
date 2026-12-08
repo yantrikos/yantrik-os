@@ -11,9 +11,6 @@
 use serde_json::Value;
 use std::time::Duration;
 
-/// The words an app's refusal of a take-back carries when the object is already gone, so the shell can mark
-/// the receipt (#1557); the app and the shell both read this one constant.
-pub const NO_LONGER_THERE: &str = "is no longer there";
 
 /// The shell action the app calls.
 pub const ACTION: &str = "record_made";

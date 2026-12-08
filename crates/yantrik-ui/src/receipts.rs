@@ -504,14 +504,15 @@ fn take_back_at(file: &Path, id: &str, press: &dyn Fn(&TakeBack) -> Result<Value
             let what = clean(a[confirms].as_str().unwrap_or("it")).unwrap_or_else(|| "it".into());
             append_in_place(&kept_in, &line).map(|()| format!("Taken back: {what}.")).map_err(|e| format!("It was taken back, but the receipt could not be marked ({e})."))
         }
-        // The app answered, with no word that it was done: not known either way, and said so.
-        Ok(_) => Err(format!("{} answered, but not that it was taken back. {CHECK}; the receipt stays as it was.", tb.app())),
-        // The app says it is not there: whatever was pressed before, there is nothing left to take back.
-        Err(why) if why.contains(yantrik_ipc_transport::made::NO_LONGER_THERE) => {
+        // The app's structured word that the object is not there (`gone: true`, never a phrase in a sentence a
+        // helper's title could forge): whatever was pressed before, there is nothing left to take back.
+        Ok(a) if a["gone"] == true => {
             let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
             let marked = append_in_place(&kept_in, &json!({ "kind": "gone", "id": receipt.id, "unix": crate::mind_mode::unix_now() }));
             Err(format!("{} says that is no longer there, so there is nothing to take back{}.", tb.app(), if marked.is_ok() { "" } else { " (the receipt could not be marked)" }))
         }
+        // The app answered, with no word that it was done: not known either way, and said so.
+        Ok(_) => Err(format!("{} answered, but not that it was taken back. {CHECK}; the receipt stays as it was.", tb.app())),
         // A timeout or any other error: the app may have started the removal, so the person is told to look.
         Err(why) if why.starts_with(NOT_PRESSED) => Err(why.clone()),
         Err(why) => Err(format!("{why} {CHECK}; the receipt stays as it was.")),
