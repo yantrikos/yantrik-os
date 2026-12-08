@@ -91,14 +91,36 @@ fn the_shell_answers_the_make_vectors_the_bridge_is_held_to() {
     assert_eq!(file["make_list"], yantrik_ipc_transport::make_list::published(), "the vectors' list is the shell's");
     assert_eq!(crate::mind_mode::snapshot()["make_list"], file["make_list"], "and `describe shell` publishes it");
     let now = Instant::now();
+    let mut covered = std::collections::BTreeSet::new();
     for v in file["vectors"].as_array().unwrap() {
+        let (app, action) = (v["app"].as_str().unwrap(), v["action"].as_str().unwrap());
         let mode = Mode::parse(v["mode"].as_str().unwrap()).expect("a mode");
-        let declared = Declared { take_back: v["take_back"].as_bool().unwrap(), ..Declared::default() };
-        let got = match decide(&in_mode(mode, now), v["grade"].as_str().unwrap(), v["app"].as_str().unwrap(), v["action"].as_str().unwrap(), declared, now) {
+        let take_back = v["take_back"].as_bool().unwrap();
+        let declared = Declared { take_back, ..Declared::default() };
+        let mut modes = in_mode(mode, now);
+        // The person's "Allow for this session", granted first: a fail-closed ask is answered like any other `standard` ask.
+        let rule = v["rule"].as_bool().unwrap_or(false);
+        if rule {
+            modes.person_add_rule_at(app, action, "standard", "Make one", now).unwrap();
+        } else {
+            covered.insert((app.to_string(), action.to_string(), mode.as_str(), take_back));
+        }
+        let got = match decide(&modes, v["grade"].as_str().unwrap(), app, action, declared, now) {
             Decision::Run { .. } => "run",
             Decision::Ask => "ask",
             Decision::Refuse { .. } => "refuse",
         };
         assert_eq!(got, v["expect"], "{}", v["id"]);
     }
+    // The vectors cover every listed make in every mode, with and without its take-back: a make added to the list
+    // without vectors fails here, not in a person's Ask.
+    let mut wanted = std::collections::BTreeSet::new();
+    for m in &MAKES {
+        for mode in MODES {
+            for take_back in [true, false] {
+                wanted.insert((m.app.to_string(), m.action.to_string(), mode.as_str(), take_back));
+            }
+        }
+    }
+    assert_eq!(covered, wanted, "make-vectors.json must cover MAKES x every mode x take_back true and false");
 }

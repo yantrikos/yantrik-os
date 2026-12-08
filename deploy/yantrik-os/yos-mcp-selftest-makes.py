@@ -32,7 +32,7 @@ def check(name, ok, detail=""):
         FAILED.append(name)
 
 
-def run(mode, app, action, published, state):
+def run(mode, app, action, published, state, rules=()):
     """guard_act in `mode` for `app.action`, whose `describe` lists the take-backs `published`.
     Returns the refusal, and the cards put up."""
     cards = []
@@ -48,7 +48,7 @@ def run(mode, app, action, published, state):
     saved = {k: getattr(mcp, k) for k in ("shell_state", "mind_mode", "machine_ceiling", "standing_rules",
              "action_detail", "carries_private", "ask_the_person", "shell_call")}
     mcp.shell_state = lambda: state
-    mcp.mind_mode = lambda s: (mode, [])
+    mcp.mind_mode = lambda s: (mode, list(rules))
     mcp.machine_ceiling = lambda s: "dangerous"
     mcp.standing_rules = lambda s: []
     mcp.action_detail = detail
@@ -66,18 +66,30 @@ def run(mode, app, action, published, state):
 STATE = {"mind_mode": {"make_list": VECTORS["make_list"]}}
 for v in VECTORS["vectors"]:
     published = [v["take_back"] and next(m["take_back"] for m in VECTORS["make_list"] if (m["app"], m["action"]) == (v["app"], v["action"]))] if v["take_back"] else []
-    refusal, cards = run(v["mode"], v["app"], v["action"], published, STATE)
+    rules = [(v["app"], v["action"])] if v.get("rule") else []
+    refusal, cards = run(v["mode"], v["app"], v["action"], published, STATE, rules)
     got = "refuse" if refusal and not cards else "ask" if cards else "run"
     check(v["id"], got == v["expect"], (got, refusal, cards))
 
-# The shell's list unreadable (an older shell): the bridge's own fallback names the same makes, so a make asks in ask and
-# auto unless its app publishes its take-back, exactly as with the list read.
-for mode in ("ask", "auto", "bypass"):
-    for entry in VECTORS["make_list"]:
-        for published, expect in (([], "ask" if mode != "bypass" else "run"), ([entry["take_back"]], "run")):
-            refusal, cards = run(mode, entry["app"], entry["action"], published, {})
-            got = "ask" if cards else "run"
-            check("unread list/%s/%s.%s/published=%s" % (mode, entry["app"], entry["action"], bool(published)), got == expect, (got, refusal))
+# The shell's list unreadable, absent, empty, short or malformed: every listed make asks in ask and auto, whatever the app's
+# own `take_backs` say (a shell the bridge could not read promises no Take back); a bypass runs it.
+SHORT = {"mind_mode": {"make_list": VECTORS["make_list"][:2]}}
+UNTRUSTED = {
+    "state is None": None, "no state": {}, "no make_list": {"mind_mode": {}}, "empty list": {"mind_mode": {"make_list": []}},
+    "entry that is not a dict": {"mind_mode": {"make_list": ["notes.new_note", 7]}}, "list missing a make": SHORT,
+    "list that is not a list": {"mind_mode": {"make_list": "all of them"}},
+}
+for why, state in UNTRUSTED.items():
+    for mode in ("ask", "auto", "bypass"):
+        for entry in VECTORS["make_list"]:
+            for published in ([], [entry["take_back"]]):
+                refusal, cards = run(mode, entry["app"], entry["action"], published, state)
+                got = "ask" if cards else "run"
+                expect = "run" if mode == "bypass" else "ask"
+                check("unread (%s)/%s/%s.%s/published=%s" % (why, mode, entry["app"], entry["action"], bool(published)), got == expect, (got, refusal))
+    # And off the list nothing changes, whatever the shell said.
+    refusal, cards = run("ask", "notes", "append", [], state)
+    check("unread (%s): an action off the list is not asked about" % why, refusal is None and not cards, (refusal, cards))
 
 # Off the list: nothing changes, whatever the app publishes.
 for published in ([], ["take_back_note"]):

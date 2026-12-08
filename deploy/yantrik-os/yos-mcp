@@ -2294,24 +2294,24 @@ def action_detail(app, action):
     return None, ""
 
 
-# The make actions a shell that does not publish its list (`mind_mode.make_list`) is taken to have: kept equal to
-# `make_list::MAKES` by a test in `yantrik-ipc-transport`. With the list unreadable these are the makes, and each still
-# asks unless its app publishes its take-back, exactly as with the list read.
+# The make actions the bridge knows when the shell's list cannot be trusted: kept equal to `make_list::MAKES` by a test in
+# `yantrik-ipc-transport`. With the list unreadable, absent or incomplete, every one of them asks, whatever the app's own
+# `take_backs` say: a shell the bridge could not read promises no Take back (#1554, the owner's decision).
 MAKES_IF_UNREAD = (("calendar", "add_event", "take_back_event"), ("notes", "new_note", "take_back_note"), ("email", "compose", "take_back_draft"))
 
 
 def unbacked_make(state, app, action, published):
-    """Is `app.action` a listed make (#1554) whose app does not publish its take-back, so it asks like an action
-    that runs whatever it is given: in `ask` and `auto`, answered by a session rule, never in a bypass
-    (`Modes::decide`'s `Declared.take_back`). The list is the shell's (`mind_mode.make_list`, from `make_list::MAKES`);
-    a shell that does not publish it is taken to have `MAKES_IF_UNREAD`, so a missing list never lets a make through.
-    Nothing off the list is touched."""
-    listed = ((state or {}).get("mind_mode") or {}).get("make_list")
+    """Is `app.action` a listed make (#1554) that asks for want of a take-back: it asks like an action that runs whatever
+    it is given, in `ask` and `auto`, answered by a session rule, never in a bypass (`Modes::decide`'s
+    `Declared.take_back`). The list is the shell's (`mind_mode.make_list`, from `make_list::MAKES`) and counts only when it
+    holds every make in `MAKES_IF_UNREAD`; then a make asks unless its app's own `take_backs` (`published`) list its take-back.
+    Anything else (no state, no list, an empty, short or malformed one) is an unread list: every make in `MAKES_IF_UNREAD`
+    asks, whatever `published` says. Nothing off the list is touched."""
     name = surface_name(app)
-    if isinstance(listed, list):
-        entries = [(e.get("app"), e.get("action"), str(e.get("take_back") or "")) for e in listed if isinstance(e, dict)]
-    else:
-        entries = list(MAKES_IF_UNREAD)
+    listed = ((state or {}).get("mind_mode") or {}).get("make_list")
+    entries = [(e.get("app"), e.get("action"), str(e.get("take_back") or "")) for e in listed if isinstance(e, dict)] if isinstance(listed, list) else []
+    if not all(any((e[0], e[1]) == (a, x) for e in entries) for a, x, _ in MAKES_IF_UNREAD):
+        return any((a, x) == (name, action) for a, x, _ in MAKES_IF_UNREAD)
     return any((a, x) == (name, action) and back not in (published or ()) for a, x, back in entries)
 
 

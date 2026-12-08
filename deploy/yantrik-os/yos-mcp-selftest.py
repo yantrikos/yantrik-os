@@ -430,6 +430,9 @@ if argv[:1] == ["describe"]:
                 "bypass_expires_in_secs": None,
                 "session_rules": state.get("rules", []),
                 "standing_rules": state.get("standing", []),
+                "make_list": [{"app": "calendar", "action": "add_event", "take_back": "take_back_event"},
+                              {"app": "notes", "action": "new_note", "take_back": "take_back_note"},
+                              {"app": "email", "action": "compose", "take_back": "take_back_draft"}],
             }
         if state.get("machine_ceiling"):
             body["tool_permission"] = state["machine_ceiling"]

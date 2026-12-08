@@ -3,7 +3,8 @@
     "Hand-written, small, and read by BOTH deciders (#1554): Modes::decide through Declared.take_back (a Rust test in",
     "crates/yantrik-ui/src/mind_mode_make_tests.rs) and the bridge's guard_act (yos-mcp-selftest-makes.py), so a listed make",
     "with and without its take-back is held to one answer. `make_list` is make_list::published(); a Rust test holds it equal.",
-    "expect: run (unasked or not), ask, or refuse (plan). Grade is `standard`: a make carries no stronger word."
+    "expect: run (unasked or not), ask, or refuse (plan). Grade is `standard`: a make carries no stronger word.",
+    "rule: true grants the person's session rule for the action first (Allow for this session): a fail-closed ask is answered like any other `standard` ask."
   ],
   "make_list": [
     {
@@ -291,6 +292,66 @@
       "action": "compose",
       "grade": "standard",
       "take_back": false,
+      "expect": "run"
+    },
+    {
+      "id": "make/ask/calendar.add_event/take_back=false/rule",
+      "mode": "ask",
+      "app": "calendar",
+      "action": "add_event",
+      "grade": "standard",
+      "take_back": false,
+      "rule": true,
+      "expect": "run"
+    },
+    {
+      "id": "make/auto/calendar.add_event/take_back=false/rule",
+      "mode": "auto",
+      "app": "calendar",
+      "action": "add_event",
+      "grade": "standard",
+      "take_back": false,
+      "rule": true,
+      "expect": "run"
+    },
+    {
+      "id": "make/ask/notes.new_note/take_back=false/rule",
+      "mode": "ask",
+      "app": "notes",
+      "action": "new_note",
+      "grade": "standard",
+      "take_back": false,
+      "rule": true,
+      "expect": "run"
+    },
+    {
+      "id": "make/auto/notes.new_note/take_back=false/rule",
+      "mode": "auto",
+      "app": "notes",
+      "action": "new_note",
+      "grade": "standard",
+      "take_back": false,
+      "rule": true,
+      "expect": "run"
+    },
+    {
+      "id": "make/ask/email.compose/take_back=false/rule",
+      "mode": "ask",
+      "app": "email",
+      "action": "compose",
+      "grade": "standard",
+      "take_back": false,
+      "rule": true,
+      "expect": "run"
+    },
+    {
+      "id": "make/auto/email.compose/take_back=false/rule",
+      "mode": "auto",
+      "app": "email",
+      "action": "compose",
+      "grade": "standard",
+      "take_back": false,
+      "rule": true,
       "expect": "run"
     }
   ]
