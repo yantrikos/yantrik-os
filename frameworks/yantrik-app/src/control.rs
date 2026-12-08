@@ -177,6 +177,7 @@ use yantrik_surface::{
 pub mod private_mode;
 pub mod reveal;
 mod made;
+mod explain;
 
 /// The shell's own press, the one method that runs a `shell_only` action: spelled here and in `wire/app_act.rs`, and by this name anywhere else.
 pub(crate) const PRESS_METHOD: &str = "app.press";
@@ -623,8 +624,9 @@ impl ServiceHandler for ControlRpc {
         peer: Option<PeerCred>,
     ) -> Result<serde_json::Value, ServiceError> {
         let who = peer.map(Caller::from);
-        // The agent the call arrived as, kept for the view read again after deferred work (a state
-        // that tells an agent less than the person, #475, has to know it is an agent reading).
+        // The agent the call arrived as, kept for the view read again after deferred work: that
+        // read is a describe of the app's state, and a state that tells an agent less than the
+        // person (the shell's, #475) has to know it is an agent reading, token and all.
         let token = params.get(AGENT_TOKEN).and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
         let (act, by_agent, facts) = (params.get("action").and_then(|v| v.as_str()).unwrap_or_default().to_string(), token.is_some(), made::act_facts(&params, who.as_ref()));
         // Nothing left over from an earlier call on this thread can be taken for this one's.
@@ -746,9 +748,11 @@ impl ControlRpc {
                 })
             }
 
-            // The shell's own press: the only way to run a `shell_only` action (`app.act` refuses it to
-            // everyone) and it runs nothing else; any other caller gets one sentence that confirms nothing.
-            // No agent token is accepted: one that arrives is entered below, where the dispatch refuses it.
+            // The shell's own press, and the only way to run an action declared `shell_only`
+            // (`yantrik_surface::shell_only`). `app.act` refuses such an action to everyone; this
+            // refuses everything else, and every caller but the shell, in one sentence that
+            // confirms nothing. No agent token is lifted off the call and none is accepted: a
+            // token that arrives is entered below, where the dispatch refuses it.
             PRESS_METHOD => {
                 let call = ActCall::parse(&params)?;
                 let action_id = next_action_id(&self.service_id);
@@ -770,34 +774,13 @@ impl ControlRpc {
                 })
             }
 
-            // The sentence about ONE call, in the app's own words (#137), for an approval card whose
-            // describe said `explains`. Reading, not acting: no ceiling, mode, grant or reach.
-            "app.explain" => {
-                let action = params["action"].as_str().unwrap_or("").trim().to_string();
-                if action.is_empty() {
-                    return Err(refusal("app.explain needs a non-empty `action`".into()));
-                }
-                let args = params
-                    .get("args")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}));
-                on_ui_thread(who, move |reg| {
-                    reg.explain(&action, &args).map(|explanation| {
-                        serde_json::json!({
-                            "app": reg.app_id(),
-                            "action": action,
-                            "explanation": explanation,
-                        })
-                    })
-                })
-                .map_err(unanswered)?
-                // "This action says nothing about one call of itself" is an answer, not a
-                // transport failure: -32602, so the asker draws no line instead of retrying.
-                .map_err(refusal)
-            }
+            // The sentence about ONE call, in the app's own words (#137): see `explain.rs`.
+            "app.explain" => explain::answer(who, &params),
 
-            // Hold Y (S7): the shell's own press dims this app's windows; the work is in `reveal.rs`.
-            reveal::METHOD => reveal::answer(who, &params, &self.app_id, |app, order| on_ui_thread(who, move |_| reveal::draw(&app, &order)).map_err(unanswered)),
+            // Hold Y (S7): the shell's own press dims this app's windows: see `reveal.rs`.
+            reveal::METHOD => reveal::answer(who, &params, &self.app_id, |app, order| {
+                on_ui_thread(who, move |_| reveal::draw(&app, &order)).map_err(unanswered)
+            }),
 
             other => Err(ServiceError {
                 code: NO_SUCH_METHOD,

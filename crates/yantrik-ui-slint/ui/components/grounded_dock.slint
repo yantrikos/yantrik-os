@@ -6,7 +6,9 @@
 //
 //   [Apps] │ pinned and running apps … │ [Yantrik Mind]
 //
-// It replaced the taskbar: one icon per APP, a count when it has several windows, a list that names them.
+// It replaced the taskbar, which grew a labelled entry per window. A dock grows by one icon per
+// APP, however many windows it has: a count on the icon says there are several and the list that
+// opens over it names them.
 //
 // State is drawn in the fewest ways that stay readable, none of them colourful:
 //   running      a static 3px white marker in the bar's bottom padding, 1px under the button (below the
@@ -19,12 +21,16 @@
 // Overflow never shrinks an icon. Past min(880px, window - 32px) the middle pages, with 32px
 // buttons that say how many apps are out of sight ("› +6"); the wheel pages too.
 //
-// The model is built in Rust (dock_model.rs); this file only draws it and reports presses by name.
-// Hover and the window list survive a refresh (models::update changes a row in place); only a
-// changed set of apps clears them.
+// The model is built in Rust (dock_model.rs): who is pinned, who is running, who is in front. This
+// file only draws it, and reports presses by the same names the taskbar used, so the shell's
+// handlers (app.slint, wire/window_switcher.rs) and the control surface did not change.
 //
-// Idle: the Timers run only while a pointer rests on a button, the list waits to close, or the Y is
-// pressed, and each stops itself. At rest nothing ticks and nothing animates.
+// Hover and the window list survive a refresh: Rust updates a button's row in place while the apps
+// are the same (models::update), so a terminal's title changing under a resting pointer does not
+// clear the label or close a list the person is reading. Only a changed set of apps clears them.
+//
+// Idle: the three Timers below run only while a pointer rests on a button or the list is waiting
+// to close, and each stops itself. At rest nothing ticks and nothing animates.
 
 import { YShadow } from "y_shadow.slint";
 import { Theme } from "theme.slint";
@@ -34,7 +40,6 @@ import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { YWheelArea } from "y_wheel.slint";
 import { YDiamond } from "y_diamond.slint";
-import { YHold } from "y_hold.slint";
 
 // One button of the middle of the dock: an app, pinned or running or both.
 export struct DockButton {
@@ -75,14 +80,13 @@ component DockBtn inherits Rectangle {
     in property <string> name: "";
     // The pointer is resting on it, or the keyboard is. Both want the label and the list.
     out property <bool> attended: touch.has-hover || (keys.has-focus && !keys.pointer-focus);
-    // Window coordinates of its centre, from the TouchArea (Slint adds a layout child's offset twice).
+    // Window coordinates of its centre. From the TouchArea inside, not this element: Slint adds a
+    // layout child's own offset twice when asked for its absolute position.
     out property <length> anchor-x: touch.absolute-position.x + root.width / 2;
     callback clicked();
     callback secondary();
     callback attention(bool);
     callback wheel(int);
-    in property <bool> holdable: false;
-    callback held(bool);
     // True when it put something away; false lets Escape reach the shell (it closes menus there).
     callback escape() -> bool;
 
@@ -135,7 +139,8 @@ component DockBtn inherits Rectangle {
         }
     }
 
-    // A mind needs the person: the Ember diamond (YDiamond), top-right, fully on screen; the tooltip has the words.
+    // A mind needs the person: the Ember diamond (YDiamond), a badge on the tile's top-right corner,
+    // fully on screen; the tile's tooltip carries the words.
     if root.needs-you : YDiamond {
         x: (parent.width + Theme.dock-icon) / 2 - self.width + 2px;
         y: (parent.height - Theme.dock-icon) / 2 - 2px;
@@ -152,7 +157,8 @@ component DockBtn inherits Rectangle {
         border-color: Theme.text-primary;
     }
 
-    // As file_browser.slint's sidebar: a FocusScope for the keyboard UNDER the TouchArea, which focuses it on press.
+    // The pairing file_browser.slint's sidebar uses: a FocusScope for the keyboard half UNDER the
+    // TouchArea for the pointer half, which hands it focus when pressed.
     keys := FocusScope {
         // A press focuses it too, and a ring after a click would be noise; only Tab earns one.
         property <bool> pointer-focus: false;
@@ -166,7 +172,6 @@ component DockBtn inherits Rectangle {
         }
     }
 
-    hold := YHold { pressed: root.holdable && touch.pressed; held(on) => { root.held(on); } }
     touch := YWheelArea {
         width: 100%; height: 100%;
         mouse-cursor: pointer;
@@ -174,10 +179,9 @@ component DockBtn inherits Rectangle {
         clicked => {
             keys.pointer-focus = true;
             keys.focus();
-            if (!hold.take-click()) { root.clicked(); }
+            root.clicked();
         }
         pointer-event(e) => {
-            hold.pointer(e.kind == PointerEventKind.down, e.kind == PointerEventKind.up, e.kind == PointerEventKind.cancel);
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                 keys.focus();
                 root.secondary();
@@ -227,7 +231,6 @@ export component GroundedDock inherits Rectangle {
     callback launch-app(string);
     callback activate-window(string);
     callback open-companion();
-    callback y-held(bool);
     callback show-desktop();
     // A right-click, or the Menu key, on a running app's button: (title, app-id, x, y) of its
     // front window, at the button's corner, for the shell's window menu (#232).
@@ -563,8 +566,6 @@ export component GroundedDock inherits Rectangle {
                 name: root.cards-waiting > 0 ? root.mind-label + ", " + root.cards-waiting + " waiting for you" : root.mind-label;
                 needs-you: root.cards-waiting > 0;
                 clicked => { root.close-list(); root.open-companion(); }
-                holdable: true;
-                held(on) => { root.y-held(on); }
                 wheel(n) => { root.page-by(n); }
                 attention(on) => { root.attend(on, "presence", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label, 0, self.anchor-x); }
                 Rectangle {

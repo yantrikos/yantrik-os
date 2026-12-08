@@ -9,7 +9,13 @@
 //!
 //! The shell sends the ids; the app does not look anything up. `since` is the start of the day the
 //! shell's receipts were read from, kept for the app's log. The window layer holds the last order,
-//! so a window opened while Y is held comes up dimmed too.
+//! so a window this app opens while Y is held comes up dimmed too.
+//!
+//! An `on` is a lease. Each order carries `seq`, stamped by the shell, and the app draws only an
+//! order newer than the last it drew, so a slow `on` that arrives after its `off` is dropped. An
+//! `on` also carries `lasts_ms` and ends by itself when it runs out; the shell renews it while Y is
+//! still held. A shell that dies, or a release that never arrives, leaves a window dimmed for at
+//! most that long. An `off` has no deadline and is safe to repeat.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,6 +32,11 @@ pub const METHOD: &str = "app.reveal";
 /// What every refusal says: the same for a helper, a copy and a probe.
 pub const REFUSED: &str = "there is nothing to press: that is not something this app takes";
 
+/// How long an `on` lasts when the order does not say, and the bounds it is held to.
+pub const DEFAULT_LEASE_MS: u64 = 3_000;
+pub const MIN_LEASE_MS: u64 = 500;
+pub const MAX_LEASE_MS: u64 = 10_000;
+
 /// Most ids one call may carry; a longer list is cut, never refused (the shell's day is short).
 pub const MAX_IDS: usize = 512;
 
@@ -35,6 +46,23 @@ pub struct Order {
     pub on: bool,
     pub since: u64,
     pub ids: Vec<String>,
+    /// The shell's stamp: only an order newer than the last one drawn is drawn.
+    pub seq: u64,
+    /// How long an `on` lasts without a renewal, in milliseconds.
+    pub lasts_ms: u64,
+}
+
+impl Order {
+    /// The lease an `on` is held to.
+    pub fn lease(&self) -> std::time::Duration {
+        let ms = if self.lasts_ms == 0 { DEFAULT_LEASE_MS } else { self.lasts_ms };
+        std::time::Duration::from_millis(ms.clamp(MIN_LEASE_MS, MAX_LEASE_MS))
+    }
+}
+
+/// Whether an order stamped `seq` is newer than the last one drawn (`last`), or the first.
+pub fn is_newer(last: Option<u64>, seq: u64) -> bool {
+    last.is_none_or(|last| seq > last)
 }
 
 type Apply = Rc<dyn Fn(&Order) -> usize>;
@@ -43,6 +71,10 @@ thread_local! {
     /// Installed by the runner on the UI thread: draws an order on every open window and says how
     /// many it reached.
     static APPLY: RefCell<Option<Apply>> = const { RefCell::new(None) };
+    /// The stamp of the last order drawn.
+    static LAST_SEQ: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The running lease of an `on`: when it fires the windows go back.
+    static LEASE: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
 }
 
 /// Install how this process draws an order. Called on the UI thread.
@@ -61,7 +93,11 @@ pub fn parse(params: &Value) -> Result<Order, ServiceError> {
     let Some(on) = params.get("on").and_then(Value::as_bool) else {
         return Err(refusal("app.reveal needs `on`: true or false".into()));
     };
+    let Some(seq) = params.get("seq").and_then(Value::as_u64) else {
+        return Err(refusal("app.reveal needs `seq`: the shell's stamp".into()));
+    };
     let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+    let lasts_ms = params.get("lasts_ms").and_then(Value::as_u64).unwrap_or(0);
     let ids = params
         .get("ids")
         .and_then(Value::as_array)
@@ -75,7 +111,7 @@ pub fn parse(params: &Value) -> Result<Order, ServiceError> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(Order { on, since, ids })
+    Ok(Order { on, since, ids, seq, lasts_ms })
 }
 
 /// Who may call: the shell's own process, with no agent token. Judged by `judge`, so a test can
@@ -99,10 +135,28 @@ pub(super) fn answer(
 }
 
 /// Draw the order on this process's windows, on the UI thread. `windows` is how many it reached;
-/// none when the process has no window (a service), which is an answer, not a failure.
+/// none when the process has no window (a service), which is an answer, not a failure. An order
+/// that is not newer than the last one drawn is not drawn (`dropped`). An `on` starts its lease,
+/// and any order ends the one before it.
 pub(super) fn draw(app: &str, order: &Order) -> Value {
-    let windows = APPLY.with(|cell| cell.borrow().clone()).map(|apply| apply(order)).unwrap_or(0);
-    tracing::info!(app, on = order.on, count = order.ids.len(), windows, "app.reveal");
+    if !is_newer(LAST_SEQ.with(|s| s.get()), order.seq) {
+        tracing::info!(app, seq = order.seq, on = order.on, "app.reveal: an older order, not drawn");
+        return json!({ "app": app, "on": order.on, "count": order.ids.len(), "windows": 0, "dropped": true });
+    }
+    LAST_SEQ.with(|s| s.set(Some(order.seq)));
+    LEASE.with(|cell| cell.borrow_mut().take());
+    let apply = APPLY.with(|cell| cell.borrow().clone());
+    let windows = apply.as_ref().map_or(0, |apply| apply(order));
+    if let Some(apply) = apply.filter(|_| order.on) {
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::SingleShot, order.lease(), move || {
+            tracing::info!("app.reveal: the lease ran out; the windows go back");
+            apply(&Order::default());
+            LEASE.with(|cell| cell.borrow_mut().take());
+        });
+        LEASE.with(|cell| *cell.borrow_mut() = Some(timer));
+    }
+    tracing::info!(app, on = order.on, count = order.ids.len(), windows, seq = order.seq, "app.reveal");
     json!({ "app": app, "on": order.on, "count": order.ids.len(), "windows": windows })
 }
 
@@ -132,32 +186,51 @@ mod tests {
     }
 
     #[test]
-    fn an_order_without_on_is_not_one() {
-        assert!(parse(&json!({})).is_err());
-        assert!(parse(&json!({"on": "yes"})).is_err());
-        let order = parse(&json!({"on": true, "since": 7, "ids": ["a", " ", "b", 3]})).unwrap();
-        assert_eq!(order, Order { on: true, since: 7, ids: vec!["a".into(), "b".into()] });
-        assert!(!parse(&json!({"on": false})).unwrap().on);
+    fn an_order_without_on_or_seq_is_not_one() {
+        assert!(parse(&json!({"seq": 1})).is_err());
+        assert!(parse(&json!({"on": "yes", "seq": 1})).is_err());
+        assert!(parse(&json!({"on": true})).is_err(), "no stamp, no order");
+        let order = parse(&json!({"on": true, "since": 7, "seq": 5, "lasts_ms": 3000, "ids": ["a", " ", "b", 3]})).unwrap();
+        assert_eq!(order, Order { on: true, since: 7, ids: vec!["a".into(), "b".into()], seq: 5, lasts_ms: 3000 });
+        assert!(!parse(&json!({"on": false, "seq": 6})).unwrap().on);
     }
 
     #[test]
     fn a_long_list_is_cut() {
         let ids: Vec<String> = (0..MAX_IDS + 10).map(|n| n.to_string()).collect();
-        assert_eq!(parse(&json!({"on": true, "ids": ids})).unwrap().ids.len(), MAX_IDS);
+        assert_eq!(parse(&json!({"on": true, "seq": 1, "ids": ids})).unwrap().ids.len(), MAX_IDS);
     }
 
     #[test]
-    fn a_process_with_no_window_answers_with_none() {
-        let reply = draw("weather", &Order { on: true, since: 0, ids: vec!["x".into()] });
-        assert_eq!(reply["windows"], 0);
-        assert_eq!(reply["count"], 1);
+    fn only_a_newer_order_is_drawn() {
+        assert!(is_newer(None, 0));
+        assert!(is_newer(Some(4), 5));
+        assert!(!is_newer(Some(5), 5), "the same stamp twice is one order");
+        assert!(!is_newer(Some(5), 4), "an on that arrives after its off is not drawn");
     }
 
     #[test]
-    fn the_installed_drawer_is_told_the_order() {
+    fn a_lease_is_held_to_its_bounds() {
+        let lease = |ms| Order { lasts_ms: ms, ..Order::default() }.lease().as_millis() as u64;
+        assert_eq!(lease(0), DEFAULT_LEASE_MS);
+        assert_eq!(lease(3_000), 3_000);
+        assert_eq!(lease(5), MIN_LEASE_MS);
+        assert_eq!(lease(10_000_000), MAX_LEASE_MS, "a hold cannot be made to last for ever");
+    }
+
+    // One test, in order: the thread-locals are the thread's, and these steps share them.
+    #[test]
+    fn an_order_is_drawn_once_and_an_old_one_is_not() {
+        // No window in this process: an answer of none, not a failure.
+        let order = |seq, on| Order { on, since: 0, ids: vec!["a".into(), "b".into()], seq, lasts_ms: 0 };
+        let reply = draw("weather", &order(10, false));
+        assert_eq!((reply["windows"].as_u64(), reply["count"].as_u64()), (Some(0), Some(2)));
+        // A drawer installed: it is told the order, and an older one after it is not drawn.
         install(|order| order.ids.len() + 1);
-        let reply = draw("notes", &Order { on: true, since: 0, ids: vec!["a".into(), "b".into()] });
-        assert_eq!(reply["windows"], 3);
+        assert_eq!(draw("notes", &order(11, false))["windows"], 3);
+        let late = draw("notes", &order(9, true));
+        assert_eq!(late["dropped"], true, "{late}");
+        assert_eq!(late["windows"], 0);
         APPLY.with(|cell| *cell.borrow_mut() = None);
     }
 }
