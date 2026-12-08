@@ -475,7 +475,10 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
     spend_through_a_stand_in_shell();
     let heard: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
     let sink = heard.clone();
+    let whos: Arc<Mutex<Vec<yantrik_ipc_transport::made::Who>>> = Arc::default();
+    let who_sink = whos.clone();
     crate::control::made::tell_with(Some(Arc::new(move |m| {
+        who_sink.lock().unwrap().push(m.who.clone());
         sink.lock().unwrap().push((m.action.to_string(), m.object["id"].as_str().unwrap_or_default().to_string(), m.key.to_string()));
         Ok(())
     })));
@@ -495,22 +498,32 @@ fn an_agents_explicit_settle_tells_the_shell_once_with_the_final_answer_and_noth
         }
     };
 
-    // The person's own call (no token) tells the shell nothing.
+    // A plain caller on the socket (the person's `yos`, the companion, a mind with no token) is told too: the
+    // app cannot tell them apart, the shell sorts them (#1557).
     let reply = rpc("app.act", None);
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(heard.lock().unwrap().is_empty(), "the person's own call");
+    waited(1);
+    assert_eq!(heard.lock().unwrap().len(), 1, "a caller with no token is reported");
+    // What the app captured of the caller while the call was open: this test process is the caller.
+    let (cgroup, started) = yantrik_ipc_transport::made::capture(std::process::id());
+    {
+        let first = whos.lock().unwrap()[0].clone();
+        assert!(cgroup.is_some() && started.is_some());
+        assert_eq!((first.cgroup, first.started, first.pid), (cgroup, started, Some(std::process::id())), "read during the call, kept in the report");
+    }
+    // Let the worker take it off the queue: the same object queued while it is still there is one entry.
+    std::thread::sleep(Duration::from_millis(400));
 
     // An agent's call tells it once, with the final answer's object and key, not the placeholder.
     let reply = rpc("app.act", Some("tok-made-1"));
     assert_eq!(reply["result"]["result"]["object"]["id"], "ev-1", "{reply}");
-    waited(1);
-    assert_eq!(*heard.lock().unwrap(), [("make".to_string(), "ev-1".to_string(), "ab12".to_string())]);
+    waited(2);
+    assert_eq!(*heard.lock().unwrap(), vec![("make".to_string(), "ev-1".to_string(), "ab12".to_string()); 2]);
 
     // `app.press` tells nothing (it runs only a shell-only action, so it is refused here, and the hook is not on that road).
     let press = crate::control::PRESS_METHOD;
     let _ = rpc(press, Some("tok-made-1"));
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(heard.lock().unwrap().len(), 1, "a press records nothing");
+    assert_eq!(heard.lock().unwrap().len(), 2, "a press records nothing");
     crate::control::made::tell_with(None);
 }

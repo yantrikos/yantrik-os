@@ -81,6 +81,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("shell", "record_unasked_action"),
     ("shell", "record_gate_decision"),
     ("shell", "record_made"),
+    ("shell", "record_left"),
     ("shell", "consume_approval"),
 ];
 

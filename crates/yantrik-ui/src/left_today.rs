@@ -40,8 +40,10 @@ pub fn first_name(recipient: &str) -> String {
 /// One thing that left as a message today.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sent {
-    /// A chat message; otherwise an email.
+    /// A chat message; otherwise an email, or an event when `event` is set.
     pub chat: bool,
+    /// A calendar event pushed to Google (the names hold where it went).
+    pub event: bool,
     /// Whom it was for, by first name, when the receipt kept them.
     pub names: Vec<String>,
     /// A person pressed Allow on a card for it; otherwise the mode let it go (full bypass).
@@ -74,13 +76,14 @@ fn group(sends: &[&Sent], one: &str, many: &str) -> Option<String> {
 /// the connections let through to it today (zero counts are ignored), or `None` when the egress ledger
 /// could not be read: then the sentence says so and never claims "Nothing.".
 pub fn sentence(sends: &[Sent], connections: Option<&[(String, u64)]>) -> String {
-    let (chats, mails): (Vec<&Sent>, Vec<&Sent>) = sends.iter().partition(|s| s.chat);
+    let (events, rest): (Vec<&Sent>, Vec<&Sent>) = sends.iter().partition(|s| s.event);
+    let (chats, mails): (Vec<&Sent>, Vec<&Sent>) = rest.into_iter().partition(|s| s.chat);
     let mut hosts: Vec<(String, u64)> = connections.unwrap_or_default().iter().filter(|(_, n)| *n > 0).cloned().collect();
     hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let total: u64 = hosts.iter().map(|(_, n)| n).sum();
     let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
     let net = (total > 0).then(|| format!("{total} {} to your model, at {}.", if total == 1 { "connection" } else { "connections" }, list(&names)));
-    let said: Vec<String> = [group(&mails, "email", "emails"), group(&chats, "chat message", "chat messages")].into_iter().flatten().collect();
+    let said: Vec<String> = [group(&mails, "email", "emails"), group(&chats, "chat message", "chat messages"), group(&events, "event", "events")].into_iter().flatten().collect();
     let unread = connections.is_none().then_some("Its connections could not be read.");
     match (said.is_empty(), net) {
         (true, None) => unread.map_or("Nothing.".to_string(), |u| format!("No email or chat message left. {u}")),
@@ -118,10 +121,13 @@ mod tests {
     use serde_json::json;
 
     fn mail(to: &[&str], asked: bool) -> Sent {
-        Sent { chat: false, names: to.iter().map(|s| s.to_string()).collect(), asked }
+        Sent { chat: false, event: false, names: to.iter().map(|s| s.to_string()).collect(), asked }
     }
     fn chat(asked: bool) -> Sent {
-        Sent { chat: true, names: vec![], asked }
+        Sent { chat: true, event: false, names: vec![], asked }
+    }
+    fn google() -> Sent {
+        Sent { chat: false, event: true, names: vec!["Google Calendar".into()], asked: false }
     }
     fn net(rows: &[(&str, u64)]) -> Vec<(String, u64)> {
         rows.iter().map(|(h, n)| (h.to_string(), *n)).collect()
@@ -149,6 +155,9 @@ mod tests {
             (vec![], Some(net(&[("b.example", 2), ("ollama.com", 7)])), "9 connections to your model, at ollama.com and b.example."),
             (vec![mail(&["Priya"], true)], Some(net(&[("ollama.com", 9)])), "1 email, to Priya. You allowed it. \u{2026}and 9 connections to your model, at ollama.com."),
             (vec![mail(&[], true)], none(), "1 email. You allowed it."),
+            (vec![google()], none(), "1 event, to Google Calendar. It went without asking."),
+            (vec![google(), google()], none(), "2 events, to Google Calendar. They went without asking."),
+            (vec![mail(&["Priya"], true), google()], none(), "1 email, to Priya. You allowed it. 1 event, to Google Calendar. It went without asking."),
         ];
         for (sends, conns, want) in cases {
             assert_eq!(sentence(&sends, conns.as_deref()), want);
