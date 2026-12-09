@@ -57,6 +57,10 @@ export component DesktopHome inherits Rectangle {
     // direction's width for it (design/art-direction-2026-10-20.md, 3B).
     property <length> ask-width: root.agent-mode ? root.width - 8px : min(root.width - 8px, 560px);
 
+    // The next rows: none in agent mode or while a brief stands in their place. Each is 28 px, 4 apart.
+    property <length> next-h: (!root.agent-mode && MeetingBriefState.cards.length == 0 && DeskNextState.rows.length > 0)
+        ? 32px * min(3, DeskNextState.rows.length) - 4px : 0px;
+
     property <int> columns: max(2, min(6, floor((self.width - 48px) / 104px)));
     // The box says where its words go: it opens the chat with the mind that answers, and that
     // mind may be an online model. The assistant's one name, "Yantrik" when it has none.
@@ -100,7 +104,8 @@ export component DesktopHome inherits Rectangle {
 
             // The next rows, under the sentence (desk_next.slint): the person's own, at most three.
             // Ten minutes before a meeting the brief stands here instead of at the bottom right.
-            if !root.agent-mode && MeetingBriefState.cards.length == 0 && DeskNextState.rows.length > 0 : DeskNext { }
+            // Only the room here; the rows are drawn inside the line below, over its scrim.
+            if root.next-h > 0px : Rectangle { height: root.next-h; }
             if !root.agent-mode && MeetingBriefState.cards.length > 0 : MeetingBriefStack {
                 width: min(360px, root.width);
                 height: 240px;
@@ -259,5 +264,8 @@ export component DesktopHome inherits Rectangle {
         width: root.width;
         clock: root.clock;
         date: root.date;
+        // The rows start 32 px under the block (the flow's padding, spacer and spacing); the scrim reaches 40 px past them so the lowest row is as well covered as the sentence.
+        below: root.next-h > 0px ? 72px + root.next-h : 0px;
+        DeskNext { x: 4px; y: parent.block-height + 32px; width: root.ask-width; }
     }
 }

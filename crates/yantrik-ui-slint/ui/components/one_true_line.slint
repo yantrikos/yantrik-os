@@ -45,6 +45,9 @@ export component DeskEdge inherits Rectangle {
 export component OneTrueLine inherits Rectangle {
     in property <string> clock;
     in property <string> date;
+    // Height of what the desk puts straight under this block (the next rows): the one scrim covers
+    // it too, so those rows read as well as the sentence does. 0 when there are none.
+    in property <length> below: 0px;
 
     // Where the home puts its first row: it reads this, so the ask field starts under the block.
     out property <length> block-height: buttons.y + 40px;
@@ -63,9 +66,9 @@ export component OneTrueLine inherits Rectangle {
     Rectangle {
         width: 1400px;
         height: 1400px;
-        x: root.sentence-x + 300px - self.width / 2;
-        y: root.block-height / 2 - self.height / 2;
-        background: @radial-gradient(circle, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 30%, OneLineTokens.scrim-end 60%);
+        x: root.sentence-x + 220px - self.width / 2;
+        y: (root.block-height + root.below) / 2 - self.height / 2;
+        background: @radial-gradient(circle, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 40%, OneLineTokens.scrim-end 70%);
     }
 
     clock-text := Text {

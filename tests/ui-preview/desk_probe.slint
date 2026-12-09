@@ -12,7 +12,10 @@ export component DeskProbe inherits Window {
     width: 1280px;
     height: 800px;
     default-font-family: Theme.font-ui;
+    // `desk-bright`: the brightest kind of picture, a flat light sand ground, for the rows' contrast.
+    in property <bool> bright: false;
     Image { width: 100%; height: 100%; source: @image-url("../../crates/yantrik-ui-slint/ui/wallpapers/serenity.png"); image-fit: cover; }
+    if root.bright : Rectangle { background: Colors.rgb(205, 185, 165); }
     StatusBar { y: 0px; clock-text: "10:24"; date-text: "Wed 9 Dec"; network-online: true; airy: true; }
     DesktopHome {
         x: 96px; y: 52px;

@@ -1,6 +1,6 @@
 //! The desk's fixed scenes (S18, design/living/plan.md), drawn from fixture data through the real
 //! DesktopHome and StatusBar: `desk-today`, `desk-tomorrow`, `desk-brief`, `desk-nocal`,
-//! `desk-offline`. Each states what it asserts about the picture as well as drawing it: the rows
+//! `desk-offline`, `desk-bright` (rows over a flat light ground). Each states what it asserts about the picture as well as drawing it: the rows
 //! are read back from the global, so a scene that stops showing them fails here and not only to an
 //! eye.
 //!
@@ -35,6 +35,7 @@ fn brief() -> MeetingBriefData {
 
 pub fn run(window: &MinimalSoftwareWindow, output: &str, width: u32, height: u32, scene: &str) -> Result<(), Box<dyn std::error::Error>> {
     let ui = DeskProbe::new()?;
+    ui.set_bright(scene == "desk-bright");
     ui.show()?;
     window.set_size(slint::PhysicalSize::new(width, height));
 
@@ -54,7 +55,7 @@ pub fn run(window: &MinimalSoftwareWindow, output: &str, width: u32, height: u32
 
     let rows = match scene {
         "desk-today" | "desk-offline" => vec![row("Stand-up", "11:30", false, false), row("Lunch with Ravi", "13:00", false, true), row("Dentist", "16:00", false, false)],
-        "desk-tomorrow" => vec![row("Dentist", "16:00", false, false), row("Planning", "09:00", true, false), row("Budget review", "11:00", true, true)],
+        "desk-tomorrow" | "desk-bright" => vec![row("Dentist", "16:00", false, false), row("Planning", "09:00", true, false), row("Budget review", "11:00", true, true)],
         _ => vec![],
     };
     let shown = rows.len();
