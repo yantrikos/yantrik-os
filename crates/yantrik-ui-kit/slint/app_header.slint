@@ -524,65 +524,66 @@ export component AppHeader inherits Rectangle {
                     reject
                 }
             }
-            Flickable {
-                width: 100%; height: parent.height - overflow-menu.slider-room;
-                viewport-width: self.width;
-                viewport-height: menu-items.preferred-height;
-                viewport-y: -min(max(0px, self.viewport-height - self.height), max(0, root.menu-index - root.inline-count - 5) * 34px);
-                menu-items := VerticalLayout {
-                    width: parent.width;
-                    padding: 6px;
-                    spacing: 0px;
-                    for a[idx] in root.actions : Rectangle {
-                        height: idx < root.inline-count ? 0px : a.separator ? 9px : 34px;
-                        visible: idx >= root.inline-count;
-                        border-radius: Theme.r-sm;
-                        background: !a.separator && (row-touch.has-hover || root.menu-index == idx) ? Theme.hover-fill-strong : transparent;
-                        accessible-role: button;
-                        accessible-label: a.label != "" ? a.label : a.id;
-                        accessible-enabled: !a.disabled && !a.loading && !a.separator;
-                        accessible-action-default => {
-                            if (!a.disabled && !a.loading && !a.separator) { root.action(a.id); overflow-menu.close(); }
-                        }
-                        if a.separator : Rectangle { x: 8px; y: 4px; width: parent.width - 16px; height: 1px; background: Theme.separator; }
-                        if !a.separator : HorizontalLayout {
-                            padding-left: 10px; padding-right: 10px; spacing: 10px;
-                            opacity: a.disabled || a.loading ? 0.4 : 1;
-                            Icon { commands: a.icon; size: 16px; y: (parent.height - self.height) / 2; tint: a.emphasis == 3 ? Theme.color-danger : Theme.text-secondary; }
-                            Text { text: a.label != "" ? a.label : a.id; color: a.emphasis == 3 ? Theme.color-danger : Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
-                        }
-                        row-touch := TouchArea {
-                            enabled: !a.disabled && !a.loading && !a.separator;
-                            mouse-cursor: pointer;
-                            clicked => { root.action(a.id); overflow-menu.close(); }
+            VerticalLayout {
+                padding: 0px; spacing: 0px;
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
+                    viewport-height: menu-items.preferred-height;
+                    viewport-y: -min(max(0px, self.viewport-height - self.height), max(0, root.menu-index - root.inline-count - 5) * 34px);
+                    menu-items := VerticalLayout {
+                        width: parent.width;
+                        padding: 6px;
+                        spacing: 0px;
+                        for a[idx] in root.actions : Rectangle {
+                            height: idx < root.inline-count ? 0px : a.separator ? 9px : 34px;
+                            visible: idx >= root.inline-count;
+                            border-radius: Theme.r-sm;
+                            background: !a.separator && (row-touch.has-hover || root.menu-index == idx) ? Theme.hover-fill-strong : transparent;
+                            accessible-role: button;
+                            accessible-label: a.label != "" ? a.label : a.id;
+                            accessible-enabled: !a.disabled && !a.loading && !a.separator;
+                            accessible-action-default => {
+                                if (!a.disabled && !a.loading && !a.separator) { root.action(a.id); overflow-menu.close(); }
+                            }
+                            if a.separator : Rectangle { x: 8px; y: 4px; width: parent.width - 16px; height: 1px; background: Theme.separator; }
+                            if !a.separator : HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 10px;
+                                opacity: a.disabled || a.loading ? 0.4 : 1;
+                                Icon { commands: a.icon; size: 16px; y: (parent.height - self.height) / 2; tint: a.emphasis == 3 ? Theme.color-danger : Theme.text-secondary; }
+                                Text { text: a.label != "" ? a.label : a.id; color: a.emphasis == 3 ? Theme.color-danger : Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
+                            }
+                            row-touch := TouchArea {
+                                enabled: !a.disabled && !a.loading && !a.separator;
+                                mouse-cursor: pointer;
+                                clicked => { root.action(a.id); overflow-menu.close(); }
+                            }
                         }
                     }
                 }
-            }
-            // The slider is pinned under the list, outside what scrolls: the list's height and
-            // the scroll offset belong to the actions, so a row inside it was cut off whenever
-            // the menu was taller than the window allowed (#1578). It is always whole, and the
-            // list takes the room that is left.
-            slider-block := VerticalLayout {
-                x: 0px;
-                y: parent.height - self.height;
-                width: parent.width;
-                height: overflow-menu.slider-room;
-                padding-left: 16px; padding-right: 16px; padding-top: 6px; padding-bottom: 8px; spacing: 4px;
-                if root.menu-slider-label != "" : Rectangle { height: 1px; background: Theme.separator; }
-                if root.menu-slider-label != "" : HorizontalLayout {
-                    Text { text: root.menu-slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
-                    Text { text: root.menu-slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
+                // The slider is a row of its own under the list, in the same column: nothing is placed
+                // over anything. The popup is as tall as both, and when the window leaves less the
+                // list scrolls and the row stays whole below it (#1578). An element that sets its own
+                // height cannot be asked for its preferred height here, so the row sets none.
+                slider-block := VerticalLayout {
+                    padding-left: 16px; padding-right: 16px; spacing: 4px;
+                    padding-top: root.menu-slider-label != "" ? 6px : 0px;
+                    padding-bottom: root.menu-slider-label != "" ? 8px : 0px;
+                    if root.menu-slider-label != "" : Rectangle { height: 1px; background: Theme.separator; }
+                    if root.menu-slider-label != "" : HorizontalLayout {
+                        Text { text: root.menu-slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: root.menu-slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
+                    }
+                    if root.menu-slider-label != "" : YSlider {
+                        height: 24px;
+                        label: root.menu-slider-label;
+                        value: root.menu-slider-value;
+                        max: root.menu-slider-max;
+                        changed(v) => { root.menu-slider(v); }
+                    }
+                    if root.menu-slider-note != "" && root.menu-slider-label != "" : Text { text: root.menu-slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
                 }
-                if root.menu-slider-label != "" : YSlider {
-                    height: 24px;
-                    label: root.menu-slider-label;
-                    value: root.menu-slider-value;
-                    max: root.menu-slider-max;
-                    changed(v) => { root.menu-slider(v); }
-                }
-                if root.menu-slider-note != "" && root.menu-slider-label != "" : Text { text: root.menu-slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
             }
         }
     }
