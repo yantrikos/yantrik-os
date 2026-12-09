@@ -46,8 +46,9 @@ from gateway.session import build_session_key
 
 from . import bridge_token, desktop, gateway_model
 from .steering import PLATFORM_HINT
+from .reset_recall import Thread, desktop_mark, yantrikdb_recall
 from .question import Card as _Card  # noqa: F401  (named in a type comment)
-from .output import CONFIRMED_BY_ASKING, OutputMixin  # noqa: F401
+from .output import CONFIRMED_BY_ASKING, OutputMixin, _quoted  # noqa: F401
 from .questions import QuestionsMixin, _approval_pending, _question_pending
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,12 @@ class YantrikAdapter(QuestionsMixin, OutputMixin, BasePlatformAdapter):
         # the desktop's protocol has no way to say something unasked, so it is shown, labelled, at
         # the top of the next reply instead of being thrown away.
         self._late: List[Tuple[datetime, str]] = []
+        # The recent conversation, made up for after a session reset (reset_recall.py).
+        self._thread = Thread(
+            recall=yantrikdb_recall(HARNESS_ID),
+            mark=desktop_mark(lambda: self._tokens.token() if self._tokens is not None else None),
+            quote=_quoted,
+        )
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────────────────────
 
@@ -343,6 +350,12 @@ class YantrikAdapter(QuestionsMixin, OutputMixin, BasePlatformAdapter):
         turn_id = str(assignment["turn_id"])
         self._refresh_detail_soon()
         text = str(assignment.get("text") or "")
+        if _command_of(text):
+            self._thread.clear()  # a slash command (/new, /reset, ...) is not a turn, and ends the thread
+        else:
+            self._thread.heard("person", text)
+            # The recall spawns yantrikdb-mcp and waits on it: off the event loop (heartbeats, cards).
+            text = await asyncio.to_thread(self._thread.preface, text)
         source = self.build_source(
             chat_id=CHAT_ID,
             chat_name="Yantrik desktop",

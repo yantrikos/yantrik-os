@@ -141,17 +141,8 @@ impl Workroom {
     }
 }
 
-/// The agents that have a desk: working now. A mind's chat is not an agent's work until a request
-/// of it did something, the same line the Agents list has always drawn (`Agent::is_run`).
-fn at_work(s: &Store) -> impl Iterator<Item = (&Agent, &Turn)> {
-    s.agents().iter().filter_map(|a| {
-        if !a.state.working() {
-            return None;
-        }
-        let turn = a.open_turn()?;
-        a.is_run(turn).then_some((a, turn))
-    })
-}
+// Who has a desk, and the Private mode and open chat turn rules for it, are in agents_working.
+use super::agents_working::at_work;
 
 /// The run a detail view shows. A main mind opened without one (its name in the navigation, a
 /// request card with no turn open) shows its latest run, the one the title names: listing every
@@ -694,14 +685,7 @@ pub fn child_runs(s: &Store, a: &Agent, run: Option<u64>) -> Vec<ChildRun> {
 
 /// The desktop's mode in a word. It is the desktop's, not the run's: one mode governs every mind.
 pub fn mode_label(mode: crate::mind_mode::Mode) -> &'static str {
-    use crate::mind_mode::Mode;
-    match mode {
-        Mode::Plan => "Plan",
-        Mode::Ask => "Ask",
-        Mode::Auto => "Auto",
-        Mode::Bypass => "Bypass",
-        Mode::BypassAll => "Full bypass",
-    }
+    mode.label()
 }
 
 /// What the mode lets a mind do, as Start work says it.
@@ -711,8 +695,8 @@ pub fn mode_line(mode: crate::mind_mode::Mode) -> String {
         Mode::Plan => "Inspect and propose. No changes allowed.",
         Mode::Ask => "Request approval for actions that require it.",
         Mode::Auto => "Act within granted permissions; the most dangerous actions still ask.",
-        Mode::Bypass => "Most actions run without asking, for a limited time. What cannot be undone still asks.",
-        Mode::BypassAll => "Everything below the machine's ceiling runs without asking, for a limited time; allowing location lookups, background web searches and sending a problem report still ask, and so does a connected mind's command, hand-off, new address or send after a private read.",
+        Mode::Bypass => "Most actions run without asking, for a limited time. What cannot be undone still asks, as do sending mail, typing into web pages and the rest of the always-asked list.",
+        Mode::BypassAll => "Nothing will ask, including sending mail, typing into web pages and deleting for good, for a limited time. Something a Mind reads can steer it. Everything it does is recorded. An app opened in Mind View still fails closed, so it keeps asking.",
     };
     format!("{} — {what} This is the desktop's mode and applies to every mind.", mode_label(mode))
 }
@@ -874,7 +858,7 @@ mod tests {
             target: String::new(),
             explained: String::new(),
             warning: String::new(),
-            said: String::new(),
+            said: String::new(), open_ended: false,
             caller_says: String::new(),
             can_session: false,
             wording: Default::default(),

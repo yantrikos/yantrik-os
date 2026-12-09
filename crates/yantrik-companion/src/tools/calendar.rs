@@ -41,6 +41,7 @@ pub fn register(reg: &mut ToolRegistry, accounts: Vec<EmailAccountConfig>, cal_a
     if !sync::configured(&accounts) {
         tracing::info!("Calendar: no OAuth2 account — the machine's calendar only, no Google sync");
     }
+    crate::calendar::left::remember_accounts(&accounts, cal_account.as_deref());
     let shared = Arc::new(Calendars {
         accounts,
         preferred: cal_account,
@@ -587,9 +588,9 @@ impl CalendarCreateEventTool {
 
         // The service first, always. It owns the event, and its answer carries the id everything
         // else on this machine will name the event by.
-        let stored = match self.cal.backend.create(&params) {
+        let stored = match self.cal.backend.make(&params) {
             Ok(event) => event,
-            Err(e) => return format!("The event was NOT created: {e}"),
+            Err(e) => return crate::calendar::via_app::say_failure(&e),
         };
 
         let mut out = format!("Event created: {}\n", stored.title);
@@ -639,11 +640,7 @@ impl CalendarCreateEventTool {
             Err(e) => return format!("Not sent to Google Calendar: {e}\n"),
         };
         let Some((start, end)) = google_bounds(stored) else {
-            return format!(
-                "Kept here, not sent to Google Calendar: {} to {} is not a time this can be \
-                 expressed as.\n",
-                stored.start, stored.end
-            );
+            return format!("Kept here, not sent to Google Calendar: {} to {} is not a time this can be expressed as.\n", stored.start, stored.end);
         };
         let remote = crate::calendar::create_event(
             &token,
@@ -657,19 +654,18 @@ impl CalendarCreateEventTool {
         );
         match remote {
             Ok(event) => {
-                let record = self.cal.backend.update(&UpdateEventParams {
-                    id: stored.id.clone(),
-                    remote_id: Some(event.id.clone()),
-                    ..Default::default()
-                });
-                match record {
+                // It left this machine: the shell counts it in `left_today` and keeps a receipt (#1557).
+                let told = crate::calendar::left::to_google(&stored.id, &event.id);
+                let mut said = match self.cal.backend.update(&UpdateEventParams { id: stored.id.clone(), remote_id: Some(event.id.clone()), ..Default::default() }) {
                     Ok(_) => format!("Also on Google Calendar ({}).\n", event.id),
                     Err(e) => format!(
                         "On Google Calendar ({}), but this machine could not record that: {e}. \
                          The next sync will store it a second time.\n",
                         event.id
                     ),
-                }
+                };
+                said.push_str(&crate::calendar::left::note(&told));
+                said
             }
             Err(e) => format!("Kept here, not sent to Google Calendar: {e}\n"),
         }
@@ -726,7 +722,7 @@ impl CalendarDeleteEventTool {
             Err(e) => return format!("The event was NOT deleted: {e}"),
         };
 
-        if let Err(e) = self.cal.backend.delete(event_id) {
+        if let Err(e) = super::asks::calendar::delete(self.cal.backend.as_ref(), event_id, &existing, self.cal.google()) {
             return format!("The event was NOT deleted: {e}");
         }
 
@@ -852,7 +848,7 @@ impl CalendarUpdateEventTool {
             }
         }
 
-        let updated = match self.cal.backend.update(&params) {
+        let updated = match super::asks::calendar::update(self.cal.backend.as_ref(), &params) {
             Ok(event) => event,
             Err(e) => return format!("The event was NOT updated: {e}"),
         };
@@ -1152,7 +1148,7 @@ mod tests {
 
     #[test]
     fn an_update_can_move_the_reminder_and_leaves_it_alone_when_it_does_not() {
-        let backend = Arc::new(FakeCalendar::default());
+        let (backend, _shell) = (Arc::new(FakeCalendar::default()), yantrik_companion_tools::fake_shell::FakeShell::session(yantrik_companion_tools::fake_shell::First::Pending, yantrik_companion_tools::fake_shell::Answer::Granted)); // the person allows the change (#1311)
         let cal = calendars(backend.clone());
         CalendarCreateEventTool { cal: cal.clone() }.run(&create_args());
 
@@ -1215,7 +1211,7 @@ mod tests {
 
     #[test]
     fn deleting_something_that_is_there_removes_it() {
-        let backend = Arc::new(FakeCalendar::default());
+        let (backend, _shell) = (Arc::new(FakeCalendar::default()), yantrik_companion_tools::fake_shell::FakeShell::session(yantrik_companion_tools::fake_shell::First::Pending, yantrik_companion_tools::fake_shell::Answer::Granted)); // the person allows the delete (#1311)
         let cal = calendars(backend.clone());
         CalendarCreateEventTool { cal: cal.clone() }.run(&create_args());
         let answer =

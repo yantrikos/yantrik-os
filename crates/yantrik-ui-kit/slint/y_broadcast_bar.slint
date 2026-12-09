@@ -1,0 +1,41 @@
+// YBroadcastBar — the bar over a window whose panes all take what is typed.
+//
+//   YBroadcastBar { text: "Typing into 4 panes"; stop => { … } }
+//
+// Ember, like the frame of each pane that takes the typing, so the two read as one thing. The
+// words are the whole message and the Stop is the way out; it never hides while the typing is
+// shared.
+import { Theme } from "theme.slint";
+import { YButton } from "y_button.slint";
+
+export component YBroadcastBar inherits Rectangle {
+    in property <string> text;
+    callback stop();
+
+    height: Theme.sp-8;
+    background: Theme.needs-you;
+    accessible-role: groupbox;
+    accessible-label: root.text;
+
+    HorizontalLayout {
+        padding-left: Theme.sp-4;
+        padding-right: Theme.sp-2;
+        spacing: Theme.sp-2;
+        Text {
+            text: root.text + " \u{b7}";
+            color: Theme.bg-deep;
+            font-size: Theme.fs-caption;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+        YButton {
+            label: "Stop";
+            size: 0;
+            variant: 1;
+            horizontal-stretch: 0;
+            clicked => { root.stop(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

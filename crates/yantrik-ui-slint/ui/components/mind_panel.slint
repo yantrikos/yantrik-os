@@ -273,7 +273,7 @@ component MindCard inherits Rectangle {
         if (mode == "ask") { return "Asks before anything that matters"; }
         if (mode == "auto") { return "Asks only before risky things"; }
         if (mode == "bypass") { return "Runs most things without asking"; }
-        if (mode == "bypass_all") { return "Runs everything allowed without asking"; }
+        if (mode == "bypass_all") { return "Runs nearly everything without asking"; }
         return "Mode not known yet";
     }
     pure function ceiling-meaning(ceiling: string) -> string {
@@ -333,7 +333,7 @@ component MindCard inherits Rectangle {
                         alignment: center;
                         spacing: 2px;
                         Text {
-                            text: root.now.known ? root.now.mind : "Mind not known yet";
+                            text: root.now.known ? root.now.mind : "Not known yet";
                             color: Theme.text-primary;
                             font-size: Theme.fs-title-2;
                             font-weight: 600;
@@ -645,81 +645,6 @@ component MindCard inherits Rectangle {
     }
 }
 
-// ── Collapsed ───────────────────────────────────────────────────────
-
-component MindStrip inherits Rectangle {
-    in property <int> ambient-interval-ms: 16;
-    callback expand();
-
-    property <MindPanelNow> now: MindPanelState.now;
-
-    width: 40px;
-    background: Theme.bg-surface;
-    accessible-role: button;
-    accessible-label: "Open the Mind panel";
-
-    // The strip's one edge, the structural hairline.
-    Rectangle {
-        x: 0;
-        width: 1px;
-        height: 100%;
-        background: Theme.border-structural;
-    }
-
-    strip-ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.expand(); }
-    }
-    Rectangle {
-        width: 100%;
-        height: 100%;
-        background: strip-ta.has-hover ? Theme.hover-fill : transparent;
-    }
-
-    VerticalLayout {
-        padding-top: 10px;
-        spacing: 10px;
-        alignment: start;
-        HorizontalLayout {
-            alignment: center;
-            MindMark {
-                initial: root.now.initial;
-                builtin: root.now.builtin;
-                online: root.now.state != "offline" && root.now.known;
-                size: 28px;
-            }
-        }
-        // How many are waiting for the person: a number, in the colour that means it. Nothing
-        // breathes and nothing is drawn when nobody is waiting.
-        if root.now.needs-you > 0 : HorizontalLayout {
-            alignment: center;
-            Rectangle {
-                width: 22px;
-                height: 18px;
-                border-radius: 9px;
-                background: Theme.amber;
-                Text {
-                    text: root.now.needs-you;
-                    color: Theme.bg-deep;
-                    font-size: Theme.fs-caption;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-        }
-    }
-
-    Icon {
-        commands: Icons.chevron-left;
-        size: 14px;
-        thickness: 1.8px;
-        tint: strip-ta.has-hover ? Theme.text-primary : Theme.text-dim;
-        x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 12px;
-    }
-}
-
 // ── The panel, in whichever shape it is in ──────────────────────────
 
 export component MindPanel inherits Rectangle {
@@ -728,7 +653,6 @@ export component MindPanel inherits Rectangle {
     in property <bool> open;
     in property <bool> peeking;
     in property <bool> agent-mode;
-    in property <int> ambient-interval-ms: 16;
     in property <string> mode: "ask";
     in property <string> mode-label: "Ask";
     in property <string> ceiling: "";
@@ -782,13 +706,5 @@ export component MindPanel inherits Rectangle {
         open-mind => { root.open-mind(); }
         open-mode => { root.open-mode(); }
         open-audit => { root.open-audit(); }
-    }
-
-    if !root.open : MindStrip {
-        x: parent.width - self.width;
-        y: 0;
-        height: parent.height;
-        ambient-interval-ms: root.ambient-interval-ms;
-        expand => { root.toggle(true); }
     }
 }

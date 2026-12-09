@@ -54,6 +54,7 @@ fn running(id: &str, label: &str, windows: i32) -> DockButton {
         pinned: false,
         running: true,
         focused: false,
+        minimized: false,
         windows,
         title: format!("{label} window").into(),
     }
@@ -66,7 +67,7 @@ fn catalogue() -> Vec<AppGridItem> {
         app("image", "Images"), app("weather", "Weather"), app("settings", "Settings"),
         app("editor", "Editor"), app("sysmonitor", "System Monitor"), app("downloads", "Downloads"),
         app("browser", "Browser"), app("spreadsheet", "Spreadsheet"), app("presentation", "Slides"),
-        app("network", "Network"), app("studio", "Studio"), app("packages", "Packages"),
+        app("network", "Network"), app("studio", "Studio"), app("packages", "Software"),
     ]
 }
 

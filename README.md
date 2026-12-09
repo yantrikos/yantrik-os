@@ -11,6 +11,27 @@ through a typed interface instead of guessing at screenshots. A permission gate 
 without asking, and a Mind's risky actions put an approval card in front of you. (The built-in
 companion is the exception today: see [Status and known limits](#status-and-known-limits).)
 
+## The problem it solves
+
+Today an AI assistant is a guest on your computer. It forgets you when the session ends. It reads
+your screen as pixels and guesses where to click. It either asks before every command or never
+asks at all. And what it learns about you lives in someone else's cloud.
+
+Yantrik OS makes the AI a resident instead:
+
+- **It remembers you.** Memory is part of the OS ([YantrikDB](https://github.com/yantrikos/yantrikdb)),
+  stored on your machine and kept across sessions and models. Sharing it with every helper you
+  attach is planned ([#677](https://github.com/yantrikos/yantrik-os/issues/677)).
+- **It works the computer through real interfaces.** Apps say what they hold and what they can do,
+  so a helper presses the same named actions you do, and the OS can tell which helper asked.
+- **It asks in words you can read.** A card names who is asking, what will happen and to what. You
+  allow it once, or allow that one action for the rest of the session (never for anything
+  dangerous or that cannot be undone).
+- **It is yours.** The OS sends no telemetry. Your questions go to a cloud model only if you point a
+  helper at one, and the Minds panel and the Lens name the model that is answering. The few calls
+  the OS makes on its own (updates, clock, weather) are listed under
+  [Status and known limits](#status-and-known-limits).
+
 It is early software, published as a nightly live ISO. [Status and known limits](#status-and-known-limits)
 says what is rough, in plain words.
 

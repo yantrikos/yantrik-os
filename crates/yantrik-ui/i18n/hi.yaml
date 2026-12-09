@@ -262,7 +262,7 @@ weather.hourly: "प्रति घंटा"
 weather.daily: "दैनिक"
 
 # ── Package Manager ──
-packages.title: "पैकेज"
+packages.title: "सॉफ़्टवेयर"
 packages.all: "सभी"
 packages.installed: "इंस्टॉल्ड"
 packages.upgradable: "अपग्रेड योग्य"

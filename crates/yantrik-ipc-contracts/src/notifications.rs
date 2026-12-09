@@ -24,6 +24,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod notice;
+pub mod opt_in;
+pub mod prepared;
 
 // ── Methods ─────────────────────────────────────────────────────────────────────────────────
 
@@ -58,6 +60,22 @@ pub const INITIATIVE_SET: &str = "notifications.initiative_set";
 /// it afresh. Params: `{ harness }`. Answers `{ forgotten: bool }`. Desktop only: the person
 /// presses Forget in Settings → Harnesses → Initiative.
 pub const NOTICE_UNBIND: &str = "notifications.notice_unbind";
+/// The meeting brief is ready. Params: `{ event_id, title, start }` (start in unix seconds).
+/// The service makes the calendar's notice for it and grants the interrupt itself, as for the
+/// calendar's own reminders; the shell never toasts a brief. Answers as a notice post does.
+/// Desktop only.
+pub const NOTICE_BRIEF: &str = "notifications.notice_brief";
+/// "Prepare for what's next": the desktop found an event soon and a note about it with things
+/// still to do. Params: `{ event_id, title, start, note_title, open_items, why, ask }`. The service
+/// makes the card (an interrupt it grants itself, within the day's two) and answers as a notice
+/// post does. Nothing is posted when the moment is switched off. Desktop only.
+pub const NOTICE_PREPARE: &str = "notifications.notice_prepare";
+/// "Prepare for me" left something: the OS researched an item and made first drafts. Params:
+/// `{ item_id, line, folder, summary, why, missing }` (`line`: "Prepared for 'X': shot list, script, 5
+/// sources"; `folder`: an absolute path under `~/Documents/Prepared`). The service makes one card
+/// per item, with Open summary (when `summary` is true), Open folder and Discard, and answers as a notice post does. Nothing
+/// is posted when Prepare for me is off. Desktop only.
+pub const NOTICE_PREPARED: &str = "notifications.notice_prepared";
 
 // ── Bounds ──────────────────────────────────────────────────────────────────────────────────
 
@@ -438,8 +456,11 @@ mod tests {
             evidence: vec!["task:41".into()],
             attention: Attention::Interrupt,
             useful_until: Some("2026-10-16T19:30:00Z".into()),
+            subject: None,
             supersedes: None,
             action: Some(NoticeAction { label: "Open note".into(), kind: ActionKind::OpenNote, reference: "n-7f3a".into() }),
+            ask: None,
+            more: vec![],
             harness: NoticeHarness { id: "mind".into(), uid: Some(998), verified: "yantrik-mind (pid 77)".into(), name: "Yantrik Mind".into(), program: "yantrik-mind".into() },
             granted: Attention::Interrupt,
             grant_reason: GrantReason::Granted,

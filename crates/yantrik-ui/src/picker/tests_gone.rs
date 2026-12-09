@@ -6,9 +6,6 @@
 //! small enough that a loop fails at once. A loop aborts the whole test binary, which the harness
 //! reports as a failure: it cannot hang.
 
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
-
 use yantrik_gateway::Refusal;
 
 use super::menu::MindSeen;
@@ -20,8 +17,9 @@ use crate::ai_accounts::store::Catalogue;
 use crate::wire::harness::test_host::{host_with_a_mind, MIND, NAME};
 
 /// Everything here is process-wide (HOME, the pick, the accounts, the shell's line hook), so these
-/// tests take turns.
-static WORLD: Mutex<()> = Mutex::new(());
+/// tests take turns, and take them on the crate-wide HOME lock (`test_home`): the tests of
+/// `ai_accounts::shared` write the same account list and catalogue under that lock, and a lock of
+/// this file's own did not keep them out (#1516).
 
 /// A stack that a loop through the line hook fills in a moment, and that the real work needs a
 /// fraction of.
@@ -30,9 +28,8 @@ const SMALL_STACK: usize = 512 * 1024;
 const ISNT_OFFERED: &str = "isn't offered by any of your accounts any more";
 
 struct World {
-    _turn: MutexGuard<'static, ()>,
-    home: PathBuf,
-    previous: Option<std::ffi::OsString>,
+    /// Holds the crate-wide lock, and puts `HOME` back and removes the folder when dropped.
+    _home: crate::test_home::Home,
 }
 
 /// `(account id, its models)`; every account is on this machine's network.
@@ -42,18 +39,14 @@ impl World {
     /// A shell whose accounts are `accounts` and whose default pick is `pick`, with `MIND` on
     /// Yantrik models and attached to the host.
     fn new(tag: &str, accounts: Accounts, pick: &str) -> World {
-        let turn = WORLD.lock().unwrap_or_else(|e| e.into_inner());
-        let home = std::env::temp_dir().join(format!("yantrik-gone-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let marker = home.join(".config/yantrik/handoff");
+        let home = crate::test_home::Home::new(tag);
+        let marker = home.path().join(".config/yantrik/handoff");
         std::fs::create_dir_all(&marker).unwrap();
         let on_gateway = serde_json::json!({ "provider_id": "yantrik-models", "provider_name": "Yantrik models", "model": "picked", "at": "", "files": [] });
         std::fs::write(marker.join(format!("{MIND}.json")), on_gateway.to_string()).unwrap();
-        let previous = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
         host_with_a_mind();
         yantrik_harness::host::detail::set_model_line(crate::answering::model_line);
-        let world = World { _turn: turn, home, previous };
+        let world = World { _home: home };
         world.list(accounts);
         world.pick(pick);
         world
@@ -107,11 +100,6 @@ impl Drop for World {
         lock(&CHOICES).model.clear();
         crate::ai_accounts::set_listing_for_test(Vec::new(), Catalogue::default());
         yantrik_harness::host::detail::refresh_model_lines();
-        match &self.previous {
-            Some(home) => std::env::set_var("HOME", home),
-            None => std::env::remove_var("HOME"),
-        }
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
@@ -134,7 +122,7 @@ fn said() -> Said {
     on_a_small_stack("main", || {
         let host = crate::wire::harness::host().expect("the host");
         let detail = host.list().into_iter().find(|e| e.id == MIND).and_then(|e| e.detail).unwrap_or_default();
-        let mind = MindSeen { id: MIND.into(), name: NAME.into(), attached: true, active: true, state: String::new(), on_gateway: true, private_context: true, builtin_runs_on: None };
+        let mind = MindSeen { id: MIND.into(), name: NAME.into(), attached: true, active: true, state: String::new(), on_gateway: true, private_context: true, builtin_runs_on: None, request_need: 0 };
         // `status_now`, but for the gateway that is not listening under test: its other inputs.
         let (answer, refusal) = match crate::answering::answering(MIND) {
             Ok(a) => (Some(a), None),

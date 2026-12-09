@@ -288,6 +288,11 @@ class BackgroundResultTests(AdapterCase):
         self.assertFalse(result.success)
         self.assertEqual(self.adapter._late, [])
 
+    async def test_a_result_with_no_turn_open_is_kept_but_never_goes_into_the_thread(self):
+        await self.adapter.send(adapter_mod.CHAT_ID, "mail job result: the invoice is 4,000")
+        self.assertEqual(len(self.adapter._late), 1)
+        self.assertEqual(list(self.adapter._thread._seen), [], "a later reset must not carry it to the model")
+
     async def test_what_is_kept_is_bounded(self):
         for i in range(output_mod.LATE_KEPT + 5):
             await self.adapter.send(adapter_mod.CHAT_ID, f"result {i} " + "x" * 10000)

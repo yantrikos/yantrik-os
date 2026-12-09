@@ -1,0 +1,49 @@
+// YPaneFrame — the edge around one pane of a split window.
+//
+//   YPaneFrame { edge: 1; focused: true; label: "" }
+//
+// The edge says whose the pane is and what it is doing, never by dimming the others (dimming is
+// Hold Y's): 0 none, 1 the pane with the keyboard (a 2px accent edge), 2 Ember, the pane takes
+// what is typed into several (`Theme.needs-you`), 3 a Mind's own pane (the gold of presence, and
+// its name on a plate in the corner). A focused pane that wears Ember or gold keeps a 2px accent
+// line just inside it, so the keyboard is never lost. Draws over the pane and lets every click
+// through.
+import { Theme } from "theme.slint";
+
+export component YPaneFrame inherits Rectangle {
+    in property <int> edge: 0;
+    in property <bool> focused: false;
+    // A Mind's name, shown on a plate when `edge` is 3.
+    in property <string> label;
+
+    border-width: root.edge == 0 ? 0px : 2px;
+    border-color: root.edge == 1 ? Theme.accent : root.edge == 2 ? Theme.needs-you : root.edge == 3 ? Theme.presence : transparent;
+    background: transparent;
+
+    if root.focused && root.edge > 1 : Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+    if root.edge == 3 && root.label != "" : Rectangle {
+        x: parent.width - self.width - 2px;
+        y: 2px;
+        width: tag.preferred-width + Theme.sp-3;
+        height: Theme.sp-5;
+        background: Theme.presence;
+        border-radius: Theme.r-sm;
+        tag := Text {
+            text: root.label;
+            color: Theme.bg-deep;
+            font-size: Theme.fs-caption;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    accessible-role: none;
+}

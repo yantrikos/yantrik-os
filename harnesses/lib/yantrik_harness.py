@@ -43,6 +43,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import socket
 import stat
 import subprocess
@@ -264,12 +265,25 @@ def tool_target(name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
 
 
 def summary_line(text: str, limit: int = 160) -> str:
-    """The first line worth reading, for a card that has settled: "38 files moved"."""
-    for line in str(text or "").splitlines():
-        line = line.strip()
-        if line:
-            return line if len(line) <= limit else line[:limit - 1] + "…"
-    return ""
+    """The first line worth reading, for a card that has settled: "38 files moved".
+
+    A bare `failed (exit 1)` says nothing of why, and the reason is on the line after it, so the
+    reason is folded onto the one line: `failed (exit 1) — REFUSED — nothing was run…`. The bare
+    line is found among the leading lines, since the shell may put a note first."""
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    line = lines[0]
+    for at, candidate in enumerate(lines[:_LEADING_LINES]):
+        if _BARE_FAILURE.match(candidate):
+            if at + 1 < len(lines):
+                line = "%s \u2014 %s" % (candidate, lines[at + 1])
+            break
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+_LEADING_LINES = 5
+_BARE_FAILURE = re.compile(r"^failed \(exit -?\d+\)$")
 
 
 def canonical(text: str) -> str:
@@ -1024,12 +1038,11 @@ class Harness:
         except Exception as exc:
             # The mind failed. The person gets a sentence instead of an answer, and the turn is
             # closed — a failure that leaves a turn open is worse than the failure.
+            # A tool trail counts as said, so a turn that had only made calls used to end
+            # "complete" with the reason as text: the desktop saw a turn that ended ok (#1392).
+            # What was said stays in the panel; the failure is how the turn closes.
             self.log("turn %d failed: %r" % (turn.turn_id, exc))
-            if turn.said_anything:
-                turn.emit("\n\n" + _readable(exc))
-                self._close(turn)
-            else:
-                self._close(turn, error=_readable(exc))
+            self._close(turn, error=_readable(exc))
             return
         if not turn.said_anything:
             # A handler that returns without saying anything leaves the panel with an empty

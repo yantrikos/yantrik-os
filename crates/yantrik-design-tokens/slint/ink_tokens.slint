@@ -1,0 +1,18 @@
+// Y's ink (Hold Y, design/living): the measures of the gold edge, the dim and the hold.
+// White is yours, a gold edge is Y's. The colour itself is `Theme.presence`; this file holds only
+// the sizes and times, so that no component writes them as numbers.
+// Read by the kit's YInk and YReceiptRow, and by the desk's sentence.
+export global InkTokens {
+    // The edge beside a thing Y wrote, changed or prepared.
+    out property <length> edge: 2px;
+    // The same edge while its line is held or pressed.
+    out property <length> edge-held: 3px;
+    // Between the edge and the words.
+    out property <length> gap: 12px;
+    // The desk's gutter: the edge of the sentence stands this far left of its words.
+    out property <length> desk-gutter: 26px;
+    // What is not Y's is drawn at this opacity while Y is held.
+    out property <float> dim: 0.35;
+    // How long the Y is held before the windows dim.
+    out property <duration> hold: 250ms;
+}

@@ -5,7 +5,10 @@
 /// The letter in the avatar disc: the first letter or digit of the name, upper-cased; nothing for
 /// no name.
 pub fn initial_of(name: &str) -> String {
-    name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default()
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
 }
 
 /// Width and height of a PNG or JPEG, from its header alone; `None` for any other format or a
@@ -21,7 +24,8 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
         return None;
     }
-    let be = |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let be =
+        |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
     Some((be(16), be(20)))
 }
 
@@ -72,7 +76,9 @@ mod tests {
 
     #[test]
     fn a_png_header_gives_its_size() {
-        let mut b = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13];
+        let mut b = vec![
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13,
+        ];
         b.extend_from_slice(b"IHDR");
         b.extend_from_slice(&2560u32.to_be_bytes());
         b.extend_from_slice(&1600u32.to_be_bytes());
@@ -94,6 +100,10 @@ mod tests {
     fn anything_else_has_no_size() {
         assert_eq!(picture_size(b"GIF89a......"), None);
         assert_eq!(picture_size(b""), None);
-        assert_eq!(picture_size(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]), None, "a segment shorter than its own length field");
+        assert_eq!(
+            picture_size(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]),
+            None,
+            "a segment shorter than its own length field"
+        );
     }
 }

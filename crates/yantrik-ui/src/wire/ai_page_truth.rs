@@ -206,7 +206,7 @@ fn no_sentence_claims_something_for_every_mind_that_only_the_gateway_does() {
     // built-in companion on a saved primary talks to its provider directly.
     assert!(ACCOUNTS_RS.contains("Let your Minds that use Yantrik models share what they know about you with {}"));
     assert!(!ACCOUNTS_RS.contains("Share what your minds know about you with {}"));
-    assert!(ACCOUNTS_CARD.contains("every Mind that uses Yantrik models can use its models"));
+    assert!(ACCOUNTS_CARD.contains("every helper that uses Yantrik models can use its models"));
     assert!(!ACCOUNTS_CARD.contains("every mind can use"));
     let first_run = include_str!("../../../yantrik-ui-slint/ui/onboarding_first_run.slint");
     // The spoken step 3 offers the private model only when the visible checkbox is enabled.

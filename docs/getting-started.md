@@ -109,7 +109,7 @@ VirtualBox ought to work — this is an ordinary Debian live ISO — but nobody 
 it against a current build, so it is not on the list above. If you try it, say how it went.
 The one setting this repository gives it (configured, not measured):
 [`build-debian-iso.sh`](../deploy/yantrik-os/build-debian-iso.sh) says to import the ISO as
-boot media with **4 GB of RAM and EFI enabled**. (`build-vbox-image.sh` builds an Alpine-era VM
+boot media with **4 GB of RAM and EFI enabled**. (`deploy/yantrik-os/legacy/build-vbox-image.sh` (not shipped) builds an Alpine-era VM
 and is history; no current path uses it.)
 
 On Proxmox, give the VM a **VirtIO display** (`vga: virtio`) and, for UEFI, an OVMF firmware
@@ -318,8 +318,8 @@ asking". The modes:
 | `plan` | read only — every change is refused and it has to tell you what it *would* do |
 | `ask` | routine things run; sensitive ones put a card in front of you (the default) |
 | `auto` | sensitive things run; you are still asked about destructive ones, and once per session before it runs commands |
-| `bypass` | nothing is asked except before anything an app marks as impossible to undo, such as a purchase or a calendar delete — that still puts a card up — and once per session before running commands. Time-boxed, and never written to disk, so no machine boots into it |
-| `bypass_all` | "Full bypass": nothing is asked at all, those included, with two exceptions: once a mind connected to this desktop has read your private data, its command, hand-off to another mind, new web address or send of text off this machine still puts a card up; and the three actions that always ask (location lookups, background research, a problem report) still put one up. The built-in assistant's own mail is not covered: in `bypass_all` it sends without one. Time-boxed and never written to disk, like `bypass`; chosen on the same confirmation |
+| `bypass` | nothing is asked except before anything an app marks as impossible to undo, such as a purchase or a calendar delete — that still puts a card up. Commands run unasked and are audited. Time-boxed, and never written to disk, so no machine boots into it |
+| `bypass_all` | "Full bypass": **nothing asks** — "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded." Everything under the tool permission runs, what cannot be undone and the actions that always ask included, and so does a command after a private read. What stays: the tool permission, plan mode, Private mode and the time box. The shell writes every unasked action into the audit with its full arguments. Time-boxed and never written to disk, like `bypass`; chosen on the same confirmation |
 
 A command — the Terminal's `run`, an agent's own terminal — can do anything you can, so it asks
 before it runs in `ask`, `auto` and `bypass`. Press **Allow for this session** on that card and
@@ -453,7 +453,7 @@ desktop through the same path a person uses. See [app-control.md](app-control.md
 ### Black screen after boot
 
 Boot the **Install Yantrik OS with safe graphics** entry, which adds `nomodeset`. If you have installed to disk already,
-the renderer settings are in `~/.config/labwc/environment` —
+the renderer settings are in `/etc/yantrik/session.env` (root's; edit it with `sudo`, and reboot) —
 `WLR_RENDERER=pixman`, `LIBGL_ALWAYS_SOFTWARE=1` and `SLINT_BACKEND=winit` are what a machine
 with no usable GPU wants.
 

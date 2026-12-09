@@ -75,8 +75,11 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// runs it, which is how one an earlier shell left is found.
 const SEAT_SCRIPT: &str = "mind-view-seat.sh";
 
-/// Where the nested labwc's configuration is installed, and where it is in a checkout.
-const INSTALLED_CONFIG: &str = "/opt/yantrik/share/labwc-mind";
+/// The file that script writes the display it serves into.
+const SEAT_FILE: &str = "mind-view.seat";
+
+/// Where the nested labwc's configuration is in a checkout (the installed one is the shared piece's).
+#[cfg(test)]
 const CHECKOUT_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/labwc-mind");
 
 /// Whether a window on the person's desktop is the one a nested compositor draws into, which is
@@ -204,13 +207,8 @@ pub fn requester_now() -> Requester {
     let caller = yantrik_app_runtime::control::caller();
     let pid = caller.as_ref().and_then(|c| u32::try_from(c.pid).ok()).filter(|p| *p > 0);
     let agent = crate::control_agent_terminal::calling_agent().map(|r| r.is_ok());
-    // The /proc walk is only worth doing when nothing cheaper has decided it.
-    let attached_mind = match (pid, agent) {
-        (Some(pid), None) if pid != std::process::id() => {
-            crate::caller_identity::resolve(pid as i32).attached_mind
-        }
-        _ => None,
-    };
+    // An app launched in Mind View, and everything it runs, is in that Mind's cgroup; one whose cgroup cannot be read is not the person's (#1027).
+    let attached_mind = match (pid, agent) { (Some(p), None) if p != std::process::id() => crate::mind_view_launched::attached_mind(p, caller.as_ref().map(|c| c.uid)), _ => None };
     let mind_account = caller.as_ref().is_some_and(|c| yantrik_ipc_transport::mind_door::is_mind(c.uid));
     classify(&CallerFacts { pid, agent, attached_mind, mind_account }, std::process::id())
 }
@@ -250,8 +248,8 @@ pub fn agent_words(mind: &str, role: Option<&str>) -> String {
 /// Where one launch goes, decided while the call that asked for it is still on this thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
-    /// `Some(who)` to open it in Mind View for that mind; `None` for the person's desktop.
-    pub mind_view: Option<String>,
+    /// `Some((who, identity key if named))` to open it in Mind View for that mind; `None`: the person's desktop.
+    pub mind_view: Option<(String, Option<String>)>,
     /// Whether a second copy handing over to a window already open may bring that window to the
     /// front. Never for a mind working in its own view: raising the person's window because a mind
     /// asked for the app is the interruption Mind View exists to end.
@@ -273,13 +271,13 @@ pub fn route_now(app_id: &str) -> Route {
         Requester::Mind(who) => who,
     };
     // A mind's browser is Mind View's own, never the person's: theirs being open changes nothing (#1085).
-    route(who, crate::running::is_running(app_id) && !is_mind_view_app(app_id) && app_id != "browser")
+    route(who, identity_now().and_then(|i| i.named_key()), crate::running::is_running(app_id) && !is_mind_view_app(app_id) && app_id != "browser")
 }
 
 /// [`route_now`] once the facts are in: a mind asked, and whether the app is already open on the
 /// person's desktop. A Mind View that failed this session no longer sends the app to the desktop:
 /// a mind's app never opens on the person's desk, so the launch fails and says why.
-fn route(who: String, open_on_desktop: bool) -> Route {
+fn route(who: String, key: Option<String>, open_on_desktop: bool) -> Route {
     if open_on_desktop {
         // Not started again, anywhere on the person's desktop. Only the shell's own apps are
         // single-instance; a catalogue app, `foot` or a browser would open a second window on
@@ -287,9 +285,8 @@ fn route(who: String, open_on_desktop: bool) -> Route {
         // surface, and is told it was neither launched nor raised.
         return Route { mind_view: None, raise_on_handover: false, spawn: false };
     }
-    // Also when Mind View is down: the launch then fails where it started and says why
-    // (`wire::dock::spawn_launch`), rather than opening the app over the person's work.
-    Route { mind_view: Some(who), raise_on_handover: false, spawn: true }
+    // Also when Mind View is down: the launch fails and says why (`wire::dock::spawn_launch`), not over the person's work.
+    Route { mind_view: Some((who, key)), raise_on_handover: false, spawn: true }
 }
 
 // ── The nested compositor ────────────────────────────────────────────
@@ -297,6 +294,9 @@ fn route(who: String, open_on_desktop: bool) -> Route {
 struct Nested {
     child: Child,
     seat: Seat,
+    /// When it was started, and whether its window has been seen ([`crate::mind_view_closed`]).
+    started: Instant,
+    seen: bool,
 }
 
 #[derive(Default)]
@@ -331,6 +331,10 @@ static STARTING: Mutex<()> = Mutex::new(());
 /// Blocks for up to [`START_BUDGET`] the first time. Never call it on the UI thread.
 pub fn ensure() -> Result<Seat, String> {
     let _starting = STARTING.lock().unwrap_or_else(|p| p.into_inner());
+    crate::mind_view_launched::available()?; // a Mind View app runs in a scope of the user's manager
+    // Asked of the compositor before the state is taken: a process, never under the lock.
+    let running = with_state(|s| s.nested.as_ref().map(|n| (n.started, n.seen)));
+    let window = running.and_then(|_| crate::mind_view_show::window_present());
     let current = with_state(|state| {
         if let Some((why, since)) = &state.unavailable {
             if since.elapsed() < RETRY_AFTER {
@@ -340,7 +344,10 @@ pub fn ensure() -> Result<Seat, String> {
         }
         let nested = state.nested.as_mut()?;
         let alive = matches!(nested.child.try_wait(), Ok(None));
-        if alive && socket_path(&nested.seat.wayland).exists() {
+        let (verdict, seen) = crate::mind_view_closed::judge(nested.seen, nested.started.elapsed(), window);
+        nested.seen = seen;
+        let closed = crate::mind_view_closed::closed_by_person(alive, verdict);
+        if alive && !closed && socket_path(&nested.seat.wayland).exists() {
             // Its display must stay on record, or the apps cannot tell it from the person's: when the
             // record is lost and cannot be written again, Mind View stops (#978 L5).
             match keep_recorded(&nested.seat.wayland) {
@@ -355,9 +362,12 @@ pub fn ensure() -> Result<Seat, String> {
                 }
             }
         }
-        // The person closed Mind View, or it died. A fresh one is started below; the apps that
-        // were in it went with its display.
-        tracing::info!("Mind View is gone; starting it again for the next app");
+        // Gone: the person closed its window (its compositor outlived it), or it died. Only the
+        // person's close sends the next one aside; a death is not theirs.
+        tracing::info!(closed_by_person = closed, "Mind View is gone; starting it again for the next app");
+        if closed {
+            crate::mind_view_show::note_closed_by_person();
+        }
         let _ = nested.child.kill();
         let _ = nested.child.wait();
         state.nested = None;
@@ -468,188 +478,82 @@ fn left_behind(proc_dir: &Path, script: &Path, own: u32) -> Vec<u32> {
 
 fn socket_path(wayland: &str) -> PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default();
-    runtime.join(wayland)
-}
-
-fn config_dir() -> Option<PathBuf> {
-    [INSTALLED_CONFIG, CHECKOUT_CONFIG]
-        .iter()
-        .map(PathBuf::from)
-        .find(|dir| dir.join("rc.xml").is_file())
+    yantrik_nested_labwc::socket_in(&runtime, wayland)
 }
 
 /// The file the nested labwc's startup command writes its display into.
 fn seat_file(dir: &Path) -> PathBuf {
-    dir.join("mind-view.seat")
+    yantrik_nested_labwc::seat_path(dir, SEAT_FILE)
 }
 
-/// The startup command: labwc runs it once it is serving, with its own `WAYLAND_DISPLAY` and
-/// `DISPLAY` in the environment — the only place those names can be read from, since labwc picks
-/// the first free `wayland-N` itself. Written to a file rather than passed as `sh -c '…'` because
-/// labwc splits `-s` into words itself, and quoting through that is not something to get wrong.
-///
-/// It then does two things for how Mind View looks, both skipped where the tool is missing:
-/// - sizes it to [`SIZE_PERCENT`] of the person's screen, by setting the nested output's mode,
-///   which is what the window on their desktop follows. At wlroots' default 1280×720 it filled a
-///   small screen, and read as the desktop having gone black rather than as a window on it;
-/// - puts [`EMPTY_HINT`] behind the windows. A nested labwc draws nothing of its own, so an empty
-///   Mind View was a black rectangle that said nothing about what it was.
-///
-/// `outer` is the person's display, which the script cannot otherwise see: its own
-/// `WAYLAND_DISPLAY` is the nested one.
+/// The startup command, for Mind View's share of the screen. Written and explained by the shared
+/// nested-labwc piece, which doors start from too.
+#[cfg(test)]
 fn seat_script(seat_file: &Path, config: &Path, outer: &str) -> String {
-    const SCRIPT: &str = r#"#!/bin/sh
-# Written by yantrik-ui for Mind View (#239): say which display this labwc is serving.
-printf '%s\n%s\n' "$WAYLAND_DISPLAY" "${DISPLAY:-}" > '@SEAT@.tmp' && mv '@SEAT@.tmp' '@SEAT@'
-# A window on the person's desktop, not all of it: a share of their screen, in logical pixels.
-if command -v wlr-randr >/dev/null; then
-    size=$(WAYLAND_DISPLAY='@OUTER@' wlr-randr | awk -v pct=@PCT@ '
-        /\(.*current/ && !mode { split($1, m, "x"); mode = 1 }
-        /Scale:/ && !scale { scale = $2 }
-        END { if (mode) { if (scale <= 0) scale = 1; printf "%dx%d", m[1] * pct / 100 / scale, m[2] * pct / 100 / scale } }')
-    output=$(wlr-randr | awk 'NR == 1 { print $1 }')
-    [ -n "$size" ] && [ -n "$output" ] && wlr-randr --output "$output" --custom-mode "$size"
-fi >/dev/null 2>&1 &
-# And say what it is while nothing is drawn in it.
-command -v swaybg >/dev/null && swaybg -m center -c '@BG@' -i '@HINT@' >/dev/null 2>&1 &
-"#;
-    SCRIPT
-        .replace("@SEAT@", &seat_file.display().to_string())
-        .replace("@OUTER@", outer)
-        .replace("@PCT@", &SIZE_PERCENT.to_string())
-        .replace("@BG@", EMPTY_BACKGROUND)
-        .replace("@HINT@", &config.join(EMPTY_HINT).display().to_string())
+    yantrik_nested_labwc::seat_script(seat_file, config, outer, (WIDTH_PERCENT, HEIGHT_PERCENT))
 }
 
-/// How much of the person's screen Mind View takes when it opens, in each direction. Enough for
-/// an app to be usable in, small enough to read as one window among theirs; the title bar's
-/// maximise button gives it the whole screen.
-const SIZE_PERCENT: u32 = 70;
+/// How much of the person's screen Mind View takes when it opens (#1347): about a third of its
+/// width, in the bottom-right corner (`mind_view_show`, the "Mind View" rule in
+/// config/labwc/rc.xml). A glance at a Mind at work, small enough to leave the person's work
+/// alone; the title bar's maximise button gives it the whole screen.
+pub(crate) const WIDTH_PERCENT: u32 = 33;
+pub(crate) const HEIGHT_PERCENT: u32 = 50;
 
-/// The picture behind an empty Mind View, in its configuration directory: its name and one line
-/// on what it is for.
-const EMPTY_HINT: &str = "empty.png";
+#[cfg(test)]
+use yantrik_nested_labwc::EMPTY_HINT;
 
-/// What the rest of the window is filled with around it: the desktop's inactive title bar colour
-/// (`config/labwc/themerc`), which is also the picture's own background.
-const EMPTY_BACKGROUND: &str = "#0c0c14";
-
-/// Read what the startup command wrote: the Wayland display, then the X display or nothing.
+/// What the startup command wrote, as a [`Seat`].
 fn parse_seat(text: &str) -> Option<Seat> {
-    let mut lines = text.lines().map(str::trim);
-    let wayland = lines.next().filter(|w| !w.is_empty() && !w.contains('/'))?.to_string();
-    let x11 = lines.next().filter(|x| !x.is_empty()).map(str::to_string);
-    Some(Seat { wayland, x11 })
-}
-
-/// Mind View's window, as the person's compositor names it: labwc's app id, and the title the
-/// title library gives it (crates/yantrik-mind-view-title).
-const WINDOW_MATCH: [&str; 2] = ["app_id:labwc", "title:Mind View"];
-
-/// Minimise Mind View's window the moment it first appears (#427).
-///
-/// A window that maps is focused and raised by the person's compositor like any other, so the
-/// first app a mind opened put Mind View over whatever the person was doing and took their
-/// keyboard: over the launcher they had just opened, in the case that found it. That is the
-/// interruption Mind View exists to end. It starts out of the way; the person opens it from its
-/// taskbar entry when they want to watch, and focus returns to what they had in front. Off the UI
-/// thread: it waits for the window, and wlrctl is a process.
-fn step_aside_when_shown() {
-    std::thread::spawn(|| {
-        let deadline = Instant::now() + START_BUDGET;
-        while Instant::now() < deadline {
-            let shown = Command::new("wlrctl")
-                .args(["toplevel", "find"])
-                .args(WINDOW_MATCH)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if shown {
-                let minimised = Command::new("wlrctl")
-                    .args(["toplevel", "minimize"])
-                    .args(WINDOW_MATCH)
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if !minimised {
-                    tracing::warn!("Mind View appeared but could not be set aside; it may be over the person's work");
-                }
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        tracing::debug!("Mind View's window did not appear in time to be set aside");
-    });
+    yantrik_nested_labwc::parse_seat(text).map(|(wayland, x11)| Seat { wayland, x11 })
 }
 
 fn start() -> Result<Nested, String> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        return Err("the shell is not running under a Wayland compositor, so there is nothing \
-                    to put a Mind View window on"
-            .to_string());
-    }
+    let outer = std::env::var("WAYLAND_DISPLAY").map_err(|_| {
+        "the shell is not running under a Wayland compositor, so there is nothing to put a Mind View window on".to_string()
+    })?;
     let labwc = crate::wire::dock::find_program("labwc")
         .ok_or_else(|| "labwc is not installed, so Mind View cannot run".to_string())?;
-    let config = config_dir().ok_or_else(|| {
-        format!("Mind View's labwc configuration is missing (looked in {INSTALLED_CONFIG})")
+    let config = yantrik_nested_labwc::config_dir().ok_or_else(|| {
+        format!("Mind View's labwc configuration is missing (looked in {})", yantrik_nested_labwc::INSTALLED_CONFIG)
     })?;
 
     let dir = yantrik_ipc_transport::server::socket_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let seat_file = seat_file(&dir);
-    let _ = std::fs::remove_file(&seat_file);
+    let _ = std::fs::remove_file(seat_file(&dir));
     // One this shell does not hold is one an earlier shell left: its apps are out of reach, and
     // it would stay on the desktop beside the new one.
     stop_left_behind();
-    let script = dir.join(SEAT_SCRIPT);
-    let outer = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
-    std::fs::write(&script, seat_script(&seat_file, &config, &outer))
-        .map_err(|e| format!("{}: {e}", script.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("{}: {e}", script.display()))?;
-    }
 
-    let mut child = Command::new(&labwc)
-        .arg("-C")
-        .arg(&config)
-        .arg("-s")
-        .arg(&script)
-        // A window on the person's compositor, not a session of its own on the hardware.
-        .env("WLR_BACKENDS", "wayland")
-        // Titled "Mind View" on the person's desktop, not labwc's own "labwc - WL-1": the
-        // title library answers labwc's wlr_wl_output_set_title (crates/yantrik-mind-view-title).
-        .envs(title_preload())
-        // Its Xwayland sets DISPLAY for what it starts; the person's must not leak in.
-        .env_remove("DISPLAY")
-        .env_remove("SLINT_FULLSCREEN")
-        .stdin(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("could not start {}: {e}", labwc.display()))?;
-
-    let deadline = Instant::now() + START_BUDGET;
-    loop {
-        if let Some(seat) = std::fs::read_to_string(&seat_file).ok().as_deref().and_then(parse_seat)
-        {
-            if socket_path(&seat.wayland).exists() {
-                step_aside_when_shown();
-                return Ok(Nested { child, seat });
-            }
+    // Watches who has the keyboard until the window maps, to give it back (mind_view_show).
+    let placing = crate::mind_view_show::when_mapped(START_BUDGET + START_BUDGET);
+    let started = yantrik_nested_labwc::start(
+        &yantrik_nested_labwc::Start {
+            what: "Mind View",
+            labwc,
+            config,
+            outer,
+            runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default(),
+            dir,
+            script_name: SEAT_SCRIPT,
+            seat_name: SEAT_FILE,
+            size_percent: (WIDTH_PERCENT, HEIGHT_PERCENT),
+            budget: START_BUDGET,
+            // Titled "Mind View" on the person's desktop, not labwc's own "labwc - WL-1": the
+            // title library answers labwc's wlr_wl_output_set_title (crates/yantrik-mind-view-title).
+            env: title_preload().into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            // Its Xwayland sets DISPLAY for what it starts; the person's must not leak in.
+            env_remove: vec!["DISPLAY", "SLINT_FULLSCREEN"],
+        },
+        // In a reserved scope of its own, so whatever it ever starts is an unnamed Mind.
+        &|labwc, argv| crate::mind_view_launched::scoped(labwc, argv, Some(None)),
+    );
+    match started {
+        Ok(up) => Ok(Nested { child: up.child, seat: Seat { wayland: up.wayland, x11: up.x11 }, started: Instant::now(), seen: false }),
+        Err(e) => {
+            placing.cancel();
+            Err(e)
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("Mind View's labwc exited as it started ({status})"));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "Mind View's labwc did not say which display it was serving within {}s",
-                START_BUDGET.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -675,10 +579,7 @@ pub fn display_for_mind() -> Result<MindDisplay, String> {
 
 /// Record that `pid`, launched as `app_id`, is drawing in Mind View.
 pub fn mark_launched(app_id: &str, pid: u32) {
-    with_state(|s| {
-        s.apps.retain(|(p, _)| *p != pid);
-        s.apps.push((pid, app_id.to_string()));
-    });
+    with_state(|s| { s.apps.retain(|(p, _)| *p != pid); s.apps.push((pid, app_id.to_string())); });
 }
 
 /// The one app drawing in Mind View that `want` names, by its id or the name it goes by. None when
@@ -772,10 +673,13 @@ pub fn lists_app(lines: &[String], id: &str, aliases: &[&str]) -> bool {
         if is_agent_viewer(&window.wayland_app_id.to_lowercase(), &window.title) {
             return false;
         }
-        if window.app_id == id {
+        let declared = window.wayland_app_id.to_lowercase();
+        // The dock files every Chromium under `browser` (#1419); that is the dock's grouping, not
+        // a statement that the program asked for is the one running. A Chromium window answers for
+        // `browser` only through the program's own name below, so a Firefox mind's does not.
+        if window.app_id == id && !crate::window_ids::is_browser_id(&declared) {
             return true;
         }
-        let declared = window.wayland_app_id.to_lowercase();
         !declared.is_empty()
             && aliases.iter().any(|a| {
                 let a = a.to_lowercase();
@@ -837,10 +741,14 @@ pub fn for_describe() -> serde_json::Value {
             "running": running,
             "display": s.nested.as_ref().filter(|_| running).map(|n| n.seat.wayland.clone()),
             "apps": apps,
-            "unavailable": s.unavailable.as_ref().map(|(why, _)| why),
+            "unavailable": s.unavailable.as_ref().map(|(why, _)| why), "held_work": crate::turn_now::paused_words(), "paused": crate::turn_now::paused_names(),
         })
     })
 }
+
+#[cfg(test)]
+#[path = "mind_view_seat_tests.rs"]
+mod seat_tests;
 
 #[cfg(test)]
 mod tests {
@@ -965,9 +873,9 @@ mod tests {
     #[test]
     fn a_minds_app_goes_to_mind_view_and_never_falls_back_to_the_desktop() {
         let who = || "Hermes".to_string();
-        assert_eq!(route(who(), false), Route { mind_view: Some(who()), raise_on_handover: false, spawn: true });
+        assert_eq!(route(who(), None, false), Route { mind_view: Some((who(), None)), raise_on_handover: false, spawn: true });
         // Already open on the person's desktop: used where it is, and not raised over their work.
-        assert_eq!(route(who(), true), Route { mind_view: None, raise_on_handover: false, spawn: false });
+        assert_eq!(route(who(), None, true), Route { mind_view: None, raise_on_handover: false, spawn: false });
     }
 
     #[test]
@@ -1162,6 +1070,6 @@ mod tests {
             !worker.contains("None, true)") && !worker.contains("adapter, None"),
             "a mind's launch must never fall back to the person's display:\n{worker}"
         );
-        assert!(worker.contains("Some(&seat)"), "the worker launches on Mind View's seat");
+        assert!(worker.contains("Some((&seat, key.as_deref()))"), "the worker launches on Mind View's seat");
     }
 }

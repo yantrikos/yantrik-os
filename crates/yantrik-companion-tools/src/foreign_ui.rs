@@ -131,7 +131,10 @@ impl Tool for DescribeWindowTool {
                 "description": "Read what is inside another application's window — its labels, \
                                 fields, text and buttons — as structure rather than pixels. \
                                 Cheaper and more accurate than a screenshot, and it says which \
-                                elements can be acted on. Get the id from list_readable_windows.",
+                                elements can be acted on. Password fields are listed without their text \
+                                (`secrets_left_out` counts them). If `cut` is true the tree is only \
+                                the first part of the window, not the whole. Get the id from \
+                                list_readable_windows.",
                 "parameters": {
                     "type": "object",
                     "properties": {

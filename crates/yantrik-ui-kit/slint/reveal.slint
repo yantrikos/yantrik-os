@@ -1,0 +1,24 @@
+// Reveal — hold Y, and this window dims except what Y wrote, changed or prepared today.
+//
+// A global, as `WindowChrome` is: the runtime sets it from outside (`Window::apply_reveal`, which
+// the shell's `app.reveal` call reaches), and every row and header below the window reads it.
+// Each app exports it (`export { WindowChrome, Reveal } from "app_window.slint";`) so the runtime
+// can find it.
+//
+//   on      the reveal is showing in this window.
+//   ids     the object ids that are Y's today in this app, from today's receipts.
+//   count   how many of them there are: the header says "n from Y today".
+//   by-row  the app dims row by row (`AppWindow.dims-by-row`): the content as a whole stays lit
+//           and a row that is not `inked` dims itself.
+//   rest    the opacity of what is not Y's: 1.0 at rest, `InkTokens.dim` while on.
+import { InkTokens } from "ink_tokens.slint";
+
+export global Reveal {
+    in-out property <bool> on: false;
+    in-out property <[string]> ids: [];
+    in-out property <int> count: 0;
+    in-out property <bool> by-row: false;
+    out property <float> rest: Reveal.on ? InkTokens.dim : 1.0;
+    // The header's words while on.
+    out property <string> words: Reveal.count <= 0 ? "Nothing from Y today" : Reveal.count + " from Y today";
+}

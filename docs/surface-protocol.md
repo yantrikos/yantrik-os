@@ -228,7 +228,7 @@ them already handles the refusal, which is `-32602` like every other in §5.
 
 ### In Private mode
 
-While the person has Private mode on (`privacy.json`, beside the settings file; absent is off, and
+While the person has Private mode on (`private-mode/privacy.json`, beside the settings file; absent is off, and
 a file that cannot be read or understood is on), the mind door refuses every request, and no call
 carrying an agent token acts (§5). The person's own socket cannot tell an agent running as the
 person from the person — `describe` carries no token — so on every door a surface answers
@@ -448,8 +448,8 @@ with its outcome and the exact sentence. Every implementation replays the file i
    *socket floor*: the desktop's own processes call `standard` actions to work, and cannot yet be
    told from a mind, #43). In every mode but `bypass_all` ("Full bypass"), an action that
    **cannot be undone** is asked about whatever its grade above `safe` — `bypass` included, which
-   is the whole of the difference between the two. Anything else runs.
-5. A **session rule** for exactly this `app.action` runs it — unless it cannot be undone, and never
+   is the difference between the two, except the `always_asked` list (`allow_location_lookup`, `allow_background_research`, `report_problem` and the companion's four questions), asked in `bypass_all` too. Anything else runs.
+5. A **session rule** for exactly this `app.action` runs it — unless it cannot be undone or is `always_asked`, and never
    in `plan` mode, which raises no card and so has no standing answers.
 6. Otherwise it is refused with `GRANT:`, in one of four sentences:
 

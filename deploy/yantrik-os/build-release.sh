@@ -162,7 +162,7 @@ cp "$TARGET_DIR/libyantrik_mind_view_title.so" "$ROOT/bin/libyantrik_mind_view_t
 
 # The agent surface is not compiled, so binary discovery cannot find it. Without these the
 # machine boots a desktop that no agent can see or drive — the exact failure the old ISO had.
-for f in yos yos_web.py yos-mcp yos_mcp_web.py release-check yantrik-mind-launch yantrik-init yantrik_landlock.py; do
+for f in yos yos_web.py yos-mcp yos_mcp_web.py yos_always_asked.py yos_fold.py yos_mcp_cap.py yos_mcp_brief.py release-check yantrik-mind-launch yantrik-init yantrik_landlock.py; do
   [ -f "$SCRIPT_DIR/$f" ] || fail "missing $SCRIPT_DIR/$f — the agent surface is not optional"
   cp "$SCRIPT_DIR/$f" "$ROOT/bin/$f"
   chmod +x "$ROOT/bin/$f"
@@ -218,12 +218,18 @@ if [ -f "$SCRIPT_DIR/yantrik-update" ]; then
   # The harnesses that run as the mind account (#411), sourced by the updater: without it a build
   # has no `yantrik-update harness` and Hermes would stay the person's.
   install -m 0644 "$SCRIPT_DIR/harness-isolation.sh" "$ROOT/bin/harness-isolation.sh"     || fail "no harness-isolation.sh: the updater could not move a harness to the mind account"
+  install -m 0644 "$SCRIPT_DIR/yantrik-update-labwc" "$ROOT/bin/yantrik-update-labwc" \
+    || fail "no yantrik-update-labwc: the updater could not install the patched labwc"
   for f in harness-sandbox.sh harness-isolation-room.sh; do install -m 0644 "$SCRIPT_DIR/$f" "$ROOT/bin/$f" || fail "no $f: harness-isolation.sh sources it"; done
   # The bridge rule the updater sources to hand the mind a new yos-mcp after an update (#1102).
   # Missing would be tolerable by design — the updater warns and carries on — but a bundle that
   # never shipped it is a build that quietly gives every updated machine the old hint-only path.
   install -m 0644 "$SCRIPT_DIR/yantrik-harness-bridge.sh" "$ROOT/bin/yantrik-harness-bridge.sh" \
     || fail "no yantrik-harness-bridge.sh: an update could not give the mind the new bridge"
+  # And the rule for the harnesses' own code (#1394): restarts each harness unit whose code the
+  # update replaced. Sourced by the updater beside the bridge rule, which it reuses.
+  install -m 0644 "$SCRIPT_DIR/yantrik-harness-units.sh" "$ROOT/bin/yantrik-harness-units.sh" \
+    || fail "no yantrik-harness-units.sh: an update could not restart the harnesses on their new code"
   # The check the updater runs on the release manifest before it reads a field of it (#537),
   # and the public keys it trusts. Beside the updater, in the root-owned bin/ and share/, so
   # nothing the desktop's account can write decides who may sign an update. A build with no
@@ -281,6 +287,16 @@ if [ -f "$SCRIPT_DIR/yantrik-session" ]; then
   cp "$SCRIPT_DIR/yantrik-session-chrome" "$ROOT/bin/yantrik-session-chrome"
   chmod +x "$ROOT/bin/yantrik-session-chrome"
   echo "   + yantrik-session-chrome"
+  # The root-owned session start (#548): the one script every installer and the updater run, the
+  # migration yantrik-update's reconcile_session_start runs, and the files they put in place.
+  for f in yantrik-session-install yantrik-session-reconcile; do
+    cp "$SCRIPT_DIR/$f" "$ROOT/bin/$f"
+    chmod +x "$ROOT/bin/$f"
+    echo "   + $f"
+  done
+  mkdir -p "$ROOT/share/session"
+  cp "$SCRIPT_DIR/session/"* "$ROOT/share/session/"
+  echo "   + the session unit and its files"
 else
   fail "missing $SCRIPT_DIR/yantrik-session -- a release without a session does not boot"
 fi
@@ -323,6 +339,21 @@ cp "$PROJECT_ROOT/config/labwc/themerc" "$ROOT/share/labwc/themerc"
 # comes to have no visible way to close a window.
 cp "$PROJECT_ROOT/config/labwc/"*.png "$ROOT/share/labwc/" 2>/dev/null \
   || fail "no titlebar button icons in config/labwc — run scripts/render-window-buttons.py"
+# The font configuration of yantrik-y (Y Anywhere, #1459). Static and root-owned: yantrik-y points
+# FONTCONFIG_FILE at it only if it and its directory are root-owned and closed to group and others
+# (crates/yantrik-y/src/fonts.rs). Root-owned directories only, a root-owned cache, no <include>:
+# nothing of the person's is read, and the cache is read, never written, as the person.
+mkdir -p "$ROOT/share/yantrik-y"
+cat > "$ROOT/share/yantrik-y/fonts.conf" <<'FONTS_EOF'
+<?xml version="1.0"?>
+<fontconfig>
+<dir>/usr/share/fonts</dir>
+<dir>/opt/yantrik/share/fonts</dir>
+<cachedir>/var/cache/fontconfig</cachedir>
+</fontconfig>
+FONTS_EOF
+chmod 0644 "$ROOT/share/yantrik-y/fonts.conf"
+echo "   + share/yantrik-y/fonts.conf"
 # What starts with the desktop: the polkit agent, and the note saying why no notification
 # daemon is started beside it — the notifications service holds that bus name.
 cp "$PROJECT_ROOT/config/labwc/autostart" "$ROOT/share/labwc/autostart"
@@ -340,7 +371,9 @@ cp "$PROJECT_ROOT/config/sysctl/"*.conf "$ROOT/share/sysctl/"
 # and `yantrik-update reconcile` both run it, so an installed machine gets the file too.
 mkdir -p "$ROOT/share/chromium"
 cp "$SCRIPT_DIR/chromium-managed-policy.json" "$ROOT/share/chromium/yantrik-no-phone-home.json"
+cp "$SCRIPT_DIR/chromium-flags.conf" "$ROOT/share/chromium/yantrik-chromium-flags.conf"
 cp "$SCRIPT_DIR/stage-chromium-policy.sh" "$ROOT/share/chromium/stage-chromium-policy.sh"
+cp "$SCRIPT_DIR/disable-chromium-firstrun.sh" "$ROOT/share/chromium/disable-chromium-firstrun.sh"
 # Where a short container image name resolves (#401): Docker Hub, as with docker, so the Container
 # Manager's Pull of "nginx" works on podman. Installed into /etc/containers/registries.conf.d by
 # the image and by `yantrik-update reconcile`.
@@ -352,9 +385,10 @@ mkdir -p "$ROOT/share/shell"
 cp "$PROJECT_ROOT/config/shell/bashrc" "$ROOT/share/shell/bashrc"
 # Root helpers (#397): installed root-owned into /usr/lib/yantrik by the image and by
 # `yantrik-update reconcile` — never run from /opt/yantrik, which its user can write.
-mkdir -p "$ROOT/share/root-helpers"
-install -m 0755 "$SCRIPT_DIR/yantrik-pkg" "$ROOT/share/root-helpers/yantrik-pkg"
-install -m 0755 "$SCRIPT_DIR/yantrik-mind-log" "$ROOT/share/root-helpers/yantrik-mind-log"
+# What goes in is root-helpers.list's `ship` lines, the same list the image builds and the updater
+# read (#1269): a helper an image installs and the bundle lacks is not held to a hash, and the
+# cloud image never gets it. check-root-helpers.sh runs this same step in CI and holds it to the list.
+bash "$SCRIPT_DIR/bundle-root-helpers.sh" "$ROOT" || fail "the root helpers did not go into the bundle (bundle-root-helpers.sh)"
 # The system units minds run under, as their own account (#411): installed root's, hash-checked,
 # into /etc/systemd/system by `yantrik-update`; enabled by `yantrik-update migrate-minds`.
 mkdir -p "$ROOT/share/systemd"
@@ -391,18 +425,24 @@ if [ "$debs_found" = 0 ]; then
   echo "   (no patched labwc in packaging/labwc/dist: this build keeps labwc's own Alt+Tab)"
 fi
 # What the updater installs as root, by content: every file under share/ it copies into /usr/lib,
-# /etc/polkit-1, /etc/sysctl.d, /etc/containers, /etc/chromium, /etc/systemd/system or /boot/grub/themes, and the
+# /etc/polkit-1, /etc/sysctl.d, /etc/containers, /etc/chromium, /etc/systemd/system, /etc/yantrik (the
+# session start, #548) or /boot/grub/themes, and the
 # package list it runs apt from, with its sha256. It rides in bin/, which the
 # updater installs with plain cp as root, so it is root's on the machine whoever could write
 # share/; the updater installs nothing as root whose hash is not in it (#419).
 # An empty directory among these leaves its glob as it is, and sha256sum fails the build; only
 # debs/ may be empty (a build without the patched labwc), so it is listed on its own.
-(cd "$ROOT/share" && sha256sum packages.list update-keys/* root-helpers/* polkit/* sysctl/* containers/* chromium/* systemd/* grub-theme/* \
+(cd "$ROOT/share" && sha256sum packages.list root-helpers.list update-keys/* root-helpers/* polkit/* sysctl/* containers/* chromium/* systemd/* grub-theme/* session/* labwc/rc.xml labwc/menu.xml labwc/autostart \
    && { ! compgen -G 'debs/*.deb' >/dev/null || sha256sum debs/*.deb; }) > "$ROOT/bin/yantrik-root-files.sha256"
 [ "$(wc -l < "$ROOT/bin/yantrik-root-files.sha256")" -ge 4 ] || fail "the root-files list is short: $(cat "$ROOT/bin/yantrik-root-files.sha256")"
+# A helper in the bundle with no hash here is refused by every machine, and the updater then removes its installed copy (#1269).
+for h in "$ROOT/share/root-helpers/"*; do grep -qE "^[0-9a-f]{64} [ *]root-helpers/$(basename "$h")$" "$ROOT/bin/yantrik-root-files.sha256" || fail "share/root-helpers/$(basename "$h") is not in the root-files list: every update would remove it from the machine"; done  # root-helpers:guard
 mkdir -p "$ROOT/share/labwc-mind"
 cp "$PROJECT_ROOT/config/labwc-mind/rc.xml" "$ROOT/share/labwc-mind/rc.xml"
 cp "$PROJECT_ROOT/config/labwc-mind/empty.png" "$ROOT/share/labwc-mind/empty.png"
+# A door's own labwc (#1444): not Mind View's, and with nothing in it that runs a program.
+mkdir -p "$ROOT/share/labwc-door"
+cp "$PROJECT_ROOT/config/labwc-door/rc.xml" "$PROJECT_ROOT/config/labwc-door/menu.xml" "$PROJECT_ROOT/config/labwc-door/empty.png" "$ROOT/share/labwc-door/"
 
 # The models yantrik-ocr reads a display's text with (#257), in share/ocr where it looks. Fetched
 # once into a cache and pinned by hash: a model is code the shell runs on the person's screen, and

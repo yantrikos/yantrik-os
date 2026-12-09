@@ -92,6 +92,16 @@ impl KeyVault for BridgeVault {
 
 static INSTALLED: RwLock<Option<Arc<dyn KeyVault>>> = RwLock::new(None);
 
+/// Tests only: what waits for the vault to open is one list for the whole process, so a test that
+/// puts work on it, runs it, or counts it takes this turn first, and clears the list.
+#[cfg(test)]
+pub(crate) fn deferred_queue_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    yantrik_foundation::vault::opening::forget_waiting();
+    turn
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static TEST_VAULT: std::cell::RefCell<Option<Arc<dyn KeyVault>>> = const { std::cell::RefCell::new(None) };

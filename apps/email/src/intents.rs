@@ -71,6 +71,28 @@ pub fn table(table: &mut Intents<Email>) {
         |a| Command::Open(Pick::Named(arg_text(a, "which"))),
     ));
     table.add(landed(
+        // Exactly one message, named the way the mail service names it: the folder and the id in
+        // it (UIDs are per mailbox), and the account when the caller knows it. A subject or a
+        // sender can be on many messages, and a message the person sent is not in the inbox, so
+        // the meeting brief's rows open mail by this and never by `open_message`. Graded as
+        // `open_message` is: opening marks the message read on the server.
+        //
+        // The shell's alone (`shell_only`): not published, refused by `app.act` to every caller
+        // (the built-in companion runs inside the shell and sends no token, so no judge of the
+        // caller could tell it from the person), and run only by `app.press`, which only the
+        // shell's own press sends. A Mind that could name a folder and an id could walk a
+        // mailbox, each message opening in front of the person and marked read out there.
+        Action::new("open_message_id", "Open exactly one message, by the account, folder and id that name it")
+            .shell_only()
+            .risk("standard")
+            .arg(Param::text("folder").describe("The folder the message is in, e.g. INBOX or Sent"))
+            .arg(Param::text("message_id").describe("The message's id in that folder"))
+            .arg(Param::text("account").optional().describe(
+                "The account's address; the message is refused when this app is showing another account",
+            )),
+        |a| Command::Open(Pick::Exact { account: arg_text(a, "account"), folder: arg_text(a, "folder"), id: arg_text(a, "message_id") }),
+    ));
+    table.add(landed(
         // It looks local and is not: switching mailbox asks the mail server for that folder's
         // messages.
         Action::new("select_folder", "Switch to another mailbox")
@@ -119,7 +141,25 @@ pub fn table(table: &mut Intents<Email>) {
         )
         // Sending is not offered on this surface on purpose: a draft can be read before it
         // leaves, and mail that has already gone cannot be taken back.
-        .reply(|_| json!({ "drafted": true, "note": "waiting for the user to send it" })),
+        // What it made, and the one press that discards it again: the receipt's (#1545, #1554).
+        .reply(|m: &Model| {
+            let mut answer = json!({ "drafted": true, "note": "waiting for the user to send it" });
+            if let (Some(a), Some(made)) = (answer.as_object_mut(), crate::take_back::made(m).as_object()) {
+                a.extend(made.clone());
+            }
+            answer
+        }),
+    );
+    table.add(
+        landed(
+            // The shell's alone (`shell_only`): the take-back a receipt names for a `compose`. Refused by
+            // `app.act` to every caller, run only by `app.press`. It discards the one unsent draft it is given.
+            Action::new("take_back_draft", "Discard one unsent draft a helper made, by its id")
+                .shell_only()
+                .arg(Param::text("id").describe("The id `compose` answered with, as the receipt kept it"))
+                .arg(Param::text("key").describe("The key `compose` answered with, which only this app can make")),
+            |a| Command::TakeBackDraft { id: arg_text(a, "id"), key: arg_text(a, "key") },
+        ),
     );
     table.add(
         Intent::new(

@@ -16,6 +16,8 @@
 /// already the mail service's "no account".)
 pub const ERR_NO_MODEL: i32 = -32002;
 
+// Ends a child with the process that started it (#1540); every spawn site shares it.
+pub mod child_lifetime;
 pub mod credentials;
 pub mod email;
 pub mod calendar;

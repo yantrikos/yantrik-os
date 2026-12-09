@@ -181,7 +181,10 @@ pub(crate) fn arrived(ui: &App, name: String, key: String, pixels: Option<slint:
 /// The Bench's own opens record themselves (and reach here only while it is busy, so are skipped).
 pub fn note_file_opened(ui: Option<&App>, path: &std::path::Path) {
     let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Where it is, in plain words: the folder's name ("in Documents"); a dated folder's words are
+    // read by `LastOpened::new`, so the day-and-slug never reaches the row.
     let place = path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let place = if place.is_empty() || recent::is_dated(&place) { place } else { format!("in {place}") };
     with(|b| {
         b.remember(Target::File { path: path.to_string_lossy().into_owned() }, &title, &place);
         if let Some(ui) = ui {

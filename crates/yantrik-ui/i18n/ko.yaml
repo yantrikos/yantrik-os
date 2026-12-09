@@ -262,7 +262,7 @@ weather.hourly: "시간별"
 weather.daily: "일별"
 
 # ── Package Manager ──
-packages.title: "패키지"
+packages.title: "소프트웨어"
 packages.all: "전체"
 packages.installed: "설치됨"
 packages.upgradable: "업그레이드 가능"

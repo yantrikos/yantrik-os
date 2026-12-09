@@ -88,7 +88,12 @@ fn host_name(h: &str) -> &str {
 /// Parsed, not matched by prefix: `10.example.com` is somebody else's host. This decides whether
 /// a key may cross plain http (provider_handoff), so it says "local" only when that is certain.
 pub fn is_local(url_or_host: &str) -> bool {
-    let h = host(url_or_host).to_ascii_lowercase();
+    // Read the way an address is drawn (`place::address_of`): an `@` or `\` that hides where it
+    // goes (`http://evil.example\@192.168.1.5/v1`) is not local, it is not an address at all.
+    let h = shown_host(url_or_host).to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
     let name = host_name(&h);
     match name.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
@@ -100,7 +105,7 @@ pub fn is_local(url_or_host: &str) -> bool {
 /// Whether an address is this machine itself: loopback or `localhost`, not merely the local
 /// network. What the composer's "on this machine" rests on.
 pub fn is_loopback(url_or_host: &str) -> bool {
-    let h = host(url_or_host).to_ascii_lowercase();
+    let h = shown_host(url_or_host).to_ascii_lowercase();
     let name = host_name(&h);
     match name.parse::<std::net::IpAddr>() {
         Ok(ip) => ip.is_loopback(),

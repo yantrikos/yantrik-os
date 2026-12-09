@@ -61,7 +61,7 @@ impl Upstream for RefusesBoth {
             serde_json::from_str(TEMPERATURE_DEPRECATED).unwrap()
         };
         self.sent.lock().unwrap().push(v);
-        Ok(Reply { status: 400, content_type: "application/json".into(), body: Box::new(Cursor::new(text.to_string().into_bytes())) })
+        Ok(Reply { status: 400, content_type: "application/json".into(), retry_after: None, body: Box::new(Cursor::new(text.to_string().into_bytes())) })
     }
 }
 
@@ -88,7 +88,7 @@ fn what_changed_during_the_first_send_stops_the_retry() {
                 upstream: upstream.clone(),
                 log: Arc::new(CallLog::in_memory()),
                 template_refused: Default::default(),
-                params_refused: Default::default(),
+                params_refused: Default::default(), health: Default::default(), holds: Default::default(),
             };
             let ask = json!({"model": model, "effort": "easy", "temperature": 0.2, "messages": [{"role": "user", "content": "hi"}]});
             let (status, body) = answer(&g, &request("POST", "/v1/chat/completions", Some(&pi), ask));

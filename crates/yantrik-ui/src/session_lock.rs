@@ -36,6 +36,26 @@ static WANTED: AtomicBool = AtomicBool::new(false);
 /// not taken as a compositor without the protocol.
 static LOCKED_ONCE: AtomicBool = AtomicBool::new(false);
 
+/// Whether the shell's own lock screen is up: set when the person locks, cleared when the
+/// screen unlocks. Not [`WANTED`]: that is about the lock client, and is cleared when a
+/// compositor turns out to have no session lock, while the shell's own screen is still the lock.
+static SCREEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the shell's lock screen is up now, on a compositor with the session lock or without.
+pub fn is_locked() -> bool {
+    SCREEN_UP.load(Ordering::SeqCst)
+}
+
+/// The person locked the screen: the shell's lock screen is up.
+pub fn screen_up() {
+    SCREEN_UP.store(true, Ordering::SeqCst);
+}
+
+/// The screen unlocked: the shell's lock screen is gone.
+pub fn screen_down() {
+    SCREEN_UP.store(false, Ordering::SeqCst);
+}
+
 /// The person is back in; stop starting lock clients.
 pub fn released() {
     WANTED.store(false, Ordering::SeqCst);
@@ -96,7 +116,7 @@ pub fn take_over_orphans(ui: &App) {
 /// At startup: an installed machine whose account has a password starts locked (#415), unless
 /// the person typed that password at the pre-boot screen in this boot (boot_unlock.rs).
 ///
-/// The session logs in by itself at boot (agetty --autologin), so a desktop that started open made
+/// The session starts by itself at boot (yantrik-session.service), so a desktop that started open made
 /// every lock a screen saver: restart the machine, or kill the shell, and it was open. It starts
 /// behind the same session lock as every other lock, asking for the account's password, and the
 /// vault opens with that password when it is given. Not on the live image (its password is
@@ -114,7 +134,7 @@ pub fn take_over_orphans(ui: &App) {
 /// password changed since install no longer matches its enrolment, so both lock as before.
 pub fn lock_at_start(ui: &App) {
     // A developer's start screen, in a debug build only. In a shipped one the file that names it
-    // (~/.config/labwc/environment) is the user's, so a mind could write "start on the desktop".
+    // (the session environment) could once be written by a mind, which could say "start on the desktop".
     if cfg!(debug_assertions) && std::env::var_os("YANTRIK_START_SCREEN").is_some() {
         return;
     }
@@ -213,6 +233,9 @@ pub fn engage(
     on_unlock: impl Fn(&App, &str, crate::lock::Secret) + Send + Clone + 'static,
 ) {
     WANTED.store(true, Ordering::SeqCst);
+    // Nothing is read while locked, and nothing that was read is kept across a lock: the text
+    // reader goes, and what it remembers of the screen with it.
+    crate::capture::reader::forget();
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -411,6 +434,19 @@ mod tests {
         // Nothing up and no picture: no flags for them, so the lock draws neither.
         let bare = Look { name: "Pranab".into(), ..Look::default() };
         assert_eq!(bare.args(), ["--name", "Pranab", "--notifications", "0"]);
+    }
+
+    /// The shell's own lock screen is the lock on a compositor with no session lock too: the
+    /// client giving up (`released`) does not open it.
+    #[test]
+    fn the_shells_lock_screen_stays_locked_when_no_lock_client_is_wanted() {
+        screen_up();
+        assert!(is_locked());
+        WANTED.store(true, Ordering::SeqCst);
+        released();
+        assert!(is_locked(), "the compositor had no session lock; the shell's screen is still the lock");
+        screen_down();
+        assert!(!is_locked());
     }
 
     #[test]

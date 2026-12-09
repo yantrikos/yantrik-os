@@ -33,6 +33,8 @@ pub use yantrik_ipc_transport::server::{RpcServer, ServiceHandler};
 /// order and the same words as an app window's dispatch; it is here for a service that needs to
 /// read the same files or spend a grant the same way.
 pub use yantrik_ipc_transport::gate;
+/// The record the shell writes before a call runs unasked (#1353); a test installs its own writer.
+pub use yantrik_ipc_transport::unasked;
 /// An agent's reach: what a role from the agent catalog may touch. A [`Surface`] holds every
 /// call that carries an agent token to it, before any grant is spent and before the handler, as
 /// an app window's dispatch does; it is here for a service that needs to read it itself.
@@ -76,6 +78,10 @@ pub mod credentials;
 /// The last value of something slow to learn, so `describe` answers from it and says how old it
 /// is instead of learning it again inside the caller's wait.
 pub mod recent;
+
+/// A bounded ring a reader follows with a cursor and can wait on: what a "what changed since"
+/// method is built from.
+pub mod ring;
 
 /// A service's raw method that changes something answers only the desktop's own programs (#161):
 /// the check `yantrik_ipc_transport::owner::desktop_programs_only` makes, as the refusal a

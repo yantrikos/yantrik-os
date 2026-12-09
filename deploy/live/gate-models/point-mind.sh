@@ -42,8 +42,11 @@ rule = {\"host\": \"$GATE_HOST\", \"ports\": [$GATE_PORT], \"http\": True, \"lan
         \"why\": \"the live gate, the only way this instance reaches its models\"}
 s = socket.socket(socket.AF_UNIX)
 s.connect(\"/run/yantrik-egress/control\")
-s.sendall((json.dumps({\"op\": \"allow\", \"rule\": rule}) + chr(10)).encode())
-s.shutdown(socket.SHUT_WR)
+try:
+    s.sendall((json.dumps({\"op\": \"allow\", \"rule\": rule}) + chr(10)).encode())
+    s.shutdown(socket.SHUT_WR)
+except OSError:
+    pass  # answered and closed first (#1462): its answer is still there to read
 answer = json.loads(s.recv(4096).decode())
 print(\"egress: the gate allowed\" if answer.get(\"ok\") else \"egress refused the rule: %s\" % answer.get(\"error\"))
 raise SystemExit(0 if answer.get(\"ok\") else 1)

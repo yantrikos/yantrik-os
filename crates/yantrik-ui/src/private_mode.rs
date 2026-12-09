@@ -2,7 +2,7 @@
 //!
 //! While it is on, no mind is listening — the Mind, the agents, the built-in companion — and what
 //! the person does is not recorded. The rule agents meet at the door and in every surface's
-//! dispatch lives in the transport (`yantrik_ipc_transport::privacy`), read from `privacy.json` on
+//! dispatch lives in the transport (`yantrik_ipc_transport::privacy`), read from `private-mode/privacy.json` on
 //! every call. This module is the switch, and everything the shell itself does about it
 //! ([`enforce`]):
 //!
@@ -50,6 +50,11 @@ pub fn is_on() -> bool {
 /// watcher or the harness socket start, so none of them begins while private thinking it is not.
 /// A file that cannot be understood reads as on.
 pub fn load() -> bool {
+    // The file moved into a directory of its own (#1415): bring an old one across, and make sure
+    // the directory exists, before anything reads or a sandboxed service is granted it.
+    if let Err(e) = privacy::migrate_legacy(now()) {
+        tracing::error!(error = %e, "Private mode's file could not be moved to its directory");
+    }
     let on = privacy::is_private();
     ON.store(on, Ordering::SeqCst);
     on
@@ -77,17 +82,29 @@ pub fn enforce(on: bool, bridge: &Arc<CompanionBridge>) {
     // The door itself first: while private the mind account enters no socket in it, whatever
     // build the app serving there runs (an app opened before an update runs the old code).
     set_door(on);
+    if on {
+        // A "Prepare for me" job running or paused stops now; it does not resume into Private mode.
+        crate::prepare_work::request_stop_if_running();
+    }
     bridge.set_private(on);
     bridge.event_bus().set_recording(!on);
     if let Some(host) = crate::wire::harness::host() {
         host.pause(on.then(|| PAUSED.to_string()));
     }
+    // The text reader remembers what the lines it has read said. It goes, and that with it:
+    // when Private mode goes on, so nothing read before is held through it, and when it goes
+    // off, so the Minds that come back find an empty memory, not what the person read alone.
+    crate::capture::reader::forget();
     if on {
         // What was waiting for an answer from the person on an agent's behalf is withdrawn: an
         // Allow pressed during Private mode would be an agent acting in it.
         for card in crate::approvals::pending() {
             let _ = crate::approvals::deny(&card.id);
         }
+        // The conversation's "allow commands" answer (#1521) does not outlast the switch.
+        crate::conversation_allow::clear();
+        // A chat turn still open is settled: nothing reads as at work in the bar or the workroom.
+        crate::wire::agents_working::settle_for_private();
         // The agents' commands, which run as the person, stop.
         crate::control_agent_terminal::shutdown();
     }
@@ -115,6 +132,8 @@ pub fn enforce(on: bool, bridge: &Arc<CompanionBridge>) {
 /// every few seconds the file is compared with the switch and, if they differ, put back — and the
 /// person is told something changed it.
 pub fn watch() {
+    // Said once per failure streak; cleared when the file is put back.
+    static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(2), || {
         let on = is_on();
@@ -127,17 +146,37 @@ pub fn watch() {
         if privacy::is_private() == on {
             return;
         }
-        tracing::error!(on, "privacy.json was changed by something other than the shell; putting it back");
+        tracing::error!(on, "private-mode/privacy.json was changed by something other than the shell; putting it back");
         match privacy::publish(on, now()) {
-            Ok(()) => crate::wire::notifications::private_mode_notice(
-                "Something changed Private mode",
-                if on {
-                    "A program tried to turn Private mode off without you. It is still on, and has been put back."
-                } else {
-                    "A program changed Private mode's file without you. It has been put back as you left it."
-                },
-            ),
-            Err(e) => tracing::error!(error = %e, "Private mode's file could not be put back"),
+            Ok(()) => {
+                FAILED.store(false, std::sync::atomic::Ordering::SeqCst);
+                crate::wire::notifications::private_mode_notice(
+                    "Something changed Private mode",
+                    if on {
+                        "A program tried to turn Private mode off without you. It is still on, and has been put back."
+                    } else {
+                        "A program changed Private mode's file without you. It has been put back as you left it."
+                    },
+                );
+            }
+            Err(e) => {
+                // A switch that cannot be put back is never silent, but the notice is said once
+                // per failure streak; the error log is every tick.
+                tracing::error!(error = %e, "Private mode's file could not be put back");
+                if !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let body = if yantrik_ipc_transport::privacy::is_private() {
+                        "Something changed Private mode's file and the shell could not restore it. \
+                         Programs are being kept out while it is unreadable, but Private mode needs \
+                         your attention: check ~/.config/yantrik/private-mode."
+                    } else {
+                        "Agents may be able to see this desktop. Check ~/.config/yantrik/private-mode."
+                    };
+                    crate::wire::notifications::private_mode_notice(
+                        "Private mode's file could not be put back",
+                        body,
+                    );
+                }
+            }
         }
     });
     std::mem::forget(timer);

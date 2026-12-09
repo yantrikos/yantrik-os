@@ -65,6 +65,13 @@ pub struct AddAsk {
     pub duration_min: Option<i32>,
     pub all_day: bool,
     pub reminder_minutes: Option<u32>,
+    /// The last day, when the event runs past its first (`YYYY-MM-DD`; for an all-day event, the last day it covers).
+    pub end_date: Option<String>,
+    /// When a timed event ends, `HH:MM`; on `date` unless `end_date` says another day.
+    pub end_time: Option<String>,
+    pub location: Option<String>,
+    /// Email addresses of the people invited.
+    pub attendees: Vec<String>,
     pub caller: Caller,
 }
 
@@ -94,7 +101,19 @@ impl AddAsk {
                 .into());
         }
         let notes = args["notes"].as_str().unwrap_or_default().to_string();
-        Ok(AddAsk { title, date, time, notes, duration_min, all_day, reminder_minutes, caller })
+        let (end_date, end_time) = (given(args, "end_date"), given(args, "end_time"));
+        if let Some(end) = &end_date {
+            looks_like_a_date(end).map_err(|_| format!("`end_date` should look like 2026-09-06, not `{end}`"))?;
+        }
+        if all_day && end_time.is_some() {
+            return Err("an all-day event has no end time; drop `end_time` or drop `all_day`".into());
+        }
+        if duration_min.is_some() && (end_date.is_some() || end_time.is_some()) {
+            return Err("give the end (`end_date`, `end_time`) or `duration_min`, not both".into());
+        }
+        let location = given(args, "location");
+        let attendees = given(args, "attendees").map(|t| t.split([',', ';']).map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect()).unwrap_or_default();
+        Ok(AddAsk { title, date, time, notes, duration_min, all_day, reminder_minutes, end_date, end_time, location, attendees, caller })
     }
 }
 

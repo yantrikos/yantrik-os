@@ -36,7 +36,7 @@ pub use yantrik_ipc_transport::SyncRpcClient;
 
 // Moved to frameworks/yantrik-app and frameworks/yantrik-foundation (design/app-framework-2026-10-21.md,
 // step 1), re-exported here unchanged so no app changes until its own framework pass.
-pub use yantrik_app::{chrome, companion, control, event_loop, instance, present, run_until_closed, theme, window_chrome};
+pub use yantrik_app::{chrome, companion, control, event_loop, grant_id, instance, present, run_until_closed, theme, window_chrome};
 pub use yantrik_foundation::{place, problems};
 
 /// Notifications moved to their own crate (the app framework's step 5); the name stays.

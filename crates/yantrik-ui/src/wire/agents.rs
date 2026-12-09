@@ -134,6 +134,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         mind: None,
     }));
     let g = ui.global::<AgentsState>();
+    crate::prepare_work::wire(ui); // Pause / Resume / Stop of "Preparing: …" (#1416)
     g.set_items(ModelRc::from(state.borrow().main.items.clone()));
 
     let weak = ui.as_weak();
@@ -583,6 +584,7 @@ fn pick_mind(g: &AgentsState, mind: &str) {
 /// Redraw the screen: the workroom, and the opened run's session and details.
 fn refresh(ui: &App, state: &Shared, force: bool) {
     let g = ui.global::<AgentsState>();
+    crate::prepare_work::paint(ui);
     let seen = Seen::now();
     // Read before the store's lock is taken: the terminal has its own.
     let jobs = waiting_input_jobs();
@@ -1264,7 +1266,7 @@ fn items_of_turns(
                     });
                 }
                 Item::Note(note) => {
-                    out.push(AgentItemData { kind: "note".into(), key: key.into(), text: note.as_str().into(), ..Default::default() })
+                    out.push(AgentItemData { kind: "note".into(), key: key.into(), text: crate::briefing::as_shown(note, open).into(), ..Default::default() })
                 }
                 Item::Card(card) => {
                     let revealed = expanded.contains(&reveal_key(&key));
@@ -2305,6 +2307,7 @@ mod tests {
             explained: String::new(),
             warning: String::new(),
             said: String::new(),
+            open_ended: false,
             caller_says: String::new(),
             can_session: true,
             wording: Default::default(),
@@ -2429,11 +2432,9 @@ mod tests {
     #[test]
     fn the_session_row_says_its_rule_covers_every_mind() {
         let lens = read("../yantrik-ui-slint/ui/components/intent_lens.slint");
-        let row = lens.split("if root.data.can-session :").nth(1).expect("the session row is drawn");
-        assert!(
-            row.lines().take(45).any(|l| l.contains("covers every mind and caller, until restart or the mode is lowered")),
-            "the session row says whose sessions the rule covers, and until when, inside the row that mints it"
-        );
+        assert!(lens.contains("if root.data.can-session && !root.data.open-ended : SessionAllowRow"), "the session row is drawn");
+        let row = read("../yantrik-ui-slint/ui/components/session_allow_row.slint");
+        assert!(row.contains("covers every mind and caller, until restart or the mode is lowered to ask or plan"), "the row says whose sessions it covers, and until when");
     }
 
     /// A question to the person is never put in a notification, so the notification history —

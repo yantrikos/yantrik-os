@@ -25,6 +25,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 # `activate`: the window manager giving the window the keyboard, as the runner hears it.

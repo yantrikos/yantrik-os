@@ -45,7 +45,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             move |_args| {
                 Ok(match callers_conversation()? {
                     Caller::Lens(harness) => answer(&harness, &taint_scope::current(&harness)),
-                    Caller::Own(why) => not_followed(why),
+                    Caller::Own(why) => crate::conversation_allow::own_answer(why, None),
                 })
             },
         )
@@ -62,7 +62,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                         let read = args["read"].as_str().unwrap_or_default();
                         answer(&harness, &taint_scope::mark(&harness, read))
                     }
-                    Caller::Own(why) => not_followed(why),
+                    Caller::Own(why) => crate::conversation_allow::own_answer(why, args["read"].as_str()),
                 })
             },
         )
@@ -75,11 +75,8 @@ fn answer(harness: &str, scope: &Scope) -> serde_json::Value {
         "scope": scope.id,
         "begun": scope.begun.as_str(),
         "read": scope.read,
+        "conversation_allowed": crate::conversation_allow::caller_allowed(),
     })
-}
-
-fn not_followed(why: &str) -> serde_json::Value {
-    serde_json::json!({ "follows": false, "said": why })
 }
 
 /// Which conversation a caller's private reads count against.
@@ -103,7 +100,7 @@ const A_SHARED_BRIDGE: &str = "This bridge carries no agent token, so the deskto
 pub(crate) fn caller_has_read_private() -> bool {
     match callers_conversation() {
         Ok(Caller::Lens(harness)) => !taint_scope::current(&harness).read.is_empty(),
-        _ => false,
+        _ => crate::conversation_allow::caller_turn_has_read_private(),
     }
 }
 
