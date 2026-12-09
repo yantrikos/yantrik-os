@@ -19,12 +19,16 @@
 //! it is given off the machine is a `send`: `email.search` hands its query to the mail server (see
 //! `apps/email/src/intents.rs` for the decision and why).
 //!
-//! # Tables that have not declared yet
+//! # The ratchet: apps still under the old rule
 //!
-//! The rule is applied per app table, and a table that publishes no kind on ANY of its actions has
-//! not been moved over yet: it keeps being decided by its grade alone ([`table_kind`] answers
-//! `None`). The moment one action in a table declares a kind, every action in it that does not is
-//! a `change`. Notes, Email and Calendar have declared; a test per table holds that none is missing.
+//! Flipping every app at once would put a card in front of nearly everything, so the apps whose tables have
+//! not declared kinds yet are listed, once, in [`NOT_YET_DECLARED`]: they keep being decided by their grade
+//! alone ([`table_kind`] answers `None`). The shell publishes the list (`mind_mode.kinds_not_declared`) and the
+//! bridge reads it; neither keeps its own. For **every app not on it**, an action with no kind, or a word this OS
+//! does not define, is a `change`, and so is an app nobody has heard of. The list only ever shrinks: a test
+//! (`the_list_only_shrinks`) fails when an app on it declares a kind (it comes off the list, with a `kinds.rs`
+//! table test) and when an app off it has no such test, so an app cannot join it without the test changing in
+//! review. Follow-up: declare the apps still on it.
 
 use serde_json::Value;
 
@@ -67,16 +71,29 @@ impl ActionKind {
     }
 }
 
-/// The kind of `action` as an app's `describe` actions publish it, or `None` when the table has not
-/// declared kinds yet (no action in it carries one). Inside a declared table an action with no kind, or a
-/// word this OS does not define, is a `change`: fail closed.
-pub fn table_kind(actions: &[Value], action: &str) -> Option<ActionKind> {
-    if !actions.iter().any(|a| a.get("kind").is_some()) {
+/// The surfaces whose tables have not declared kinds yet, by the id they publish (`describe`'s `app`). Notes, Email
+/// and Calendar have declared and are not here; the other apps of the framework are, with the shell and the
+/// surfaces that are not Rust apps. Only ever shrinks (see the module).
+pub const NOT_YET_DECLARED: &[&str] = &[
+    "arcade", "blender", "browser", "containers", "documents", "download-manager", "editor", "image-viewer",
+    "mind-desk", "music", "network", "notifications", "presentation", "shell", "snippets", "spreadsheet",
+    "studio", "system-monitor", "terminal", "weather",
+];
+
+/// The kind of `action` of surface `app`, as its `describe` actions publish it: `None` for a surface on
+/// [`NOT_YET_DECLARED`] (left to its grade) and for an action the table does not have. For every other
+/// surface an action with no kind, or a word this OS does not define, is a `change`: fail closed.
+pub fn table_kind(app: &str, actions: &[Value], action: &str) -> Option<ActionKind> {
+    if NOT_YET_DECLARED.contains(&app) {
         return None;
     }
     let entry = actions.iter().find(|a| a["name"].as_str() == Some(action))?;
     Some(entry["kind"].as_str().and_then(ActionKind::parse).unwrap_or(ActionKind::Change))
 }
+
+#[cfg(test)]
+#[path = "action_kind_ratchet_tests.rs"]
+mod ratchet;
 
 #[cfg(test)]
 mod tests {
@@ -102,12 +119,13 @@ mod tests {
     }
 
     #[test]
-    fn no_kind_in_a_declared_table_is_a_change_and_an_undeclared_table_is_left_to_its_grade() {
-        let declared = [json!({"name": "a", "kind": "read"}), json!({"name": "b"}), json!({"name": "c", "kind": "tidy"})];
-        assert_eq!(table_kind(&declared, "a"), Some(ActionKind::Read));
-        assert_eq!(table_kind(&declared, "b"), Some(ActionKind::Change));
-        assert_eq!(table_kind(&declared, "c"), Some(ActionKind::Change));
-        assert_eq!(table_kind(&declared, "missing"), None);
-        assert_eq!(table_kind(&[json!({"name": "b"})], "b"), None);
+    fn no_kind_is_a_change_except_for_an_app_still_on_the_list() {
+        let table = [json!({"name": "a", "kind": "read"}), json!({"name": "b"}), json!({"name": "c", "kind": "tidy"})];
+        assert_eq!(table_kind("notes", &table, "a"), Some(ActionKind::Read));
+        assert_eq!(table_kind("notes", &table, "b"), Some(ActionKind::Change));
+        assert_eq!(table_kind("notes", &table, "c"), Some(ActionKind::Change));
+        assert_eq!(table_kind("notes", &table, "missing"), None);
+        assert_eq!(table_kind("an-app-nobody-listed", &[json!({"name": "b"})], "b"), Some(ActionKind::Change), "fail closed");
+        assert_eq!(table_kind("weather", &table, "b"), None, "on the list: left to its grade");
     }
 }

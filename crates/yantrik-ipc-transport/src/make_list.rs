@@ -80,12 +80,12 @@ pub fn backed_by(app: &str, action: &str, published: &[String]) -> bool {
     MAKES.iter().any(|m| m.app == app && m.action == action && published.iter().any(|p| p == m.take_back))
 }
 
-/// What `describe` publishes beside an action, as the shell reads it for a card: the app's `take_backs` names, and, when
-/// the action's table has declared kinds (#1576), one `kind:<word>` entry for the action. One read of one reply, so the
+/// What `describe` publishes beside an action, as the shell reads it for a card: the app's `take_backs` names, and, unless
+/// the app is still on `NOT_YET_DECLARED` (#1576), one `kind:<word>` entry for the action (`change` when it declares none). One read of one reply, so the
 /// take-back and the kind cannot come from two revisions of the app.
-pub fn published_facts(reply: &serde_json::Value, action: &str) -> Vec<String> {
+pub fn published_facts(app: &str, reply: &serde_json::Value, action: &str) -> Vec<String> {
     let mut facts: Vec<String> = reply["take_backs"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
-    let kind = reply["actions"].as_array().and_then(|list| yantrik_ipc_contracts::action_kind::table_kind(list, action));
+    let kind = reply["actions"].as_array().and_then(|list| yantrik_ipc_contracts::action_kind::table_kind(app, list, action));
     facts.extend(kind.map(|k| format!("kind:{}", k.as_str())));
     facts
 }
@@ -200,10 +200,13 @@ mod tests {
             assert!(asks_by_kind(Some(k), "notes", "append", true));
         }
         let reply = serde_json::json!({ "take_backs": ["take_back_note"], "actions": [{ "name": "new_note", "kind": "make" }, { "name": "append" }] });
-        assert_eq!(kind_in(&published_facts(&reply, "new_note")), Some(Make));
-        assert_eq!(kind_in(&published_facts(&reply, "append")), Some(Change));
-        assert!(backed_by("notes", "new_note", &published_facts(&reply, "new_note")));
-        assert_eq!(kind_in(&published_facts(&serde_json::json!({ "actions": [{ "name": "append" }] }), "append")), None);
+        assert_eq!(kind_in(&published_facts("notes", &reply, "new_note")), Some(Make));
+        assert_eq!(kind_in(&published_facts("notes", &reply, "append")), Some(Change));
+        assert!(backed_by("notes", "new_note", &published_facts("notes", &reply, "new_note")));
+        let bare = serde_json::json!({ "actions": [{ "name": "append" }] });
+        assert_eq!(kind_in(&published_facts("notes", &bare, "append")), Some(Change), "no kind in a declared app is a change");
+        assert_eq!(kind_in(&published_facts("an-app-nobody-listed", &bare, "append")), Some(Change), "so is an unknown app");
+        assert_eq!(kind_in(&published_facts("weather", &bare, "append")), None, "an app still on the list is left to its grade");
     }
 
     #[test]

@@ -2930,7 +2930,7 @@ def guard_act(args):
     _CALL.allowed = False
     private = carries_private(app, action, runs_anything, args, purpose)
     unbacked = unbacked_make(state, app, action, getattr(_LOCAL, "take_backs", ())); runs_anything = runs_anything or unbacked
-    kind_asks = by_kind(getattr(_LOCAL, "kinds", None), surface_name(app), action, MAKES_IF_UNREAD, unbacked)  # the declared kind (#1576)
+    kind_asks = by_kind(getattr(_LOCAL, "kinds", None), surface_name(app), action, MAKES_IF_UNREAD, unbacked, state)  # the declared kind (#1576)
     conv_ok = bool(private) and mode == "bypass" and _CALL.allowed and not sink_address(app, action, args, purpose)[0]
     # Declared by the action itself: asked in every mode but full bypass, as a tainted sink is.
     declared = always_asks(purpose) or (not private and always_asked(surface_name(app), action) and taint_refusal(*outbound_of({"name": "os_act"}, args)) is None)

@@ -43,7 +43,7 @@ def run(mode, app, action, published, state, kind, grade, rules=()):
 
     def detail(app_, action_):
         mcp._LOCAL.take_backs = set(published)
-        mcp._LOCAL.kinds = None if kind is None else {action: kind}
+        mcp._LOCAL.kinds = None if kind in (None, "absent") else {action: kind}
         return grade, PURPOSE
 
     saved = {k: getattr(mcp, k) for k in ("shell_state", "mind_mode", "machine_ceiling", "standing_rules",
@@ -65,7 +65,7 @@ def run(mode, app, action, published, state, kind, grade, rules=()):
 
 
 
-STATE = {"mind_mode": {"make_list": MAKES}}
+STATE = {"mind_mode": {"make_list": MAKES, "kinds_not_declared": ["weather"]}}
 for v in VECTORS["vectors"]:
     backs = [m["take_back"] for m in MAKES if (m["app"], m["action"]) == (v["app"], v["action"])] if v["take_back"] else []
     refusal, cards = run(v["mode"], v["app"], v["action"], backs, STATE, v["kind"], v["grade"])
@@ -78,8 +78,13 @@ check("a change asks", len(cards) == 1, (refusal, cards))
 mcp_kinds = mcp.facts("take_backs: take_back_note\nkinds: new_note=make, append=change\n")
 check("facts reads both lines", mcp_kinds == ({"take_back_note"}, {"new_note": "make", "append": "change"}), mcp_kinds)
 check("an absent kinds line is None", mcp.facts("take_backs: \n")[1] is None)
-check("an action missing from a declared table is a change", mcp.by_kind({"a": "read"}, "notes", "b", (), False))
-check("an unknown word asks", mcp.by_kind({"a": "tidy"}, "notes", "a", (), False))
+check("an action missing from a declared table is a change", mcp.by_kind({"a": "read"}, "notes", "b", (), False, STATE))
+check("an unknown word asks", mcp.by_kind({"a": "tidy"}, "notes", "a", (), False, STATE))
+check("an app that is not on the list and publishes no kind asks", mcp.by_kind(None, "notes", "a", (), False, STATE))
+check("an app nobody listed asks", mcp.by_kind(None, "new-app", "a", (), False, STATE))
+check("an app on the list is left to its grade", not mcp.by_kind(None, "weather", "a", (), False, STATE))
+check("a list that could not be read exempts nothing", mcp.by_kind(None, "weather", "a", (), False, None))
+check("a list that is not a list exempts nothing", mcp.by_kind(None, "weather", "a", (), False, {"mind_mode": {"kinds_not_declared": "weather"}}))
 
 if FAILED:
     print("\n%d failed" % len(FAILED))

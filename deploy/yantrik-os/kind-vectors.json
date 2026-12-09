@@ -1,8 +1,8 @@
 {
   "_": [
     "What Ask me first does by the kind an action declares (#1576): read by BOTH deciders, `Modes::decide` (a Rust test in",
-    "crates/yantrik-ui/src/mind_mode_make_tests.rs) and the bridge's `guard_act` (yos-mcp-selftest-makes.py).",
-    "kind null is a table that declares none (left to its grade); a kind in a declared table is never null (no kind there means change).",
+    "crates/yantrik-ui/src/mind_mode_make_tests.rs) and the bridge's `guard_act` (yos-mcp-selftest-kinds.py).",
+    "kind null: the app is on `NOT_YET_DECLARED` (left to its grade). kind \"absent\": an app that has declared, and this action does not: a change.",
     "Grade, take_back and expect are as in make-vectors.json; a make is exempt only on the list (make-vectors.json `make_list`) with its take-back."
   ],
   "vectors": [
@@ -41,10 +41,15 @@
     {"id": "kind/auto/calendar.delete_own_event/kind=delete/take_back=false", "mode": "auto", "app": "calendar", "action": "delete_own_event", "grade": "standard", "kind": "delete", "take_back": false, "expect": "run"},
     {"id": "kind/bypass/calendar.delete_own_event/kind=delete/take_back=false", "mode": "bypass", "app": "calendar", "action": "delete_own_event", "grade": "standard", "kind": "delete", "take_back": false, "expect": "run"},
     {"id": "kind/bypass_all/calendar.delete_own_event/kind=delete/take_back=false", "mode": "bypass_all", "app": "calendar", "action": "delete_own_event", "grade": "standard", "kind": "delete", "take_back": false, "expect": "run"},
-    {"id": "kind/plan/notes.append/kind=undeclared/take_back=false", "mode": "plan", "app": "notes", "action": "append", "grade": "standard", "kind": null, "take_back": false, "expect": "refuse"},
-    {"id": "kind/ask/notes.append/kind=undeclared/take_back=false", "mode": "ask", "app": "notes", "action": "append", "grade": "standard", "kind": null, "take_back": false, "expect": "run"},
-    {"id": "kind/auto/notes.append/kind=undeclared/take_back=false", "mode": "auto", "app": "notes", "action": "append", "grade": "standard", "kind": null, "take_back": false, "expect": "run"},
-    {"id": "kind/bypass/notes.append/kind=undeclared/take_back=false", "mode": "bypass", "app": "notes", "action": "append", "grade": "standard", "kind": null, "take_back": false, "expect": "run"},
-    {"id": "kind/bypass_all/notes.append/kind=undeclared/take_back=false", "mode": "bypass_all", "app": "notes", "action": "append", "grade": "standard", "kind": null, "take_back": false, "expect": "run"}
+    {"id": "kind/plan/notes.append/kind=absent/take_back=false", "mode": "plan", "app": "notes", "action": "append", "grade": "standard", "kind": "absent", "take_back": false, "expect": "refuse"},
+    {"id": "kind/ask/notes.append/kind=absent/take_back=false", "mode": "ask", "app": "notes", "action": "append", "grade": "standard", "kind": "absent", "take_back": false, "expect": "ask"},
+    {"id": "kind/auto/notes.append/kind=absent/take_back=false", "mode": "auto", "app": "notes", "action": "append", "grade": "standard", "kind": "absent", "take_back": false, "expect": "run"},
+    {"id": "kind/bypass/notes.append/kind=absent/take_back=false", "mode": "bypass", "app": "notes", "action": "append", "grade": "standard", "kind": "absent", "take_back": false, "expect": "run"},
+    {"id": "kind/bypass_all/notes.append/kind=absent/take_back=false", "mode": "bypass_all", "app": "notes", "action": "append", "grade": "standard", "kind": "absent", "take_back": false, "expect": "run"},
+    {"id": "kind/plan/weather.refresh/kind=on-the-list/take_back=false", "mode": "plan", "app": "weather", "action": "refresh", "grade": "standard", "kind": null, "take_back": false, "expect": "refuse"},
+    {"id": "kind/ask/weather.refresh/kind=on-the-list/take_back=false", "mode": "ask", "app": "weather", "action": "refresh", "grade": "standard", "kind": null, "take_back": false, "expect": "run"},
+    {"id": "kind/auto/weather.refresh/kind=on-the-list/take_back=false", "mode": "auto", "app": "weather", "action": "refresh", "grade": "standard", "kind": null, "take_back": false, "expect": "run"},
+    {"id": "kind/bypass/weather.refresh/kind=on-the-list/take_back=false", "mode": "bypass", "app": "weather", "action": "refresh", "grade": "standard", "kind": null, "take_back": false, "expect": "run"},
+    {"id": "kind/bypass_all/weather.refresh/kind=on-the-list/take_back=false", "mode": "bypass_all", "app": "weather", "action": "refresh", "grade": "standard", "kind": null, "take_back": false, "expect": "run"}
   ]
 }

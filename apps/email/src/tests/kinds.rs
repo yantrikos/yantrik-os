@@ -26,7 +26,7 @@ fn the_kinds_are_published_in_describe_and_a_kind_less_action_would_count_as_a_c
     let none = yantrik_app::control::Action::new("x", "A made-up action with no kind at all");
     assert!(none.schema().get("kind").is_none());
     let published = vec![none.schema()];
-    assert_eq!(yantrik_ipc_contracts::action_kind::table_kind(&published, "x"), None, "alone, an undeclared table is left to its grade");
+    assert_eq!(yantrik_ipc_contracts::action_kind::table_kind("email", &published, "x"), Some(ActionKind::Change), "no kind is a change");
     let mixed = vec![none.schema(), yantrik_app::control::Action::new("y", "Another made-up action").kind(ActionKind::Read).schema()];
-    assert_eq!(yantrik_ipc_contracts::action_kind::table_kind(&mixed, "x"), Some(ActionKind::Change));
+    assert_eq!(yantrik_ipc_contracts::action_kind::table_kind("email", &mixed, "x"), Some(ActionKind::Change));
 }

@@ -918,7 +918,7 @@ fn published_detail_full_in(
     // pays for a question its app cannot answer.
     let explained = if published.2 { explained_or_unsaid(explained_in(&address, action, args)) } else { String::new() };
     // Which of the shell's take-backs the app has (#1554) and the kind it declares for the action (#1576), one read.
-    let take_backs = yantrik_ipc_transport::make_list::published_facts(&reply, action);
+    let take_backs = yantrik_ipc_transport::make_list::published_facts(&surface, &reply, action);
     Ok(((published.0, published.1, naming_in(&reply), explained), params, take_backs))
 }
 

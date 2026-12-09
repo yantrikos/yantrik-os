@@ -1547,7 +1547,7 @@ pub fn snapshot() -> serde_json::Value {
         // the file it came from. They answer only in auto and either bypass, never for anything
         // `dangerous` or that cannot be undone; `suspended` is the person's ✕, until restart.
         "standing_rules": serde_json::Value::Array(standing),
-        "standing_rules_source": STANDING_RULES_PATH, "make_list": yantrik_ipc_transport::make_list::published(), // one list for the bridge too (#1554)
+        "standing_rules_source": STANDING_RULES_PATH, "make_list": yantrik_ipc_transport::make_list::published(), "kinds_not_declared": yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED, // one list for the bridge too (#1554)
     })
 }
 

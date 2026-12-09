@@ -133,10 +133,11 @@ fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
     let file: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/kind-vectors.json")).unwrap();
     let now = Instant::now();
     let vectors = file["vectors"].as_array().unwrap();
-    assert!(vectors.len() >= 40);
+    assert!(vectors.len() >= 45);
+    assert!(yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED.contains(&"weather") && crate::mind_mode::snapshot()["kinds_not_declared"].as_array().is_some_and(|l| l.len() == yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED.len()), "the shell publishes the list the vectors rely on");
     for v in vectors {
         let mode = Mode::parse(v["mode"].as_str().unwrap()).expect("a mode");
-        let kind = v["kind"].as_str().map(|k| ActionKind::parse(k).expect("a kind this OS defines"));
+        let kind = v["kind"].as_str().map(|k| if k == "absent" { ActionKind::Change } else { ActionKind::parse(k).expect("a kind this OS defines") }); // "absent": declared nothing, counts as a change
         let declared = Declared { take_back: v["take_back"].as_bool().unwrap(), kind, ..Declared::default() };
         let got = match decide(&in_mode(mode, now), v["grade"].as_str().unwrap(), v["app"].as_str().unwrap(), v["action"].as_str().unwrap(), declared, now) {
             Decision::Run { .. } => "run",
@@ -150,10 +151,10 @@ fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
 /// An undeclared kind in a declared table reaches the shell as `change` (`table_kind`), so it asks in Ask me first.
 #[test]
 fn an_action_with_no_kind_in_a_declared_table_asks_in_ask() {
-    let reply = serde_json::json!({ "actions": [{ "name": "search", "kind": "read" }, { "name": "append" }] });
+    let reply = serde_json::json!({ "actions": [{ "name": "search", "kind": "read" }, { "name": "append" }] }); // a table that declares kinds, and one action in it that does not
     let now = Instant::now();
     for (action, expect) in [("search", Decision::Run { unasked: false }), ("append", Decision::Ask)] {
-        let facts = yantrik_ipc_transport::make_list::published_facts(&reply, action);
+        let facts = yantrik_ipc_transport::make_list::published_facts("notes", &reply, action);
         let declared = Declared { take_back: false, kind: yantrik_ipc_transport::make_list::kind_in(&facts), ..Declared::default() };
         assert_eq!(decide(&in_mode(Mode::Ask, now), "standard", "notes", action, declared, now), expect, "{action}");
     }

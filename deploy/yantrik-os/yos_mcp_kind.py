@@ -6,8 +6,8 @@ and printed by `yos describe --for-act` as one line, `kinds: name=kind, ...`, af
 does in Ask me first is `make_list::asks_by_kind` in Rust, and `by_kind` here; `kind-vectors.json` holds
 the two to one answer.
 
-A table that declares no kind on any action has not moved over yet and is left to its grade (`None`). In a table that
-has, an action with no kind, or a word this OS does not define, is a `change`: the rule fails closed.
+An app on the shell's published `kinds_not_declared` list is left to its grade. For every other app an action with no
+kind, or a word this OS does not define, is a `change`: the rule fails closed.
 """
 
 import re
@@ -25,12 +25,16 @@ def facts(stdout):
     return take_backs, kinds
 
 
-def by_kind(kinds, app, action, makes, unbacked):
-    """Does Ask me first put a card up for `app.action` by its kind? `kinds` is [`facts`]'s; `makes` the listed makes
-    (`MAKES_IF_UNREAD`); `unbacked` whether a listed make's app publishes no take-back for it (`unbacked_make`)."""
-    if kinds is None:
+def by_kind(kinds, app, action, makes, unbacked, state):
+    """Does Ask me first put a card up for `app.action` by its kind? ; `makes` the listed makes
+    (`MAKES_IF_UNREAD`); `unbacked` whether a listed make's app publishes no take-back for it (`unbacked_make`); `state`
+    the shell's, whose `mind_mode.kinds_not_declared` names the apps still under the old rule (`NOT_YET_DECLARED`). An app
+    on that list is left to its grade. For any other app an action with no kind is a `change`, and so is the answer when
+    the list could not be read: nothing is assumed to be exempt."""
+    listed = ((state or {}).get("mind_mode") or {}).get("kinds_not_declared")
+    if app in (listed if isinstance(listed, list) else ()):
         return False
-    kind = kinds.get(action, "change")
+    kind = (kinds or {}).get(action, "change")
     if kind == "read":
         return False
     if kind == "make":
