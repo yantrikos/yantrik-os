@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A door's menus (#1444). This file replaces labwc's built-in menus whole, which is the point:
+  the built-in root menu offers a terminal and "Exit". Here the window menu has window actions
+  only, and the root menu has one item that does nothing a client could use. There is no Execute
+  anywhere in this folder (crates/yantrik-door/src/config_tests.rs fails if one appears).
+-->
+<openbox_menu>
+  <menu id="client-menu">
+    <item label="Minimise">
+      <action name="Iconify" />
+    </item>
+    <item label="Maximise">
+      <action name="ToggleMaximize" />
+    </item>
+    <separator />
+    <item label="Close">
+      <action name="Close" />
+    </item>
+  </menu>
+  <menu id="root-menu">
+    <item label="Reconfigure">
+      <action name="Reconfigure" />
+    </item>
+  </menu>
+</openbox_menu>

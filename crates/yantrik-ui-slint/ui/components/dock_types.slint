@@ -1,0 +1,29 @@
+// The dock's two rows of data: one button of the middle, and one window in the list over it.
+// Moved out of grounded_dock.slint (S7) unchanged; the dock re-exports both.
+
+export struct DockButton {
+    app-id: string,
+    label: string,
+    // What to draw (the launcher's own tile): the shell's glyph id, or a real icon from the theme.
+    icon-id: string,
+    has-icon: bool,
+    icon: image,
+    pinned: bool,
+    running: bool,
+    // The window in front belongs to this app.
+    focused: bool,
+    // Every window of this app is minimized: running, but put away (never `focused`).
+    minimized: bool,
+    windows: int,
+    // The title of its first window: what a click activates when there is exactly one.
+    title: string,
+}
+
+// One window of an app, for the list that opens over its button.
+export struct DockWindow {
+    app-id: string,
+    title: string,
+    // Empty where the compositor does not say; the row then shows no workspace at all.
+    workspace: string,
+    current: bool,
+}

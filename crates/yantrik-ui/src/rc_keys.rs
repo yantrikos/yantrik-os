@@ -140,6 +140,7 @@ const HANDLED_IN_THE_WINDOW: &[(&str, &str)] = &[
     ("ui/settings.slint", "ctrl+f"),
     // The terminal's own tab and find keys, read by the terminal widget.
     ("ui/terminal_workbench.slint", "ctrl+shift+t"),
+    ("ui/terminal_workbench.slint", "ctrl+shift+d"),
     ("ui/terminal_workbench.slint", "ctrl+shift+f"),
     // Cancels a recording while the voice overlay has the keyboard.
     ("ui/voice_overlay.slint", "ctrl+space"),

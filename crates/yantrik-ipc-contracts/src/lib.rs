@@ -16,10 +16,16 @@
 /// already the mail service's "no account".)
 pub const ERR_NO_MODEL: i32 = -32002;
 
+// Ends a child with the process that started it (#1540); every spawn site shares it.
+pub mod child_lifetime;
 pub mod credentials;
 pub mod email;
 pub mod calendar;
 pub mod weather;
+// Whether an IP-based location lookup may be made at all: off until the person says so.
+pub mod location_consent;
+#[cfg(unix)]
+pub mod nofollow;
 pub mod notes;
 pub mod music;
 pub mod system_monitor;

@@ -44,7 +44,7 @@ pub fn view(m: &Model) -> View {
     let on_day: Vec<Value> = events::events_on_day(events, m.year, m.month, day)
         .into_iter()
         .map(|e| {
-            json!({
+            let mut event = json!({
                 // The id the store gave it, which is what `delete_event` and `update_event` take.
                 // A caller told an event's title and time and not its id can read this calendar
                 // and cannot act on it.
@@ -56,7 +56,9 @@ pub fn view(m: &Model) -> View {
                 // Whether this caller created this event, which is whether `delete_own_event`
                 // will take it off without anybody being asked.
                 "may_delete_unasked": ownership::may_delete_unasked(e.creator.as_deref(), me.as_deref()),
-            })
+            });
+            add_notes(&mut event, &e.notes);
+            event
         })
         .collect();
 
@@ -164,12 +166,26 @@ pub fn view(m: &Model) -> View {
 /// (#201). The creator is looked up in the events in hand rather than carried through `views` —
 /// the grid arithmetic has no business knowing who made anything.
 fn block_json(block: &views::TimeEvent, events: &[CalEvent], me: Option<&str>) -> Value {
-    let creator = events.iter().find(|e| e.id == block.id).and_then(|e| e.creator.as_deref());
-    json!({
+    let held = events.iter().find(|e| e.id == block.id);
+    let creator = held.and_then(|e| e.creator.as_deref());
+    let mut out = json!({
         "id": block.id,
         "title": block.title,
         "at": format!("{:02}:{:02}", block.start_hour, block.start_min),
         "minutes": block.duration_min,
         "may_delete_unasked": ownership::may_delete_unasked(creator, me),
-    })
+    });
+    if let Some(e) = held {
+        add_notes(&mut out, &e.notes);
+    }
+    out
+}
+
+/// An event's notes, cut short, on its entry — left off when there are none, so what a caller
+/// wrote through `add_event` or `update_event` can be read back and nothing else grows (#1568).
+fn add_notes(event: &mut Value, notes: &str) {
+    let shown = events::notes_shown(notes);
+    if !shown.is_empty() {
+        event["notes"] = json!(shown);
+    }
 }

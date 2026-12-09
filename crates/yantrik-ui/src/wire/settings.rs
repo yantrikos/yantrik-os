@@ -939,12 +939,16 @@ fn wire_rest(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStore>>) {
     // left behind with the provider gone from the list.
     let ui_weak = ui.as_weak();
     let ps = providers.clone();
+    let accounts_bridge = ctx.bridge.clone();
     ui.on_delete_provider(move |id| {
         let id = id.to_string();
+        let accounts_bridge = accounts_bridge.clone();
         tracing::info!(id = %id, "Deleting provider");
         let (ui_weak, ps) = (ui_weak.clone(), ps.clone());
         std::thread::spawn(move || {
             let outcome = remove_provider(&ps, &id);
+            // The account is gone from the list the gateway reads now, not at the next restart.
+            crate::ai_accounts::shared::sharing_changed(accounts_bridge);
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 if let Err(sentence) = &outcome {
@@ -1029,11 +1033,9 @@ fn wire_rest(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStore>>) {
                 crate::wire::provider_panel::reload_primary_telling(&ui, &bridge, &chosen);
             }
             None => {
-                let url = ui.get_settings_llm_api_url().to_string();
-                let model = ui.get_settings_llm_api_model().to_string();
-                if !url.trim().is_empty() {
-                    bridge.reload_llm("api".into(), url, crate::wire::ai_status::config_key(), model);
-                }
+                // config.yaml's own address and model, never Settings' model field: choosing the
+                // provider that was just removed overwrote that with its model.
+                crate::provider_handoff::companion::put_back_on_config(&bridge);
             }
         }
         push_providers_to_ui(&ui, &store);
@@ -1200,7 +1202,7 @@ pub fn load_theme_preference() -> bool {
 // Provider Store — YAML-persisted provider list
 // ──────────────────────────────────────────────────────────────
 
-fn providers_path() -> String {
+pub(crate) fn providers_path() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
     format!("{}/.config/yantrik/providers.yaml", home)
 }
@@ -1297,9 +1299,9 @@ impl ProviderStore {
     }
 
     pub(crate) fn save_at(&mut self, path: &str) -> Result<(), String> {
+        crate::provider_live::intact(path)?; // a file with a mistake in it: say so before the vault is touched
         if self.has_unkept_keys() {
-            let vault = crate::provider_vault::current().ok_or("The credential vault is not ready yet. Try again in a moment.")?;
-            self.keep_keys(&*vault).map_err(|e| e.to_string())?;
+            self.keep_keys(&*crate::provider_vault::current().ok_or("The credential vault is not ready yet. Try again in a moment.")?).map_err(|e| e.to_string())?;
         }
         validate_file::<Self>(path).and_then(|()| {
             serde_yaml::to_string(self)

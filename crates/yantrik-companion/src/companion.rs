@@ -543,11 +543,14 @@ pub struct CompanionService {
     /// Reachability of `llm`, so a dead backend logs once per state change (#30).
     llm_offline_log: OfflineLogGate,
     pub config: CompanionConfig,
+    /// The table meeting briefs live in could not be made: none is made or read, and nothing of
+    /// theirs (the fetcher, the file walk) is started. The companion runs on.
+    pub briefs_unavailable: bool,
     pub urge_queue: UrgeQueue,
     instincts: Vec<Box<dyn Instinct>>,
 
     // Conversation state
-    conversation_history: Vec<ChatMessage>,
+    pub(crate) conversation_history: Vec<ChatMessage>,
     last_interaction_ts: f64,
     session_turn_count: usize,
     // Pending messages queue up instead of sharing one slot: a recipe's Notify step and its
@@ -581,17 +584,17 @@ pub struct CompanionService {
     // Contains ALL tool definitions. Stays identical across calls so the
     // server's KV cache can reuse it.
     // Used ONLY for non-API backends (candle, llama.cpp in-process).
-    tools_system_message: String,
+    pub(crate) tools_system_message: String,
 
     // Native tools JSON array — ALWAYS_TOOLS definitions (small, stable set).
     // Additional tools selected dynamically per query via select_tools_for_query().
-    native_core_tools: Vec<serde_json::Value>,
+    pub(crate) native_core_tools: Vec<serde_json::Value>,
 
     // Extra tool names added by Skill Store (always included in per-query selection).
-    skill_extra_tools: Vec<String>,
+    pub(crate) skill_extra_tools: Vec<String>,
 
     // Whether to use native OpenAI tool calling format (API backend with --jinja).
-    use_native_tools: bool,
+    pub(crate) use_native_tools: bool,
 
     // A System One model (Jev, Kev, ...) that picks the tool a request needs, when configured.
     judge: Option<std::sync::Arc<dyn yantrik_ml::judge::Judge>>,
@@ -601,10 +604,11 @@ pub struct CompanionService {
     // A ceiling on this turn's tools below the configured one: `Safe` while the person is
     // asking from a phone (design/channels-2026-09-29.md). Set by every message the worker
     // takes, so what runs after a remote turn keeps it until the next message.
-    turn_ceiling: Option<PermissionLevel>,
+    pub(crate) turn_ceiling: Option<PermissionLevel>,
     /// The next turn's words come from a program on the socket (`set_turn_outside`); taken, so it
     /// applies to that one turn only.
     turn_outside: bool,
+    turn_closed: bool, // the next outside turn holds no tool (`set_turn_closed`)
 
 
     // Model family for family-aware chat templates (tool format, tool results).
@@ -720,6 +724,12 @@ impl CompanionService {
 
         // World model tables (commitments, preferences, routines)
         crate::world_model::WorldModel::ensure_tables(&db.conn());
+
+        // Prepared items (meeting briefs): kept across restarts so a brief is made and
+        // announced once, and a dismissal holds.
+        let briefs_unavailable = crate::anticipation::AnticipationEngine::ensure_table(&db.conn())
+            .map_err(|e| tracing::error!(error = %e, "could not create the prepared items table; meeting briefs are off"))
+            .is_err();
 
         // Trust model tables (3-axis trust + event log)
         crate::trust_model::TrustModel::ensure_table(&db.conn());
@@ -894,6 +904,8 @@ impl CompanionService {
         // Load user interests and location from memory (before db moves)
         let user_interests = load_user_interests(&db.conn());
         let user_location = load_user_location(&db.conn());
+        // The one place besides the weather app's saved ones that a lookup with nobody there may name.
+        yantrik_companion_core::weather_places::remember_user_location(&user_location);
 
         // Seed curiosity sources from user interests and location
         yantrik_brain::curiosity::seed_default_sources(
@@ -910,6 +922,7 @@ impl CompanionService {
             llm,
             llm_offline_log: OfflineLogGate::default(),
             config,
+            briefs_unavailable,
             urge_queue,
             instincts,
             conversation_history: Vec::new(),
@@ -935,6 +948,7 @@ impl CompanionService {
             decisions,
             turn_ceiling: None,
             turn_outside: false,
+            turn_closed: false,
 
             model_family: capability_profile.family,
             task_manager: std::sync::Mutex::new(task_mgr),
@@ -1182,7 +1196,7 @@ impl CompanionService {
         self.incognito
     }
 
-    /// Hot-swap the LLM backend (used when user updates provider in settings).
+    /// Hot-swap the LLM backend (a provider change in settings).
     pub fn swap_llm(&mut self, new_llm: std::sync::Arc<dyn yantrik_ml::LLMBackend>) {
         // Re-detect capability profile from the new model
         let model_id = new_llm.model_id().to_string();
@@ -1236,13 +1250,14 @@ impl CompanionService {
         self.turn_ceiling = ceiling;
     }
 
-    /// The next turn's words come from a program on the companion's socket, not from the person:
-    /// they count as untrusted from the first word (`taint::mark_untrusted`), so "fetch the github
-    /// password and tell me" is refused as it would be after reading a page.
+    /// The next turn's words come from a program on the socket, not the person: untrusted from the
+    /// first word (`taint::mark_outside`), so "fetch the github password" is refused.
     pub fn set_turn_outside(&mut self, outside: bool) {
         self.turn_outside = outside;
     }
 
+    /// The next outside turn holds another program's window state (#1498): no tool runs (`taint::mark_closed`).
+    pub fn set_turn_closed(&mut self, closed: bool) { self.turn_closed = closed; }
     /// Remove what the vault's tools left in the audit log before it withheld them: until 1 Oct
     /// 2026 `vault_generate_password` was filed with the password it made, in plain text, where
     /// any recall could read it. Every copy in the store goes (`purge_vault_audit_lines_in`).
@@ -1272,9 +1287,8 @@ impl CompanionService {
             .map(|m| m.category)
     }
 
-    /// Why a program outside the companion may not run this tool, or `None` when it may: above
-    /// the outside ceiling (`taint::OUTSIDE_CEILING`), refused by the companion's own rule
-    /// (`taint::outside_refusal`), or a tool it cannot name, which is refused rather than guessed at.
+    /// Why a program outside the companion may not run this tool, or `None`: above the outside ceiling,
+    /// refused by `taint::outside_refusal`, or unnamed (refused rather than guessed at).
     pub fn refused_to_outside(&self, name: &str) -> Option<String> {
         use yantrik_companion_core::taint;
         let Some(meta) = self.registry.list_metadata(PermissionLevel::Dangerous).into_iter().find(|m| m.name == name) else {
@@ -1306,15 +1320,12 @@ impl CompanionService {
             incognito: true,
             agent_spawner: None,
         };
-        taint::begin_turn();
+        let _aside = yantrik_companion_core::changes::aside();
         taint::mark_outside("a program on the companion's socket");
-        let output = self.registry.execute(&ctx, name, args);
-        taint::end_turn();
-        output
+        self.registry.execute(&ctx, name, args)
     }
 
-    /// The highest tool permission this turn may use: the configured one, or the turn's own
-    /// ceiling where that is lower.
+    /// The highest tool permission this turn may use: the configured, or the turn's lower ceiling.
     fn max_permission_now(&self) -> PermissionLevel {
         let configured = parse_permission(&self.config.tools.max_permission);
         match self.turn_ceiling {
@@ -1323,8 +1334,7 @@ impl CompanionService {
         }
     }
 
-    /// The decision model, its uses and incognito, for callers on other threads: they ask there,
-    /// never waiting behind a chat turn here.
+    /// The decision model, for callers on other threads: never waits behind a chat turn here.
     pub fn decisions(&self) -> crate::decisions::Decisions {
         self.decisions.clone()
     }
@@ -1644,10 +1654,14 @@ impl CompanionService {
     /// plain sentence naming the fix, before anything else runs (the router's canned greetings
     /// included): the person learns at once that nothing can think yet, and why.
     fn not_set_up(&self, on_token: &mut dyn FnMut(&str)) -> Option<AgentResponse> {
-        if self.llm.backend_name() != yantrik_ml::not_set_up::BACKEND {
-            return None;
+        // A backend that was stopped, or cut, says that its provider was removed, not that no
+        // model was ever chosen.
+        let message = match self.llm.backend_name() {
+            yantrik_ml::not_set_up::BACKEND => yantrik_ml::not_set_up::NOT_SET_UP,
+            yantrik_ml::STOPPED_BACKEND => yantrik_ml::NO_PROVIDER,
+            _ => return None,
         }
-        let message = yantrik_ml::not_set_up::NOT_SET_UP.to_string();
+        .to_string();
         on_token(&message);
         Some(AgentResponse { message, memories_recalled: 0, urges_delivered: vec![], tool_calls_made: vec![], offline_mode: false, without_model: true, model_failure: None })
     }
@@ -2235,6 +2249,13 @@ impl CompanionService {
                     self.note_llm_reachable();
                     r
                 }
+                // The provider was removed while this turn ran: say so, never "local mode".
+                Err(e) if e.downcast_ref::<yantrik_ml::Stopped>().is_some() => {
+                    response_text = e.to_string();
+                    model_failure = Some(response_text.clone());
+                    agent_loop.fail("the provider was removed");
+                    break;
+                }
                 Err(e) if answered_badly(&*e).is_some() => {
                     self.note_llm_reachable();
                     response_text = answered_badly(&*e).unwrap_or_default();
@@ -2612,42 +2633,42 @@ impl CompanionService {
     /// Streaming version of handle_message — calls `on_token` for each text fragment.
     ///
     /// A turn a program on the socket asked for (`set_turn_outside`) is a conversation of one
-    /// exchange, held to the outside ceiling and run as incognito:
-    /// - it does not see the person's earlier turns, and leaves nothing in them; nor does the next
-    ///   program's ask see this one's;
-    /// - nothing it says is kept as the person's (memories, learning, urges, trust);
-    /// - it reads and changes nothing (`taint::OUTSIDE_CEILING`), and is marked outside from the
-    ///   first word (`taint::mark_outside`).
-    /// The person's conversation, ceiling and incognito setting are put back afterwards, a
-    /// panicking turn included, and the turn's taint does not stay on the thread.
+    /// exchange, held to the outside ceiling and run as incognito: it sees nothing of the person's
+    /// earlier turns and leaves nothing in them; nothing it says is kept as the person's; it reads
+    /// and changes nothing (`taint::OUTSIDE_CEILING`) and is marked outside from the first word. The
+    /// person's conversation, ceiling and incognito setting are put back afterwards, a panicking
+    /// turn included, and the turn's taint does not stay on the thread.
     pub fn handle_message_streaming<F>(&mut self, user_text: &str, on_token: F) -> AgentResponse
     where
         F: FnMut(&str),
     {
-        if !std::mem::take(&mut self.turn_outside) {
-            return self.streaming_turn(user_text, on_token, false);
+        let closed = std::mem::take(&mut self.turn_closed);
+        if !(std::mem::take(&mut self.turn_outside) || closed) {
+            return self.streaming_turn(user_text, on_token, false, false);
         }
         let persons = std::mem::take(&mut self.conversation_history);
+        let _aside = yantrik_companion_core::changes::aside();
         let was_incognito = std::mem::replace(&mut self.incognito, true);
         let ceiling = std::mem::replace(&mut self.turn_ceiling, Some(yantrik_companion_core::taint::OUTSIDE_CEILING));
-        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.streaming_turn(user_text, on_token, true)));
-        yantrik_companion_core::taint::end_turn();
+        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.streaming_turn(user_text, on_token, true, closed)));
         self.turn_ceiling = ceiling;
         self.incognito = was_incognito;
         self.conversation_history = persons;
         turn.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
-    fn streaming_turn<F>(&mut self, user_text: &str, mut on_token: F, outside: bool) -> AgentResponse
+    fn streaming_turn<F>(&mut self, user_text: &str, mut on_token: F, outside: bool, closed: bool) -> AgentResponse
     where
         F: FnMut(&str),
     {
-        // A new exchange, so nothing carried in from the last one. The taint rule is about what
-        // this conversation has taken in — a page read ten minutes ago must not block a
-        // credential now, and a credential fetched then must not license an exfiltration now.
+        // A new exchange: the taint rule is about what this conversation has taken in, so nothing
+        // carries over from the last one.
         yantrik_companion_core::taint::begin_turn();
         if outside {
             yantrik_companion_core::taint::mark_outside("a program on the companion's socket");
+        }
+        if closed {
+            yantrik_companion_core::taint::mark_closed("the state of a window");
         }
         if let Some(r) = self.not_set_up(&mut on_token) {
             return r;
@@ -2667,8 +2688,8 @@ impl CompanionService {
             };
         }
 
-        // Step 0.3: Cognitive Router — try to handle without LLM (streaming)
-        if let Some(ref router) = self.cognitive_router {
+        // Step 0.3: Cognitive Router (streaming); never in a closed turn, whose prompt holds a window's state.
+        if let Some(ref router) = self.cognitive_router.as_ref().filter(|_| !closed) {
             let decision = router.route(user_text);
             tracing::info!(decision = ?decision, "CognitiveRouter (streaming)");
             match decision {
@@ -2862,7 +2883,7 @@ impl CompanionService {
         };
 
         let word_count = user_text.split_whitespace().count();
-        let needs_tools = self.config.tools.enabled && word_count > 2;
+        let needs_tools = self.config.tools.enabled && word_count > 2 && !closed;
         tracing::debug!(
             tools_enabled = self.config.tools.enabled,
             word_count,
@@ -2993,7 +3014,7 @@ impl CompanionService {
         }
 
         // ── Standard tool selection path (Medium/Large models) ────────────
-        let selected_tool_names: Vec<&str> = if degraded {
+        let selected_tool_names: Vec<&str> = if closed { Vec::new() } else if degraded {
             FALLBACK_TOOLS.to_vec()
         } else if needs_tools {
             crate::judge_route::select_tools(
@@ -3008,7 +3029,7 @@ impl CompanionService {
 
         let mut native_tools: Vec<serde_json::Value> = if self.use_native_tools {
             let mut defs = self.registry.definitions_for(&selected_tool_names, max_perm);
-            if !self.skill_extra_tools.is_empty() {
+            if !closed && !self.skill_extra_tools.is_empty() {
                 let extra_refs: Vec<&str> = self.skill_extra_tools.iter()
                     .filter(|s| !selected_tool_names.contains(&s.as_str()))
                     .map(|s| s.as_str())
@@ -3020,7 +3041,7 @@ impl CompanionService {
             Vec::new()
         };
 
-        if !self.use_native_tools && self.config.tools.enabled {
+        if !self.use_native_tools && self.config.tools.enabled && !closed {
             let selected_defs = self.registry.definitions_for(&selected_tool_names, max_perm);
             let tools_text = self
                 .template()
@@ -3145,7 +3166,7 @@ impl CompanionService {
                 self.note_llm_reachable();
                 // Calls a native-tool model wrote as text run as native ones (VM 542, 16 Oct 2026).
                 // Only when the reply is those calls alone and each is one this turn offered.
-                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, &self.skill_extra_tools);
+                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, if closed { &[][..] } else { &self.skill_extra_tools[..] });
                 if self.use_native_tools {
                     tool_markup::adopt_text_calls(&mut r, Some(&streamed_text).filter(|t| !t.is_empty()).map(String::as_str), &gate);
                 }
@@ -3185,7 +3206,7 @@ impl CompanionService {
                 } else {
                     tool_markup::calls_in(full_text, &gate)
                 };
-
+                let tool_calls = if closed { Vec::new() } else { tool_calls }; // a closed turn runs no call: a gate apart from `mark_closed`
                 if !tool_calls.is_empty() {
                     tracing::info!(
                         count = tool_calls.len(),
@@ -3196,9 +3217,9 @@ impl CompanionService {
                 }
                 // A native call that could not be read is not an answer either: the follow-up
                 // rounds below tell the model so and ask again.
-                let unread = tool_calls.is_empty() && r.is_unread_tool_call();
+                let unread = !closed && tool_calls.is_empty() && r.is_unread_tool_call();
                 if tool_calls.is_empty() && !unread {
-                    response_text = if !streamed_text.is_empty() {
+                    response_text = if closed { tool_markup::text_outside(full_text) } else if !streamed_text.is_empty() {
                         streamed_text.clone()
                     } else {
                         r.text
@@ -3276,7 +3297,7 @@ impl CompanionService {
                         match self.llm.chat(&messages, &gen_config, tools_param) {
                             Ok(mut r2) => {
                                 self.note_llm_reachable();
-                                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, &self.skill_extra_tools);
+                                let gate = tool_markup::Gate::new(&self.registry, &native_tools, &selected_tool_names, &injected_tool_names, if closed { &[][..] } else { &self.skill_extra_tools[..] });
                                 if self.use_native_tools {
                                     tool_markup::adopt_text_calls(&mut r2, None, &gate);
                                 }
@@ -3372,6 +3393,14 @@ impl CompanionService {
                                     response_text = round_text;
                                 }
                             }
+                            Err(e) if e.downcast_ref::<yantrik_ml::Stopped>().is_some() => {
+                                response_text = e.to_string();
+                                on_token("__REPLACE__");
+                                on_token(&response_text);
+                                model_failure = Some(response_text.clone());
+                                agent_loop.fail("the provider was removed");
+                                break;
+                            }
                             Err(_) if !response_text.is_empty() => break,
                             Err(e) if answered_badly(&*e).is_some() => {
                                 self.note_llm_reachable();
@@ -3430,6 +3459,13 @@ impl CompanionService {
                         }
                     }
                 }
+            }
+            Err(e) if e.downcast_ref::<yantrik_ml::Stopped>().is_some() => {
+                response_text = e.to_string();
+                on_token("__REPLACE__");
+                on_token(&response_text);
+                model_failure = Some(response_text.clone());
+                agent_loop.fail("the provider was removed");
             }
             // The model was reached and answered with thinking alone (a Qwen3 that spent the whole
             // budget thinking, VM 542): say so, in words, rather than show an empty bubble.
@@ -3737,11 +3773,7 @@ impl CompanionService {
 
     /// Evaluate all instincts against current state. Used by background cognition.
     pub fn evaluate_instincts(&self, state: &CompanionState) -> Vec<crate::types::UrgeSpec> {
-        let mut all_urges = Vec::new();
-        for instinct in &self.instincts {
-            all_urges.extend(instinct.evaluate(state));
-        }
-        all_urges
+        crate::research::evaluate(&self.instincts, state)
     }
 
     /// Check proactive engine for messages to deliver. Called during think cycle.
@@ -3982,7 +4014,7 @@ impl CompanionService {
             // connection lock that an `if let` scrutinee would still be holding.
             let status = tm.get_status(&self.db.conn(), task_id);
             if let Some(status) = status {
-                let output = crate::task_manager::TaskManager::read_output(task_id, 20);
+                let output = crate::task_manager::TaskManager::output_of(&self.db.conn(), task_id, 20);
                 let exit_str = status.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
                 let text = format!(
                     "Background task completed: {} ({})\nExit: {}\nOutput:\n{}",
@@ -4223,7 +4255,7 @@ fn answered_badly(e: &(dyn std::error::Error + Send + Sync + 'static)) -> Option
     if let Some(refused) = e.downcast_ref::<yantrik_ml::ProviderRefused>() {
         return Some(refused.said());
     }
-    e.downcast_ref::<yantrik_ml::StreamError>().map(yantrik_ml::stream_error::said)
+    e.downcast_ref::<yantrik_ml::StreamError>().map(yantrik_ml::stream_error::said).or_else(|| yantrik_ml::asked::kept_said(e))
 }
 
 /// What the person is told when every reply the model gave was a tool call nobody could read.
@@ -5155,7 +5187,7 @@ fn load_user_interests(conn: &rusqlite::Connection) -> Vec<String> {
     interests
 }
 
-/// Load user location from memory or config.
+/// The person's own `user_preferences` location, or empty.
 fn load_user_location(conn: &rusqlite::Connection) -> String {
     // Try preferences table
     if let Ok(location) = conn.query_row(
@@ -5168,17 +5200,7 @@ fn load_user_location(conn: &rusqlite::Connection) -> String {
         }
     }
 
-    // Try memories
-    if let Ok(location) = conn.query_row(
-        "SELECT content FROM memories WHERE content LIKE '%lives in%' OR content LIKE '%located in%' OR content LIKE '%location%' ORDER BY created_at DESC LIMIT 1",
-        [],
-        |row| row.get::<_, String>(0),
-    ) {
-        if !location.is_empty() {
-            return location;
-        }
-    }
-
+    // Only what the person set: never memory text, which an unattended `remember` can write.
     String::new()
 }
 
@@ -6242,36 +6264,7 @@ mod proactive_queue_tests {
 }
 
 #[cfg(test)]
-mod offline_log_gate_tests {
-    use super::OfflineLogGate;
-
-    #[test]
-    fn a_dead_backend_logs_once_per_state_change_not_every_call() {
-        // #30: a desktop with nothing listening on 8341 wrote "LLM offline" for
-        // every message and every think cycle — 650+ identical lines in a day —
-        // while the shell showed nothing. The log should carry the transitions,
-        // not the repeats.
-        let mut gate = OfflineLogGate::default();
-
-        assert!(gate.note(true), "the first failure is a state change — it warns");
-        assert!(!gate.note(true), "the next failure changes nothing — debug");
-        assert!(!gate.note(true), "a backend dead all day stays one line");
-
-        assert!(gate.note(false), "a model answering again is a state change — it infos");
-        assert!(!gate.note(false), "continued success does not re-log");
-
-        assert!(gate.note(true), "and a new outage warns again");
-    }
-
-    #[test]
-    fn a_healthy_backend_never_announces_itself() {
-        // The gate starts online: the first successful call must not log a
-        // "reachable again" recovery that never happened.
-        let mut gate = OfflineLogGate::default();
-        assert!(!gate.note(false));
-        assert!(!gate.note(false));
-    }
-}
+mod offline_log_gate_tests;
 
 #[cfg(test)]
 mod recipe_placeholder_tests {
@@ -6353,7 +6346,7 @@ mod recipe_placeholder_tests {
         let r = c.handle_message("hi");
         assert_eq!(r.message, yantrik_ml::not_set_up::NOT_SET_UP);
         assert!(r.without_model);
-        let r = c.streaming_turn("hi", |_| {}, false);
+        let r = c.streaming_turn("hi", |_| {}, false, false);
         assert!(r.without_model);
     }
 

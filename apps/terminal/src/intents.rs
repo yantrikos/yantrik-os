@@ -21,6 +21,10 @@
 //! `new_tab` and `open_directory` are not: they start a shell and run nothing they are given.
 //! Nothing here opens anything to an agent that was shut to it.
 //!
+//! A Mind's input never reaches the person's own shell, which sees the workshops root and has
+//! `sudo` (#1124, H1): its `new_tab` and `open_directory` start a shell in the outside view, and
+//! its `run` and `send_input` go only to such a tab (`update/mind.rs`).
+//!
 //! # Settling
 //!
 //! `run` and `send_input` declare that they only start the work, as they always did. Every action
@@ -31,8 +35,9 @@ use std::time::Duration;
 use serde_json::Value;
 use yantrik_app::control::{Action, Param};
 use yantrik_app::intents::{Args, Intent, Intents, Settle};
+use yantrik_ipc_contracts::home_paths::workshops;
 
-use crate::command::Command;
+use crate::command::{Command, Split};
 use crate::model::{Model, MAX_TABS};
 use crate::Terminal;
 
@@ -67,7 +72,7 @@ fn text(a: &Args<'_>, name: &str) -> String {
 
 pub fn table(table: &mut Intents<Terminal>) {
     for (action, parse) in actions() {
-        table.add(Intent::new(action, move |a| Ok(parse(a))).settles(Settle::Explicit { within: WITHIN }).reply(answer));
+        table.add(Intent::new(action, move |a| Ok(from_caller(parse(a)))).settles(Settle::Explicit { within: WITHIN }).reply(answer));
     }
 }
 
@@ -78,6 +83,15 @@ fn answer(m: &Model) -> Value {
 
 type Parse = fn(&Args<'_>) -> Command;
 
+/// A Mind's call is marked as one, so that it only ever reaches a shell in the outside view.
+fn from_caller(command: Command) -> Command {
+    match (yantrik_app::control::agent_is_calling(), crate::owner::of_caller()) {
+        // A call with a token is a Mind's; the token names which one.
+        (true, owner) => Command::FromMind(owner.unwrap_or(0), Box::new(command)),
+        _ => command,
+    }
+}
+
 /// The declarations, kept apart from the commands so a test can read exactly what a caller is
 /// shown.
 pub fn actions() -> Vec<(Action, Parse)> {
@@ -85,11 +99,16 @@ pub fn actions() -> Vec<(Action, Parse)> {
         (
             act(
                 "run",
-                "Type a command line into the active shell and press Return. It does not wait for \
+                format!(
+                    "Type a command line into the active shell and press Return. It does not wait for \
                  the command to finish: the answer carries what the shell printed in the moment \
                  after, `running` names anything still going, and `describe` shows the rest as it \
                  arrives. There is no exit status \u{2014} ask for one with `; echo exit=$?`. It is for \
-                 interactive work: a long command (a render, a build) belongs in `shell.agent_run`.",
+                 interactive work: a long command (a render, a build) belongs in `shell.agent_run`. A Mind's \
+                 `run` goes only to a tab it opened with `new_tab` or `open_directory`: a shell that \
+                 cannot see Minds' workshops, has no sudo and cannot call `yos` (the person's session is not in its view). {} {}",
+                    workshops::LOOPBACK_REACH, workshops::STARTUP_REACH
+                ),
             )
             .risk("sensitive")
             .defers()
@@ -107,7 +126,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
                 "send_input",
                 "Send raw bytes to the active shell without pressing Return \u{2014} for answering a \
                  prompt a running command is waiting on, or sending a control character like \
-                 \\u0003 (Ctrl-C) to interrupt it.",
+                 \\u0003 (Ctrl-C) to interrupt it. A Mind's goes only to a tab it opened itself.",
             )
             .risk("sensitive")
             .defers()
@@ -124,7 +143,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
                 "new_tab",
                 format!(
                     "Start another interactive shell in a new tab, in the same directory as the tab \
-                     that is active now, and make the new one active. Up to {MAX_TABS} tabs."
+                     that is active now, and make the new one active. Up to {MAX_TABS} tabs. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."
                 ),
             )
             .risk("sensitive"),
@@ -134,7 +153,7 @@ pub fn actions() -> Vec<(Action, Parse)> {
             act(
                 "open_directory",
                 "Start an interactive shell in a new tab whose working directory is this path, make \
-                 it active, and bring the Terminal window to the front.",
+                 it active, and bring the Terminal window to the front. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there.",
             )
             .risk("sensitive")
             .arg(arg(
@@ -143,6 +162,59 @@ pub fn actions() -> Vec<(Action, Parse)> {
                  is relative, missing, or not a folder.",
             )),
             |a| Command::OpenDirectory(text(a, "directory")),
+        ),
+        (
+            act(
+                "set_layout",
+                format!(
+                    "Put this many panes in a tab: 1 is the whole window, 2 side by side, 3 one tall pane \
+                     and two stacked, 4 two by two, 5 three over two, 6 three by two. More panes keeps the \
+                     existing ones and starts fresh shells in the tab's current folder; fewer closes the last \
+                     ones, after asking the person if one has a job running (a Mind only adds panes, and \
+                     they are its own). Every pane is a session: with all tabs and panes there are at most {MAX_TABS}."
+                ),
+            )
+            .risk("standard")
+            .arg(Param::integer("panes").describe("How many panes the tab should have, from 1 to 6."))
+            .arg(
+                Param::integer("tab")
+                    .describe("Which tab, counting from 0 as `describe` lists them. Left out, the tab in front.")
+                    .optional(),
+            ),
+            |a| Command::SetLayout {
+                tab: a.raw().get("tab").and_then(Value::as_u64).map(|t| t as usize),
+                panes: a.raw().get("panes").and_then(Value::as_u64).unwrap_or(0) as usize,
+            },
+        ),
+        (
+            act(
+                "split_pane",
+                "Add one pane to the tab in front, with a fresh shell in the same folder (up to 6 panes). The tab is always \
+                 one of the six layouts, so the new pane lands where that layout puts it: `describe` lists the panes \
+                 in order. A person's split moves the keyboard to the new pane; a Mind's never does, and `focus_pane` \
+                 moves the Mind's own `run` there. A Mind's pane carries a gold edge and a name, and the person's \
+                 typing in all panes never reaches it.",
+            )
+            .risk("standard")
+            .arg(Param::one_of("direction", &["right", "down"]).describe(
+                "right puts the new pane next in the order after the focused pane; down puts it after the end of the focused pane's row or column. Neither promises a side: the six layouts decide where it is drawn.",
+            )),
+            |a| {
+                Command::SplitPane(match a.raw().get("direction").and_then(Value::as_str) {
+                    Some("down") => Split::Down,
+                    _ => Split::Right,
+                })
+            },
+        ),
+        (
+            act(
+                "focus_pane",
+                "Move the keyboard to a pane of the tab in front, so `run` and `send_input` go to it. A Mind can only move \
+                 to a pane it opened itself, and for a Mind it moves only where its own `run` goes: the person's keyboard stays put.",
+            )
+            .risk("standard")
+            .arg(Param::integer("pane").describe("Which pane, counting from 0 in the order `describe` lists them.")),
+            |a| Command::FocusPane(a.raw().get("pane").and_then(Value::as_u64).map_or(usize::MAX, |p| p as usize)),
         ),
     ]
 }

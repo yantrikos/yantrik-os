@@ -191,7 +191,7 @@ export component ModelPicker inherits Rectangle {
     in property <string> browse-path;
     in property <[PickerFile]> browse-entries;
     // "connected · gpt-oss-120b", "not set up", "key missing", "unreachable", "checking"; and the
-    // one press that fixes it ("Set up", "Add key", "Try again"), or "".
+    // one press that fixes it ("Set up", "Add key", "Try again", "Pick again"), or "".
     in property <string> status-words;
     in property <string> status-state;
     in property <string> fix-label;
@@ -226,6 +226,16 @@ export component ModelPicker inherits Rectangle {
     height: 28px;
     width: row.preferred-width;
 
+    // A pick that has gone is mended in the model menu, which opens here; every other fix is Rust's.
+    function press-fix() {
+        if (root.status-state == "pick-gone") {
+            root.opened("model");
+            model-menu.show();
+        } else {
+            root.fix();
+        }
+    }
+
     // The status's colour: the mind chip's dot in the lean row, the dot before the words otherwise.
     property <color> status-color: root.status-state == "connected" ? Theme.color-success
         : root.status-state == "checking" || root.status-state == "own" || root.status-state == "set" ? Theme.text-dim
@@ -255,7 +265,7 @@ export component ModelPicker inherits Rectangle {
             max-label: root.tight ? 64px : root.lean ? 84px : root.compact ? 72px : 150px;
             dot: root.lean && root.status-words != "";
             dot-color: root.status-color;
-            a11y: "Mind: " + root.mind-label + (root.lean && root.status-words != "" ? ", " + root.status-words : "") + ". Choose who answers.";
+            a11y: "Answering: " + root.mind-label + (root.lean && root.status-words != "" ? ", " + root.status-words : "") + ". Choose who answers.";
             clicked => { root.opened("mind"); mind-menu.show(); }
         }
         model-chip := Chip {
@@ -289,7 +299,7 @@ export component ModelPicker inherits Rectangle {
             chevron: false;
             max-label: 60px;
             a11y: root.fix-label + ": " + root.status-words;
-            clicked => { root.fix(); }
+            clicked => { root.press-fix(); }
         }
         if root.show-status && !root.lean && root.status-words != "" : HorizontalLayout {
             spacing: 6px;
@@ -313,7 +323,7 @@ export component ModelPicker inherits Rectangle {
                 label: root.fix-label;
                 chevron: false;
                 a11y: root.fix-label + ": " + root.status-words;
-                clicked => { root.fix(); }
+                clicked => { root.press-fix(); }
             }
         }
     }
@@ -474,7 +484,7 @@ export component ModelPicker inherits Rectangle {
                     }
                 }
                 Text {
-                    text: "Hand a file to the mind, or drop one on the ask bar.";
+                    text: "Hand a file over, or drop one on the ask bar.";
                     color: Theme.text-dim;
                     font-size: Theme.fs-caption;
                 }

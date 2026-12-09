@@ -22,11 +22,21 @@ pub mod automation;
 pub mod background;
 pub mod brain_loop;
 pub mod chat_bridge;
+pub mod prepare;
 pub mod bond;
 pub mod companion;
+pub mod unattended;
+#[cfg(test)]
+mod asked_tests;
+#[cfg(test)]
+mod stopped_tests;
+#[cfg(test)]
+mod closed_turn_tests;
 pub mod config;
 pub mod config_file;
+mod research;
 pub mod mcp_client;
+mod mcp_paths;
 pub mod mcp_security;
 pub mod sub_agent;
 pub mod context;
@@ -88,6 +98,7 @@ pub mod cognitive_router;
 pub mod commitment_extractor;
 pub mod workspaces;
 pub mod anticipation;
+pub mod meeting_brief;
 pub mod relationship_intelligence;
 pub mod companion_modes;
 pub mod world_model;
@@ -98,14 +109,20 @@ pub mod nudge_templates;
 pub mod active_context;
 pub mod ck5_integration;
 pub mod hallucination_firewall;
-pub mod stewardship;
 pub mod structured_output;
 
 // Top-level convenience re-exports (matching previous API)
 pub use companion::CompanionService;
+pub use yantrik_companion_core::background_research;
+pub use yantrik_companion_tools::research_offer;
 pub use config::CompanionConfig;
 pub use types::{
     AgentResponse, CompanionState, InstinctCategory, ProactiveMessage,
     TimeSensitivity, Urge, UrgeSpec,
 };
 pub use voice::{VoiceProfile, VoiceTurnResult};
+
+/// The brain's agenda, for the shell (the shell reaches the brain through the companion: `agenda_tick`, #1416).
+pub use yantrik_brain::agenda;
+/// The one people matcher (Hold Y S5).
+pub use yantrik_brain::people;

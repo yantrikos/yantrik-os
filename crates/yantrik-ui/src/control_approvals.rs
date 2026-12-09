@@ -40,7 +40,6 @@
 //! asked a pointless question learns that the prompt is noise.
 
 use std::cell::RefCell;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
@@ -130,7 +129,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             .arg(
                 Param::flag("tainted")
                     .optional()
-                    .describe("true when the caller's conversation has read private state and this call is a hand-off, a command, an address to fetch or something that may leave the machine: it is then asked about in every mode, full bypass included, and never run unasked. The shell adds its own record for a caller it follows. Ignored for any other action; it can only add a card"),
+                    .describe("true when the caller's conversation has read private state and this call is a hand-off, a command, an address to fetch or something that may leave the machine: it is then asked about in every mode but full bypass, which asks nothing and records it. The shell adds its own record for a caller it follows. Ignored for any other action; it can only add a card"),
             ),
             move |args| {
                 let app = required(args, "app")?;
@@ -150,7 +149,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // that skipped the bridge must not get a card for an action graded ABOVE
                 // `tool_permission`, which no answer could satisfy. The grade is checked first,
                 // because it is what the decision turns on and the one thing the caller declares.
-                let (grade, grade_note, published_purpose, naming, explained, params) =
+                let (grade, grade_note, published_purpose, naming, explained, params, take_backs) =
                     match settle_grade(&app, &action, &grade, &parsed) {
                         Ok(settled) => settled,
                         Err(why) => return Err(why),
@@ -188,10 +187,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // rule answers it, which `may_offer_session_rule` offers for it.
                 let runs_anything = approvals::open_ended(&published_purpose)
                     || approvals::open_ended(&purpose);
-                let declared = crate::mind_mode::Declared {
-                    cannot_be_undone,
-                    open_ended: runs_anything,
-                };
+                let declared = crate::mind_mode::Declared { cannot_be_undone, open_ended: runs_anything, take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs) };
                 // What the phone is shown of it: the app's own sentence, never the caller's, since
                 // a mind could describe a deletion as tidying (security review, 29 Sep 2026).
                 let published_summary = approvals::summary_of(&published_purpose);
@@ -212,6 +208,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // The mode and the machine's ceiling decide first: a refusal stands. Plan mode
                 // changes nothing from a phone either. Otherwise a held agent is always asked, where
                 // the mode or a desk session rule would have let it run.
+                let full_bypass = crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll;
                 let table = match crate::mind_mode::decide(&grade, &app, &action, declared) {
                     refused @ crate::mind_mode::Decision::Refuse { .. } => refused,
                     _ if held_from_phone && crate::mind_mode::current().as_str() == "plan" => {
@@ -221,10 +218,13 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                                 .into(),
                         }
                     }
-                    _ if held_from_phone => crate::mind_mode::Decision::Ask,
+                    // Full bypass asks nothing, "any approvals" included (#1357, round 4): a call held
+                    // from a phone runs there, and is audited like every other unasked action.
+                    crate::mind_mode::Decision::Run { .. } if held_from_phone && full_bypass => crate::mind_mode::Decision::Run { unasked: true },
+                    _ if held_from_phone && !full_bypass => crate::mind_mode::Decision::Ask,
                     other => other,
                 };
-                let decision = crate::taint_ask::resolve(table, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose);
+                let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::conversation_allow::allowed_now());
                 match decision {
                     // The same sentence the bridge relays, from the same function, so a mind
                     // that reached the shell directly and one that came through the bridge hear
@@ -233,34 +233,19 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     // Nothing to ask about. Answered plainly rather than with a card: a person
                     // shown a question the machine was going to say yes to anyway learns that
                     // the card is noise, which is the failure this whole design is built around.
-                    crate::mind_mode::Decision::Run { .. } => {
-                        // When it is the administrator's standing rule that answers, say so, so
-                        // the record of the run names it (`mode: standing_rule`) rather than
-                        // crediting the mode the person chose.
-                        if crate::mind_mode::standing_rule_answers(&grade, &app, &action, declared) {
-                            return Ok(serde_json::json!({
-                                "status": "not_needed",
-                                "app": app,
-                                "action": action,
-                                "grade": grade,
-                                "mode": crate::mind_mode::current().as_str(),
-                                "standing_rule": true,
-                                "next": "nobody was asked and nobody needs to be: this machine's \
-                                         administrator allows this action without a card \
-                                         (/etc/yantrik/standing-rules.conf). Run the action, then \
-                                         call record_unasked_action with mode `standing_rule`.",
-                            }));
+                    // Who answered (mode, session rule, standing rule) is said in `answered`
+                    // (`approval_answer`); nothing a caller sends sets it.
+                    crate::mind_mode::Decision::Run { unasked } => {
+                        let answer = crate::approval_answer::not_needed(&app, &action, &grade, declared);
+                        // The shell writes the line itself, with the whole arguments (#1353); a
+                        // caller's later report only completes it.
+                        if unasked {
+                            let by = crate::approval_answer::answered_by(&answer);
+                            let mode = if by == "mode" { crate::mind_mode::current().as_str() } else { by };
+                            // An action that cannot be written down whole is not run.
+                            crate::unasked_audit::at_decision(mode, &requester, &who_is_asking(&requester), &app, &action, &parsed, &grade).map_err(|e| format!("not run: {e}"))?;
                         }
-                        return Ok(serde_json::json!({
-                            "status": "not_needed",
-                            "app": app,
-                            "action": action,
-                            "grade": grade,
-                            "mode": crate::mind_mode::current().as_str(),
-                            "next": "nobody was asked and nobody needs to be: this desktop's \
-                                     current mode runs this without a card. Run the action. If \
-                                     it ran unasked, call record_unasked_action afterwards.",
-                        }))
+                        return Ok(answer);
                     }
                     crate::mind_mode::Decision::Ask => {}
                 }
@@ -268,25 +253,27 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // A card is going to be raised. A request the card could not show in full is not
                 // asked at all: nothing is raised, nothing is sent to a phone, no pane draws it
                 // (third review of #639 — arguments sized to push Decline and Allow off the
-                // screen, and to hold it there). The request path only: what a grant is bound to,
-                // its single use, its TTL and its spending are the store's and do not change.
+                // screen, and to hold it there). The request path only: grants are the store's.
                 // Whether the card must show its arguments whole is the store's own reading
-                // (`approvals::shown_whole`): the settled grade, and the app's sentence or the
-                // caller's — cannot be undone, or runs whatever it is given — either of which can
-                // only add caution.
-                let whole = approvals::shown_whole(&grade, &format!("{published_purpose} {purpose}"));
-                if let Some(rule) = crate::approval_bounds::refusal(&parsed, params.as_deref(), whole) {
+                // (`approvals::shown_whole`); a command is shown whole to 4,000 characters (#1353).
+                if let Some(rule) = crate::approval_whole::request_refusal(&app, &action, &parsed, params.as_deref(), &grade, &published_purpose, &purpose) {
                     return Err(crate::approval_bounds::refused(&rule));
                 }
 
                 let mut verified = who_is_asking(&requester);
-                if !grade_note.is_empty() {
-                    verified.discrepancies.push(grade_note);
-                }
+                crate::make_words::push_notes(&mut verified.discrepancies, grade_note, &app, &action, declared.take_back);
                 let agent = verified.agent.clone();
                 // Who the notification below names: the verified asker, never `requester`, which
                 // is only what the request called itself (security review of #614).
                 let asker = verified.who();
+                // A workshop grant's card names the Mind that asked, from what the shell verified
+                // of the caller and not from anything the request says (#1124, L4).
+                let explained = crate::control_workshop::name_the_mind(
+                    &app,
+                    &action,
+                    &explained,
+                    if agent.is_empty() { &asker } else { &agent },
+                );
 
                 // And one line beside the arguments saying what their handles are, from the same
                 // `describe` the grade came from (#54) — empty for a call that names nothing by
@@ -294,10 +281,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // the store exactly as the caller sent it, because the grant is bound to those
                 // bytes and this line must never become one more thing approved beside them.
                 let target = target_line(&parsed, &naming);
-                // And the app's sentence about this one call, with these arguments (#137) —
-                // empty for an app that explains nothing per call, and then the card is exactly
-                // what it was. Display only, like the naming line: `parsed` reaches the store
-                // untouched and the grant binds to those bytes, never to a sentence about them.
+                // And the app's sentence about this one call (#137): display only, like the naming
+                // line; `parsed` reaches the store untouched and the grant binds to those bytes.
                 let asked = approvals::request(
                     &requester,
                     verified,
@@ -313,9 +298,9 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     parsed,
                 )?;
 
-                // To the phone, when an agent answering a turn from it raised it: once, when it
-                // first appears, never again for a repeat of the same request.
+                // The conversation a tainted command's card in plain Bypass is for (#1521); then the phone, once.
                 if asked.fresh {
+                    crate::conversation_allow::note_card(&asked.id, args.get("tainted"), &app, &action, &published_purpose, cannot_be_undone);
                     crate::channels::card_raised(&asked.id, cannot_be_undone, &published_summary);
                 }
 
@@ -347,7 +332,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // the shell again for it would let anything that can call a `safe` action hold
                 // somebody's screen by asking the same thing in a loop.
                 if asked.fresh {
-                    take_the_screen();
+                    crate::card_front::take_the_screen();
                     // And say so where everything else is said. The card is on screen for two
                     // minutes; the notification is what is still there afterwards, so a person
                     // who was away learns that a mind asked for something and got no answer.
@@ -386,10 +371,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 if let Some(ui) = status_ui.upgrade() {
                     sync_if_changed(&ui);
                 }
-                let mut answer = serde_json::json!({
-                    "request_id": id,
-                    "status": status.as_str(),
-                });
+                let mut answer = crate::approval_answer::status_json(&id, status);
                 if let Some(card) = card {
                     answer["age_secs"] = card.age_secs.into();
                     if status == Status::Pending {
@@ -448,16 +430,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 if let Some(ui) = consume_ui.upgrade() {
                     sync(&ui);
                 }
-                Ok(serde_json::json!({
-                    "request_id": id,
-                    "consumed": true,
-                    "authorises": format!("{app}.{action}"),
-                    "note": "one action, once. Run it now; this grant is spent.",
-                }))
+                Ok(crate::approval_answer::consumed_json(&id, &app, &action))
             },
         )
         .action(
-            // `safe`, and it is the same argument as the three above: it does not decide
+            // `standard`, and the argument is the three above's: it does not decide
             // anything a person has not already decided. It can only take permission AWAY.
             //
             // Published because a mind putting itself into plan mode is a genuinely useful
@@ -467,17 +444,9 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             // told somebody to edit an environment variable.
             Action::new(
                 "set_mind_mode",
-                "Tighten what you may do on this desktop without being asked. Five modes, \
-                 loosest first: `bypass_all` (nothing is asked, except a connected mind's command, hand-off, new address or send after a private read), `bypass` (nothing is asked \
-                 except before what an app marks as impossible to undo), `auto` (only \
-                 destructive actions are asked about), `ask` (anything that matters is asked \
-                 about), `plan` (read only — every change is refused). You can only move DOWN \
-                 this list, and never INTO a bypass: from `bypass_all` you may step down to \
-                 `bypass`, but neither is entered from here. A request to loosen it is refused: \
-                 that is the person's decision, made at the keyboard, and `plan` is the useful \
-                 one to set yourself before a long piece of work you want checked first.",
+                &crate::mind_mode_words::set_mind_mode_description(),
             )
-            .risk("safe")
+            .risk("standard")
             .arg(
                 Param::text("mode")
                     .describe("plan, ask or auto — or bypass, from bypass_all — and only if it is tighter than the current mode"),
@@ -497,7 +466,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             },
         )
         .action(
-            // `safe` as `set_mind_mode` is: it only removes power (an "ask" becomes a "refuse"),
+            // `safe`, and `set_mind_mode` only tightens too: it only removes power (an "ask" becomes a "refuse"),
             // and both switching it on and off are refused to a mind and to any account but the
             // person's own or root (`never_ask::may_switch`). Named without a word the
             // mode-loosening scan looks for, because it cannot loosen anything for a mind.
@@ -571,7 +540,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                  desktop is in auto, bypass or bypass_all mode, or because a session rule covers it. Call it \
                  straight after the action, with what actually happened. It records; it cannot \
                  authorise anything, and not calling it does not stop anything running. The \
-                 person reads these in the mode menu and in ~/.local/share/yantrik/mind-audit.jsonl.",
+                 person reads these in the mode menu and in ~/.local/share/yantrik/mind-audit/mind-audit.jsonl.",
             )
             .risk("safe")
             .arg(Param::text("app"))
@@ -594,35 +563,20 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     .describe("What to call yourself in the record. Self-declared; the log also \
                                keeps what this machine established from the socket, separately"),
             )
-            .arg(
-                Param::text("outcome")
-                    .optional()
-                    .describe("What happened: ok, failed, or a short phrase"),
-            ),
+            .arg(Param::text("outcome").optional().describe("What happened: ok, failed, or a short phrase")),
             move |args| {
                 let app = required(args, "app")?;
                 let action = required(args, "action")?;
                 let grade = required(args, "grade")?;
                 let parsed = args_value(args.get("args_json"))?;
-                let mode = {
-                    let given = text(args.get("mode"));
-                    if given.is_empty() { crate::mind_mode::current().as_str().to_string() } else { given }
-                };
-                let requester = {
-                    let given = text(args.get("requester"));
-                    if given.is_empty() { "an unnamed caller".to_string() } else { given }
-                };
-                let outcome = {
-                    let given = text(args.get("outcome"));
-                    // "It ran and nobody said how it went" is worse to read than an honest
-                    // blank, so it is named rather than left empty.
-                    if given.is_empty() { "not reported".to_string() } else { given }
-                };
+                let or = |key: &str, otherwise: String| Some(text(args.get(key))).filter(|g| !g.is_empty()).unwrap_or(otherwise);
+                let mode = or("mode", crate::mind_mode::current().as_str().to_string());
+                let requester = or("requester", "an unnamed caller".to_string());
+                // "It ran and nobody said how it went" is worse to read than an honest blank, so it is named.
+                let outcome = or("outcome", "not reported".to_string());
 
-                let entry = crate::mind_mode::record(
-                    &mode, &requester, &who_is_asking(&requester), &app, &action, &parsed,
-                    &grade, &outcome,
-                );
+                // The caller's report is the caller's: its own field, matched on the full hash.
+                let recorded = crate::unasked_audit::report(&requester, &app, &action, &parsed, &outcome);
                 if let Some(ui) = audit_ui.upgrade() {
                     publish_mode(&ui);
                 }
@@ -630,7 +584,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     mode = %mode, app = %app, action = %action, outcome = %outcome,
                     "an action ran without the person being asked"
                 );
-                Ok(serde_json::json!({ "recorded": entry.line() }))
+                Ok(serde_json::json!({ "recorded": recorded }))
             },
         )
         .action(
@@ -804,10 +758,10 @@ fn settle_grade(
     action: &str,
     claimed: &str,
     args: &serde_json::Value,
-) -> Result<(String, String, String, Naming, String, Option<Vec<String>>), String> {
-    let ((published, purpose, naming, explained), params) = published_detail(app, action, args)?;
+) -> Result<(String, String, String, Naming, String, Option<Vec<String>>, Vec<String>), String> {
+    let ((published, purpose, naming, explained), params, take_backs) = published_detail(app, action, args)?;
     let note = grade_note(claimed, &published);
-    Ok((published, note, purpose, naming, explained, params))
+    Ok((published, note, purpose, naming, explained, params, take_backs))
 }
 
 /// What [`published_detail_in`] answers: the grade, the description, the naming index and the
@@ -817,9 +771,8 @@ type Detail = (String, String, Naming, String);
 /// What the target app itself says one of its actions is graded, what it is for, what the app
 /// says its own ids name, and what it says about one call of it with `args` (#137).
 ///
-/// The purpose, the naming and the explanation are empty for the shell's own surface: the local
-/// registry shortcut below publishes a grade and nothing else, and reaching the description would
-/// mean a new function in `yantrik-app-runtime`, which this change does not own. Nothing published
+/// The naming is empty for the shell's own surface; its purpose and its per-call sentence come
+/// from the registry on the UI thread (`published_description`, `published_explanation`). Nothing published
 /// by the shell matches the "cannot be undone" wording today — `files_delete` says "Move a file or
 /// folder to recoverable Trash" — and the caller ORs this with what the request declared, so a
 /// shell action that acquired such a sentence would still be asked about as long as the bridge
@@ -829,7 +782,7 @@ fn published_detail(
     app: &str,
     action: &str,
     args: &serde_json::Value,
-) -> Result<(Detail, Option<Vec<String>>), String> {
+) -> Result<(Detail, Option<Vec<String>>, Vec<String>), String> {
     published_detail_full_in(
         &yantrik_ipc_transport::server::socket_dir(),
         &crate::apps::Catalogue::shared().get(),
@@ -848,7 +801,7 @@ fn published_detail_in(
     action: &str,
     args: &serde_json::Value,
 ) -> Result<Detail, String> {
-    published_detail_full_in(dir, installed, app, action, args).map(|(detail, _)| detail)
+    published_detail_full_in(dir, installed, app, action, args).map(|(detail, _, _)| detail)
 }
 
 /// [`published_detail_in`], and the names of the parameters the action publishes, read from the
@@ -863,7 +816,7 @@ fn published_detail_full_in(
     app: &str,
     action: &str,
     args: &serde_json::Value,
-) -> Result<(Detail, Option<Vec<String>>), String> {
+) -> Result<(Detail, Option<Vec<String>>, Vec<String>), String> {
     let Some(surface) = surface_in(app, installed, dir) else {
         return Err(format!(
             "there is no app called `{app}` on this desktop, so nothing was put in front of the \
@@ -889,7 +842,14 @@ fn published_detail_full_in(
             .map(|grade| {
                 let purpose =
                     yantrik_app_runtime::control::published_description(action).unwrap_or_default();
-                ((grade.to_string(), purpose, Naming::new(), String::new()), None)
+                // An action that explains its calls (`workshop_create`) says so here too: the
+                // sentence was left empty for the shell's own surface, so its card named no
+                // folder, no Mind, and offered a session rule (#1124, N7).
+                let explained = match yantrik_app_runtime::control::published_explanation(action, args) {
+                    Some(Ok(sentence)) => explained_or_unsaid(sanitised_explanation(&sentence)),
+                    _ => String::new(),
+                };
+                ((grade.to_string(), purpose, Naming::new(), explained), None, Vec::new())
             })
             .ok_or_else(|| {
                 format!(
@@ -957,7 +917,9 @@ fn published_detail_full_in(
     // action that just said on the first one that it can explain a call of itself, so no card
     // pays for a question its app cannot answer.
     let explained = if published.2 { explained_or_unsaid(explained_in(&address, action, args)) } else { String::new() };
-    Ok(((published.0, published.1, naming_in(&reply), explained), params))
+    // Which of the shell's take-backs the app has (`describe`'s `take_backs`, #1554), for a listed make.
+    let take_backs = reply["take_backs"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
+    Ok(((published.0, published.1, naming_in(&reply), explained), params, take_backs))
 }
 
 /// A call the action itself would refuse, answered with the action's own sentence and the fact
@@ -1010,7 +972,7 @@ fn explained_in(address: &str, action: &str, args: &serde_json::Value) -> String
 /// collapsed to single spaces, because the block's place in the card's height arithmetic is
 /// one wrapped paragraph and never the app's own layout. The length bound is the store's
 /// (`EXPLAINED_CHARS`, applied in `Store::request`), so the cut names the true length once.
-fn sanitised_explanation(raw: &str) -> String {
+pub(crate) fn sanitised_explanation(raw: &str) -> String {
     // Unicode's format characters (general category Cf), none of which draws anything — the bidi
     // controls among them change how the rest of a line reads, and the other invisibles hide
     // words — from the one shared list (`approvals::is_format_char`; review of #639).
@@ -1103,18 +1065,17 @@ fn target_line(args: &serde_json::Value, naming: &Naming) -> String {
 /// name"): it is what the person is looking at, and it is the one an act would reach. A socket
 /// file nobody listens on is a closed window, not an answer.
 pub(crate) fn surface_address(dir: &std::path::Path, surface: &str) -> Option<String> {
+    surface_address_by(dir, surface, std::time::Instant::now() + std::time::Duration::from_millis(500))
+}
+
+/// [`surface_address`], each probe over by `deadline` (and by 500 ms each, whichever is first).
+pub(crate) fn surface_address_by(dir: &std::path::Path, surface: &str, deadline: std::time::Instant) -> Option<String> {
     [format!("app-{surface}.sock"), format!("{surface}.sock")]
         .into_iter()
         .map(|name| dir.join(name))
         .find(|path| {
-            #[cfg(unix)]
-            {
-                std::os::unix::net::UnixStream::connect(path).is_ok()
-            }
-            #[cfg(not(unix))]
-            {
-                path.exists()
-            }
+            let by = deadline.min(std::time::Instant::now() + std::time::Duration::from_millis(500));
+            path.to_str().is_some_and(|p| crate::ask_window_reading::connect_by(p, by).is_ok())
         })
         .map(|path| path.to_string_lossy().into_owned())
 }
@@ -1127,7 +1088,7 @@ pub(crate) fn surface_address(dir: &std::path::Path, surface: &str) -> Option<St
 /// asked for `container-manager` (the app's name everywhere but on its socket) is bound to
 /// `containers`. Then a surface answering under its own name without being in the catalogue at
 /// all, which is not a reason to pretend it does not exist: an app's window, or a service.
-fn surface_for(app: &str) -> Option<String> {
+pub(crate) fn surface_for(app: &str) -> Option<String> {
     surface_in(
         app,
         &crate::apps::Catalogue::shared().get(),
@@ -1183,14 +1144,29 @@ fn grade_note(claimed: &str, published: &str) -> String {
 ///
 /// `claimed` is only used to decide whether the two disagree. It never becomes part of the
 /// verified answer; that is the entire point of the split.
-fn who_is_asking(claimed: &str) -> approvals::Verified {
+pub(crate) fn who_is_asking(claimed: &str) -> approvals::Verified {
     let mut verified = who_is_calling(claimed);
     // Which of the person's agents it is for: from the token beside the arguments, checked against
     // the same kernel-verified caller, never from anything the request says (design decision 4).
     let (agent, doubt) = agent_fact(crate::control_agent_terminal::calling_agent());
+    if verified.mind_by_pid {
+        verified.attached_mind = background_name(&agent, &verified.attached_mind);
+    }
     verified.agent = agent;
     verified.discrepancies.extend(doubt);
     verified
+}
+
+/// A card for the harness's gateway agent (`hermes:gateway`, #411) names the mind with
+/// "(background)": its work is a job, a task or another chat's, not the conversation the person is
+/// in. The mind's name is the one the kernel's pid walk found; the harness id when it found none.
+fn background_name(agent: &str, shown: &str) -> String {
+    let id = crate::agents::AgentId(agent.to_string());
+    if agent.is_empty() || id.conversation() != crate::agents::AgentId::GATEWAY {
+        return shown.to_string();
+    }
+    let name = if shown.trim().is_empty() { id.harness() } else { shown.trim() };
+    format!("{name} (background)")
 }
 
 /// The agent a call is for, as a card and a log may show it, and the sentence the card owes the
@@ -1474,11 +1450,10 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
 
     // "Allow for this session" — one click that does two things, in this order.
     //
-    // The grant first, because that is what the caller waiting on the socket needs and it is
-    // the half that cannot be got any other way. Then the rule, which is what stops the same
-    // question coming back. If the rule is refused — the published grade or purpose changed
-    // between the paint and the press — the person still got the one action they pressed for,
-    // and the refusal is logged rather than silently swallowed.
+    // The grant first: the caller waiting on the socket needs it. Then the rule, which stops the same
+    // question coming back; if it is refused (the grade or purpose changed between paint and press)
+    // the person still got the action they pressed for, and the refusal is logged. On a tainted
+    // command's card in plain Bypass the press also answers for the conversation (#1521).
     let session_ui = ui.as_weak();
     ui.on_approval_allow_session(move |id| {
         let id = id.to_string();
@@ -1487,9 +1462,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             return;
         }
         let card = approvals::card(&id);
-        // The press can only come from a card that offered the rule, but the press and the paint
-        // are not the same moment. A card that offers no standing yes (an explained one, #137)
-        // gets the one action the person said yes to and no rule, whatever button reached here.
+        // Press and paint are not one moment: a card with no standing yes (explained, #137) gets one action, no rule.
         if card.as_ref().is_some_and(|card| !card.can_session) {
             match approvals::grant(&id) {
                 Ok(()) => tracing::info!(request = %id, "allowed once: this card offers no session rule"),
@@ -1500,8 +1473,12 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             }
             return;
         }
-        match approvals::grant_for_session(&id) {
-            Ok(()) => tracing::info!(request = %id, "a person allowed one action for this session"),
+        // On a conversation card the press is that answer ONLY, no session rule (#1522, B): the rule covers every mind.
+        let conversation = match approvals::grant_for_session(&id) {
+            Ok(()) => {
+                tracing::info!(request = %id, "a person allowed one action for this session");
+                crate::conversation_allow::answered(&id)
+            }
             Err(e) => {
                 tracing::info!(request = %id, reason = %e, "Allow for this session did not apply");
                 if let Some(ui) = session_ui.upgrade() {
@@ -1509,8 +1486,9 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
                 }
                 return;
             }
-        }
-        if let Some(card) = card {
+        };
+        // Never for one of the four questions (#1313, M1): a rule would answer every later plan unasked.
+        if let Some(card) = card.filter(|c| !conversation && !crate::approval_whole::is_question(&c.app, &c.action)) {
             if let Err(e) =
                 // `said`, not `purpose`: the app's own sentence, whole, which the caller cannot
                 // leave out and the card's bound cannot cut (#504).
@@ -1656,70 +1634,6 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     std::mem::forget(timer);
 }
 
-// ── Getting in front of the person, and getting out of the way again ────
-//
-// A card the person cannot see is the same as no card: the request expires on its own and they
-// are never told anything was asked. So the shell comes forward when a request arrives. The cost
-// is that it covers whatever they were using, which is why the window they were in is handed the
-// screen back the moment nothing is waiting.
-
-/// The toplevel to hand the screen back to, if it was knowable when the card went up.
-///
-/// `None` means either nothing is waiting, or the compositor would not say unambiguously which
-/// window was in front — in which case the shell stays where it is rather than guessing at a
-/// window to throw the person into. See [`crate::windows::front_now`].
-static RESTORE_TO: Mutex<Option<String>> = Mutex::new(None);
-
-/// Ask the compositor to bring one toplevel forward. Blocking; call it off the UI thread.
-fn focus_toplevel(title: &str) {
-    match std::process::Command::new("wlrctl")
-        .args(["toplevel", "focus", &format!("title:{title}")])
-        .status()
-    {
-        Ok(status) if status.success() => {}
-        Ok(status) => tracing::warn!(
-            code = status.code().unwrap_or(-1),
-            window = %title,
-            "could not bring a window forward for an approval"
-        ),
-        Err(e) => tracing::warn!(error = %e, "could not run wlrctl for an approval"),
-    }
-}
-
-/// Note what the person was using, then put the shell in front of it.
-///
-/// Both halves on one worker thread and in that order, because the reading has to happen before
-/// the raise or it reads the shell. It asks the compositor fresh rather than reading the taskbar's
-/// cached answer, because that one is up to `COMPOSITOR_TTL` old and the screen is being handed to
-/// the window in front NOW. Nothing is recorded if something is already waiting — the
-/// shell is already in front by then, so a second reading would capture the shell and the window
-/// the person actually came from would be lost.
-fn take_the_screen() {
-    std::thread::spawn(|| {
-        if let Ok(mut slot) = RESTORE_TO.lock() {
-            if slot.is_none() {
-                *slot = crate::windows::front_now();
-            }
-        }
-        focus_toplevel(crate::windows::SHELL_WINDOW_TITLE);
-    });
-}
-
-/// Nothing is waiting any more: give the screen back to whatever the person was using.
-///
-/// Called on every transition to "no pending requests", so it covers a decision and an expiry
-/// alike — the person who walked away and came back should find the window they left, not the
-/// shell they never answered.
-fn give_the_screen_back() {
-    let title = match RESTORE_TO.lock() {
-        Ok(mut slot) => slot.take(),
-        Err(_) => None,
-    };
-    if let Some(title) = title {
-        std::thread::spawn(move || focus_toplevel(&title));
-    }
-}
-
 // ── Cards onto the screen ───────────────────────────────────────────
 
 thread_local! {
@@ -1855,7 +1769,10 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let published = approval_wording::Published::of(&card);
     let destructive = approval_wording::destructive(&card.grade, &card.said);
     let confirm = approval_wording::confirm_label(destructive, &card.action, published);
-    let changes = approval_wording::consequences(&card.action, published, &card.said, &card.target, &card.args);
+    // A command is drawn in its own box, always in view; the pinned line carries the rest (#1357).
+    let cmd_at = card.open_ended.then(|| crate::approval_bounds::command_row(&card.args)).flatten();
+    let others: Vec<String> = card.args.iter().enumerate().filter(|(i, _)| Some(*i) != cmd_at).map(|(_, a)| a.clone()).collect();
+    let changes = approval_wording::consequences_for(crate::approval_whole::is_question(&card.app, &card.action), &card.action, published, &card.said, &card.target, &others);
     let warning = approval_wording::warning_beside(&card.warning, &changes.undo);
     // A request that brought words of its own (`approvals::Wording`) has them drawn; the rest of
     // the card, and everything the caller says, is exactly what it was.
@@ -1865,10 +1782,12 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     // visible escapes: none can start a line of the card's own or reorder the rest (review of
     // #639, B1). The app's one-line sentence too, which is pinned to one elided line.
     // Each then cut, after escaping, to the row bound the request was checked against.
-    let args: Vec<slint::SharedString> =
-        card.args.iter().map(|a| crate::approval_bounds::clip_row(&approval_wording::visible(a)).into()).collect();
+    let open_ended = card.open_ended;
+    let draw = |a: &String| -> slint::SharedString { crate::approval_bounds::clip_row_for(open_ended, &if crate::approval_whole::is_question(&card.app, &card.action) { approval_wording::visible_row(a) } else { approval_wording::visible_row_raw(a) }).into() };
+    let args: Vec<slint::SharedString> = others.iter().map(draw).collect();
+    let command = cmd_at.map(|i| draw(&card.args[i])).unwrap_or_default();
     let target = approval_wording::visible(&card.target);
-    let explained = approval_wording::visible(&card.explained);
+    let explained = approval_wording::visible_sentence(&card.explained);
     let summary = approval_wording::visible(&card.summary);
     crate::ApprovalRequest {
         // What the machine established, first, and the name the caller gave itself, under it
@@ -1882,7 +1801,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         what: changes.what.into(),
         exactly: changes.exactly.into(),
         undo: changes.undo.into(),
-        id: card.id.into(),
+        id: card.id.clone().into(),
         // Which of the person's agents asked — from its token, never its words — so the card
         // names it wherever it is drawn (design decision 4). Empty for a caller that is no agent.
         agent: card.verified.agent.clone().into(),
@@ -1941,6 +1860,9 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         // Less what the undo row already says (approval_wording::warning_beside).
         warning: warning.into(),
         can_session: card.can_session,
+        conversation: crate::conversation_allow::offered(&card.id),
+        open_ended,
+        command,
         decision: match card.status {
             Status::Pending => "",
             Status::Granted | Status::Consumed => "allowed",
@@ -2044,7 +1966,7 @@ fn publish(ui: &App, cards: Vec<Card>, pane: &str, lens: &str) {
     // Nothing is waiting any more — by a decision, or because it expired unanswered. Either way
     // the shell was pushed in front of whatever the person was using and now owes it back.
     if waiting == 0 {
-        give_the_screen_back();
+        crate::card_front::give_the_screen_back();
     }
 }
 
@@ -2910,6 +2832,7 @@ mod control_approvals_tests {
                 explained: String::new(),
                 warning: "The app says this cannot be undone.".into(),
                 said: String::new(),
+                open_ended: false,
                 caller_says: String::new(),
                 can_session: false,
                 wording: Default::default(),
@@ -3126,6 +3049,7 @@ mod control_approvals_tests {
             explained: String::new(),
             warning: String::new(),
             said: String::new(),
+            open_ended: false,
             caller_says: String::new(),
             can_session: false,
             wording: Default::default(),
@@ -3406,7 +3330,7 @@ mod service_surface_approval_tests {
         let installed = crate::surfaces::shipped_catalogue();
         serve(&dir.join("system-monitor.sock"), describing_agent_run(), None);
         let ask = |action: &str, args: serde_json::Value| {
-            super::published_detail_full_in(&dir, &installed, "system-monitor", action, &args).map(|(d, _)| d.0)
+            super::published_detail_full_in(&dir, &installed, "system-monitor", action, &args).map(|(d, _, _)| d.0)
         };
 
         let err = ask("agent_run", serde_json::json!({"command": "make", "wait": true})).unwrap_err();
@@ -3729,6 +3653,7 @@ mod target_line_tests {
             explained: sentence.clone(),
             warning: String::new(),
             said: String::new(),
+            open_ended: false,
             caller_says: String::new(),
             can_session: false,
             wording: Default::default(),
@@ -3769,6 +3694,7 @@ mod target_line_tests {
             explained: "It stops.\u{2028}Undo: possible".into(),
             warning: String::new(),
             said: "End a running process by pid".into(),
+            open_ended: false,
             caller_says: String::new(),
             can_session: false,
             wording: Default::default(),
@@ -3830,8 +3756,8 @@ mod target_line_tests {
             .expect("asked");
         let card = store.cards(now).pop().expect("the card");
         let row = super::row_for(card);
-        assert!(row.exactly.contains("rm -rf ~/x") && !row.exactly.contains("characters in full"), "{}", row.exactly);
-        assert!(row.args.iter().any(|a| a.ends_with("rm -rf ~/x")), "the argument box too");
+        assert!(row.command.contains(command) && !row.exactly.contains("characters in full"), "the command box holds it whole: {}", row.command);
+        assert!(!row.args.iter().any(|a| a.contains("rm -rf")), "and the rows hold no second copy");
         assert_eq!(row.confirm_label.as_str(), "Allow once");
         assert!(!row.destructive);
     }
@@ -3851,6 +3777,8 @@ mod audit_row_tests {
             args: vec!["from: /a".into(), "to: /b".into()],
             grade: "sensitive".into(),
             outcome: "ok".into(),
+            args_sha: String::new(),
+            reported: String::new(),
         }
     }
 
@@ -3928,7 +3856,7 @@ mod grant_spends_tests {
         // The kernel's account of the call being dispatched: the peer is this test process, a
         // direct caller — this binary is `yantrik_ui-…`, not one of the desktop's forwarders —
         // so the tokens are checked against this pid, which is the harness they were issued to.
-        let _who = CallerScope::enter(Some(Caller { pid: me as i32, uid: super::own_uid(), gid: 0 }));
+        let _who = CallerScope::enter(Some(Caller { pid: me as i32, uid: super::own_uid(), gid: 0, the_mind: false }));
 
         // A request asked for agent A, which the person allowed.
         let args = serde_json::json!({"text": "shopping"});
@@ -4034,11 +3962,7 @@ mod grant_spends_tests {
 
         // The kernel's account of this call: the peer is this test process, and it carries the
         // stolen token beside `args` the way every agent call does.
-        let _who = CallerScope::enter(Some(Caller {
-            pid: std::process::id() as i32,
-            uid: super::own_uid(),
-            gid: 0,
-        }));
+        let _who = CallerScope::enter(Some(Caller { pid: std::process::id() as i32, uid: super::own_uid(), gid: 0, the_mind: false }));
         let _token = AgentTokenScope::enter(Some("t-victim-182".into()));
 
         // It writes the harness pid among the arguments. Nothing about this socket peer is a
@@ -4069,11 +3993,7 @@ mod grant_spends_tests {
         let table = Arc::new(TokenTable::new());
         table.issue("t-fwd-182", crate::agents::AgentId::new("pi", "c-fwd-182"), Some(999_998));
         install_resolver(table);
-        let _who = CallerScope::enter(Some(Caller {
-            pid: std::process::id() as i32,
-            uid: super::own_uid(),
-            gid: 0,
-        }));
+        let _who = CallerScope::enter(Some(Caller { pid: std::process::id() as i32, uid: super::own_uid(), gid: 0, the_mind: false }));
         let _token = AgentTokenScope::enter(Some("t-fwd-182".into()));
         let args = serde_json::json!({ "caller_pid": 999_998 });
 
@@ -4087,3 +4007,22 @@ mod grant_spends_tests {
         assert!(direct.is_err(), "the same arguments from a direct caller: {direct:?}");
     }
 }
+
+#[cfg(test)]
+mod gateway_card_tests {
+    use super::background_name;
+
+    /// The harness's gateway agent (#411) is named as background work, on top of the mind the
+    /// kernel found; every other agent, and a call with no agent, is named as it was.
+    #[test]
+    fn a_gateway_agents_card_says_background() {
+        assert_eq!(background_name("hermes:gateway", "Hermes"), "Hermes (background)");
+        assert_eq!(background_name("hermes:gateway", ""), "hermes (background)", "the harness id when no name was found");
+        assert_eq!(background_name("hermes:main", "Hermes"), "Hermes");
+        assert_eq!(background_name("pi:c-7f3a91", "Pi"), "Pi");
+        assert_eq!(background_name("", "Hermes"), "Hermes");
+    }
+}
+#[cfg(test)]
+#[path = "control_approvals_take_backs_tests.rs"]
+mod take_backs_tests;

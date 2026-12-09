@@ -238,3 +238,127 @@ pub fn tier(id: &str) -> Option<&'static FreeTier> {
 
 /// OpenRouter's daily cap after the account has bought $10 of credit, once (its limits page).
 pub const OPENROUTER_PAID_CREDIT_RPD: u64 = 1_000;
+
+/// A tier is tight when it allows at most this many requests a minute...
+pub const TIGHT_PER_MINUTE: u64 = 5;
+/// ...or at most this many a day. What the companion starts by itself is not sent to a tight
+/// account: it is kept for what the person asks (`crate::asked`). The one place that decides it.
+pub const TIGHT_PER_DAY: u64 = 100;
+
+impl FreeTier {
+    /// The request limit that makes this tier tight: the per-minute one when it is, else the
+    /// per-day one, else `None`. A limit that is not published is not a tight one (the pool learns
+    /// it from refusals), and neither is one that counts tokens or an hour.
+    pub fn tight_limit(&self) -> Option<&Limit> {
+        let per = |reset: fn(&Reset) -> bool, most: u64| {
+            self.limits.iter().find(|l| l.counts == Counts::Requests && reset(&l.reset) && l.amount <= most)
+        };
+        per(|r| *r == Reset::Rolling(60), TIGHT_PER_MINUTE)
+            .or_else(|| per(|r| matches!(r, Reset::UtcMidnight | Reset::PacificMidnight), TIGHT_PER_DAY))
+    }
+
+    pub fn is_tight(&self) -> bool {
+        self.tight_limit().is_some()
+    }
+
+    /// The most tokens a minute the tier takes (`tpm`), when it publishes one. One request
+    /// larger than this can never be taken, however long it waits: the gateway fits it to this
+    /// (`yantrik_gateway::fit`).
+    pub fn tokens_per_minute(&self) -> Option<u64> {
+        self.limits.iter().find(|l| l.counts == Counts::Tokens && l.reset == Reset::Rolling(60)).map(|l| l.amount)
+    }
+
+    /// The most requests a minute the tier takes, when it publishes one: the gateway counts the
+    /// requests it sent against it, so a minute that is spent is known before the account says so.
+    pub fn requests_per_minute(&self) -> Option<u64> {
+        self.limits.iter().find(|l| l.counts == Counts::Requests && l.reset == Reset::Rolling(60)).map(|l| l.amount)
+    }
+
+    /// The limit this tier publishes for a day of `counts` (tokens or requests), when it does: the
+    /// gateway budgets each account against it (`yantrik_gateway::budget`).
+    pub fn per_day(&self, counts: Counts) -> Option<&Limit> {
+        self.limits.iter().find(|l| l.counts == counts && matches!(l.reset, Reset::UtcMidnight | Reset::PacificMidnight))
+    }
+
+    /// The context window, in tokens, of one of this tier's models, when it is listed.
+    pub fn context_of(&self, model: &str) -> Option<u32> {
+        self.models.iter().find(|m| m.id == model).map(|m| m.context)
+    }
+}
+
+/// What an account's model takes in one request. Each is `None` where it is not known, and a call
+/// is then not held to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Room {
+    /// Tokens a minute (`tpm`): one call larger than this can never be taken.
+    pub per_minute: Option<u64>,
+    /// The model's context window, in tokens.
+    pub context: Option<u64>,
+    /// Requests a minute (`rpm`), where the tier publishes them.
+    pub requests_per_minute: Option<u64>,
+}
+
+impl Room {
+    /// Whether one request of `need` tokens can be taken here. A room that does not say how much it
+    /// takes is not held against the request (`true`): only a published cap rules a model out.
+    pub fn takes(&self, need: u64) -> bool {
+        self.per_request().is_none_or(|cap| cap >= need)
+    }
+}
+
+impl Room {
+    /// The most tokens one request may carry: the smaller of what is known.
+    pub fn per_request(&self) -> Option<u64> {
+        match (self.per_minute, self.context) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+impl Room {
+    /// The most prompt tokens a call asking for `answer` more may carry: the per-minute allowance
+    /// as it is, and the context window less the answer.
+    pub fn prompt_limit(&self, answer: u64) -> Option<u64> {
+        let context = self.context.map(|c| c.saturating_sub(answer));
+        match (self.per_minute, context) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+impl Room {
+    /// What one free-tier model takes: the tier's tokens a minute and the model's context window
+    /// (0 is unknown). No tier (a paid or local account) is unknown on both counts.
+    pub fn of_tier(tier: Option<&FreeTier>, model: &str) -> Room {
+        Room {
+            per_minute: tier.and_then(FreeTier::tokens_per_minute),
+            context: tier.and_then(|t| t.context_of(model)).map(u64::from).filter(|c| *c > 0),
+            requests_per_minute: tier.and_then(FreeTier::requests_per_minute),
+        }
+    }
+
+    /// The most tokens an answer may ask for in this room: a quarter of what one request holds,
+    /// at most `ceiling`, so what is said and what is asked of the model both fit it.
+    pub fn answer_room(&self, ceiling: u64) -> u64 {
+        self.per_request().map_or(ceiling, |r| (r / 4).min(ceiling))
+    }
+}
+
+/// What a tight limit allows, as the person reads it: "2 requests a minute", "50 requests a day".
+/// `None` for a limit that is not a per-minute or per-day request count.
+pub fn allows_words(limit: &Limit) -> Option<String> {
+    let per = match limit.reset {
+        Reset::Rolling(60) => "a minute",
+        Reset::UtcMidnight | Reset::PacificMidnight => "a day",
+        Reset::Rolling(_) => return None,
+    };
+    (limit.counts == Counts::Requests).then(|| format!("{} {} {per}", limit.amount, if limit.amount == 1 { "request" } else { "requests" }))
+}
+
+#[cfg(test)]
+mod tight_tests;
+
+#[cfg(test)]
+mod room_tests;

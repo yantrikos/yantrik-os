@@ -1,0 +1,13 @@
+{
+  "GenAILocalFoundationalModelSettings": 1,
+  "BackgroundModeEnabled": false,
+  "MetricsReportingEnabled": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "SyncDisabled": true,
+  "BookmarkBarEnabled": false,
+  "ManagedBookmarks": [],
+  "BrowserThemeColor": "#14161a",
+  "NewTabPageLocation": "chrome://new-tab-page-third-party/",
+  "RestoreOnStartup": 5,
+  "DefaultBrowserSettingEnabled": false
+}

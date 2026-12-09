@@ -25,28 +25,28 @@ fn before() -> Vec<Golden> {
         Golden {
             name: "run",
             risk: "sensitive",
-            description: r####"Type a command line into the active shell and press Return. It does not wait for the command to finish: the answer carries what the shell printed in the moment after, `running` names anything still going, and `describe` shows the rest as it arrives. There is no exit status — ask for one with `; echo exit=$?`. It is for interactive work: a long command (a render, a build) belongs in `shell.agent_run`. What it runs can do anything you can."####,
+            description: r####"Type a command line into the active shell and press Return. It does not wait for the command to finish: the answer carries what the shell printed in the moment after, `running` names anything still going, and `describe` shows the rest as it arrives. There is no exit status — ask for one with `; echo exit=$?`. It is for interactive work: a long command (a render, a build) belongs in `shell.agent_run`. A Mind's `run` goes only to a tab it opened with `new_tab` or `open_directory`: a shell that cannot see Minds' workshops, has no sudo and cannot call `yos` (the person's session is not in its view). A job shares the host's network and loopback: it reaches the egress ports 7450 and 7451, the gateway on 7460 (with a token), the local model on 11434 and anything the person runs on this machine. A command sees your visible folders. Your settings, keys and app data are not there. A command can change files in the visible folders, including a project's own settings and hooks (`.git/hooks`, `.envrc`, editor tasks), which run later as you. To use a hidden place, ask the person. What it runs can do anything you can."####,
             deferred: true,
             params: vec![("command", "string", true, r####"One command line, exactly as it would be typed; a newline is added. It is interpreted by the shell, so pipes, redirection and `cd` all work, and `cd` moves this tab for every command after it."####)],
         },
         Golden {
             name: "send_input",
             risk: "sensitive",
-            description: r####"Send raw bytes to the active shell without pressing Return — for answering a prompt a running command is waiting on, or sending a control character like \u0003 (Ctrl-C) to interrupt it. What it runs can do anything you can."####,
+            description: r####"Send raw bytes to the active shell without pressing Return — for answering a prompt a running command is waiting on, or sending a control character like \u0003 (Ctrl-C) to interrupt it. A Mind's goes only to a tab it opened itself. What it runs can do anything you can."####,
             deferred: true,
             params: vec![("text", "string", true, r####"The exact characters to send, with no newline added: end it with \n to submit a line. \u0003 interrupts, \u0004 is end-of-input. Up to 64 KiB."####)],
         },
         Golden {
             name: "new_tab",
             risk: "sensitive",
-            description: r####"Start another interactive shell in a new tab, in the same directory as the tab that is active now, and make the new one active. Up to 32 tabs."####,
+            description: r####"Start another interactive shell in a new tab, in the same directory as the tab that is active now, and make the new one active. Up to 32 tabs. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."####,
             deferred: false,
             params: vec![],
         },
         Golden {
             name: "open_directory",
             risk: "sensitive",
-            description: r####"Start an interactive shell in a new tab whose working directory is this path, make it active, and bring the Terminal window to the front."####,
+            description: r####"Start an interactive shell in a new tab whose working directory is this path, make it active, and bring the Terminal window to the front. A Mind's new tab never takes the person's keyboard: its own `run` and `send_input` go there."####,
             deferred: false,
             params: vec![("directory", "string", true, r####"An absolute path to an existing folder; symlinks are resolved. It is refused if it is relative, missing, or not a folder."####)],
         },
@@ -54,16 +54,19 @@ fn before() -> Vec<Golden> {
 }
 
 /// The keys of `describe` with a shell open, as the old `view` set them.
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 16] = [
     "active_tab",
     "alive",
     "directory",
     "error",
     "execution",
+    "keys",
+    "layouts",
     "notice",
     "recent_output",
     "running",
     "scrollback",
+    "sessions",
     "shell_exit_code",
     "shell_pid",
     "tab_directories",
@@ -75,7 +78,7 @@ fn the_four_actions_are_published_as_they_were() {
     let mut table = Intents::<Terminal>::new();
     <Terminal as yantrik_app::App>::intents(&mut table);
     let specs = table.specs();
-    assert_eq!(specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["run", "send_input", "new_tab", "open_directory"]);
+    assert_eq!(specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["run", "send_input", "new_tab", "open_directory", "set_layout", "split_pane", "focus_pane"]);
     for (spec, golden) in specs.iter().zip(before()) {
         let name = golden.name;
         assert_eq!(spec.description, golden.description, "{name}: description");
@@ -98,7 +101,9 @@ fn only_run_and_send_input_are_open_ended_and_deferred() {
         let types_into_a_shell = matches!(spec.name.as_str(), "run" | "send_input");
         assert_eq!(open_ended, types_into_a_shell, "{}", spec.name);
         assert_eq!(spec.schema()["settles"] == json!("later"), types_into_a_shell, "{}", spec.name);
-        assert_eq!(spec.permission, "sensitive", "{} is not raised or lowered", spec.name);
+        // The pane actions (#1563) are graded standard; the four before them were never moved.
+        let pane = matches!(spec.name.as_str(), "set_layout" | "split_pane" | "focus_pane");
+        assert_eq!(spec.permission, if pane { "standard" } else { "sensitive" }, "{} is not raised or lowered", spec.name);
     }
 }
 
@@ -110,7 +115,7 @@ fn describe_lists_the_four_and_the_frameworks_launch() {
     let actions = f.app.describe()["actions"].as_array().cloned().unwrap_or_default();
     let mut names: Vec<String> = actions.iter().filter_map(|a| a["name"].as_str().map(String::from)).collect();
     let mut expected: Vec<String> = before().iter().map(|g| g.name.to_string()).collect();
-    expected.push("launch".to_string());
+    expected.extend(["set_layout", "split_pane", "focus_pane", "launch"].map(String::from));
     names.sort();
     expected.sort();
     assert_eq!(names, expected);

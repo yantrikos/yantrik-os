@@ -62,11 +62,13 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
     let ui_weak_lock = ui.as_weak();
     let lock_bridge = bridge.clone();
     ui.on_lock_screen(move || {
+        crate::session_lock::screen_up();
         // Before the screen goes dark, not after: the key is zeroed while this is still the
         // person's own action. A locked screen with the vault's key still in memory protects a
         // screen — anything already running as this user could read every credential out of the
         // process for as long as the machine stayed on.
         crate::vault_unlock::on_screen_lock();
+        crate::wire::free_ai::redraw();
         // Nothing is captured while locked: the bar goes, and a recording is finished cleanly
         // rather than left recording the lock screen.
         crate::capture::on_screen_lock();
@@ -178,10 +180,16 @@ fn unlocked(
     kind: lock::Secret,
 ) {
     crate::session_lock::released();
+    crate::session_lock::screen_down();
+    crate::vault_unlock::on_screen_unlock();
     let before = SCREEN_BEFORE_LOCK.swap(0, std::sync::atomic::Ordering::SeqCst);
     ui.set_current_screen(screen_after_unlock(before, ui.get_onboarding_step() > 0));
     ui.set_lock_error("".into());
     tracing::info!("Screen unlocked");
+    // The one notice an update leaves about the desktop's start (#548), shown once, after unlock.
+    std::thread::spawn(crate::session_notice::post_once);
+    // The standard home folders, the first time (#1569).
+    std::thread::spawn(crate::home_folders::make_once);
     // The screen is open; now see whether the same keystrokes also open the vault.
     //
     // They usually will: the screen unlocks with the login password (#414), and the login

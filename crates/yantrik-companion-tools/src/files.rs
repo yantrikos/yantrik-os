@@ -80,9 +80,11 @@ impl Tool for WriteFileTool {
                 Err(e) => format!("Error writing: {e}"),
             }
         } else {
-            match std::fs::write(&expanded, content) {
+            // A file that is there is overwritten only on the person's Allow (#1311); a new one is
+            // not asked about, and is made only if it is still new (`create_new`, #1313 M3).
+            match crate::asks_files::write_new_or_overwrite(path, &expanded, content) {
                 Ok(_) => format!("Wrote {} bytes to {path}", content.len()),
-                Err(e) => format!("Error writing file: {e}"),
+                Err(e) => e,
             }
         }
     }
@@ -211,12 +213,12 @@ impl Tool for SearchFilesTool {
             "type": "function",
             "function": {
                 "name": "search_files",
-                "description": "Search file contents by plain text in a directory",
+                "description": "Find files and folders by name, and search file contents, for plain text in a directory",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "Directory to search"},
-                        "query": {"type": "string", "description": "Text to find (case-insensitive)"},
+                        "query": {"type": "string", "description": "Text to find in a name or in contents (case-insensitive)"},
                         "pattern": {"type": "string", "description": "Glob filter (e.g. *.txt)"}
                     },
                     "required": ["path", "query"]
@@ -240,9 +242,15 @@ impl Tool for SearchFilesTool {
         };
 
         let query_lower = query.to_lowercase();
+        let mut names = Vec::new();
         let mut matches = Vec::new();
 
-        search_dir(&expanded, &query_lower, pattern, 0, 3, &mut matches);
+        search_dir(&expanded, &query_lower, pattern, 0, 3, &mut names, &mut matches);
+
+        // Names first, so a folder or file named for the query is never cut by the 20 below.
+        let mut all = names;
+        all.append(&mut matches);
+        let mut matches = all;
 
         if matches.is_empty() {
             format!("No matches for '{query}' in {path}")
@@ -251,6 +259,10 @@ impl Tool for SearchFilesTool {
             matches.truncate(20);
             let mut result = format!("Found {} match(es) for '{query}':\n", count);
             for (file, line_num, line) in &matches {
+                if *line_num == 0 {
+                    result.push_str(&format!("  {file} (name matches)\n"));
+                    continue;
+                }
                 result.push_str(&format!("  {}:{}: {}\n", file, line_num, line));
             }
             if count > 20 {
@@ -268,9 +280,10 @@ fn search_dir(
     pattern: &str,
     depth: usize,
     max_depth: usize,
+    names: &mut Vec<(String, usize, String)>,
     matches: &mut Vec<(String, usize, String)>,
 ) {
-    if depth > max_depth || matches.len() >= 100 {
+    if depth > max_depth || names.len() + matches.len() >= 100 {
         return;
     }
 
@@ -292,10 +305,19 @@ fn search_dir(
             continue;
         }
 
+        // A name that holds the query is a match on its own, folder or file (#1523): "find the
+        // file with irrigation in its name" is not a question about contents.
+        if !name.starts_with('.') && name.to_lowercase().contains(query) && (pattern == "*" || path.is_dir() || glob_match(pattern, &name)) {
+            if names.len() + matches.len() >= 100 {
+                return;
+            }
+            names.push((path.to_string_lossy().to_string(), 0, String::new()));
+        }
+
         if path.is_dir() {
             // Skip hidden dirs
             if !name.starts_with('.') {
-                search_dir(&path.to_string_lossy(), query, pattern, depth + 1, max_depth, matches);
+                search_dir(&path.to_string_lossy(), query, pattern, depth + 1, max_depth, names, matches);
             }
         } else if pattern == "*" || glob_match(pattern, &name) {
             // Skip large files (>1MB) and binary-looking files
@@ -310,8 +332,14 @@ fn search_dir(
                     if line.to_lowercase().contains(query) {
                         let display_path = path.to_string_lossy().to_string();
                         let trimmed = if line.len() > 120 { &line[..line.floor_char_boundary(120)] } else { line };
+                        // A file whose name and contents both match keeps its place among the
+                        // names, with its first matching line; it is counted once.
+                        if let Some(own) = names.iter_mut().find(|n| n.0 == display_path) {
+                            *own = (display_path, i + 1, trimmed.to_string());
+                            break;
+                        }
                         matches.push((display_path, i + 1, trimmed.to_string()));
-                        if matches.len() >= 100 {
+                        if names.len() + matches.len() >= 100 {
                             return;
                         }
                     }
@@ -531,10 +559,33 @@ mod link_tests {
         std::fs::write(root.join("parent/own.txt"), "sentinel of its own").unwrap();
         std::os::unix::fs::symlink(root.join("tree"), root.join("parent/lnk")).unwrap();
         std::os::unix::fs::symlink(root.join("tree/snippets.json"), root.join("parent/file-lnk")).unwrap();
-        let mut matches = Vec::new();
-        super::search_dir(&root.join("parent").to_string_lossy(), "sentinel", "*", 0, 8, &mut matches);
+        let (mut names, mut matches) = (Vec::new(), Vec::new());
+        super::search_dir(&root.join("parent").to_string_lossy(), "sentinel", "*", 0, 8, &mut names, &mut matches);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(matches.len(), 1, "{matches:?}");
         assert!(matches[0].2.contains("of its own"), "{matches:?}");
+    }
+
+    /// `search_files` finds a folder or file by its name, every one of them (#1523).
+    #[test]
+    fn search_files_finds_every_name_match_folders_included() {
+        let root = std::env::temp_dir().join(format!("yantrik-search-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["Prepared/2026-11-30-irrigation", "Prepared/2026-12-01-Irrigation", "Prepared/other"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // A file whose name and contents both match, and long files that match only by contents.
+        std::fs::write(root.join("Prepared/irrigation.txt"), "irrigation plan\n").unwrap();
+        for i in 0..30 {
+            std::fs::write(root.join(format!("Prepared/other/n{i}.txt")), "irrigation\n".repeat(2)).unwrap();
+        }
+        let (mut names, mut matches) = (Vec::new(), Vec::new());
+        super::search_dir(&root.to_string_lossy(), "irrigation", "*", 0, 3, &mut names, &mut matches);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(names.len(), 3, "both folders and the file: {names:?}");
+        let own: Vec<_> = names.iter().filter(|n| n.0.ends_with("irrigation.txt")).collect();
+        assert_eq!(own.len(), 1, "kept among the names: {names:?}");
+        assert_eq!(own[0].1, 1, "with its first matching line: {own:?}");
+        assert!(!matches.iter().any(|m| m.0.ends_with("irrigation.txt")), "counted once");
     }
 }

@@ -132,7 +132,8 @@ fn compose_fills_a_draft_and_never_sends() {
     let mail = with_inbox();
     let app = started(&mail);
     let answer = act(&app, "compose", json!({ "to": "mom@example.com", "subject": "Sunday", "body": "Lunch?" })).unwrap();
-    assert_eq!(answer, json!({ "drafted": true, "note": "waiting for the user to send it" }));
+    assert_eq!((answer["drafted"].clone(), answer["note"].clone()), (json!(true), json!("waiting for the user to send it")));
+    assert_eq!(answer["object"]["kind"], "draft");
     assert!(app.ui(|ui| ui.get_is_composing()));
     assert_eq!(app.ui(|ui| ui.get_compose_to()), "mom@example.com");
     assert_eq!(app.ui(|ui| ui.get_compose_subject()), "Sunday");

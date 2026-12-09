@@ -115,4 +115,5 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             None => Err(refuse("`set_content` needs `text`: the note's entire new text.".into())),
         },
     );
+
 }

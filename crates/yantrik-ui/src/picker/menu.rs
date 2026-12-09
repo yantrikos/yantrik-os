@@ -32,6 +32,9 @@ pub struct MindSeen {
     /// say it ("192.168.1.5:8080 · qwen3.8"), from `runs_on`, the one place it is resolved.
     /// `None` for every other mind; "" when nothing is set up for it.
     pub builtin_runs_on: Option<String>,
+    /// The tokens of the first request this mind sends (`request_tokens` in its manifest), 0 when
+    /// it declares none: a model whose provider takes fewer is marked too small for it (#1519).
+    pub request_need: u64,
 }
 
 impl MindSeen {
@@ -214,12 +217,15 @@ pub fn model_rows(
     let row = |m: &crate::ai_accounts::models::CatalogueModel, a: &Account| {
         let held = why(mind, a, consent, private_mode);
         let said = held.map(|w| if blocker.is_some() { String::new() } else { w.words(mind, a, lane_set) });
+        let room = crate::gateway::accounts::room_for(a, &m.model);
+        let small = held.is_none() && crate::harness_request::too_small(mind.request_need, &room);
+        let said = if small { Some(crate::harness_request::too_small_words(&mind.name, mind.request_need, &room)) } else { said };
         ModelRow {
             kind: "model",
             id: m.id.clone(),
             name: m.name.clone(),
             detail: [a.name.clone(), caps_words(&m.caps)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
-            disabled: held.is_some(),
+            disabled: held.is_some() || small,
             reason: said.unwrap_or_default(),
             fix: held.map(Why::fix).unwrap_or(""),
             current: m.id == current,

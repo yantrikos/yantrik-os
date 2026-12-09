@@ -262,7 +262,7 @@ weather.hourly: "1時間ごと"
 weather.daily: "1日ごと"
 
 # ── Package Manager ──
-packages.title: "パッケージ"
+packages.title: "ソフトウェア"
 packages.all: "すべて"
 packages.installed: "インストール済み"
 packages.upgradable: "更新可能"

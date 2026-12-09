@@ -133,20 +133,19 @@ fn a_failed_send_from_an_emptied_composer_is_kept_and_not_offered_as_unknown() {
     assert_eq!(again.ui(|ui| ui.get_email_draft_status()), "Draft restored");
 }
 
-/// L10: `compose` replaces the text, so what it opens is not the message whose send may have
-/// gone, and Cancel does not mark it as one.
+/// L10, then #1554: `compose` does not open over a draft whose message may already have gone: it refuses, and the
+/// draft stays marked as unknown.
 #[test]
-fn compose_over_a_draft_of_unknown_outcome_is_new_text() {
+fn compose_over_a_draft_of_unknown_outcome_refuses_and_leaves_it_marked() {
     let mail = with_inbox().answering("email.send_message", json!({}));
     let paths = closed_with_a_send_queued(&mail, "maybe went");
     let (app, _) = start_at(paths.clone(), &mail, FakeMind::new());
     quiet(&app);
-    act(&app, "compose", json!({ "to": "mom@example.com", "subject": "Sunday", "body": "Lunch?" })).unwrap();
-    assert_eq!(app.ui(|ui| ui.get_email_draft_status()), "Draft restored");
-    app.ui(|ui| ui.invoke_cancel_compose());
-    quiet(&app);
-    assert_eq!(state::load_draft(&draft_file(&paths)).unwrap().map(|d| d.body), Some("Lunch?".to_string()));
-    assert!(!files::is_unsure(&draft_file(&paths)), "new text is not marked");
+    let refused = act(&app, "compose", json!({ "to": "mom@example.com", "subject": "Sunday", "body": "Lunch?" })).unwrap_err();
+    assert!(refused.contains("Ask the person first"), "{refused}");
+    assert!(!app.ui(|ui| ui.get_is_composing()));
+    assert_eq!(state::load_draft(&draft_file(&paths)).unwrap().map(|d| d.body), Some("maybe went".to_string()));
+    assert!(files::is_unsure(&draft_file(&paths)), "still marked");
 }
 
 /// The writer builds `.part` from the path's own bytes, so a folder whose name is not UTF-8 is

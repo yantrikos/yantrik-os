@@ -45,8 +45,10 @@ pub struct Saved {
     pub date: String,
     pub time: String,
     pub all_day: bool,
-    /// The id the store gave the event and the reminder lead it recorded.
-    pub result: Result<(String, u32), String>,
+    /// Who made it, as the store recorded ("agent mind:7"); `None` for the person's own form.
+    pub creator: Option<String>,
+    /// The event as the store kept it: its id, the reminder lead and the notes it recorded.
+    pub result: Result<yantrik_ipc_contracts::calendar::CalendarEvent, String>,
     /// The opening of the form that was saved (`Form::generation`); unused for `add_event`.
     pub form: u64,
 }
@@ -137,6 +139,8 @@ pub enum Command {
     SetView(ViewMode),
     Add(Box<AddAsk>),
     Delete { ask: NameAsk, own: bool, caller: crate::who::Caller },
+    /// The shell's press of a receipt's take-back: one helper-made event, by id (`take_back_event`).
+    TakeBack { id: String, key: String },
     Update { ask: Box<UpdateAsk>, own: bool, caller: crate::who::Caller },
 
     // ── What the jobs found ──
@@ -153,6 +157,9 @@ pub enum Command {
     /// A surface call's job refused before it wrote anything: the event could not be named, or
     /// read. Nothing is said in the window, as before.
     Declined(String),
+    /// A take-back found the store holds no such event any more: answered `{gone: true}`, a field the
+    /// shell reads, never a sentence it would have to search (an event's title is a helper's word).
+    Gone(String),
     WorkFailed(Work),
     NoticeEvent(Result<CalendarEvent, String>),
     BetweenRead(Result<serde_json::Value, String>),

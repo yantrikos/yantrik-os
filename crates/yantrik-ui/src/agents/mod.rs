@@ -37,6 +37,8 @@ pub mod launch;
 pub mod model;
 pub mod progress;
 pub mod reaches;
+pub mod state;
+pub mod stopped;
 pub mod store;
 
 use std::path::PathBuf;
@@ -96,6 +98,10 @@ pub fn store() -> &'static Agents {
         let dir = dir();
         #[cfg(test)]
         let dir = std::env::temp_dir().join(format!("yantrik-agents-under-test-{}", std::process::id()));
+        // A run that ended before this one may have had the same pid and left its agents here;
+        // a test run starts from an empty store, never from another run's.
+        #[cfg(test)]
+        let _ = std::fs::remove_dir_all(&dir);
         let store = Store::load(&dir, Box::new(model::now));
         // Every test in the binary shares this one store, many at once: under test it keeps them
         // all, so no test's agents are let go to make room for another's.
@@ -118,6 +124,7 @@ impl Agents {
     }
 
     pub fn remove_agent(&self, id: &AgentId) -> bool {
+        crate::turn_now::end(&id.0);
         self.lock().remove_agent(id)
     }
 
@@ -131,7 +138,9 @@ impl Agents {
 
     /// A turn of the person's chat with a mind (the Lens): listed in Agents only if it does work.
     pub fn open_chat_turn(&self, id: &AgentId, prompt: &str) {
-        self.lock().open_chat_turn(id, prompt)
+        self.lock().open_chat_turn(id, prompt);
+        // The person sent: the gateway's "now" has this harness's turn open until it ends (#1407).
+        crate::turn_now::begin(&id.0, id.harness());
     }
 
     pub fn text(&self, id: &AgentId, delta: &str) {
@@ -143,7 +152,21 @@ impl Agents {
     }
 
     pub fn close_turn(&self, id: &AgentId, ok: bool) {
-        self.lock().close_turn(id, ok)
+        let ended = {
+            let mut store = self.lock();
+            store.close_turn(id, ok);
+            store.agent(id).and_then(|a| a.turns.last()).filter(|t| !t.open()).map(|t| (t.n, t.started))
+        };
+        // The turn is tied to the call it ended on, so a restored bubble names that call's model.
+        if let Some((n, started)) = ended {
+            crate::answered_turns::stamp(id, n, started);
+        }
+        crate::turn_now::end(&id.0);
+    }
+
+    pub fn close_turn_stopped(&self, id: &AgentId) {
+        self.lock().close_turn_stopped(id);
+        crate::turn_now::end(&id.0);
     }
 
     pub fn set_state(&self, id: &AgentId, state: State) {
@@ -385,6 +408,7 @@ mod tests {
     /// A chat reply links to its run only when the turn did work: talk stays with the chat.
     #[test]
     fn a_chat_reply_links_to_its_run_only_when_it_did_work() {
+        let _serial = crate::turn_now::serial();
         let mind = AgentId::new("chatlink", AgentId::MAIN);
         store().open_chat_turn(&mind, "thanks!");
         store().text(&mind, "Any time.");
@@ -397,6 +421,8 @@ mod tests {
             Provenance::Reported,
         );
         assert_eq!(feed::chat_run(&mind).as_deref(), Some("chatlink:main#2"), "work: its run");
+        // Leave no turn open in the process-global turn state for the tests after this one (#1453).
+        store().close_turn(&mind, true);
     }
 
     /// Another mind reading `describe` learns that an agent exists and how it stands — never what
@@ -429,6 +455,7 @@ mod tests {
     /// agents it started — and never a token.
     #[test]
     fn describe_says_who_needs_you_what_runs_and_when_it_last_did_anything() {
+        let _account = crate::test_home::AccountHome::new("describe");
         let pi = AgentId::new("pi", "c-describe");
         let kid = AgentId::new("pi", "c-describe-kid");
         store().open_turn(&pi, "tidy the photos folder");
@@ -471,6 +498,7 @@ mod tests {
     /// count and never the words, and makes any save taken before it stale.
     #[test]
     fn an_erasure_is_on_disk_when_it_returns_and_describe_says_how_many_places() {
+        let _serial = crate::turn_now::serial();
         use yantrik_harness::host::ShellErasure;
         use yantrik_harness::redact::{Needle, MARKER};
         let pi = AgentId::new("erasing", "c-e1");

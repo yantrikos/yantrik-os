@@ -197,7 +197,7 @@ pub fn valid_id(id: &str) -> bool {
 
 /// 128 bits from the kernel, as hex. Not a secret — any caller may read its scope — but unique,
 /// so that no scope is ever mistaken for another.
-fn fresh_id() -> String {
+pub(crate) fn fresh_id() -> String {
     let mut bytes = [0u8; 16];
     let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
     if read.is_err() {
@@ -412,6 +412,7 @@ mod tests {
             pid: 4242,
             uid: 1000,
             gid: 1000,
+            the_mind: false,
         }));
         assert!(!is_press(), "a call that came over the socket is never a press");
     }

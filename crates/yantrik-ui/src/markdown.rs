@@ -1,195 +1,35 @@
-//! Simple block-level markdown parser for chat messages.
+//! The Lens's markdown: the kit's reply renderer (`yantrik_ui_kit::reply`), which Y's bubble draws
+//! with too, plus what only the shell has — the tool trail (`⚙️ …`, see `trail`), which makes a
+//! `tool` block carrying its [`ToolCall`](crate::trail::ToolCall).
 //!
-//! Converts LLM markdown output into a flat list of styled blocks
-//! that Slint can render with per-block formatting.
-//!
-//! Handles: code fences, headings, bullet lists, numbered lists, the tool trail (`⚙️ …`, see
-//! `trail`). Each block carries its text twice: plain, with the inline markers stripped (what a
-//! view that draws one `Text` per block shows — the Lens's bubble), and as the markdown it was
-//! written in, which [`styled`] turns into Slint's `StyledText` for a view that draws bold,
-//! italic, inline code and links (the Agents pane).
+//! Handles: code fences (with their language), headings (six levels), bullet and numbered lists
+//! (nested, with wrapped continuation lines), GFM tables, block quotes, rules, the tool trail. Each
+//! block carries its text twice: plain, with the inline markers stripped, and as the markdown it was
+//! written in, which [`styled`] turns into Slint's `StyledText`.
 
-/// A parsed content block with its type and text.
-pub struct ParsedBlock {
-    pub block_type: &'static str, // "text", "code", "heading", "bullet", "tool"
-    /// The block as plain text, inline markers stripped.
-    pub text: String,
-    /// The same block with its inline markdown kept — `**bold**`, `*italic*`, `` `code` ``, links.
-    /// A code block's and a tool block's is its text: nothing in either is markup.
-    pub markdown: String,
-    /// A `tool` block's call. `None` for every other kind of block.
-    pub call: Option<crate::trail::ToolCall>,
-}
+pub use yantrik_ui_kit::reply::{strip_inline, styled};
 
-/// The block being gathered, line by line: its plain text and its markdown side by side.
-#[derive(Default)]
-struct Gathering {
-    text: String,
-    markdown: String,
-}
-
-impl Gathering {
-    fn push(&mut self, separator: char, text: &str, markdown: &str) {
-        if !self.text.is_empty() {
-            self.text.push(separator);
-        }
-        self.text.push_str(text);
-        if !self.markdown.is_empty() {
-            self.markdown.push(separator);
-        }
-        self.markdown.push_str(markdown);
-    }
-
-    fn is_empty(&self) -> bool {
-        self.text.is_empty()
-    }
-}
+/// A parsed content block with its type and text; a `tool` block carries its call.
+pub type ParsedBlock = yantrik_ui_kit::reply::ParsedBlock<crate::trail::ToolCall>;
 
 /// Parse markdown content into renderable blocks.
 pub fn parse_blocks(content: &str) -> Vec<ParsedBlock> {
-    let mut blocks = Vec::new();
-    let mut current_type = "text";
-    let mut current = Gathering::default();
-    let mut in_code_block = false;
-
-    let mut lines = content.lines().peekable();
-    while let Some(line) = lines.next() {
-        // Code fence toggle
-        if line.trim_start().starts_with("```") {
-            if in_code_block {
-                // End code block
-                flush(&mut blocks, &mut current, "code");
-                in_code_block = false;
-            } else {
-                // Flush current text, start code block
-                flush(&mut blocks, &mut current, current_type);
-                current_type = "text";
-                in_code_block = true;
-            }
-            continue;
+    // A tool call, as the trail writes it: its own block, never folded into the paragraph around
+    // it. The panel used to show `⚙️ mcp_yantrik_os_os_act...` as a line of prose and the
+    // arguments, when a harness sent them, as raw JSON (#125).
+    yantrik_ui_kit::reply::parse_blocks_with(content, |line, next| {
+        if !crate::trail::is_trail(line) {
+            return None;
         }
-
-        if in_code_block {
-            current.push('\n', line, line);
-            continue;
-        }
-
-        // A tool call, as the trail writes it: its own block, never folded into the paragraph
-        // around it. The panel used to show `⚙️ mcp_yantrik_os_os_act...` as a line of prose and
-        // the arguments, when a harness sent them, as raw JSON (#125).
-        if crate::trail::is_trail(line) {
-            if let Some((call, took_next)) = crate::trail::parse(line, lines.peek().copied()) {
-                if took_next {
-                    lines.next();
-                }
-                flush(&mut blocks, &mut current, current_type);
-                current_type = "text";
-                let summary = call.summary();
-                blocks.push(ParsedBlock { block_type: "tool", markdown: summary.clone(), text: summary, call: Some(call) });
-                continue;
-            }
-        }
-
-        let trimmed = line.trim();
-
-        // Empty line → paragraph break
-        if trimmed.is_empty() {
-            flush(&mut blocks, &mut current, current_type);
-            current_type = "text";
-            continue;
-        }
-
-        // Heading (### > ## > #)
-        if let Some(heading_text) = strip_heading(trimmed) {
-            flush(&mut blocks, &mut current, current_type);
-            current_type = "text";
-            blocks.push(ParsedBlock {
-                block_type: "heading",
-                text: strip_inline(&heading_text),
-                markdown: heading_text,
-                call: None,
-            });
-            continue;
-        }
-
-        // Bullet list item (- item, * item, • item)
-        if let Some(bullet_text) = strip_bullet(trimmed) {
-            if current_type != "bullet" {
-                flush(&mut blocks, &mut current, current_type);
-            }
-            current_type = "bullet";
-            current.push(
-                '\n',
-                &format!("\u{2022} {}", strip_inline(&bullet_text)),
-                &format!("\u{2022} {bullet_text}"),
-            );
-            continue;
-        }
-
-        // Numbered list (1. item, 2. item, etc.)
-        if let Some((num, list_text)) = strip_numbered(trimmed) {
-            if current_type != "bullet" {
-                flush(&mut blocks, &mut current, current_type);
-            }
-            current_type = "bullet";
-            current.push('\n', &format!("{}. {}", num, strip_inline(&list_text)), &format!("{num}. {list_text}"));
-            continue;
-        }
-
-        // Normal text paragraph
-        if current_type != "text" {
-            flush(&mut blocks, &mut current, current_type);
-        }
-        current_type = "text";
-        current.push(' ', &strip_inline(trimmed), trimmed);
-    }
-
-    // Flush remaining content
-    flush(&mut blocks, &mut current, if in_code_block { "code" } else { current_type });
-
-    // If no blocks were parsed, return content as single text block
-    if blocks.is_empty() && !content.trim().is_empty() {
-        blocks.push(ParsedBlock {
-            block_type: "text",
-            text: strip_inline(content.trim()),
-            markdown: content.trim().to_string(),
-            call: None,
-        });
-    }
-
-    blocks
+        let (call, took_next) = crate::trail::parse(line, next)?;
+        let summary = call.summary();
+        Some((call, took_next, summary))
+    })
 }
 
-fn flush(blocks: &mut Vec<ParsedBlock>, current: &mut Gathering, block_type: &'static str) {
-    if !current.is_empty() {
-        let Gathering { text, markdown } = std::mem::take(current);
-        blocks.push(ParsedBlock {
-            block_type,
-            text: text.trim_end().to_string(),
-            markdown: markdown.trim_end().to_string(),
-            call: None,
-        });
-    }
-}
-
-/// A block's inline markdown as Slint's `StyledText`: bold, italic, inline code, strikethrough and
-/// links drawn inside one wrapped text element, which a plain `Text` cannot do.
-///
-/// A paragraph's and a list's markdown is read; any other block is its plain text, since a
-/// heading is drawn in a heading's own weight and nothing in a code block is markup. What
-/// `StyledText` does not take — a raw HTML tag, a block quote, a rule — falls back to the block's
-/// plain text with the markers stripped, the Lens's reading, so no block is lost to a parse error.
-///
-/// An unclosed marker, which is what a paragraph looks like mid-stream (`it is **very`), stays
-/// the characters it is — CommonMark leaves an unmatched `**` as text — and the chunk that closes
-/// it turns the run bold. Nothing is held back, and the block is as tall as its text.
-pub fn styled(block: &ParsedBlock) -> slint::StyledText {
-    match block.block_type {
-        "text" | "bullet" => slint::StyledText::from_markdown(&block.markdown)
-            .unwrap_or_else(|_| slint::StyledText::from_plain_text(&block.text)),
-        _ => slint::StyledText::from_plain_text(&block.text),
-    }
-}
+#[cfg(test)]
+#[path = "markdown_elements_tests.rs"]
+mod elements;
 
 #[cfg(test)]
 mod tests {
@@ -292,7 +132,7 @@ mod tests {
     /// Lens shows. And a heading or a code block is never read as markup.
     #[test]
     fn what_styled_text_cannot_take_falls_back_to_the_plain_text() {
-        for source in ["a <div>b</div> **c**", "> quoted **here**"] {
+        for source in ["a <div>b</div> **c**"] {
             let block = &parse_blocks(source)[0];
             assert_eq!(styled(block), slint::StyledText::from_plain_text(&block.text), "{source}");
         }
@@ -301,80 +141,4 @@ mod tests {
         let heading = &parse_blocks("# A `title`")[0];
         assert_eq!(styled(heading), slint::StyledText::from_plain_text("A title"));
     }
-}
-
-fn strip_heading(line: &str) -> Option<String> {
-    if let Some(rest) = line.strip_prefix("### ") {
-        Some(rest.trim().to_string())
-    } else if let Some(rest) = line.strip_prefix("## ") {
-        Some(rest.trim().to_string())
-    } else if let Some(rest) = line.strip_prefix("# ") {
-        Some(rest.trim().to_string())
-    } else {
-        None
-    }
-}
-
-fn strip_bullet(line: &str) -> Option<String> {
-    if let Some(rest) = line.strip_prefix("- ") {
-        Some(rest.to_string())
-    } else if let Some(rest) = line.strip_prefix("* ") {
-        Some(rest.to_string())
-    } else {
-        // Also match Unicode bullet (•)
-        let bullet = "\u{2022} ";
-        line.strip_prefix(bullet).map(|rest| rest.to_string())
-    }
-}
-
-fn strip_numbered(line: &str) -> Option<(String, String)> {
-    let num_end = line.find(". ")?;
-    let num_part = &line[..num_end];
-    if num_part.len() <= 3 && num_part.chars().all(|c| c.is_ascii_digit()) {
-        Some((num_part.to_string(), line[num_end + 2..].to_string()))
-    } else {
-        None
-    }
-}
-
-/// Strip inline markdown markers: **bold**, *italic*, `code`.
-fn strip_inline(text: &str) -> String {
-    let mut result = text.to_string();
-
-    // Bold: **text**
-    while let Some(start) = result.find("**") {
-        if let Some(end) = result[start + 2..].find("**") {
-            let inner = result[start + 2..start + 2 + end].to_string();
-            result = format!("{}{}{}", &result[..start], inner, &result[start + 2 + end + 2..]);
-        } else {
-            break;
-        }
-    }
-
-    // Italic: *text* (single asterisks remaining after bold removal)
-    while let Some(start) = result.find('*') {
-        if let Some(end) = result[start + 1..].find('*') {
-            if end > 0 {
-                let inner = result[start + 1..start + 1 + end].to_string();
-                result =
-                    format!("{}{}{}", &result[..start], inner, &result[start + 1 + end + 1..]);
-            } else {
-                break;
-            }
-        } else {
-            break;
-        }
-    }
-
-    // Inline code: `text`
-    while let Some(start) = result.find('`') {
-        if let Some(end) = result[start + 1..].find('`') {
-            let inner = result[start + 1..start + 1 + end].to_string();
-            result = format!("{}{}{}", &result[..start], inner, &result[start + 1 + end + 1..]);
-        } else {
-            break;
-        }
-    }
-
-    result
 }

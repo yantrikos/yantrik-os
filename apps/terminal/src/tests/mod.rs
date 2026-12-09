@@ -27,6 +27,8 @@ use crate::Terminal;
 mod closing;
 mod flood;
 mod for_mind;
+mod mind_shell;
+mod panes;
 mod parity;
 mod private_mode;
 mod rest;
@@ -39,7 +41,7 @@ pub(crate) const AGENT: &str = "tok-test-agent";
 /// The prompt every test shell shows.
 pub(crate) const PROMPT: &str = "yantrik $";
 
-fn environment() {
+pub(super) fn environment() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // Every shell a test starts is a plain sh with a prompt the tests can wait for.
@@ -148,6 +150,12 @@ impl Fixture {
     /// An agent's call.
     pub fn agent(&self, name: &str, args: Value) -> Result<Value, String> {
         let pending = self.app.act_as(Call::new(name, args).as_agent(AGENT))?;
+        self.settled(pending)
+    }
+
+    /// A call as another agent: `token` names which Mind.
+    pub fn agent_as(&self, token: &str, name: &str, args: Value) -> Result<Value, String> {
+        let pending = self.app.act_as(Call::new(name, args).as_agent(token))?;
         self.settled(pending)
     }
 

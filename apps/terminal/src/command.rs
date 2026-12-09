@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use yantrik_app::app::WindowId;
 
+use crate::layout::{Way, MAX_PANES};
 use crate::model::Facts;
 use crate::session::Session;
 
@@ -28,6 +29,20 @@ pub enum Do {
     NextMatch,
     PreviousMatch,
     Explain,
+    // ── Panes (#1563) ──
+    /// A layout from the picker: this many panes in the tab.
+    Layout(usize),
+    SplitRight,
+    SplitDown,
+    /// Close the focused pane (the tab, if it is the last one).
+    ClosePane,
+    Focus(Way),
+    /// The focused pane fills the window, and back.
+    ZoomPane,
+    /// Every pane the same size.
+    Equalize,
+    /// Turn "Type in all panes" on or off. Only a person's.
+    Broadcast,
 }
 
 impl Do {
@@ -48,6 +63,19 @@ impl Do {
             "next-match" => Do::NextMatch,
             "previous-match" => Do::PreviousMatch,
             "explain" => Do::Explain,
+            "split-right" => Do::SplitRight,
+            "split-down" => Do::SplitDown,
+            "close-pane" => Do::ClosePane,
+            "focus-left" => Do::Focus(Way::Left),
+            "focus-right" => Do::Focus(Way::Right),
+            "focus-up" => Do::Focus(Way::Up),
+            "focus-down" => Do::Focus(Way::Down),
+            "zoom-pane" => Do::ZoomPane,
+            "equalize" => Do::Equalize,
+            "broadcast" => Do::Broadcast,
+            _ if id.starts_with("layout-") => {
+                return id["layout-".len()..].parse().ok().filter(|n| (1..=MAX_PANES).contains(n)).map(Do::Layout)
+            }
             _ => return None,
         })
     }
@@ -66,12 +94,29 @@ pub enum Why {
     NewTab,
     /// The `open_directory` action, with the path as it was asked for.
     Directory(String),
+    /// A pane for a window tab that has gone to more panes: `at` is where it sits in the order
+    /// (the end if none), and `focus` whether it takes the keyboard.
+    Pane { group: u64, at: Option<usize>, focus: bool },
+    /// A shell a saved layout asked for: the `pane`th of the `tab`th window tab.
+    /// `group` is the window tab its earlier panes made, once there is one.
+    Restore { tab: usize, pane: usize, group: Option<u64> },
+}
+
+/// Which way a split is made. The layouts are the six of `layout.rs`, so this says where the new
+/// shell goes in the order: after the focused pane (right), or after the focused pane's row or
+/// column (down).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    Right,
+    Down,
 }
 
 /// A shell that was started on a worker, or why it could not be.
 #[derive(Clone)]
 pub struct Spawned {
     pub why: Why,
+    /// The Mind that opened the shell, which runs in the outside view; `None` for the person's own.
+    pub owner: Option<crate::owner::Owner>,
     pub result: Result<(Arc<Session>, Facts), String>,
 }
 
@@ -95,17 +140,39 @@ pub enum Command {
     Paste(String),
     /// Bytes for the active shell, from a key.
     Input(Vec<u8>),
+    /// The room the panes have, and the size of a cell, as the window measured them.
+    Canvas { width: f32, height: f32, cell_width: f32, cell_height: f32 },
+    /// A click in the pane at this place in the active tab.
+    FocusAt(i32),
+    /// The wheel over the pane at this place in the active tab.
+    ScrollPane(i32, i32),
+    /// A divider was dropped: its place in the active tab's dividers, and how far, as a share of
+    /// the window along the way it moves.
+    Divider(i32, f32),
 
     // ── The surface ──
     Run(String),
     SendInput(String),
     NewTab,
     OpenDirectory(String),
+    /// `set_layout`: this many panes in a tab (the active one if none is named, 0 is the first).
+    SetLayout { tab: Option<usize>, panes: usize },
+    /// `split_pane`.
+    SplitPane(Split),
+    /// `focus_pane`: the pane at this place in the active tab.
+    FocusPane(usize),
+    /// A surface action a Mind raised. Its shell is only ever one started in the outside view
+    /// (`update/mind.rs`); the person's own typing is never wrapped.
+    FromMind(crate::owner::Owner, Box<Command>),
 
     // ── What the workers and the shells found ──
     Spawned(Box<Spawned>),
     /// A shell was started and never answered: a panic, or the pool at its bound.
     SpawnLost,
+    /// A pane was being started for this window tab and the worker never answered.
+    PaneLost(u64),
+    /// A shell of a saved layout was being started and the worker never answered.
+    RestoreLost { tab: usize, pane: usize, group: Option<u64> },
     Answered(Box<Reply>),
     AnswerLost,
     Probed { tab: u64, facts: Facts },

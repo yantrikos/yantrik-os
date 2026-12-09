@@ -122,18 +122,53 @@ pub fn handle(state: &Mutex<State>, request: &Value, root: bool) -> Value {
     }
 }
 
+/// How long a refused caller has to send its request, and then to hang up: the answer is sent only
+/// after its request line is read (#1462), else the close can beat its send and it never reads why.
+const REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const HANG_UP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The most refusals being read out at once; a caller past that is closed unanswered, so no account
+/// can run the process out of descriptors the proxy needs.
+const MOST_REFUSING: usize = 32;
+
+/// Tell a caller that is not admitted no, after its request line (read as an admitted caller's is,
+/// within `MOST_LINE`, here also within `REFUSAL_WAIT`), then half-close and wait for it to hang up.
+async fn refuse<R, W>(read: R, mut write: W)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let mut lines = BufReader::new(read.take(MOST_LINE as u64 * 64)).lines();
+    let _ = tokio::time::timeout(REFUSAL_WAIT, lines.next_line()).await;
+    let said = b"{\"ok\":false,\"error\":\"this socket answers the desktop's owner and root only\"}\n";
+    if write.write_all(said).await.is_ok() && write.shutdown().await.is_ok() {
+        let _ = tokio::time::timeout(HANG_UP_WAIT, async { while let Ok(Some(_)) = lines.next_line().await {} }).await;
+    }
+}
+
 /// Serve the control socket until the process ends.
 #[cfg(unix)]
 pub async fn serve(listener: tokio::net::UnixListener, state: Arc<Mutex<State>>, owner: Option<u32>) {
+    serve_by(listener, state, move |uid| uid.filter(|u| admitted(*u, owner))).await
+}
+
+/// [`serve`], with `who` saying which caller (by uid, `None` if not known) is answered: `Some(uid)`
+/// is, `None` is refused.
+#[cfg(unix)]
+async fn serve_by(listener: tokio::net::UnixListener, state: Arc<Mutex<State>>, who: impl Fn(Option<u32>) -> Option<u32>) {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let refusing = Arc::new(tokio::sync::Semaphore::new(MOST_REFUSING));
     loop {
         let Ok((stream, _)) = listener.accept().await else { continue };
-        let uid = stream.peer_cred().ok().map(|c| c.uid());
+        let uid = who(stream.peer_cred().ok().map(|c| c.uid()));
         let state = state.clone();
+        let refusing = refusing.clone();
         tokio::spawn(async move {
             let (read, mut write) = stream.into_split();
-            if !uid.is_some_and(|u| admitted(u, owner)) {
-                let _ = write.write_all(b"{\"ok\":false,\"error\":\"this socket answers the desktop's owner and root only\"}\n").await;
+            if uid.is_none() {
+                if let Ok(_turn) = refusing.try_acquire_owned() {
+                    refuse(read, write).await;
+                }
                 return;
             }
             let mut lines = BufReader::new(read.take(MOST_LINE as u64 * 64)).lines();
@@ -169,6 +204,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Mutex::new(State::load(&d))
+    }
+
+    #[tokio::test]
+    async fn a_refusal_waits_for_a_request_that_is_late_and_is_still_read() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (r, w) = server.into_split();
+        let refusing = tokio::spawn(refuse(r, w));
+        let (mut cr, mut cw) = client.into_split();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut early = [0u8; 1];
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), cr.read(&mut early)).await;
+        assert!(early.is_err(), "the refusal was sent before the request was read");
+        cw.write_all(b"{\"op\":\"status\"}\n").await.unwrap();
+        let mut told = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), cr.read_to_string(&mut told)).await.unwrap().unwrap();
+        assert!(told.contains("owner and root only"), "{told}");
+        drop(cw);
+        refusing.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn refused_callers_past_the_limit_are_closed_and_an_admitted_caller_is_still_answered() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const REFUSED: usize = 64;
+        let path = dir("crowd").with_extension("sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let calls = AtomicUsize::new(0);
+        // The first 64 callers are not admitted; the one after them is.
+        let who = move |uid: Option<u32>| if calls.fetch_add(1, Ordering::SeqCst) < REFUSED { None } else { uid };
+        tokio::spawn(serve_by(listener, Arc::new(state("crowd")), who));
+        let mut held = Vec::new();
+        for _ in 0..REFUSED {
+            held.push(tokio::net::UnixStream::connect(&path).await.unwrap());
+        }
+        let mut person = tokio::net::UnixStream::connect(&path).await.unwrap();
+        person.write_all(b"{\"op\":\"status\"}\n").await.unwrap();
+        let mut line = Vec::new();
+        let mut b = [0u8; 1];
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while person.read_exact(&mut b).await.is_ok() && b[0] != b'\n' {
+                line.push(b[0]);
+            }
+        })
+        .await;
+        assert!(read.is_ok(), "no answer while {REFUSED} refusals are held open");
+        assert!(String::from_utf8_lossy(&line).contains("\"ok\":true"), "{}", String::from_utf8_lossy(&line));
+        // Those past the limit were closed unanswered; the rest are still waiting for their request.
+        let mut closed = 0;
+        for c in &mut held {
+            let mut one = [0u8; 1];
+            if let Ok(Ok(0)) = tokio::time::timeout(std::time::Duration::from_millis(50), c.read(&mut one)).await {
+                closed += 1;
+            }
+        }
+        assert_eq!(closed, REFUSED - MOST_REFUSING, "past {MOST_REFUSING} refusals, callers are closed unanswered");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

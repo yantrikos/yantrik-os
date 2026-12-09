@@ -65,3 +65,30 @@ fn the_describe_marks_the_callers_own_events() {
     assert_eq!(marks, [("Standup".into(), false), ("Mine".into(), true), ("Design review".into(), false)]);
     assert_eq!(f.state()["you"], json!("could not be identified"), "a describe with no caller");
 }
+
+/// What a mind wrote into an event's notes is there to read back, long ones cut short; an event
+/// with none carries no `notes` key (#1568).
+#[test]
+fn the_describe_lists_an_events_notes_cut_short() {
+    let f = open(a_week());
+    f.act("add_event", json!({ "title": "Short", "date": "2026-09-23", "time": "11:00", "notes": "bring the cable" })).unwrap();
+    let long = "x".repeat(500);
+    f.act("add_event", json!({ "title": "Long", "date": "2026-09-23", "time": "12:00", "notes": long })).unwrap();
+    let state = f.state();
+    let day = state["events_on_selected_day"].as_array().unwrap();
+    let notes = |title: &str| day.iter().find(|e| e["title"] == title).unwrap().get("notes").cloned();
+    assert_eq!(notes("Short"), Some(json!("bring the cable")));
+    assert_eq!(notes("Standup"), None, "no notes, no key");
+    let cut = notes("Long").unwrap();
+    let cut = cut.as_str().unwrap();
+    assert_eq!(cut.chars().count(), crate::events::NOTES_SHOWN + 1);
+    assert!(cut.ends_with('…'));
+}
+
+#[test]
+fn notes_are_cut_on_a_character_not_a_byte() {
+    let text = "é".repeat(300);
+    let cut = crate::events::notes_shown(&text);
+    assert_eq!(cut.chars().count(), crate::events::NOTES_SHOWN + 1);
+    assert_eq!(crate::events::notes_shown("  short  "), "short");
+}

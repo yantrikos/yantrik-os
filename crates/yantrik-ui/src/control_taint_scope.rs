@@ -45,7 +45,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             move |_args| {
                 Ok(match callers_conversation()? {
                     Caller::Lens(harness) => answer(&harness, &taint_scope::current(&harness)),
-                    Caller::Own(why) => not_followed(why),
+                    Caller::Own(why) => crate::conversation_allow::own_answer(why, None),
                 })
             },
         )
@@ -62,7 +62,7 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
                         let read = args["read"].as_str().unwrap_or_default();
                         answer(&harness, &taint_scope::mark(&harness, read))
                     }
-                    Caller::Own(why) => not_followed(why),
+                    Caller::Own(why) => crate::conversation_allow::own_answer(why, args["read"].as_str()),
                 })
             },
         )
@@ -75,11 +75,8 @@ fn answer(harness: &str, scope: &Scope) -> serde_json::Value {
         "scope": scope.id,
         "begun": scope.begun.as_str(),
         "read": scope.read,
+        "conversation_allowed": crate::conversation_allow::caller_allowed(),
     })
-}
-
-fn not_followed(why: &str) -> serde_json::Value {
-    serde_json::json!({ "follows": false, "said": why })
 }
 
 /// Which conversation a caller's private reads count against.
@@ -103,7 +100,7 @@ const A_SHARED_BRIDGE: &str = "This bridge carries no agent token, so the deskto
 pub(crate) fn caller_has_read_private() -> bool {
     match callers_conversation() {
         Ok(Caller::Lens(harness)) => !taint_scope::current(&harness).read.is_empty(),
-        _ => false,
+        _ => crate::conversation_allow::caller_turn_has_read_private(),
     }
 }
 
@@ -138,6 +135,9 @@ mod tests {
         assert_eq!(attributed(Some(&AgentId::new("pi", AgentId::MAIN))), Caller::Lens("pi".to_string()));
         assert_eq!(attributed(Some(&AgentId::new("pi", "c-7f3a91"))), Caller::Own(AN_AGENTS_OWN));
         assert_eq!(attributed(Some(&AgentId::new("deepseek", "c-role1"))), Caller::Own(AN_AGENTS_OWN));
+        // The harness's gateway token (#411): its background work is never the person's chat, so
+        // the Lens's + does not clear its taint.
+        assert_eq!(attributed(Some(&AgentId::new("hermes", AgentId::GATEWAY))), Caller::Own(AN_AGENTS_OWN));
     }
 
     /// A caller with no token is a gateway's bridge, shared by the Lens and the gateway's cron

@@ -49,6 +49,9 @@ pub fn first_window<A: App>(boot: &Boot<A::Settings>, theme: &theme::ThemeSettin
 /// their arrival at a service start makes.
 pub(crate) fn made_window<A: App>(theme: &theme::ThemeSettings) -> Result<A::Ui, String> {
     let ui = A::Ui::make().map_err(|e| e.to_string())?;
+    // After the window is made (there is no platform to keep the id before that) and before it
+    // is shown (the compositor is told the id when the surface is created): boot::name_windows.
+    boot::name_windows(A::ID);
     ui.apply_theme(theme);
     ui.connect_chrome();
     Ok(ui)
@@ -229,6 +232,11 @@ pub fn run<A: App>() -> ExitCode {
             // A second launch's `present` goes through the core, which knows which windows are open.
             let presenting = Rc::downgrade(core);
             crate::present::install(move || presenting.upgrade().ok_or("the app is closing")?.present());
+            // `app.reveal`: the shell's hold of Y dims every open window of this app.
+            let revealing = Rc::downgrade(core);
+            crate::control::reveal::install(move |order| {
+                revealing.upgrade().map_or(0, |core| core.apply_reveal(order.on, &order.ids))
+            });
             // A logout or a shutdown (SIGTERM, SIGHUP) asks the app, so it can save, rather than
             // killing it (`quit`). Without the handler the signals keep their default.
             if let Err(e) = crate::quit::listen::<A>(core.post(), crate::quit::SIGNAL_DEADLINE) {
@@ -333,6 +341,22 @@ mod tests {
         assert_eq!(flat.matches("first_window::<A>(").count(), 1, "and no other");
         assert_eq!(flat.matches("Ui::make()").count(), 1, "the one place that makes a window (made_window)");
         assert!(flat.contains("made_window::<A>(theme)"), "and it is the shared one");
+    }
+
+    /// A window is named after it is made: before the first one there is no platform, and Slint
+    /// refuses the app id without saying more than an error nobody saw (`boot::name_windows`).
+    /// Naming needs a display, so the order is pinned as the text of `made_window`.
+    #[test]
+    fn a_window_is_given_its_app_id_after_it_is_made() {
+        let whole = include_str!("runner.rs");
+        let run = whole.split("#[cfg(test)]").next().unwrap_or_default();
+        let made = run.find("A::Ui::make()").expect("made_window makes the window");
+        let named = run.find("boot::name_windows(A::ID)").expect("made_window names it");
+        assert!(made < named, "the app id is set after the window is made, never before");
+        assert_eq!(run.matches("boot::name_windows(").count(), 1, "in the one place the runner makes a window");
+        // `cx/windows.rs` makes later windows (`open_window`) without naming them, and does not
+        // need to: Slint's app id is process-wide, and `open_window` refuses unless one of the
+        // app's windows is already open, so the id was set when that one was made.
     }
 
     #[test]

@@ -1,0 +1,131 @@
+// YInk — a thing Y wrote, changed or prepared: white words beside a gold edge.
+//
+// One ink: white is yours, a gold edge is Y's. Never a gold fill, never gold text. Everything of
+// Y's wears this edge, opens to where it came from, and names its take-back. It replaces round 1's
+// YPiBlock. `Theme.presence` is named here, in YReceiptRow, the desk's sentence, the dock's Y, the
+// mark and the hand, and nowhere else (design_lint rule `ink`).
+//
+// Usage
+//   YInk {
+//       words: "The quote is £1,840 for the 2.2 kW pump.";
+//       source: "From pump-quote.pdf, page 1 · read today 09:19";
+//       when: "09:19";                       // this block's own time, a tabular figure at the end
+//       source-title: "Where this came from";
+//       source-detail: "pump-quote.pdf in Documents, page 1. Read on this machine today at 09:19.";
+//       window-width: root.width;  window-height: root.height;   // for the popover's placement
+//   }
+//   YInk { inferred: true; words: "You usually leave 25 minutes for Elm St."; ... }
+//
+// States
+//   solid     Y can show the words it came from.
+//   dotted    (`inferred`) Y worked it out, and asks; the owner puts Right and Wrong in `source`'s row
+//             through the `actions` slot.
+//   held      (`held`) the Y is held or this line is pressed: the edge is `InkTokens.edge-held`.
+//   pressed   the edge and words open the source popover (`YPopover`), over the window.
+// No edge at all is not drawn by this component: a plain fact of the machine, or yours, is a Text.
+//
+// Input: a press anywhere on the block (and Space/Enter when focused) sets `source-open`; the
+// popover's backdrop, Esc, or `close-requested` clears it. The owner may read and set `source-open`.
+import { Theme } from "theme.slint";
+import { InkTokens } from "ink_tokens.slint";
+import { YPopover } from "y_popover.slint";
+
+export component YInk inherits Rectangle {
+    in property <string> words: "";
+    in property <string> source: "";
+    // The block's own time, e.g. "09:19". Empty draws nothing.
+    in property <string> when: "";
+    // Worked out, not read: the edge is dotted.
+    in property <bool> inferred: false;
+    in property <bool> held: false;
+    // The popover's content. `source-detail` empty means nothing opens.
+    in property <string> source-title: "Where this came from";
+    in property <string> source-detail: "";
+    // The window's size, so the popover is placed inside it.
+    in property <length> window-width: 1280px;
+    in property <length> window-height: 800px;
+    in-out property <bool> source-open: false;
+    callback opened();
+    callback close-requested();
+
+    out property <length> edge-width: (root.held || area.pressed) ? InkTokens.edge-held : InkTokens.edge;
+
+    preferred-height: column.preferred-height;
+    min-height: column.min-height;
+    accessible-role: button;
+    accessible-label: root.words;
+    accessible-description: root.source;
+    accessible-action-default => { root.open-source(); }
+
+    function open-source() {
+        if (root.source-detail != "") {
+            root.source-open = true;
+            root.opened();
+        }
+    }
+
+    // The edge: solid, or dots of the same width (a dash is a short solid piece, 2 on, 3 off).
+    if !root.inferred : Rectangle {
+        x: 0px; width: root.edge-width; y: 2px; height: parent.height - 4px;
+        background: Theme.presence;
+    }
+    if root.inferred : Rectangle {
+        x: 0px; width: root.edge-width; y: 2px; height: parent.height - 4px;
+        for i in max(1, floor((parent.height - 4px) / 5px)) : Rectangle {
+            y: i * 5px; height: 2px; width: parent.width; background: Theme.presence;
+        }
+    }
+
+    column := VerticalLayout {
+        padding-left: InkTokens.edge-held + InkTokens.gap;
+        spacing: Theme.sp-1;
+        Text {
+            text: root.words;
+            color: Theme.text-primary;
+            font-size: Theme.fs-body;
+            font-weight: Theme.fw-body;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            if root.source != "" : Text {
+                text: root.source;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if root.when != "" : Text {
+                text: root.when;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-caption;
+                horizontal-alignment: right;
+                horizontal-stretch: 0;
+            }
+            @children
+        }
+    }
+
+    area := TouchArea {
+        enabled: root.source-detail != "";
+        mouse-cursor: root.source-detail != "" ? pointer : default;
+        clicked => { root.open-source(); }
+    }
+
+    // The source: over the whole window, which this block is a part of.
+    YPopover {
+        x: -area.absolute-position.x;
+        y: -area.absolute-position.y;
+        width: root.window-width;
+        height: root.window-height;
+        open: root.source-open;
+        anchor-x: area.absolute-position.x + root.width / 2;
+        anchor-y: area.absolute-position.y + root.height;
+        screen-width: root.window-width;
+        screen-height: root.window-height;
+        label: root.source-title;
+        close-requested => { root.source-open = false; root.close-requested(); }
+        Text { text: root.source-title; color: Theme.text-secondary; font-size: Theme.fs-caption; }
+        Text { text: root.source-detail; color: Theme.text-primary; font-size: Theme.fs-body; wrap: word-wrap; }
+    }
+}

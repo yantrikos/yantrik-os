@@ -13,11 +13,17 @@ use crate::spec::{parse_game, ResolvedGame};
 use crate::verify;
 
 /// Run a CLI command if the arguments ask for one. `None` means "no subcommand:
-/// start the window"; `Some(code)` is the exit status the process should end with.
+/// start the app" (with its window, or with none when the shell starts it on demand with
+/// `--service`, which the app framework reads); `Some(code)` is the exit status the process
+/// should end with.
 pub fn run(args: Vec<String>) -> Option<i32> {
     let mut it = args.into_iter();
     let _binary = it.next();
     let command = it.next()?;
+    // The shell's on-demand start (`service_command`) passes only this flag; the app takes it.
+    if command == "--service" {
+        return None;
+    }
     let rest: Vec<String> = it.collect();
     Some(match command.as_str() {
         "build" => build(rest),
@@ -142,6 +148,11 @@ mod tests {
     #[test]
     fn no_subcommand_means_open_the_window() {
         assert!(run(vec!["yantrik-arcade".into()]).is_none());
+    }
+
+    #[test]
+    fn the_shells_on_demand_start_is_the_app_not_a_command() {
+        assert!(run(vec!["yantrik-arcade".into(), "--service".into()]).is_none());
     }
 
     #[test]

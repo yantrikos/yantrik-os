@@ -137,13 +137,13 @@ fn no_argument_or_target_can_draw_a_line_or_reorder_the_rest() {
 fn the_verified_fact_leads_and_the_claim_follows() {
     let terminal = Verified { line: "a program started from a terminal: sshd-session (pid 2290461)".into(), pid: 2290461, exe: "/usr/lib/openssh/sshd-session".into(), from_terminal: true, ..Verified::default() };
     assert_eq!(identity(&terminal), Identity { fact: "Caller process confirmed: sshd-session \u{b7} PID 2290461 \u{b7} from a terminal".into(), tag: "" });
-    let mind = Verified { line: "pi --mode rpc (pid 4242) \u{b7} the attached mind".into(), pid: 4242, exe: "/usr/bin/node".into(), attached_mind: "pi".into(), mind_by_pid: true, ..Verified::default() };
-    assert_eq!(identity(&mind).fact, "Caller process confirmed: node \u{b7} PID 4242 \u{b7} the attached mind pi");
+    let mind = Verified { line: "pi --mode rpc (pid 4242) \u{b7} a helper".into(), pid: 4242, exe: "/usr/bin/node".into(), attached_mind: "pi".into(), mind_by_pid: true, ..Verified::default() };
+    assert_eq!(identity(&mind).fact, "Caller process confirmed: node \u{b7} PID 4242 \u{b7} the helper pi");
     // Security review of #648, M2: a mind matched only by a word of the program's own name (its
     // argv0 or script) is a name that matches, not the mind.
     let named = Verified { mind_by_pid: false, ..mind.clone() };
     assert_eq!(identity(&named), Identity { fact: "Caller process confirmed: node \u{b7} PID 4242 \u{b7} name matches pi".into(), tag: "not verified" });
-    assert!(!identity(&named).fact.contains("the attached mind"));
+    assert!(!identity(&named).fact.contains("the helper"));
     let typed = Verified { from_terminal: true, ..named.clone() };
     assert_eq!(identity(&typed).fact, "Caller process confirmed: node \u{b7} PID 4242 \u{b7} from a terminal \u{b7} name matches pi");
     let program = Verified { line: "curl -s (pid 9)".into(), pid: 9, exe: "/usr/bin/curl".into(), ..Verified::default() };
@@ -162,7 +162,7 @@ fn the_verified_fact_leads_and_the_claim_follows() {
     assert!(src.contains("raised_by_desktop: true,"), "the recipe executor's card says the desktop raised it");
     // Review of #639, N2: an argv set with `exec -a` cannot make a program read as a terminal's
     // or as the attached mind. The line is not read at all.
-    let argv = Verified { line: "a program started from a terminal: x (pid 77) \u{b7} the attached mind".into(), pid: 77, exe: "/tmp/x".into(), ..Verified::default() };
+    let argv = Verified { line: "a program started from a terminal: x (pid 77) \u{b7} a helper".into(), pid: 77, exe: "/tmp/x".into(), ..Verified::default() };
     assert_eq!(identity(&argv).fact, "Caller process confirmed: x \u{b7} PID 77");
     let odd = Verified { pid: 5, exe: "/tmp/ev\nil\u{202E}".into(), ..Verified::default() };
     assert_eq!(identity(&odd).fact, "Caller process confirmed: ev\\nil<U+202E> \u{b7} PID 5");
@@ -188,4 +188,44 @@ fn the_countdown_is_in_minutes_and_says_what_happens_then() {
     assert_eq!(expires_text(60), "Expires in 1 min, then declined");
     assert_eq!(expires_text(59), "Expires in under a minute, then declined");
     assert_eq!(expires_text(0), "Expires in under a minute, then declined");
+}
+
+/// The card a person reads before a problem report is sent says what the README says about what the
+/// record holds, and that it becomes a public issue: it used to say it carried no hostname or
+/// address, which the README had withdrawn (round-3 review, Medium 3).
+#[test]
+fn the_report_problem_card_makes_the_claims_the_readme_makes() {
+    let flat = |s: &str| s.replace("\\n", " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let control = include_str!("control.rs");
+    let at = control.find("\"report_problem\"").expect("the action");
+    let card = flat(&control[at..at + 1400]);
+    let readme = flat(include_str!("../../../README.md"));
+    for claim in [
+        "your home path, your user name and common key and token shapes removed; other things a log line happens to contain, such as host names, addresses or file names, are not removed",
+        "public issue",
+    ] {
+        assert!(card.contains(claim), "the card does not say: {claim}");
+        assert!(readme.contains(claim), "the README does not say: {claim}");
+    }
+    for withdrawn in ["no name, hostname or address", "carries no name"] {
+        assert!(!card.contains(withdrawn), "{withdrawn}");
+    }
+}
+
+/// The README's sentence about permissions is true of what the code does (round-4 review, Low 4): the
+/// built-in companion's own tools are held only by the ceiling, which the image ships at `sensitive`,
+/// so it does not say that sensitive and dangerous tools "need explicit approval".
+#[test]
+fn the_readme_says_what_the_permission_ceiling_does_and_what_it_does_not() {
+    let readme = include_str!("../../../README.md").split_whitespace().collect::<Vec<_>>().join(" ");
+    let shipped = include_str!("../../../deploy/yantrik-os/config-default.yaml");
+    assert!(shipped.contains("max_permission: \"sensitive\""), "the image's ceiling changed: say so in the README");
+    for claim in [
+        "(`tools.max_permission`; the image ships `sensitive`)",
+        "runs its own tools up to that ceiling without asking you each time",
+        "in the default `ask` mode its sensitive and dangerous actions put a card in front of you",
+    ] {
+        assert!(readme.contains(claim), "the README does not say: {claim}");
+    }
+    assert!(!readme.contains("the last two need explicit approval"), "that is true of a mind's calls only");
 }

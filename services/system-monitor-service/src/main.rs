@@ -979,7 +979,7 @@ mod tests {
     fn a_raw_kill_from_a_program_not_the_desktops_is_refused() {
         use yantrik_service_sdk::ServiceHandler as _;
         let mut child = std::process::Command::new("sleep").arg("30").spawn().expect("a sleep of our own");
-        let peer = yantrik_service_sdk::PeerCred { pid: std::process::id() as i32, uid: 0, gid: 0 };
+        let peer = yantrik_service_sdk::PeerCred { pid: std::process::id() as i32, uid: 0, gid: 0, the_mind: false };
         let err = super::SysMonHandler::new()
             .handle_from("sysmon.kill_process", serde_json::json!({ "pid": child.id() }), Some(peer))
             .unwrap_err();
@@ -995,6 +995,7 @@ mod tests {
     use std::time::Duration;
 
     fn at(ceiling: &str, mode: &str) -> Authority {
+        yantrik_service_sdk::unasked::write_with(|_| Ok(())); // the shell's record of an unasked call (#1353); no shell here
         Authority { ceiling: ceiling.into(), mode: gate::Mode::named(mode), granted: false, asks_above: None }
     }
 

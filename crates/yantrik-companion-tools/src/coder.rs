@@ -23,12 +23,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use yantrik_ipc_contracts::home_paths::workshops;
 
 use super::{Tool, ToolContext, ToolRegistry, PermissionLevel};
+use crate::coder_deps::install_deps;
+use crate::coder_files::{checked_filename, list_files, Scripts};
+use crate::coder_sandbox;
+use crate::spawn::SandboxMode;
 
-const SCRIPTS_DIR: &str = "/home/yantrik/.config/yantrik/scripts";
-const OUTPUT_DIR: &str = "/home/yantrik/.config/yantrik/scripts/output";
-const REGISTRY_FILE: &str = "/home/yantrik/.config/yantrik/scripts/registry.json";
 const MAX_OUTPUT: usize = 6000;
 const DEFAULT_TIMEOUT: u64 = 120;
 const MAX_TIMEOUT: u64 = 600;
@@ -68,8 +70,8 @@ struct ScriptEntry {
     tags: Vec<String>,
 }
 
-fn scripts_dir() -> PathBuf { PathBuf::from(SCRIPTS_DIR) }
-fn output_dir() -> PathBuf { PathBuf::from(OUTPUT_DIR) }
+/// The registry's file in the scripts folder (read and written through the folder's descriptor, `coder_files`).
+const REGISTRY: &str = "registry.json";
 fn now_ts() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -78,18 +80,12 @@ fn now_ts() -> f64 {
 }
 
 fn load_registry() -> HashMap<String, ScriptEntry> {
-    let path = Path::new(REGISTRY_FILE);
-    if !path.exists() { return HashMap::new(); }
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|d| serde_json::from_str(&d).ok())
-        .unwrap_or_default()
+    Scripts::open().and_then(|s| s.read(REGISTRY)).ok().and_then(|d| serde_json::from_str(&d).ok()).unwrap_or_default()
 }
 
 fn save_registry(registry: &HashMap<String, ScriptEntry>) {
-    let _ = std::fs::create_dir_all(scripts_dir());
-    if let Ok(data) = serde_json::to_string_pretty(registry) {
-        let _ = std::fs::write(REGISTRY_FILE, data);
+    if let (Ok(scripts), Ok(data)) = (Scripts::open(), serde_json::to_string_pretty(registry)) {
+        let _ = scripts.write(REGISTRY, &data, 0o644, false);
     }
 }
 
@@ -200,13 +196,34 @@ const PIP_NAME_MAP: &[(&str, &str)] = &[
     ("yfinance", "yfinance"),
 ];
 
-fn detect_python_deps(content: &str) -> Vec<String> {
-    let mut packages = HashSet::new();
-    for line in content.lines() {
-        let trimmed = line.trim();
-        // Skip comments
-        if trimmed.starts_with('#') { continue; }
+/// The statements on one line of Python: cut at a `#` outside quotes (a comment's `; import x` is no
+/// import) and at each `;` outside quotes (a string's `; import x` is no import either). One line
+/// at a time, so a string that spans lines is not followed; that case existed before and is no worse.
+fn statements(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in line.chars() {
+        if let Some(q) = quote {
+            out.last_mut().unwrap().push(c);
+            if escaped { escaped = false; } else if c == '\\' { escaped = true; } else if c == q { quote = None; }
+            continue;
+        }
+        match c {
+            '#' => break,
+            ';' => out.push(String::new()),
+            '\'' | '"' => { quote = Some(c); out.last_mut().unwrap().push(c); }
+            _ => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
+}
 
+pub(crate) fn detect_python_deps(content: &str) -> Vec<String> {
+    let mut packages = HashSet::new();
+    // A line may hold several statements: `import x; print(x.y)` imports x (gate 9, bar 5 note).
+    for statement in content.lines().flat_map(statements) {
+        let trimmed = statement.trim();
         let module = if let Some(rest) = trimmed.strip_prefix("import ") {
             // Handle "import x, y, z" and "import x as y"
             rest.split(',')
@@ -237,7 +254,7 @@ fn detect_python_deps(content: &str) -> Vec<String> {
     sorted
 }
 
-fn detect_node_deps(content: &str) -> Vec<String> {
+pub(crate) fn detect_node_deps(content: &str) -> Vec<String> {
     let mut packages = HashSet::new();
     let builtin = ["fs", "path", "os", "http", "https", "url", "util", "crypto",
                    "stream", "events", "child_process", "cluster", "net", "dns",
@@ -282,72 +299,28 @@ fn detect_node_deps(content: &str) -> Vec<String> {
     sorted
 }
 
-/// Install dependencies before execution. Returns error message if installation fails.
-fn install_deps(language: &str, deps: &[String]) -> Option<String> {
-    if deps.is_empty() { return None; }
-
-    let (cmd, args_prefix): (&str, &[&str]) = match language {
-        "python" => ("pip3", &["install", "-q", "--break-system-packages"]),
-        "node" | "javascript" | "typescript" => ("npm", &["install", "--no-save", "--silent"]),
-        "ruby" => ("gem", &["install", "--no-document"]),
-        _ => return None,
-    };
-
-    tracing::info!(lang = language, deps = ?deps, "Auto-installing dependencies");
-
-    let mut command = std::process::Command::new(cmd);
-    command.args(args_prefix);
-    command.args(deps);
-    command.current_dir(scripts_dir());
-
-    match command.output() {
-        Ok(output) if output.status.success() => None,
-        Ok(output) => {
-            let err = String::from_utf8_lossy(&output.stderr);
-            Some(format!("Dependency install failed ({cmd}): {}", err.chars().take(500).collect::<String>()))
-        }
-        Err(e) => Some(format!("Could not run {cmd}: {e}")),
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════
 // Execution engine — real timeout, file detection, structured errors
 // ═══════════════════════════════════════════════════════════════════
 
-/// Snapshot the output directory before execution so we can detect new files.
+/// The plain files below `dir` (no link is followed, `coder_files::list_files`), to find the new ones.
 fn snapshot_dir(dir: &Path) -> HashSet<PathBuf> {
-    walkdir(dir).into_iter().collect()
+    list_files(dir).0.into_iter().collect()
 }
 
-/// Simple recursive directory listing.
-fn walkdir(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                files.push(path);
-            } else if path.is_dir() {
-                files.extend(walkdir(&path));
-            }
-        }
-    }
-    files
-}
-
-/// Detect files generated by script execution.
+/// Detect files generated by script execution; past the cap, "and N more".
 fn detect_generated_files(before: &HashSet<PathBuf>, scan_dirs: &[&Path]) -> Vec<String> {
-    let mut generated = Vec::new();
+    let (mut generated, mut more) = (Vec::new(), 0);
     for dir in scan_dirs {
-        for path in walkdir(dir) {
-            if !before.contains(&path) {
-                if let Some(s) = path.to_str() {
-                    generated.push(s.to_string());
-                }
-            }
-        }
+        let (files, extra) = list_files(dir);
+        more += extra;
+        generated.extend(files.iter().filter(|p| !before.contains(*p)).filter_map(|p| p.to_str().map(String::from)));
     }
     generated.sort();
+    generated.dedup();
+    if more > 0 {
+        generated.push(format!("and {more} more"));
+    }
     generated
 }
 
@@ -442,147 +415,28 @@ struct ExecutionResult {
     sandboxed: bool,
 }
 
-// ── Sandbox modes ──
-
-/// Controls how isolated the script execution environment is.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum SandboxMode {
-    /// Full isolation: no network, read-only filesystem, PID namespace.
-    /// Default for code_execute and script_run.
-    Strict,
-    /// Filesystem isolation but network allowed.
-    /// For web portals, API calls, data fetching scripts.
-    Network,
-    /// No sandbox. Only used if bwrap unavailable.
-    None,
-}
-
-impl SandboxMode {
-    fn from_str(s: &str) -> Self {
-        match s {
-            "network" | "web" => Self::Network,
-            "none" | "unsafe" => Self::None,
-            _ => Self::Strict,
-        }
-    }
-}
-
-/// Check if bubblewrap is available on this system.
+/// Whether bubblewrap is available: the one rule for where it is (`workshops::find_bwrap`), the one `spawn` uses.
 fn has_bwrap() -> bool {
-    let result = std::process::Command::new("/usr/bin/bwrap")
-        .arg("--version")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .env_remove("LD_PRELOAD") // bwrap is a native binary, doesn't need LD_PRELOAD
-        .status();
-    match &result {
-        Ok(s) => {
-            tracing::debug!(success = s.success(), "bwrap availability check");
-            s.success()
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "bwrap not available");
-            false
-        }
-    }
+    workshops::find_bwrap().is_some()
 }
 
-/// Build bwrap arguments for sandboxed execution.
-fn build_bwrap_args(
-    sandbox: SandboxMode,
-    workspace: &Path,
-    output: &Path,
-) -> Vec<String> {
-    let mut args: Vec<String> = Vec::new();
-
-    // Read-only system mounts
-    for dir in &["/usr", "/lib", "/bin", "/etc"] {
-        if Path::new(dir).exists() {
-            args.push("--ro-bind".into());
-            args.push(dir.to_string());
-            args.push(dir.to_string());
-        }
-    }
-    // /sbin for system tools some scripts may need
-    if Path::new("/sbin").exists() {
-        args.push("--ro-bind".into());
-        args.push("/sbin".into());
-        args.push("/sbin".into());
-    }
-    // lib64 symlink (needed on some systems)
-    if Path::new("/usr/lib64").exists() {
-        args.push("--symlink".into());
-        args.push("usr/lib64".into());
-        args.push("/lib64".into());
-    }
-
-    // Writable workspace (scripts + output)
-    args.push("--bind".into());
-    args.push(workspace.to_string_lossy().to_string());
-    args.push(workspace.to_string_lossy().to_string());
-    if output != workspace && output.starts_with(workspace) {
-        // output is inside workspace, already covered
-    } else if output.exists() {
-        args.push("--bind".into());
-        args.push(output.to_string_lossy().to_string());
-        args.push(output.to_string_lossy().to_string());
-    }
-
-    // Writable /tmp for temp files
-    args.push("--tmpfs".into());
-    args.push("/tmp".into());
-
-    // /dev and /proc (needed for basic operation)
-    args.push("--dev".into());
-    args.push("/dev".into());
-    args.push("--proc".into());
-    args.push("/proc".into());
-
-    // PID namespace (always isolate PIDs)
-    args.push("--unshare-pid".into());
-
-    // Network isolation
-    match sandbox {
-        SandboxMode::Strict => {
-            args.push("--unshare-net".into());
-        }
-        SandboxMode::Network => {
-            args.push("--share-net".into());
-        }
-        SandboxMode::None => unreachable!("bwrap not used in None mode"),
-    }
-
-    // Die when parent dies (prevent orphan processes)
-    args.push("--die-with-parent".into());
-
-    // Resource limits via inner ulimit wrapper
-    // (bwrap doesn't set ulimits directly — we wrap the command)
-
-    args.push("--".into());
-    args
-}
-
-/// A script's private stand-in HOME for one unsandboxed run, removed with everything in it when
-/// the run is over (the guard is dropped as `execute_script` returns, after the child is reaped).
-struct RunHome(PathBuf);
-
-impl Drop for RunHome {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// A run that was refused before it started.
+fn refused(why: String) -> ExecutionResult {
+    ExecutionResult { exit_code: -1, stdout: String::new(), stderr: why, duration_secs: 0.0, timed_out: false, generated_files: vec![], error_analysis: None, sandboxed: false }
 }
 
 /// Execute a file with real timeout (kill on deadline).
-/// Scripts run inside a bubblewrap sandbox by default.
+/// Scripts run inside a bubblewrap sandbox, and only there: with no `bwrap`, nothing runs.
 fn execute_script(
-    filepath: &Path,
+    scripts_dir: &Scripts,
+    file: &str,
     language: &str,
     args: &str,
     env_vars: &HashMap<String, String>,
     timeout_secs: u64,
-    working_dir: Option<&str>,
     sandbox: SandboxMode,
 ) -> ExecutionResult {
+    let filepath = scripts_dir.path().join(file);
     let interpreter = match interpreter_for(language) {
         Some(i) => i,
         None => {
@@ -599,126 +453,63 @@ fn execute_script(
         }
     };
 
+    // The sandbox is the only place a script runs (review R11-H2); with no account home, nothing runs.
+    let home = crate::spawn::account_home();
+    if let Some(why) = coder_sandbox::plan(has_bwrap()).err().or_else(|| home.as_ref().err().map(|why| format!("Script run refused: this account's home cannot be had ({why}), so no script was run."))) {
+        return refused(why);
+    }
+
     // Snapshot directories for file detection
-    let out_dir = output_dir();
-    let _ = std::fs::create_dir_all(&out_dir);
-    let scripts = scripts_dir();
+    let scripts = scripts_dir.path().to_path_buf();
+    let out_dir = scripts.join("output");
+    if !scripts_dir.is_plain_file(file) {
+        return refused(format!("Script run refused: {file} is not a plain file of the scripts folder."));
+    }
     let before = snapshot_dir(&out_dir);
     let before_scripts = snapshot_dir(&scripts);
 
-    // Decide whether to use bwrap
-    let use_bwrap = sandbox != SandboxMode::None && has_bwrap();
+    // Inside bwrap: ulimit wrapper for resource limits, then interpreter, as one `sh -c` that
+    // spawn::sandboxed_script starts (the only place a Mind's script gets a shell).
+    let mut inner = String::new();
+    // Max 512MB virtual memory
+    inner.push_str("ulimit -v 524288 2>/dev/null; ");
+    // Max 1000 open files
+    inner.push_str("ulimit -n 1000 2>/dev/null; ");
+    // Max 100 processes (prevent fork bombs)
+    inner.push_str("ulimit -u 100 2>/dev/null; ");
+    // Max 256MB file size
+    inner.push_str("ulimit -f 262144 2>/dev/null; ");
+    // No core dumps
+    inner.push_str("ulimit -c 0 2>/dev/null; ");
 
-    // Build command: either bwrap-wrapped or direct
-    let mut cmd = if use_bwrap {
-        let bwrap_args = build_bwrap_args(sandbox, &scripts, &out_dir);
-        let mut c = std::process::Command::new("/usr/bin/bwrap");
-        c.env_remove("LD_PRELOAD"); // bwrap is native, LD_PRELOAD can interfere
-        c.args(&bwrap_args);
-
-        // Inside bwrap: ulimit wrapper for resource limits, then interpreter
-        // Use sh -c to set ulimits before running the script
-        c.arg("sh");
-        c.arg("-c");
-
-        // Build the inner command with resource limits
-        let mut inner = String::new();
-        // Max 512MB virtual memory
-        inner.push_str("ulimit -v 524288 2>/dev/null; ");
-        // Max 1000 open files
-        inner.push_str("ulimit -n 1000 2>/dev/null; ");
-        // Max 100 processes (prevent fork bombs)
-        inner.push_str("ulimit -u 100 2>/dev/null; ");
-        // Max 256MB file size
-        inner.push_str("ulimit -f 262144 2>/dev/null; ");
-        // No core dumps
-        inner.push_str("ulimit -c 0 2>/dev/null; ");
-
-        // The actual interpreter + script + args
-        inner.push_str(&format!("exec {} ", interpreter));
-        if language == "typescript" {
-            inner.push_str("ts-node ");
-        }
-        inner.push_str(&format!("\"{}\"", filepath.display()));
-        if !args.is_empty() {
-            inner.push(' ');
-            inner.push_str(args);
-        }
-
-        c.arg(inner);
-        c
-    } else {
-        let mut c = std::process::Command::new(interpreter);
-        if language == "typescript" {
-            c.arg("ts-node");
-        }
-        c.arg(filepath);
-        if !args.is_empty() {
-            c.args(shell_words::split(args).unwrap_or_else(|_|
-                args.split_whitespace().map(String::from).collect()
-            ));
-        }
-        c
-    };
-
-    // Working directory (only for non-bwrap — bwrap runs from /)
-    if !use_bwrap {
-        let work_dir = working_dir
-            .map(PathBuf::from)
-            .unwrap_or_else(|| scripts.clone());
-        cmd.current_dir(&work_dir);
+    // The actual interpreter + script + args
+    inner.push_str(&format!("exec {} ", interpreter));
+    if language == "typescript" {
+        inner.push_str("ts-node ");
     }
-
-    // Environment: inherit + custom + output dir hint
-    cmd.env("YANTRIK_OUTPUT_DIR", out_dir.to_str().unwrap_or("/tmp"));
-    cmd.env("YANTRIK_SCRIPTS_DIR", scripts.to_str().unwrap_or("/tmp"));
-    // A stand-in HOME, so a script's dotfiles and caches never land in the real one. Inside bwrap
-    // /tmp is the sandbox's own tmpfs, so it serves. Outside, /tmp is the shared one — where
-    // another account could have made ~/.config or ~/.bashrc-alikes first for the script to pick
-    // up, and could read whatever it left — so each run gets a private directory of its own
-    // under scratch, removed when the run is over.
-    let _run_home = if use_bwrap {
-        cmd.env("HOME", "/tmp");
-        None
-    } else {
-        let name = format!(
-            "coder-home-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
-        );
-        match yantrik_ml::private_dir::scratch_subdir(&name) {
-            Ok(home) => {
-                cmd.env("HOME", &home);
-                Some(RunHome(home))
-            }
-            Err(e) => {
-                return ExecutionResult {
-                    exit_code: -1,
-                    stdout: String::new(),
-                    stderr: format!("No private directory to run the script in: {e}"),
-                    duration_secs: 0.0,
-                    timed_out: false,
-                    generated_files: vec![],
-                    error_analysis: None,
-                    sandboxed: false,
-                };
-            }
+    inner.push_str(&format!("\"{}\"", filepath.display()));
+    if !args.is_empty() {
+        inner.push(' ');
+        inner.push_str(args);
+    }
+    // The script's environment is the allow list, the Mind's own `env` (after the drop list) and the door's
+    // named variables; the dependencies and the output folder are laid over the read-only scripts folder.
+    let view = match crate::coder_script_view::script_view(&home.unwrap_or_default(), &out_dir, &scripts, language, env_vars) {
+        Ok(v) => v,
+        Err(why) => {
+            return refused(why);
         }
     };
-    for (k, v) in env_vars {
-        cmd.env(k, v);
-    }
+    let mut cmd = crate::spawn::sandboxed_script(sandbox, &scripts, &out_dir, view, &inner);
 
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
-    if use_bwrap {
-        tracing::info!(
-            sandbox = ?sandbox,
-            script = %filepath.display(),
-            "Executing in bubblewrap sandbox"
-        );
-    }
+    tracing::info!(
+        sandbox = ?sandbox,
+        script = %filepath.display(),
+        "Executing in bubblewrap sandbox"
+    );
 
     let start = std::time::Instant::now();
 
@@ -728,12 +519,12 @@ fn execute_script(
             return ExecutionResult {
                 exit_code: -1,
                 stdout: String::new(),
-                stderr: format!("Failed to spawn {}: {e}", if use_bwrap { "bwrap" } else { interpreter }),
+                stderr: format!("Failed to spawn bwrap: {e}"),
                 duration_secs: 0.0,
                 timed_out: false,
                 generated_files: vec![],
-                error_analysis: Some(format!("SPAWN_ERROR: {} not found. Install it with your package manager.", if use_bwrap { "bubblewrap (bwrap)" } else { interpreter })),
-                sandboxed: use_bwrap,
+                error_analysis: Some("SPAWN_ERROR: bubblewrap (bwrap) not found. Install it with your package manager.".to_string()),
+                sandboxed: true,
             };
         }
     };
@@ -810,7 +601,7 @@ fn execute_script(
         timed_out,
         generated_files: generated,
         error_analysis,
-        sandboxed: use_bwrap,
+        sandboxed: true,
     }
 }
 
@@ -833,6 +624,10 @@ fn format_result(result: &ExecutionResult, script_name: &str) -> String {
     if !result.generated_files.is_empty() {
         out.push_str("\n--- GENERATED FILES ---\n");
         for f in &result.generated_files {
+            if f.starts_with("and ") {
+                out.push_str(&format!("  {f}\n"));
+                continue;
+            }
             let label = file_type_label(f);
             let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
             out.push_str(&format!("  [{label}] {f} ({} bytes)\n", size));
@@ -905,7 +700,7 @@ impl Tool for CodeExecuteTool {
                         "code": {"type": "string", "description": "Code to execute"},
                         "language": {"type": "string", "enum": ["python", "bash", "node", "ruby"], "description": "Language (default: python)"},
                         "timeout": {"type": "integer", "description": "Timeout in seconds (default 120, max 600)"},
-                        "sandbox": {"type": "string", "enum": ["strict", "network"], "description": "Sandbox mode. 'strict' (default): no network. 'network': allows network for API/web calls."}
+                        "sandbox": {"type": "string", "enum": ["strict", "network"], "description": "Sandbox mode. 'strict' (default): no network. 'network': allows network for API/web calls, and runs only in a turn the person started."}
                     },
                     "required": ["code"]
                 }
@@ -920,22 +715,34 @@ impl Tool for CodeExecuteTool {
             .and_then(|v| v.as_u64())
             .unwrap_or(DEFAULT_TIMEOUT)
             .min(MAX_TIMEOUT);
-        let sandbox = args.get("sandbox")
-            .and_then(|v| v.as_str())
-            .map(SandboxMode::from_str)
-            .unwrap_or(SandboxMode::Strict);
+        let sandbox = match args.get("sandbox").and_then(|v| v.as_str()).map(SandboxMode::parse).transpose() {
+            Ok(mode) => mode.unwrap_or(SandboxMode::Strict),
+            Err(refused) => return refused,
+        };
 
         if code.is_empty() {
             return "Error: code is required".to_string();
         }
 
-        let _ = std::fs::create_dir_all(scripts_dir());
-        let _ = std::fs::create_dir_all(output_dir());
+        // Auto-install deps, before anything is written: a refusal leaves no trace.
+        let deps = match language {
+            "python" => detect_python_deps(code),
+            "node" | "javascript" => detect_node_deps(code),
+            _ => vec![],
+        };
+        let skipped = match install_deps(language, &deps) {
+            Ok(note) => note,
+            Err(err) => return err,
+        };
+
+        let scripts = match Scripts::open() {
+            Ok(s) => s,
+            Err(e) => return format!("Error: {e}"),
+        };
 
         // Write to temp file
         let ext = extension_for(language);
         let tmp_name = format!("_exec_{}{ext}", now_ts() as u64);
-        let tmp_path = scripts_dir().join(&tmp_name);
 
         // Add shebang for Python
         let full_code = if language == "python" && !code.starts_with("#!") {
@@ -944,34 +751,17 @@ impl Tool for CodeExecuteTool {
             code.to_string()
         };
 
-        if let Err(e) = std::fs::write(&tmp_path, &full_code) {
+        if let Err(e) = scripts.write(&tmp_name, &full_code, 0o755, true) {
             return format!("Error writing temp file: {e}");
         }
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755));
-        }
-
-        // Auto-install deps
-        let deps = match language {
-            "python" => detect_python_deps(code),
-            "node" | "javascript" => detect_node_deps(code),
-            _ => vec![],
-        };
-        if let Some(err) = install_deps(language, &deps) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return err;
-        }
-
         // Execute in sandbox
-        let result = execute_script(&tmp_path, language, "", &HashMap::new(), timeout, None, sandbox);
+        let result = execute_script(&scripts, &tmp_name, language, "", &HashMap::new(), timeout, sandbox);
 
         // Clean up temp file
-        let _ = std::fs::remove_file(&tmp_path);
+        scripts.remove(&tmp_name);
 
-        format_result(&result, &format!("inline_{language}"))
+        format!("{skipped}{}", format_result(&result, &format!("inline_{language}")))
     }
 }
 
@@ -1026,23 +816,13 @@ impl Tool for ScriptWriteTool {
         let ext = extension_for(&language);
         let filename = format!("{safe_name}{ext}");
 
-        let dir = scripts_dir();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return format!("Error creating scripts directory: {e}");
-        }
-        let _ = std::fs::create_dir_all(output_dir());
-
-        let filepath = dir.join(&filename);
-        let is_update = filepath.exists();
-
-        if let Err(e) = std::fs::write(&filepath, content) {
+        let scripts = match Scripts::open() {
+            Ok(s) => s,
+            Err(e) => return format!("Error creating scripts directory: {e}"),
+        };
+        let is_update = scripts.is_plain_file(&filename);
+        if let Err(e) = scripts.write(&filename, content, 0o755, false) {
             return format!("Error writing script: {e}");
-        }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&filepath, std::fs::Permissions::from_mode(0o755));
         }
 
         // Detect dependencies
@@ -1080,6 +860,7 @@ impl Tool for ScriptWriteTool {
         entry.tags = tags.clone();
         save_registry(&registry);
 
+        let scripts = scripts.path().display().to_string();
         let action = if is_update { "Updated" } else { "Created" };
         let deps_note = if !deps.is_empty() {
             format!("\nDependencies: {} (auto-install on run)", deps.join(", "))
@@ -1094,7 +875,7 @@ impl Tool for ScriptWriteTool {
         let lines = content.lines().count();
 
         format!(
-            "{action} script: {SCRIPTS_DIR}/{filename}\n\
+            "{action} script: {scripts}/{filename}\n\
              Language: {language} | {lines} lines{deps_note}{tags_note}\n\
              Description: {description}\n\n\
              Use script_run(name=\"{safe_name}\") to execute."
@@ -1125,7 +906,7 @@ impl Tool for ScriptRunTool {
                         "timeout": {"type": "integer", "description": "Timeout in seconds (default 120, max 600)"},
                         "env": {"type": "object", "description": "Environment variables to set (key-value pairs)"},
                         "working_dir": {"type": "string", "description": "Working directory (default: scripts dir)"},
-                        "sandbox": {"type": "string", "enum": ["strict", "network", "none"], "description": "Sandbox mode. 'strict' (default): no network. 'network': allows network for web portals/APIs. 'none': no sandbox."}
+                        "sandbox": {"type": "string", "enum": ["strict", "network"], "description": "Sandbox mode. 'strict' (default): no network. 'network': allows network for web portals/APIs, and runs only in a turn the person started."}
                     },
                     "required": ["name"]
                 }
@@ -1149,11 +930,17 @@ impl Tool for ScriptRunTool {
             })
             .unwrap_or_default();
         let working_dir = args.get("working_dir").and_then(|v| v.as_str());
-        let sandbox = args.get("sandbox")
-            .and_then(|v| v.as_str())
-            .map(SandboxMode::from_str)
-            .unwrap_or(SandboxMode::Strict);
+        let sandbox = match args.get("sandbox").and_then(|v| v.as_str()).map(SandboxMode::parse).transpose() {
+            Ok(mode) => mode.unwrap_or(SandboxMode::Strict),
+            Err(refused) => return refused,
+        };
 
+        // A program keeps the directory it starts in: not a Mind's workshop.
+        if let Some(dir) = working_dir {
+            if let Err(e) = workshops::refuse(dir) {
+                return e;
+            }
+        }
         if name.is_empty() {
             return "Error: name is required".to_string();
         }
@@ -1166,20 +953,26 @@ impl Tool for ScriptRunTool {
             None => return format!("Error: script '{safe_name}' not found. Use script_list to see available scripts."),
         };
 
-        let filepath = scripts_dir().join(&entry.filename);
-        if !filepath.exists() {
-            return format!("Error: script file {} not found on disk", entry.filename);
+        let scripts = match Scripts::open() {
+            Ok(s) => s,
+            Err(e) => return format!("Error: {e}"),
+        };
+        let file = match checked_filename(&safe_name, &entry.filename, extension_for(&entry.language)) {
+            Ok(f) => f.to_string(),
+            Err(e) => return e,
+        };
+        if !scripts.is_plain_file(&file) {
+            return format!("Error: script file {file} not found on disk");
         }
 
-        // Auto-install dependencies (runs OUTSIDE sandbox — needs network + write to site-packages)
-        if !entry.dependencies.is_empty() {
-            if let Some(err) = install_deps(&entry.language, &entry.dependencies) {
-                return err;
-            }
-        }
+        // Auto-install dependencies, in the outside view and with no install hooks (coder_deps.rs).
+        let skipped = match install_deps(&entry.language, &entry.dependencies) {
+            Ok(note) => note,
+            Err(err) => return err,
+        };
 
         // Execute in sandbox
-        let result = execute_script(&filepath, &entry.language, script_args, &env_vars, timeout, working_dir, sandbox);
+        let result = execute_script(&scripts, &file, &entry.language, script_args, &env_vars, timeout, sandbox);
 
         // Update registry
         let now = now_ts();
@@ -1200,7 +993,7 @@ impl Tool for ScriptRunTool {
         }
         save_registry(&registry);
 
-        format_result(&result, &entry.name)
+        format!("{skipped}{}", format_result(&result, &entry.name))
     }
 }
 
@@ -1255,8 +1048,15 @@ impl Tool for ScriptPatchTool {
             None => return format!("Error: script '{safe_name}' not found"),
         };
 
-        let filepath = scripts_dir().join(&entry.filename);
-        let content = match std::fs::read_to_string(&filepath) {
+        let scripts = match Scripts::open() {
+            Ok(s) => s,
+            Err(e) => return format!("Error: {e}"),
+        };
+        let file = match checked_filename(&safe_name, &entry.filename, extension_for(&entry.language)) {
+            Ok(f) => f,
+            Err(e) => return e,
+        };
+        let content = match scripts.read(file) {
             Ok(c) => c,
             Err(e) => return format!("Error reading script: {e}"),
         };
@@ -1323,7 +1123,7 @@ impl Tool for ScriptPatchTool {
             _ => return "Error: action must be 'replace', 'insert', or 'delete'".to_string(),
         };
 
-        if let Err(e) = std::fs::write(&filepath, &new_content) {
+        if let Err(e) = scripts.write(file, &new_content, 0o755, false) {
             return format!("Error writing patched script: {e}");
         }
 
@@ -1470,8 +1270,15 @@ impl Tool for ScriptReadTool {
             None => return format!("Error: script '{safe_name}' not found"),
         };
 
-        let filepath = scripts_dir().join(&entry.filename);
-        let content = match std::fs::read_to_string(&filepath) {
+        let scripts = match Scripts::open() {
+            Ok(s) => s,
+            Err(e) => return format!("Error: {e}"),
+        };
+        let file = match checked_filename(&safe_name, &entry.filename, extension_for(&entry.language)) {
+            Ok(f) => f,
+            Err(e) => return e,
+        };
+        let content = match scripts.read(file) {
             Ok(c) => c,
             Err(e) => return format!("Error reading script: {e}"),
         };
@@ -1539,8 +1346,9 @@ impl Tool for ScriptDeleteTool {
 
         match registry.remove(&safe_name) {
             Some(entry) => {
-                let filepath = scripts_dir().join(&entry.filename);
-                let _ = std::fs::remove_file(&filepath);
+                if let (Ok(scripts), Ok(file)) = (Scripts::open(), checked_filename(&safe_name, &entry.filename, extension_for(&entry.language))) {
+                    scripts.remove(file);
+                }
                 save_registry(&registry);
                 format!("Deleted script '{}' ({} runs, {} success)", entry.name, entry.run_count, entry.success_count)
             }

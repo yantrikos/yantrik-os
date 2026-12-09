@@ -18,8 +18,15 @@ use crate::{App, ContentBlock, MessageData, ToolCallData};
 pub const RESTORED_TURNS: usize = 12;
 
 /// The bubbles for the last `limit` turns of a conversation, oldest first, each reply signed by
-/// `mind`, whose conversation it is.
+/// `mind`, whose conversation it is. No reply names a model here: see [`bubbles_answered_by`].
+#[cfg(test)]
 pub fn bubbles(turns: &[Turn], limit: usize, mind: &str) -> Vec<MessageData> {
+    bubbles_answered_by(turns, limit, mind, |_| String::new())
+}
+
+/// [`bubbles`], each reply naming the model `model_of` says answered its turn: a past answer keeps
+/// the model that answered it, across a restart (#1162).
+pub fn bubbles_answered_by(turns: &[Turn], limit: usize, mind: &str, model_of: impl Fn(&Turn) -> String) -> Vec<MessageData> {
     let start = turns.len().saturating_sub(limit);
     let mut out = Vec::new();
     for turn in &turns[start..] {
@@ -43,7 +50,7 @@ pub fn bubbles(turns: &[Turn], limit: usize, mind: &str) -> Vec<MessageData> {
                 is_streaming: false,
                 blocks: ModelRc::new(VecModel::from(blocks)),
                 mind: mind.into(),
-                model: Default::default(),
+                model: model_of(turn).into(),
             });
         }
     }
@@ -56,6 +63,9 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
     let mut blocks = Vec::new();
     // The calls go above the words, as a reply's timeline does: never in the middle of them.
     let mut steps = Vec::new();
+    // Where the list numbering starts afresh: a call between two pieces of text breaks a list, as
+    // the tool block between them does live.
+    let mut segment = 0;
     for item in &turn.items {
         match item {
             Item::Text(capped) => {
@@ -63,15 +73,15 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
                 if said.trim().is_empty() {
                     continue;
                 }
-                blocks.extend(crate::markdown::parse_blocks(&said).into_iter().map(|b| ContentBlock {
-                    block_type: SharedString::from(b.block_type),
-                    text: b.text.as_str().into(),
-                    call: b.call.as_ref().map(crate::trail::ToolCall::to_card).unwrap_or_default(),
-                }));
+                blocks.extend(crate::markdown_blocks::content_blocks(crate::markdown::parse_blocks(&said)));
                 text.push(said);
             }
             // A step of the reply's timeline, in the Lens's words, as the reply had it live.
-            Item::Card(card) => steps.push(crate::wire::lens_timeline::step_block(card)),
+            Item::Card(card) => {
+                crate::markdown_blocks::number_lists(&mut blocks[segment..]);
+                segment = blocks.len();
+                steps.push(crate::wire::lens_timeline::step_block(card));
+            }
             Item::Note(note) => blocks.push(line(note)),
             // Never the question's words: a bubble is a copy the Lens keeps on screen, which an
             // erasure of them could not reach. The question itself is in Agents.
@@ -94,6 +104,9 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
     if turn.open() && !turn.prompt.trim().is_empty() {
         blocks.push(line("This had not finished when the desktop last stopped; what came of it is in Agents."));
     }
+    // A list a turn split across text items counts on through them. Numbered before the trail
+    // lines go, so a call between two lists breaks them here as it does live.
+    crate::markdown_blocks::number_lists(&mut blocks[segment..]);
     // A reply's own trail lines are the same calls told again; the store's are kept.
     blocks.retain(|b| b.block_type != "tool");
     steps.extend(blocks);
@@ -101,7 +114,7 @@ fn reply(turn: &Turn) -> (String, Vec<ContentBlock>) {
 }
 
 fn line(text: &str) -> ContentBlock {
-    ContentBlock { block_type: "text".into(), text: text.into(), call: ToolCallData::default() }
+    ContentBlock { block_type: "text".into(), text: text.into(), styled: slint::StyledText::from_plain_text(text), ..Default::default() }
 }
 
 /// Fill an empty Lens with the answering mind's conversation. Says how many bubbles it put back:
@@ -126,8 +139,22 @@ pub fn restore_if_empty(ui: &App) -> usize {
         return 0;
     };
     let agent = crate::agents::feed::main_agent(&host.active_id());
-    let restored =
-        crate::agents::store().read(|s| s.agent(&agent).map(|a| bubbles(&a.turns, RESTORED_TURNS, &a.meta.mind))).unwrap_or_default();
+    // A reply keeps the model that answered it, read from the gateway's call log (it is on disk, so
+    // it survives the restart this is for). A mind off the gateway has no rows, and names none.
+    let calls = crate::gateway::log().recent();
+    let mind_id = host.active_id();
+    let accounts: Vec<String> = crate::ai_accounts::accounts().into_iter().map(|a| a.id).collect();
+    let restored = crate::agents::store()
+        .read(|s| {
+            s.agent(&agent).map(|a| {
+                bubbles_answered_by(&a.turns, RESTORED_TURNS, &a.meta.mind, |t| {
+                    // The call this very turn ended on (`answered_turns`), never one found by time.
+                    let rid = crate::answered_turns::ledger().call_of(&agent.0, t.n);
+                    crate::answered_turns::model_of_call(&calls, &mind_id, rid, |id| accounts.iter().any(|a| a == id))
+                })
+            })
+        })
+        .unwrap_or_default();
     for bubble in &restored {
         model.push(bubble.clone());
     }
@@ -188,12 +215,41 @@ mod tests {
         assert_eq!(b[0].content, "Create a note for tomorrow's market status meeting");
         assert_eq!(b[1].role, "assistant");
         assert!(!b[1].is_streaming, "a restored reply is finished, not streaming");
-        assert_eq!(kinds(&b[1]), vec!["step", "text", "bullet"], "the call as a step of the timeline, then the text as markdown");
+        assert_eq!(kinds(&b[1]), vec!["step", "text", "item", "item"], "the call as a step of the timeline, then the text as markdown, a list entry by entry");
         let step = b[1].blocks.row_data(0).unwrap();
         assert!(!step.text.contains("os_act"), "said in the Lens's words: {}", step.text);
         let call = step.call;
         assert_eq!(call.name, "os_act");
         assert!(call.summary.contains("notes.create"), "the card's line names what it touched: {}", call.summary);
+    }
+
+    /// A turn's list can be split across its text items (a Hermes turn holds many). Put back from
+    /// the store, each piece is parsed alone, and the list still counts on through them (#1346).
+    #[test]
+    fn a_numbered_list_split_across_text_items_is_numbered_in_order() {
+        let items = vec![Item::Text(capped("Steps:\n\n1. open it")), Item::Text(capped("1. close it")), Item::Text(capped("3. leave"))];
+        let b = bubbles(&[turn(1, "how", items, true)], RESTORED_TURNS, "Yantrik Mind");
+        let marks: Vec<String> = b[1].blocks.iter().filter(|x| x.block_type == "item").map(|x| x.marker.to_string()).collect();
+        assert_eq!(marks, vec!["1.", "2.", "3."]);
+    }
+
+    /// A call between two lists breaks them, in the restored view as in the live one: both read
+    /// 1. 2. and again 1. 2., never 1. 2. 3. 4.
+    #[test]
+    fn a_call_between_two_lists_restarts_the_numbering_live_and_restored() {
+        let card = Card::new("c1", "os_act", "notes.create", serde_json::json!({"app": "notes", "action": "create"}), Provenance::Reported, 150);
+        let items = vec![
+            Item::Text(capped("1. a\n2. b")),
+            Item::Card(card),
+            Item::Text(capped("1. c\n2. d")),
+        ];
+        let b = bubbles(&[turn(1, "how", items, true)], RESTORED_TURNS, "Yantrik Mind");
+        let marks: Vec<String> = b[1].blocks.iter().filter(|x| x.block_type == "item").map(|x| x.marker.to_string()).collect();
+        assert_eq!(marks, vec!["1.", "2.", "1.", "2."], "restored");
+        // The same reply live: the call's block sits between the two lists.
+        let live = crate::markdown_blocks::content_blocks(crate::markdown::parse_blocks("1. a\n2. b\n⚙️ os_act\n1. c\n2. d"));
+        let marks: Vec<String> = live.iter().filter(|x| x.block_type == "item").map(|x| x.marker.to_string()).collect();
+        assert_eq!(marks, vec!["1.", "2.", "1.", "2."], "live");
     }
 
     #[test]
@@ -217,5 +273,29 @@ mod tests {
         let turns = vec![turn(1, "hello", vec![Item::Thinking(capped("hmm"))], true)];
         let b = bubbles(&turns, RESTORED_TURNS, "Yantrik Mind");
         assert_eq!(b.len(), 1, "the request alone; thinking is not a reply");
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    fn turn_at(started: u64, ended: Option<u64>) -> Turn {
+        Turn { n: 1, prompt: "hi".into(), started, ended, ok: ended.map(|_| true), lost: false, origin: Default::default(), items: Vec::new(), events: false, trail_seq: 0 }
+    }
+
+    /// #1162: a restored reply carries the model of the call its turn was tied to, and the request
+    /// carries none. Which call that is is `answered_turns`'s to say, and tested there.
+    #[test]
+    fn restored_replies_carry_the_model_and_the_requests_do_not() {
+        let mut t = turn_at(100, Some(120));
+        t.items.push(Item::Text({
+            let mut c = crate::agents::model::Capped::new(4096, 65536);
+            c.push(b"Done.");
+            c
+        }));
+        let b = bubbles_answered_by(&[t], RESTORED_TURNS, "Hermes Agent", |_| "deepseek-v4.1-flash".to_string());
+        assert_eq!((b[0].role.as_str(), b[0].model.as_str()), ("user", ""));
+        assert_eq!((b[1].role.as_str(), b[1].model.as_str(), b[1].mind.as_str()), ("assistant", "deepseek-v4.1-flash", "Hermes Agent"));
     }
 }

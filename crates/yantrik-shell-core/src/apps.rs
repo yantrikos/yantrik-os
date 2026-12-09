@@ -97,11 +97,13 @@ pub struct DesktopEntry {
     /// states them. Files' "Open with" list reads these, and so does the answer for a file type
     /// the shell's own table has no app for (#233). Empty when the file declares none.
     pub mime_types: Vec<String>,
+    /// Left out of the launcher grid (screens and system tools); still searchable.
+    pub unlisted: bool,
 }
 
 /// Built-in Yantrik apps that appear in the app grid alongside system apps.
 pub fn builtin_apps() -> Vec<DesktopEntry> {
-    vec![
+    let mut v = vec![
 DesktopEntry {
             name: "Files".into(), exec: "__builtin__".into(), icon: String::new(),
             categories: "System;FileManager;".into(), comment: "Browse files".into(),
@@ -146,9 +148,9 @@ DesktopEntry {
             app_id: "about".into(), icon_char: "\u{2139}".into(), ..Default::default()
         },
         DesktopEntry {
-            name: "Packages".into(), exec: "__builtin__".into(), icon: String::new(),
-            categories: "System;PackageManager;".into(), comment: "Install and manage packages".into(),
-            app_id: "packages".into(), icon_char: "P".into(), ..Default::default()
+            name: "Software".into(), exec: "__builtin__".into(), icon: String::new(),
+            categories: "System;PackageManager;".into(), comment: "Install, update and remove apps and packages".into(),
+            app_id: "packages".into(), icon_char: "S".into(), ..Default::default()
         },
 DesktopEntry {
             name: "Devices".into(), exec: "__builtin__".into(), icon: String::new(),
@@ -175,11 +177,18 @@ DesktopEntry {
             app_id: "recipes".into(), icon_char: "R".into(), ..Default::default()
         },
 DesktopEntry {
+            name: "Problems".into(), exec: "__builtin__".into(), icon: String::new(),
+            categories: "System;".into(), comment: "What went wrong on this machine".into(),
+            app_id: "problems".into(), icon_char: "!".into(), ..Default::default()
+        },
+DesktopEntry {
             name: "Skills".into(), exec: "__builtin__".into(), icon: String::new(),
             categories: "System;".into(), comment: "Install companion skills".into(),
             app_id: "skills".into(), icon_char: "\u{2605}".into(), ..Default::default()
         },
-    ]
+    ];
+    crate::listing::mark_unlisted(&mut v);
+    v
 }
 
 /// System apps that duplicate Yantrik built-ins or are noise in the launcher.
@@ -243,71 +252,13 @@ pub fn scan_in(dirs: &[PathBuf]) -> Vec<DesktopEntry> {
         }
     }
 
+    crate::listing::mark_unlisted(&mut entries);
     entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     tracing::info!(count = entries.len(), "Scanned .desktop files");
     entries
 }
 
-/// Search entries by query. Returns matches sorted by relevance.
-pub fn search<'a>(query: &str, entries: &'a [DesktopEntry]) -> Vec<&'a DesktopEntry> {
-    let lower = query.to_lowercase();
-    let words: Vec<&str> = lower.split_whitespace().collect();
-
-    let mut scored: Vec<(&DesktopEntry, u32)> = entries
-        .iter()
-        .filter_map(|e| {
-            let score = match_score(e, &lower, &words);
-            if score > 0 { Some((e, score)) } else { None }
-        })
-        .collect();
-
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
-    scored.into_iter().take(6).map(|(e, _)| e).collect()
-}
-
-fn match_score(entry: &DesktopEntry, query: &str, words: &[&str]) -> u32 {
-    let name_lower = entry.name.to_lowercase();
-    let app_id_lower = entry.app_id.to_lowercase();
-    let exec_lower = entry.exec.to_lowercase();
-    let cats_lower = entry.categories.to_lowercase();
-    let comment_lower = entry.comment.to_lowercase();
-
-    let mut score = 0u32;
-
-    if name_lower == query {
-        score += 100;
-    } else if name_lower.starts_with(query) {
-        score += 80;
-    } else if name_lower.contains(query) {
-        score += 60;
-    }
-
-    if app_id_lower.contains(query) {
-        score += 50;
-    }
-
-    let exec_basename = exec_lower.split('/').last().unwrap_or(&exec_lower);
-    if exec_basename.contains(query) {
-        score += 40;
-    }
-
-    if cats_lower.contains(query) {
-        score += 20;
-    }
-
-    if comment_lower.contains(query) {
-        score += 10;
-    }
-
-    if words.len() > 1 && score == 0 {
-        let all_text = format!("{} {} {} {} {}", name_lower, app_id_lower, exec_lower, cats_lower, comment_lower);
-        if words.iter().all(|w| all_text.contains(w)) {
-            score += 30;
-        }
-    }
-
-    score
-}
+pub use crate::search::{ranked, score, score_fields, search};
 
 /// Where this OS installs its own .desktop entries.
 ///
@@ -509,6 +460,7 @@ pub fn parse_desktop_text(stem: &str, content: &str) -> Option<DesktopEntry> {
         aliases,
         adapter,
         mime_types,
+        unlisted: false,
     })
 }
 
@@ -707,43 +659,8 @@ fn derive_icon_char(categories: &str, name: &str) -> String {
 }
 
 #[cfg(test)]
-mod name_collision_tests {
-    use super::builtin_apps;
-
-    /// The names of the applications this OS ships, from APP_NAMES in yantrik-ui-kit.
-    ///
-    /// Duplicated here rather than imported because yantrik-shell-core sits BELOW yantrik-ui
-    /// and must not depend on it. The list is small and changes rarely; the test failing with
-    /// a clear message is worth more than the coupling would be.
-    const SHIPPED_APP_NAMES: &[&str] = &[
-        "Calendar", "Containers", "yDoc", "Downloads", "Email", "Images", "Music", "Network",
-        "Notes", "yPresent", "Snippets", "ySheets", "System Monitor", "Terminal", "Editor",
-        "Weather",
-    ];
-
-    /// No shell screen may share a name with an application.
-    ///
-    /// The launcher lists both, one after the other, so a collision reads as the same thing
-    /// listed twice — and the two behave differently: one opens a window you can alt-tab to,
-    /// the other changes the shell's screen. "Editor" was exactly this, and it took a
-    /// photograph of the launcher to notice.
-    #[test]
-    fn no_builtin_screen_shares_a_name_with_an_app() {
-        let clashes: Vec<String> = builtin_apps()
-            .iter()
-            .filter(|e| SHIPPED_APP_NAMES.contains(&e.name.as_str()))
-            .map(|e| format!("builtin `{}` is also the name of a shipped app", e.name))
-            .collect();
-
-        assert!(
-            clashes.is_empty(),
-            "{}\n\nThe launcher shows both, side by side, and nothing tells them apart. \
-             Either rename the screen or drop it from builtin_apps() and let the application \
-             be the one that answers to the name.",
-            clashes.join("\n")
-        );
-    }
-}
+#[path = "apps_collision_tests.rs"]
+mod name_collision_tests;
 
 #[cfg(test)]
 mod surface_key_tests {

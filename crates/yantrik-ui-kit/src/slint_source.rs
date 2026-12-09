@@ -17,7 +17,10 @@ pub fn strip(src: &str) -> String {
     };
     while i < b.len() {
         if b[i..].starts_with(b"//") {
-            let end = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |p| i + p);
+            let end = b[i..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(b.len(), |p| i + p);
             blank(&mut out, i, end);
             i = end;
         } else if b[i..].starts_with(b"/*") {
@@ -55,7 +58,11 @@ pub fn blocks(s: &str) -> Vec<Block> {
             b'{' => stack.push(i),
             b'}' => {
                 if let Some(open) = stack.pop() {
-                    out.push(Block { open, close: i, depth: stack.len() });
+                    out.push(Block {
+                        open,
+                        close: i,
+                        depth: stack.len(),
+                    });
                 }
             }
             _ => {}
@@ -69,7 +76,10 @@ pub fn blocks(s: &str) -> Vec<Block> {
 /// not a descendant's.
 pub fn own_text(s: &str, block: Block, all: &[Block]) -> String {
     let mut own = s.as_bytes()[block.open + 1..block.close].to_vec();
-    for child in all.iter().filter(|c| c.depth == block.depth + 1 && c.open > block.open && c.close < block.close) {
+    for child in all
+        .iter()
+        .filter(|c| c.depth == block.depth + 1 && c.open > block.open && c.close < block.close)
+    {
         for c in &mut own[child.open - block.open - 1..=child.close - block.open - 1] {
             *c = b' ';
         }

@@ -116,8 +116,8 @@ be caught.
   an action's name up to its first underscore, not an exact action name. An exact name is answered
   with the family word to use instead.
 - **A tainted hand-off, command, fetched address or send raises the card in every mode, full bypass
-  included**, for a mind that reaches the desktop through the bridge. It is the one named exception to
-  `bypass_all` asking nothing, and the card is never skipped. **Not covered:** the built-in
+  included**, for a mind that reaches the desktop through the bridge. It is one of the named exceptions to
+  `bypass_all` asking nothing (the others, `always_asked`: `allow_location_lookup`, `allow_background_research`, `report_problem`, and the companion's four questions `delete_for_good`, `send_chat_message`, `plan_work`, `change_item`), and the card is never skipped. **Not covered:** the built-in
   companion's own mail send (`companion-tools/outward.rs`, gated by `gate::decide` alone), which
   carries no taint, so in `bypass_all` it sends without a card; the mode panel says so. the bridge sends `tainted: true` on `request_approval` and the shell
   (`taint_ask::resolve`) turns any `Run` into an `Ask`, whatever a session or standing rule says.
@@ -153,9 +153,34 @@ be caught.
   protects the machine is that the bridge a harness launches runs outside any mind's namespace. The live
   instance's installer (`deploy/live/director/setup-director.sh`) writes it.
 
-Only the person's **+** in the Lens clears a scope, marks only add, an unreadable record is tainted,
-and no tool lets a mind clear its own taint. None of this is in the decision table
-(`mind_mode::decide`, `mind-mode-vectors.json`): it is the bridge's.
+**One answer per conversation, in plain Bypass (#1521).** The scope is a conversation, named by the
+shell from what it can establish about the caller (`conversation_allow.rs`): the Lens chat with a mind
+is `<harness>:main@<scope id>` (the person's + changes it), another agent's own conversation is its
+agent id, and a gateway's token (`hermes:gateway`) is placed by the harness's open **turn**. While
+that turn is the person's Lens chat it is the Lens conversation, `<harness>:main@<scope id>`, so what
+was read stays read from one turn to the next and only + clears it. A turn that does not come from the
+Lens is its own conversation, numbered by turns *started* (a message queued behind it does not end it),
+and the next such turn starts clean. Between turns, and for a bridge with no token, the shell cannot
+place the call: the bridge keeps what it has read and no answer is offered. In plain `bypass`, a
+tainted *command* (`agent_run`, `terminal.run`, `send_input`, `agent_input`, anything declared
+open-ended) asks once. Its card offers "Allow commands for the rest of this conversation", with the
+line "Commands it runs in this conversation won't ask again until Bypass ends. Commands can reach the
+internet." under the buttons; every other card keeps "Allow <action> for this session". That press is
+the answer for the rest of that conversation, and later tainted commands there run unasked, each
+audited with its whole arguments. It ends with the conversation, when the mode leaves plain Bypass
+(including a lapse folded into the next choice of Bypass), when Private mode turns on, or at a restart. Hand-offs, tainted new web addresses, always-asked actions and what cannot be undone
+ask every time; `ask`, `auto` and full bypass are unchanged. The bridge reads `conversation_allowed` on `taint_scope` per call.
+
+**Known limit (accepted by the owner, 5 Dec 2026, #1521).** While in plain Bypass, other work on the same
+Hermes gateway (a background job, a scheduled task, another chat surface) shares the Lens conversation's
+answer, given in any earlier turn, until **+** or Bypass ends; every command is audited. A turn is the
+Lens's by the host's in-flight assignment, not by what the Agents store shows. The conversation button
+is the answer only: no session rule, so no other mind, and nothing outlasts Bypass. A follow-up will give
+each Hermes session its own identity.
+
+Only the person's **+** in the Lens clears a scope, marks only add, an unreadable record is tainted, and no
+tool lets a mind clear its own taint. None of this is in the decision table (`mind_mode::decide`,
+`mind-mode-vectors.json`): it is the bridge's.
 
 ## Adding a surface to an app
 
@@ -410,6 +435,7 @@ content, and a content action a paired action takes back stays `standard` (`add_
 | shell | `files_go`, `files_enter`, `files_open`, `files_up`, `files_new_folder`, `files_new_file`, `files_select`, `files_view`, `files_rename`, `files_copy`, `files_cut`, `files_paste`, `files_trash_selected`, `files_undo_trash`, `files_toggle_trash`, `files_refresh`, `files_cancel`, `files_terminal` | standard | driving the Files screen; what they change is content, taken back by the paired verb or recovered from Trash; `files_new_folder` and `files_new_file` answer the disk's own fact, **settled**, from the create call itself (`EEXIST`), not a stat beside it: `{"created": "<absolute path>", "kind": "directory"\; `files_go` answers, **settled**, what the folder holds (`{"path", "exists": true, "entries", "first": [up to 12 names, folders end in `/`], "more"}`), and a missing folder is refused with the `files_new_folder` call that makes it; `files_new_folder` takes a nested path (`a/b`, `~/a/b`), makes the missing parents (each level judged as a single make is, `..` refused) and lists them in `made_parents`; `files_list` (safe) reads a folder with no screen involved. **A Mind never moves the person's screen (#1033):** its `files_go`, `files_enter`, `files_up` move a private per-caller cursor; `files_new_folder`, `files_new_file`, `files_rename`, `files_delete` take `path` (or `parent` + `name`) and act on it; `files_open`, `files_select`, `files_copy`, `files_cut`, `files_paste`, `files_trash_selected`, `files_undo_trash`, `files_toggle_trash`, `files_cancel`, `files_terminal` are refused for a Mind with a sentence; `open_app` and `show_screen` of a shell screen, the launcher, the ask bar, the workroom, the switcher, the panels and `show_desktop` are refused the same way |
 | shell | `files_delete` | dangerous | destroys without a trash |
 | shell | `check_update` | safe | reads |
+| shell | `prove` | standard | the companion proves itself on request (#1291): the first run's three checks ("Can it answer?", "Can it remember?", "Can it reach the desktop?"), by the same code and in the same order, `yos act shell prove`. Graded as `send_message` is, because it makes the companion take a turn with the person's provider. Run on a worker, one at a time (a second ask is told "already running" and shown the last result), and not twice within 5 minutes for any caller, the person included (`standard` raises no card in `ask` mode, so the gap is the limit: an ask inside it starts nothing and answers `recent` with the last result); never in Private mode or with no provider, where it says so and asks and writes nothing. The reply and the kept result hold only each proof's state, the first run's words for it, the time taken and, for a failure, the reason: no window title, file name, desktop text or model output. The last result is kept in the shell's state directory (`proofs/last.json`, private) and `describe shell` › `proofs` is `never`, or `at`, `age_secs`, `build`, `passed`, `of` and `lines` (id, label, state, words) |
 | shell | `set_update_channel` | sensitive | stored configuration: decides where every later update comes from |
 | shell | `apply_update` | dangerous | replaces the system |
 | shell | `installer_set`, `installer_go_to` | standard | driving the installer's own screens; confirming that macOS may be erased is not a field of `installer_set` |
@@ -592,6 +618,9 @@ calls `a11y.act`.
 | notifications | `notifications.notice_feedback_poll` | change | none | one harness's pending feedback, advancing its durable cursor past what it acknowledged. Desktop only: the harness host asks on the harness's behalf, naming the account and program the harness id is bound to |
 | notifications | `notifications.initiative` | read | — | the person's initiative settings (design/initiative-inbox-2026-10-16.md) |
 | notifications | `notifications.initiative_set` | change | none | changes the initiative settings. Desktop only: Settings → Harnesses → Initiative is the authority |
+| notifications | `notifications.notice_brief` | change | none | the shell says a meeting brief is ready; the service posts the calendar's own notice for it and grants the interrupt itself, as for the calendar's reminders (`{event_id, title, start}`). Desktop only; the notice only opens the event |
+| notifications | `notifications.notice_prepare` | change | none | the shell's agenda says an event is soon and a linked note still has open items; the service posts the "prepare for what's next" card (family `discovery`) and grants its attention through the same path as every card (quiet hours, the family's On / Inbox only / Off, the day's two interrupts), once per event, useful until the event starts. Desktop only; nothing is stored while Settings → Initiative "prepare" is off |
+| notifications | `notifications.notice_prepared` | change | none | a "Prepare for me" job finished, stopped or hit its cap; the service posts its "Prepared for …" card (family `discovery`: the line, the folder under `Documents/Prepared`, whether `summary.md` exists, and what did not happen) with Open summary, Open folder and Discard, and grants its attention through the same path as every card (quiet hours, the family's On / Inbox only / Off, the day's two interrupts). Desktop only; the shell checks the folder's shape when a button is pressed; nothing is posted while "Prepare for me" is off |
 | notifications | `notifications.notice_unbind` | change | none | forgets which account and program a harness id belongs to, so the next notice under it binds it afresh. Desktop only: the person presses Forget in Settings → Harnesses → Initiative |
 | email | `email.accounts` | read | — | the configured accounts, secrets stripped |
 | email | `email.oauth_status` | read | — | where a sign-in stands |
@@ -611,8 +640,10 @@ calls `a11y.act`.
 | email | `email.move_message` | change | none | moves a message between folders on the server |
 | email | `email.delete_message` | change | none | deletes a message on the server |
 | a11y | `a11y.windows` | read | — | the foreign window list |
-| a11y | `a11y.describe` | read | — | one window's control tree |
+| a11y | `a11y.describe` | read | — | one window's control tree. A password field, or a field whose role is unknown (`typing::is_secret`, the watcher's own rule), keeps its role and name but its text is never asked for, not even its length; `secrets_left_out` counts them. `cut` is true when the walk stopped at its limits (120 elements, 3000 visits) or any text was shortened to 400 characters, so a partial tree is not taken for the whole |
 | a11y | `a11y.status` | read | — | whether AT-SPI is answering |
+| a11y | `a11y.now` | read | — | what is on screen (windows, the one in front, where the focus is), from the model the service keeps current. No application is asked. Says `complete` (false when the watcher refused, skipped or was cut short on anything, or has not yet listed everyone; `incomplete` counts why: look at the screen instead) and never promises that a hostile program on the bus cannot delay a window. Refused while the person is private |
+| a11y | `a11y.since` | read | — | what changed after a cursor, waiting up to 30 s for the first change. Says that something changed and where, never the text or how much of it; typing is told as "text is changing in this window" in 2 s steps, never when in a step, and nothing at all while a password field or a field of unknown role has the focus (also when the focus is not known: after a gap, a private time or a bus that went away). A retitle from an application with an editor focused is told on the same 2 s step. Every page carries `complete` and `incomplete` as `a11y.now` does, and a change of `complete` is an event (`completeness_changed`). Refused while the person is private |
 | a11y | `a11y.act` | change | none | clicks and types in somebody else's window. The graded door is the companion's `window_action` tool (standard), not an action |
 | weather | `weather.current` | read | — | the forecast; the Weather app fetches these seven. `current`, `hourly` and `daily` remember the asked-for place in memory for this run — the same remembering the surface's `set_location` (standard) does |
 | weather | `weather.forecast` | read | — | everything about a place in one answer (current, hours, days, alerts, air quality), from one provider call; what the Weather app on the framework fetches. Remembers the asked-for place in memory for this run, as `current` does |
@@ -813,9 +844,12 @@ framework opens there at all any more; see the last section.)
   within 8 s", which does not say where a slow start may still land). The answer is settled, and
   `open_app`'s also carries `app`: the opened app's own summary (`state`) and its actions with the
   arguments each takes (`actions`, e.g. `new {text?}`, `save_as {path}`), so the next call can act.
-- `open_url`, `launch_browser` and `open_app browser` open Mind View's browser (port 9223, its own
-  profile), or are refused; a mind's `web_*` and `browser_*` tools drive only it. The person's Browser
-  (9222, their profile) is theirs alone: the port is picked by who calls (`browsers.conf`).
+- `open_app browser` opens Mind View's browser (its own profile), or is refused, and a mind's
+  `browser` tool drives only it. Neither browser has a DevTools port (#1137, #1200): each runs with
+  `--remote-debugging-pipe` and the shell hands its stream to the browser service, which picks the
+  browser by who calls. The person's Browser (their profile) is theirs alone. The built-in
+  companion's own `open_url`, `launch_browser` and `browser_*` tools had no road but that port; they
+  say to use the `browser` tool.
 - `agent_run` mirrors the command and its output into a terminal in Mind View. The view is text
   and colours only (no screen clears, no carriage returns, no titles), capped per command; the
   answer and the Agents screen keep the full output.

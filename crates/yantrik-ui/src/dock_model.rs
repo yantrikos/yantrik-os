@@ -37,6 +37,8 @@ pub struct Entry {
     pub windows: Vec<String>,
     /// The window in front is one of this app's.
     pub focused: bool,
+    /// Every one of its windows is minimized: the app is running but out of sight (#1419).
+    pub minimized: bool,
 }
 
 impl Entry {
@@ -115,6 +117,7 @@ pub fn entries(
             pinned: true,
             windows: titles_of(&p.app_id),
             focused: focused(&p.app_id),
+            minimized: false,
         })
         .collect();
 
@@ -129,9 +132,25 @@ pub fn entries(
             pinned: false,
             windows: group.iter().map(|w| w.title.clone()).collect(),
             focused: focused(id),
+            minimized: false,
         });
     }
     out
+}
+
+/// Mark the apps whose every window is minimized, and take focus off them: a window put away is
+/// not the one in front, whatever the compositor last said was activated (#1419).
+///
+/// `put_away` is the dock ids of the apps whose every window the compositor reports minimized
+/// (`toplevel_stack::apps_put_away`): an app with one window up and one put away is not in it. An
+/// app that is not running is never minimized, whatever the list says.
+pub fn apply_minimized(entries: &mut [Entry], put_away: &[String]) {
+    for e in entries.iter_mut() {
+        e.minimized = e.running() && put_away.contains(&e.app_id);
+        if e.minimized {
+            e.focused = false;
+        }
+    }
 }
 
 /// Which page `describe shell` reports: the buttons on screen and what is out of sight either side.
@@ -206,17 +225,17 @@ mod tests {
         assert!(d < at - 3, "and dock_model sits above the note, not between it and windows");
     }
 
-    /// The dock's tiles are the spec's 32px (§3, changed from 24px on 3 October: a 24px tile left a
-    /// 13px glyph, "not crisp but blunt"), and the token and the spec say the same (#585 S1).
+    /// The dock's tiles are the spec's 48px (§3; 24px until 3 October, "not crisp but blunt", then
+    /// 32px until the sharper pass of 12 November), and the token and the spec say the same (#585 S1).
     #[test]
-    fn dock_icons_are_the_specs_32px() {
+    fn dock_icons_are_the_specs_48px() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let theme = std::fs::read_to_string(root.join("../yantrik-design-tokens/slint/theme.slint")).unwrap();
         let line = theme.lines().find(|l| l.contains("out property <length> dock-icon:")).unwrap();
-        assert!(line.contains(": 32px;"), "{line}");
+        assert!(line.contains(": 48px;"), "{line}");
         assert!(!theme.contains("spec allows 24-36px"));
         let spec = std::fs::read_to_string(root.join("../../design/minds-surfaces-spec-2026-10-02.md")).unwrap();
-        assert!(spec.contains("40×40 buttons with 32px app tiles"), "the spec says 32px too");
+        assert!(spec.contains("52×52 buttons with 48px app tiles"), "the spec says 48px too");
     }
 
     /// One wheel area under the whole bar, and every dock button forwards the wheel: a button's own
@@ -236,19 +255,25 @@ mod tests {
         assert!(src.contains(r#"root.list-count == 1 ? "1 window""#));
     }
 
-    /// The mind is not an app, so its button is not a tile: the ring in the mind's teal on no
-    /// fill, at most a 1px teal edge, where it was a solid teal tile beside the app tiles.
+    /// The assistant is the last item in the dock, after the divider: the gold Y tile (#1517). It is
+    /// the brand mark in `Theme.presence`, with no teal ring, and it carries the assistant's one
+    /// name as its label.
     #[test]
-    fn the_mind_button_is_a_glyph_not_a_tile() {
+    fn the_assistant_is_the_gold_y_tile_with_its_one_name() {
         let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui/components/grounded_dock.slint")).unwrap();
-        let mind = &src[src.find("// ── The mind ──").expect("the mind button")..];
-        let mind = &mind[..mind.find("// ── Show desktop ──").expect("the next section")];
-        assert!(mind.contains("DockBtn {"), "the same 40px button, so the same hit area and label");
-        assert!(mind.contains("width: Theme.dock-icon;") && mind.contains("height: Theme.dock-icon;"), "the same 32px footprint");
-        assert!(mind.contains("background: transparent;"), "no fill");
-        assert!(mind.contains("border-width: 1px;") && !mind.contains("border-width: 2px"), "at most a 1px edge");
-        assert!(mind.contains("Theme.mind :") && mind.contains("commands: Icons.companion;"), "the ring in the mind's teal");
-        assert!(!mind.contains("background: root.companion-online"), "not a teal tile");
+        let at = src.find("// ── The assistant ──").expect("the assistant tile");
+        assert!(src[..at].contains("// ── Divider ──"), "after the divider");
+        let tile = &src[at..];
+        let tile = &tile[..tile.find("// ── Show desktop ──").expect("the next section")];
+        assert!(tile.contains("DockBtn {"), "the same button as an app's, so the same hit area and label");
+        assert!(tile.contains("Theme.presence") && tile.contains("YantrikMark {"), "the gold Y mark");
+        assert!(!tile.contains("Theme.mind") && !tile.contains("Icons.companion") && !tile.contains("border-width"), "no teal ring");
+        assert!(tile.contains("needs-you: root.cards-waiting > 0;"), "the Ember dot is DockBtn's, as before");
+        assert!(tile.contains("name: root.cards-waiting > 0 ? root.mind-label"), "the name is the label and the accessible name");
+        assert!(tile.contains("clicked => { root.close-list(); root.open-companion(); }"), "a click opens the panel");
+        assert!(!src.contains("Your mind"), "no second name");
+        let app = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui/app.slint")).unwrap();
+        assert!(app.contains("mind-label: root.assistant-display-name;"), "the dock says the assistant's name, not the harness's");
     }
 
     fn win(title: &str, app: &str) -> Win {
@@ -320,5 +345,34 @@ mod tests {
         assert_eq!(last, Page { first: 4, shown: 16, before: 4, after: 0 }, "the last page is full, not 4 and a gap");
         assert_eq!(page(20, 16, 99), last);
         assert_eq!(page(3, 0, 0).shown, 1, "never zero slots");
+    }
+
+    /// #1419: a minimized window is never the one in front, and the app says it is put away.
+    #[test]
+    fn an_app_with_every_window_minimized_is_minimized_and_not_focused() {
+        let wins = [win("Notes", "notes"), win("Files", "files")];
+        let mut order = LaunchOrder::default();
+        let mut got = entries(&[], &wins, Some("notes"), &mut order, |id, _| id.to_string());
+        assert!(got[0].focused, "before: the compositor still said Notes was activated");
+        apply_minimized(&mut got, &["notes".to_string()]);
+        assert!(got[0].minimized && !got[0].focused && got[0].running());
+        assert!(!got[1].minimized);
+    }
+
+    #[test]
+    fn an_app_with_one_window_in_sight_is_not_minimized() {
+        let wins = [win("Term 1", "terminal"), win("Term 2", "terminal")];
+        let mut order = LaunchOrder::default();
+        let mut got = entries(&[], &wins, Some("terminal"), &mut order, |id, _| id.to_string());
+        apply_minimized(&mut got, &[]);
+        assert!(!got[0].minimized && got[0].focused);
+    }
+
+    #[test]
+    fn a_pin_that_is_not_open_is_not_minimized() {
+        let pins = [Pin { app_id: "notes".into(), label: "Notes".into() }];
+        let mut got = entries(&pins, &[], None, &mut LaunchOrder::default(), |id, _| id.to_string());
+        apply_minimized(&mut got, &["notes".to_string()]);
+        assert!(!got[0].minimized);
     }
 }

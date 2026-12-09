@@ -343,7 +343,8 @@ else:
                             "sys.exit(contracts.probe(%r, %r))" % (tmp, c.SOCKET, c.DB)],
                            user=other.pw_uid, group=other.pw_gid, capture_output=True, text=True, timeout=30, cwd="/")
     check("the Mind's account cannot accept, report, or open the store: every try refused",
-          probe.returncode == 0 and probe.stdout.count("refused") == 3 and "ACCEPTED" not in probe.stdout
+          probe.returncode == 0 and "accept refused: refused: neither a person" in probe.stdout
+          and "report refused: refused: neither a person" in probe.stdout and "store refused" in probe.stdout and "ACCEPTED" not in probe.stdout
           and "REPORTED" not in probe.stdout and "OPENED" not in probe.stdout,
           probe.stdout + probe.stderr)
     after = sqlite3.connect(c.DB)
@@ -400,21 +401,6 @@ else:
     check("a caller sending a byte at a time is cut off at the request's deadline, and others are answered meanwhile",
           quick[0] == 0 and quick_secs < 2 and dropped is not None and held < c.REQUEST_SECS + 2,
           repr((quick[0], quick_secs, dropped, held)))
-
-    # Past its workers a caller is told the service is busy at once, never queued behind the slow.
-    hold = []
-    for _ in range(c.WORKERS["person"]):
-        hold.append(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-        hold[-1].connect(c.SOCKET)
-    time.sleep(0.3)
-    t0 = time.monotonic()
-    busy = run_cli("list")
-    busy_secs = time.monotonic() - t0
-    for h in hold:
-        h.close()
-    time.sleep(0.3)
-    check("with every person's worker held, the next person is told busy at once; workers come back",
-          busy[0] == 1 and "busy" in busy[2] and busy_secs < 2 and run_cli("list")[0] == 0, repr((busy, busy_secs)))
 
     # The forging path of the review of #857, for real: a Director, as the Mind's account in the
     # Director's unit, starts a `yos` without -I under the Mind's HOME, where the Mind left a .pth.

@@ -245,6 +245,8 @@ pub enum Act {
     Tags(String),
     Save,
     Trash,
+    /// The shell's take-back of a note a helper made: its file name and the key `new_note` answered with.
+    TakeBack { id: String, key: String },
     Restore,
     Copy,
     Reload,
@@ -279,6 +281,7 @@ impl Act {
                 | Act::Tags(_)
                 | Act::Save
                 | Act::Trash
+                | Act::TakeBack { .. }
                 | Act::Restore
                 | Act::Copy
                 | Act::Undo

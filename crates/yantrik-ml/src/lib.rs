@@ -24,6 +24,9 @@ pub mod stream_error;
 // A provider that answered and refused the request, and the parameters a model will not take.
 pub mod refusal;
 
+// Who started a call: asked, or the companion by itself; the mark that tells the gateway.
+pub mod asked;
+
 // Chat template formatting (always compiled — used by candle + llamacpp backends)
 mod chat_template;
 pub mod chat_templates;
@@ -61,6 +64,8 @@ pub mod judge;
 
 // Private per-user scratch and state directories — the replacement for fixed names in /tmp
 pub mod private_dir;
+#[cfg(unix)]
+pub mod claude_door;
 
 // Voice modules
 pub mod stt;
@@ -103,6 +108,7 @@ pub use llm::LlamaCppLLM;
 pub use llm::CognitiveKernelLLM;
 pub use llm::{CognitiveRouter, RouteDecision, PlanShape, RouteExplanation, RouteLayer};
 pub use llm::{FallbackLLM, FallbackConfig};
+pub use llm::{CutFlag, LlmSwitch, Revocable, Stopped, NO_PROVIDER, STOPPED_BACKEND, new_cut_flag};
 
 // ── Provider registry exports ──────────────────────────────────────
 

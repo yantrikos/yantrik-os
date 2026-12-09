@@ -49,8 +49,10 @@
 import { Theme } from "theme.slint";
 import { AppHeader, AppAction } from "app_header.slint";
 import { WindowChrome } from "window_chrome.slint";
+import { Reveal } from "reveal.slint";
+import { YRevealBar } from "y_reveal_bar.slint";
 
-export { WindowChrome }
+export { WindowChrome, Reveal }
 
 export component AppWindow inherits Window {
     // Which app this is: the tint of the glyph, and AppIdentity for everything below the bar.
@@ -60,6 +62,12 @@ export component AppWindow inherits Window {
     // (`window-bar: true` on it), and this one would be a second. Everything else — no frame,
     // the edges, the hairline, the runtime's wiring — is the same either way.
     in property <bool> show-bar: true;
+
+    // Off: the content dims as a whole while Y is held (`Reveal.rest`). On, for an app that dims
+    // by row: the content stays lit and each kit row that is not `inked` dims itself.
+    in property <bool> dims-by-row: false;
+    init => { Reveal.by-row = root.dims-by-row; }
+    changed dims-by-row => { Reveal.by-row = root.dims-by-row; }
 
     // ── The bar ──
     in property <string> header-icon: "";
@@ -95,11 +103,12 @@ export component AppWindow inherits Window {
         title: root.title;
         icon: root.header-icon;
         subtitle: root.header-subtitle;
-        status: root.header-status;
+        status: Reveal.on ? Reveal.words : root.header-status;
         modified: root.header-modified;
-        leading-actions: root.header-leading-actions;
-        actions: root.header-actions;
-        show-search: root.header-show-search;
+        // While the reveal shows, the header says how much is Y's in the place of its controls.
+        leading-actions: Reveal.on ? [] : root.header-leading-actions;
+        actions: Reveal.on ? [] : root.header-actions;
+        show-search: root.header-show-search && !Reveal.on;
         search-placeholder: root.header-search-placeholder;
         search-text <=> root.header-search-text;
         show-back: root.header-show-back;
@@ -124,7 +133,18 @@ export component AppWindow inherits Window {
         y: root.show-bar ? Theme.h-app-header : 0px;
         width: root.width;
         height: root.height - self.y;
+        opacity: root.dims-by-row ? 1.0 : Reveal.rest;
+        // A cut, not a fade, until the cost of a fade over a whole tree is measured on the software renderer.
         @children
+    }
+
+    // An app that draws its own header (`show-bar: false`) has it inside the dimmed content, with its
+    // controls: while the reveal shows, the count is drawn over it, outside the dim. (Mind Desk
+    // does not inherit this window and is left out of the reveal on purpose.)
+    if !root.show-bar && Reveal.on : YRevealBar {
+        x: 0px;
+        y: 0px;
+        width: root.width;
     }
 
     // The hairline. Last, so it is drawn over the app's own edge; a Rectangle takes no input,
@@ -136,6 +156,6 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         border-width: 1px;
-        border-color: Theme.border-default;
+        border-color: Theme.window-edge;
     }
 }

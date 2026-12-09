@@ -30,16 +30,26 @@
 //! its own models, and the picker says "uses its own models".
 
 pub(crate) mod companion;
+pub(crate) mod reload;
+mod apply;
 mod deepseek;
 mod hermes;
 mod mind;
 mod openclaw;
 mod pi;
+mod pi_room;
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+mod keep;
+mod progress;
+mod replaced;
+pub(crate) use apply::{apply, backup_path, revert};
+#[cfg(test)]
+pub(crate) use pi_room::plan_for_new_pick as pi_plan_for_new_pick;
+pub(crate) use pi_room::{refresh as pi_refresh, Outcome as PiRefresh};
 use crate::private_file::{self, Publish};
 use crate::wire::settings::ProviderStoreEntry;
 
@@ -81,9 +91,17 @@ pub(crate) struct Offer {
     /// `<account>/<model>`.
     pub model: String,
     pub models: Vec<crate::ai_accounts::models::CatalogueModel>,
+    /// What each model of `models` takes in one request, by its id (`<account>/<model>`), for a
+    /// harness that is told its models' room (Pi). A model left out has an unknown room.
+    pub rooms: std::collections::HashMap<String, yantrik_gateway::Room>,
 }
 
 impl Offer {
+    /// The room of the model `id`, unknown when the account does not say.
+    pub fn room_of(&self, id: &str) -> yantrik_gateway::Room {
+        self.rooms.get(id).copied().unwrap_or_default()
+    }
+
     pub fn base_url(&self) -> String {
         yantrik_gateway::base_url()
     }
@@ -111,6 +129,13 @@ pub(crate) struct Plan {
     /// For the Mind, which keeps its settings itself: the body sent to its own `POST /provider`
     /// (yantrik-mind E.PROV1) in place of a file. It holds the token.
     pub mind_post: Option<Token>,
+    /// For a harness that has moved to the mind account (Hermes, #411): its config is in that
+    /// account's home, so the settings go to the updater's root-side helper (`hermes::post_model`)
+    /// in place of a file. It holds the token.
+    pub moved_post: Option<Token>,
+    /// The plan writes some of the adapter's files, not all (Pi's room refresh, #1402): the record
+    /// of the others is kept, so Revert still puts them back.
+    pub partial: bool,
 }
 
 impl Plan {
@@ -202,13 +227,40 @@ pub(crate) struct Marker {
     pub model: String,
     pub at: String,
     pub files: Vec<Touched>,
+    /// Words for the person from this apply that are not in a file (moved Hermes: where its own
+    /// account's tool kept their model settings). Not stored.
+    #[serde(skip)]
+    pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Touched {
     pub path: PathBuf,
     /// The person's own file, kept aside the first time; `None` when there was none.
     pub backup: Option<PathBuf>,
+    /// The backup was found, not made: no marker named it. Revert puts its content back, then sets it
+    /// aside (`.found-*`) and never deletes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
+    /// Copies (`.yantrik-replaced-*`) of the person's live file, made before it was written over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<PathBuf>,
+    /// sha256 of what was written to `path`: a live file that differs has been edited since, and is
+    /// copied before anything writes over it. `None` in a marker from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<String>,
+    /// Revert has put this file back; a retry of Revert skips it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
+}
+
+impl Marker {
+    /// What Apply kept of the person's own config, in words, if it kept anything.
+    pub(crate) fn replaced_note(&self) -> Option<String> {
+        let mut notes: Vec<String> = self.files.iter().filter(|t| !t.replaced.is_empty()).map(replaced::apply_sentence).collect();
+        notes.extend(self.note.clone());
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
 }
 
 /// A harness that can be given a provider.
@@ -387,6 +439,8 @@ pub(crate) fn gateway_plan(adapter: &dyn Handoff, offer: &Offer, writes: Vec<Wri
         token: Some(offer.token.clone()),
         private_context: adapter.private_context(),
         mind_post: None,
+        moved_post: None,
+        partial: false,
     }
 }
 
@@ -452,150 +506,18 @@ pub(crate) fn row_line(home: &Path, harness: &str) -> String {
         (_, Some(m)) if m.provider_id == GATEWAY_ID && m.model.trim() == "picked" => {
             format!("Provider: {}, the model you pick in the ask bar", m.provider_name)
         }
-        (_, Some(m)) if m.provider_id == GATEWAY_ID => format!("Provider: {} · {}", m.provider_name, m.model),
+        // The marker's model is the one the handoff started with; the one answering now is the
+        // person's pick, which `answering` reads from the persisted choice, so the panel and
+        // `describe shell` say the same (#1519).
+        (_, Some(m)) if m.provider_id == GATEWAY_ID => {
+            let now = crate::answering::answering(harness).ok().map(|a| a.model).filter(|x| !x.is_empty());
+            format!("Provider: {} · {}", m.provider_name, now.unwrap_or_else(|| m.model.clone()))
+        }
         (_, Some(m)) => format!("Provider: {} · {} (from your saved providers)", m.provider_name, m.model),
         (Some(_), None) if uses_own_models(home, harness) => "Provider: its own models (your choice)".into(),
         (Some(_), None) => "Provider: its own settings".into(),
         (None, None) => String::new(),
     }
-}
-
-/// One apply or revert at a time, whichever path started it.
-static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Do what the plan says: keep each file the person had, write the new one at 600, leave the
-/// marker, restart the harness if it is running.
-pub(crate) fn apply(home: &Path, plan: &Plan) -> Result<Marker, String> {
-    let _one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let earlier = marker(home, &plan.harness);
-    let mut files = Vec::new();
-    for w in &plan.writes {
-        let backup = keep_original(&w.path, earlier.as_ref())?;
-        private_file::write(&w.path, w.content.as_bytes(), Publish::Replace, || Ok(()))?;
-        files.push(Touched { path: w.path.clone(), backup });
-    }
-    let m = Marker {
-        provider_id: plan.provider_id.clone(),
-        provider_name: plan.provider_name.clone(),
-        model: plan.model.clone(),
-        at: chrono::Utc::now().to_rfc3339(),
-        files,
-    };
-    // The token is accepted before the harness is restarted onto it, and the Mind is told only
-    // once the gateway will take what it is given.
-    // A harness moved off the gateway (a saved provider in its place) keeps no token there.
-    match &plan.token {
-        Some(token) => {
-            let grant = yantrik_gateway::Grant { harness: plan.harness.clone(), private_context: plan.private_context };
-            crate::gateway::tokens().register(&token.0, grant)?;
-        }
-        None if earlier.as_ref().is_some_and(|m| m.provider_id == GATEWAY_ID) => {
-            crate::gateway::tokens().revoke(&plan.harness)?;
-        }
-        None => {}
-    }
-    if let Some(body) = &plan.mind_post {
-        // A Mind that refuses the offer keeps its own provider, so the gateway keeps no token for
-        // it either: the token went nowhere that holds it.
-        if let Err(e) = mind::post(&body.0) {
-            if plan.token.is_some() {
-                let _ = crate::gateway::tokens().revoke(&plan.harness);
-            }
-            return Err(e);
-        }
-    }
-    let text = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?;
-    private_file::write(&marker_path(home, &plan.harness), text.as_bytes(), Publish::Replace, || Ok(()))?;
-    // Given Yantrik models (the button, or a later install): "Use its own models" is undone.
-    if plan.provider_id == GATEWAY_ID {
-        let _ = std::fs::remove_file(own_models_path(home, &plan.harness));
-    }
-    if let Some(unit) = &plan.restart {
-        try_restart(unit);
-    }
-    if plan.harness == companion::ID {
-        companion::reload(home);
-    }
-    tracing::info!(harness = %plan.harness, provider = %plan.provider_name, model = %plan.model, "gave a harness a provider");
-    Ok(m)
-}
-
-/// Put back what the person had: each kept file over the one written, or the written file
-/// removed when there was none before. Then restart the harness if it is running.
-pub(crate) fn revert(home: &Path, harness: &str) -> Result<(), String> {
-    let _one_at_a_time = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let adapter = adapter_for(harness).ok_or_else(|| format!("{harness} cannot be given a provider here"))?;
-    let m = marker(home, harness).ok_or_else(|| format!("{harness} was not given a provider here"))?;
-    let own = adapter.files(home);
-    // Checked before anything moves: a marker naming any other file, or a backup anywhere but
-    // beside the file it keeps, was not written by this code.
-    for t in &m.files {
-        if !own.contains(&t.path) || t.backup.as_ref().is_some_and(|b| *b != backup_path(&t.path)) {
-            return Err(format!(
-                "the record of what was changed names {}, which {} never writes; nothing was undone",
-                t.path.display(),
-                adapter.name()
-            ));
-        }
-    }
-    for t in &m.files {
-        private_file::check_target(&t.path)?;
-        match &t.backup {
-            Some(b) => {
-                private_file::check_target(b)?;
-                std::fs::rename(b, &t.path).map_err(|e| format!("could not put back {}: {e}", t.path.display()))?;
-            }
-            None => {
-                let _ = std::fs::remove_file(&t.path);
-            }
-        }
-    }
-    std::fs::remove_file(marker_path(home, harness)).map_err(|e| e.to_string())?;
-    if m.provider_id == GATEWAY_ID {
-        crate::gateway::tokens().revoke(harness)?;
-        if harness == mind::ID {
-            mind::post(&mind::revert_body())?;
-        }
-    }
-    if let Some(unit) = adapter.unit() {
-        try_restart(unit);
-    }
-    if harness == companion::ID {
-        companion::reload(home);
-    }
-    tracing::info!(harness = %harness, "put a harness's own settings back");
-    Ok(())
-}
-
-/// The person's own file, kept once beside it. A copy already there is theirs — from an earlier
-/// assignment, or one that failed after writing — and is never replaced, so Revert can always
-/// return what they had before this code first touched it.
-fn keep_original(path: &Path, earlier: Option<&Marker>) -> Result<Option<PathBuf>, String> {
-    if let Some(t) = earlier.and_then(|m| m.files.iter().find(|t| t.path == path)) {
-        return Ok(t.backup.clone());
-    }
-    let b = backup_path(path);
-    if std::fs::symlink_metadata(&b).is_ok() {
-        private_file::check_target(&b)?;
-        return Ok(Some(b));
-    }
-    if std::fs::symlink_metadata(path).is_err() {
-        return Ok(None);
-    }
-    private_file::check_target(path)?;
-    let original = std::fs::read(path).map_err(|e| format!("could not keep a copy of {}: {e}", path.display()))?;
-    private_file::write(&b, &original, Publish::CreateOnly, || Ok(()))?;
-    Ok(Some(b))
-}
-
-pub(crate) fn backup_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(".before-yantrik");
-    path.with_file_name(name)
-}
-
-fn try_restart(unit: &str) {
-    let _ = std::process::Command::new("systemctl").args(["--user", "try-restart", "--", unit]).status();
 }
 
 fn display(path: &Path, home: &Path) -> String {
@@ -606,4 +528,14 @@ fn display(path: &Path, home: &Path) -> String {
 }
 
 #[cfg(test)]
+mod pi_room_tests;
+#[cfg(test)]
+mod reload_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod replaced_tests;
+#[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
+mod rule_table_tests;

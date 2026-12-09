@@ -1,13 +1,8 @@
-// Yantrik OS — AI-native desktop shell.
-// Screen states: 0=boot, 1=desktop, 2=onboarding, 3=lock, 4=bond, 5=personality,
-//   6=memory, 7=settings, 8=files, 9=notifications, 10=system,
-//   11=image_viewer, 12=text_editor, 13=media_player, 14=terminal, 15=notes, 16=about,
-//   17=email, 18=calendar, 19=weather, 20=music_player, 21=package_manager, 22=network_manager, 23=system_monitor,
-//   24=download_manager, 25=snippet_manager, 26=container_manager, 27=device_dashboard, 28=permission_dashboard,
-//   29=spreadsheet, 30=document_editor, 31=presentation.
+// Yantrik OS — AI-native desktop shell. Screen numbers: see SCREENS.md beside this file.
 // The AI IS the shell — Intent Lens is the primary interaction.
 
 import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale } from "theme.slint";
+import { YShadow } from "y_shadow.slint";
 // A window frame's glyph wears its app's colour from the one table, not the minds' teal.
 import { AppColor } from "components/app_color.slint";
 // The letter on an unknown app's tile, answered from Rust (wire/mod.rs).
@@ -30,7 +25,7 @@ export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale
 import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
-export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint";
+export { ProviderPresetData, ProviderPresetRow, ProviderPresetGroup } from "provider_presets.slint"; export { ProviderForm } from "provider_form.slint";
 import { ProviderPresetData, ProviderPresetGroup } from "provider_presets.slint";
 import { DesktopScreen } from "desktop.slint";
 import { BondScreen, BondData } from "bond.slint";
@@ -53,8 +48,8 @@ export { OsdWindow } from "osd_window.slint";
 // The capture bar (Print) is a window of its own too, and its state a global the status bar's red
 // dot and the toasts read (wire/capture_bar.rs).
 export { CaptureBarWindow } from "capture_bar_window.slint";
-import { CaptureState } from "components/bar/capture_state.slint";
-export { CaptureState }
+import { CaptureState, WorkingState } from "components/bar/capture_state.slint";
+export { CaptureState, WorkingState }
 import { ProblemReportScreen, ProblemRow } from "problem_report.slint";
 // Agents (screen 34), and the window one agent pops out into. The window and the global it reads
 // are exported so the shell can create a window per agent and fill each one.
@@ -64,7 +59,7 @@ export { AgentWindow, AgentsState, AgentRunData, AgentItemData, AgentHeaderData,
 import { RecipesScreen, RecipesState } from "recipes.slint";
 export { RecipesState, RecipeTabData, RecipeRowData, RecipeStageData, RecipeStepData } from "recipes.slint";
 import { CommandItem } from "components/command_palette.slint";
-import { ContentBlock, MessageData } from "components/message_bubble.slint";
+import { ContentBlock, TableRow, MessageData, ReplyActions } from "components/message_bubble.slint";
 import { ToolCallData } from "components/tool_call.slint";
 import { UrgeCardData } from "components/glance_card.slint";
 import { LensResult, ApprovalRequest, ApprovalCard, VaultUnlockRequest, VaultUnlockCard } from "components/intent_lens.slint";
@@ -74,12 +69,12 @@ import { MindsPanel, ProviderGroup, AccountRow, AccountMeter, AddChoice } from "
 export { ProviderGroup, AccountRow, AccountMeter, AddChoice }
 import { WhisperCardItem } from "components/whisper_card.slint";
 // The Lens's For you inbox and Settings → Minds → Initiative read globals the shell fills.
-export { InboxState, NoticeCardData } from "components/for_you.slint";
+export { InboxState, OneLineState, NoticeCardData, MeetingBriefState, MeetingBriefData, BriefLineData } from "components/for_you.slint";
 export { InitiativeState, FamilyRowData, BindingRowData } from "components/initiative_settings.slint";
 import { BriefSection } from "components/morning_brief.slint";
 import { ClipboardEntryData } from "components/clipboard_panel.slint";
 import { CheatRowData } from "components/cheat_sheet.slint";
-import { AppGridItem } from "components/app_grid.slint";
+import { AppGridItem, LauncherAsk } from "components/app_grid.slint";
 import { WindowItem } from "components/window_item.slint";
 import { AltTab, SwitcherCell } from "components/alt_tab.slint";
 import { DockItem } from "components/app_dock.slint";
@@ -90,9 +85,12 @@ import { FreeAiState, FreeAiRow, FreeAiValue } from "components/free_ai_card.sli
 export { FreeAiState, FreeAiRow, FreeAiValue }
 import { AiAccountsState, AiAccountRow } from "components/ai_accounts_card.slint";
 export { AiAccountsState, AiAccountRow }
+import { WebSearchState } from "components/web_search_card.slint";
+export { WebSearchState }
 // The one picker for every mind (#673), shared by the Lens composer and the mind panel.
 import { PickerState } from "components/picker_state.slint";
 export { PickerState }
+export { LensStop } from "components/lens_composer.slint";
 export { PickerMind, PickerModel, PickerFile } from "components/model_picker.slint";
 import { WindowFrame } from "components/window_frame.slint";
 import { YSidebarItem, YSidebarSection } from "components/y_sidebar.slint";
@@ -101,7 +99,7 @@ import { YMenuAction, YContextMenu } from "components/y_context_menu.slint";
 import { Icons } from "components/icon.slint";
 import { Tr } from "translations.slint";
 
-export { HarnessData, HarnessRowData, Tr, ThemeMode, ThemeOverrides, AccentPreset, ContentBlock, MessageData, ToolCallData, UrgeCardData, BondData, OpinionData, SharedRefData, MemoryItem, LensResult, ApprovalRequest, QuestionRequest, MindRule, MindAuditEntry, WhisperCardItem, FileEntry, BreadcrumbSegment, FileDetailData, NotificationData, NotifActionData, ProcessData, ClipboardEntryData, CheatRowData, AppGridItem, ServiceItem, WindowItem, SwitcherCell, DockItem, DockButton, DockWindow, ToastData, ToastActionData, PackageData, PendingAction, UsbDeviceData, PciDeviceData, InputDeviceData, StorageDeviceData, DisplayDeviceData, UserData, GroupData, PermFileData, ComponentVersionData, BriefSection, CommandItem, YSidebarItem, YSidebarSection, YTabItem, YMenuAction, ProblemRow }
+export { HarnessData, HarnessRowData, Tr, ThemeMode, ThemeOverrides, AccentPreset, ContentBlock, TableRow, ReplyActions, MessageData, ToolCallData, UrgeCardData, BondData, OpinionData, SharedRefData, MemoryItem, LensResult, ApprovalRequest, QuestionRequest, MindRule, MindAuditEntry, WhisperCardItem, FileEntry, BreadcrumbSegment, FileDetailData, NotificationData, NotifActionData, ProcessData, ClipboardEntryData, CheatRowData, AppGridItem, ServiceItem, WindowItem, SwitcherCell, DockItem, DockButton, DockWindow, ToastData, ToastActionData, PackageData, PendingAction, UsbDeviceData, PciDeviceData, InputDeviceData, StorageDeviceData, DisplayDeviceData, UserData, GroupData, PermFileData, ComponentVersionData, BriefSection, CommandItem, YSidebarItem, YSidebarSection, YTabItem, YMenuAction, ProblemRow, LauncherAsk }
 
 export component App inherits Window {
     default-font-family: Theme.font-ui;
@@ -221,6 +219,8 @@ export component App inherits Window {
     // ── Agents glue: the Lens's "open in Agents" (crates/yantrik-ui/src/wire/agents.rs) ──
     in property <bool> lens-can-open-in-agents: false;
     callback lens-open-in-agents();
+    // The Lens's Retry under a turn that ended without an answer (wire/lens_retry.rs).
+    callback lens-retry();
     callback lens-open-history();
     callback lens-new-chat();
     // The × on a message queued while the mind works (wire/lens_queue.rs).
@@ -348,14 +348,13 @@ export component App inherits Window {
     // Below this width a pinned panel floats over the screen instead of taking its room, so a
     // compact display keeps its working area.
     property <bool> mind-panel-docks: root.width >= 1100px;
-    // How wide the panel is drawn: the pane (304), the look (304 and 12 of air), or the strip.
+    // How wide the panel is drawn: the pane (304), the look (304 and 12 of air), or nothing: a
+    // folded panel draws nothing, and the gold Y tile in the dock opens it.
     // Shared with the approval card's corner, which keeps clear of it.
-    out property <length> mind-panel-width: root.mind-panel-peeking ? 316px : root.mind-panel-open ? 304px : 40px;
-    // The room it takes: the pane when pinned, the strip when folded, and nothing when hidden or
-    // only looked at.
+    out property <length> mind-panel-width: root.mind-panel-peeking ? 316px : root.mind-panel-open ? 304px : 0px;
+    // The room it takes: the pane when pinned and docked, and nothing otherwise.
     property <length> mind-panel-reserve: !root.mind-panel-shown || !root.mind-panel-kept ? 0px
-        : root.mind-panel-pinned && root.mind-panel-docks ? 304px
-        : root.mind-panel-pinned ? 0px : 40px;
+        : root.mind-panel-pinned && root.mind-panel-docks ? 304px : 0px;
     // The desktop's own overlays use the right edge too — the Lens docks there — so the panel
     // steps out of the way while one is up rather than drawing over it. Its room is kept, so
     // nothing underneath moves.
@@ -573,6 +572,8 @@ export component App inherits Window {
     in property <[DockButton]> dock-buttons: [];
     in property <[DockWindow]> dock-windows: [];
     in property <int> dock-reveal-index: -1;
+    // Bumped on every window event of the compositor: the dock forgets its hover (#1423).
+    in property <int> dock-window-event: 0;
 
     // The taskbar entry's own right-click menu (#232). Rust builds the rows — which ones there
     // are depends on whether the window's app is pinned — and every row's id is the name of the
@@ -788,10 +789,13 @@ export component App inherits Window {
     in property <bool> harness-busy: false;
     in property <int> harness-count: 0;
     in property <string> active-harness-name: "";
+    // What the assistant is called on screen (assistant_words::assistant_name), set with the harness name.
+    in-out property <string> assistant-display-name: "Yantrik";
     in property <string> active-harness-detail: "";
     in property <bool> harness-driving: false;
     in property <string> active-harness-id: "";
     in-out property <string> harness-error: "";
+    in-out property <string> harness-notice: "";
     callback use-harness(string);
     // Both change the machine, so both are jobs whose output lands back on the row.
     callback install-harness(string);
@@ -1460,6 +1464,8 @@ export component App inherits Window {
     callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
+    // The dock's gold Y held (true) and let go (false): the reveal (crates/yantrik-ui/src/reveal.rs).
+    callback y-held(bool);
     // Every app window away and the desktop shown; pressed again, the same windows back (#241).
     callback show-desktop();
     callback close-lens();
@@ -1756,6 +1762,7 @@ export component App inherits Window {
             ai-privacy-clicked => { root.ai-quick-switcher-open = !root.ai-quick-switcher-open; }
             active-harness-id: root.active-harness-id;
             active-harness-name: root.active-harness-name;
+            assistant-name: root.assistant-display-name;
             // The Minds panel, under the chip; Settings → Minds is its gear.
             active-mind-clicked => {
                 root.minds-panel-open = !root.minds-panel-open;
@@ -1830,6 +1837,7 @@ export component App inherits Window {
             // taskbar's own switch brings it in front.
             lens-view-desk(run) => { root.switch-window("Mind View"); }
             lens-open-in-agents => { root.lens-open-in-agents(); }
+            lens-retry => { root.lens-retry(); }
             lens-open-history => { root.lens-open-history(); }
             lens-new-chat => { root.lens-new-chat(); }
             // Urges
@@ -2193,6 +2201,7 @@ export component App inherits Window {
                 harness-rows: root.harness-rows;
                 harness-busy: root.harness-busy;
                 harness-error: root.harness-error;
+                harness-notice: root.harness-notice;
                 use-harness(id) => { root.use-harness(id); }
                 install-harness(id) => { root.install-harness(id); }
                 start-harness(id) => { root.start-harness(id); }
@@ -3052,6 +3061,7 @@ export component App inherits Window {
             power-action(action) => { root.power-action(action); }
             mind-mode: root.mind-mode;
             mind-mode-label: root.mind-mode-label;
+            assistant-name: root.assistant-display-name;
             private-mode: root.private-mode;
             mind-view-on: root.mind-view-on;
             mind-mode-chosen(m) => { root.mind-mode-chosen(m); }
@@ -3085,6 +3095,8 @@ export component App inherits Window {
             x: 0;
             y: 0;
             width: 100%;
+            // The bare desktop, with the photograph behind the bar and nothing in front of it.
+            airy: root.current-screen == 1 && !root.app-window-in-front;
             clock-text: root.clock-text;
             date-text: root.date-text;
             today-open: root.today-open;
@@ -3136,6 +3148,7 @@ export component App inherits Window {
             dnd-clicked => { root.toggle-dnd-mode(); }
             mind-mode: root.mind-mode;
             mind-mode-label: root.mind-mode-label;
+            assistant-name: root.assistant-display-name;
             private-mode: root.private-mode;
             // Closing it also drops the two sub-panels, so it never reopens mid-confirmation on
             // a question the person walked away from.
@@ -3145,8 +3158,6 @@ export component App inherits Window {
                 root.mind-menu-confirming = false;
                 root.mind-menu-audit-open = false;
             }
-            // The mark opens the Lens, where the companion's dot beside it used to.
-            anchor-clicked => { root.lens-open = !root.lens-open; root.open-lens(); }
             // The network mark opens its own popover and puts the other panels away, so one
             // bar panel is up at a time; the battery's and Quick Settings' doors do the same the
             // other way.
@@ -3206,11 +3217,12 @@ export component App inherits Window {
                 y: 0;
                 width: 100%;
                 height: parent.height;
-                // The answering mind by name, as the status bar has it.
-                mind-label: root.active-harness-name == "" || root.active-harness-name == "no mind" ? "Your mind" : root.active-harness-name;
+                // The assistant's one name: the same one the ask field and the panel use.
+                mind-label: root.assistant-display-name;
                 buttons: root.dock-buttons;
                 windows: root.dock-windows;
                 reveal-index: root.dock-reveal-index;
+                window-event: root.dock-window-event;
                 first <=> root.dock-first;
                 capacity-changed(n) => { root.dock-capacity = n; }
                 minimized-screen: root.minimized-screen;
@@ -3249,6 +3261,7 @@ export component App inherits Window {
                 // desktop first, as Apps does (#219, #241). The shell's handler for the Lens
                 // opening brings the window forward over whatever app is in front.
                 cards-waiting: root.cards-pending;
+                y-held(on) => { root.y-held(on); }
                 open-companion => {
                     if (!root.lens-open) {
                         if (root.current-screen != 1) {
@@ -3257,6 +3270,9 @@ export component App inherits Window {
                         }
                         root.app-grid-open = false;
                     }
+                    // A kept, folded panel comes back on the desktop; peek (focus mode) only on the opening click.
+                    if (root.mind-panel-kept) { MindPanelState.set-expanded("desktop", true);
+                        if (root.focus-mode && !root.lens-open) { MindPanelState.peek = true; } }
                     root.lens-open = !root.lens-open;
                     root.open-lens();
                 }
@@ -3291,7 +3307,6 @@ export component App inherits Window {
             open: root.mind-panel-open;
             peeking: root.mind-panel-peeking;
             agent-mode: root.agent-mode;
-            ambient-interval-ms: root.ambient-interval-ms;
             // The chip's own data, not a copy of it: the panel and the status bar cannot disagree.
             mode: root.mind-mode;
             mode-label: root.mind-mode-label;
@@ -3382,7 +3397,8 @@ export component App inherits Window {
                 clicked => { root.ai-quick-switcher-open = false; }
             }
 
-            Rectangle {
+            YShadow { x: quick-switcher.x; y: quick-switcher.y; width: quick-switcher.width; height: quick-switcher.height; }
+            quick-switcher := Rectangle {
                 // Hangs under the status bar at the right, where the badge that opened it is.
                 x: parent.width - self.width - 12px;
                 y: Theme.status-bar-height + 6px;
@@ -3392,8 +3408,6 @@ export component App inherits Window {
                 border-radius: Theme.r-lg;
                 border-width: 1px;
                 border-color: Theme.border-strong;
-                drop-shadow-blur: 24px;
-                drop-shadow-color: Theme.overlay-backdrop;
 
                 // Clicks inside must not reach the backdrop above.
                 TouchArea { width: 100%; height: 100%; }
@@ -3675,7 +3689,8 @@ export component App inherits Window {
                 }
             }
 
-            MindModeMenu {
+            YShadow { x: mind-menu.x; y: mind-menu.y; width: mind-menu.width; height: mind-menu.height; }
+            mind-menu := MindModeMenu {
                 x: parent.width - 352px;
                 y: Theme.status-bar-height + Theme.sp-1;
                 mode: root.mind-mode;

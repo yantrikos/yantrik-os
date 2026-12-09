@@ -20,6 +20,7 @@ import { MessageData, ContentBlock } from "message_bubble.slint";
 import { ChatPill } from "chat_parts.slint";
 import { QuestionRequest } from "question_card.slint";
 import { TimelineLine } from "reply_timeline.slint";
+import { ReplyText, ReplyItem, ReplyQuote, ReplyRule, ReplyHeading, ReplyCode, ReplyTable } from "reply_blocks.slint";
 
 export component ChatMessage inherits Rectangle {
     in property <MessageData> data;
@@ -27,6 +28,8 @@ export component ChatMessage inherits Rectangle {
     in property <string> mind-name;
     // True when the previous message was from someone else (or there was none).
     in property <bool> group-start: true;
+    // The model behind a reply is a detail, not part of its name: shown only once asked for.
+    property <bool> show-details: false;
     // This reply's timeline while it arrives (wire/lens_timeline.rs), above the words. Empty for
     // every other message; a reply that has ended carries its own, folded, in its blocks.
     in property <[ContentBlock]> live: [];
@@ -41,6 +44,8 @@ export component ChatMessage inherits Rectangle {
     callback open-run(string);
     callback question-answer(string, string, string, bool);   // agent id, request id, answer, pressed
     callback cancel-queued();
+    // The stopped line's Retry (wire/lens_retry.rs).
+    callback retry();
 
     property <bool> is-queued: root.data.role == "queued";
     property <bool> is-withdrawn: root.data.role == "withdrawn";
@@ -91,7 +96,7 @@ export component ChatMessage inherits Rectangle {
                 text: "Sends when " + root.queued-mind + " finishes"
                     + (root.queued-note != "" ? " \u{00b7} " + root.queued-note : "");
                 color: Theme.chat-text-2;
-                font-size: Theme.fs-caption;
+                font-size: Theme.fs-body;
                 vertical-alignment: center;
                 wrap: word-wrap;
                 horizontal-alignment: right;
@@ -146,11 +151,22 @@ export component ChatMessage inherits Rectangle {
                 if root.group-start : Text {
                     text: root.is-desktop ? "From the desktop"
                         : (root.data.mind != "" ? root.data.mind : root.mind-name)
-                          + (root.data.model != "" ? " · " + root.data.model : "");
+                          + (root.show-details && root.data.model != "" ? " · " + root.data.model : "");
                     color: Theme.chat-text-2;
-                    font-size: Theme.fs-caption;
+                    font-size: Theme.fs-body;
                     font-weight: 600;
                     // Under the name, before the first line of the reply.
+                }
+                if root.group-start && !root.is-desktop && root.data.model != "" : Text {
+                    text: root.show-details ? "Hide details" : "Details";
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.show-details = !root.show-details; }
+                    }
                 }
                 if root.group-start : Rectangle { height: Theme.sp-1; }
 
@@ -206,45 +222,42 @@ export component ChatMessage inherits Rectangle {
                     // A line of the reply's timeline: thinking, a step, a question, or a call its
                     // own text told ("tool", in a reply from before the timeline).
                     property <bool> is-line: block.block-type == "thinking" || block.block-type == "step"
-                        || block.block-type == "question" || block.block-type == "status" || block.block-type == "tool";
-                    property <bool> is-code: block.block-type == "code";
+                        || block.block-type == "question" || block.block-type == "status" || block.block-type == "tool"
+                        || block.block-type == "stopped";
+                    property <bool> is-known: block.block-type == "item" || block.block-type == "heading"
+                        || block.block-type == "quote" || block.block-type == "rule" || block.block-type == "code"
+                        || block.block-type == "table";
                     property <string> before: i > 0 ? root.data.blocks[i - 1].block-type : "";
                     property <bool> after-line: before == "thinking" || before == "step" || before == "question"
-                        || before == "tool";
+                        || before == "tool" || before == "stopped";
                     // A Rectangle takes no size from an `if` child, so each block sits in a layout
                     // (#125, #211); a block that is not drawn is simply an empty layout.
-                    padding-left: block.block-type == "bullet" ? 8px : 0px;
                     // The words start a little below the last line of the timeline over them.
                     padding-top: root.has-blocks && !is-line && after-line ? Theme.sp-2 : 0px;
                     padding-bottom: !root.has-blocks ? 0px : is-line ? 2px : Theme.sp-1;
 
                     if root.has-blocks && is-line : TimelineLine {
                         block: block;
+                        retry => { root.retry(); }
                     }
-                    if root.has-blocks && !is-line && !is-code : Text {
+                    if root.has-blocks && block.block-type == "item" : ReplyItem {
+                        marker: block.marker;
+                        depth: block.depth;
+                        body: block.styled;
+                    }
+                    if root.has-blocks && block.block-type == "heading" : ReplyHeading {
                         text: block.text;
-                        color: Theme.chat-text;
-                        font-size: block.block-type == "heading" ? Theme.fs-title-1 : Theme.fs-title-2;
-                        font-weight: block.block-type == "heading" ? 600 : 400;
-                        wrap: word-wrap;
+                        level: block.level;
                     }
-                    if root.has-blocks && is-code : Rectangle {
-                        background: Theme.chat-bar;
-                        border-radius: Theme.r-md;
-                        border-width: 1px;
-                        border-color: Theme.chat-border;
-                        height: code.preferred-height + 16px;
-
-                        code := Text {
-                            x: 10px;
-                            y: 8px;
-                            width: parent.width - 20px;
-                            text: block.text;
-                            color: Theme.chat-text;
-                            font-size: Theme.fs-mono;
-                            wrap: word-wrap;
-                        }
+                    if root.has-blocks && block.block-type == "quote" : ReplyQuote { body: block.styled; }
+                    if root.has-blocks && block.block-type == "rule" : ReplyRule { }
+                    if root.has-blocks && block.block-type == "code" : ReplyCode {
+                        code: block.text;
+                        lang: block.lang;
                     }
+                    if root.has-blocks && block.block-type == "table" : ReplyTable { rows: block.rows; }
+                    // A paragraph, and whatever kind of block this bubble does not know.
+                    if root.has-blocks && !is-line && !is-known : ReplyText { text: block.styled; }
                 }
             }
         }

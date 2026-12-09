@@ -10,5 +10,5 @@ tracing = { workspace = true }
 yantrik-ipc-contracts = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-# For PR_SET_PDEATHSIG: services must not outlive the shell that started them.
+# Signals and process ids (app_service, and the service manager's tests).
 libc = { workspace = true }

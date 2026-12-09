@@ -24,10 +24,18 @@
 # (15 minutes) counts as a turn in flight, and is not waited on (an orphaned row is final: nothing
 # changes it while waiting), just left; a turn that runs longer than that is not protected.
 #
+# Two shapes, chosen by which unit exists (harness_bridge_shape). Before Hermes is moved to the mind
+# account (#411) it is the person's user unit, reached through their manager. After, it is the
+# system unit hermes-gateway.service (User=yantrik-mind, cgroup system.slice/): reloaded as root,
+# its stamp kept in root's /run, its bridge found by that cgroup. Either way the idle signal is the
+# same, because the run store is the shell's, in the person's home, whoever runs Hermes.
+#
 # Three rules hold here.
 #   - The bridge is found by pid, through systemd's own record of what the gateway holds (the
 #     cgroup a process runs in), never by process name. That is what keeps the Mind's bridge out
-#     of reach: it runs in its own system unit, so its last path element is not this one.
+#     of reach: it runs in its own system unit, so its last path element is not this one. In the
+#     system shape the whole path is system.slice/<unit>, so a user manager's unit of the same
+#     name is not it either.
 #   - A restart that cannot happen never stops the update from applying (`apply` still applies; a
 #     machine gets out of a bad update with it). But the update does not end "done": its closing
 #     line, `status` and `status --porcelain` all say "not done" with the reason, until a later
@@ -37,7 +45,8 @@
 # What to wait on and where to remember it. None of these is read from the environment outside
 # selftest (selftest_standins, never true for root): they are stand-ins for the selftest to point at
 # a fake desktop, not a way for a caller to steer a root-run restart or a root-owned note.
-#   HERMES_GATEWAY_UNIT              the user unit holding the bridge
+#   HERMES_GATEWAY_UNIT              the unit holding the bridge
+#   HARNESS_BRIDGE_SHAPE             selftest: user | system (otherwise: the unit that exists)
 #   HARNESS_BRIDGE_WAIT_SECONDS      how long a turn in flight is waited on (300), restart path
 #   HARNESS_BRIDGE_RELOAD_SECONDS    how long after a reload the bridge is awaited fresh (60)
 #   HARNESS_BRIDGE_CANRELOAD         selftest: whether the unit can reload (yes | no)
@@ -56,6 +65,19 @@ harness_bridge_seconds() { # harness_bridge_seconds <var> <default>: a number, o
   case "$v" in ''|*[!0-9]*) v="$2" ;; esac
   printf '%s' "$v"
 }
+
+# Which unit holds the bridge: `system` once Hermes has been moved to the mind account (root's
+# mark, or the system unit is running), `user` otherwise (the person's own unit). A moved machine
+# whose system unit is stopped is still `system`: the person's unit is disabled and must not be
+# reloaded in its place.
+harness_bridge_shape() {
+  local v; v="$(harness_bridge_knob HARNESS_BRIDGE_SHAPE "")"
+  case "$v" in system|user) printf '%s' "$v"; return 0 ;; esac
+  selftest_standins && { printf user; return 0; }
+  if [ -f "${HI_STATE:-/var/lib/yantrik-harness}/hermes.isolated" ] \
+     || systemctl is-active --quiet "$(harness_bridge_unit)" 2>/dev/null; then printf system; else printf user; fi
+}
+harness_bridge_system() { [ "$(harness_bridge_shape)" = system ]; }
 
 # Whose gateway this is. As root, the desktop's account and never root itself; as the person,
 # this account. Fails when there is no desktop to ask.
@@ -89,6 +111,9 @@ harness_bridge_userctl() {
 harness_bridge_holds_pid() {
   local path owner uid
   path="$(sed -n 's#^0::/\(.*\)$#\1#p' "$(harness_bridge_proc)/$1/cgroup" 2>/dev/null)"
+  # The moved gateway is a system unit: exactly system.slice/<unit>, not a unit of that name
+  # anywhere else (a user manager's, or the Mind's).
+  harness_bridge_system && { [ "$path" = "system.slice/$(harness_bridge_unit)" ]; return; }
   owner="$(harness_bridge_owner)" && uid="$(id -u "$owner" 2>/dev/null)" || return 1
   case "/$path" in */user@"$uid".service/*) ;; *) return 1 ;; esac
   [ "${path##*/}" = "$(harness_bridge_unit)" ]
@@ -101,6 +126,27 @@ harness_bridge_stale_pids() {
   local pid out=""
   for pid in $(printf '%s' " $1" | tr ' ' '\n' | sed -n 's/^yos-mcp(pid-\([0-9][0-9]*\))$/\1/p'); do
     harness_bridge_holds_pid "$pid" && out="$out $pid"
+  done
+  printf '%s' "${out# }"
+}
+
+# The old yos-mcp processes of the moved gateway. stale_processes looks at the desktop's account and
+# root, and the moved gateway runs as the mind account, so it adds these. By the unit's cgroup
+# and the command line (readable by anyone; /proc/<pid>/exe is not, and `check` runs as the
+# person), and started before the build was installed, as stale_processes decides it.
+harness_bridge_system_stale() {
+  harness_bridge_system || return 0
+  local d pid cmd installed started out=""
+  installed="$(stat -c %Y "${BUILD_FILE:-/opt/yantrik/BUILD}" 2>/dev/null || echo 0)"
+  for d in "$(harness_bridge_proc)"/[0-9]*; do
+    pid="${d##*/}"
+    harness_bridge_holds_pid "$pid" || continue
+    cmd="$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")"
+    case "$cmd" in
+      *"${BIN_DIR:-/opt/yantrik/bin}/yos-mcp"*)
+        started="$(stat -c %Y "$d" 2>/dev/null || echo 0)"
+        [ "$started" -lt "$installed" ] && out="$out yos-mcp(pid-$pid)" ;;
+    esac
   done
   printf '%s' "${out# }"
 }
@@ -128,7 +174,7 @@ harness_bridge_runs_db() {
 # read-only by URI, so SQLite takes in the WAL the running shell writes through. Fails when no
 # answer came: a store that will not open is not a store with nothing in it.
 harness_bridge_open_runs() {
-  local db owner reader=() out orphan
+  local db owner reader=() out orphan who="${2:-hermes}"
   db="$1"; orphan="$(harness_bridge_seconds HARNESS_BRIDGE_ORPHAN_SECONDS 900)"
   owner="$(harness_bridge_owner)" || return 1
   [ "$owner" = "$(id -un)" ] || reader=(runuser -u "$owner" --)
@@ -140,12 +186,12 @@ try:
     # An orphaned run is one the shell gave up on when it started; Hermes is still on it.
     r = c.execute("select coalesce(sum(state=?),0), coalesce(sum(state=?),0), coalesce(sum(state=?),0)"
                   " from runs where harness=? and (state in (?,?) or (state=? and updated_at>=?))",
-                  ("running", "waiting-on-person", "orphaned", "hermes",
+                  ("running", "waiting-on-person", "orphaned", sys.argv[3],
                    "running", "waiting-on-person", "orphaned", since)).fetchone()
     print("%d %d %d" % (r[0], r[1], r[2]))
 except Exception as e:
     sys.stderr.write("%s\n" % e); sys.exit(1)
-' "$db" "$orphan" 2>/dev/null)" || return 1
+' "$db" "$orphan" "$who" 2>/dev/null)" || return 1
   case "$out" in [0-9]*" "[0-9]*" "[0-9]*) ;; *) return 1 ;; esac
   case "$out" in *[!0-9" "]*) return 1 ;; esac
   printf '%s' "$out"
@@ -156,11 +202,13 @@ except Exception as e:
 # but a run is open waiting for the person to answer, which can stay open for hours); or `unknown` when
 # the store could not be asked -- which includes no store at all, since a store that is not there is
 # not a store with nothing in it. `unknown` is never a reason to restart.
+# <harness> is whose runs are asked about (default hermes): the harness units of
+# yantrik-harness-units.sh ask the same store about their own id.
 harness_bridge_idle() {
   local db n running waiting orphaned
   db="$(harness_bridge_runs_db)" || { printf 'unknown'; return 0; }
   [ -f "$db" ] || { printf 'unknown'; return 0; }
-  n="$(harness_bridge_open_runs "$db")" || { printf 'unknown'; return 0; }
+  n="$(harness_bridge_open_runs "$db" "${1:-hermes}")" || { printf 'unknown'; return 0; }
   read -r running waiting orphaned <<< "$n"
   if [ "$running" != 0 ]; then printf 'busy'
   elif [ "$orphaned" != 0 ]; then printf 'orphaned'
@@ -214,10 +262,16 @@ harness_bridge_signal() {
 harness_bridge_signal_do() {
   if selftest_standins && [ -n "${HARNESS_BRIDGE_RESTART:-}" ]; then
     [ "$HARNESS_BRIDGE_RESTART" = fail ] && return 1
-    printf '%s %s as %s\n' "$1" "$(harness_bridge_unit)" "$(harness_bridge_owner)" >> "$HARNESS_BRIDGE_RESTART"
+    printf '%s %s as %s\n' "$1" "$(harness_bridge_unit)" "$(harness_bridge_system && echo root || harness_bridge_owner)" >> "$HARNESS_BRIDGE_RESTART"
     return 0
   fi
-  harness_bridge_userctl "$1" "$(harness_bridge_unit)"
+  if harness_bridge_system; then harness_bridge_systemctl "$1"; else harness_bridge_userctl "$1" "$(harness_bridge_unit)"; fi
+}
+# The moved gateway is a system unit: root reloads or restarts it. The person's `check` (the shell
+# runs it) asks the updater's own sudo rule, which comes back here as root through `harness reload`.
+harness_bridge_systemctl() { # <reload|restart>
+  if [ "$(id -u)" = 0 ]; then systemctl "$1" "$(harness_bridge_unit)"
+  else sudo -n "${BIN_DIR:-/opt/yantrik/bin}/yantrik-update" harness "$1" hermes >/dev/null 2>&1; fi
 }
 harness_bridge_restart() { harness_bridge_signal restart; }
 
@@ -229,6 +283,8 @@ harness_bridge_restart() { harness_bridge_signal restart; }
 harness_bridge_stamp_file() {
   local v owner uid; v="$(harness_bridge_knob HARNESS_BRIDGE_STAMP "")"
   [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  # The moved gateway: root's own /run, which nobody else can plant a link in; cleared by a reboot.
+  harness_bridge_system && { printf '/run/yantrik-hermes-bridge-signalled'; return 0; }
   owner="$(harness_bridge_owner)" && uid="$(id -u "$owner" 2>/dev/null)" || return 1
   printf '/run/user/%s/yantrik-hermes-bridge-signalled' "$uid"
 }
@@ -238,7 +294,11 @@ harness_bridge_stamp_file() {
 # root reads the mtime whatever the mode.
 harness_bridge_stamp_write() {
   local f owner; f="$(harness_bridge_stamp_file)" || return 0
-  if [ "$(id -u)" = 0 ]; then
+  if harness_bridge_system; then
+    # Root's file: written by the root that signalled (the sudo'd `harness reload` does it for a
+    # person's check), never by the person.
+    if [ "$(id -u)" = 0 ] || selftest_standins; then touch -- "$f" 2>/dev/null; fi
+  elif [ "$(id -u)" = 0 ]; then
     owner="$(harness_bridge_owner)" || return 0
     runuser -u "$owner" -- touch -- "$f" 2>/dev/null
   else
@@ -259,6 +319,9 @@ harness_bridge_signalled_recently() {
 harness_bridge_can_reload() {
   if selftest_standins && [ -n "${HARNESS_BRIDGE_RESTART:-}" ]; then
     [ "$(harness_bridge_knob HARNESS_BRIDGE_CANRELOAD no)" = yes ]; return
+  fi
+  if harness_bridge_system; then
+    [ "$(systemctl show -p CanReload --value "$(harness_bridge_unit)" 2>/dev/null)" = yes ]; return
   fi
   [ "$(harness_bridge_userctl show -p CanReload --value "$(harness_bridge_unit)" 2>/dev/null)" = yes ]
 }
@@ -328,7 +391,7 @@ harness_bridge_update() {
 # A later try, for whatever already runs the updater. Nothing runs it on a timer; `check` is run by
 # the shell once after boot and on every visit to About, so that is where this is called from. Only
 # when a gateway's bridge is old (not when a note says so); never waits.
-harness_bridge_retry() {
+harness_bridge_retry_hermes() {
   local stale; stale="$(stale_processes)"
   # The live test `status` uses, not the note: an update applied by an older updater never ran the
   # bridge step and left no note, and neither does a manual install or a crash mid-apply.
@@ -375,7 +438,7 @@ harness_bridge_note() {
 # clears it themselves, and a rollback that left the gateway on a bridge newer than the restored
 # build is caught too. The one answer behind `status`, `status --porcelain` and the update's
 # closing line.
-harness_bridge_verdict() {
+harness_bridge_verdict_hermes() {
   local pid why
   pid="$(harness_bridge_stale_pids "$(stale_processes)")"
   [ -n "$pid" ] || { harness_bridge_note_clear; return 0; }
@@ -385,9 +448,29 @@ harness_bridge_verdict() {
   return 1
 }
 
+# What `status`, the update's closing line and `check` ask: Hermes's bridge, and the harness units
+# (yantrik-harness-units.sh, #1394), whose code is just as much part of what an update puts in force.
+harness_bridge_retry() {
+  harness_bridge_retry_hermes
+  ! type harness_units_retry >/dev/null 2>&1 || harness_units_retry
+}
+harness_bridge_verdict() {
+  local a b rc=0
+  a="$(harness_bridge_verdict_hermes)" || rc=1
+  if type harness_units_verdict >/dev/null 2>&1; then b="$(harness_units_verdict)" || rc=1; fi
+  [ "$rc" = 0 ] && return 0
+  printf '%s' "$a${a:+${b:+; }}${b:-}"; return 1
+}
+
 # One line for `status`: `current`, or `not done: <reason>`.
 harness_bridge_state() {
   local why
   why="$(harness_bridge_verdict)" && { printf 'current'; return 0; }
   printf 'not done: %s' "$why"
 }
+
+# The harness units' rule rides on this one's machinery and is sourced from beside it.
+harness_units_lib="$(dirname "${BASH_SOURCE[0]}")/yantrik-harness-units.sh"
+# shellcheck source=deploy/yantrik-os/yantrik-harness-units.sh
+# shellcheck disable=SC1090
+[ -r "$harness_units_lib" ] && . "$harness_units_lib"

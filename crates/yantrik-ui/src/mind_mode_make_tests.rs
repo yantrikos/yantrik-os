@@ -1,0 +1,126 @@
+//! #1554, make never change: each mode × a make, a change, a send and a delete.
+use crate::mind_mode::{Bypass, Declared, Decision, Mode, Modes};
+use std::time::Instant;
+use yantrik_ipc_transport::make_list::MAKES;
+
+const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false };
+const MODES: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll];
+
+fn in_mode(mode: Mode, now: Instant) -> Modes {
+    let mut modes = Modes::new(Mode::Ask);
+    modes.person_set_mode(mode, Bypass::Hour, now, 0);
+    modes
+}
+
+fn decide(modes: &Modes, grade: &str, app: &str, action: &str, declared: Declared, now: Instant) -> Decision {
+    modes.decide(grade, app, action, declared, "dangerous", now)
+}
+
+/// Every listed make whose app publishes its take-back (`Declared::take_back`) runs without a card in Ask and Auto,
+/// and is refused in Look only. One whose app publishes none asks in Ask and Auto, and a session rule answers it
+/// like any other `standard` ask; the bypasses run it, as they run everything not impossible to undo.
+#[test]
+fn a_listed_make_runs_without_a_card_only_while_its_app_publishes_the_take_back() {
+    let now = Instant::now();
+    let backed = Declared { take_back: true, ..Declared::default() };
+    for m in &MAKES {
+        for mode in MODES {
+            let with = decide(&in_mode(mode, now), "standard", m.app, m.action, backed, now);
+            let without = decide(&in_mode(mode, now), "standard", m.app, m.action, Declared::default(), now);
+            match mode {
+                Mode::Plan => assert!(matches!((&with, &without), (Decision::Refuse { .. }, Decision::Refuse { .. })), "plan: nothing is made"),
+                Mode::Ask | Mode::Auto => {
+                    assert_eq!(with, Decision::Run { unasked: false }, "{mode:?}: {}.{}", m.app, m.action);
+                    assert_eq!(without, Decision::Ask, "{mode:?}: {}.{} publishes no take-back", m.app, m.action);
+                }
+                Mode::Bypass | Mode::BypassAll => {
+                    assert!(matches!(with, Decision::Run { .. }) && matches!(without, Decision::Run { .. }), "{mode:?}");
+                }
+            }
+        }
+        let mut ruled = in_mode(Mode::Ask, now);
+        ruled.person_add_rule_at(m.app, m.action, "standard", "Make one", now).unwrap();
+        assert_eq!(decide(&ruled, "standard", m.app, m.action, Declared::default(), now), Decision::Run { unasked: true }, "a session rule answers it");
+    }
+}
+
+/// An action off the list is never quieted or tightened by `take_back`: a `standard` change runs in Ask either way,
+/// and a `sensitive` one asks either way.
+#[test]
+fn the_take_back_flag_changes_nothing_for_an_action_off_the_list() {
+    let now = Instant::now();
+    let ask = in_mode(Mode::Ask, now);
+    for flag in [false, true] {
+        let declared = Declared { take_back: flag, ..Declared::default() };
+        assert_eq!(decide(&ask, "standard", "notes", "append", declared, now), Decision::Run { unasked: false });
+        assert_eq!(decide(&ask, "sensitive", "calendar", "update_event", declared, now), Decision::Ask);
+    }
+}
+
+/// Ask me first: "Add Dentist on Tuesday at 3" is made with no card; "Move Dentist to 4", the delete and "Send it
+/// to Priya" ask.
+#[test]
+fn in_ask_a_make_runs_and_a_change_a_delete_and_a_send_ask() {
+    let now = Instant::now();
+    let ask = in_mode(Mode::Ask, now);
+    let backed = Declared { take_back: true, ..Declared::default() };
+    assert_eq!(decide(&ask, "standard", "calendar", "add_event", backed, now), Decision::Run { unasked: false });
+    assert_eq!(decide(&ask, "sensitive", "calendar", "update_event", Declared::default(), now), Decision::Ask);
+    assert_eq!(decide(&ask, "sensitive", "calendar", "delete_event", GONE, now), Decision::Ask);
+    assert_eq!(decide(&ask, "sensitive", "shell", "send_mail", Declared::default(), now), Decision::Ask);
+}
+
+/// A delete and a send ask in every mode below full bypass; the make rule never quietens anything: a listed
+/// action's grade and its own words still decide first.
+#[test]
+fn a_send_and_a_delete_ask_in_every_mode_below_full_bypass() {
+    let now = Instant::now();
+    for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        let modes = in_mode(mode, now);
+        assert_eq!(decide(&modes, "sensitive", "shell", "send_mail", Declared::default(), now), Decision::Ask, "{mode:?} send");
+        assert_eq!(decide(&modes, "sensitive", "calendar", "delete_event", GONE, now), Decision::Ask, "{mode:?} delete");
+    }
+    assert_eq!(decide(&in_mode(Mode::Ask, now), "sensitive", "calendar", "add_event", Declared { take_back: true, ..Declared::default() }, now), Decision::Ask);
+}
+
+/// The bridge reads the same vectors (`yos-mcp-selftest-makes.py`): the shell and the bridge are held to one answer for
+/// a listed make with and without its take-back, and the list in the file is the one the shell publishes.
+#[test]
+fn the_shell_answers_the_make_vectors_the_bridge_is_held_to() {
+    let file: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/make-vectors.json")).unwrap();
+    assert_eq!(file["make_list"], yantrik_ipc_transport::make_list::published(), "the vectors' list is the shell's");
+    assert_eq!(crate::mind_mode::snapshot()["make_list"], file["make_list"], "and `describe shell` publishes it");
+    let now = Instant::now();
+    let mut covered = std::collections::BTreeSet::new();
+    for v in file["vectors"].as_array().unwrap() {
+        let (app, action) = (v["app"].as_str().unwrap(), v["action"].as_str().unwrap());
+        let mode = Mode::parse(v["mode"].as_str().unwrap()).expect("a mode");
+        let take_back = v["take_back"].as_bool().unwrap();
+        let declared = Declared { take_back, ..Declared::default() };
+        let mut modes = in_mode(mode, now);
+        // The person's "Allow for this session", granted first: a fail-closed ask is answered like any other `standard` ask.
+        let rule = v["rule"].as_bool().unwrap_or(false);
+        if rule {
+            modes.person_add_rule_at(app, action, "standard", "Make one", now).unwrap();
+        } else {
+            covered.insert((app.to_string(), action.to_string(), mode.as_str(), take_back));
+        }
+        let got = match decide(&modes, v["grade"].as_str().unwrap(), app, action, declared, now) {
+            Decision::Run { .. } => "run",
+            Decision::Ask => "ask",
+            Decision::Refuse { .. } => "refuse",
+        };
+        assert_eq!(got, v["expect"], "{}", v["id"]);
+    }
+    // The vectors cover every listed make in every mode, with and without its take-back: a make added to the list
+    // without vectors fails here, not in a person's Ask.
+    let mut wanted = std::collections::BTreeSet::new();
+    for m in &MAKES {
+        for mode in MODES {
+            for take_back in [true, false] {
+                wanted.insert((m.app.to_string(), m.action.to_string(), mode.as_str(), take_back));
+            }
+        }
+    }
+    assert_eq!(covered, wanted, "make-vectors.json must cover MAKES x every mode x take_back true and false");
+}

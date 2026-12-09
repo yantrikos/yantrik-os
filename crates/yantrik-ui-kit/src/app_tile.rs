@@ -23,7 +23,11 @@ mod tests {
         assert_eq!(initial("com.github.tchx84.Flatseal"), "F");
         assert_eq!(initial("yantrik-thing"), "T");
         assert_eq!(initial("7zip"), "7");
-        assert_eq!(initial("_private"), "P", "the first letter, not the first character");
+        assert_eq!(
+            initial("_private"),
+            "P",
+            "the first letter, not the first character"
+        );
         assert_eq!(initial(""), "", "nothing to go on draws the plate bare");
     }
 }

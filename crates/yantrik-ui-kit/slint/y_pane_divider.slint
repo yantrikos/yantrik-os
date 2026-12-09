@@ -1,0 +1,48 @@
+// YPaneDivider — the line between two panes, dragged to resize them.
+//
+//   YPaneDivider { vertical: true; room: 1000px; dropped(share) => { … } }
+//
+// While it is dragged only the line moves; the panes are resized once, when it is let go, so a
+// shell is not resized sixty times a second. `room` is the window's size along the way the line
+// moves, and `dropped` says how far it went as a share of that. Place it centred on the seam: it
+// is 8px thick to be easy to take, and draws a 1px line.
+import { Theme } from "theme.slint";
+
+export component YPaneDivider inherits Rectangle {
+    // The line parts left from right, and moves sideways.
+    in property <bool> vertical: true;
+    in property <length> room: 1px;
+    callback dropped(float);
+
+    property <length> start;
+    property <length> pull;
+
+    background: transparent;
+
+    line := Rectangle {
+        x: root.vertical ? (parent.width - self.width) / 2 + root.pull : 0px;
+        y: root.vertical ? 0px : (parent.height - self.height) / 2 + root.pull;
+        width: root.vertical ? 1px : parent.width;
+        height: root.vertical ? parent.height : 1px;
+        background: touch.pressed ? Theme.accent : touch.has-hover ? Theme.accent-dim : Theme.border-strong;
+    }
+    touch := TouchArea {
+        mouse-cursor: root.vertical ? MouseCursor.col-resize : MouseCursor.row-resize;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) {
+                    root.start = root.vertical ? self.mouse-x : self.mouse-y;
+                    root.pull = 0px;
+                } else if (e.kind == PointerEventKind.up) {
+                    root.dropped(root.pull / root.room);
+                    root.pull = 0px;
+                }
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.pull = (root.vertical ? self.mouse-x : self.mouse-y) - root.start;
+            }
+        }
+    }
+}

@@ -2,7 +2,7 @@
 //
 // Grounded like the macOS Dock, not floating: centred, exactly as wide as its buttons, its bottom
 // edge on the screen's bottom edge, 16px round on the top corners and square below. The compositor
-// keeps maximised windows above it (config/labwc/rc.xml reserves Theme.taskbar-height, 48px).
+// keeps maximised windows above it (config/labwc/rc.xml reserves Theme.taskbar-height, 64px).
 //
 //   [Apps] │ pinned and running apps … │ [Yantrik Mind]
 //
@@ -11,7 +11,8 @@
 // opens over it names them.
 //
 // State is drawn in the fewest ways that stay readable, none of them colourful:
-//   running      a static 3px white marker under the icon
+//   running      a static 3px white marker in the bar's bottom padding, 1px under the button (below the
+//                tile, never on it)
 //   focused      a neutral raised fill
 //   2+ windows   a small neutral numeral
 //   a mind needs the person    a 6px amber dot on the mind button; amber means nothing else
@@ -28,45 +29,28 @@
 // are the same (models::update), so a terminal's title changing under a resting pointer does not
 // clear the label or close a list the person is reading. Only a changed set of apps clears them.
 //
-// Idle: the three Timers below run only while a pointer rests on a button or the list is waiting
-// to close, and each stops itself. At rest nothing ticks and nothing animates.
+// Idle: the Timers below run only while a pointer rests on a button, the list is waiting to close,
+// or the Y is pressed (its hold), and each stops itself. At rest nothing ticks and nothing animates.
 
+import { YShadow } from "y_shadow.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
+import { YantrikMark } from "yantrik_mark.slint";
 import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { YWheelArea } from "y_wheel.slint";
+import { YDiamond } from "y_diamond.slint";
+import { YHold } from "y_hold.slint";
+import { DockButton, DockWindow } from "dock_types.slint";
+export { DockButton, DockWindow }
 
 // One button of the middle of the dock: an app, pinned or running or both.
-export struct DockButton {
-    app-id: string,
-    label: string,
-    // What to draw (the launcher's own tile): the shell's glyph id, or a real icon from the theme.
-    icon-id: string,
-    has-icon: bool,
-    icon: image,
-    pinned: bool,
-    running: bool,
-    // The window in front belongs to this app.
-    focused: bool,
-    windows: int,
-    // The title of its first window: what a click activates when there is exactly one.
-    title: string,
-}
-
-// One window of an app, for the list that opens over its button.
-export struct DockWindow {
-    app-id: string,
-    title: string,
-    // Empty where the compositor does not say; the row then shows no workspace at all.
-    workspace: string,
-    current: bool,
-}
-
 // A dock button: the same plate under the Apps button, an app and the mind, so state looks alike.
 component DockBtn inherits Rectangle {
     in property <bool> focused: false;
     in property <bool> running: false;
+    // Put away: the icon is dimmed, so it never reads the same as an app in sight.
+    in property <bool> minimized: false;
     in property <int> windows: 0;
     in property <bool> needs-you: false;
     in property <string> name: "";
@@ -79,12 +63,16 @@ component DockBtn inherits Rectangle {
     callback secondary();
     callback attention(bool);
     callback wheel(int);
+    // Hold Y (S7): the press lasted `InkTokens.hold` (true), then ended (false). Only the Y sets `holdable`.
+    in property <bool> holdable: false;
+    callback held(bool);
     // True when it put something away; false lets Escape reach the shell (it closes menus there).
     callback escape() -> bool;
 
     width: Theme.dock-button;
     height: Theme.dock-button;
     border-radius: Theme.r-md;
+    opacity: root.minimized ? 0.5 : 1.0;
     background: root.focused ? Theme.dock-raised
               : touch.has-hover ? Theme.dock-raised.with-alpha(0.6)
               : transparent;
@@ -99,10 +87,11 @@ component DockBtn inherits Rectangle {
 
     @children
 
-    // Running: static, white, under the icon.
+    // Running: static, white, in the bar's bottom padding: the button ends at the padding's top, and
+    // the marker starts 1px below that, on a whole pixel, so it is never on the tile.
     if root.running : Rectangle {
         x: (parent.width - self.width) / 2;
-        y: parent.height - Theme.dock-marker-h - 1px;
+        y: parent.height + 1px;
         width: Theme.dock-marker-w;
         height: Theme.dock-marker-h;
         border-radius: Theme.dock-marker-h / 2;
@@ -129,14 +118,14 @@ component DockBtn inherits Rectangle {
         }
     }
 
-    // A mind needs the person. The one amber thing in the dock.
-    if root.needs-you : Rectangle {
-        x: parent.width - self.width - 2px;
-        y: 2px;
-        width: Theme.dock-dot;
-        height: Theme.dock-dot;
-        border-radius: Theme.dock-dot / 2;
-        background: Theme.needs-you;
+    // A mind needs the person: the Ember diamond (YDiamond), a badge on the tile's top-right corner,
+    // fully on screen; the tile's tooltip carries the words.
+    if root.needs-you : YDiamond {
+        x: (parent.width + Theme.dock-icon) / 2 - self.width + 2px;
+        y: (parent.height - Theme.dock-icon) / 2 - 2px;
+        width: 14px;
+        size: 10px;
+        ring: Theme.dock-bar;
     }
 
     // Keyboard focus ring: 2px white, on the button, not the tile inside it.
@@ -162,6 +151,10 @@ component DockBtn inherits Rectangle {
         }
     }
 
+    hold := YHold {
+        pressed: root.holdable && touch.pressed;
+        held(on) => { root.held(on); }
+    }
     touch := YWheelArea {
         width: 100%; height: 100%;
         mouse-cursor: pointer;
@@ -169,9 +162,13 @@ component DockBtn inherits Rectangle {
         clicked => {
             keys.pointer-focus = true;
             keys.focus();
-            root.clicked();
+            // The click that ends a hold is not a click.
+            if (!hold.take-click()) {
+                root.clicked();
+            }
         }
         pointer-event(e) => {
+            hold.pointer(e.kind == PointerEventKind.down, e.kind == PointerEventKind.up, e.kind == PointerEventKind.cancel);
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                 keys.focus();
                 root.secondary();
@@ -187,6 +184,9 @@ export component GroundedDock inherits Rectangle {
     in property <[DockWindow]> windows: [];
     // Index in `buttons` to bring into view (the app Alt+Tab reached), or -1.
     in property <int> reveal-index: -1;
+    // Bumped by Rust on every window event. A pointer that warps or moves straight onto another
+    // surface is never reported as having left, so a label it left up is cleared by this.
+    in property <int> window-event: 0;
     // The page the middle is on: the index of its first button. The dock clamps it; Rust reads it
     // for `describe shell`.
     in-out property <int> first: 0;
@@ -206,7 +206,7 @@ export component GroundedDock inherits Rectangle {
     in property <string> launcher-label: "Apps";
     // The mind that answers, by name (app.slint binds it). Never a mind by default: the nightly
     // may ship without Yantrik Mind, and a button named after a mind that is not there is a lie.
-    in property <string> mind-label: "Your mind";
+    in property <string> mind-label: "Yantrik";
     // Cards waiting for the person, from every mind (card_watch.rs). Any: the amber dot.
     in property <int> cards-waiting: 0;
     in property <bool> companion-online: true;
@@ -218,6 +218,8 @@ export component GroundedDock inherits Rectangle {
     callback launch-app(string);
     callback activate-window(string);
     callback open-companion();
+    // The gold Y held (true) and let go (false): the reveal.
+    callback y-held(bool);
     callback show-desktop();
     // A right-click, or the Menu key, on a running app's button: (title, app-id, x, y) of its
     // front window, at the button's corner, for the shell's window menu (#232).
@@ -245,6 +247,10 @@ export component GroundedDock inherits Rectangle {
     // A model replaced under a resting pointer destroys the button it was on without it ever
     // saying the pointer left; the label would hang there with nothing under it.
     changed buttons => {
+        root.over-id = "";
+        root.label-shown = false;
+    }
+    changed window-event => {
         root.over-id = "";
         root.label-shown = false;
     }
@@ -331,6 +337,18 @@ export component GroundedDock inherits Rectangle {
         interval: 200ms;
         running: root.list-shown && !root.list-held && root.over-id == "" && !root.over-list && !root.over-row;
         triggered => { root.close-list(); }
+    }
+
+    // The dock's shadow (a picture, so a VM draws it too: y_shadow.slint). It is a sibling under
+    // the bar and outside its clip: the bar below is clipped, which is how its bottom corners are
+    // square, and anything inside the clip is cut off with them. The shadow is drawn for the whole
+    // rounded plate, the screen's edge takes the part below, and what is left is the lift along
+    // the top and round the two corners.
+    YShadow {
+        x: bar.x;
+        y: bar.y;
+        width: bar.width;
+        height: bar.height + Theme.r-xl;
     }
 
     // ── The bar ──
@@ -433,7 +451,7 @@ export component GroundedDock inherits Rectangle {
             // ── Pinned and running apps ──
             //
             // Only this page's buttons take room. A `for` cannot hold an `if`, so every button has
-            // a slot of its own: 44px (the button and its trailing gap) on this page, 0px off it, in
+            // a slot of its own: Theme.dock-button + Theme.dock-gap (the button and its trailing gap) on this page, 0px off it, in
             // a layout with no spacing of its own. The last slot's gap hangs off the end.
             if root.buttons.length > 0 : HorizontalLayout {
                 width: Math.max(0, Math.min(root.cap, root.buttons.length - root.start)) * root.slot - Theme.dock-gap;
@@ -444,6 +462,7 @@ export component GroundedDock inherits Rectangle {
                     if self.on-page : DockBtn {
                 name: b.windows > 1 ? b.label + ", " + b.windows + " windows" : b.label;
                 focused: b.focused;
+                minimized: b.minimized;
                 running: b.running;
                 windows: b.windows;
                 clicked => {
@@ -525,34 +544,33 @@ export component GroundedDock inherits Rectangle {
                 }
             }
 
-            // ── The mind ──
+            // ── The assistant ──
+            //
+            // One presence: the gold Y tile, last in the dock after the divider. The Y is the
+            // brand mark (brand/yantrik-mark.svg), in `Theme.presence`; there is no ring. Its
+            // label is the assistant's one name (`assistant-display-name`), shown on hover. The
+            // Ember needs-you dot is DockBtn's, unchanged. A mind that cannot be reached dims
+            // the tile rather than a gold that lies. Same 48px footprint as an app tile.
             DockBtn {
                 name: root.cards-waiting > 0 ? root.mind-label + ", " + root.cards-waiting + " waiting for you" : root.mind-label;
                 needs-you: root.cards-waiting > 0;
                 clicked => { root.close-list(); root.open-companion(); }
+                holdable: true;
+                held(on) => { root.y-held(on); }
                 wheel(n) => { root.page-by(n); }
-                attention(on) => { root.attend(on, "mind", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label, 0, self.anchor-x); }
-                // The mind is not an app, so it is not a tile: the ring glyph in the mind's teal on
-                // no fill, inside a 1px teal circle, where every app is a filled rounded square.
-                // The one place teal appears in the dock. A mind that cannot be reached is grey
-                // rather than a teal that lies. Same 32px footprint as a tile; the 40px button
-                // around it is the hit area.
+                attention(on) => { root.attend(on, "presence", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label, 0, self.anchor-x); }
                 Rectangle {
                     width: Theme.dock-icon;
                     height: Theme.dock-icon;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    border-radius: self.width / 2;
-                    background: transparent;
-                    border-width: 1px;
-                    border-color: root.companion-online ? Theme.mind : Theme.dock-raised-line;
-                    Icon {
-                        commands: Icons.companion;
-                        size: Theme.dock-icon * Theme.dock-mind-glyph-ratio;
-                        tint: root.companion-online ? Theme.mind : Theme.text-dim;
-                        thickness: 1.8px;
+                    border-radius: Theme.r-md;
+                    background: Theme.presence.with-alpha(root.companion-online ? 0.16 : 0.06);
+                    YantrikMark {
+                        mark-size: Theme.dock-icon * Theme.dock-presence-mark-ratio;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
+                        opacity: root.companion-online ? 1.0 : 0.4;
                     }
                 }
             }

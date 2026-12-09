@@ -34,27 +34,121 @@ fn home() -> PathBuf {
 }
 
 /// The model a harness on Yantrik models answers with (what `"model": "picked"` resolves to at
-/// each call): the one the person picked in the one picker, else the first it may use, on an
-/// account not set to Off for private context (every mind carries it: YantrikDB memory).
-pub(crate) fn starting_model(harness: &str) -> Result<String, String> {
+/// each call).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// The one the person picked, or, when they never picked, the first it may use on an account
+    /// not set to Off for private context (every mind carries it: YantrikDB memory).
+    Picked(String),
+    /// The pick is offered by no account any more, so the default pick answers instead. Said, never
+    /// silent ([`crate::answering::gone_words`]).
+    Fallback { asked: String, using: String },
+    /// The pick (or the default) is too small for this harness's first request, so the first model
+    /// that fits answers instead; `why` is the plain sentence, never silent (#1519).
+    TooSmall { asked: String, using: String, why: String },
+}
+
+impl Start {
+    /// The model that answers, `<account>/<model>`.
+    pub(crate) fn model(&self) -> &str {
+        match self {
+            Start::Picked(m) | Start::Fallback { using: m, .. } | Start::TooSmall { using: m, .. } => m,
+        }
+    }
+}
+
+/// Why no model can be started with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Unpicked {
+    /// Nothing to pick from, or nothing it may use: the sentence says what to do.
+    Nothing(String),
+    /// Every model that could answer is too small for this harness's first request: the sentence.
+    TooSmall(String),
+    /// The pick is offered by no account any more, and there is no default pick to use instead.
+    Gone { asked: String },
+}
+
+impl Unpicked {
+    /// The sentence for the person, who is told which mind it is about.
+    pub(crate) fn words(&self, harness: &str) -> String {
+        match self {
+            Unpicked::Nothing(why) | Unpicked::TooSmall(why) => why.clone(),
+            Unpicked::Gone { asked } => crate::answering::gone_words(&crate::answering::mind_name(harness), asked, None),
+        }
+    }
+}
+
+/// What `"model": "picked"` means for `harness` now. A pick no account offers falls to the default
+/// pick (the one every mind follows) and never to "the first model that works"; with no default
+/// either it stops ([`Unpicked::Gone`]). The one exception is a pick too small for the harness: it
+/// falls to the first model that fits, and says so ([`Start::TooSmall`]).
+pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
     let catalogue = crate::ai_accounts::catalogue();
     if catalogue.models().next().is_none() {
-        return Err("There are no models yet: add an account under AI & Intelligence (or switch on a free one), then press Use Yantrik models again.".into());
+        return Err(Unpicked::Nothing(
+            "There are no models yet: add an account under AI & Intelligence (or switch on a free one), then press Use Yantrik models again.".into(),
+        ));
     }
-    if let Some(picked) = crate::picker::remembered_model(harness).filter(|m| catalogue.find(m).is_some()) {
-        return Ok(picked);
-    }
+    let name = crate::answering::mind_name(harness);
+    let need = crate::harness_request::request_need(harness);
     let accounts = crate::ai_accounts::accounts();
-    let allowed = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
-    let usable = catalogue
-        .models()
-        .find(|m| accounts.iter().any(|a| a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off))
-        .map(|m| m.id.clone());
-    usable.ok_or_else(|| {
-        format!(
-            "{harness} remembers things about you, and no account may hear them yet. Set up a private lane, or allow sharing in AI & Intelligence → AI accounts, then try again."
-        )
-    })
+    let room_of = |m: &str| catalogue.find(m).and_then(|cm| accounts.iter().find(|a| a.id == cm.account).map(|a| crate::gateway::accounts::room_for(a, &cm.model)));
+    // The sentence when a model's provider takes fewer tokens a request than this harness sends first:
+    // its first request would fail with a 413 and the harness would reset its session.
+    let small = |m: &str| room_of(m).filter(|r| crate::harness_request::too_small(need, r)).map(|r| crate::harness_request::too_small_words(&name, need, &r));
+    // The first model that may hear the harness's words (on this computer only, in private mode) and takes its first request. Err: every model
+    // it may use is too small (the sentence says so), or none may be used at all (`None`).
+    let first_usable = || {
+        let allowed = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
+        let private = crate::private_mode::is_on();
+        let mut skipped = false;
+        let found = catalogue.models().find(|m| {
+            accounts.iter().any(|a| {
+                let usable = a.id == m.account && crate::gateway::sharing(a, &allowed) != crate::ai_accounts::consent::Sharing::Off && (a.local || !private);
+                let fits = !usable || !crate::harness_request::too_small(need, &crate::gateway::accounts::room_for(a, &m.model));
+                skipped |= usable && !fits;
+                usable && fits
+            })
+        });
+        found.map(|m| m.id.clone()).ok_or_else(|| skipped.then(|| crate::harness_request::nothing_fits_words(&name, need)))
+    };
+    choose(harness, crate::picker::remembered_model(harness), crate::picker::default_model(), |m| catalogue.find(m).is_some(), small, first_usable)
+}
+
+/// [`starting_model`] over what it reads: the mind's pick, the default pick, which models some
+/// account offers, which are too small for the harness (with the sentence), and the first model it
+/// may use. A pick or default that is too small is treated like one that has gone, with its own words.
+fn choose(
+    harness: &str,
+    asked: Option<String>,
+    default: Option<String>,
+    offered: impl Fn(&str) -> bool,
+    small: impl Fn(&str) -> Option<String>,
+    first_usable: impl FnOnce() -> Result<String, Option<String>>,
+) -> Result<Start, Unpicked> {
+    let Some(asked) = asked else {
+        // Nothing was picked, so nothing is being swapped: the first model it may use answers.
+        return first_usable().map(Start::Picked).map_err(|fits_none| {
+            match fits_none {
+                Some(words) => Unpicked::TooSmall(words),
+                None => Unpicked::Nothing(format!("{harness} remembers things about you, and no account may hear them yet. Set up a private lane, or allow sharing in AI & Intelligence → AI accounts, then try again.")),
+            }
+        });
+    };
+    if offered(&asked) {
+        let Some(why) = small(&asked) else { return Ok(Start::Picked(asked)) };
+        return match first_usable() {
+            Ok(using) => Ok(Start::TooSmall { asked, using, why }),
+            Err(_) => Err(Unpicked::TooSmall(why)),
+        };
+    }
+    match default.filter(|d| offered(d)) {
+        Some(using) => match small(&using) {
+            None => Ok(Start::Fallback { asked, using }),
+            Some(why) => first_usable().map(|using| Start::Fallback { asked, using }).map_err(|_| Unpicked::TooSmall(why)),
+        },
+        None => Err(Unpicked::Gone { asked }),
+    }
 }
 
 /// What install-time wiring offers a harness: a token minted now, `picked` resolved at each call
@@ -63,9 +157,42 @@ pub(crate) fn starting_model(harness: &str) -> Result<String, String> {
 fn install_offer(harness: &str) -> Result<provider_handoff::Offer, String> {
     Ok(provider_handoff::Offer {
         token: provider_handoff::Token(yantrik_gateway::tokens::mint()?),
-        model: starting_model(harness).unwrap_or_else(|_| yantrik_gateway::PICKED.to_string()),
+        model: starting_model(harness).map(|s| s.model().to_string()).unwrap_or_else(|_| yantrik_gateway::PICKED.to_string()),
         models: crate::ai_accounts::catalogue().models().cloned().collect(),
+        rooms: catalogue_rooms(),
     })
+}
+
+/// The ask bar's pick changed, the shell started, or the accounts were read (any thread): Pi's
+/// models.json and settings.json are written again with the rooms this build knows, under the token
+/// Pi already holds, and only when they differ. Pi is not restarted: `--no-session` keeps its
+/// conversation only in its process. The harness sends the running Pi `/yantrik-room` before its
+/// next turn, which makes it read both files again (harnesses/lib/pi_room.py,
+/// harnesses/pi/extension/yantrik-room.ts).
+///
+/// The shell starts locked and the accounts are an empty list until the person unlocks, so a refresh
+/// then would know no room: it is skipped and says so, and runs again when the accounts are read
+/// (`ai_accounts::on_change`). One `info` line says what was decided each time.
+pub(crate) fn pick_changed() {
+    let rooms = catalogue_rooms();
+    let no_room = rooms.values().filter(|r| r.per_request().is_none()).count();
+    let readable = !crate::ai_accounts::accounts().is_empty() && !rooms.is_empty();
+    let offered = |token| {
+        let model = starting_model("pi").map(|s| s.model().to_string()).unwrap_or_else(|_| yantrik_gateway::PICKED.to_string());
+        Ok(provider_handoff::Offer { token, model, models: crate::ai_accounts::catalogue().models().cloned().collect(), rooms })
+    };
+    let models = format!("{no_room} of the catalogue's models have no known room");
+    match provider_handoff::pi_refresh(&home(), readable, offered) {
+        Ok(provider_handoff::PiRefresh::Written(files)) => tracing::info!(files = %files.join(", "), "Pi's room files written; {models}"),
+        Ok(provider_handoff::PiRefresh::Unchanged) => tracing::info!("Pi's room files are as this build writes them; {models}"),
+        Ok(provider_handoff::PiRefresh::Skipped(why)) => tracing::info!("Pi's room files not written: {why}; {models}"),
+        Err(e) => tracing::warn!(error = %e, "Pi was not told the room of the model now picked"),
+    }
+}
+
+/// What each catalogue model takes in one request, by id: the one rule the gateway fits a call by.
+fn catalogue_rooms() -> std::collections::HashMap<String, yantrik_gateway::Room> {
+    crate::ai_accounts::catalogue().models().map(|m| (m.id.clone(), crate::gateway::room_of(&m.account, &m.model))).collect()
 }
 
 /// The model step of installing a harness, with no question (the install-time default): its own
@@ -190,11 +317,12 @@ pub(crate) fn undo_wired(harness: &str) {
 fn plan_gateway(harness: &str) -> Result<Plan, String> {
     let adapter = provider_handoff::adapter_for(harness)
         .ok_or_else(|| format!("{harness} cannot be pointed at Yantrik models from here yet — it keeps its own settings"))?;
-    let model = starting_model(harness)?;
+    let model = starting_model(harness).map_err(|u| u.words(harness))?.model().to_string();
     let offer = provider_handoff::Offer {
         token: provider_handoff::Token(yantrik_gateway::tokens::mint()?),
         model,
         models: crate::ai_accounts::catalogue().models().cloned().collect(),
+        rooms: catalogue_rooms(),
     };
     adapter.plan_gateway(&home(), &offer)
 }
@@ -250,6 +378,16 @@ pub(crate) fn explain_assign(harness: &str, provider: &str) -> String {
 }
 
 pub(crate) fn explain_revert(harness: &str) -> String {
+    let said = explain_revert_to_its_own(harness);
+    // The built-in companion has no settings file of its own to go back to: it goes back to the
+    // primary provider, and with none saved it is stopped (`companion::reload_with`).
+    if harness == provider_handoff::companion::ID && !said.is_empty() && crate::wire::settings::ProviderStore::load().primary().is_none() {
+        return format!("{said} No primary provider is saved, so the companion is left with no provider until one is chosen in Settings → AI & Intelligence.");
+    }
+    said
+}
+
+fn explain_revert_to_its_own(harness: &str) -> String {
     if provider_handoff::uses_gateway(&home(), harness) {
         if let Some(a) = provider_handoff::adapter_for(harness) {
             return format!(
@@ -296,11 +434,15 @@ pub(crate) fn assign(harness: &str, provider: &str) -> Result<String, String> {
         }
     }
     let card = plan.card(&home);
-    provider_handoff::apply(&home, &plan)?;
-    Ok(card)
+    let marker = provider_handoff::apply(&home, &plan)?;
+    Ok(match marker.replaced_note() {
+        Some(note) => format!("{card} {note}"),
+        None => card,
+    })
 }
 
-pub(crate) fn revert(harness: &str) -> Result<(), String> {
+/// `Some(sentence)` names a copy of the person's newer config that Apply kept; say it.
+pub(crate) fn revert(harness: &str) -> Result<Option<String>, String> {
     provider_handoff::revert(&home(), harness)
 }
 
@@ -335,10 +477,13 @@ pub(crate) fn wire(ui: &App) {
                 if p.card(&home()) != shown {
                     return Err("The provider or the harness's file changed since the card was shown; nothing was written. Choose again to see what it would do now.".to_string());
                 }
-                provider_handoff::apply(&home(), &p).map(|_| ())
+                provider_handoff::apply(&home(), &p).map(|m| m.replaced_note())
             });
-            if let Err(e) = outcome {
-                ui.set_harness_error(e.into());
+            ui.set_harness_notice("".into());
+            match outcome {
+                Ok(Some(note)) => ui.set_harness_notice(note.into()),
+                Ok(None) => {}
+                Err(e) => ui.set_harness_error(e.into()),
             }
         });
     }
@@ -354,8 +499,11 @@ pub(crate) fn wire(ui: &App) {
         let weak = ui.as_weak();
         ui.on_revert_provider(move |harness| {
             let Some(ui) = weak.upgrade() else { return };
-            if let Err(e) = revert(&harness) {
-                ui.set_harness_error(e.into());
+            ui.set_harness_notice("".into());
+            match revert(&harness) {
+                Ok(Some(note)) => ui.set_harness_notice(note.into()),
+                Ok(None) => {}
+                Err(e) => ui.set_harness_error(e.into()),
             }
         });
     }
@@ -381,5 +529,66 @@ mod tests {
             "The Mind did not take it (HTTP 422): it may not take Yantrik models this way yet. Settings → Minds → Use Yantrik models tries again."
         );
         assert_eq!(slint::Model::row_count(&t.actions), 0, "nothing to undo");
+    }
+
+    use super::{choose, Start, Unpicked};
+
+    fn offered(m: &str) -> bool {
+        matches!(m, "aig/qwen3.8:27b" | "ollama-cloud/deepseek-v4.1-flash" | "free-groq/openai/gpt-oss-20b")
+    }
+    fn some(m: &str) -> Option<String> {
+        Some(m.to_string())
+    }
+    fn none_small(_: &str) -> Option<String> {
+        None
+    }
+    fn groq_small(m: &str) -> Option<String> {
+        m.starts_with("free-groq/").then(|| "Too small for Hermes: test.".to_string())
+    }
+
+    #[test]
+    fn a_pick_that_is_offered_answers_and_a_dead_one_falls_to_the_default_not_to_the_first_usable() {
+        let first = || Ok("ollama-cloud/deepseek-v4.1-flash".to_string());
+        assert_eq!(choose("hermes", some("aig/qwen3.8:27b"), some("ollama-cloud/deepseek-v4.1-flash"), offered, none_small, first), Ok(Start::Picked("aig/qwen3.8:27b".into())));
+        let dead = choose("hermes", some("included-model/qwen3.5:27b"), some("aig/qwen3.8:27b"), offered, none_small, first).unwrap();
+        assert_eq!(dead, Start::Fallback { asked: "included-model/qwen3.5:27b".into(), using: "aig/qwen3.8:27b".into() });
+        assert_eq!(dead.model(), "aig/qwen3.8:27b", "the default answers, though another model is listed first");
+    }
+
+    #[test]
+    fn a_dead_pick_with_no_usable_default_stops_instead_of_choosing() {
+        let first = || -> Result<String, Option<String>> { panic!("the first usable model is never chosen for a pick that has gone") };
+        let gone = Err(Unpicked::Gone { asked: "included-model/qwen3.5:27b".into() });
+        assert_eq!(choose("hermes", some("included-model/qwen3.5:27b"), None, offered, none_small, first), gone);
+        assert_eq!(choose("hermes", some("included-model/qwen3.5:27b"), some("also/gone"), offered, none_small, first), gone);
+    }
+
+    #[test]
+    fn a_mind_that_never_picked_gets_the_first_model_it_may_use_or_is_told_why_not() {
+        assert_eq!(choose("hermes", None, None, offered, none_small, || Ok("aig/qwen3.8:27b".into())), Ok(Start::Picked("aig/qwen3.8:27b".into())));
+        let Err(Unpicked::Nothing(why)) = choose("hermes", None, None, offered, none_small, || Err(None)) else { panic!("a sentence was expected") };
+        assert!(why.starts_with("hermes remembers things about you"), "{why}");
+    }
+
+    #[test]
+    fn when_every_usable_model_is_too_small_the_sentence_says_so_not_that_sharing_is_off() {
+        let Err(Unpicked::TooSmall(why)) = choose("hermes", None, None, offered, groq_small, || Err(Some("None of your models can take Hermes's requests.".into()))) else { panic!() };
+        assert!(why.starts_with("None of your models can take Hermes"), "{why}");
+        assert!(!why.contains("remembers things"));
+    }
+
+    #[test]
+    fn onboardings_pick_for_every_mind_never_starts_hermes_on_a_model_too_small_for_it() {
+        // 4 Dec: onboarding picked free-groq/openai/gpt-oss-20b for every mind.
+        let groq = "free-groq/openai/gpt-oss-20b";
+        let started = choose("hermes", some(groq), some(groq), offered, groq_small, || Ok("aig/qwen3.8:27b".into())).unwrap();
+        assert_eq!(started.model(), "aig/qwen3.8:27b");
+        assert!(matches!(&started, Start::TooSmall { asked, why, .. } if asked == groq && why.starts_with("Too small for Hermes")), "{started:?}");
+        // A dead pick whose default is the too-small model is no better.
+        let dead = choose("hermes", some("gone/x"), some(groq), offered, groq_small, || Ok("aig/qwen3.8:27b".into())).unwrap();
+        assert_eq!(dead.model(), "aig/qwen3.8:27b");
+        // Nothing else fits: refused with the too-small words, never started on it.
+        let Err(Unpicked::TooSmall(why)) = choose("hermes", some(groq), some(groq), offered, groq_small, || Err(None)) else { panic!() };
+        assert!(why.starts_with("Too small for Hermes"), "{why}");
     }
 }

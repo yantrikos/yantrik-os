@@ -20,11 +20,12 @@
 import { YIndicator } from "y_indicator.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icon.slint";
-import { YantrikMark } from "yantrik_mark.slint";
 import { NetworkIndicator } from "bar/network_indicator.slint";
 import { BatteryIndicator } from "bar/battery_indicator.slint";
 import { SoundIndicator } from "bar/sound_indicator.slint";
 import { MindsChip } from "bar/minds_chip.slint";
+import { YBarChip } from "y_bar_chip.slint";
+import { WorkingState } from "bar/working_state.slint";
 import { ModeChip } from "bar/mode_chip.slint";
 import { NoticeChip } from "bar/notice_chip.slint";
 import { BarClock } from "bar/bar_clock.slint";
@@ -51,7 +52,6 @@ export component StatusBar inherits Rectangle {
     // Approval cards waiting, wherever they are drawn — the corner card's included.
     in property <int> minds-approvals: 0;
     callback minds-clicked();
-    callback anchor-clicked();
 
     // #30: the one visible line about an assistant with no model. Non-empty only while the
     // backend is unreachable; its click goes to Settings → AI. Set from Rust
@@ -66,6 +66,7 @@ export component StatusBar inherits Rectangle {
     // countdown during either bypass. See components/mind_mode_menu.slint.
     in property <string> mind-mode: "ask";
     in property <string> mind-mode-label: "Ask";
+    in property <string> assistant-name: "Yantrik";
     in property <bool> private-mode: false;
     callback mind-mode-clicked();
 
@@ -96,16 +97,26 @@ export component StatusBar inherits Rectangle {
 
     callback settings-tapped();
 
+    // On the bare desktop the bar has no plate of its own: the photograph runs up to the screen's
+    // edge and darkens under the bar's words (the desktop draws that scrim, Theme.wallpaper-scrim).
+    // With an app window in front, or on any other screen, it is the opaque strip it was.
+    in property <bool> airy: false;
+
     height: Theme.status-bar-height;
-    // Opaque. The glass this bar had turned the top of the desktop into a lid over the wallpaper
-    // and let a window's title show through it.
-    background: Theme.bar-bg;
+    // Opaque, except on the bare desktop. The glass this bar once had was a translucent plate: it
+    // turned the top of the desktop into a lid over the wallpaper and let a window's title show
+    // through it. `airy` is not glass: nothing is drawn here at all, and it is never on while a
+    // window is in front.
+    background: root.airy ? Theme.bar-bg.with-alpha(0) : Theme.bar-bg;
+    animate background { duration: Theme.dur-normal; easing: ease-out; }
 
     Rectangle {
         y: parent.height - Theme.hairline;
         width: 100%;
         height: Theme.hairline;
         background: Theme.bar-border;
+        opacity: root.airy ? 0 : 1;
+        animate opacity { duration: Theme.dur-normal; easing: ease-out; }
     }
 
     // ── Left ──
@@ -115,21 +126,6 @@ export component StatusBar inherits Rectangle {
         spacing: Theme.bar-gap;
         alignment: start;
 
-        // The mark opens the Lens, where the dot beside it used to.
-        Rectangle {
-            width: Theme.h-regular;
-            YantrikMark {
-                mark-size: 20px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.anchor-clicked(); }
-            }
-            accessible-role: button;
-            accessible-label: "Yantrik";
-        }
         // Only when something needs the person: an approval card waiting, or a mind's request. An
         // idle "Minds" beside the bar's "Mind ·" permission chip said the noun twice and told
         // nobody anything (art direction, 20 Oct 2026, A). Agents is in the launcher.
@@ -139,6 +135,15 @@ export component StatusBar inherits Rectangle {
                 requests: root.minds-requests;
                 approvals: root.minds-approvals;
                 clicked => { root.minds-clicked(); }
+            }
+        }
+        // "Hermes is working", while a mind's turn runs; pressing it brings Mind View forward (#1347).
+        if WorkingState.text != "" : BarSlot {
+            YBarChip {
+                text: WorkingState.text;
+                dot: Theme.mind-teal;
+                opens: "its window";
+                clicked => { WorkingState.pressed(); }
             }
         }
         if root.assistant-offline-notice != "" : BarSlot {
@@ -173,6 +178,7 @@ export component StatusBar inherits Rectangle {
             ModeChip {
                 mode: root.mind-mode;
                 mode-label: root.mind-mode-label;
+                assistant-name: root.assistant-name;
                 private-mode: root.private-mode;
                 clicked => { root.mind-mode-clicked(); }
             }

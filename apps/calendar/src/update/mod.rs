@@ -57,7 +57,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
 fn starts_a_write(command: &Command) -> bool {
     matches!(
         command,
-        Command::SaveForm { .. } | Command::Add(_) | Command::DeleteRow(_) | Command::Delete { .. } | Command::Update { .. }
+        Command::SaveForm { .. } | Command::Add(_) | Command::DeleteRow(_) | Command::Delete { .. } | Command::TakeBack { .. } | Command::Update { .. }
     )
 }
 
@@ -71,6 +71,7 @@ fn write_landed(command: &Command) -> bool {
             | Command::Moved(_)
             | Command::Kept(_)
             | Command::Declined(_)
+            | Command::Gone(_)
             | Command::WorkFailed(Work::Save(_) | Work::Remove(_) | Work::Change)
     )
 }
@@ -104,7 +105,7 @@ fn dispatch(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused>
         | Command::CancelForm
         | Command::Add(_)
         | Command::Saved(_) => form::update(m, command, fx),
-        Command::DeleteRow(_) | Command::Delete { .. } | Command::Removed(_) => remove::update(m, command, fx),
+        Command::DeleteRow(_) | Command::Delete { .. } | Command::TakeBack { .. } | Command::Removed(_) => remove::update(m, command, fx),
         Command::Update { .. } | Command::Moved(_) => change::update(m, command, fx),
         Command::Kept(kept) => {
             // The caller gets the rule, with the ids and the other door; the person gets which
@@ -112,6 +113,11 @@ fn dispatch(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused>
             m.notice.kept(kept.refused, &kept.title, kept.who.as_deref(), &kept.id);
             fx.changed(crate::model::PART_NOTICE);
             fx.settle(Err(Refused::new("not_yours", kept.why)));
+            Ok(())
+        }
+        Command::Gone(id) => {
+            fx.changed(NOTHING);
+            crate::answers::settle(m, fx, serde_json::json!({ "gone": true, "id": id }));
             Ok(())
         }
         Command::Declined(why) => {

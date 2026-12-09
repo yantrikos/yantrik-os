@@ -9,11 +9,22 @@
 pub mod protocol;
 pub mod server;
 pub mod client;
+pub mod always_asked;
+pub mod make_list;
+#[cfg(test)]
+mod always_asked_vectors;
 pub mod gate;
+pub mod made;
+pub mod unasked;
 pub mod mind_door;
 /// What a mind may call at a door, enforced in front of the service's handler (#411).
 pub mod door_methods;
 pub mod owner;
+#[cfg(all(test, unix))]
+mod dead_socket;
+/// Whether an accepted peer is the Mind, decided once at accept (#1176).
+#[cfg(unix)]
+pub mod peer_unit;
 pub mod peer_identity;
 /// A caller's words as one plain line: no control or bidi characters (#614).
 pub mod plain_text;

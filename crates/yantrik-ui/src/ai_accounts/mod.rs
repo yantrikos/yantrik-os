@@ -3,9 +3,11 @@
 //! read it here; none keeps a list of its own.
 //!
 //! - `account`: the accounts, from the saved providers and the free tiers switched on (pure).
+//! - `added`: what a provider the person adds starts as for their helpers ("Let my helpers use it").
 //! - `models`: each account's models and capabilities (pure; capabilities from yantrik_ml).
 //! - `keys`: an account's key and address at the moment of use (the vault, or the saved entry).
 //! - `store`: the catalogue in memory and its cache file, which holds no key.
+//! - `shared`: what changed in what is shared, refreshed at once; and the gateway's check at a call.
 //! - `consent`: where the person's private context goes, per account: Share, Private lane or Off.
 //! - `onboarding`: what the first-run AI step calls (the pick, sharing, the private lane, wiring).
 //!
@@ -14,11 +16,14 @@
 //! No file this writes, and nothing a harness can ask for, carries one.
 
 pub mod account;
+pub mod added;
 pub mod consent;
 pub mod keys;
 pub mod models;
 pub mod onboarding;
+pub mod shared;
 pub mod store;
+pub mod tight;
 
 #[cfg(test)]
 mod tests;
@@ -54,6 +59,14 @@ pub fn catalogue() -> Catalogue {
     cached
 }
 
+/// Tests only: the accounts and models the shell lists, in place of what the vault and the saved
+/// providers would give.
+#[cfg(test)]
+pub(crate) fn set_listing_for_test(accounts: Vec<Account>, catalogue: Catalogue) {
+    *ACCOUNTS.write().unwrap_or_else(|e| e.into_inner()) = accounts;
+    *CATALOGUE.write().unwrap_or_else(|e| e.into_inner()) = Some(catalogue);
+}
+
 /// The accounts as last read. No keys.
 pub fn accounts() -> Vec<Account> {
     ACCOUNTS.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -76,18 +89,41 @@ pub fn vault_value(bridge: &CompanionBridge, id: &str) -> Option<String> {
 /// Read the accounts again and ask each for its models, off the UI thread. An account whose key
 /// could not be read because the vault was shut is listed again when the vault opens, once.
 pub fn refresh(bridge: Arc<CompanionBridge>) {
-    if !claim() {
+    if !claim_or_ask_again() {
+        // A listing is running and may have read what was shared before this change: it lists
+        // again when it ends. Until then its stale list can stand; the gateway's check at each
+        // call holds meanwhile.
         return;
     }
     let _ = std::thread::Builder::new().name("ai-accounts".into()).spawn(move || {
-        if rebuild(&bridge) && !WAITING_FOR_THE_VAULT.swap(true, Ordering::SeqCst) {
-            crate::provider_vault::after_open(move || {
-                WAITING_FOR_THE_VAULT.store(false, Ordering::SeqCst);
-                refresh(bridge);
-            });
+        let mut waits = rebuild(&bridge);
+        // The wait for the vault is queued before the slot is freed, so a listing that is seen to
+        // be over has already queued it (`wait_idle_for_test` relies on that).
+        while again_or_release(|| {
+            if waits && !WAITING_FOR_THE_VAULT.swap(true, Ordering::SeqCst) {
+                let bridge = bridge.clone();
+                crate::provider_vault::after_open(move || {
+                    WAITING_FOR_THE_VAULT.store(false, Ordering::SeqCst);
+                    refresh(bridge);
+                });
+            }
+        }) {
+            waits |= rebuild(&bridge);
         }
     });
 }
+
+/// The vault is open and the accounts are being read from it, or about to be: a key that reads as
+/// missing now may only not be read yet (#1430). False while the vault is shut.
+pub fn reading_after_unlock() -> bool {
+    yantrikdb_core::vault::is_unlocked()
+        && (*REFRESHING.lock().unwrap_or_else(|e| e.into_inner())
+            || AGAIN.load(Ordering::SeqCst)
+            || WAITING_FOR_THE_VAULT.load(Ordering::SeqCst))
+}
+
+/// A refresh was asked for while one ran.
+static AGAIN: AtomicBool = AtomicBool::new(false);
 
 /// Whether a listing again is already waiting for the vault to open, so refreshes made while it
 /// is shut leave one, not one each.
@@ -105,6 +141,9 @@ pub fn refresh_now(bridge: &CompanionBridge) {
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = rebuild(bridge);
+    while again_or_release(|| {}) {
+        let _ = rebuild(bridge);
+    }
 }
 
 /// Take the one refresh slot; false when a refresh is already running.
@@ -117,16 +156,48 @@ fn claim() -> bool {
     true
 }
 
+/// [`claim`], and when the slot is taken, leave a note for its holder to list again. Both under
+/// the slot's lock, so a holder that is just finishing either sees the note or has already freed
+/// the slot for this caller: a request is never lost between the two.
+fn claim_or_ask_again() -> bool {
+    let mut busy = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+    if *busy {
+        AGAIN.store(true, Ordering::SeqCst);
+        return false;
+    }
+    *busy = true;
+    true
+}
+
+/// The end of a listing: true when another was asked for meanwhile (the slot stays held and the
+/// caller lists again), else `finishing` runs and the slot is freed. One step under the lock, so
+/// there is no moment at which the slot is free and a listing is still to begin, or still to
+/// finish ([`wait_idle_for_test`] relies on that).
+fn again_or_release(finishing: impl FnOnce()) -> bool {
+    let mut busy = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+    if AGAIN.swap(false, Ordering::SeqCst) {
+        return true;
+    }
+    finishing();
+    *busy = false;
+    false
+}
+
 /// List every account again. True when some account's key could not be read from the vault.
 fn rebuild(bridge: &CompanionBridge) -> bool {
     let saved = ProviderStore::load().entries;
     // Which free tiers have their values kept: asked of the vault now, since the card's own
-    // read may not have come back yet at start.
-    let (mut kept, off) = crate::wire::free_ai::kept_and_off();
+    // read may not have come back yet at start. What is read is kept where the card and the
+    // gateway's check read it, so there is one answer.
+    let began = crate::wire::free_ai::read_began();
     if let Ok(Reply::Tails(tails)) = bridge.provider_keys(Op::Tails, VAULT_TIMEOUT) {
-        kept = tails.into_keys().collect();
+        crate::wire::free_ai::note_kept(tails, began);
     }
+    let (kept, off) = crate::wire::free_ai::kept_and_off();
     let list = account::accounts(&saved, FREE_TIERS, &kept, &off);
+    // The accounts are known now; their models follow, which can take a while. This list can be
+    // older than a change made while the vault was read: the second pass (`AGAIN`) corrects it,
+    // and the gateway's check at each call (`shared::refusal`) holds in the meantime.
     *ACCOUNTS.write().unwrap_or_else(|e| e.into_inner()) = list.clone();
     let vault = |id: &str| vault_value(bridge, id);
     let (built, waits): (Vec<AccountModels>, Vec<bool>) = list.iter().map(|a| list_one(a, &saved, &vault)).unzip();
@@ -135,12 +206,38 @@ fn rebuild(bridge: &CompanionBridge) -> bool {
         tracing::warn!(error = %e, "the model catalogue was not cached");
     }
     tracing::info!(accounts = catalogue.accounts.len(), models = catalogue.models().count(), "AI accounts listed");
+    install(list, catalogue);
+    waits.into_iter().any(|w| w)
+}
+
+/// Put a list and its catalogue where every surface reads them, and tell the listeners. The
+/// listing's last step and [`shared::prune_to_shared`] end here; `rebuild` also writes the list
+/// once, early, before the models are listed.
+pub(crate) fn install(list: Vec<Account>, catalogue: Catalogue) {
+    *ACCOUNTS.write().unwrap_or_else(|e| e.into_inner()) = list;
     *CATALOGUE.write().unwrap_or_else(|e| e.into_inner()) = Some(catalogue);
-    *REFRESHING.lock().unwrap_or_else(|e| e.into_inner()) = false;
     for f in LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         f();
     }
-    waits.into_iter().any(|w| w)
+}
+
+/// Tests only: no wait for the vault is pending, after its job was dropped from the queue.
+#[cfg(test)]
+pub(crate) fn forget_vault_wait_for_test() {
+    WAITING_FOR_THE_VAULT.store(false, Ordering::SeqCst);
+}
+
+/// Wait until no listing is running or waiting to run again.
+#[cfg(test)]
+pub(crate) fn wait_idle_for_test() {
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        if !*REFRESHING.lock().unwrap_or_else(|e| e.into_inner()) && !AGAIN.load(Ordering::SeqCst) {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "the listing did not end");
+    }
 }
 
 /// One account's models, and whether its key was waiting on a shut vault.
