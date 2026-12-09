@@ -6,9 +6,13 @@
 // edge over the apps' first row. The compositor finds it by the title below.
 import { Theme, ThemeMode, AccentPreset } from "@yantrik-design/theme.slint";
 import { WindowChrome } from "@yantrik-kit/window_chrome.slint";
+import { Reveal } from "@yantrik-kit/reveal.slint";
 import { DeskHeader, DeskStrip, DeskFooter } from "desk.slint";
 
-export { ThemeMode, AccentPreset, WindowChrome }
+// Mind Desk inherits `Window`, not the kit's `AppWindow`, so nothing in it dims: it is left out of
+// the reveal on purpose (S7). It exports `Reveal` only so `window!` finds the global; the shell's
+// order is accepted and no element reads it.
+export { ThemeMode, AccentPreset, WindowChrome, Reveal }
 
 export component MindDeskApp inherits Window {
     // The heights, set by the app before the window is shown (apps/mind-desk/src/metrics.rs), so
@@ -35,6 +39,7 @@ export component MindDeskApp inherits Window {
 
     // ── The footer ──
     in property <string> apps;
+    in property <string> paused;
     in property <string> safety;
     in property <string> model;
     in property <string> model-mark;
@@ -81,6 +86,7 @@ export component MindDeskApp inherits Window {
         width: root.width;
         height: root.height - root.header-height - root.strip-height;
         apps: root.apps;
+        paused: root.paused;
         safety: root.safety;
         model: root.model;
         model-mark: root.model-mark;

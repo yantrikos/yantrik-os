@@ -214,9 +214,17 @@ class Pipes:
         with conn:
             conn.settimeout(5.0)
             holder = None
+            request = None
             try:
-                reply, holder = self._take(conn)
+                # The whole request (line and descriptor) is read before any answer, refusals and
+                # retries included: a reply sent first can close the socket under the shell's send
+                # (EPIPE), and the shell would never read the answer (#1456).
+                request = self._read_request(conn)
+                reply, holder = self._take(conn, request=request)
             except (OSError, ValueError, listener.Unidentified) as e:
+                if request is not None:
+                    del request[1][:]  # `_take` closes what it took; the rest is closed below
+
                 # `Unidentified`: which profile the browser owns could not be read this once, so the
                 # shell is told to offer again ("retry:"), never left with silence, which it would
                 # read as a final answer.
@@ -227,6 +235,25 @@ class Pipes:
                 return
             if reply == "ok":
                 self._hold_lease(conn, holder)
+            else:
+                self._let_the_client_close(conn)
+
+    @staticmethod
+    def _let_the_client_close(conn):
+        """Half-close and wait for the shell to read the answer and hang up, so the close of this
+        end never overtakes the reply."""
+        try:
+            conn.shutdown(socket.SHUT_WR)
+            while conn.recv(4096):
+                pass
+        except OSError:
+            pass
+
+    @staticmethod
+    def _read_request(conn):
+        """The shell's request: [the bytes of the line, [the descriptors that came with it]]."""
+        data, fds, _, _ = socket.recv_fds(conn, HEADER_MAX, 1)
+        return [data, list(fds)]
 
     def _hold_lease(self, conn, holder):
         """Keep the shell's connection open while its browser is held: the shell reads its end
@@ -249,18 +276,25 @@ class Pipes:
         """One hand-over on `conn`; the reply line (`_take` also says whose pipe it now is)."""
         return self._take(conn, peer)[0]
 
-    def _take(self, conn, peer=None):
+    def _take(self, conn, peer=None, request=None):
         """One hand-over on `conn`: a JSON line {"pid": N, "side": "person"|"mind"} and the stream's
         end as an SCM_RIGHTS fd. Only the installed shell may give a browser, only one it started
         with the pipe and no port, only the stream that browser holds, and only for the side whose
         profile it runs on. Returns (the reply line, the holder that took it or None)."""
-        peer = peer if peer is not None else wire.peer_cred(conn)
+        data, fds = request if request is not None else self._read_request(conn)
+        try:
+            return self._decide(peer if peer is not None else wire.peer_cred(conn), data, fds)
+        finally:
+            for fd in fds:
+                os.close(fd)
+            del fds[:]
+
+    def _decide(self, peer, data, fds):
         if peer is None or peer.uid != os.getuid():
             return "refused: only the desktop's shell hands over a browser", None
         why = handover.shell_is_installed(peer.pid, proc=self.proc)
         if why is not None:
             return "refused: only the desktop's shell hands over a browser (%s)" % why, None
-        data, fds, _, _ = socket.recv_fds(conn, HEADER_MAX, 1)
         try:
             if len(fds) != 1:
                 raise ValueError("one stream is handed over, not %d" % len(fds))
@@ -272,10 +306,11 @@ class Pipes:
             if side not in self.holders:
                 raise ValueError("no such side: %r" % (side,))
             sock = socket.socket(fileno=fds[0])
-            fds = []
+            del fds[:]
         finally:
             for fd in fds:
                 os.close(fd)
+            del fds[:]
         why = self._not_this_sides_browser(side, sock, pid, peer.pid)
         if why is not None:
             sock.close()

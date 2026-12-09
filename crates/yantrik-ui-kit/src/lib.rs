@@ -1,5 +1,4 @@
 // Yantrik UI Kit — reusable Slint components.
-// Consuming crates access .slint files via DEP_YANTRIK_UI_KIT_SLINT_PATH env var.
 //
 // Components: AppWindow, AppHeader, YButton, YIconButton, YInput, YDialog, YTabs,
 // YSidebar, YListItem, YContextMenu, YEmptyState, LineChart, RadarChart,
@@ -7,12 +6,13 @@
 //
 // AppWindow is the window every app is (#256): it draws AppHeader as the app's one title bar.
 // AppHeader is the one every screen is required to use; see docs/app-sdk.md. YToolbar and
-// AppShell used to sit here and were instantiated by nothing, because each spent Slint's
-// single `@children` on a region no app needed. They are gone.
+// AppShell used to sit here and were instantiated by nothing: each spent Slint's single `@children`
+// on a region no app needed. They are gone.
 
-pub mod lock_shared;
-pub mod app_tile;
 pub mod app_names;
+pub mod app_tile;
+pub mod lock_shared;
+pub mod reply;
 
 #[cfg(test)]
 mod app_icons;
@@ -21,9 +21,9 @@ mod app_labels;
 #[cfg(test)]
 mod colour_roles;
 #[cfg(test)]
-mod slint_source;
-#[cfg(test)]
 mod design_lint;
+#[cfg(test)]
+mod slint_source;
 
 #[cfg(test)]
 mod app_header_is_mandatory {
@@ -61,7 +61,11 @@ mod app_header_is_mandatory {
     /// Where an app's screen is: in the app once it is on YantrikApp (`apps/<app>/ui/`), in the
     /// shell's folder until then.
     fn screen_path(app: &str, screen: &str) -> PathBuf {
-        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps").join(app).join("ui").join(screen);
+        let own = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps")
+            .join(app)
+            .join("ui")
+            .join(screen);
         if own.is_file() {
             own
         } else {
@@ -499,11 +503,22 @@ mod an_idle_window_stops_drawing {
     #[test]
     fn an_interval_is_read_in_the_unit_it_is_written_in() {
         assert_eq!(fastest_interval_ms("160ms"), Some(160.0));
-        assert_eq!(fastest_interval_ms("1s"), Some(1000.0), "one second, not one millisecond");
+        assert_eq!(
+            fastest_interval_ms("1s"),
+            Some(1000.0),
+            "one second, not one millisecond"
+        );
         assert_eq!(fastest_interval_ms("0.5s"), Some(500.0));
-        assert_eq!(fastest_interval_ms("max(100, root.ambient-interval-ms) * 1ms"), Some(100.0));
+        assert_eq!(
+            fastest_interval_ms("max(100, root.ambient-interval-ms) * 1ms"),
+            Some(100.0)
+        );
         assert_eq!(fastest_interval_ms("root.fast ? 50ms : 2s"), Some(50.0));
-        assert_eq!(fastest_interval_ms("root.step2-s"), None, "a digit in a name is no number");
+        assert_eq!(
+            fastest_interval_ms("root.step2-s"),
+            None,
+            "a digit in a name is no number"
+        );
     }
 
     #[test]
@@ -531,7 +546,11 @@ mod an_idle_window_stops_drawing {
                     &std::fs::read_to_string(&file)
                         .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display())),
                 );
-                let shown = file.strip_prefix(&repo).unwrap_or(&file).display().to_string();
+                let shown = file
+                    .strip_prefix(&repo)
+                    .unwrap_or(&file)
+                    .display()
+                    .to_string();
                 let where_ = |line: usize| format!("{name}: {shown}:{line}");
                 for (number, line) in source.lines().enumerate() {
                     let Some((_, count)) = line.split_once("iteration-count") else {
@@ -561,8 +580,7 @@ mod an_idle_window_stops_drawing {
                         continue;
                     };
                     if gate == "true" {
-                        never_still
-                            .push(format!("{} — Timer {{ running: true }}", where_(line)));
+                        never_still.push(format!("{} — Timer {{ running: true }}", where_(line)));
                         continue;
                     }
                     // Gated on state, so it ticks only while something is happening. How often
@@ -681,7 +699,9 @@ mod every_app_is_an_app_window {
         for entry in std::fs::read_dir(&apps).expect("the apps directory") {
             let dir = entry.expect("an app directory").path();
             let ui = dir.join("ui/app.slint");
-            let Ok(src) = std::fs::read_to_string(&ui) else { continue };
+            let Ok(src) = std::fs::read_to_string(&ui) else {
+                continue;
+            };
             let app = dir.file_name().unwrap().to_string_lossy().to_string();
             seen += 1;
             let base_window = src.contains(" inherits AppWindow {");
@@ -709,7 +729,9 @@ mod every_app_is_an_app_window {
             }
             match (NOT_YET.contains(&app.as_str()), base_window, plain_window) {
                 (false, true, _) | (true, false, true) => {}
-                (false, false, _) => wrong.push(format!("{app}: its window does not inherit AppWindow")),
+                (false, false, _) => {
+                    wrong.push(format!("{app}: its window does not inherit AppWindow"))
+                }
                 (true, true, _) => wrong.push(format!(
                     "{app}: inherits AppWindow now, so take it off NOT_YET"
                 )),
@@ -718,7 +740,11 @@ mod every_app_is_an_app_window {
                 )),
             }
         }
-        assert!(seen >= 10, "read only {seen} apps from {}; the path is wrong", apps.display());
+        assert!(
+            seen >= 10,
+            "read only {seen} apps from {}; the path is wrong",
+            apps.display()
+        );
         assert!(
             wrong.is_empty(),
             "every app's window is the base app window:\n  {}\n\n\
@@ -794,20 +820,25 @@ mod a_test_crate_runs_when_ci_runs {
             seen += 1;
             let rel = format!("tests/{name}");
             if !members.iter().any(|m| m == &rel) {
-                unseen.push(format!("{rel}: not listed in the root Cargo.toml's members"));
+                unseen.push(format!(
+                    "{rel}: not listed in the root Cargo.toml's members"
+                ));
             }
-            let text = std::fs::read_to_string(dir.join("Cargo.toml")).expect("a readable Cargo.toml");
-            if text
-                .lines()
-                .any(|l| l.trim_start() == "[workspace]" || l.trim_start().starts_with("[workspace."))
-            {
+            let text =
+                std::fs::read_to_string(dir.join("Cargo.toml")).expect("a readable Cargo.toml");
+            if text.lines().any(|l| {
+                l.trim_start() == "[workspace]" || l.trim_start().starts_with("[workspace.")
+            }) {
                 unseen.push(format!(
                     "{rel}: declares its own [workspace] table, so it is a workspace root no \
                      `--workspace` command reaches"
                 ));
             }
         }
-        assert!(seen >= 8, "read only {seen} core test crates from tests/; the path is wrong");
+        assert!(
+            seen >= 8,
+            "read only {seen} core test crates from tests/; the path is wrong"
+        );
         assert!(
             unseen.is_empty(),
             "these test crates never run in CI:\n  {}\n\n\
@@ -838,8 +869,12 @@ mod consent_buttons_are_pointer_only {
 
     /// The text of the `YButton { … }` whose body contains `needle`.
     fn button_with(src: &str, needle: &str) -> String {
-        let at = src.find(needle).unwrap_or_else(|| panic!("`{needle}` is no longer in the file"));
-        let open = src[..at].rfind("YButton {").expect("a YButton opens before the label");
+        let at = src
+            .find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` is no longer in the file"));
+        let open = src[..at]
+            .rfind("YButton {")
+            .expect("a YButton opens before the label");
         let close = open + src[open..].find('}').expect("the YButton closes");
         src[open..close].to_string()
     }
@@ -850,14 +885,26 @@ mod consent_buttons_are_pointer_only {
     #[test]
     fn the_accessibility_default_action_does_not_press_a_pointer_only_button() {
         let src = read("crates/yantrik-ui-kit/slint/y_button.slint");
-        let line = src.lines().find(|l| l.contains("accessible-action-default")).expect("YButton answers the default action");
-        assert!(line.contains("pointer-only"), "the default action must be gated on pointer-only: {line}");
+        let line = src
+            .lines()
+            .find(|l| l.contains("accessible-action-default"))
+            .expect("YButton answers the default action");
+        assert!(
+            line.contains("pointer-only"),
+            "the default action must be gated on pointer-only: {line}"
+        );
         let focus = src.find("keyboard := FocusScope").expect("the focus scope");
-        assert!(src[focus..focus + 200].contains("!root.pointer-only"), "the focus scope is disabled for pointer-only");
+        assert!(
+            src[focus..focus + 200].contains("!root.pointer-only"),
+            "the focus scope is disabled for pointer-only"
+        );
         // Every other way a press can reach `clicked` is the keyboard scope or the pointer.
         let presses = src.matches("root.clicked()").count();
         assert_eq!(presses, 3, "clicked() has three callers (default action, key, pointer); a fourth needs a pointer-only gate and a line here");
-        assert!(src.contains("if (!root.pointer-only) { keyboard.focus(); }"), "a click does not hand a pointer-only button the focus");
+        assert!(
+            src.contains("if (!root.pointer-only) { keyboard.focus(); }"),
+            "a click does not hand a pointer-only button the focus"
+        );
     }
 
     /// Deleting `pointer-only: true` from the card must fail a test. The probe in
@@ -867,19 +914,37 @@ mod consent_buttons_are_pointer_only {
         let src = read("crates/yantrik-ui-slint/ui/components/intent_lens.slint");
         // The affirmative's words are the action's own since the sign-off of 4 October ("Delete
         // event", else "Allow once"), so it is found by the property that labels it.
-        let confirm = "label: root.data.confirm-label != \"\" ? root.data.confirm-label : \"Allow once\";";
+        let confirm =
+            "label: root.data.confirm-label != \"\" ? root.data.confirm-label : \"Allow once\";";
         // The other button's words may be a request's own ("Keep going", `approvals::Wording`); the
         // button is the same one and stays pointer-only.
-        let decline = "label: root.data.decline-label != \"\" ? root.data.decline-label : \"Decline\";";
+        let decline =
+            "label: root.data.decline-label != \"\" ? root.data.decline-label : \"Decline\";";
         for label in [decline, confirm] {
             let b = button_with(&src, label);
-            assert!(b.contains("pointer-only: true;"), "{label} lost pointer-only:\n{b}");
+            assert!(
+                b.contains("pointer-only: true;"),
+                "{label} lost pointer-only:\n{b}"
+            );
         }
-        assert_eq!(src.matches("pointer-only: true;").count(), 2, "the card's two buttons, and no third left without it");
+        assert_eq!(
+            src.matches("pointer-only: true;").count(),
+            2,
+            "the card's two buttons, and no third left without it"
+        );
         // Nothing on the card takes focus when it appears.
         let card = &src[src.find(decline).unwrap() - 600..src.find(confirm).unwrap() + 400];
-        for banned in ["forward-focus", "init =>", ".focus()", "key-pressed", "accessible-action"] {
-            assert!(!card.contains(banned), "the approval buttons must not use `{banned}`");
+        for banned in [
+            "forward-focus",
+            "init =>",
+            ".focus()",
+            "key-pressed",
+            "accessible-action",
+        ] {
+            assert!(
+                !card.contains(banned),
+                "the approval buttons must not use `{banned}`"
+            );
         }
     }
 
@@ -888,7 +953,10 @@ mod consent_buttons_are_pointer_only {
     fn a_proposals_apply_button_is_pointer_only() {
         let src = read("crates/yantrik-ui-kit/slint/agent_proposal.slint");
         let b = button_with(&src, "root.data.verb != \"\" ? root.data.verb : \"Apply\"");
-        assert!(b.contains("pointer-only: true;"), "Apply lost pointer-only:\n{b}");
+        assert!(
+            b.contains("pointer-only: true;"),
+            "Apply lost pointer-only:\n{b}"
+        );
     }
 
     /// The picker showed a teal swatch labelled Cyan and applied the soft blue.
@@ -897,32 +965,59 @@ mod consent_buttons_are_pointer_only {
         let settings = read("crates/yantrik-ui-slint/ui/settings.slint");
         let list = &settings[settings.find("for accent in [").unwrap()..];
         let list = &list[..list.find("] : AccentChoice").unwrap()];
-        assert!(!list.contains('#'), "a swatch is a token, not a hex literal:\n{list}");
-        assert!(list.contains("Soft blue") && !list.contains("Cyan"), "preset 0 is the soft blue");
+        assert!(
+            !list.contains('#'),
+            "a swatch is a token, not a hex literal:\n{list}"
+        );
+        assert!(
+            list.contains("Soft blue") && !list.contains("Cyan"),
+            "preset 0 is the soft blue"
+        );
         let theme = read("crates/yantrik-design-tokens/slint/theme.slint");
-        assert!(theme.contains("swatch-0: #74aaf5"), "swatch-0 is the default accent");
-        assert!(theme.contains("ThemeMode.dark ? swatch-0 :"), "the preset reads the same token the swatch does");
-        assert!(!theme.contains("accent-override:       #38d8cd"), "the theme-file fallback is not the retired teal accent");
-        assert!(theme.contains(":              \"Soft blue\";"), "the preset's label, and the one any index not offered gets");
+        assert!(
+            theme.contains("swatch-0: #74aaf5"),
+            "swatch-0 is the default accent"
+        );
+        assert!(
+            theme.contains("ThemeMode.dark ? swatch-0 :"),
+            "the preset reads the same token the swatch does"
+        );
+        assert!(
+            !theme.contains("accent-override:       #38d8cd"),
+            "the theme-file fallback is not the retired teal accent"
+        );
+        assert!(
+            theme.contains(":              \"Soft blue\";"),
+            "the preset's label, and the one any index not offered gets"
+        );
     }
 
     /// Mind identity stays teal while the shell accent is blue.
     #[test]
     fn a_minds_thinking_dot_and_mark_are_teal_not_the_shell_accent() {
         let agents = read("crates/yantrik-ui-slint/ui/agents.slint");
-        assert!(agents.contains("\"running_tool\" ? Theme.cyan"), "the thinking dot is the mind colour");
+        assert!(
+            agents.contains("\"running_tool\" ? Theme.cyan"),
+            "the thinking dot is the mind colour"
+        );
         // The conversation header moved to chat_chrome.slint with Chat v2 (#580), which tints
         // the mark with its own mind token rather than the shell accent.
         let chrome = read("crates/yantrik-ui-slint/ui/components/chat_chrome.slint");
         let at = chrome.find("commands: Icons.companion;").unwrap();
-        assert!(chrome[at..at + 120].contains("tint: Theme.chat-mind"), "the companion mark is the mind colour");
+        assert!(
+            chrome[at..at + 120].contains("tint: Theme.chat-mind"),
+            "the companion mark is the mind colour"
+        );
     }
 
     /// `is-flagged ? 1 : 1` made a flagged and an unflagged email look the same.
     #[test]
     fn a_flagged_email_does_not_look_unflagged() {
         let email = read("crates/yantrik-ui-slint/ui/email.slint");
-        assert!(!email.contains("is-flagged ? 1 : 1"), "both arms are the same");
+        assert!(
+            !email.contains("is-flagged ? 1 : 1"),
+            "both arms are the same"
+        );
         assert!(email.contains("variant: root.email-detail.is-flagged ? 0 : 1;"));
     }
 
@@ -931,8 +1026,15 @@ mod consent_buttons_are_pointer_only {
     fn no_one_asks_for_the_retired_button_kind() {
         let src = read("crates/yantrik-ui-kit/slint/y_button.slint");
         assert!(!src.contains("variant == 2"), "variant 2 is not a kind");
-        for rel in ["tests/ui-preview/preview.slint", "crates/yantrik-ui-slint/ui/file_browser.slint", "crates/yantrik-ui-slint/ui/email.slint"] {
-            assert!(!read(rel).contains("variant: 2;"), "{rel} still asks for variant 2");
+        for rel in [
+            "tests/ui-preview/preview.slint",
+            "crates/yantrik-ui-slint/ui/file_browser.slint",
+            "crates/yantrik-ui-slint/ui/email.slint",
+        ] {
+            assert!(
+                !read(rel).contains("variant: 2;"),
+                "{rel} still asks for variant 2"
+            );
         }
     }
 
@@ -940,7 +1042,9 @@ mod consent_buttons_are_pointer_only {
     #[test]
     fn empty_trash_is_destructive() {
         let src = read("crates/yantrik-ui-slint/ui/file_browser.slint");
-        let at = src.find("label: \"Empty Trash\"; size: 0;").expect("the toolbar button");
+        let at = src
+            .find("label: \"Empty Trash\"; size: 0;")
+            .expect("the toolbar button");
         assert!(src[at..at + 60].contains("variant: 3"));
     }
 }

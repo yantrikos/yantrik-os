@@ -118,6 +118,10 @@ Environment=HOME=/var/lib/yantrik-mind/harness/hermes
 # read out of a file copied from a person's home.
 Environment=HERMES_HOME=/var/lib/yantrik-mind/harness/hermes/.hermes
 Environment=USER=yantrik-mind LOGNAME=yantrik-mind
+# Text is UTF-8 end to end: with no locale named, Hermes read and wrote its emoji as Latin-1 (#1523).
+Environment=LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+# Hermes's tool-progress lines are not part of the answer; the adapter drops any that still come (clean.py).
+Environment=HERMES_TOOL_PROGRESS_MODE=off
 Environment=PATH=/var/lib/yantrik-mind/harness/hermes/.local/bin:/usr/local/bin:/usr/bin:/bin
 # The door: the harness socket the gateway attaches at, and where `yos` and the desktop's tools
 # (yos-mcp, which Hermes starts with this passed on in its config) find the desktop.

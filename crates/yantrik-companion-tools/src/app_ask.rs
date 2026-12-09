@@ -27,6 +27,12 @@ const APPROVAL_POLL: Duration = Duration::from_secs(1);
 /// A request to the shell is one hop to its UI thread and back.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The desk a test put in place of the session's for the thread it runs on.
+    pub(crate) static TEST_DESK: std::cell::RefCell<Option<Desk>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Where the desktop's sockets are and how long to wait for a person. The session's own in use;
 /// a test hands in a scratch directory and a shorter wait. `pub(crate)` because `window.rs`
 /// drives the shell's own window actions through the same desk and the same asking.
@@ -39,6 +45,13 @@ pub(crate) struct Desk {
 
 impl Desk {
     pub(crate) fn session() -> Desk {
+        // A test build only: the desk a test installed for this thread (`fake_shell`), so a card
+        // nobody answers does not hold it for the real two minutes. Per thread, not per process:
+        // no test can reach another's, and nothing is read from the environment.
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(desk) = TEST_DESK.with(|d| d.borrow().clone()) {
+            return desk;
+        }
         Desk { dir: None, wait: APPROVAL_WAIT, poll: APPROVAL_POLL }
     }
 
@@ -118,14 +131,33 @@ pub(crate) fn act_asking(
     expect: &str,
     purpose: &str,
 ) -> Result<serde_json::Value, String> {
+    act_asking_with(desk, app, action, args, expect, purpose, false)
+}
+
+/// [`act_asking`], and `card_first`: the card goes up before the first `app.act`, because the app's door would let
+/// the act through unasked and the shell's table asks (#1554: a listed make whose app publishes no take-back,
+/// [`crate::app_act::card_first`]). The shell may still answer that nothing needs asking (a bypass), and then the act runs.
+pub(crate) fn act_asking_with(
+    desk: &Desk,
+    app: &str,
+    action: &str,
+    args: &serde_json::Value,
+    expect: &str,
+    purpose: &str,
+    card_first: bool,
+) -> Result<serde_json::Value, String> {
     let mut call = serde_json::json!({ "action": action, "args": args });
     if !expect.is_empty() {
         call["expect_revision"] = serde_json::Value::String(expect.to_string());
     }
-    let refusal = match desk.client(&format!("app-{app}"), crate::app_ui::ACT_TIMEOUT).call("app.act", call.clone()) {
-        Ok(reply) => return Ok(reply),
-        Err(e) if !e.message.starts_with("GRANT:") => return Err(format!("{app}.{action} failed: {}", e.message)),
-        Err(e) => e.message,
+    let refusal = if card_first {
+        String::new()
+    } else {
+        match desk.client(&format!("app-{app}"), crate::app_ui::ACT_TIMEOUT).call("app.act", call.clone()) {
+            Ok(reply) => return Ok(reply),
+            Err(e) if !e.message.starts_with("GRANT:") => return Err(format!("{app}.{action} failed: {}", e.message)),
+            Err(e) => e.message,
+        }
     };
 
     // Every GRANT sentence names the grade, and the shell re-reads the published one anyway.
@@ -134,9 +166,13 @@ pub(crate) fn act_asking(
         .nth(1)
         .and_then(|rest| rest.split('`').next())
         .filter(|g| gate::grade(g).is_some())
-        .unwrap_or("sensitive");
+        .unwrap_or(if card_first { "standard" } else { "sensitive" });
     let asked = raise_card(desk, app, action, grade, args, purpose)?;
     let answer = asked.get("result").cloned().unwrap_or_default();
+    if answer["status"] == "not_needed" && card_first {
+        // The mode runs it unasked (a bypass; the shell wrote its line): nothing was refused, so nothing is retried.
+        return desk.client(&format!("app-{app}"), crate::app_ui::ACT_TIMEOUT).call("app.act", call).map_err(|e| format!("{app}.{action} failed: {}", e.message));
+    }
     if answer["status"] == "not_needed" {
         return Err(format!(
             "{app} refused {app}.{action} without a grant, but the desktop says its {} mode runs it \
@@ -309,4 +345,66 @@ pub(crate) mod tests {
         assert!(shell.lock().unwrap().is_empty(), "no card for a refusal a card cannot answer");
     }
 
+    /// A notes app whose door lets `new_note` through unasked (a `standard` make in Ask), and a shell answering
+    /// the card `answer` (or `not_needed`, as a bypass does).
+    #[cfg(unix)]
+    fn make_desk(tag: &str, shell_says: &'static str) -> (Desk, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        let dir = std::env::temp_dir().join(format!("yantrik-companion-make-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = fake(dir.join("app-notes.sock"), |_| serde_json::json!({"result": {"accepted": true, "settled": true, "result": {"made": 1}}}));
+        let shell = fake(dir.join("app-shell.sock"), move |params| match (params["action"].as_str(), shell_says) {
+            (Some("request_approval"), "not_needed") => serde_json::json!({"result": {"result": {"status": "not_needed", "mode": "bypass"}}}),
+            (Some("request_approval"), _) => serde_json::json!({"result": {"result": {"request_id": "appr-1", "status": "pending"}}}),
+            (Some("approval_status"), says) => serde_json::json!({"result": {"result": {"request_id": "appr-1", "status": says}}}),
+            _ => serde_json::json!({"error": {"code": -32602, "message": "unknown action"}}),
+        });
+        (Desk { dir: Some(dir), wait: Duration::from_millis(600), poll: Duration::from_millis(20) }, app, shell)
+    }
+
+    /// An app whose `describe` publishes no `take_backs` (an older build): the card comes first, and the act
+    /// reaches the app once, with the grant.
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_make_with_no_published_take_back_asks_before_the_app_is_called() {
+        let (desk, app, shell) = make_desk("granted", "granted");
+        let reply = act_asking_with(&desk, "notes", "new_note", &serde_json::json!({"title": "x"}), "", "Make a note", true).expect("allowed, then ran");
+        assert_eq!(reply["result"]["made"], 1);
+        let asked = shell.lock().unwrap().clone();
+        assert_eq!((asked[0]["action"].as_str(), asked[0]["args"]["grade"].as_str()), (Some("request_approval"), Some("standard")));
+        let acts = app.lock().unwrap().clone();
+        assert_eq!(acts.len(), 1, "the app was called once, after the card: {acts:?}");
+        assert_eq!(acts[0]["grant"], "appr-1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_card_for_such_a_make_runs_nothing_at_all() {
+        let (desk, app, _) = make_desk("denied", "denied");
+        let err = act_asking_with(&desk, "notes", "new_note", &serde_json::json!({"title": "x"}), "", "", true).unwrap_err();
+        assert!(err.contains("said no") && err.contains("Nothing was run"), "{err}");
+        assert!(app.lock().unwrap().is_empty(), "nothing reached the app");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn where_the_mode_asks_nothing_the_make_runs_once_with_no_grant() {
+        let (desk, app, _) = make_desk("bypass", "not_needed");
+        act_asking_with(&desk, "notes", "new_note", &serde_json::json!({"title": "x"}), "", "", true).expect("runs");
+        let acts = app.lock().unwrap().clone();
+        assert_eq!(acts.len(), 1);
+        assert!(acts[0].get("grant").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_make_the_app_backs_and_an_action_off_the_list_go_straight_to_the_app() {
+        use crate::app_act::card_first;
+        let backed = serde_json::json!({"take_backs": ["take_back_note"]});
+        assert!(!card_first("notes", "new_note", Some(&backed)));
+        assert!(card_first("notes", "new_note", Some(&serde_json::json!({"actions": []}))), "no take_backs published");
+        assert!(card_first("notes", "new_note", None), "describe unreadable fails closed");
+        assert!(card_first("notes", "new_note", Some(&serde_json::json!({"take_backs": ["take_back_event"]}))), "another app's take-back");
+        assert!(!card_first("notes", "append", None), "an action off the list is the door's");
+    }
 }

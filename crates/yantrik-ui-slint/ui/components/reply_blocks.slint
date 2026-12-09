@@ -1,0 +1,71 @@
+// What of a reply's blocks only the shell draws: a code block, with its Copy button. The rest —
+// text, list entries, headings, quotes, rules, tables — is the kit's, shared with Y's bubble
+// (crates/yantrik-ui-kit/slint/reply_blocks.slint -- edit that file, not this one).
+
+import { Theme } from "theme.slint";
+import { ChatPill } from "chat_parts.slint";
+import { ReplyActions } from "reply_actions.slint";
+export { ReplyText, ReplyItem, ReplyQuote, ReplyRule, ReplyHeading, ReplyTable } from "../../../yantrik-ui-kit/slint/reply_blocks.slint";
+
+export component ReplyCode inherits Rectangle {
+    in property <string> code;
+    in property <string> lang;
+    // 0 nothing pressed, 1 copied, 2 the copy failed; shown for a moment, then back to "Copy".
+    property <int> state: 0;
+    property <int> press-id: 0;
+    property <int> answered: ReplyActions.done-id;
+    changed answered => {
+        if (root.press-id > 0 && root.answered == root.press-id) {
+            root.state = ReplyActions.done-ok ? 1 : 2;
+        }
+    }
+
+    background: Theme.chat-bar;
+    border-radius: Theme.r-md;
+    border-width: 1px;
+    border-color: Theme.chat-border;
+    height: column.preferred-height;
+
+    Timer {
+        interval: 1500ms;
+        running: root.state != 0;
+        triggered => { root.state = 0; }
+    }
+
+    column := VerticalLayout {
+        padding: 8px;
+        spacing: 4px;
+        HorizontalLayout {
+            Text {
+                text: root.lang;
+                color: Theme.chat-text-2;
+                font-size: Theme.fs-caption;
+                vertical-alignment: center;
+            }
+            Rectangle { }
+            ChatPill {
+                label: root.state == 1 ? "Copied" : root.state == 2 ? "Couldn't copy" : "Copy";
+                clicked => {
+                    root.state = 0;
+                    root.press-id = ReplyActions.next-id;
+                    ReplyActions.next-id += 1;
+                    ReplyActions.copy-text(root.code, root.press-id);
+                }
+            }
+        }
+        // Long lines scroll sideways: a line of code is not reflowed.
+        Flickable {
+            height: body.preferred-height;
+            viewport-width: max(body.preferred-width, self.width);
+            viewport-height: body.preferred-height;
+            body := Text {
+                x: 0px;
+                text: root.code;
+                color: Theme.chat-text;
+                font-family: Theme.font-mono;
+                font-size: Theme.fs-mono;
+                wrap: no-wrap;
+            }
+        }
+    }
+}

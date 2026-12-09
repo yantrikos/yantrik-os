@@ -8,7 +8,7 @@
 
 use serde_json::json;
 use yantrik_app::Refused;
-use yantrik_ipc_contracts::calendar::MAX_REMINDER_MINUTES;
+use yantrik_ipc_contracts::calendar::{CalendarEvent, MAX_REMINDER_MINUTES};
 
 use super::{read_back, show_date, Fx};
 use crate::answers;
@@ -49,6 +49,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 duration_min: ask.duration_min,
                 all_day: ask.all_day,
                 reminder_minutes: ask.reminder_minutes,
+                end_date: ask.end_date.clone(),
+                end_time: ask.end_time.clone(),
+                location: ask.location.clone(),
+                attendees: ask.attendees.clone(),
             };
             match plan(m, &draft, creator) {
                 // A failure is put on screen as well as returned: when a mind tries to put
@@ -100,6 +104,10 @@ fn save_form(m: &mut Model, fx: &mut Fx, title: String, date: String, time: Stri
         duration_min: None,
         all_day: false,
         reminder_minutes: None,
+        end_date: None,
+        end_time: None,
+        location: None,
+        attendees: Vec::new(),
     };
     match plan(m, &draft, None) {
         // The form stays open holding what was typed. Closing it on a failed save threw the
@@ -126,6 +134,10 @@ struct Draft<'a> {
     duration_min: Option<i32>,
     all_day: bool,
     reminder_minutes: Option<u32>,
+    end_date: Option<String>,
+    end_time: Option<String>,
+    location: Option<String>,
+    attendees: Vec<String>,
 }
 
 /// The checks before anything is stored, and the two timestamps an event gets.
@@ -136,7 +148,9 @@ struct Draft<'a> {
 /// so it can be tested -- it is where 23:30 plus an hour used to become "24:30", which is not a
 /// time.
 fn plan(m: &Model, draft: &Draft<'_>, creator: Option<String>) -> Result<NewEvent, String> {
-    let Draft { title, date, time, notes, duration_min, all_day, reminder_minutes } = *draft;
+    let Draft { title, date, time, notes, duration_min, all_day, reminder_minutes, end_date, end_time, location, attendees } = draft;
+    let (duration_min, all_day, reminder_minutes) = (*duration_min, *all_day, *reminder_minutes);
+    let (title, date, time, notes) = (*title, *date, *time, *notes);
     let title = title.trim();
     if title.is_empty() {
         return Err("an event needs a title".into());
@@ -150,7 +164,17 @@ fn plan(m: &Model, draft: &Draft<'_>, creator: Option<String>) -> Result<NewEven
     }
     let (start, end) = if all_day {
         // A whole day has no clock, so the time is not consulted and not silently applied.
-        views::all_day_bounds(date).ok_or_else(|| format!("`{date}` is not a date"))?
+        let (start, mut end) = views::all_day_bounds(date).ok_or_else(|| format!("`{date}` is not a date"))?;
+        if let Some(last) = end_date {
+            end = views::all_day_bounds(last).ok_or_else(|| format!("`{last}` is not a date"))?.1;
+        }
+        (start, end)
+    } else if end_date.is_some() || end_time.is_some() {
+        // The end as the caller gave it, whole: nothing is cut to the first day.
+        let (start, _) = views::start_and_end(date, time, 0).ok_or_else(|| format!("`{date} {time}` is not a date and a time"))?;
+        let (last, clock) = (end_date.as_deref().unwrap_or(date), end_time.as_deref().unwrap_or(time));
+        let (end, _) = views::start_and_end(last, clock, 0).ok_or_else(|| format!("`{last} {clock}` is not a date and a time"))?;
+        (start, end)
     } else {
         let duration = duration_min.unwrap_or(m.form.duration_min);
         if duration < 0 {
@@ -159,6 +183,9 @@ fn plan(m: &Model, draft: &Draft<'_>, creator: Option<String>) -> Result<NewEven
         views::start_and_end(date, time, duration)
             .ok_or_else(|| format!("`{date} {time}` is not a date and a time"))?
     };
+    if end < start {
+        return Err(format!("it ends ({end}) before it starts ({start}); `end_date` and `end_time` must not be earlier than `date` and `time`"));
+    }
     Ok(NewEvent {
         title: title.to_string(),
         start,
@@ -166,6 +193,8 @@ fn plan(m: &Model, draft: &Draft<'_>, creator: Option<String>) -> Result<NewEven
         notes: notes.to_string(),
         all_day,
         reminder_minutes,
+        location: location.clone(),
+        attendees: attendees.clone(),
         creator,
     })
 }
@@ -179,7 +208,7 @@ fn create(m: &mut Model, fx: &mut Fx, door: Door, new: NewEvent, date: &str, tim
     m.writes += 1;
     fx.spawn_or(Command::WorkFailed(Work::Save(door)), move |_| {
         let result = work::create(api.as_ref(), &new);
-        Command::Saved(Box::new(Saved { door, title: new.title, date, time, all_day: new.all_day, result, form }))
+        Command::Saved(Box::new(Saved { door, title: new.title, date, time, all_day: new.all_day, creator: new.creator, result, form }))
     });
 }
 
@@ -189,7 +218,7 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
     if saved.door == Door::Form {
         m.form.saving = false;
     }
-    let (id, reminder) = match saved.result {
+    let stored = match saved.result {
         Ok(stored) => stored,
         Err(e) => {
             m.notice.say(format!("Could not save “{}”: {e}", saved.title));
@@ -216,13 +245,22 @@ fn landed(m: &mut Model, fx: &mut Fx, saved: Saved) {
             m.form.duration_min = DEFAULT_EVENT_MINUTES;
             show_date(m, &saved.date);
             let on = if saved.all_day { saved.date.clone() } else { format!("{} {}", saved.date, saved.time) };
-            let mut answer = json!({ "added": saved.title, "on": on, "id": id, "all_day": saved.all_day });
+            let CalendarEvent { id, reminder_minutes: reminder, description: notes, .. } = stored;
+            // The notes as the store kept them, so a caller can see what it wrote (#1568).
+            let mut answer = json!({ "added": saved.title, "on": on, "id": id, "all_day": saved.all_day, "notes": notes });
             if !saved.all_day {
                 // The lead the store recorded — what the caller asked for, or the default when it
                 // did not say. Not reported for an all-day event, which is never announced: a
                 // number there would describe a reminder that will not happen.
                 answer["reminder_minutes"] = json!(reminder);
             }
+            // What it made, and the one press that takes it off again: the receipt's (#1545).
+            answer["object"] = json!({ "kind": "event", "id": id, "label": saved.title });
+            // Who made it, as the store recorded it: the receipt names that helper (#1557).
+            if let Some(creator) = &saved.creator {
+                answer["made_by"] = json!(creator);
+            }
+            answer["take_back"] = json!({ "action": "take_back_event", "args": { "id": id, "key": crate::take_back_key::mint(&id) } });
             answers::settle(m, fx, answer);
         }
     }

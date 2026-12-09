@@ -12,7 +12,7 @@ use super::*;
 /// Images, Editor and Media were here until #253 made each of them a window of its own.
 const FRAMED: &[(i32, &str)] = &[
     (4, "Interaction history"), (5, "Personality"), (6, "Memory"), (7, "Settings"), (8, "Files"),
-    (9, "Notifications"), (10, "System"), (16, "About"), (21, "Packages"), (27, "Devices"), (28, "Permissions"), (33, "Problems"),
+    (9, "Notifications"), (10, "System"), (16, "About"), (21, "Software"), (27, "Devices"), (28, "Permissions"), (33, "Problems"),
     (34, "Agents"), (35, "Recipes"),
 ];
 

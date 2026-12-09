@@ -34,6 +34,10 @@ pub fn table(table: &mut Intents<Calendar>) {
                 // The contract carries `is_all_day` and nothing on this surface could set it, so
                 // a whole-day event asked for here was stored as a one-hour appointment at
                 // whatever time happened to be passed.
+                .arg(Param::text("end_date").describe("YYYY-MM-DD, the last day when it runs past its first; for an all-day event, the last day it covers").optional())
+                .arg(Param::text("end_time").describe("HH:MM, 24-hour, when a timed event ends; on `date` unless `end_date` says another day. Not with `duration_min`").optional())
+                .arg(Param::text("location").describe("Where it is").optional())
+                .arg(Param::text("attendees").describe("Email addresses of the people invited, separated by commas").optional())
                 .arg(Param::flag("all_day")
                     .describe("A whole day rather than a time; `time` and `duration_min` are \
                                not used with it")
@@ -104,6 +108,24 @@ pub fn table(table: &mut Intents<Calendar>) {
                 .describe("YYYY-MM-DD, given with `title`")
                 .optional()),
             |a| delete(a.raw(), true),
+        )
+        .reply(answer),
+    ));
+    table.add(explicit(
+        Intent::new(
+            // The shell's alone (`shell_only`): the take-back a receipt names for an `add_event`
+            // (#1545). Not published, refused by `app.act` to every caller, run only by `app.press`,
+            // which only the shell sends from a person's press. It takes off the one event it is
+            // given and only one a helper made (the store has a creator on record): an event a
+            // person made in the window has none, and is refused.
+            Action::new("take_back_event", "Take off the calendar one event a helper made, by its id")
+                .shell_only()
+                .arg(Param::text("id").describe("The id the store gave the event, as the receipt kept it"))
+                .arg(Param::text("key").describe("The key `add_event` answered with, which only this app can make")),
+            |a| {
+                let text = |k: &str| a.raw()[k].as_str().unwrap_or_default().trim().to_string();
+                Ok(Command::TakeBack { id: text("id"), key: text("key") })
+            },
         )
         .reply(answer),
     ));

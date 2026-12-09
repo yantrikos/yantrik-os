@@ -287,7 +287,7 @@ pub(crate) const LOCKED_REFUSAL: &str = "LOCKED: the desktop is waiting for the 
 /// anything not named here is refused, which means an action added tomorrow is refused by
 /// default and its author has to come here — past a reader — to change that.
 ///
-/// It names one action. Neither locked screen needs anything from this surface: both are driven
+/// It names three actions (`record_gate_decision`: see `control_gate_audit`; `record_made`: see `control_receipts`, an app telling the shell what a helper made, which goes on while the person is away). Neither locked screen needs anything from this surface: both are driven
 /// by Slint callbacks (`wire/login.rs` and `on_try_unlock` in `wire/callbacks.rs`), and
 /// `describe` is not an action. `lock` is refused too — at the login screen it would trade the
 /// password gate for the weaker PIN one.
@@ -296,7 +296,7 @@ pub(crate) const LOCKED_REFUSAL: &str = "LOCKED: the desktop is waiting for the 
 /// desktop and is answered to the person's memory server alone (#447). The lock guards the seat,
 /// not the person's memory; refusing it would take every mind's memory away whenever the screen
 /// locked, a scheduled job's included, and give the person at the seat nothing.
-pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &["memory_validate"];
+pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &["memory_validate", "record_gate_decision", "record_made"];
 
 pub(crate) fn allowed_while_locked(action: &str) -> bool {
     ALLOWED_WHILE_LOCKED.contains(&action)
@@ -479,13 +479,15 @@ pub fn publish(
     crate::private_mode::enforce(private, &ctx.bridge);
     crate::private_mode::watch();
 
-    // The catalogue, not a copy of it. The control surface answers from the same live list
-    // the launcher shows, so an app installed a moment ago is launchable by name without
-    // restarting the shell — which is what `accepted: true` ought to mean.
+    // The catalogue, not a copy: an app installed a moment ago is launchable by name, no restart.
     let installed = ctx.installed_apps.clone();
     let refresh_catalogue = ctx.installed_apps.clone();
     // `start_app`: an app of the framework started on demand with no window, for an agent.
     let (start_app, start_app_handler) = crate::wire::app_service::action(ctx.installed_apps.clone());
+    let (add_provider, add_provider_handler) = crate::control_add_provider::add_provider(ui.as_weak(), ctx.bridge.clone());
+    // `revert_provider` and `set_harness_llm`: a harness's settings put back, and its model chosen.
+    let (revert_provider, revert_provider_handler) = crate::control_harness_model::revert_provider();
+    let (choose_model, choose_model_handler) = crate::control_harness_model::choose_model();
     let describe = {
         let weak = ui.as_weak();
         move || {
@@ -519,15 +521,9 @@ pub fn publish(
             // Held as a list, not just as the published array: the summary below asks it which
             // apps are standing open, because a window answers for its service's name.
             let windows = crate::windows::shell_windows();
-            let open: Vec<serde_json::Value> = windows
-                .iter()
-                .map(|w| {
-                    serde_json::json!({
-                        "title": w.title,
-                        "app": w.app_id,
-                    })
-                })
-                .collect();
+            // A foreign app's title can name a protected file; a mind gets its app's name instead.
+            let mind = crate::control_files_mind::a_mind_is_calling();
+            let open: Vec<serde_json::Value> = windows.iter().map(|w| crate::control_window_titles::row(w, mind)).collect();
 
             let service_model = ui.get_services();
             let services: Vec<serde_json::Value> = {
@@ -646,10 +642,7 @@ pub fn publish(
             // Files in /etc or ~/.ssh, and the listing, the recent row and even the folder's
             // name are what the file tools would never give it (#443). The places, the view and
             // whether something is loading say nothing about the folder, and stay.
-            let files = match (screen == 8).then(|| crate::control_files_mind::hidden_here(&ui.get_file_browser_path())).flatten() {
-                Some(hidden) => crate::control_files_mind::hide_folder(files, hidden),
-                None => files,
-            };
+            let files = if screen == 8 { crate::control_files_mind::for_caller(files, &ui.get_file_browser_path()) } else { files };
 
             // The wizard, when the wizard is up. This is the screen an agent is most likely to
             // meet first and, until it published anything, the only one it could not read.
@@ -779,7 +772,7 @@ pub fn publish(
                 // times what it was and got three answers, one of them months old; an agent
                 // writing that report should be able to read the version off the same describe
                 // it reads everything else off, rather than knowing which file to trust.
-                .with("version", yantrik_version::version())
+                .with("version", yantrik_version::version()).with("proofs", crate::control_prove::for_describe())
                 .with("windows", serde_json::Value::Array(open))
                 // The grounded dock as drawn: its buttons in order (app, running, windows,
                 // focused), which page of them is showing, and whether a mind is waiting on the
@@ -790,12 +783,14 @@ pub fn publish(
                 // itself (or one of its screens), false for an app window, null when the
                 // compositor could not say; `in_front` is that app window's title from `windows`.
                 .with("desktop_in_front", crate::windows::shell_in_front())
-                .with("in_front", crate::windows::in_front())
+                .with("in_front", crate::control_window_titles::in_front(crate::windows::in_front(), &windows, mind))
                 .with("failed_launches", serde_json::Value::Array(failed))
                 // Where the apps a mind opens are drawn (#239): whether minds open them in Mind
                 // View, whether it is up and on which display, what is in it, and why not if it
                 // could not start. Those apps are not in `windows` — they are not on this desktop.
                 .with("mind_view", crate::mind_view::for_describe())
+                // The gateway's one now (#1407): whose turns are open, and what is paused for them.
+                .with("turns", crate::turn_now::for_describe())
                 // What is waiting on a person right now. Published so a second mind, or a
                 // test, can tell "the machine is waiting for someone to press a button" from
                 // "the machine is hung" — the two look identical from outside otherwise.
@@ -805,8 +800,7 @@ pub fn publish(
                     let q = crate::wire::agents::questions_for_describe();
                     if agent_reading { without_fields(q, &["prompt", "options"]) } else { q }
                 })
-                // What went wrong on this machine, newest first: the local records a person
-                // or a mind can choose to send with `report_problem`. Reading them sends nothing.
+                // What went wrong on this machine, newest first: records a person or a mind may send with `report_problem`; reading them sends nothing.
                 .with("problems", crate::wire::problem_report::for_describe())
                 // Every agent, one conversation with one mind: its state, what it has run and
                 // what it is waiting on, with the counts the Agents screen's tabs show.
@@ -824,6 +818,7 @@ pub fn publish(
                 // Every recipe the companion holds that is not a never-run built-in: its status,
                 // the step it is on and what it waits for. `answer_recipe` and its siblings act.
                 .with("recipes", crate::recipes::for_describe())
+                .with("agenda", crate::agenda_tick::for_describe_to(agent_reading)) // what is on this week, ranked (#1416)
                 // The owner's standing policy for callers on the socket, so a bridge can read
                 // it instead of provoking a `CEILING:` refusal to find out. An approval cannot
                 // exceed this, and a question the machine will refuse to answer should never
@@ -840,10 +835,11 @@ pub fn publish(
                 // And what it has already done unasked. A mode that stops the asking has to
                 // replace the cards with something, or `auto` is only a quieter way of not
                 // knowing. See `mind_mode`'s audit section.
-                .with("mind_audit_recent", {
-                    let audit = crate::control_approvals::mind_audit_for_describe();
-                    if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit }
-                })
+                .with("mind_audit_recent", { let audit = crate::control_approvals::mind_audit_for_describe(); if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit } })
+                // What Y did today, each with its object and take-back, and what left this machine (#1545).
+                .with("receipts_today", crate::control_receipts::receipts_today(agent_reading)).with("left_today", crate::control_receipts::left_today(agent_reading))
+                // Whether the reveal (hold Y) is on, how many of Y's things the apps were told about, and how many answered.
+                .with("reveal", crate::reveal::describe())
                 // The mind panel at the right edge: where it is, whether it is open, the choice
                 // each place keeps, and how much it is showing. `set_mind_panel` changes it.
                 .with("mind_panel", crate::mind_panel::for_describe(&ui))
@@ -1015,6 +1011,9 @@ pub fn publish(
                 // What the For you inbox holds — how many cards, how many unread, the newest five
                 // ids and titles — so an agent test can read what the person sees there.
                 .with("inbox", crate::wire::for_you::describe())
+                // The meeting brief cards: per card its title, its start and how many lines each
+                // section has, never what the lines say.
+                .with("meeting_briefs", crate::wire::meeting_brief::describe())
                 // The ask bar, so "is the Lens up, and what is in it" is a read rather than a
                 // screenshot. `open_lens` and `close_lens` answer from these same properties.
                 .with(
@@ -1305,6 +1304,7 @@ pub fn publish(
             },
         )
         .action(start_app, start_app_handler)
+        .action(add_provider, add_provider_handler)
         .action(
             // The launcher rescans when it opens; this is the same thing without a person
             // having to open it. An agent that installs a package and then wants to run it
@@ -1696,22 +1696,8 @@ pub fn publish(
                 Ok(serde_json::json!({ "assigned": harness, "provider": provider, "did": card }))
             },
         )
-        .action(
-            // Sensitive for the same reason: it rewrites a harness's settings file (back to the
-            // person's own) and restarts it.
-            Action::new(
-                "revert_provider",
-                "Put back a harness's own settings, undoing assign_provider",
-            )
-            .risk("sensitive")
-            .explain(|args| crate::wire::harness_provider::explain_revert(args["harness"].as_str().unwrap_or_default().trim()))
-            .arg(Param::text("harness").describe("Harness id with can_revert_provider")),
-            move |args| {
-                let harness = args["harness"].as_str().unwrap_or_default().trim().to_string();
-                let note = crate::wire::harness_provider::revert(&harness)?;
-                Ok(serde_json::json!({ "reverted": harness, "note": note }))
-            },
-        )
+        .action(revert_provider, revert_provider_handler)
+        .action(choose_model, choose_model_handler)
         .action(
             // Standard: it opens a window and nothing else. The harness's own setup runs in a
             // terminal the person types into, and nothing changes on this machine unless they
@@ -2191,15 +2177,15 @@ pub fn publish(
             },
         )
         .action(
-            // The mind panel's chevron, for a caller. `safe`: it changes how much of one panel is
-            // drawn and remembers that in the panel's own file; nothing is sent, run or granted.
+            // The mind panel's chevron, for a caller. `standard`: it changes how much of one panel is
+            // drawn and writes that to the panel's own file; nothing is sent, run or granted.
             // Settles on return: the file is written first and the screen after, so an error
             // means the panel is as the caller found it.
             Action::new(
                 "set_mind_panel",
                 "Pin the mind panel at the right edge, fold it to its strip, or hide it (the default: it takes no room). Kept across restarts, one choice for the desktop and one for everywhere else",
             )
-            .risk("safe")
+            .risk("standard")
             .arg(Param::text("shape").describe("`pinned`, `strip` or `hidden`").optional())
             .arg(Param::flag("expanded").describe("Older form: true is `pinned`, false is `strip`").optional())
             .arg(
@@ -2261,8 +2247,8 @@ pub fn publish(
     let surface = crate::control_start_free::actions(crate::control_installer::actions(surface, ui));
     let surface = crate::control_update::actions(surface, ui);
     let surface = crate::control_files::actions(surface, ui);
-    // Reading a display's text from its pixels, for windows that publish nothing else (#257).
-    let surface = crate::control_screen::actions(surface);
+    // Reading a display's text from its pixels (#257), and the companion proving itself (#1291).
+    let surface = crate::control_prove::actions(crate::control_screen::actions(surface));
     // Pictures and recordings: the person's capture keys, and what a mind may take, graded as
     // reading the screen is. See `control_capture`.
     let surface = crate::control_capture::actions(surface, ui);
@@ -2274,19 +2260,17 @@ pub fn publish(
     let surface = crate::control_overlays::actions(surface, ui);
     // The media keys' actions: set_volume, set_mute, set_brightness, set_mic_mute, mute_mic, show_caps_lock.
     let surface = crate::control_levels_actions::actions(surface, ui);
-    // The desktop's theme: set_theme. See `control_theme`.
-    let surface = crate::control_theme::actions(surface, ui);
-    // The desktop's icons: desktop_place and desktop_archive, both sensitive. See `control_bench`.
-    let surface = crate::control_bench::actions(surface, ui);
+    // "Prepare for me", the theme, the desktop's icons and power: see `control_desk`.
+    let surface = crate::control_desk::actions(surface, ui);
     // The network mark's popover as data: set_wifi, disconnect_network, connect_wifi. See
     // `control_network`, which also says why no action there takes a password.
     let surface = crate::control_network::actions(surface, ui);
     // The "Wi-Fi disconnected" notification's two buttons: reconnect_wifi, choose_wifi_network.
     let surface = crate::control_wifi_reconnect::actions(surface, ui);
-    // Suspend, hibernate, log out, restart and shut down: the power popover's acts, graded.
-    let surface = crate::control_power::actions(surface, ui);
-    // Two questions that do nothing themselves: `send_mail` ("may this mail go out?") and `allow_location_lookup` (#1171).
-    let surface = crate::control_research::actions(crate::control_location::actions(crate::control_mail::actions(surface)));
+    // Hold Y's reveal: `reveal {on}`, the person's only.
+    let surface = crate::control_reveal::actions(surface);
+    // Questions that do nothing themselves: `send_mail`, the four companion questions (#1311) and `allow_location_lookup` (#1171).
+    let surface = crate::control_receipts::actions(crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface)))), ui)));
     // The window overview (Super+Tab): open_switcher, switcher_move, switcher_commit, switcher_cancel.
     let surface = crate::control_switcher::actions(surface, ui);
     // An agent's commands, each in a terminal of its own in its pane — agent_run, agent_job,
@@ -2294,7 +2278,7 @@ pub fn publish(
     // `control_agent_terminal` and design/agents-workspace-2026-09-23.md, decision 3.
     let surface = crate::control_agent_terminal::actions(surface);
     // A Mind's sealed workshop: workshop_grant, workshop_revoke, workshop_list, agent_run_sealed (#1120).
-    let surface = crate::control_workshop::actions(surface);
+    let surface = crate::control_workshop::actions(crate::control_gate_audit::actions(surface));
     // Whether a pid is the person's or a mind's, for the browser service's choice of browser.
     let surface = crate::caller_class::actions(surface);
     // A recipe's question answered, and a recipe paused, resumed or cancelled — answer_recipe,
@@ -2310,6 +2294,8 @@ pub fn publish(
     // The chat in one read, for a client that is not the Lens: the Yantrik terminal. See
     // `control_chat`.
     let surface = crate::control_chat::actions(surface, ui);
+    // Y Anywhere (#1459): ask_about_window and its read, answered to the installed yantrik-y only. See `control_ask_window`.
+    let surface = crate::control_ask_window::actions(surface, ctx.bridge.handle());
     // Which of the person's conversations a bridge is in (taint_scope, taint_mark; read and add
     // only: the person's + begins a scope, see `control_taint_scope`), and, beside them, the
     // untainted read of the approvals-off test flag (`control_approvals_test_state`).
@@ -3410,7 +3396,7 @@ pub(crate) mod locked_state_tests {
             }
         }
         // What the allow-list names, and nothing else: an addition is a decision for a reader.
-        assert_eq!(super::ALLOWED_WHILE_LOCKED, &["memory_validate"]);
+        assert_eq!(super::ALLOWED_WHILE_LOCKED, &["memory_validate", "record_gate_decision", "record_made"]);
         for screen in LOCKED_SCREENS {
             assert_eq!(locked_refusal(*screen, "memory_validate"), None, "the memory server is answered");
         }
@@ -3656,7 +3642,7 @@ mod lasting_settings_grade_tests {
 
     /// And the walk's keeps are keeps: the shell's show, read and window verbs do not write
     /// settings, and `set_mind_panel` — which remembers how much of one panel is drawn, in
-    /// the panel's own file — stays `safe` beside them. If one of these ever does start
+    /// the panel's own file — is `standard`, not sensitive. If one of these ever does start
     /// writing to the settings file, this is the test that asks what its grade became.
     #[test]
     fn showing_and_reading_stay_below_the_line() {
@@ -3752,18 +3738,7 @@ mod steps_describe_tests {
 }
 
 #[cfg(test)]
-mod status_gate_tests {
-    /// The mind's status line is the person's chat in miniature: `describe shell` withholds it
-    /// from an agent caller exactly as it withholds the conversation (#587 review).
-    #[test]
-    fn the_conversation_status_is_withheld_from_an_agent_caller() {
-        let src = include_str!("control.rs");
-        let at = src.find(".with(\n                    \"conversation_status\"").expect("conversation_status field");
-        let field = &src[at..at + 260];
-        assert!(field.contains("if agent_reading { String::new() }"), "{field}");
-        assert!(field.contains("status_for_describe"), "{field}");
-    }
-}
+mod status_gate_tests;
 
 #[cfg(test)]
 mod auto_lock_action_tests {

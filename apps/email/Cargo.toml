@@ -24,6 +24,7 @@ slint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+sha2 = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]

@@ -262,7 +262,7 @@ weather.hourly: "逐时预报"
 weather.daily: "每日预报"
 
 # ── Package Manager ──
-packages.title: "软件包"
+packages.title: "软件"
 packages.all: "全部"
 packages.installed: "已安装"
 packages.upgradable: "可升级"

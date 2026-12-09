@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::mpsc::{channel, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 
 /// Status of a managed service.
@@ -32,10 +33,40 @@ pub struct ServiceManager {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// A command for the spawner thread, with where to send back what `spawn` returned.
+type SpawnRequest = (Command, SyncSender<std::io::Result<Child>>);
+
 struct Inner {
     services: HashMap<String, ServiceEntry>,
     processes: HashMap<String, Child>,
     services_dir: PathBuf,
+    /// The one thread every service is forked from (see [`spawner`]).
+    spawner: Sender<SpawnRequest>,
+}
+
+/// The thread that forks every service, which lives as long as the manager.
+///
+/// A child's parent-death signal fires when the *thread* that forked it ends. `start` is called
+/// from threads that do end: tokio's blocking pool (`app.act start_service`, idle threads exit
+/// after ten seconds) and a thread per call (`set_local_starter`, `ensure`). A service started
+/// from either was sent SIGTERM when that thread went. Forking from here keeps the signal's
+/// meaning: the services end when the shell does. The thread never takes the `Inner` lock, so
+/// `start` can wait for it while holding the lock, and it ends when `Inner` drops its sender.
+fn spawner() -> Sender<SpawnRequest> {
+    let (tx, rx) = channel::<SpawnRequest>();
+    std::thread::Builder::new()
+        .name("yos-service-spawner".into())
+        .spawn(move || {
+            for (mut command, reply) in rx {
+                // A service that cannot be started must not take the thread, and every later
+                // start, down with it.
+                let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| command.spawn()))
+                    .unwrap_or_else(|_| Err(std::io::Error::other("the spawner panicked")));
+                let _ = reply.send(spawned);
+            }
+        })
+        .expect("the service spawner thread must start");
+    tx
 }
 
 impl ServiceManager {
@@ -47,6 +78,7 @@ impl ServiceManager {
                 services: HashMap::new(),
                 processes: HashMap::new(),
                 services_dir,
+                spawner: spawner(),
             })),
         }
     }
@@ -116,9 +148,15 @@ impl ServiceManager {
         tracing::info!(service = id, binary = %binary.display(), "Starting service");
 
         let mut command = Command::new(&binary);
-        tie_lifetime_to_ours(&mut command);
+        // A crash, an OOM kill or a `pkill` of the shell leaves no one to stop a service.
+        yantrik_ipc_contracts::child_lifetime::die_with_parent(&mut command);
 
-        match command.spawn() {
+        let (reply, spawned) = std::sync::mpsc::sync_channel(1);
+        let spawned = match inner.spawner.send((command, reply)) {
+            Ok(()) => spawned.recv().unwrap_or_else(|_| Err(std::io::Error::other("the spawner is gone"))),
+            Err(_) => Err(std::io::Error::other("the spawner is gone")),
+        };
+        match spawned {
             Ok(child) => {
                 inner.services.get_mut(id).unwrap().status = ServiceStatus::Running;
                 inner.processes.insert(id.to_string(), child);
@@ -281,48 +319,6 @@ impl Drop for Inner {
     }
 }
 
-/// Make the kernel kill this child if the shell dies.
-///
-/// `stop_all` handles a clean shutdown, and a clean shutdown is not the case that matters. A
-/// crash, an OOM kill, a `pkill` — any of those leave the services running with no parent, and
-/// nothing ever collects them. Measuring memory on this machine turned up forty-six orphaned
-/// `network-service` processes, the oldest forty-one hours old, one per shell start over two days
-/// of testing. They were reparented to init and would have stayed until reboot.
-///
-/// `PR_SET_PDEATHSIG` asks the kernel to send a signal to this process when its *parent thread*
-/// exits, which closes that hole without any bookkeeping on our side.
-///
-/// Two things worth knowing about it. It is inherited across `fork` but cleared on `execve` of a
-/// setuid binary, which none of these are. And it fires on the death of the parent *thread*, not
-/// the parent process — so it is set in `pre_exec`, after the fork, when the child is still
-/// attached to the thread that spawned it.
-#[cfg(unix)]
-fn tie_lifetime_to_ours(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-
-    // SAFETY: `pre_exec` runs in the forked child between fork and exec, where only
-    // async-signal-safe calls are allowed. `prctl` with these arguments is one: it sets a flag on
-    // the calling process and allocates nothing.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            // The race this closes: if the parent died between the fork and the prctl above, the
-            // signal has already been sent and will never come again. Checking afterwards is the
-            // only way to notice, and exiting is the right answer — the shell we were started for
-            // is gone.
-            if libc::getppid() == 1 {
-                std::process::exit(0);
-            }
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(unix))]
-fn tie_lifetime_to_ours(_command: &mut Command) {}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -403,6 +399,25 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         drop(mgr);
+    }
+
+    #[test]
+    fn a_service_started_from_a_thread_that_ends_keeps_running() {
+        let _turn = taking_turns();
+        // `start` is called from tokio's blocking pool and from a thread per call. The kernel
+        // signals a child when the thread that forked it ends, so a service forked there died
+        // with that thread (#1540).
+        let (dir, pidfile) = fixture("short-thread");
+        let mgr = ServiceManager::new(dir.clone());
+        mgr.register("svc", "svc", false);
+        let starter = mgr.clone();
+        std::thread::spawn(move || starter.start("svc").unwrap()).join().unwrap();
+        let pid = pid_from(&pidfile);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(alive(pid), "the service ended with the thread that started it");
+        assert_eq!(mgr.status("svc"), Some(ServiceStatus::Running));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

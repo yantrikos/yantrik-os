@@ -24,6 +24,7 @@ mod apps_button_tests;
 mod launcher_tests;
 mod lens_tests;
 mod chat_tests;
+mod reply_markdown_tests;
 mod approval_tests;
 mod approval_fit_tests;
 mod approval_pane_tests;
@@ -46,6 +47,8 @@ mod weather_tests;
 mod mind_desk_tests;
 mod minds_tests;
 mod for_you_tests;
+mod meeting_brief_tests;
+mod email_setup_tests;
 mod jump_tests;
 mod handoff_card_tests;
 mod picker_tests;
@@ -63,6 +66,7 @@ mod label_tests;
 mod memory_busy_tests;
 mod review_stills;
 mod icon_stills;
+mod ink_reference_tests;
 use slint::{
     platform::{
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -87,6 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let height: u32 = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(800);
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone())))?;
+    if args.get(4).is_some_and(|a| a == "ink-reference") { return ink_reference_tests::run(&window, output, width, height); }
     if let Some(i) = args.iter().position(|a| a == "review-still") {
         return review_stills::run(&window, output, args.get(i + 1).map(String::as_str).unwrap_or(""));
     }
@@ -102,6 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "verify-mind-panel") { return mind_panel_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-minds") { return minds_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-for-you") { return for_you_tests::run(&window, output, width, height); }
+    if args.iter().any(|a| a == "verify-meeting-brief") { return meeting_brief_tests::run(&window, output); }
+    if args.iter().any(|a| a == "verify-email-setup") { return email_setup_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-jump-to-present") { return jump_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-handoff-card") { return handoff_card_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-picker") { return picker_tests::run(&window, output); }
@@ -141,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "verify-network") { return network_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-lens-answers") { return lens_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-chat") { return chat_tests::run(&window, output); }
+    if args.iter().any(|a| a == "verify-reply-markdown") { return reply_markdown_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-approval-card") { return approval_tests::run(&window, output); }
     if args.iter().any(|a| a == "verify-approval-pointer-only") { return approval_tests::run_pointer_only(&window, output); }
     if args.iter().any(|a| a == "verify-approval-fit") { return approval_fit_tests::run(&window, output, width, height); }

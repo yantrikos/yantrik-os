@@ -11,6 +11,27 @@ through a typed interface instead of guessing at screenshots. A permission gate 
 without asking, and a Mind's risky actions put an approval card in front of you. (The built-in
 companion is the exception today: see [Status and known limits](#status-and-known-limits).)
 
+## The problem it solves
+
+Today an AI assistant is a guest on your computer. It forgets you when the session ends. It reads
+your screen as pixels and guesses where to click. It either asks before every command or never
+asks at all. And what it learns about you lives in someone else's cloud.
+
+Yantrik OS makes the AI a resident instead:
+
+- **It remembers you.** Memory is part of the OS ([YantrikDB](https://github.com/yantrikos/yantrikdb)),
+  stored on your machine and kept across sessions and models. Sharing it with every helper you
+  attach is planned ([#677](https://github.com/yantrikos/yantrik-os/issues/677)).
+- **It works the computer through real interfaces.** Apps say what they hold and what they can do,
+  so a helper presses the same named actions you do, and the OS can tell which helper asked.
+- **It asks in words you can read.** A card names who is asking, what will happen and to what. You
+  allow it once, or allow that one action for the rest of the session (never for anything
+  dangerous or that cannot be undone).
+- **It is yours.** The OS sends no telemetry. Your questions go to a cloud model only if you point a
+  helper at one, and the Minds panel and the Lens name the model that is answering. The few calls
+  the OS makes on its own (updates, clock, weather) are listed under
+  [Status and known limits](#status-and-known-limits).
+
 It is early software, published as a nightly live ISO. [Status and known limits](#status-and-known-limits)
 says what is rough, in plain words.
 
@@ -96,7 +117,7 @@ with no card at the shipped setting. See the limits below.
 > until you press its button, and the card says what pressing it does, with the provider's name,
 > before you do:
 >
-> > **What you tell your minds, and what they read on this computer, is sent to the provider, also when a mind works on its own.** That includes your messages and name, the time, what Yantrik remembers about you (a place you saved too), files, pages, command output and any saved password a mind opens for you, the screen and clipboard when a mind looks at them, and your network's name, open apps, battery, processor, memory, disk and how long the computer has been idle. It applies to every mind on Yantrik models. It is free and rate-limited, so it can be slow or busy. Switch it off in Settings → AI & Intelligence.
+> > **What you tell your minds, and what they read on this computer, is sent to the provider, also when a mind works on its own.** With each message go your name, the time, what Yantrik remembers about you (places you saved, notifications, names of files and apps you opened), your reminders and tasks, and your network's name, open apps, battery, processor, memory, disk and how long the computer has been idle. Whatever a mind opens or looks at for you goes too: files, web pages, mail, calendar, command output, the screen, the clipboard and any saved password. It applies to every mind on Yantrik models. It is free and rate-limited, so it can be slow or busy. Switch it off in Settings → AI & Intelligence.
 >
 > Every other card on that page needs an account: Groq (marked Recommended, free, needs a free
 > Groq account), Claude, OpenAI, Google Gemini, DeepSeek, OpenRouter and NVIDIA NIM, and "Show

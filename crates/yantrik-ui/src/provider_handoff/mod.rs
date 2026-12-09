@@ -37,6 +37,7 @@ mod hermes;
 mod mind;
 mod openclaw;
 mod pi;
+mod pi_room;
 
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,9 @@ mod keep;
 mod progress;
 mod replaced;
 pub(crate) use apply::{apply, backup_path, revert};
+#[cfg(test)]
+pub(crate) use pi_room::plan_for_new_pick as pi_plan_for_new_pick;
+pub(crate) use pi_room::{refresh as pi_refresh, Outcome as PiRefresh};
 use crate::private_file::{self, Publish};
 use crate::wire::settings::ProviderStoreEntry;
 
@@ -87,9 +91,17 @@ pub(crate) struct Offer {
     /// `<account>/<model>`.
     pub model: String,
     pub models: Vec<crate::ai_accounts::models::CatalogueModel>,
+    /// What each model of `models` takes in one request, by its id (`<account>/<model>`), for a
+    /// harness that is told its models' room (Pi). A model left out has an unknown room.
+    pub rooms: std::collections::HashMap<String, yantrik_gateway::Room>,
 }
 
 impl Offer {
+    /// The room of the model `id`, unknown when the account does not say.
+    pub fn room_of(&self, id: &str) -> yantrik_gateway::Room {
+        self.rooms.get(id).copied().unwrap_or_default()
+    }
+
     pub fn base_url(&self) -> String {
         yantrik_gateway::base_url()
     }
@@ -121,6 +133,9 @@ pub(crate) struct Plan {
     /// account's home, so the settings go to the updater's root-side helper (`hermes::post_model`)
     /// in place of a file. It holds the token.
     pub moved_post: Option<Token>,
+    /// The plan writes some of the adapter's files, not all (Pi's room refresh, #1402): the record
+    /// of the others is kept, so Revert still puts them back.
+    pub partial: bool,
 }
 
 impl Plan {
@@ -435,6 +450,7 @@ pub(crate) fn gateway_plan(adapter: &dyn Handoff, offer: &Offer, writes: Vec<Wri
         private_context: adapter.private_context(),
         mind_post: None,
         moved_post: None,
+        partial: false,
     }
 }
 
@@ -500,7 +516,13 @@ pub(crate) fn row_line(home: &Path, harness: &str) -> String {
         (_, Some(m)) if m.provider_id == GATEWAY_ID && m.model.trim() == "picked" => {
             format!("Provider: {}, the model you pick in the ask bar", m.provider_name)
         }
-        (_, Some(m)) if m.provider_id == GATEWAY_ID => format!("Provider: {} · {}", m.provider_name, m.model),
+        // The marker's model is the one the handoff started with; the one answering now is the
+        // person's pick, which `answering` reads from the persisted choice, so the panel and
+        // `describe shell` say the same (#1519).
+        (_, Some(m)) if m.provider_id == GATEWAY_ID => {
+            let now = crate::answering::answering(harness).ok().map(|a| a.model).filter(|x| !x.is_empty());
+            format!("Provider: {} · {}", m.provider_name, now.unwrap_or_else(|| m.model.clone()))
+        }
         (_, Some(m)) => format!("Provider: {} · {} (from your saved providers)", m.provider_name, m.model),
         (Some(_), None) if uses_own_models(home, harness) => "Provider: its own models (your choice)".into(),
         (Some(_), None) => "Provider: its own settings".into(),
@@ -515,6 +537,8 @@ fn display(path: &Path, home: &Path) -> String {
     }
 }
 
+#[cfg(test)]
+mod pi_room_tests;
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]

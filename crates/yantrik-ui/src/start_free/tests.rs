@@ -68,9 +68,10 @@ fn the_card_names_the_provider_and_says_what_is_sent_on_its_face() {
 fn the_sentence_names_each_kind_of_thing_a_mind_sends() {
     let all = sentence("X").to_lowercase();
     for word in [
-        "what you tell your minds", "what they read on this computer", "also when a mind works on its own", "your messages and name", "the time",
-        "what yantrik remembers about you", "a place you saved", "files", "pages", "command output", "saved password",
-        "the screen and clipboard", "your network's name", "open apps", "every mind on yantrik models",
+        "what you tell your minds", "what they read on this computer", "also when a mind works on its own", "your name", "the time",
+        "what yantrik remembers about you", "places you saved", "notifications", "names of files and apps you opened", "your reminders and tasks",
+        "files", "web pages", "mail", "calendar", "command output", "the screen", "the clipboard", "saved password",
+        "your network's name", "open apps", "every mind on yantrik models",
     ] {
         assert!(all.contains(word), "the card does not say {word:?}: {all}");
     }
@@ -292,4 +293,26 @@ fn the_preview_checks_draw_the_text_the_shell_draws() {
     assert!(preview.contains(&super::offers::lead("OVHcloud AI Endpoints")), "the preview's lead is not the card's");
     assert!(preview.contains(super::offers::DETAIL), "the preview's detail is not the card's");
     assert!(preview.contains(crate::default_mind::BEFORE_NEXT), "the preview's Hermes line is not the shell's");
+}
+
+/// The lines the companion's bridge adds to a turn's system state (tasks, reminders, automations, queued
+/// tasks, recipes) are built from its database, which a test has none of; so the source is read: every
+/// summary appended to `full_ctx` is one the card has a word for, and a new one fails here until the
+/// card names it and this table is told.
+#[test]
+fn every_summary_the_bridge_adds_to_a_turns_state_has_a_word_in_the_sentence() {
+    let bridge = include_str!("../bridge.rs");
+    let all = sentence("X").to_lowercase();
+    let said_as = |var: &str| match var {
+        "task_summary" | "sched_summary" | "auto_summary" | "tq_summary" | "recipe_summary" => Some("your reminders and tasks"),
+        _ => None,
+    };
+    let mut seen = 0;
+    for (at, _) in bridge.match_indices("full_ctx.push_str(&") {
+        let var: String = bridge[at + "full_ctx.push_str(&".len()..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let word = said_as(&var).unwrap_or_else(|| panic!("the bridge adds {var} to a turn and the card has no word for it: add one to the sentence and to this table"));
+        assert!(all.contains(word), "{var}: {word:?} is not in the sentence");
+        seen += 1;
+    }
+    assert!(seen >= 5, "the scan found only {seen} summaries: the bridge's code moved, and so must this test");
 }

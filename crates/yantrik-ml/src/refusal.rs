@@ -322,6 +322,12 @@ mod tests {
     }
 
     #[test]
+    fn the_recorded_top_p_refusal_names_top_p() {
+        let recorded = include_str!("llm/testdata/anthropic_top_p_deprecated.json");
+        assert_eq!(refused_params(recorded.as_bytes(), &body()), vec!["top_p"]);
+    }
+
+    #[test]
     fn the_recorded_refusal_names_temperature() {
         assert_eq!(refused_params(TEMPERATURE_DEPRECATED.as_bytes(), &body()), vec!["temperature"]);
         assert_eq!(provider_message(TEMPERATURE_DEPRECATED).as_deref(), Some("`temperature` is deprecated for this model."));

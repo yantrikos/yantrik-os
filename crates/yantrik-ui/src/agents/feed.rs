@@ -261,6 +261,9 @@ pub fn lens_turn(harness: &str, prompt: &str, answer: Answer) -> Answer {
     let working = working(&agent);
     if !working {
         super::store().open_chat_turn(&agent, prompt);
+        if let Some(told) = crate::briefing::take_sent() {
+            super::store().note(&agent, &told); // Mind View's "Told: what's going on", openable (#1416)
+        }
     }
     let prompt = prompt.to_string();
     let (tx, rx) = mpsc::channel();
@@ -473,6 +476,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_word_to_a_mind_at_work_does_not_end_its_work() {
+        let _serial = crate::turn_now::serial();
         let agent = main_agent("feed-aside");
         let (work_tx, work) = mpsc::channel();
         let work = lens_turn("feed-aside", "build the town model", work);
@@ -500,6 +504,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_word_queued_behind_the_work_becomes_the_next_turn() {
+        let _serial = crate::turn_now::serial();
         let agent = main_agent("feed-queued");
         let (work_tx, work) = mpsc::channel();
         let work = lens_turn("feed-queued", "tidy the photos", work);

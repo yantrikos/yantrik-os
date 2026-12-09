@@ -69,6 +69,10 @@ const BEFORE: &[Golden] = &[
             ("time", "string", false, r#"HH:MM, 24-hour; needed unless `all_day` is set"#),
             ("notes", "string", false, r#""#),
             ("duration_min", "integer", false, r#"How long it runs, in minutes; an hour when not given"#),
+            ("end_date", "string", false, r#"YYYY-MM-DD, the last day when it runs past its first; for an all-day event, the last day it covers"#),
+            ("end_time", "string", false, r#"HH:MM, 24-hour, when a timed event ends; on `date` unless `end_date` says another day. Not with `duration_min`"#),
+            ("location", "string", false, r#"Where it is"#),
+            ("attendees", "string", false, r#"Email addresses of the people invited, separated by commas"#),
             ("all_day", "boolean", false, r#"A whole day rather than a time; `time` and `duration_min` are not used with it"#),
             ("reminder_minutes", "integer", false, r#"How many minutes before it starts to announce it; ten when not given. All-day events are not announced"#),
         ],
@@ -155,7 +159,8 @@ const DAY_KEYS: &[&str] = &["day_shown", "events_on_day_grid"];
 fn the_eleven_actions_are_published_as_they_were() {
     let mut table = Intents::<Calendar>::new();
     Calendar::intents(&mut table);
-    let specs = table.specs();
+    // The shell's alone (`take_back_event`, #1545) is not one of the eleven.
+    let specs: Vec<_> = table.specs().into_iter().filter(|a| !a.shell_only).collect();
     let names: Vec<&str> = specs.iter().map(|a| a.name.as_str()).collect();
     let before: Vec<&str> = BEFORE.iter().map(|g| g.name).collect();
     assert_eq!(names, before, "the same actions, in the same order");

@@ -14,10 +14,19 @@ pub struct FrameworkApp {
     pub name: &'static str,
     /// A Mind may be given a window of it (`App::VIEWABLE`).
     pub viewable: bool,
+    /// Its window can show a secret (a password, a passphrase, a stored secret). Its window's app id
+    /// (`program`) must then be on `private=` of `<yantrik>` in `config/labwc/rc.xml`, so the
+    /// window locator names it without a title and never pictures it (the test below).
+    pub takes_secret: bool,
 }
 
 const fn app(program: &'static str, id: &'static str, name: &'static str) -> FrameworkApp {
-    FrameworkApp { program, id, name, viewable: false }
+    FrameworkApp { program, id, name, viewable: false, takes_secret: false }
+}
+
+/// An app whose window can show a secret: see [`FrameworkApp::takes_secret`].
+const fn secret_app(program: &'static str, id: &'static str, name: &'static str) -> FrameworkApp {
+    FrameworkApp { program, id, name, viewable: false, takes_secret: true }
 }
 
 /// Every app of the framework. None is viewable under step 1 of design #978.
@@ -27,14 +36,14 @@ pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     app("yantrik-container-manager", "containers", "Containers"),
     app("yantrik-document-editor", "documents", "yDoc"),
     app("yantrik-download-manager", "download-manager", "Downloads"),
-    app("yantrik-email", "email", "Email"),
+    secret_app("yantrik-email", "email", "Email"),
     app("yantrik-image-viewer", "image-viewer", "Images"),
     app("yantrik-mind-desk", "mind-desk", "Mind Desk"),
     app("yantrik-music-player", "music", "Music"),
-    app("yantrik-network-manager", "network", "Network"),
+    secret_app("yantrik-network-manager", "network", "Network"),
     app("yantrik-notes", "notes", "Notes"),
     app("yantrik-presentation", "presentation", "yPresent"),
-    app("yantrik-snippet-manager", "snippets", "Snippets"),
+    secret_app("yantrik-snippet-manager", "snippets", "Snippets"),
     app("yantrik-spreadsheet", "spreadsheet", "ySheets"),
     app("yantrik-studio", "studio", "Studio"),
     app("yantrik-system-monitor", "system-monitor", "System Monitor"),
@@ -63,4 +72,62 @@ pub fn describe_while_starting(name: &str) -> String {
 /// What the person calls the app with surface id `id`; the id itself for one not in the list.
 pub fn name_of(id: &str) -> &str {
     by_id(id).map_or(id, |a| a.name)
+}
+
+/// The compositor's own `rc.xml`, compiled in: the one place the private list lives.
+const COMPOSITOR_RC: &str = include_str!("../../../config/labwc/rc.xml");
+
+/// The app ids `private=` of `<yantrik>` in the compositor's `rc.xml` names (the locator names them
+/// without a title and never pictures them). Empty when the list cannot be read: callers treat
+/// that as "everything is private".
+pub fn private_programs() -> Vec<&'static str> {
+    private_list(COMPOSITOR_RC)
+}
+
+/// The `private=` list of the `<yantrik>` element in `xml`: the compiled `rc.xml`, or the installed one.
+pub fn private_list(xml: &str) -> Vec<&str> {
+    // The element, not the comment above it that quotes the attribute.
+    let Some(start) = xml.find("<yantrik locator=") else { return Vec::new() };
+    let rest = &xml[start..];
+    let tag = &rest[..rest.find("/>").unwrap_or(rest.len())];
+    let Some(from) = tag.find("private=\"").map(|i| i + "private=\"".len()) else { return Vec::new() };
+    let list = &tag[from..];
+    list.split('"').next().unwrap_or("").split_whitespace().collect()
+}
+
+#[cfg(test)]
+mod private_list_tests {
+    use super::{FRAMEWORK_APPS, by_id};
+    use super::private_programs;
+
+    #[test]
+    fn every_framework_app_that_takes_a_secret_is_on_the_private_list() {
+        let private = private_programs();
+        let missing: Vec<&str> = FRAMEWORK_APPS
+            .iter()
+            .filter(|a| a.takes_secret && !private.contains(&a.program))
+            .map(|a| a.program)
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "these apps take a secret but are missing from private= in config/labwc/rc.xml: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn the_apps_known_to_take_a_secret_are_marked() {
+        for id in ["email", "network", "snippets"] {
+            assert!(by_id(id).expect("framework app").takes_secret, "{id} takes a secret");
+        }
+    }
+
+    #[test]
+    fn the_private_list_is_read_whole() {
+        let private = private_programs();
+        for id in ["yantrik-email", "yantrik-ui", "yantrik-lock", "labwc", "pinentry"] {
+            assert!(private.contains(&id), "{id} is on private=");
+        }
+        assert!(!private.contains(&"yantrik-calendar"));
+        assert!(super::private_list("<x/>").is_empty());
+    }
 }

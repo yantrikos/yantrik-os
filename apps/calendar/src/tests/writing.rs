@@ -13,7 +13,7 @@ fn add_event_answers_with_the_id_the_store_gave_it_and_shows_its_day() {
     let answer = f.act("add_event", json!({ "title": "  Call with Sam ", "date": "2026-09-30", "time": "15:00" })).unwrap();
     assert_eq!(
         answer,
-        json!({ "added": "Call with Sam", "on": "2026-09-30 15:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10 })
+        json!({ "added": "Call with Sam", "on": "2026-09-30 15:00", "id": "ev-1", "all_day": false, "notes": "", "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Call with Sam" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
     );
     let stored = f.store.stored().into_iter().find(|e| e.id == "ev-1").unwrap();
     assert_eq!((stored.start.as_str(), stored.end.as_str()), ("2026-09-30T15:00:00", "2026-09-30T16:00:00"), "an hour");
@@ -21,6 +21,23 @@ fn add_event_answers_with_the_id_the_store_gave_it_and_shows_its_day() {
     assert_eq!(f.app.ui(|ui| ui.get_selected_day()), 30, "the window is on the day it was added to");
     assert_eq!(f.agenda(), ["Call with Sam"]);
     assert_eq!(f.notice(), "");
+}
+
+/// A mind that wrote notes could not read them back, and told the person they were not saved (#1568).
+#[test]
+fn add_event_and_update_event_answer_with_the_notes_the_store_kept() {
+    let f = open(a_week());
+    let answer = f
+        .act("add_event", json!({ "title": "Record demo video", "date": "2026-09-24", "time": "10:00", "notes": "Shot list: /home/fresh/Documents/shot-list.md" }))
+        .unwrap();
+    assert_eq!(answer["notes"], json!("Shot list: /home/fresh/Documents/shot-list.md"));
+    let id = answer["id"].as_str().unwrap().to_string();
+    assert_eq!(f.store.stored().into_iter().find(|e| e.id == id).unwrap().description, answer["notes"].as_str().unwrap());
+
+    let changed = f.act("update_event", json!({ "id": id, "notes": "Shot list moved" })).unwrap();
+    assert_eq!(changed["notes"], json!("Shot list moved"));
+    let kept = f.act("update_event", json!({ "id": id, "title": "Record the demo" })).unwrap();
+    assert_eq!(kept["notes"], json!("Shot list moved"), "an update that leaves them alone still shows them");
 }
 
 #[test]
@@ -32,7 +49,7 @@ fn add_event_takes_a_length_a_reminder_or_a_whole_day() {
     assert_eq!(quick.end, "2026-09-24T23:45:00");
     assert_eq!(quick.reminder_minutes, 0);
     let answer = f.act("add_event", json!({ "title": "Holiday", "date": "2026-09-28", "all_day": true })).unwrap();
-    assert_eq!(answer, json!({ "added": "Holiday", "on": "2026-09-28", "id": "ev-2", "all_day": true }));
+    assert_eq!(answer, json!({ "added": "Holiday", "on": "2026-09-28", "id": "ev-2", "all_day": true, "notes": "", "object": { "kind": "event", "id": "ev-2", "label": "Holiday" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-2", "key": crate::take_back_key::mint("ev-2") } } }));
     let holiday = f.store.stored().into_iter().find(|e| e.title == "Holiday").unwrap();
     assert!(holiday.is_all_day);
     assert_eq!((holiday.start.as_str(), holiday.end.as_str()), ("2026-09-28T00:00:00", "2026-09-28T23:59:00"));
@@ -149,7 +166,7 @@ fn update_event_moves_an_event_and_answers_with_what_the_store_kept() {
         answer,
         json!({
             "id": "ev-review", "title": "Design review", "start": "2026-10-02T10:00:00",
-            "end": "2026-10-02T11:30:00", "all_day": false, "reminder_minutes": 10,
+            "end": "2026-10-02T11:30:00", "all_day": false, "notes": "", "reminder_minutes": 10,
         })
     );
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "October 2026", "the window went with it");
@@ -235,7 +252,7 @@ fn a_trash_press_never_becomes_the_answer_to_a_minds_add() {
     f.app.ui(|ui| ui.invoke_switch_view(1));
     assert_eq!(
         f.settled(mind).unwrap(),
-        json!({ "added": "Planning", "on": "2026-10-01 09:00", "id": "ev-1", "all_day": false, "reminder_minutes": 10 })
+        json!({ "added": "Planning", "on": "2026-10-01 09:00", "id": "ev-1", "all_day": false, "notes": "", "reminder_minutes": 10, "object": { "kind": "event", "id": "ev-1", "label": "Planning" }, "take_back": { "action": "take_back_event", "args": { "id": "ev-1", "key": crate::take_back_key::mint("ev-1") } } })
     );
 }
 
@@ -248,4 +265,75 @@ fn a_trash_press_never_becomes_the_answer_to_a_minds_update() {
     let answer = f.settled(mind).unwrap();
     assert_eq!((answer["id"].clone(), answer["title"].clone()), (json!("ev-dentist"), json!("Dentist")));
     assert_eq!(answer["start"], json!("2026-10-01T13:00:00"));
+}
+
+#[test]
+fn the_shells_take_back_removes_only_what_a_helper_made_and_no_caller_can_act_it() {
+    let f = open(a_week());
+    let made = f.app.act_as(Call::new("add_event", json!({ "title": "By helper", "date": "2026-09-30", "time": "15:00" })).as_agent("mind:7")).unwrap();
+    let made = f.settled(made).unwrap();
+    let (id, key) = (made["id"].as_str().unwrap().to_string(), made["take_back"]["args"]["key"].as_str().unwrap().to_string());
+    // `app.act` refuses the action to everyone, the helper that made the event included.
+    assert!(f.app.act_as(Call::new("take_back_event", json!({ "id": id, "key": key })).as_agent("mind:7")).is_err());
+    let press = |id: &str, key: &str| {
+        let p = f.app.act_as(Call::new("take_back_event", json!({ "id": id, "key": key })).pressed().as_the_shell()).unwrap();
+        f.settled(p)
+    };
+    // No key, a wrong key and another event's key remove nothing.
+    assert!(press(&id, "").is_err());
+    assert!(press(&id, &"0".repeat(64)).is_err());
+    let other = crate::take_back_key::mint("ev-standup");
+    assert!(press(&id, &other).is_err());
+    assert!(press("ev-standup", &other).is_err(), "a key for an event no helper made: it has no creator");
+    assert!(f.store.stored().iter().any(|e| e.id == id) && f.store.stored().iter().any(|e| e.id == "ev-standup"));
+    // The shell's press with the key the app gave removes it and says so; a second press finds nothing.
+    assert_eq!(press(&id, &key).unwrap(), json!({ "deleted": "By helper", "id": id }));
+    assert!(!f.store.stored().iter().any(|e| e.id == id));
+    // A second press finds the store holding no such event: a structured word, not a refusal sentence.
+    assert_eq!(press(&id, &key).unwrap(), json!({ "gone": true, "id": id }));
+}
+
+#[test]
+fn add_event_keeps_a_place_and_the_people_and_names_who_made_it() {
+    let f = open(a_week());
+    let made = f
+        .app
+        .act_as(Call::new("add_event", json!({ "title": "Review", "date": "2026-09-30", "time": "10:00", "location": "Room 4", "attendees": "a@example.com, b@example.com" })).as_agent("mind:7"))
+        .unwrap();
+    let answer = f.settled(made).unwrap();
+    assert_eq!(answer["made_by"], "agent mind:7", "the receipt names the helper the store recorded");
+    let e = f.store.stored().into_iter().find(|e| e.title == "Review").unwrap();
+    assert_eq!(e.location.as_deref(), Some("Room 4"));
+    assert_eq!(e.attendees.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["a@example.com", "b@example.com"]);
+}
+
+#[test]
+fn add_event_takes_an_end_across_days_and_refuses_one_before_the_start() {
+    let f = open(a_week());
+    f.act("add_event", json!({ "title": "Trip", "date": "2026-09-28", "end_date": "2026-09-30", "all_day": true })).unwrap();
+    let trip = f.store.stored().into_iter().find(|e| e.title == "Trip").unwrap();
+    assert_eq!((trip.start.as_str(), trip.end.as_str(), trip.is_all_day), ("2026-09-28T00:00:00", "2026-09-30T23:59:00", true), "three days, not one");
+    f.act("add_event", json!({ "title": "Night shift", "date": "2026-09-28", "time": "22:00", "end_date": "2026-09-29", "end_time": "06:30" })).unwrap();
+    let shift = f.store.stored().into_iter().find(|e| e.title == "Night shift").unwrap();
+    assert_eq!((shift.start.as_str(), shift.end.as_str()), ("2026-09-28T22:00:00", "2026-09-29T06:30:00"), "past midnight, whole");
+    f.act("add_event", json!({ "title": "Short", "date": "2026-09-28", "time": "10:00", "end_time": "11:15" })).unwrap();
+    assert_eq!(f.store.stored().into_iter().find(|e| e.title == "Short").unwrap().end, "2026-09-28T11:15:00");
+    for bad in [
+        json!({ "title": "Backwards", "date": "2026-09-28", "time": "10:00", "end_time": "09:00" }),
+        json!({ "title": "Backwards", "date": "2026-09-28", "end_date": "2026-09-27", "all_day": true }),
+        json!({ "title": "Both", "date": "2026-09-28", "time": "10:00", "end_time": "11:00", "duration_min": 30 }),
+        json!({ "title": "Odd", "date": "2026-09-28", "all_day": true, "end_time": "11:00" }),
+    ] {
+        let e = f.act("add_event", bad.clone()).unwrap_err();
+        assert!(!e.to_string().is_empty(), "{bad}");
+        assert!(!f.store.stored().iter().any(|e| e.title == bad["title"].as_str().unwrap()), "{bad} stored nothing");
+    }
+}
+
+#[test]
+fn describe_publishes_the_take_back_by_name_and_not_as_an_action() {
+    let f = open(a_week());
+    let described = f.app.describe();
+    assert_eq!(described["take_backs"], json!(["take_back_event"]));
+    assert!(!described["actions"].as_array().unwrap().iter().any(|a| a["name"] == "take_back_event"));
 }

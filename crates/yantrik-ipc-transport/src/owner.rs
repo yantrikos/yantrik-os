@@ -34,6 +34,12 @@ use std::time::Duration;
 
 use crate::server::PeerCred;
 
+mod installed;
+pub use installed::{
+    desktop_exe, dir_vouches, is_installed_desktop_program, is_the_installed_helper, is_the_installed_program, own_dir_counts,
+    trusted_own_dir,
+};
+
 /// The shell's program name. The rule is the file name, not the directory, so the installed
 /// shell and a developer's `target/release/yantrik-ui` both pass and nothing else does.
 pub const SHELL_BINARY: &str = "yantrik-ui";
@@ -528,9 +534,9 @@ mod tests {
         assert!(err.to_string().contains("another instance owns") && err.to_string().contains("app-first"), "{err}");
         assert!(UnixStream::connect(&live).is_ok(), "the running one still has its name");
 
-        // A socket file whose process is gone: bound, then the listener dropped.
+        // A socket file whose process is gone: bound, never listening.
         let dead = dir.join("app-gone.sock");
-        drop(UnixListener::bind(&dead).unwrap());
+        crate::dead_socket::bind_without_listening(&dead);
         assert!(dead.exists());
         assert_eq!(who_holds(&dead, CLAIM_PING), Holder::Nobody);
         claim(&dead).expect("a dead socket is removed");

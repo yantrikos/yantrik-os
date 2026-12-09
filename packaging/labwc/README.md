@@ -1,22 +1,58 @@
 # Yantrik's labwc
 
-Debian's labwc 0.8.3-1 with one patch, so Alt+Tab can be drawn by `yantrik-switcher` while labwc keeps the keys (design: `design/alt-tab-deep-2026-10-18.md`, #867; compositor work: #849).
+Debian's labwc 0.8.3-1 with two patches:
+
+- **window switcher renderer**, so Alt+Tab can be drawn by `yantrik-switcher` while labwc keeps the keys (design: `design/alt-tab-deep-2026-10-18.md`, #867; compositor work: #849);
+- **window locator**, so the Y can tell which window the person pointed at and see it (design: `design/y-anywhere-2026-11-22.md`).
 
 | File | What it is |
 |---|---|
-| `labwc-window-switcher-renderer-unstable-v1.xml` | The protocol. The one copy: `crates/yantrik-switcher` generates its bindings from it. |
-| `debian-patches/yantrik-window-switcher-renderer.patch` | The labwc change (14 files, ~1,180 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik2_amd64.deb` (`REVISION` in the script; raise it when the patch changes) in a Debian 13 system with deb-src. |
-| `test/switcher-probe.c` | A renderer that only logs. Used to test the protocol without the real UI. |
+| `labwc-window-switcher-renderer-unstable-v1.xml` | The switcher protocol. The one copy: `crates/yantrik-switcher` generates its bindings from it. |
+| `yantrik-window-locator-unstable-v1.xml` | The locator protocol. The patch carries the same bytes. |
+| `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
+| `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
+| `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik10_amd64.deb` (`REVISION` in the script, now 10; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
+| `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
-## What the patch does
+## Shared by both patches
 
-- `<windowSwitcher renderer="command">` (read when labwc starts; adding or removing it takes a labwc restart): labwc launches that command itself, on a socket it created (`WAYLAND_SOCKET`), and offers `zlabwc_window_switcher_renderer_v1` to that one `wl_client` only (the global filter in `server.c`). No other client can bind it, whatever its pid or name.
+- `launch-client.c`: labwc launches a configured command itself on a socket it created (`WAYLAND_SOCKET`). The `wl_client` on labwc's end is that program by construction, whatever its pid or name, so a global can be offered to it alone (the global filter in `server.c`). Each user keeps its own relaunch policy (at once when it exits, at most once every 5 s).
+- `scene-capture.c`: a picture of one window, rendered offscreen from the window's own scene subtree (never what overlaps it, never its decorations), averaged down 2×2 when it shrinks by 2 or more, handed over in a sealed memory file.
+
+Both were moved out of the first patch unchanged when the locator came; every other hunk of that patch is byte-for-byte the reviewed one.
+
+## What the switcher patch does
+
+- `<windowSwitcher renderer="command">` (read when labwc starts; adding or removing it takes a labwc restart): labwc launches that command itself and offers `zlabwc_window_switcher_renderer_v1` to that one client only. No other client can bind it.
 - labwc keeps the session: the chord, the order (`get_next_cycle_view`), the selection and the commit when Alt comes up (`end_cycling`). The renderer is told `session_start`, the windows and `windows_done` (again only when the list changes), `selected`, `key` (text keys no keybind took: every binding still runs during a session) and `ended`. It may `ack` a session and ask to `select` a window in it. It can never commit, focus or raise.
 - The renderer acks a session it is going to draw. With no ack within 300 ms (the renderer hung before acking, or died), labwc draws its own OSD for that session, exactly as stock labwc does, and ignores a later ack. A renderer that dies after its ack is covered too: labwc falls back when its connection closes, and launches it again at once (at most once every 5 s). labwc does not tell the renderer that it fell back, so `yantrik-switcher` acks when its stack goes up, before the first frame, and leaves a session alone that is too old to ack in time (`crates/yantrik-switcher/src/handover.rs`). Acking after the first frame put both on the screen whenever that frame took longer than the wait. What this gives up: a renderer that is alive after its ack but gets no frame on the screen shows nothing for that session, where labwc's list used to come up; Alt coming up still switches. A session over before the renderer draws (a quick Alt+Tab) shows nothing.
 - A stock labwc ignores the `renderer` attribute, so `config/labwc/rc.xml` is the same for both.
 
-## Tested (19 Oct 2026, VM 520, labwc 0.8.3)
+## What the locator patch does
+
+- `<yantrik locator="/absolute/program" private="app ids">` (read once, when labwc starts; a later `--reconfigure` does not change it): labwc launches that program itself and offers `zyantrik_window_locator_v1` to that one client only.
+- labwc starts it only when (otherwise it logs why and leaves the locator off):
+  - every rc.xml it read was root's and writable by no one else, in a folder that is too, checked on each file as `rcxml_read` opened it (so a file swapped after the read does not count);
+  - the command is one absolute path, with no arguments, to a program that is root's alone in a folder that is root's alone (links followed: the real file and folder are checked), and it is checked again at every launch;
+  - `private` names at least one app id (fail closed: a locator with no private list does not start).
+- The client is started with a short list of variables (`HOME`, `USER`, `LOGNAME`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `DBUS_SESSION_BUS_ADDRESS`, a fixed `PATH`), not labwc's whole environment, which can come from files the person writes.
+- Its own connection is offered only an allow list (`window_locator_global_allowed`), not everything but a deny list, so a protocol labwc gains later is closed to it until someone adds it with a written reason. The list, each with its reason in the code: `wl_compositor`, `wl_shm` (its own surfaces, in shared memory), `wl_seat` (keys and pointer for its own surfaces), `wl_output`, `zwlr_layer_shell_v1` (the seed and the bubble), `wp_viewporter` (what `yantrik-switcher` uses), and the locator. Not offered, among others: `xdg_wm_base` (no part of the design needs it; it would let the client map ordinary windows), virtual pointer or keyboard, input method, foreign toplevel (either), screencopy, dmabuf export, data control, session lock, `wl_data_device_manager`, `wp_fractional_scale_manager_v1`, `wp_cursor_shape_manager_v1`: it cannot fake a gesture, list or raise windows, or take a picture another way.
+- A window with **no app id** is private (fail closed): nothing on the list can name it. The shell's own window (title "Yantrik OS") declares none, and it carries the sign-in, vault and approval secrets.
+- The person's gesture is checked here, not left to the client:
+  - `at(x, y)` is answered with a window only while a pointer button is held that was pressed on one of the client's own surfaces (the drag begun on the Y; a button held in another app does not count), every press of the drag and every pointer motion or cursor warp during it came from a physical pointer, and the point is within 8 px of the cursor. Every pointer made through `zwlr_virtual_pointer_v1` is marked `input->is_virtual` (`new_virtual_pointer`, `seat.c`), `cursor_button` tells the locator whether the pressing device was physical (`window_locator_press_begin/end`), and `cursor_process_button_press` records it (`window_locator_press_note`: the first button down starts the drag; a later virtual press makes the whole drag not physical). Motion is checked too: `preprocess_cursor_motion` calls `window_locator_motion_note` before the cursor moves, and a motion from a virtual pointer (or a device with no input record) while a button is held makes the whole drag not physical, so a virtual `move` cannot steer a physical hold. The cursor warps labwc makes itself (a pointer constraint's cursor hint, `WarpCursor`, `desktop_focus_output`, the clamp in `output.c`) call `window_locator_cursor_jumped` first, which does the same. Which buttons are held is the locator's own count and the only one the gate and `capture` read (`window_locator_press_note`, `window_locator_release_note` on every release including the tablet tip, `window_locator_device_gone` from `input_device_destroy`, which also makes the drag not physical; at most 32 entries, more makes it not physical), not wlroots' `button_count`, so a device that goes away with a button down cannot leave a stale count that makes the next press look like a later one. A touch or tablet press or motion counts as physical (`cursor_emulate_button`, `cursor_emulate_move` and the tablet motion handler do not pass through `preprocess_cursor_motion`): labwc turns it into the same pointer press (`cursor_emulate_button`, the tablet tip handler) and makes no virtual touch or tablet device. A drag that was not wholly physical is answered `none` with `not_physical` (`no_gesture` to a client that bound version 1) and logged at most once a second (`window locator: at refused: the drag was not wholly physical`). Limit: `at` names what is under the cursor at that moment, and a client can still change what is there without moving the cursor (mapping or raising its own window, or locking or confining the pointer as the active view); the person sees the result, but labwc does not refuse it;
+  - `focused()` only within 2 s after the `YantrikLocate` action ran (bound to Super+Y), once; the action also sends the client `armed`. The action counts only when it ran from a keybind matched on a keyboard that is not virtual (`keyboard->is_virtual`, via `window_locator_key_begin/end` around `actions_run` in `keyboard.c`); from a menu, a mousebind, a window rule or a virtual keyboard it is refused and logged (at most once a second). Nothing is sent for a menu, mousebind or window rule. A virtual keyboard sends the client a `refused` event with `virtual_keyboard` (version 2; the reason and nothing else, at most once a second like the log) so the client can say why. A keybind released on another keyboard counts only if it was also matched on a physical one (`cur_keybind_physical`). A uinput device would count as physical; on this OS `/dev/uinput` is root-only (0600), so the desktop user cannot make one;
+  - otherwise the answer is `none` (`no_gesture`). Version 2 (1yantrik8, #1479) says why in those two cases only, and every other refusal is unchanged: `none_reason.not_physical` for the drag, the `refused` event for the key. `wl_resource_get_version` gates both, so a client that bound version 1 gets exactly what it got before. Neither path names or describes a window. labwc cannot tell a remote desktop server from a program faking the gesture, so `yantrik-y` says one line for both.
+- `at` names the topmost window drawn at the point (decorations and popups count) on the workspace the person is on. The client's own surfaces are looked through, so its drag overlay does not hide the window under it. Anything else drawn on top there (another client's panel, dock, popup or overlay, even one that lets clicks through; a menu; the lock screen) answers `none`.
+- `capture(id, max_w, max_h)`: a picture of the window (16..2048 a side, never larger than the window), only of the window the most recent answer named, within 2 s, once per answer, and for an `at` answer only after the button is released (the drop; `still_dragging` before), so it inherits the gesture. Every picture, and every refused picture of a private window, is logged by labwc (app id with control characters replaced, size, no title), at the level it writes by default.
+- A window whose app id is on `private` is named with an empty title and the `private` flag, and never pictured.
+- At most 120 answers and 2 pictures in each one-second window. Nothing is answered while the session is locked, and `YantrikLocate` does nothing then.
+- What it is not: both gestures are enforced against labwc's virtual keyboard and pointer, but labwc still offers screencopy to every other client outside a security context, and anything below labwc (a uinput device, root-only here) is physical to it. The gesture rule holds the launched client to the person's action; it is not a boundary against code running as the person (#414, #476). And all of it assumes labwc itself was started from root's files (`yantrik-session` with `-C /etc/yantrik/labwc`): a labwc started from the person's own profile runs whatever that profile says.
+
+## Tested
+
+### Switcher (19 Oct 2026, VM 520, labwc 0.8.3)
 
 - With `test/switcher-probe.c`:
   - only the launched renderer is offered the global; a client started by hand is not;
@@ -31,7 +67,94 @@ Debian's labwc 0.8.3-1 with one patch, so Alt+Tab can be drawn by `yantrik-switc
   - a quick tap draws nothing;
   - Tab moves the stack.
 
+### Locator, round 1 (23 Nov 2026, VM 542, nested in the desktop session)
+
+Two `foot` windows, A (red) mostly under B (blue). These ran before the gesture rule existed; the hit test, picture and limit results still hold for the code below.
+
+- a probe started by hand is not offered the global; `at` names B where B overlaps A, A on A's title bar and where only A shows, and `none` on empty desktop;
+- A's picture is 100% red and 0% blue, though B covers most of A; a picture asked bigger than the window comes back at the window's size; the file is sealed (`0xf`) and cannot be mapped writable;
+- a second picture on the same answer, and one 2.5 s after it, are refused (`not_located`); a third picture in one second is refused (`throttled`); 120 answers a second are given and the rest answered `throttled`;
+- a killed probe is launched again within 1.5 s.
+- With `test/switcher-probe.c` on the shared code: a session is told and acked and its selection follows; Escape cancels it; with `/tmp/switcher-probe-capture` the picture of A is 240×170, byte mean 111.8 (pure `#c00000`); a killed renderer is launched again.
+
+### Locator, round 2: gesture, trust, private (23 Nov 2026, VM 542, nested)
+
+- Not started, with the reason in labwc's log, when: the rc.xml is the person's; `private` is missing; the program is the person's; the program is not an absolute path.
+- Started from a root-owned rc.xml with `private="probe-p, gcr-prompter"` and `W-y` → `YantrikLocate`, with A, B and a green window P (`probe-p`):
+  - `focused` with no Super+Y: `no_gesture`. After Super+Y: `armed`, then the window; a second `focused`: `no_gesture`. Super+Y, 2.5 s, `focused`: `no_gesture`;
+  - P is named with an empty title and `flags=1`; its picture is refused (`private`);
+  - `at` with no button held: `no_gesture`. Button held (virtual pointer) at 600,400: the window at the cursor, and 5 px off; 40 px off: `no_gesture`. After release: `no_gesture`;
+  - pictures follow a held-button answer, and each is in labwc's log (`picture of window 2 (app_id probe-b), 300x213`);
+  - with the probe's own full-screen overlay up, `at` still names the window; with another client's full-screen overlay that lets clicks through, `at` answers `none`; after it exits, the window again;
+  - locked: `at`, `focused` and `capture` are refused (`locked`), and Super+Y sends no `armed`.
+
+### Locator, round 3: the drag must begin on the Y (23 Nov 2026, VM 542, nested)
+
+- A button pressed on B (another app) and held at the cursor: `at` answers `no_gesture`, and nothing can be pictured.
+- A button pressed on the probe's own overlay and held at the cursor: `at` names B and a picture follows; after release, `no_gesture`.
+- Super+Y still answers once.
+- The program given as a link: a link to the person's file is refused; a link to root's file starts.
+
+### Locator, round 4: environment, withheld protocols, the drop (23 Nov 2026, VM 542, nested)
+
+- A command with an argument (`/tmp/loc/locator-probe --extra`) is not started.
+- With `LD_PRELOAD` and a marker variable in labwc's environment (its `environment` file), the locator's environment holds only `HOME LANG LOGNAME PATH USER WAYLAND_SOCKET XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR`; the switcher (unchanged) still gets both.
+- The launched locator is offered none of the nine withheld protocols, and cannot move the pointer; a client started by hand is offered all nine.
+- A second client's virtual pointer presses on the locator's overlay and holds: `at` names the window, `capture` is refused (`still_dragging`); after the release, the same answer gives the picture. A press begun on a window: `no_gesture`.
+- A refused picture of the private window is in labwc's log (`refused a picture of private window 1 (app_id probe-p)`), as is each picture.
+
+### Locator, 1yantrik7: the drag must come from a physical pointer (#1466)
+
+Not run on a machine yet: wlroots 0.18 was not reachable where this was written, so labwc was not compiled there (CI's `build-deb.sh` builds it). The patch applies to labwc 0.8.3 after the switcher patch with no fuzz. How to check on a VM (nested labwc, or QEMU with a real pointer):
+
+- virtual press: start the probe, then `move X Y`, `press`, `at X Y` (X Y on the window): the probe logs `none no_gesture`, and labwc's log has one `at refused: the drag was not wholly physical` line (not more than one a second); `release`;
+- physical press: `overlay on`, press the real pointer on the overlay and hold it over a window, then `at X Y`: the probe logs the window; after the release, `no_gesture`;
+- mixed: hold a virtual `press` first, then click the real pointer on the overlay while still holding: still `no_gesture`;
+- mixed, motion: press and hold the real pointer on the overlay, send a virtual `move` (a small one is enough), then `at X Y` with the cursor at X Y: `no_gesture`, and the same log line. After releasing everything, a fresh physical hold answers again.
+- mixed, warp: press and hold the real pointer on the overlay, have the focused test client lock the pointer with a cursor-position hint and then destroy the lock (labwc warps the cursor to the hint), then `at X Y` with the cursor at X Y: `no_gesture`, and the same log line. After releasing everything, a fresh physical hold answers again;
+- device removed: hold a physical drag on the overlay, remove that pointer (unplug it, or destroy it in the nested session), then `at X Y`: `no_gesture`;
+- pen: tap with a tablet tool, then send a virtual `move` with no button held, then start a physical hold on the overlay: `at X Y` answers (the tip release was recorded, so the list was empty).
+
+### Locator, 1yantrik8: say why a gesture was refused (#1479)
+
+Not run on a machine yet, and labwc was not compiled where this was written (no wlroots 0.18 there; CI's `build-deb.sh` builds it in a Debian 13 container). The patch applies to labwc 0.8.3 after the switcher patch with no fuzz, and the only libwayland call added is `wl_resource_get_version`. How to check on a VM:
+
+- virtual press, version 2 probe: `move X Y`, `press`, `at X Y`: the probe logs `none reason=not_physical`, and labwc's log has the one `at refused` line. A probe that binds version 1 logs `no_gesture`;
+- every other `none` is unchanged: no button held or a button pressed in another app: `no_gesture`; locked: `locked`; over 120 a second: `throttled`; `focused` with no Super+Y: `no_gesture`;
+- virtual keyboard: a client that sends Super+Y through `zwp_virtual_keyboard_v1` (wayvnc does): the probe logs `refused reason=virtual_keyboard` and no `armed`; held down, at most one `refused` a second. A version 1 probe logs nothing;
+- Super+Y from a physical keyboard: `armed` and a `focused` answer, as before; Super+Y from a menu or a mousebind sends nothing at all;
+- locked: no `refused`.
+
+Rounds 2 to 4 above used `press` on the virtual pointer to hold the button; with this revision that gives `no_gesture`, so those `at` checks need the real pointer.
+
+### Locator, 1yantrik9: the refused event has its own rate limit (#1483)
+
+The `refused` event keeps its own once-a-second timestamp (`refused_ms` in the locator), apart from the log line's, which the menu, mousebind and window-rule refusals share. Before, a menu or mousebind refusal in the second before a virtual Super+Y used up the shared slot and the event was not sent. No new libwayland or wlroots call is used. The patch applies to labwc 0.8.3 after the switcher patch.
+
+### Locator, 1yantrik10: the client event (#1498)
+
+Version 3 adds `client(id, pid)`, sent just before the `window` event that names the same id, to a client that bound version 3. It is the **last** event of the interface: opcodes are positional, so a v1 or v2 client and a v3 compositor (or the reverse) keep reading `none`, `picture`, `capture_failed`, `armed` and `refused` as before. `yantrik-y` pins those opcodes in a test (`locator::tests`). The revision is raised so that apt replaces 1yantrik9 on updated machines; without it the new `yantrik-y` would meet a v2 compositor and every window would read as pid 0 (title only).
+
+What `pid` is, from `wl_client_get_credentials` on the window's surface client:
+
+- an XDG window: the pid of the process that connected;
+- an XWayland (X11) window: wlroots makes Xwayland's `wl_client` from a socket pair made in the compositor, so the pid is the compositor's own, not the program's. Nothing on a Yantrik surface has labwc's pid, so it matches nothing and the ask is title-only;
+- a client labwc launched itself on `WAYLAND_SOCKET` (`launch-client.c`, `yantrik-y` itself): the compositor's pid as well;
+- a view with no surface: 0.
+
+To check on the VM (not run where this was written; labwc was not built):
+
+1. `build-deb.sh` in Debian 13 compiles with no new warnings, and apt upgrades over 1yantrik9.
+2. With `WAYLAND_DEBUG=1`, a v3 `yantrik-y` gets `client` right before `window`, same id. The v2 `yantrik-y` from `main` still handles `armed`, `none`, `refused` and `picture`. The new `yantrik-y` on a 1yantrik9 labwc still works, with pid 0 giving title-only.
+3. XDG Calendar: the pid equals `pidof yantrik-calendar`, and the bubble says "Reading Calendar's own state".
+4. **X11 window gives TitleOnly**: `xterm -class yantrik-calendar` with Calendar running. Record the pid (expected: labwc's); the answer is title-only.
+5. A layer-shell panel under a drag: `none`. `yantrik-y`'s own surfaces: labwc's pid.
+6. `foot --app-id yantrik-calendar` with Calendar running: title-only. `foot --app-id Yantrik-Email` (and `email`, `yantrik`, `shell`): title-only, no `app.describe` in the app logs. A program that rebinds `app-calendar.sock`: title-only.
+7. A `SIGSTOP`ped Calendar: title-only within 2 s. A never-accepting `foo.sock` with a window of app id `foo`: the ask returns and the thread count of `yantrik-ui` stays flat over 20 asks.
+
 ## Not done yet
 
-- Shipping the .deb in the ISO and the update bundle (a CI job on `debian:trixie` runs `build-deb.sh`).
-- Upstreaming: a generic version of this hook is to be proposed to labwc (decided 18 Oct, #849).
+- The locator's client, `yantrik-y` (Y Anywhere phase 2b, #1459). `config/labwc/rc.xml` now carries `<yantrik locator="/opt/yantrik/bin/yantrik-y" private="...">` (the list, each entry with its source, is the comment above it) and `W-y` → `YantrikLocate`; until `yantrik-y` is installed there, labwc logs that it cannot start the locator and goes on. The client has to refuse to locate or capture while private mode is on.
+- Round 5 (the allow list, the empty-app-id rule, rc.xml) has not been run on a machine: the patch was applied to labwc 0.8.3 and the tree checked, but wlroots 0.18 was not reachable where it was written, so labwc was not compiled there (CI's `build-deb.sh` does it).
+- A machine check of Alt+Tab's hold-and-release commit on a real session (the nested runs could only cancel).
+- Upstreaming: a generic version of the switcher hook is to be proposed to labwc (decided 18 Oct, #849).

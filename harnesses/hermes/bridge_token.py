@@ -90,6 +90,10 @@ class TokenService:
         with self._lock:
             self._token = token or None
 
+    def token(self) -> Optional[str]:
+        with self._lock:
+            return self._token
+
     def start(self) -> None:
         if self._server is not None:
             return

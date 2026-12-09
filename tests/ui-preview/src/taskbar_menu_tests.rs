@@ -31,6 +31,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         pinned: false,
         running: true,
         focused,
+        minimized: false,
         windows: 1,
         title: title.into(),
     };

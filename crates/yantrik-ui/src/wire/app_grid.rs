@@ -42,6 +42,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     }
 
     populate_grid(ui, &installed, "");
+    super::launcher::wire_ask(ui);
 
     // One query filters both sections: Running here through the launcher module, All apps below.
     {
@@ -383,19 +384,20 @@ fn one_per_app(installed: &[DesktopEntry]) -> Vec<&DesktopEntry> {
 }
 
 fn populate_grid(ui: &App, installed: &Arc<Vec<DesktopEntry>>, query: &str) {
-    let apps: Vec<AppGridItem> = one_per_app(installed)
+    // Screens and system tools are not listed, but typing their name still finds them. What
+    // matches is ordered by the one scorer, so the app the words name comes first and Enter opens it.
+    let searching = !query.trim().is_empty();
+    let shown = one_per_app(installed).into_iter().filter(|entry| searching || !entry.unlisted);
+    let found = yantrik_shell_core::search::ranked(query, shown);
+    // Before the model changes, so the selection the new rows start on is already the right one.
+    super::launcher::note_top_app(ui, query, found.first().copied());
+    let apps: Vec<AppGridItem> = found
         .into_iter()
-        .filter(|entry| {
-            super::launcher::matches(
-                query,
-                &[&entry.name, &entry.app_id, &entry.categories, &entry.comment],
-            )
-        })
         .map(|entry| {
             let icon = icons::resolve(&entry.icon);
             AppGridItem {
                 app_id: entry.app_id.clone().into(),
-                name: entry.name.clone().into(),
+                name: yantrik_shell_core::listing::grid_name(entry).into(),
                 icon_char: entry.icon_char.clone().into(),
                 icon_id: icon_id_for(&entry.app_id).into(),
                 has_icon: icon.is_some(),

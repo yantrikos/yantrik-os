@@ -39,6 +39,7 @@ mod rest;
 mod saving;
 mod startup;
 mod store;
+mod take_back;
 mod surface;
 mod trash_and_append;
 mod version;

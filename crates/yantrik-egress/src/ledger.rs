@@ -13,7 +13,7 @@
 //! ranges are ever proposals. Kept to a fixed number of destinations — the least
 //! recently seen goes first — so a mind trying a million names cannot grow it without end.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,25 @@ pub struct Seen {
     /// The last refusal's sentence, for the card.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
+    /// Connections let through, per local calendar day (`YYYY-MM-DD`), for "what left this machine
+    /// today" (#1545). Allowed and audited both leave; a refusal does not. The last [`DAYS_KEPT`] days.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub days: BTreeMap<String, u64>,
+}
+
+/// How many days of per-day counts a destination keeps.
+pub const DAYS_KEPT: usize = 14;
+
+/// The local calendar day of `unix` as `YYYY-MM-DD`, the key of [`Seen::days`].
+pub fn day_of(unix: u64) -> String {
+    let t = unix as libc::time_t;
+    // SAFETY: `tm` is plain data, zeroed before `localtime_r` fills it; both pointers are valid.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -92,8 +111,13 @@ impl Ledger {
         }
         let s = self.seen.entry(k).or_insert_with(|| Seen { host: host.into(), port, first: now, ..Seen::default() });
         match outcome {
-            Outcome::Allowed => s.allowed += 1,
-            Outcome::Audited => s.audited += 1,
+            Outcome::Allowed | Outcome::Audited => {
+                if outcome == Outcome::Allowed { s.allowed += 1 } else { s.audited += 1 }
+                *s.days.entry(day_of(now)).or_default() += 1;
+                while s.days.len() > DAYS_KEPT {
+                    s.days.pop_first();
+                }
+            }
             Outcome::Refused | Outcome::Never => {
                 s.refused += 1;
                 s.never += u64::from(outcome == Outcome::Never);
@@ -150,6 +174,25 @@ mod tests {
         assert_eq!(v.len(), 2);
         assert_eq!((v[0].host.as_str(), v[0].refused, v[0].first, v[0].last), ("evil.example", 2, 30, 40));
         assert_eq!((v[1].audited, v[1].allowed), (1, 1));
+    }
+
+    #[test]
+    fn what_was_let_through_is_counted_per_day_and_old_days_go() {
+        let mut l = Ledger::default();
+        let day = 86_400;
+        l.record("a.example", 443, Outcome::Allowed, false, false, "", 100 * day);
+        l.record("a.example", 443, Outcome::Audited, false, false, "", 100 * day + 5);
+        l.record("a.example", 443, Outcome::Refused, false, false, "no", 100 * day + 6);
+        l.record("a.example", 443, Outcome::Allowed, false, false, "", 101 * day);
+        let s = &l.list()[0];
+        assert_eq!(s.days.values().sum::<u64>(), 3, "a refusal did not leave");
+        assert_eq!(s.days.get(&day_of(100 * day)), Some(&2));
+        for d in 102..140 {
+            l.record("a.example", 443, Outcome::Allowed, false, false, "", d * day);
+        }
+        assert_eq!(l.list()[0].days.len(), DAYS_KEPT);
+        let old: Ledger = serde_json::from_str(r#"{"seen":{"a.example:443":{"host":"a.example","port":443,"allowed":1,"audited":0,"refused":0,"first":1,"last":1,"lan":false,"http":false}}}"#).unwrap();
+        assert!(old.list()[0].days.is_empty(), "a ledger from before the counts reads");
     }
 
     #[test]

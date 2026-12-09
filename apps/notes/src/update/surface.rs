@@ -21,6 +21,7 @@ use crate::view::render::{CHROME, CONTENT, FIELDS, STATUS};
 use crate::Notes;
 
 mod answer;
+pub(super) mod take_back;
 
 pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
     m.answer = Value::Null;
@@ -28,7 +29,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
         Act::Refuse(sentence) => refuse(m, fx, sentence),
         Act::NewNote { title, body } => {
             if library_open(m, fx) {
-                ask(m, fx, Expect::Written);
+                ask(m, fx, Expect::Made);
                 save_then(m, fx, Step::NewNote { title, body });
             }
         }
@@ -81,6 +82,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
             }
         }
         Act::Trash => trash(m, fx),
+        Act::TakeBack { id, key } => take_back::act(m, fx, &id, &key),
         Act::Restore => restore(m, fx),
         Act::Copy => {
             let Some(from) = m.current().map(|c| c.id().to_string()) else {
@@ -333,7 +335,14 @@ fn named(m: &Model, wanted: &str) -> Result<Note, String> {
             return Ok(note.clone());
         }
     }
-    if let Some(note) = m.library.iter().find(|n| !n.trash && (n.id == wanted || n.title() == wanted)) {
+    // A file name is exact, and is tried before any title: of several notes with one title the
+    // first listed wins, so only the id says which one is meant.
+    if let Some(note) = m
+        .library
+        .iter()
+        .find(|n| !n.trash && n.id == wanted)
+        .or_else(|| m.library.iter().find(|n| !n.trash && n.title() == wanted))
+    {
         return Ok(note.clone());
     }
     let titles: Vec<String> =

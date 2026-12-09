@@ -21,14 +21,11 @@
 //! app.slint): the shell, and the panel in it, is behind that window. The saved choice is never
 //! changed by this, and it is all back the moment the shell is in front again.
 
-/// The strip's width (`mind-panel-reserve`, `mind-panel-width` in app.slint).
-///
-/// labwc no longer keeps it clear (`<margin right>` is 0 in rc.xml). Since 20 Oct 2026 the panel
-/// is hidden until the person keeps it, so a fixed margin would have taken 44px from every app
-/// window on every machine, for a strip most of them never show. While an app window is in front,
-/// the shell is behind it and the panel is not drawn ([`app_window_in_front`]); when the shell is
-/// in front, it covers every app window anyway.
-pub const STRIP_PX: u32 = 40;
+// A folded panel takes no room and draws nothing (#1517): there is no strip. labwc does not keep
+// room for it either (`<margin right>` is 0 in rc.xml): the panel is hidden until the person keeps
+// it, so a fixed margin would take width from every app window for a panel most never show. While
+// an app window is in front, the shell is behind it and the panel is not drawn
+// ([`app_window_in_front`]); when the shell is in front, it covers every app window anyway.
 
 /// Whether the panel is held to its strip: an app window is in front. When the compositor cannot
 /// say (`None`), the panel keeps the person's choice rather than folding on a guess.
@@ -56,7 +53,9 @@ mod tests {
         assert_eq!(right, 0, "<margin right> takes nothing from app windows for a hidden panel");
 
         let app = include_str!("../../yantrik-ui-slint/ui/app.slint");
-        assert!(app.contains(&format!(": {STRIP_PX}px;")), "app.slint's strip is {STRIP_PX}px wide");
+        let width = app.split("out property <length> mind-panel-width:").nth(1).unwrap().split(';').next().unwrap();
+        assert!(width.trim_end().ends_with(": 0px"), "a folded panel is drawn with no width, no strip: {width}");
+        assert!(!app.contains("MindStrip") && !include_str!("../../yantrik-ui-slint/ui/components/mind_panel.slint").contains("MindStrip"), "no folded rail");
         let shown = app.split("property <bool> mind-panel-shown:").nth(1).unwrap().split(';').next().unwrap();
         assert!(shown.contains("!root.app-window-in-front"), "an app window in front: the panel is not drawn: {shown}");
     }

@@ -100,11 +100,16 @@ struct Call {
     open: Option<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The drop lines written on this thread, for the host tests.
+    static DROP_LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A turn handed to a harness and not yet closed by it.
 struct Flight {
     conversation: String,
-    /// Where its chunks go. `None` once the desktop has stopped waiting for it — the person
-    /// stopped the agent, or nobody is listening — though the harness has not closed it yet.
+    /// Where its chunks go. `None` once the desktop has stopped waiting for it, though the harness has not closed it.
     tx: Option<Sender<Chunk>>,
     /// When the desktop stopped waiting.
     abandoned: Option<Instant>,
@@ -112,10 +117,11 @@ struct Flight {
     gone: Gone,
     /// Whether that line has been written for this turn.
     drop_logged: bool,
-    /// What the harness said after nobody was listening, kept (capped) so the answer is not lost
-    /// silently: see [`Host::with_late_answer`]. Never logged.
+    /// What the harness said after nobody was listening, kept (capped), never logged: see [`Host::with_late_answer`].
     late: String,
     calls: HashMap<String, Call>,
+    /// Where the turn came from (#1521).
+    origin: Option<protocol::Origin>,
 }
 
 /// Why a turn's chunks have nowhere to go.
@@ -172,6 +178,7 @@ impl Flight {
             drop_logged: false,
             late: String::new(),
             calls: HashMap::new(),
+            origin: None,
         }
     }
 
@@ -226,10 +233,20 @@ impl Flight {
 
     /// Say once per turn that what the harness sends is being dropped, and why. The log carries
     /// the harness, the turn and the reason, never what was said.
-    fn log_drop(&mut self, harness: &str, turn_id: u64) {
-        if !std::mem::replace(&mut self.drop_logged, true) {
-            tracing::info!(harness, turn = turn_id, why = self.gone.words(), "the desktop is not waiting for this turn; what it sends is dropped");
+    ///
+    /// Returns the line it wrote, `None` when this turn's line was already written. In tests the
+    /// line is also kept in [`DROP_LINES`], so a test can see what the host wrote without a
+    /// `tracing` subscriber (whose interest cache made that flaky).
+    fn log_drop(&mut self, harness: &str, turn_id: u64) -> Option<String> {
+        if std::mem::replace(&mut self.drop_logged, true) {
+            return None;
         }
+        let why = self.gone.words();
+        tracing::info!(harness, turn = turn_id, why, "the desktop is not waiting for this turn; what it sends is dropped");
+        let line = format!("{harness} turn={turn_id} why={why}");
+        #[cfg(test)]
+        DROP_LINES.with(|l| l.borrow_mut().push(line.clone()));
+        Some(line)
     }
 
     /// Finish the turn for whoever asked: every call still open ends *interrupted*, in the order
@@ -579,7 +596,7 @@ pub struct Entry {
 pub enum AgentState {
     /// Nothing is asked of it.
     Idle,
-    /// A turn is waiting — behind the one in flight, or for the harness's next poll.
+    /// A turn is waiting: behind the one in flight, or for the harness's next poll.
     Queued,
     /// A turn is in flight and no tool call is open: the mind is thinking or writing.
     Thinking,
@@ -598,20 +615,20 @@ pub enum TurnEnd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentEntry {
     pub id: AgentId,
-    /// The harness it runs on, by id and by the name a person reads.
+    /// The harness it runs on: id, and the name a person reads.
     pub harness: String,
     pub harness_name: String,
-    /// Whether that harness holds more than one conversation. When it does not, this is its only
-    /// agent, and the view says so ("Hermes holds one conversation at a time").
+    /// Whether that harness holds more than one conversation; when not, this is its only agent.
     pub conversations: bool,
     pub state: AgentState,
     pub started: SystemTime,
     /// Turns sent to it, including the one in flight and any waiting.
     pub turns: u32,
-    /// Turns waiting behind the one it is on — the one in flight, or, when nothing is, the one
-    /// its harness will collect next.
+    /// Turns waiting behind the one it is on (when nothing is in flight, the one to be collected next).
     pub queued: usize,
     pub last: Option<TurnEnd>,
+    /// Where the turn in flight came from, known when the harness takes it, before any output.
+    pub origin: Option<protocol::Origin>,
 }
 
 /// What became of the events harnesses sent, since the shell started.
@@ -1199,6 +1216,7 @@ impl Host {
                     turns: agent.turns,
                     queued: if flights.is_empty() { queued.saturating_sub(1) } else { queued },
                     last: agent.last.clone(),
+                    origin: flights.iter().find_map(|f| f.origin.clone()),
                 });
             }
         }
@@ -1966,17 +1984,15 @@ impl Host {
                         .unwrap_or_default();
                 }
                 assignment.memory_credential = memory_credential;
-                // What the desktop has to tell this agent rides on the turn that reaches its mind,
-                // taken here rather than when the turn was queued, so a note that arrived while
-                // the turn waited still goes with it.
+                // Notes for this agent ride on the turn that reaches its mind, taken here so one that
+                // arrived while the turn waited still goes with it.
                 if !answered_by_the_harness(&assignment.text) {
                     if let Some(agent) = harness.agents.get_mut(&assignment.conversation) {
                         assignment.context = with_notes(assignment.context.take(), agent.take_notes());
                     }
                 }
-                harness
-                    .in_flight
-                    .insert(assignment.turn_id, Flight::new(assignment.conversation.clone(), tx));
+                let flight = Flight { origin: assignment.origin.clone(), ..Flight::new(assignment.conversation.clone(), tx) };
+                harness.in_flight.insert(assignment.turn_id, flight);
                 // The turn becomes a run when a harness takes it, owned by the session that did.
                 let (run, who, session) = (assignment.turn_id, harness.announced.id.clone(), harness.session.clone());
                 self.record("start", run, |s| s.start(run, &who, &assignment.conversation, &session));
@@ -3780,58 +3796,29 @@ mod tests {
         assert!(err.contains("no agent") && err.contains(&agent.to_string()), "{err}");
     }
 
-    /// Counts the info lines of the drop and records their fields, never the text.
-    struct DropLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-    impl tracing::Subscriber for DropLog {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct V(String);
-            impl tracing::field::Visit for V {
-                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                    self.0.push_str(&format!("{}={v:?} ", f.name()));
-                }
-            }
-            let mut v = V(String::new());
-            event.record(&mut v);
-            if *event.metadata().level() == tracing::Level::INFO && v.0.contains("not waiting") {
-                self.0.lock().unwrap().push(v.0);
-            }
-        }
-    }
-
     #[test]
     fn a_turn_the_desktop_stopped_waiting_for_logs_its_drop_once_with_why_and_never_the_text() {
-        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        DROP_LINES.with(|l| l.borrow_mut().clear());
         let host = host_with_nothing();
         let (session, agent, turn_id, _answer) = turn_in_flight(&host);
         assert!(host.stop_agent(&agent));
-        tracing::subscriber::with_default(DropLog(lines.clone()), || {
-            // Another test thread can register this log line's callsite while no subscriber is
-            // listening, and tracing caches that interest; asked again now, it counts this one
-            // (failed once in CI on #861, never locally).
-            tracing::callsite::rebuild_interest_cache();
-            for text in ["secret one", "secret two"] {
-                let r = host
-                    .handle(protocol::CHUNK, &json!({ "session": session, "turn_id": turn_id, "delta": text }))
-                    .unwrap();
-                assert_eq!(r, json!({ "dropped": true }));
-            }
-            assert_eq!(complete(&host, &session, turn_id), json!({ "dropped": true }));
-        });
-        let lines = lines.lock().unwrap();
+        for text in ["secret one", "secret two"] {
+            let r = host
+                .handle(protocol::CHUNK, &json!({ "session": session, "turn_id": turn_id, "delta": text }))
+                .unwrap();
+            assert_eq!(r, json!({ "dropped": true }));
+        }
+        assert_eq!(complete(&host, &session, turn_id), json!({ "dropped": true }));
+
+        // The host wrote the drop line once for the turn, through its own chunk and complete path:
+        // three calls reached `log_drop` (two chunks, the close) and one line came out. Zero lines
+        // (never called) or two (the once-per-turn gate lost) both fail here.
+        let lines = DROP_LINES.with(|l| l.borrow().clone());
         assert_eq!(lines.len(), 1, "one line per turn: {lines:?}");
-        assert!(lines[0].contains("pi") && lines[0].contains(&format!("turn={turn_id}")), "{}", lines[0]);
-        assert!(lines[0].contains("stopped"), "{}", lines[0]);
-        assert!(!lines[0].contains("secret"), "the text is never logged: {}", lines[0]);
+        let line = &lines[0];
+        assert!(line.contains("pi") && line.contains(&format!("turn={turn_id}")), "{line}");
+        assert!(line.contains("stopped"), "{line}");
+        assert!(!line.contains("secret"), "the text is never logged: {line}");
     }
 
     #[test]

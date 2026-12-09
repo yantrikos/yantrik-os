@@ -109,6 +109,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import statistics
 import struct
 import sys
@@ -117,6 +118,8 @@ import time
 # yos_web.py ships beside this file (/opt/yantrik/bin): found from wherever yos itself was loaded.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from yos_web import _flat, render_browser, render_page  # noqa: E402
+from yos_fold import (common_settles, fold_shell, legend, render_action_line as fold_action_line,  # noqa: E402
+                      render_family, signature)
 
 
 def socket_dirs():
@@ -1262,7 +1265,8 @@ def cmd_describe(argv):
     # `--for-act`: this describe is the first half of an act (the bridge reads the action's grade
     # before it acts), so an app that has to be started is waited for as an act waits, and one
     # that cannot run in time ends the act with the act's sentence, not the describe's.
-    if "--for-act" in argv:
+    for_act = "--for-act" in argv
+    if for_act:
         argv = [a for a in argv if a != "--for-act"]
         try:
             start_framework_app(argv[0], "app.act")
@@ -1294,7 +1298,9 @@ def cmd_describe(argv):
         print("revision: %s" % view["revision"])
     fold = "--fold" in argv
     if view.get("state"):
-        print(render_state(view["state"], argv[0], fold))
+        detail = argv[argv.index("--detail") + 1] if "--detail" in argv[:-1] else None
+        print(render_state(view["state"], argv[0], fold, detail))
+        if detail: return  # noqa: E701
     brief = "--brief" in argv
     if fold and not brief:
         expand = argv[argv.index("--actions") + 1] if "--actions" in argv[:-1] else None
@@ -1302,6 +1308,9 @@ def cmd_describe(argv):
         return
     for action in view.get("actions", []):
         print(render_action(action, brief))
+    if for_act:
+        # Which of the shell's take-backs the app has (#1554), for the bridge's read of a listed make: names only, last.
+        print("take_backs: " + ", ".join(str(n) for n in view.get("take_backs") or []))
 
 
 # The fixed presentation order of the state's keys (#319). The wire cannot carry an order:
@@ -1332,26 +1341,22 @@ def state_keys_in_order(state):
             + [k for k in STATE_LAST if k in state])
 
 
-def render_state(state, app, fold):
+def render_state(state, app, fold, detail=None):
     """The state object, still JSON, without the air.
 
-    Every describe a mind reads stays in its conversation, so its size is paid on every later turn:
-    `describe shell` was 13.8 KB, 5.9 KB of it this object pretty-printed at indent 2. It is printed
-    one top-level key per line with the value compact: the same JSON, parseable from the first `{`,
-    at well under half the size.
+    Every describe a mind reads stays in its conversation, so its size is paid on every later turn.
+    It is printed one top-level key per line, value compact: the same JSON, parseable from the first `{`.
 
     Keys are in the fixed order of `state_keys_in_order`, small fields first and large lists last: the
     wire's order is alphabetical and put the largest over the small ones a clipped reader keeps (#319).
 
-    `--fold` (what the MCP bridge asks for) also leaves out the shell's `apps` list, which `os_apps`
-    already presents in three lines and which was 2.7 KB of every describe. It is named, not dropped.
+    `--fold` (what the MCP bridge asks for) is `yos_fold.fold_shell` for the shell: shortened, `detail` for one key whole.
     """
     if not isinstance(state, dict):
         return json.dumps(state)
     note = ""
-    if fold and app.lower() in ("shell", "app-shell") and "apps" in state:
-        state = {k: v for k, v in state.items() if k != "apps"}
-        note = "\n(what `open_app` can open is listed by os_apps / `yos ls`, not repeated here)"
+    if fold and app.lower() in ("shell", "app-shell"):
+        state, note = fold_shell(state, detail)
     rows = ["  %s: %s" % (json.dumps(k), without_raw_breaks(json.dumps(state[k], ensure_ascii=False)))
             for k in state_keys_in_order(state)]
     return "{\n" + ",\n".join(rows) + "\n}" + note
@@ -1382,6 +1387,10 @@ def render_folded(app, actions, expand=None):
         # Asked for one family: print that one in full and the rest briefly, so the answer to
         # "how do the files actions work" is not another 3,000 tokens of everything else.
         want = expand.rstrip("_")
+        named = [a for a in actions if a["name"] == expand]
+        if named:
+            # One action asked for by its whole name: that action in full, nothing else.
+            return render_action(named[0])
         out = [render_action(a) for a in actions if a["name"].split("_", 1)[0] == want]
         if not out:
             out = [no_family_line(app, expand, actions)]
@@ -1390,30 +1399,28 @@ def render_folded(app, actions, expand=None):
         out.extend(render_action(a, brief=True) for a in rest)
         return "\n".join(out)
 
-    out = []
-    done = set()
+    common = common_settles(actions)
+    out, done = [legend(common)], set()
     for a in actions:
         head = a["name"].split("_", 1)[0] if "_" in a["name"] else None
         if head in folded:
-            if head in done:
-                continue
-            done.add(head)
-            members = families[head]
-            out.append("  %s_* — %d actions, signatures only; for what each does and what its "
-                       "arguments mean: os_describe %s with actions=%s_"
-                       % (head, len(members), app, head))
-            out.extend("  " + render_action(m, brief=True) for m in members)
+            if head not in done:
+                done.add(head)
+                out.append(render_family(head, families[head], common))
         else:
-            out.append(render_action(a))
+            out.append(fold_action_line(a, first_sentence(a.get("description")), common))
     return "\n".join(out)
+
+
+def first_sentence(text):
+    text = one_line((text or "").strip())
+    m = re.search(r"[.!?](\s|$)", text)
+    return text[:m.start() + 1] if m else text
 
 
 def no_family_line(app, expand, actions):
     """Why `actions=<expand>` matched nothing: a family is the word before an action's first underscore."""
     heads = sorted({a["name"].split("_", 1)[0] for a in actions if "_" in a["name"]})
-    if "_" in expand and any(a["name"] == expand for a in actions):
-        return ("  (`%s` is one action of %s, not a family: pass its family word, `%s_`, as `actions`)"
-                % (expand, app, expand.split("_", 1)[0]))
     return ("  (no family of %s is named `%s`: `actions` takes the word before an action's first underscore%s)"
             % (app, expand, "; here " + ", ".join(h + "_" for h in heads) if heads else ""))
 
@@ -1436,9 +1443,8 @@ def render_action(action, brief=False):
     params = action.get("parameters") or {}
     props = params.get("properties") or {}
     if brief:
-        return "  act: %s(%s)  [%s, settles %s]" % (
-            action["name"], ", ".join(props.keys()),
-            action.get("permission", "?"), action.get("settles", "?"))
+        return "  act: %s  [%s, settles %s]" % (
+            signature(action, hint=False), action.get("permission", "?"), action.get("settles", "?"))
 
     required = set(params.get("required") or [])
     # Required first, then the rest, each in the order the app declared them.
@@ -1554,8 +1560,8 @@ AGENT_TOKEN_ENV = "YANTRIK_AGENT_TOKEN"
 # longer than its wait: the shell answers `agent_run` when the command ends or the wait runs out.
 ACT_TIMEOUT = 40
 WAIT_MARGIN = 20
-# Actions that wait for a command, and how long they wait when not told (the shell's default).
-WAITING_ACTIONS = {"agent_run": 120, "agent_job": 120}
+# Actions that wait (for a command, for the proofs), and how long they wait when not told.
+WAITING_ACTIONS = {"agent_run": 120, "agent_job": 120, "prove": 200}
 
 
 def act_timeout(action, args):
@@ -1765,7 +1771,7 @@ def render_result(result, target=""):
         shown = render_browser(result)
         if shown:
             return shown
-    return json.dumps(result, indent=2)
+    return "".join(c for c in result["text"] if c == "\n" or not (c < " " or "\x7f" <= c <= "\x9f" or c in "\u2028\u2029")) if (target.lower() in ("shell", "app-shell") and isinstance(result, dict) and result.get("readable") is True and isinstance(result.get("text"), str)) else json.dumps(result, indent=2)
 
 
 def cmd_perception(argv):
@@ -3139,11 +3145,25 @@ def private_now():
             return True
         if not os.path.isabs(home):
             return True
+    # `private-mode/` (#1415): the old file is read only when `lstat` says the directory is not
+    # there at all. A link or a file there, or a directory with no file, is private.
+    config = os.path.join(home, ".config", "yantrik")
+    new = os.path.join(config, "private-mode", "privacy.json")
     try:
-        with open(os.path.join(home, ".config", "yantrik", "privacy.json"), encoding="utf-8") as f:
+        mode = os.lstat(os.path.dirname(new)).st_mode
+    except FileNotFoundError:
+        path = os.path.join(config, "privacy.json")
+    except OSError:
+        return True
+    else:
+        if not stat.S_ISDIR(mode):
+            return True
+        path = new
+    try:
+        with open(path, encoding="utf-8") as f:
             value = json.loads(f.read())
     except FileNotFoundError:
-        return False
+        return path == new
     except (OSError, ValueError, UnicodeDecodeError):
         return True
     flag = value.get("private", True) if isinstance(value, dict) else True

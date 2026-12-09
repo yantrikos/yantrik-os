@@ -7,15 +7,18 @@ name: ISO
 # sequence — build, package, assemble, boot it and make it answer for itself, publish — run by
 # something that does not get tired, with a key that can only publish.
 #
-#   06:00 UTC, daily        -> built and boot-tested, NEVER published (only if main moved)
+#   06:00 UTC, daily        -> nightly, published when main's CI passed at that commit (only if main moved)
 #   tag  v*-beta*           -> beta
 #   tag  v* (anything else) -> stable
-#   push to an iso/** branch-> nightly: how a commit that passed the 7-task gate is published
-#
-# The public nightly is what real installs update from, so it carries only a commit that passed
-# the gate on the test machine (Pranab, 5 Oct 2026: "build only, never publish"). The daily run
-# still builds and boots main, so breakage shows the morning it lands; it just publishes nothing.
+#   push to an iso/** branch-> nightly: a chosen commit, published
 #   run by hand             -> the channel you pick, publishing optional
+#
+# The nightly is progressive: it carries main unless there is a security issue or a crash
+# (Pranab, 27 Oct 2026), and the daily run publishes it (30 Nov 2026: "make the scheduled run
+# publish"). Until then only a run started by hand published, and on a day nobody started one
+# the public nightly stood still (29-30 Nov). The daily run publishes only a commit whose CI
+# run on main succeeded, and only after the image has booted and answered (the iso job's
+# order). A red, running or missing CI run is built and booted but not published, as before.
 #
 # It used to build on every push to main. A merged pull request is not a release: fifteen of
 # them in one night meant fifteen hours of runner, each build cancelling the one before it, and
@@ -74,6 +77,9 @@ jobs:
   decide:
     name: is there anything to build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read   # main's CI result at this commit decides whether the daily build publishes
     outputs:
       channel: ${{ steps.plan.outputs.channel }}
       publish: ${{ steps.plan.outputs.publish }}
@@ -83,15 +89,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # `git describe` names the build; a shallow clone has no tags to describe from
+          persist-credentials: false   # this job reads the server's latest.json; the token is GH_TOKEN's alone
 
       - name: Which channel, and whether to publish
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only: the CI run's result for this commit
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             channel="${{ inputs.channel }}"; publish="${{ inputs.publish }}"
           elif [ "${{ github.event_name }}" = "schedule" ]; then
-            # Built and booted, never published: main has not passed the gate (see the top).
+            # Published only when main's CI run at this exact commit succeeded (see the top).
             channel=nightly; publish=false
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push"
+            last='[.workflow_runs[] | select(.status == "completed")] | sort_by(.created_at) | last | .conclusion // "none"'
+            ci="$(gh api "$runs" -q "$last" 2>/dev/null || echo unknown)"
+            if [ "$ci" = success ]; then
+              publish=true
+            else
+              echo "::notice::main's CI at $GITHUB_SHA is '$ci': built and booted, not published"
+            fi
           elif [[ "$GITHUB_REF" == refs/tags/v*-beta* ]]; then
             channel=beta; publish=true
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -192,8 +209,14 @@ jobs:
           key: iso-release-v1
           cache-on-failure: true
 
+      # #1234: the scheduled run of 14 Nov lost its runner in this step at full parallelism. The
+      # generated UI crate (rustc ~15 GB, see Cargo.toml's profile note) is built first, alone,
+      # and every heavy compile runs under heavy-build.sh's memory cap so the runner's agent survives it.
+      - name: Build the generated UI crate alone (release)
+        run: .github/heavy-build.sh cargo build --release -p yantrik-ui-slint --locked -j 1
+
       - name: Build the workspace (release)
-        run: cargo build --release --workspace --locked
+        run: .github/heavy-build.sh cargo build --release --workspace --locked -j 2
 
       # labwc with the window switcher renderer (#872): the reviewed patch on the labwc trixie
       # has today (its security updates included), so a Debian fix reaches Yantrik's build at the
@@ -282,6 +305,45 @@ jobs:
             ${{ runner.temp }}/boot/screen.ppm
           if-no-files-found: ignore
           retention-days: 14
+
+      # A build that is not published keeps its bundle for three days, so a test machine can update
+      # to a branch without a compile on the build host (which shares node2 with the CI runner).
+      # The bundle is unsigned: whoever installs it signs a manifest for it on their own machine,
+      # after checking the sha256 below against the file they downloaded.
+      - name: Keep the bundle of a build that is not published
+        if: success() && needs.decide.outputs.publish != 'true'
+        env:
+          BUNDLE: ${{ steps.bundle.outputs.path }}
+          VERSION: ${{ steps.bundle.outputs.version }}
+          GIT: ${{ steps.bundle.outputs.git }}
+          BINARIES: ${{ steps.bundle.outputs.binaries }}
+        run: |
+          # One folder, so the artifact holds the bundle and bundle.txt side by side at its root.
+          keep="$RUNNER_TEMP/keep"
+          mkdir -p "$keep"
+          cp "$BUNDLE" "$keep/"
+          sum="$(sha256sum "$keep/$(basename "$BUNDLE")" | cut -d' ' -f1)"
+          {
+            echo "artifact=$(basename "$BUNDLE")"
+            echo "sha256=$sum"
+            echo "version=$VERSION"
+            echo "git=$GIT"
+            echo "binaries=$BINARIES"
+          } > "$keep/bundle.txt"
+          {
+            echo "### Bundle kept for a test machine (3 days)"
+            sed 's/^/- /' "$keep/bundle.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the kept bundle
+        if: success() && needs.decide.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: ${{ runner.temp }}/keep
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
       # The release manifest machines believe is signed (#537), and it is signed before a byte is
       # uploaded: with no key there is nothing to publish, never an unsigned release. This is its

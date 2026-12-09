@@ -26,6 +26,8 @@ mod intents;
 mod mind_view;
 mod model;
 mod rows;
+mod take_back;
+mod take_back_key;
 /// The half of the app that has no window in it. `tests/email-core` compiles it on its own.
 pub mod state;
 mod update;
@@ -50,6 +52,9 @@ impl App for Email {
     const ID: &'static str = "email";
 
     fn model(boot: &Boot) -> Result<Model, Startup> {
+        // Under test the app keeps no files: the secret lives for the process.
+        #[cfg(not(test))]
+        take_back_key::init(boot.paths.data_dir());
         let files = files::Files::for_app(&boot.paths);
         files::import_legacy_draft(&boot.paths, &files, files::legacy_draft().as_deref());
         let mut kept = state::load_draft(&files.draft);

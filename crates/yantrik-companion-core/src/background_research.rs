@@ -14,8 +14,9 @@
 //!   never even asked;
 //! - the registry refuses an unattended `web_search` while it is off, and raises the offer card for
 //!   it ([`wanted`]); every other fetch, probe or browser it refuses always, on or off;
-//! - when it is on, an unattended `web_search` goes to the person's SearXNG or else DuckDuckGo,
-//!   never to Google in a browser; a turn the person started may use the browser.
+//! - when it is on, an unattended `web_search` goes where the one web search setting says (#1439):
+//!   the person's SearXNG when they turned it on, and otherwise DuckDuckGo or Google, through the
+//!   OS's own headless browser, which has no DevTools port and runs at low priority.
 //!
 //! A person's "No" on the card is kept in a file ([`decline`]) so the card does not return after
 //! a restart; it is asked again only when the person asks to be ([`forgive`]).
@@ -55,9 +56,30 @@ thread_local! {
 /// What the card says is asking, and what the Allow means. Names what is sent and to whom.
 pub const OFFER: &str = "Allow this desktop's companion to search the web on its own, from now on, while you are \
     not asking: it would send search terms drawn from your interests and your place (news, deals, local events) \
+    to your own SearXNG when you turn it on, and otherwise to DuckDuckGo or Google, through this desktop's own browser, which see them and your internet address. \
+    Nothing is searched in the background until you allow it, and what was sent cannot be undone. You can turn \
+    it off again in Settings, under Minds.";
+
+/// The version of [`OFFER`]. An Allow is kept with the version of the card it answered
+/// (`background_research_offer` in the config); a `background_research: true` kept with any other
+/// version, or none (every config from before #1439), is an Allow of an older card and counts as
+/// **off** until the person says Allow again on this one, because this card names a destination
+/// (Google, through a browser) that the older one did not.
+pub const OFFER_VERSION: u32 = 2;
+
+/// The card before #1439, which is what a config with no `background_research_offer` was allowed
+/// on. It never named Google, and its Allow never covered it.
+pub const OFFER_BEFORE_1439: &str = "Allow this desktop's companion to search the web on its own, from now on, while you are \
+    not asking: it would send search terms drawn from your interests and your place (news, deals, local events) \
     to your own SearXNG when you run one, and otherwise to DuckDuckGo, which sees them and your internet address. \
     Nothing is searched in the background until you allow it, and what was sent cannot be undone. You can turn \
     it off again in Settings, under Minds.";
+
+/// Is the config's `background_research` an Allow of the card as it reads now. The shell passes
+/// this, not the bare flag, to [`init`].
+pub fn consent_is_current(allowed: bool, offer_version: u32) -> bool {
+    allowed && offer_version == OFFER_VERSION
+}
 
 /// Set the switch from the config at start, remember which file it came from, and read whether the
 /// person said No before.
@@ -301,10 +323,40 @@ mod tests {
     }
 
     #[test]
+    fn an_allow_of_an_older_card_is_off_until_the_person_allows_the_new_one() {
+        // A config from before #1439: allowed, and no version.
+        let old: crate::config::CompanionConfig = serde_yaml::from_str("background_research: true\n").unwrap();
+        assert!(old.background_research && old.background_research_offer == 0);
+        assert!(!consent_is_current(old.background_research, old.background_research_offer), "no version: an older card's Allow");
+        assert!(!consent_is_current(true, OFFER_VERSION - 1));
+        assert!(!consent_is_current(true, OFFER_VERSION + 1), "a version this build does not know is not read as its own");
+        assert!(!consent_is_current(false, OFFER_VERSION));
+        assert!(consent_is_current(true, OFFER_VERSION), "an Allow of this card holds");
+        // What the shell starts with, then: off. Unattended research does not run (the registry
+        // refuses it, `reach::permits`), so nothing reaches Google or anything else, and the
+        // instincts that search are held back and the card is raised again.
+        let on = consent_is_current(old.background_research, old.background_research_offer);
+        assert!(!crate::reach::permits(crate::reach::Reach::Web, false, on));
+        let (kept, held) = gate(vec![urge("search", true), urge("look", false)], on);
+        assert_eq!((kept.len(), held.len()), (1, 1));
+        assert!(crate::reach::permits(crate::reach::Reach::Web, true, on), "a turn the person starts still searches");
+    }
+
+    #[test]
+    fn the_old_card_never_covered_google_and_the_new_one_has_a_new_version() {
+        assert!(!OFFER_BEFORE_1439.contains("Google"), "nothing in the background went to Google on the old card");
+        assert!(!OFFER_BEFORE_1439.contains("browser"));
+        assert!(OFFER.contains("Google"));
+        assert_ne!(OFFER, OFFER_BEFORE_1439);
+        const { assert!(OFFER_VERSION >= 2, "version 1 is the old card; a config without a version is 0") };
+    }
+
+    #[test]
     fn the_offer_names_what_is_sent_and_to_whom() {
         for word in ["search terms", "SearXNG", "DuckDuckGo", "internet address", "cannot be undone", "Settings"] {
             assert!(OFFER.contains(word), "{word}");
         }
-        assert!(!OFFER.contains("Google"), "nothing in the background goes to Google");
+        assert!(OFFER.contains("DuckDuckGo or Google, through this desktop's own browser"), "the card names both engines and the browser");
+        assert!(OFFER.contains("when you turn it on"), "SearXNG is a switch the person turned on");
     }
 }

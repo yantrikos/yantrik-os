@@ -15,6 +15,12 @@ docs: README.md
 # running as you, and its gateway is the system service hermes-gateway. So what this row can see
 # of it is the command that asks it (`hermes`, a few words of it) and the mark Install leaves.
 
+# The first request Hermes sends: its system prompt plus its tool list. Groq's free tier takes
+# 8,000 tokens a request (crates/yantrik-ml/src/provider/pool/tiers.rs) and answered Hermes's first
+# request with a 413 (#1519, 4 Dec, openai/gpt-oss-20b), so it is more than 8,000. 12,000 is the
+# figure declared until it is measured on a running Hermes (unmeasured: no Hermes on the runner).
+request_tokens: 12000
+
 requires:
   - binary: hermes
     why: the hermes command, which asks Hermes (run by its own account) for what you do by hand

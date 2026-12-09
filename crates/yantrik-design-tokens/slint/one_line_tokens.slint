@@ -1,0 +1,15 @@
+// The desktop's one true line (#1524): the sizes and colours of the sentence, its tick and the
+// scrim behind it. Their own file so that theme.slint, already past 600 lines, does not grow.
+// Read by crates/yantrik-ui-slint/ui/components/one_true_line.slint.
+export global OneLineTokens {
+    // The sentence: 38 px on 46 px leading, Barlow 600.
+    out property <length> fs-line: 38px;
+    out property <length> leading: 46px;
+    // The date and the "what Y did" line: 16 px Inter.
+    out property <length> fs-line-sub: 16px;
+    // The scrim behind the block, about 55% of the wallpaper's darkest tone fading to nothing:
+    // text must read on the photograph with no drop-shadow (a test VM draws none).
+    out property <color> scrim-start: #0a0f148c;
+    out property <color> scrim-mid: #0a0f1457;
+    out property <color> scrim-end: #0a0f1400;
+}

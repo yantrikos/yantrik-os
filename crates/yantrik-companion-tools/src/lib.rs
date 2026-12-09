@@ -16,7 +16,20 @@ pub mod app_start;
 pub mod app_await;
 pub mod app_ask;
 pub mod app_act;
+pub mod app_guard;
+pub mod app_reviewed;
 pub mod app_ui;
+pub mod asks;
+pub mod asks_files;
+pub mod asks_memory;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod fake_shell;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod asks_scenarios;
+#[cfg(all(test, unix))]
+mod asks_tests;
+#[cfg(all(test, unix))]
+mod asks_files_tests;
 pub mod archive;
 pub mod artifacts;
 pub mod bluetooth;
@@ -31,6 +44,18 @@ pub mod clipboard;
 pub mod coder;
 mod coder_sandbox;
 mod coder_deps;
+mod coder_dirfd;
+mod coder_files;
+mod coder_script_view;
+mod coder_promote;
+#[cfg(all(test, unix))]
+mod coder_round9_tests;
+#[cfg(test)]
+mod coder_round10_tests;
+#[cfg(all(test, unix))]
+mod coder_round11_tests;
+#[cfg(all(test, unix))]
+mod coder_round12_tests;
 pub mod desktop;
 pub mod discovery;
 pub mod disk;
@@ -44,6 +69,9 @@ pub mod firewall;
 pub mod foreign_ui;
 pub mod git;
 pub mod git_guard;
+pub mod git_quote;
+pub mod git_run;
+pub mod git_secrets;
 pub mod github;
 pub mod glob;
 pub mod grep;
@@ -58,6 +86,9 @@ pub mod package;
 pub mod pipe;
 /// What run_command may run, without a shell (#445).
 pub mod safe_command;
+mod screen_read;
+/// What a `run_command` listing shows: protected entries filtered from its output (#1247).
+pub mod safe_command_listing;
 pub mod plugin;
 pub mod process;
 pub mod provider_keys;
@@ -153,5 +184,9 @@ pub(crate) fn register_builtin(reg: &mut ToolRegistry) {
 
 #[cfg(test)]
 mod capture_rule_tests;
+#[cfg(all(test, unix))]
+mod safe_command_secret_tests;
+#[cfg(all(test, unix))]
+mod gate12_tests;
 #[cfg(test)]
 mod golden_tests;

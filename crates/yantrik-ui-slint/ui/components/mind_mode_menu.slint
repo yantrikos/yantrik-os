@@ -227,7 +227,7 @@ export component MindModeMenu inherits Rectangle {
             // the paragraph (178…274); every duration starts below it. See the y-table in
             // design/mind-modes-2026-09-21.md.
             ModeRow {
-                label: "Bypass";
+                label: "Don't ask for a while";
                 means: "Asks before what can't be undone; commands once.";
                 selected: root.bypass-kind == "bypass";
                 danger: true;
@@ -235,22 +235,21 @@ export component MindModeMenu inherits Rectangle {
             }
             ModeRow {
                 label: "Full bypass";
-                means: "Asks nothing; see the note below.";
+                means: "Asks nothing; see the note.";
                 selected: root.bypass-kind == "bypass_all";
                 danger: true;
                 chosen => { root.bypass-kind = "bypass_all"; }
             }
 
-            // 96px is six lines at fs-caption in a 316px column; this wraps to five with the
-            // longest ceiling word in it. Fixed rather than preferred, because every row below it
-            // has a written-down y — and because it is what a double-click on the menu's Bypass
-            // row lands on.
+            // 96px is six lines at fs-caption in a 316px column; this is about 300 characters with the
+            // longest ceiling word (the old text, 270, wrapped to five; a greedy wrap that gives
+            // it five gives this six at any width from 58 characters up). Not rendered. Fixed because every
+            // row below has a written-down y: cut the text, never grow the box.
             Text {
                 height: 96px;
-                text: "Bypass still asks before anything an app marks as impossible to undo, and once "
-                    + "per session before running commands. Full bypass asks nothing, except for "
-                    + "a connected mind's command, hand-off, new address or send after a private read. Your ceiling (" + root.ceiling
-                    + ") still holds.";
+                text: "Bypass asks before what can't be undone, sending mail, typing into web pages and the rest of the always-asked list; commands run unasked. Full bypass: nothing will ask, including those, except an app opened in Mind View, which keeps asking. "
+                    + "Something it reads can steer it. Everything is recorded. "
+                    + "Ceiling (" + root.ceiling + ") holds.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 wrap: word-wrap;
@@ -283,7 +282,7 @@ export component MindModeMenu inherits Rectangle {
 
             Text {
                 height: 16px;
-                text: "What the mind may do without asking";
+                text: "What it may do without asking";
                 color: Theme.text-dim;
                 font-size: Theme.fs-micro;
                 font-weight: 600;
@@ -296,14 +295,14 @@ export component MindModeMenu inherits Rectangle {
                 spacing: Theme.sp-1;
 
                 ModeRow {
-                    label: "Plan";
-                    means: "Look, don't touch. It reads; changes nothing.";
+                    label: "Look only";
+                    means: "Reads, doesn't change anything.";
                     selected: root.mode == "plan";
                     chosen => { root.mode-chosen("plan"); }
                 }
                 ModeRow {
-                    label: "Ask";
-                    means: "It asks you before anything that could matter.";
+                    label: "Ask me first";
+                    means: "It asks before anything sensitive. A new event, note or draft it makes can be taken back.";
                     selected: root.mode == "ask";
                     chosen => { root.mode-chosen("ask"); }
                 }
@@ -315,8 +314,8 @@ export component MindModeMenu inherits Rectangle {
                 // anything an app says cannot be undone. Do not soften this line to match a
                 // narrower table; change the table.
                 ModeRow {
-                    label: "Auto";
-                    means: "Gets on with it. Destructive ones still ask.";
+                    label: "Do the small things";
+                    means: "Asks before anything that can't be undone.";
                     selected: root.mode == "auto";
                     chosen => { root.mode-chosen("auto"); }
                 }
@@ -324,8 +323,8 @@ export component MindModeMenu inherits Rectangle {
                 // apart. While either runs, the row carries the chip's own words ("Full bypass
                 // 43m").
                 ModeRow {
-                    label: root.in-bypass ? root.mode-label : "Bypass";
-                    means: "It stops asking, for a while. Time-boxed, and it says so.";
+                    label: root.in-bypass ? root.mode-label : "Don't ask for a while";
+                    means: "For a set time. Destructive actions still ask.";
                     selected: root.in-bypass;
                     danger: true;
                     // Straight into the confirmation, never into the mode — and always on the
@@ -538,7 +537,7 @@ export component MindModeMenu inherits Rectangle {
                         overflow: elide;
                     }
                     Text {
-                        text: root.mind-view-on ? "in Mind View" : "on my desktop";
+                        text: root.mind-view-on ? "in its own window" : "on my desktop";
                         color: root.mind-view-on ? Theme.accent : Theme.text-primary;
                         font-size: Theme.fs-caption;
                         font-weight: 600;
@@ -577,7 +576,7 @@ export component MindModeMenu inherits Rectangle {
                     padding-left: Theme.sp-2;
                     padding-right: Theme.sp-2;
                     Text {
-                        text: "Show what the Mind is doing";
+                        text: "Show what it is doing";
                         color: Theme.text-primary;
                         font-size: Theme.fs-caption;
                         font-weight: 500;

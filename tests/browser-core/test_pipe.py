@@ -302,6 +302,18 @@ class TheHandOver(unittest.TestCase):
             reply, _ = self.offer(side=ports.MIND)
         self.assertEqual(reply, "retry: /proc went away")
 
+    def test_a_refusal_waits_for_a_request_that_is_late_and_is_still_read(self):
+        """#1456: the answer comes after the request, so a shell that sends late (or a server that
+        decides at accept time) never meets a closed socket, and always reads its reply."""
+        mine, theirs = socket.socketpair()
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(conn.close)
+        conn.connect(self.path)
+        time.sleep(0.4)                       # the server has long since decided it would refuse
+        socket.send_fds(conn, [json.dumps({"pid": os.getpid()}).encode() + b"\n"], [theirs.fileno()])
+        conn.settimeout(5)
+        self.assertIn("only the desktop's shell", conn.recv(200).decode())
+
     def test_mind_views_browser_goes_through_the_same_identity_checks(self):
         """Not a copy of them: the shell, the child, the pipe flag and the stream are asked for a
         Mind View offer exactly as for the person's, so the refusals are the same sentences."""
@@ -495,6 +507,7 @@ class TheHandOverChecksWhoIsGivingWhat(unittest.TestCase):
         proc = self.proc_of(os.getpid(), exe=copy)
         hub = pipes.Pipes(proc=proc)
         a, _b = socket.socketpair()
+        _b.send(json.dumps({"pid": os.getpid()}).encode() + b"\n")   # the request is read before any answer (#1456)
         peer = mock.Mock(pid=os.getpid(), uid=os.getuid())
         self.assertIn("only the desktop's shell", hub.take(a, peer=peer))
         for side in (ports.PERSON, ports.MIND):

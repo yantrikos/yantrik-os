@@ -28,6 +28,8 @@ mod tests;
 mod tests_blocked;
 #[cfg(test)]
 mod tests_gone;
+#[cfg(test)]
+mod tests_small;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -88,7 +90,22 @@ pub fn default_model() -> Option<String> {
 pub fn pick_for_every_mind(model: &str) -> Result<(), String> {
     let mut c = lock(&CHOICES);
     c.pick_model("", model);
-    choices::save(&choices::path(), &c)
+    choices::save(&choices::path(), &c)?;
+    drop(c);
+    std::thread::spawn(crate::wire::harness_provider::pick_changed);
+    Ok(())
+}
+
+/// Pick `model` (`<account>/<model>`) for `mind` alone, kept across restarts: the one place a
+/// mind's own model is chosen, for the panel and for the `set_harness_llm` action. `describe shell` and
+/// the panel both read it back through `answering`, so they say the same model.
+pub fn pick_for_mind(mind: &str, model: &str) -> Result<(), String> {
+    let mut c = lock(&CHOICES);
+    c.pick_model_for(mind, model);
+    choices::save(&choices::path(), &c)?;
+    drop(c);
+    std::thread::spawn(crate::wire::harness_provider::pick_changed);
+    Ok(())
 }
 
 /// What the built-in companion runs on, from the same resolution the chat composer's line and
@@ -115,6 +132,7 @@ fn minds_seen() -> Vec<MindSeen> {
         on_gateway: crate::provider_handoff::uses_gateway(&home, id),
         private_context: crate::provider_handoff::adapter_for(id).map(|a| a.private_context()).unwrap_or(true),
         builtin_runs_on: builtin.then(companion_runs_on),
+        request_need: crate::harness_request::request_need(id),
     };
     let mut out: Vec<MindSeen> = entries.iter().map(|e| seen(&e.id, &e.name, true, e.active, String::new(), e.builtin)).collect();
     for row in crate::wire::harness::catalogue_for_describe().as_array().into_iter().flatten() {
@@ -126,6 +144,11 @@ fn minds_seen() -> Vec<MindSeen> {
         out.push(seen(id, row["name"].as_str().unwrap_or(id), false, false, state, false));
     }
     out
+}
+
+/// `id` as the menu sees it (`set_harness_llm` applies the picker's own rule to it).
+pub fn mind_seen(id: &str) -> Option<MindSeen> {
+    minds_seen().into_iter().find(|m| m.id == id)
 }
 
 fn active(minds: &[MindSeen]) -> Option<&MindSeen> {
@@ -225,6 +248,7 @@ pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> statu
         own_answered_at: own.as_ref().map(|(at, _)| *at),
         own_model: own.map(|(_, m)| m).unwrap_or_default(),
         builtin_runs_on: mind.builtin_runs_on.clone(),
+        unlocking: ai_accounts::reading_after_unlock(),
     };
     status::judge(&input)
 }
@@ -237,6 +261,7 @@ fn fallback_words(mind: &MindSeen) -> Option<String> {
     let asks_picked = crate::answering::asked_for(&crate::wire::harness_provider::home_dir(), &mind.id) == yantrik_gateway::PICKED;
     match (mind.on_gateway && asks_picked).then(|| starting_model(&mind.id)) {
         Some(Ok(Start::Fallback { asked, using })) => Some(crate::answering::gone_words(&mind.name, &asked, Some(&using))),
+        Some(Ok(Start::TooSmall { using, why, .. })) => Some(format!("{why} {} is using {} instead.", mind.name, crate::answering::display_model(&using))),
         _ => None,
     }
 }
@@ -364,8 +389,9 @@ pub fn section_for_fix(fix: &str) -> Option<i32> {
 }
 
 /// The model picked in the model menu for `mind` (`<account>/<model>`), kept across restarts. A
-/// level the new model does not have is dropped rather than sent. "Start free, no account" makes
-/// the same pick, through this.
+/// level the new model does not have is dropped rather than sent, and Pi is told the room of the model
+/// now picked (its files; a restart once it is idle). "Start free, no account" makes the same pick,
+/// through this.
 pub(crate) fn pick_model_for(mind: &str, model: &str) {
     {
         let mut c = lock(&CHOICES);
@@ -377,6 +403,7 @@ pub(crate) fn pick_model_for(mind: &str, model: &str) {
         }
     }
     save_choices();
+    std::thread::spawn(crate::wire::harness_provider::pick_changed);
 }
 
 /// Tests only: the picks back to `was`, here and on disk.

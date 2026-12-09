@@ -1,0 +1,7 @@
+[package]
+name = "yantrik-nested-labwc"
+version = "0.1.0"
+edition = "2021"
+description = "Start a labwc that is a window on the person's desktop and serves a display of its own: what Mind View and the doors both stand on"
+
+[dependencies]

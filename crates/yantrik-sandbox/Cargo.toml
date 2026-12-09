@@ -1,0 +1,8 @@
+[package]
+name = "yantrik-sandbox"
+version = "0.1.0"
+edition = "2021"
+description = "The bubblewrap sandbox pieces a sealed command and a door share: the denials, the read-only system and the syscall filter"
+
+[dependencies]
+libc = { workspace = true }

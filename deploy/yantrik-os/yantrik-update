@@ -93,6 +93,9 @@ HARNESS_ISOLATION="$(dirname "$SELF_PATH")/harness-isolation.sh"
 [ -f "$HARNESS_ISOLATION" ] && . "$HARNESS_ISOLATION"
 UPDATE_KEYS_DIR="$SHARE_DIR/update-keys"
 UPDATE_STATE_DIR="$PREFIX/update-state"
+# The compositor's root-owned directory (#548). The selftest points it at a scratch one, never as root.
+SESSION_LABWC_DIR=/etc/yantrik/labwc
+[ "${YANTRIK_SELFTEST:-}" != 1 ] || [ "$(id -u)" = 0 ] || SESSION_LABWC_DIR="${YANTRIK_SESSION_LABWC_DIR:-$SESSION_LABWC_DIR}"
 CONF="$PREFIX/update.conf"
 # The systemd unit that owns the desktop session.
 SESSION_UNIT="${YANTRIK_SESSION_UNIT:-yantrik-session.service}"
@@ -895,9 +898,12 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_helpers || true
     reconcile_sysctl || true
     reconcile_chromium_policy || true
+    reconcile_chromium_flags || true
+    reconcile_chromium_firstrun || true
     reconcile_serial_console || true
     reconcile_registries || true
     reconcile_podman_socket || true
+    reconcile_session_start || true
     reconcile_sudo_rule || true
     reconcile_minds || true
     reconcile_workshops || true
@@ -933,6 +939,8 @@ done by accident — to do it on purpose: yantrik-update apply --allow-downgrade
     fi
     warn "downgrading on purpose: ${local_ver:-unknown} → ${remote_ver:-unknown}"
   fi
+  # The flag reaches the package reconcile only for a build that really is older (#1476).
+  [ "$order" = older ] || allow_downgrade=0
 
   ensure_writable_tree
   mkdir -p "$UPDATES_DIR"
@@ -1196,10 +1204,10 @@ EOF
   # of its own, and this one stands in only when that file cannot run.
   if [ -x "$BIN_DIR/yantrik-update" ]; then
     # This apply refreshes the keys itself, after the new build answered (refresh_session_chrome).
-    YANTRIK_PREFIX="$PREFIX" YANTRIK_APPLY_REFRESHES_KEYS=1 YANTRIK_APPLY_ENDS_SWITCHER=1 "$BIN_DIR/yantrik-update" reconcile || true
+    YANTRIK_PREFIX="$PREFIX" YANTRIK_ALLOW_DOWNGRADE="$allow_downgrade" YANTRIK_APPLY_REFRESHES_KEYS=1 YANTRIK_APPLY_ENDS_SWITCHER=1 "$BIN_DIR/yantrik-update" reconcile || true
   else
     reconcile_packages || true
-    reconcile_pinned_debs || true
+    YANTRIK_ALLOW_DOWNGRADE="$allow_downgrade" reconcile_pinned_debs || true
   fi
 
   if [ "$reboot" = 1 ]; then
@@ -1366,7 +1374,7 @@ restart_stale_services() {
 }
 
 report_stale() {
-  restart_stale_services
+  restart_stale_services; ! type harness_units_update >/dev/null 2>&1 || harness_units_update  # + harnesses (#1394)
   local stale; stale="$(stale_processes)"
   [ -n "$stale" ] || return 0
   warn "still running the previous build until they are reopened: $stale"
@@ -1613,29 +1621,16 @@ restore_backup() {
   info "restored from $backup"
 }
 
-# ── The compositor's keys, without a new login (#854) ──
+# ── The window theme, without a new login (#854) ──
 #
-# labwc reads its keys from the person's ~/.config/labwc/rc.xml, which yantrik-session copies
-# from share/labwc only at login. So after #828 an updated machine's Print still ran plain `grim`
-# until the person logged out and in. This asks the session's own copy, yantrik-session-chrome,
-# run as the session's owner (never as root, and it writes nothing through a link), whether the
-# home already has this build's files (--check). Only when it does not does it copy them, then
-# send that owner's labwc SIGHUP, which is what `labwc --reconfigure` sends: it re-reads rc.xml in
-# place, with every window left open.
-#
-# It compares the home with share/, not one build's share/ with the last, so it is the same answer
-# wherever it runs and running it twice changes nothing. That matters because of where it runs:
-#   reconcile   the hook every updater calls on the NEW build after installing it, including
-#               updaters from before #854, whose own apply has no step for the keys. Without this
-#               the first update of every machine already in the field brought the keys one update
-#               late (VM 520, 18 Oct). Run there, it happens before the shell is restarted; an old
-#               updater that then rolls back leaves the new keys with the old shell until the next
-#               login, which copies the old ones back.
-#   apply       this build's own apply does it after restart_and_verify returned (the new build
-#               answered; it never returns from a rollback) and tells its reconcile to leave it
-#               (YANTRIK_APPLY_REFRESHES_KEYS=1). Not with --no-restart: new keys could name actions
-#               the running shell does not have.
-#   rollback    after the restored build answered, the same way.
+# The theme and fonts are data in the person's home, which yantrik-session-chrome puts there at
+# login. This asks it, run as the session's owner (never as root; it writes nothing through a link),
+# whether the home already has this build's files (--check). Only when it does not does it copy them,
+# then send that owner's labwc SIGHUP (what `labwc --reconfigure` sends), which re-reads the theme
+# with every window left open. Run by `reconcile` (every updater calls it on the NEW build, an old
+# one's apply included), by this build's own apply after the new build answered (it tells reconcile
+# to leave it: YANTRIK_APPLY_REFRESHES_KEYS=1), and after a rollback. The compositor's keys, menu and
+# autostart are not in the home since #548: reconcile_session_start puts them in /etc/yantrik/labwc.
 
 # The labwc processes of the account with uid $1. A mind's own labwc runs as its own account
 # (#411), so this never reaches it. The selftest names a stand-in.
@@ -1773,19 +1768,13 @@ refresh_session_chrome() {
   home="$(getent passwd "$owner" | cut -d: -f6)"
   selftest_standins && [ -n "${YANTRIK_CHROME_HOME:-}" ] && home="$YANTRIK_CHROME_HOME"
   [ -n "$home" ] && [ -d "$home" ] || { warn "compositor keys: $owner has no home directory"; return 1; }
-  local as=() rcx="$home/.config/labwc/rc.xml"
+  local as=()
   if [ "$(id -u)" = 0 ]; then
     as=(runuser -u "$owner" --)
   elif [ "$(id -u)" != "$uid" ]; then
     warn "compositor keys: the desktop is $owner's and this runs as $(id -un); they apply at the next login"
     return 1
   fi
-  # The person's rc.xml is the person's file, so the margin is read as its owner (never root, who
-  # would follow the person's links) under a time limit, matching only the element (a comment that
-  # names <margin> does not count). Its output and exit code are compared before and after the
-  # copy: missing (2), no margin (1), found (0) and a stuck read (124, the same both times) differ.
-  local margin=("${as[@]}" timeout 5 grep -E '^[[:space:]]*<margin ' -- "$rcx") margin_before
-  margin_before="$("${margin[@]}" 2>/dev/null; echo "$?")"
   # A time limit like every other process this runs: the copy is a few files and an fc-cache.
   local chrome=("${as[@]}" env -i HOME="$home" PATH=/usr/bin:/bin LANG=C.UTF-8
                 timeout --kill-after=10 120 "$BIN_DIR/yantrik-session-chrome")
@@ -1793,20 +1782,19 @@ refresh_session_chrome() {
     info "compositor keys: $owner's are already this build's"
     return 0
   fi
-  say "The compositor's keys and theme in $home are not this build's"
+  say "The window theme and fonts in $home are not this build's"
   local out rc=0
   out="$("${chrome[@]}" "$SHARE_DIR" 2>&1)" || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out" | LC_ALL=C tr -cd '\012\040-\176' | while IFS= read -r line; do info "$line"; done
   if [ "$rc" = 0 ]; then
-    info "copied into $home/.config/labwc as $owner"
+    info "copied into $home as $owner"
   else
     warn "not all of the chrome could be put in $home as $owner (above); labwc is asked to re-read what did land"
   fi
   # shellcheck disable=SC2086  # pgrep's pids, one per line, split on purpose
   reload_labwc "$owner" $pids || rc=1
-  [ "$margin_before" = "$("${margin[@]}" 2>/dev/null; echo "$?")" ] || nudge_compositor "$owner" "$uid" || true
   # Claimed only when the copy and the reload both happened.
-  [ "$rc" = 0 ] && info "the new keys work now, with no new login"
+  [ "$rc" = 0 ] && info "the new theme shows now, with no new login"
   return "$rc"
 }
 
@@ -1820,7 +1808,8 @@ cmd_rollback() {
   }
   [ -n "$backup" ] && [ -d "$backup" ] || fail "no backup to roll back to"
   say "Rolling back to $backup"
-  restore_backup "$backup"
+  local labwc_was; labwc_was="$(labwc_installed_version)"
+  restore_backup "$backup" && rollback_labwc "$labwc_was" "$backup"
   restart_and_verify "$backup"
   # The restored build's keys into the person's home (#854); a note that no update moves Hermes unasked.
   refresh_session_chrome || true
@@ -2317,124 +2306,6 @@ reconcile_packages() {
   [ "${#failed[@]}" = 0 ]
 }
 
-# ── Packages this OS patches (share/debs/, #872) ──
-#
-# A package Yantrik changes cannot come from the Debian mirror: labwc with the window switcher
-# renderer (packaging/labwc) is built from the reviewed patch by the release build and shipped as
-# share/debs/<file>.deb, hash-listed in bin/yantrik-root-files.sha256 like everything else root
-# acts on from share/ (#419). Nothing else in share/debs is acted on: only a regular file, root's
-# alone, with the content this build shipped.
-#
-# It is installed through apt, never `dpkg -i`: apt resolves what the package depends on from the
-# mirror and refuses before anything is unpacked when that cannot be met, where dpkg would unpack
-# the compositor and leave it half configured, with every later apt refusing until it is fixed.
-# It is counted installed only when dpkg says installed at this very version.
-#
-# Nothing is held, and Debian's build is never replaced by an older one. This build's version is
-# Debian's with `yantrik1` appended (0.8.3-1yantrik1), so it sorts above the Debian build it was
-# made from (an apt upgrade leaves it be) and below any later Debian one, a security fix
-# (0.8.3-1+deb13u1) included. That one is installed by apt as usual, and kept here: the window
-# switcher is labwc's own until a release build patches it, which the next build does, since it
-# patches whatever Debian has then. A security fix is never held back for a feature.
-DEBS_REL="debs"
-DEBS_MOST=8
-
-# Stand-ins, honoured only in selftest mode and never for root (selftest_standins).
-debs_tool() { # <name>: the command to run for dpkg-deb, dpkg-query or dpkg
-  local var
-  var="YANTRIK_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')"
-  if selftest_standins && [ -n "$(printenv "$var" 2>/dev/null)" ]; then printenv "$var"
-  else printf '%s' "$1"; fi
-}
-
-# What dpkg has of a package: "<status> <version>", e.g. "installed 0.8.3-1", "unpacked
-# 0.8.3-1yantrik1" (half installed), or nothing when it has never been installed.
-deb_state() {
-  "$(debs_tool dpkg-query)" -W -f='${db:Status-Status} ${Version}' "$1" 2>/dev/null || true
-}
-
-reconcile_pinned_debs() {
-  local dir="$SHARE_DIR/$DEBS_REL"
-  [ -d "$dir" ] || return 0
-  if ! selftest_standins && ! command -v dpkg-deb >/dev/null 2>&1; then
-    info "no dpkg-deb here — share/$DEBS_REL is for Debian machines"
-    return 0
-  fi
-  say "Packages this OS patches (share/$DEBS_REL)"
-  local f rel pkg ver state status have was log held n=0 rc=0 arc dl inst why
-  local opts=(-y -q --no-install-recommends --no-remove
-              -o "DPkg::Lock::Timeout=$(apt_setting APT_LOCK_WAIT "$APT_LOCK_WAIT")"
-              -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
-  dl="$(apt_setting APT_DOWNLOAD_SECS "$APT_DOWNLOAD_SECS")"
-  inst="$(apt_setting APT_INSTALL_SECS "$APT_INSTALL_SECS")"
-  for f in "$dir"/*.deb; do
-    [ -e "$f" ] || [ -L "$f" ] || continue
-    n=$((n + 1))
-    if [ "$n" -gt "$DEBS_MOST" ]; then
-      warn "more than $DEBS_MOST packages in share/$DEBS_REL; the rest were left alone"
-      rc=1; break
-    fi
-    rel="$DEBS_REL/$(basename "$f")"
-    if [ -L "$f" ] || [ ! -f "$f" ] || ! root_file_ok "$rel" "$f"; then
-      warn "$f is not root's alone to write, or is not what this build shipped ($ROOT_FILES); not installed"
-      rc=1; continue
-    fi
-    pkg="$("$(debs_tool dpkg-deb)" -f "$f" Package 2>/dev/null || true)"
-    ver="$("$(debs_tool dpkg-deb)" -f "$f" Version 2>/dev/null || true)"
-    # A plain Debian name and version, or nothing is done: both are passed to dpkg-query and
-    # dpkg, and a name starting with `-` would be an option.
-    if ! [[ "$pkg" =~ ^[a-z0-9][a-z0-9+.-]{0,99}$ ]] || ! [[ "$ver" =~ ^[0-9][A-Za-z0-9.+~:-]{0,99}$ ]]; then
-      warn "$f does not name a plain package and version; not installed"
-      rc=1; continue
-    fi
-    state="$(deb_state "$pkg")"; status="${state%% *}"; have="${state#* }"
-    [ -n "$state" ] || have=""
-    if [ "$status" = installed ] && [ "$have" = "$ver" ]; then
-      info "$pkg $ver is installed"; continue
-    fi
-    if [ "$status" = installed ] && "$(debs_tool dpkg)" --compare-versions "$have" gt "$ver"; then
-      info "$pkg $have from Debian is newer than this build's $ver (a security or point release); keeping it — what Yantrik adds to it waits for a build made from $have"
-      continue
-    fi
-    if [ "$(id -u)" != 0 ] && ! selftest_standins && ! sudo -n true 2>/dev/null; then
-      warn "failed: $pkg $ver — apt needs root, and this account cannot sudo without a password. Finish with: sudo yantrik-update reconcile"
-      rc=1; continue
-    fi
-    if ! held="$(apt_wait_for_lock)"; then
-      warn "failed: $pkg $ver — another apt or dpkg still holds the package database ($held); nothing was installed"
-      rc=1; continue
-    fi
-    # The download first, like apt_install: what it depends on is fetched, or nothing is touched.
-    # $f is an absolute path, which apt reads as a package file, never as a name or an option.
-    log="$(mktemp)"; why=""
-    arc=0; apt_run "$dl" "$log" install --download-only "${opts[@]}" "$f" < /dev/null || arc=$?
-    if [ "$arc" != 0 ]; then
-      why="$(apt_reason "$log" "$arc" "$dl")"
-    else
-      arc=0; apt_run "$inst" "$log" install "${opts[@]}" "$f" < /dev/null || arc=$?
-      if [ "$arc" != 0 ]; then
-        why="$(apt_reason "$log" "$arc" "$inst")"
-        if [ "$arc" = 124 ] || [ "$arc" = 137 ]; then
-          why="$why; if dpkg was interrupted, finish with: sudo dpkg --configure -a"
-        fi
-      fi
-    fi
-    rm -f "$log"
-    # apt's word is not taken for it: installed, at this version, or it failed.
-    state="$(deb_state "$pkg")"
-    if [ -z "$why" ] && [ "$state" != "installed $ver" ]; then
-      why="apt finished but dpkg has ${state:-nothing} for it; finish with: sudo apt-get -f install"
-    fi
-    if [ -n "$why" ]; then
-      warn "failed: $pkg $ver — $why"
-      rc=1; continue
-    fi
-    was="${have:-not installed}"
-    [ -z "$have" ] || [ "$status" = installed ] || was="$was, $status"
-    info "installed $pkg $ver (was $was); it takes effect at the next sign-in"
-  done
-  return "$rc"
-}
 
 # Subordinate ids for rootless podman (#401). podman maps a container's users onto ids the
 # account owns in /etc/subuid and /etc/subgid; with none it can run only images that use one
@@ -2590,7 +2461,7 @@ source_is_roots() {
 # be an updater reading rules it never shipped with).
 is_updater_file() {
   [ "$1" = yantrik-update ] || [ "$1" = yantrik-update-verify ] || [ "$1" = yantrik-root-files.sha256 ] || [ "$1" = mind-capabilities.sh ] \
-    || [ "$1" = yantrik-harness-bridge.sh ] || [ "$1" = yantrik-update-args ] \
+    || [ "$1" = yantrik-harness-bridge.sh ] || [ "$1" = yantrik-harness-units.sh ] || [ "$1" = yantrik-update-args ] || [ "$1" = yantrik-update-labwc ] \
     || [ "$1" = harness-isolation.sh ] || [ "$1" = harness-sandbox.sh ] || [ "$1" = harness-isolation-room.sh ]
 }
 
@@ -2623,6 +2494,33 @@ drop_unshipped() {
   if [ "$(sha256sum "$2" | cut -d' ' -f1)" != "$want" ]; then
     rm -f -- "$2" && warn "removed $2: it is not what this build ships"
   fi
+}
+
+# The desktop starts from root-owned files (#548): the session unit, /etc/yantrik/session.env,
+# /etc/yantrik/labwc, the pinned PAM file, getty@tty1 masked. yantrik-session-reconcile does it, and
+# the person's own ~/.bash_profile and environment file are never edited or deleted (it renames a
+# shipped ~/.bash_profile and writes the notice to $UPDATE_STATE_DIR/session-start-notice). A
+# running desktop is not touched; the new start takes over at the next boot. Only from a tree that
+# is root's, and only files this build shipped. The margin in rc.xml is read before and after: when
+# it changed, the outputs are re-applied as the compositor's keys used to.
+reconcile_session_start() {
+  # The selftest (never root) may stand in for root's tree when it names a scratch labwc directory.
+  local standin=0 f rc="$SESSION_LABWC_DIR/rc.xml" before owner
+  selftest_standins && [ -n "${YANTRIK_SESSION_LABWC_DIR:-}" ] && standin=1
+  if [ "$standin" = 0 ]; then
+    [ "$(id -u)" = 0 ] && tree_is_roots || return 0
+  fi
+  [ -x "$BIN_DIR/yantrik-session-reconcile" ] || return 0
+  if [ "$standin" = 0 ]; then
+    for f in "$SHARE_DIR"/session/* "$SHARE_DIR"/labwc/rc.xml "$SHARE_DIR"/labwc/menu.xml "$SHARE_DIR"/labwc/autostart; do
+      root_file_ok "${f#"$SHARE_DIR"/}" "$f" || { warn "not moving the desktop's start: $f is not root's alone, or not what this build ships"; return 0; }
+    done
+  fi
+  before="$(grep -E '^[[:space:]]*<margin ' "$rc" 2>/dev/null || true)"
+  "$BIN_DIR/yantrik-session-reconcile" --notice "$UPDATE_STATE_DIR/session-start-notice" || { warn "the desktop's start was not moved to system files"; return 1; }
+  [ "$before" = "$(grep -E '^[[:space:]]*<margin ' "$rc" 2>/dev/null || true)" ] && return 0
+  owner="$(desktop_owner)"
+  ! plain_owner "$owner" || nudge_compositor "$owner" "$(id -u "$owner")" || true
 }
 
 reconcile_polkit() {
@@ -2723,12 +2621,89 @@ reconcile_chromium_policy() {
   fi
 }
 
+# The browser's flags file (#1504: the dark UI), into /etc/chromium.d/yantrik through the same install
+# step, whether or not the policy was already in place. Debian's wrapper sources it as shell as the
+# person, so unlike the policy it is not the person's to edit: a copy that is not the shipped one is
+# put back. A bundle from before the file existed has none, and nothing is done.
+reconcile_chromium_flags() {
+  local dir="$PREFIX/share/chromium" script flags dest="${CHROMIUM_ROOT%/}/etc/chromium.d/yantrik" out
+  script="$dir/stage-chromium-policy.sh"; flags="$dir/yantrik-chromium-flags.conf"
+  [ -d "$dir" ] && [ -e "$flags" ] || return 0
+  [ -d "${CHROMIUM_ROOT%/}/etc/chromium" ] || command -v chromium >/dev/null 2>&1 || return 0
+  if ! root_file_ok chromium/stage-chromium-policy.sh "$script" || ! root_file_ok chromium/yantrik-chromium-flags.conf "$flags"; then
+    warn "refusing $dir: not root's alone, or not what this build ships"
+    return 0
+  fi
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && cmp -s "$flags" "$dest" && [ "$(stat -c %a:%u "$dest" 2>/dev/null)" = "644:$ROOT_UID" ]; then
+    return 0
+  fi
+  if out="$(sudo -n sh "$script" "$CHROMIUM_ROOT" --flags "$flags" 2>&1)"; then
+    info "Chromium flags in place: $dest"
+  else
+    warn "could not install $dest (${out:-no sudo here}); Chromium opens with the light UI"
+  fi
+}
+
+# Debian's chromium can carry first-run files (master_preferences, initial_bookmarks.html) that give a
+# new profile the distribution's bookmarks and DuckDuckGo's remote new-tab page. The ISO build takes
+# them away; a machine that was updated, not installed, still has them (#1504). The same script does
+# it on the live root: /etc files are moved aside (dated, content kept), /usr files diverted. Only
+# when one is there to take, and a bundle from before the script existed has none and does nothing.
+reconcile_chromium_firstrun() {
+  local dir="$PREFIX/share/chromium" script="$PREFIX/share/chromium/disable-chromium-firstrun.sh" r="${CHROMIUM_ROOT%/}" f found="" out
+  [ -d "$dir" ] && [ -e "$script" ] || return 0
+  for f in etc/chromium/master_preferences etc/chromium/initial_preferences etc/chromium/initial_bookmarks.html \
+           usr/lib/chromium/master_preferences usr/lib/chromium/initial_preferences usr/lib/chromium/initial_bookmarks.html \
+           usr/share/chromium/initial_bookmarks.html; do
+    if [ -e "$r/$f" ] || [ -L "$r/$f" ]; then found=1; break; fi
+  done
+  [ -n "$found" ] || return 0
+  if ! root_file_ok chromium/disable-chromium-firstrun.sh "$script"; then
+    warn "refusing $script: not root's alone, or not what this build ships"
+    return 0
+  fi
+  if out="$(sudo -n sh "$script" --live 2>&1)"; then
+    info "Chromium's distribution first-run files put aside; a new profile opens as ours"
+  else
+    warn "could not put Chromium's first-run files aside (${out:-no sudo here}); a new profile may open with the distribution's bookmarks and new-tab page"
+  fi
+}
+
+# Whether the bundle's root-helpers.list (hash-listed, root's) retires $1.
+helper_retired() {
+  local list="$PREFIX/share/root-helpers.list"
+  root_file_ok root-helpers.list "$list" && awk -v n="$1" '$1 == "retire" && $2 == n { f = 1 } END { exit !f }' "$list"
+}
 # The root helpers the bundle ships (share/root-helpers), installed root-owned into /usr/lib/yantrik
 # (#397): the Package Manager's yantrik-pkg is the only way the desktop's account runs apt without
 # a password. Never run from /opt/yantrik, which its user can write: a helper sudo trusts has to
 # live where only root can change it. Copied only when different.
+HELPERS_DEST=/usr/lib/yantrik   # a variable only so the selftest can name a scratch one
+# A Mac's units failed at their last start for want of the helper that has just been put back
+# (#1269): mbpfan's ExecStartPre runs yantrik-mac-fans, and the Wi-Fi unit is the other. They are
+# `failed`, which try-restart leaves alone, so: clear the failure (a start limit hit at boot) and
+# queue a restart. --no-block, because the Wi-Fi unit is a oneshot that runs apt and a dkms build
+# for up to 20 minutes and an update never waits on it. Only "queued" is said: that is all the exit
+# code proves. A unit the person disabled or masked is theirs. A failure is said and never fails the update.
+restart_for_helpers() { # restart_for_helpers <names of the helpers just put back>
+  local n unit verb
+  command -v systemctl >/dev/null 2>&1 || return 0
+  for n in $1; do
+    case "$n" in
+      yantrik-mac-fans) unit=mbpfan.service; verb=restart ;;
+      yantrik-broadcom-wifi) unit=yantrik-broadcom-wifi.service; verb=start ;;
+      *) continue ;;
+    esac
+    systemctl is-enabled --quiet "$unit" >/dev/null 2>&1 || continue
+    # shellcheck disable=SC2033  # the selftest's systemctl is a function, reached through its own sudo
+    sudo -n systemctl reset-failed "$unit" >/dev/null 2>&1
+    # shellcheck disable=SC2033
+    if sudo -n systemctl "$verb" --no-block "$unit" >/dev/null 2>&1; then info "$unit: a start is queued"
+    else warn "could not queue a start of $unit after putting $n back; it starts at the next boot"; fi
+  done
+}
 reconcile_helpers() {
-  local dir="$PREFIX/share/root-helpers" dest_dir="/usr/lib/yantrik" f dest
+  local dir="$PREFIX/share/root-helpers" dest_dir="$HELPERS_DEST" f dest restored="" gone
   [ -d "$dir" ] || return 0
   sudo -n install -d -m 0755 -o root -g root "$dest_dir" 2>/dev/null     || { warn "could not create $dest_dir (no sudo here); the Package Manager cannot install yet"; return 0; }
   for f in "$dir"/*; do
@@ -2740,14 +2715,23 @@ reconcile_helpers() {
       continue
     fi
     if cmp -s "$f" "$dest" 2>/dev/null; then continue; fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then gone=0; else gone=1; fi
     if sudo -n install -m 0755 -o root -g root "$f" "$dest" 2>/dev/null; then
       info "root helper in place: $dest"
+      [ "$gone" = 1 ] && restored="$restored $(basename "$f")"
     else
       warn "could not install $dest (no sudo here)"
     fi
   done
-  # /usr/lib/yantrik is this updater's alone: anything in it the build does not list was put there
-  # from a share/ the desktop could write (before #419), and sudo may run it. It goes.
+  [ -z "$restored" ] || restart_for_helpers "$restored"
+  # The sweep below removes a helper the bundle merely lacks only when the bundle's root-helpers.list
+  # retires it by name (#1269). Not because the bundle lacks it: the first bundle without
+  # yantrik-mac-fans took fan control off every Mac the ISO installed it on. It is not the only way
+  # a helper goes: a bundle helper refused above (not root's alone, or not this build's hash) still
+  # removes an installed copy whose hash this build does not ship (drop_unshipped, the #419 rule).
+  # Nothing here is a way in: sudo and the units name their helpers one by one, and a file whose
+  # name the build ships is held to its hash. Any other file is named, as audit_unowned does for
+  # config files: it may be the administrator's own.
   if [ -f "$ROOT_FILES" ] && [ "$(id -u)" = 0 ]; then
     # Top-level files and links only: a directory here (adapters/, say) is someone else's layout,
     # and a file a package owns is that package's.
@@ -2755,7 +2739,11 @@ reconcile_helpers() {
       [ -f "$dest" ] || [ -L "$dest" ] || continue
       [ -n "$(shipped_hash "root-helpers/$(basename "$dest")")" ] && continue
       command -v dpkg >/dev/null 2>&1 && dpkg -S "$dest" >/dev/null 2>&1 && continue
-      rm -f -- "$dest" && warn "removed $dest: no build and no package ships it"
+      if helper_retired "$(basename "$dest")"; then
+        rm -f -- "$dest" && warn "removed $dest: root-helpers.list retires it"
+      else
+        warn "$dest is not from any package or this build; left as it is (list it in root-helpers.list, or retire it there)"
+      fi
     done
   fi
 }
@@ -3833,12 +3821,12 @@ else:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(10)
         s.connect(sys.argv[1])
-        s.sendall((json.dumps({"op": "seed", "rules": rules}) + "\n").encode())
+        try:
+            s.sendall((json.dumps({"op": "seed", "rules": rules}) + "\n").encode())
+        except OSError:  # answered and closed first (#1462): its answer is still there to read
+            pass
         buf = b""
-        while not buf.endswith(b"\n") and len(buf) < 1048576:
-            chunk = s.recv(65536)
-            if not chunk:
-                break
+        while not buf.endswith(b"\n") and len(buf) < 1048576 and (chunk := s.recv(65536)):
             buf += chunk
         answer = json.loads(buf.decode("utf-8", "replace") or "{}")
     except (OSError, ValueError) as e:
@@ -4980,6 +4968,8 @@ cmd_reconcile() {
   reconcile_helpers
   reconcile_sysctl
   reconcile_chromium_policy
+  reconcile_chromium_flags
+  reconcile_chromium_firstrun
   reconcile_serial_console
   reconcile_sudo_rule
   reconcile_minds
@@ -4998,7 +4988,8 @@ cmd_reconcile() {
   reconcile_hermes_launcher
   reconcile_harness_plugins
   if type reconcile_harness_isolation >/dev/null 2>&1; then reconcile_harness_isolation; fi
-  # The keys (#854), here because this is what every updater runs on the new build, an old one's
+  reconcile_session_start || true
+  # The theme (#854), here because this is what every updater runs on the new build, an old one's
   # apply included. This build's own apply says it does them itself, after the restart.
   if [ "${YANTRIK_APPLY_REFRESHES_KEYS:-}" != 1 ]; then
     refresh_session_chrome || true
@@ -5507,6 +5498,8 @@ cmd_selftest() {
   mkdir -p "$cp/bin" "$cp/share/chromium" "$cr/stub" "$cr/etc/chromium/policies/managed"
   cp "$here/stage-chromium-policy.sh" "$cp/share/chromium/stage-chromium-policy.sh"
   cp "$here/chromium-managed-policy.json" "$cp/share/chromium/yantrik-no-phone-home.json"
+  cp "$here/chromium-flags.conf" "$cp/share/chromium/yantrik-chromium-flags.conf"
+  cp "$here/disable-chromium-firstrun.sh" "$cp/share/chromium/disable-chromium-firstrun.sh"
   printf '#!/bin/sh\n' > "$cr/stub/chromium"; chmod +x "$cr/stub/chromium"
   printf '{"HomepageLocation":"x"}\n' > "$cr/etc/chromium/policies/managed/mine.json"
   (cd "$cp/share" && sha256sum chromium/*) > "$cp/bin/yantrik-root-files.sha256"
@@ -5514,12 +5507,100 @@ cmd_selftest() {
   local pol="$cr/etc/chromium/policies/managed/yantrik-no-phone-home.json" mk="$cp/update-state/chromium-policy"
   chromium_try() { (PREFIX="$cp" SHARE_DIR="$cp/share" BIN_DIR="$cp/bin" ROOT_FILES="$cp/bin/yantrik-root-files.sha256" \
                     UPDATE_STATE_DIR="$cp/update-state" CHROMIUM_ROOT="$cr" ROOT_UID="$(id -u)" PATH="$cr/stub:$PATH"
-                    sudo() { [ "$1" = -n ] && shift; [ "$1" = true ] && return 0
-                             if [ "$1" = sh ] && [ "$2" = -c ]; then shift; sh "$@"; elif [ "$1" = sh ] && [ "$3" = "$cr" ]; then sh "$2" "$3" "$4"; else return 1; fi; }
-                    reconcile_chromium_policy 2>&1); }
+                    sudo() { [ "$1" = -n ] && shift; [ "$1" = true ] && return 0; echo "$*" >> "$cp/sudo.log"
+                             if [ "$1" = sh ] && [ "$2" = -c ]; then shift; sh "$@"; elif [ "$1" = sh ] && [ "$3" = --live ]; then
+                               # never the real /: a --live call must carry the scratch root and the fake chroot
+                               [ -n "${YANTRIK_LIVE_ROOT:-}" ] && [ -n "${YANTRIK_CHROOT:-}" ] || { echo "REFUSED: --live without the scratch root" >> "$cp/sudo.log"; return 1; }
+                               shift; sh "$@"
+                             elif [ "$1" = sh ] && [ "$3" = "$cr" ]; then shift; sh "$@"; else return 1; fi; }
+                    reconcile_chromium_policy 2>&1; reconcile_chromium_flags 2>&1; reconcile_chromium_firstrun 2>&1); }
   chromium_try >/dev/null
   is "reconcile puts the Chromium policy in place, and leaves a person's own alone" "yes|yes" \
     "$(cmp -s "$cp/share/chromium/yantrik-no-phone-home.json" "$pol" && echo yes || echo no)|$(grep -q HomepageLocation "$cr/etc/chromium/policies/managed/mine.json" && echo yes || echo no)"
+  local fl="$cr/etc/chromium.d/yantrik"
+  is "reconcile puts the Chromium flags file in place: the shipped one, 644" "yes|644" \
+    "$(cmp -s "$cp/share/chromium/yantrik-chromium-flags.conf" "$fl" && echo yes || echo no)|$(stat -c %a "$fl")"
+  printf 'echo not-ours\n' > "$fl"; chromium_try >/dev/null
+  is "a flags file that is not the shipped one is put back (it is sourced as shell)" "yes" \
+    "$(cmp -s "$cp/share/chromium/yantrik-chromium-flags.conf" "$fl" && echo yes || echo no)"
+  rm -f "$fl"; chromium_try >/dev/null
+  is "the flags file is installed on a machine whose policy is already in place" "yes" "$([ -f "$fl" ] && echo yes || echo no)"
+  # The flags file is sourced as shell by every Chromium: it goes in through the one install step, from
+  # the build's own checked files, and is put right when its mode, its type or its folder is wrong.
+  rm -f "$cp/sudo.log"; rm -f "$fl"; chromium_try >/dev/null
+  t "the flags file is installed by the install step run through sudo, with --flags" "stage-chromium-policy.sh" "$(cat "$cp/sudo.log" 2>/dev/null)"
+  t "  ... and the call names the flags option and the build's own flags file" "--flags $cp/share/chromium/yantrik-chromium-flags.conf" "$(cat "$cp/sudo.log" 2>/dev/null)"
+  cp "$cp/share/chromium/yantrik-chromium-flags.conf" "$cp/flags.good"
+  printf 'echo not-what-was-shipped\n' >> "$cp/share/chromium/yantrik-chromium-flags.conf"
+  rm -f "$fl"; chromium_try >/dev/null
+  is "a flags file that is not what the build shipped is not installed" "no" "$([ -e "$fl" ] && echo yes || echo no)"
+  # a change the installer's own line check accepts (a comment) still differs from the hashed build file
+  cp "$cp/flags.good" "$cp/share/chromium/yantrik-chromium-flags.conf"
+  printf '# tampered after the build was hashed\n' >> "$cp/share/chromium/yantrik-chromium-flags.conf"
+  rm -f "$fl"; chromium_try >/dev/null
+  is "a flags file whose hash is not the build's is not installed, even when its lines would pass" "no" "$([ -e "$fl" ] && echo yes || echo no)"
+  cp "$cp/flags.good" "$cp/share/chromium/yantrik-chromium-flags.conf"; chmod 0644 "$cp/share/chromium/yantrik-chromium-flags.conf"
+  chromium_try >/dev/null
+  chmod 0666 "$fl"; chromium_try >/dev/null
+  is "a flags file with the right content but a writable mode is put back to 644" "644" "$(stat -c %a "$fl")"
+  rm -f "$fl"; cp "$cp/flags.good" "$cp/real.flags"; chmod 0644 "$cp/real.flags"; ln -s "$cp/real.flags" "$fl"
+  : > "$cp/real.flags.before"; cp "$cp/real.flags" "$cp/real.flags.before"
+  local fout; fout="$(chromium_try)"
+  is "a flags file that is a link is left a link and not written through" "yes|yes" \
+    "$([ -L "$fl" ] && echo yes || echo no)|$(cmp -s "$cp/real.flags" "$cp/real.flags.before" && echo yes || echo no)"
+  t "  ... and the refusal is said, not silent" "could not install" "$fout"
+  rm -f "$fl" "$cp/real.flags"; chromium_try >/dev/null
+  # A folder that is a link (to somewhere another account could write) is not followed.
+  mv "$cr/etc/chromium.d" "$cr/etc/chromium.d.real"; mkdir -p "$cp/elsewhere"; ln -s "$cp/elsewhere" "$cr/etc/chromium.d"
+  fout="$(chromium_try)"
+  is "a flags folder that is a link is not written through" "0|yes" "$(ls -A "$cp/elsewhere" | wc -l | tr -d ' ')|$([ -L "$cr/etc/chromium.d" ] && echo yes || echo no)"
+  t "  ... and the refusal is said" "could not install" "$fout"
+  # An updated machine's first-run files (#1504): put aside through the script the bundle ships, with
+  # the content kept; the person's own policy stays; a bundle with a changed script is refused.
+  cat > "$cp/chroot" <<'FAKE'
+#!/bin/sh
+r="$1"; shift
+for x; do case "$x" in /*) x="$r$x" ;; esac; set -- "$@" "$x"; shift; done
+exec "$@"
+FAKE
+  chmod +x "$cp/chroot"
+  mkdir -p "$cr/etc/chromium" "$cr/usr/lib/chromium"; printf 'dist\n' > "$cr/etc/chromium/master_preferences"
+  # the chromium package's conffile list, as dpkg-query would print it, for the file as the package ships it
+  printf '#!/bin/sh\ncat "%s/conffiles"\n' "$cr" > "$cr/stub/dpkg-query"; chmod +x "$cr/stub/dpkg-query"
+  printf ' /etc/chromium/master_preferences %s\n' "$(printf 'dist\n' | md5sum | cut -d' ' -f1)" > "$cr/conffiles"
+  fout="$(YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try)"
+  is "a first-run file on the machine is not there after reconcile" "no" "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)"
+  is "  ... the person's own policy is still there" "yes" "$(grep -q HomepageLocation "$cr/etc/chromium/policies/managed/mine.json" && echo yes || echo no)"
+  # A person's own initial_preferences (not the package's content) is left alone, update after update.
+  printf 'mine\n' > "$cr/etc/chromium/initial_preferences"
+  YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try >/dev/null; YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try >/dev/null
+  is "a person's own initial_preferences survives two updates, and is not archived" "mine|0" \
+    "$(cat "$cr/etc/chromium/initial_preferences" 2>/dev/null)|$(find "$cr/etc/chromium" -name 'initial_preferences.yantrik-archived-*' | wc -l | tr -d ' ')"
+  rm -f "$cr/etc/chromium/initial_preferences"
+  # A changed script is not run: with the scratch root named, a script that DID run would take the file
+  # away, so this can fail. sudo.log shows no --live call at all.
+  printf 'dist\n' > "$cr/etc/chromium/master_preferences"; printf '# x\n' >> "$cp/share/chromium/disable-chromium-firstrun.sh"
+  rm -f "$cp/sudo.log"
+  fout="$(YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try)"
+  is "a first-run script that is not what the build shipped is not run" "yes" "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)"
+  is "  ... and no --live call was made" "0" "$(grep -c -e '--live' "$cp/sudo.log" 2>/dev/null | tr -d ' ')"
+  cp "$here/disable-chromium-firstrun.sh" "$cp/share/chromium/disable-chromium-firstrun.sh"
+  # not root's alone: a script a group could write is refused even with the right content
+  chmod 0664 "$cp/share/chromium/disable-chromium-firstrun.sh"; rm -f "$cp/sudo.log"
+  fout="$(YANTRIK_LIVE_ROOT="$cr" YANTRIK_CHROOT="$cp/chroot" chromium_try)"
+  is "a first-run script a group could write is not run" "yes|0" \
+    "$([ -e "$cr/etc/chromium/master_preferences" ] && echo yes || echo no)|$(grep -c -e '--live' "$cp/sudo.log" 2>/dev/null | tr -d ' ')"
+  t "  ... and the refusal is said" "refusing" "$fout"
+  chmod 0644 "$cp/share/chromium/disable-chromium-firstrun.sh"; rm -f "$cr/etc/chromium/master_preferences"
+  rm -f "$cr/etc/chromium.d"; mv "$cr/etc/chromium.d.real" "$cr/etc/chromium.d"
+  # No Chromium on the machine (no /etc/chromium, no chromium program): nothing is made.
+  if ! command -v chromium >/dev/null 2>&1; then
+    local nc="$root/no-chromium-root"; mkdir -p "$nc/etc"
+    (PREFIX="$cp" SHARE_DIR="$cp/share" BIN_DIR="$cp/bin" ROOT_FILES="$cp/bin/yantrik-root-files.sha256" \
+     UPDATE_STATE_DIR="$cp/update-state" CHROMIUM_ROOT="$nc" ROOT_UID="$(id -u)"
+     sudo() { [ "$1" = -n ] && shift; shift; sh "$@"; }; reconcile_chromium_flags >/dev/null 2>&1)
+    is "no Chromium on the machine: no flags folder is made" "no" "$([ -e "$nc/etc/chromium.d" ] && echo yes || echo no)"
+  fi
   is "a fresh install is recorded as shipped" "1" "$(wc -l < "$mk" | tr -d ' ')"
   rm -f "$pol"
   is "a policy the person deleted is not put back, and the line says so" "no|yes" \
@@ -5531,6 +5612,8 @@ cmd_selftest() {
   cp "$cp/share/chromium/yantrik-no-phone-home.json" "$cp/old.json"
   printf '{"X":1}\n' > "$pol"; sha256sum "$pol" | cut -d' ' -f1 >> "$mk"
   is "an older version of ours is upgraded" "yes" "$(chromium_try >/dev/null; cmp -s "$cp/old.json" "$pol" && echo yes || echo no)"
+  is "the upgraded policy sets the local new-tab page, so a profile started before it gets it too" "yes" \
+    "$(grep -q '"NewTabPageLocation": "chrome://new-tab-page-third-party/"' "$pol" && echo yes || echo no)"
   # A fresh machine whose marker is missing and file is missing: installed. One with the file already
   # in place (an image built with it): recorded, so a later deletion is respected.
   rm -f "$pol" "$mk"
@@ -5725,123 +5808,17 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   is "apply runs the package reconcile as something that cannot fail it" "3" \
     "$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH" | grep -cE '(yantrik-update" reconcile|reconcile_packages) \|\| true$')"
 
-  # 8a. Packages this OS patches (share/debs/, #872): only the file this build shipped, installed
-  #     through apt when dpkg does not have it installed at this version; never held, never put
-  #     over a newer Debian build; a half-installed package is not counted installed.
-  local dd; dd="$(mktemp -d)"
-  mkdir -p "$dd/share/debs" "$dd/bin" "$dd/st"
-  local deb="$dd/share/debs/labwc_0.8.3-1yantrik1_amd64.deb"
-  printf 'a deb' > "$deb"
-  (cd "$dd/share" && sha256sum debs/labwc_0.8.3-1yantrik1_amd64.deb) > "$dd/bin/yantrik-root-files.sha256"
-  chmod 0755 "$dd" "$dd/bin" "$dd/share" "$dd/share/debs"; chmod 0644 "$deb"
-  cat > "$dd/dpkg-deb" <<STUB
-#!/bin/sh
-case "\$3" in Package) printf '%s' "\${DEB_PKG:-labwc}" ;; Version) printf '%s' "\${DEB_VER:-0.8.3-1yantrik1}" ;; esac
-STUB
-  cat > "$dd/dpkg-query" <<STUB
-#!/bin/sh
-cat "$dd/st/state" 2>/dev/null
-STUB
-  # dpkg's own version order where there is a dpkg; sort -V is close enough elsewhere.
-  cat > "$dd/dpkg" <<'STUB'
-#!/bin/sh
-[ "$1" = --compare-versions ] && [ "$3" = gt ] || exit 2
-if command -v dpkg >/dev/null 2>&1; then exec dpkg "$@"; fi
-[ "$2" != "$4" ] && [ "$(printf '%s\n%s\n' "$2" "$4" | sort -V | tail -1)" = "$2" ]
-STUB
-  cat > "$dd/apt-get" <<STUB
-#!/bin/sh
-printf 'apt-get %s\n' "\$*" >> "$dd/st/calls"
-case "\$*" in
-  *--download-only*)
-    [ -z "\${APT_DL_FAIL:-}" ] || { echo "E: Unable to correct problems, you have held broken packages."; exit 100; }
-    exit 0 ;;
-esac
-if [ -n "\${APT_DEP_FAIL:-}" ]; then
-  printf 'unpacked %s' "\${DEB_VER:-0.8.3-1yantrik1}" > "$dd/st/state"
-  echo "E: Sub-process /usr/bin/dpkg returned an error code (1)"; exit 100
-fi
-if [ -n "\${APT_LIES:-}" ]; then printf 'half-configured %s' "\${DEB_VER:-0.8.3-1yantrik1}" > "$dd/st/state"; exit 0; fi
-printf 'installed %s' "\${DEB_VER:-0.8.3-1yantrik1}" > "$dd/st/state"
-STUB
-  chmod +x "$dd/dpkg-deb" "$dd/dpkg-query" "$dd/dpkg" "$dd/apt-get"
-  debs_with() { # debs_with [VAR=value...]
-    ( export YANTRIK_SELFTEST=1 YANTRIK_DPKG_DEB="$dd/dpkg-deb" YANTRIK_DPKG_QUERY="$dd/dpkg-query" \
-             YANTRIK_DPKG="$dd/dpkg" YANTRIK_APT="$dd/apt-get" \
-             YANTRIK_APT_LOCKS="$dd/st/lock" YANTRIK_APT_LOCK_WAIT=2
-      # shellcheck disable=SC2163  # VAR=value pairs, exported as given
-      [ "$#" = 0 ] || export "$@"
-      PREFIX="$dd" SHARE_DIR="$dd/share" BIN_DIR="$dd/bin" ROOT_FILES="$dd/bin/yantrik-root-files.sha256" \
-        ROOT_UID="$(id -u)"
-      reconcile_pinned_debs; printf '[exit %s]' "$?" ) 2>&1
-  }
-  calls() { cat "$dd/st/calls" 2>/dev/null; }
-  ran() { [ -e "$dd/st/calls" ] && echo present || echo absent; }
-  out="$(debs_with)"
-  t "a patched package the machine lacks is installed (#872)" "installed labwc 0.8.3-1yantrik1 (was not installed)" "$out"
-  t "through apt, its dependencies fetched first" "apt-get install --download-only" "$(calls)"
-  t "from the shipped file, never removing anything" "--no-remove" "$(calls)"
-  t "and the file is what apt installs" "$deb" "$(calls | sed -n 2p)"
-  t "and the run succeeds" "[exit 0]" "$out"
-  is "and nothing is held: a Debian security fix can replace it" "0" "$(calls | grep -c 'hold\|apt-mark' || true)"
-  rm -f "$dd/st/calls"
-  out="$(debs_with)"
-  t "a second run finds it installed" "labwc 0.8.3-1yantrik1 is installed" "$out"
-  is "and runs no apt" "absent" "$(ran)"
-  printf 'installed 0.8.3-1' > "$dd/st/state"
-  out="$(debs_with)"
-  t "the Debian build it was made from is replaced by this build's" "installed labwc 0.8.3-1yantrik1 (was 0.8.3-1)" "$out"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1+deb13u1' > "$dd/st/state"
-  out="$(debs_with)"
-  t "a newer Debian build (a security fix) is kept, never downgraded" "labwc 0.8.3-1+deb13u1 from Debian is newer than this build's 0.8.3-1yantrik1" "$out"
-  is "so apt is not run" "absent" "$(ran)"
-  t "and that is no failure" "[exit 0]" "$out"
-  printf 'installed 0.8.3-1' > "$dd/st/state"
-  out="$(debs_with APT_DEP_FAIL=1)"
-  t "an install apt cannot finish is said, and the run fails for the caller to ignore" "failed: labwc 0.8.3-1yantrik1 — Sub-process /usr/bin/dpkg returned an error code (1)" "$out"
-  t "with a failure exit" "[exit 1]" "$out"
-  rm -f "$dd/st/calls"
-  out="$(debs_with)"
-  t "a half-installed package is not counted installed, and is tried again" "installed labwc 0.8.3-1yantrik1 (was 0.8.3-1yantrik1, unpacked)" "$out"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1' > "$dd/st/state"
-  out="$(debs_with APT_DL_FAIL=1)"
-  t "dependencies the mirror cannot give are said" "failed: labwc 0.8.3-1yantrik1 — Unable to correct problems" "$out"
-  is "and nothing is unpacked: only the download ran, and dpkg still has Debian's" "1 installed 0.8.3-1" \
-    "$(calls | wc -l | tr -d ' ') $(cat "$dd/st/state")"
-  rm -f "$dd/st/calls"
-  out="$(debs_with APT_LIES=1)"
-  t "apt saying done is not taken for it: dpkg must have it installed" "apt finished but dpkg has half-configured 0.8.3-1yantrik1" "$out"
-  t "and that fails the run" "[exit 1]" "$out"
-  rm -f "$dd/st/calls"; printf 'installed 0.8.3-1' > "$dd/st/state"
-  printf ' tampered' >> "$deb"
-  out="$(debs_with)"
-  t "a file that is not what the build shipped is not installed" "is not what this build shipped" "$out"
-  is "and apt is never run" "absent" "$(ran)"
-  printf 'a deb' > "$deb"
-  out="$(debs_with DEB_PKG=--force-all)"
-  t "a package name that would be an option is refused" "does not name a plain package and version" "$out"
-  out="$(debs_with 'DEB_VER=1.0;reboot')"
-  t "and so is a version that is not one" "does not name a plain package and version" "$out"
-  is "neither reached apt" "absent" "$(ran)"
-  chmod g+w "$dd/share/debs"
-  out="$(debs_with)"
-  t "a share/debs others may write to is not trusted" "is not root's alone to write" "$out"
-  is "and nothing ran" "absent" "$(ran)"
-  chmod g-w "$dd/share/debs"
-  mv "$deb" "$dd/real.deb"; ln -s "$dd/real.deb" "$deb"
-  out="$(debs_with)"
-  t "a link in share/debs is not followed" "is not root's alone to write, or is not what this build shipped" "$out"
-  is "and nothing ran either" "absent" "$(ran)"
-  rm -rf "$dd"
-  unset -f calls ran
+  # 8a. Packages this OS patches (share/debs/, #872, #1476): the selftest is in yantrik-update-labwc.
+  selftest_labwc
   # Every reconcile runs it, after the packages it may depend on.
   is "the reconcile command installs the patched packages after the package list" "reconcile_packages reconcile_pinned_debs" \
     "$(sed -n '/^cmd_reconcile()/,/^}/p' "$SELF_PATH" | grep -oE '^\s+reconcile_(packages|pinned_debs)\b' | tr -d ' ' | paste -sd' ' -)"
   is "and so does an up-to-date apply" "1" \
     "$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH" | grep -cE '^\s+reconcile_pinned_debs \|\| true$' | head -1 | awk '{print ($1>=1)?1:0}')"
 
-  # 8b. The compositor's keys after an update (#854): the session's own copy, run as the person,
-  #     never through a link, and labwc asked to re-read them.
+  # 8b. The window theme after an update (#854): the session's own copy, run as the person, never
+  #     through a link, and labwc asked to re-read it. The compositor's keys, menu and autostart are
+  #     NOT written into the home any more (#548): the copy leaves a planted rc.xml where it is.
   local chrome_helper=""
   [ -f "$here/yantrik-session-chrome" ] && chrome_helper="$here/yantrik-session-chrome"
   if [ -z "$chrome_helper" ]; then
@@ -5856,22 +5833,14 @@ STUB
     printf '#!/bin/sh\n' > "$cs/labwc/autostart"
     printf 'png\n' > "$cs/labwc/close-active.png"
     printf 'ttf\n' > "$cs/fonts/house.ttf"
-    # A home with traps: rc.xml a link to a file elsewhere, menu.xml a FIFO, autostart a dangling
-    # link, and the theme directory a link to somewhere else.
+    # A home with traps: rc.xml a link to a file elsewhere, and the theme directory a link to somewhere else.
     mkdir -p "$ch/.config/labwc" "$ch/.local/share/themes/Yantrik" "$root/elsewhere"
     printf 'victim\n' > "$root/victim"
     ln -s "$root/victim" "$ch/.config/labwc/rc.xml"
-    mkfifo "$ch/.config/labwc/menu.xml"
-    ln -s "$root/dangling-target" "$ch/.config/labwc/autostart"
     ln -s "$root/elsewhere" "$ch/.local/share/themes/Yantrik/labwc"
     out="$(HOME="$ch" timeout 20 sh "$chrome_helper" "$cs" 2>&1; printf '[exit %s]' "$?")"
     is "the file a planted rc.xml link pointed at is untouched" "victim" "$(cat "$root/victim")"
-    is "rc.xml is now the shipped one, as a plain file" "<keys new/> file" \
-      "$(cat "$ch/.config/labwc/rc.xml") $([ -f "$ch/.config/labwc/rc.xml" ] && [ ! -L "$ch/.config/labwc/rc.xml" ] && echo file)"
-    is "a FIFO at menu.xml is replaced, not written into (no hang)" "<menu/>" "$(cat "$ch/.config/labwc/menu.xml" 2>/dev/null)"
-    is "a dangling link at autostart creates nothing where it pointed" "absent" \
-      "$([ -e "$root/dangling-target" ] && echo present || echo absent)"
-    is "autostart lands executable" "yes" "$([ -x "$ch/.config/labwc/autostart" ] && [ ! -L "$ch/.config/labwc/autostart" ] && echo yes)"
+    is "no rc.xml, menu.xml or autostart is put in the home (the compositor reads /etc/yantrik/labwc)" "rc.xml" "$(ls "$ch/.config/labwc")"
     is "a theme directory that is a link is refused" "" "$(ls -A "$root/elsewhere")"
     t "and the refusal is said, with a failure status" "refusing" "$out"
     t "and exits 1" "[exit 1]" "$out"
@@ -5882,28 +5851,26 @@ STUB
     is "a fresh home gets all of it" "[exit 0]" "$out"
     is "the theme in place" "theme" "$(cat "$ch/.local/share/themes/Yantrik/labwc/themerc" 2>/dev/null)"
     is "with its buttons" "png" "$(cat "$ch/.local/share/themes/Yantrik/labwc/close-active.png" 2>/dev/null)"
+    is "and still no compositor config in the home" "absent" "$([ -e "$ch/.config/labwc" ] && echo present || echo absent)"
   fi
   if [ -f "$here/yantrik-session" ]; then
     t "the session runs the same copy at login" "/opt/yantrik/bin/yantrik-session-chrome /opt/yantrik/share" \
       "$(grep -F -- "/opt/yantrik/bin/yantrik-session-chrome /opt/yantrik/share" "$here/yantrik-session")"
     is "and keeps no copy of its own" "" "$(grep -n 'cp -f "\$CHROME' "$here/yantrik-session" || true)"
+    t "and starts labwc from the root-owned directory" "-C /etc/yantrik/labwc" "$(grep -F -- '-C /etc/yantrik/labwc' "$here/yantrik-session")"
   fi
 
-  # The check the refresh asks first: the home already has this build's files, or not.
+  # The check the refresh asks first: the home already has this build's theme, or not.
   if [ -n "$chrome_helper" ]; then
     local kh="$root/khome"
     HOME="$kh" sh "$chrome_helper" "$cs" >/dev/null 2>&1
     is "--check: a home with this build's files" "0" "$(HOME="$kh" sh "$chrome_helper" --check "$cs" >/dev/null 2>&1; echo $?)"
-    printf '<keys old/>\n' > "$kh/.config/labwc/rc.xml"
-    is "--check: an older rc.xml differs" "1" "$(HOME="$kh" sh "$chrome_helper" --check "$cs" >/dev/null 2>&1; echo $?)"
-    is "--check changes nothing" "<keys old/>" "$(cat "$kh/.config/labwc/rc.xml")"
-    rm "$kh/.config/labwc/rc.xml"; ln -s "$cs/labwc/rc.xml" "$kh/.config/labwc/rc.xml"
-    is "--check: a link to the right bytes still differs" "1" "$(HOME="$kh" sh "$chrome_helper" --check "$cs" >/dev/null 2>&1; echo $?)"
-    rm "$kh/.config/labwc/rc.xml"; cp "$cs/labwc/rc.xml" "$kh/.config/labwc/rc.xml"; chmod -x "$kh/.config/labwc/autostart"
-    is "--check: an autostart that cannot run differs" "1" "$(HOME="$kh" sh "$chrome_helper" --check "$cs" >/dev/null 2>&1; echo $?)"
+    printf 'old\n' > "$kh/.local/share/themes/Yantrik/labwc/themerc"
+    is "--check: an older theme differs" "1" "$(HOME="$kh" sh "$chrome_helper" --check "$cs" >/dev/null 2>&1; echo $?)"
+    is "--check changes nothing" "old" "$(cat "$kh/.local/share/themes/Yantrik/labwc/themerc")"
     rm -rf "$kh"
     is "--check: a home without them differs, and is not made" "1 absent" \
-      "$(HOME="$kh" sh "$chrome_helper" --check "$cs" >/dev/null 2>&1; echo "$? $([ -e "$kh/.config" ] && echo present || echo absent)")"
+      "$(HOME="$kh" sh "$chrome_helper" --check "$cs" >/dev/null 2>&1; echo "$? $([ -e "$kh/.local" ] && echo present || echo absent)")"
   fi
 
   # labwc is sent SIGHUP (what `labwc --reconfigure` sends), found by its owner's uid and name. A
@@ -5968,17 +5935,17 @@ STUB
 
   # The first update of a machine already in the field (VM 520, 18 Oct): its OLD updater runs the
   # apply, and the only code of this build it runs is `reconcile`. So `reconcile` itself must bring
-  # the keys. Driven here as that old updater does, the real `reconcile` in a process of its own,
+  # the theme. Driven here as that old updater does, the real `reconcile` in a process of its own,
   # against a scratch prefix and a scratch home. Never as root: the stand-ins are refused to root,
   # and as root this would reach the real home and the real labwc.
   if [ "$(id -u)" = 0 ]; then
-    printf '  skip reconcile key checks: they run as an ordinary account, never as root\n'
+    printf '  skip reconcile theme checks: they run as an ordinary account, never as root\n'
   elif [ -n "$chrome_helper" ]; then
-    local op="$root/oldupd" oh="$root/ohome"
+    local op="$root/oldupd" oh="$root/ohome" th=".local/share/themes/Yantrik/labwc/themerc"
     mkdir -p "$op/bin" "$op/share" "$op/logs" "$oh/.config/labwc"
     cp "$chrome_helper" "$op/bin/yantrik-session-chrome"; chmod 0755 "$op/bin/yantrik-session-chrome"
     cp -a "$cs/labwc" "$op/share/labwc"
-    printf '<keys from 16 Oct/>\n' > "$oh/.config/labwc/rc.xml"
+    mkdir -p "$oh/.local/share/themes/Yantrik/labwc"; printf 'theme from 16 Oct\n' > "$oh/$th"
     as_old_updater() { # what an updater from before #854 runs after installing this build
       timeout --kill-after=5 60 env YANTRIK_SELFTEST=1 YANTRIK_PREFIX="$op" YANTRIK_LABWC_NAME=ylabwc-selftest \
           YANTRIK_CHROME_HOME="$oh" "$@" "$0" reconcile 2>&1
@@ -5987,124 +5954,57 @@ STUB
     sleep 0.3
     out="$(as_old_updater)"
     wait "$fpid" 2>/dev/null; hup=$?
-    t "reconcile alone finds the person's keys are not this build's" "are not this build's" "$out"
-    is "and puts this build's in place" "<keys new/>" "$(cat "$oh/.config/labwc/rc.xml")"
+    t "reconcile alone finds the person's theme is not this build's" "are not this build's" "$out"
+    is "and puts this build's in place" "theme" "$(cat "$oh/$th")"
     is "and labwc is sent SIGHUP" "129" "$hup"
-    t "and the output says the keys work now" "the new keys work now, with no new login" "$out"
+    t "and the output says the theme shows now" "the new theme shows now, with no new login" "$out"
+    is "and the compositor's keys are not put in the home" "absent" "$([ -e "$oh/.config/labwc/rc.xml" ] && echo present || echo absent)"
     "$fake" 30 & fpid=$!
     sleep 0.3
     out="$(as_old_updater)"
     t "a second reconcile finds them already in place" "are already this build's" "$out"
     is "and does not signal labwc again" "running" "$(kill -0 "$fpid" 2>/dev/null && echo running || echo gone)"
-    printf '<keys from 16 Oct/>\n' > "$oh/.config/labwc/rc.xml"
+    printf 'theme from 16 Oct\n' > "$oh/$th"
     out="$(as_old_updater YANTRIK_APPLY_REFRESHES_KEYS=1)"
-    is "this build's own apply tells reconcile to leave the keys to it" "<keys from 16 Oct/>" "$(cat "$oh/.config/labwc/rc.xml")"
+    is "this build's own apply tells reconcile to leave the theme to it" "theme from 16 Oct" "$(cat "$oh/$th")"
     is "and labwc is left alone" "running" "$(kill -0 "$fpid" 2>/dev/null && echo running || echo gone)"
     kill "$fpid" 2>/dev/null; wait "$fpid" 2>/dev/null
     out="$(as_old_updater)"
     t "with no desktop running, reconcile says the login will do it" "no desktop is running for" "$out"
-    is "and changes nothing" "<keys from 16 Oct/>" "$(cat "$oh/.config/labwc/rc.xml")"
-
-    # The nudge: a stand-in wlr-randr prints two outputs (one disabled) from a fixture and records
-    # its arguments, the display it ran on and the names of the variables it ran with. Two real
-    # sockets sit in a scratch runtime dir: wayland-0 is a nested Mind View's, and the shell
-    # recorded wayland-1 as the person's.
-    local wb="$root/wbin" rd="$root/run" calls="$root/wlr-calls" envs="$root/wlr-env" disps="$root/wlr-disp"
-    mkdir -p "$wb" "$rd/yantrik"
-    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$rd/wayland-0"
-    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$rd/wayland-1"
-    printf 'wayland-1\n' > "$rd/yantrik/person-display"
-    printf '%s\n' 'eDP-1 "Panel (eDP-1)"' '  Enabled: yes' '  Modes:' '    1920x1080 px, 60.000000 Hz (preferred, current)' \
-      '  Position: 0,0' '  Transform: normal' '  Scale: 1.000000' \
-      'HDMI-A-1 "TV (HDMI-A-1)"' '  Enabled: no' '  Scale: 1.500000' > "$wb/fixture-a"
-    sed -e 's/^  Enabled: yes/  Enabled: X/' -e 's/^  Enabled: no/  Enabled: yes/' -e 's/^  Enabled: X/  Enabled: no/' "$wb/fixture-a" > "$wb/fixture-b"
-    grep -v 'Scale: 1.500000' "$wb/fixture-b" > "$wb/fixture-c"
-    cat > "$wb/wlr-randr" <<EOF
-#!/bin/sh
-printf 'args:%s\n' "\$*" >> "$calls"
-printf '%s\n' "\$WAYLAND_DISPLAY" >> "$disps"
-env | cut -d= -f1 | grep -Ev '^(PWD|SHLVL|_|OLDPWD)\$' | sort | paste -sd, >> "$envs"
-[ "\$#" = 0 ] && cat "$wb/fixture-a"
-exit 0
-EOF
-    chmod +x "$wb/wlr-randr"
-    # This build's rc.xml carries a margin line; the person's old one carries another unless a test says so.
-    local marg='<margin bottom="64"/>' oldrc
-    printf '<keys new/>\n%s\n' "$marg" > "$op/share/labwc/rc.xml"
-    nudge_run() { # extra env for the old updater, if any; $oldrc is the person's rc.xml before
-      "$fake" 30 & fpid=$!; sleep 0.3
-      rm -f "$oh/.config/labwc/rc.xml"
-      if [ -n "${rcfifo:-}" ]; then mkfifo "$oh/.config/labwc/fifo"; ln -s fifo "$oh/.config/labwc/rc.xml"
-      else printf '%s\n' "${oldrc:-<keys from 16 Oct/>
-<margin bottom=\"48\"/>}" > "$oh/.config/labwc/rc.xml"; fi
-      : > "$calls"; : > "$envs"; : > "$disps"
-      [ -z "${rcfifo:-}" ] || chmod 555 "$oh/.config/labwc"
-      out="$(as_old_updater YANTRIK_RUNTIME_DIR="$rd" PATH="$wb:$PATH" "$@")"; rc=$?
-      chmod 755 "$oh/.config/labwc"
-      kill "$fpid" 2>/dev/null; wait "$fpid" 2>/dev/null; return "$rc"
+    is "and changes nothing" "theme from 16 Oct" "$(cat "$oh/$th")"
+    is "reconcile_session_start does nothing but as root, from a tree that is root's" "" "$(reconcile_session_start 2>&1)"
+    t "reconcile runs it" "reconcile_session_start" "$(sed -n '/^cmd_reconcile()/,/^}/p' "$SELF_PATH")"
+    t "and an up-to-date apply does too" "reconcile_session_start || true" "$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH")"
+    # The margin nudge (#548): reconcile_session_start reads the margin line of the root-owned rc.xml
+    # before and after yantrik-session-reconcile (a stand-in here that writes it), and nudges the
+    # compositor through a stand-in wlr-randr only when that line changed.
+    local sb="$root/sess" sc="$root/sess-calls"
+    mkdir -p "$sb/bin" "$sb/labwc" "$sb/logs" "$sb/run/yantrik" "$sb/wbin"
+    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$sb/run/wayland-1"
+    printf 'wayland-1\n' > "$sb/run/yantrik/person-display"
+    printf '%s\n' 'eDP-1 "Panel (eDP-1)"' '  Enabled: yes' '  Scale: 1.000000' > "$sb/wbin/fixture"
+    printf '#!/bin/sh\nprintf "args:%%s\\n" "$*" >> "%s"\n[ "$#" = 0 ] && cat "%s"\nexit 0\n' "$sc" "$sb/wbin/fixture" > "$sb/wbin/wlr-randr"
+    chmod +x "$sb/wbin/wlr-randr"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$SESS_NEW_MARGIN" > "%s/labwc/rc.xml"\nexit 0\n' "$sb" > "$sb/bin/yantrik-session-reconcile"
+    chmod +x "$sb/bin/yantrik-session-reconcile"
+    sess_run() { # <new margin line>; the old line is in rc.xml already
+      : > "$sc"
+      ( YANTRIK_SELFTEST=1 BIN_DIR="$sb/bin" LOG_DIR="$sb/logs" UPDATE_STATE_DIR="$sb/state" SESSION_LABWC_DIR="$sb/labwc"
+        YANTRIK_SESSION_LABWC_DIR="$sb/labwc" YANTRIK_RUNTIME_DIR="$sb/run" PATH="$sb/wbin:$PATH" SESS_NEW_MARGIN="$1" \
+        reconcile_session_start 2>&1 )
     }
-    nudge_run
-    is "after a chrome replacement that changed the margin wlr-randr lists, then re-applies each enabled output's own scale" \
-      "args:|args:--output eDP-1 --scale 1.000000" "$(paste -sd'|' "$calls")"
-    is "every call went to wayland-1, the person's, never the nested wayland-0" "wayland-1" "$(sort -u "$disps")"
-    is "and ran under env -i with only the variables it was given" "LANG,PATH,WAYLAND_DISPLAY,XDG_RUNTIME_DIR" "$(sort -u "$envs")"
-    sed -i "s#fixture-a#fixture-b#" "$wb/wlr-randr"
-    nudge_run
-    is "the other output's 1.500000 is applied as it was read, and only that one" \
-      "args:|args:--output HDMI-A-1 --scale 1.500000" "$(paste -sd'|' "$calls")"
-    sed -i "s#fixture-b#fixture-c#" "$wb/wlr-randr"
-    nudge_run
-    is "an enabled output with no Scale line is not applied" "args:" "$(paste -sd'|' "$calls")"
-    t "and is said to be left alone" "no scale readable for output HDMI-A-1: left alone" "$out"
-    sed -i "s#fixture-c#fixture-a#" "$wb/wlr-randr"
-    rm "$rd/yantrik/person-display"
-    nudge_run
-    is "with no record of the person's display wlr-randr is not called" "" "$(cat "$calls")"
+    printf '<margin bottom="48"/>\n' > "$sb/labwc/rc.xml"
+    out="$(sess_run '<margin bottom="64"/>')"
+    is "a changed margin line: wlr-randr re-applies the output's own scale, once" "args:|args:--output eDP-1 --scale 1.000000" "$(paste -sd'|' "$sc")"
+    out="$(sess_run '<margin bottom="64"/>')"
+    is "an unchanged margin line: no call" "" "$(cat "$sc")"
+    rm "$sb/run/yantrik/person-display"
+    printf '<margin bottom="48"/>\n' > "$sb/labwc/rc.xml"
+    out="$(sess_run '<margin bottom="64"/>')"
+    is "with no record of the person's display: no call" "" "$(cat "$sc")"
     t "and the margin is said to apply at the next login" "applies at the next login" "$out"
-    is "and it is not claimed to be in force" "" "$(printf '%s' "$out" | grep -F "in force")"
-    printf 'wayland-7\n' > "$rd/yantrik/person-display"
-    nudge_run
-    is "a record naming a socket that is not there: wlr-randr is not called" "" "$(cat "$calls")"
-    t "and the margin is said to apply at the next login" "applies at the next login" "$out"
-    is "and it is not claimed to be in force" "" "$(printf '%s' "$out" | grep -F "in force")"
-    printf 'wayland-1\n' > "$rd/yantrik/person-display"
-    # Chrome replaced, margin unchanged: the share's rc.xml and the person's differ elsewhere only.
-    oldrc="$(printf '<keys from 16 Oct/>\n%s' "$marg")" nudge_run
-    is "chrome replaced, margin unchanged: no output apply" "" "$(cat "$calls")"
-    is "though the chrome was replaced" "<keys new/>" "$(head -1 "$oh/.config/labwc/rc.xml")"
-    is "and it is not claimed to be in force" "" "$(printf '%s' "$out" | grep -F "in force")"
-    oldrc="$(printf '<keys from 16 Oct/>\n<margin bottom="48"/>')" nudge_run
-    is "chrome replaced, margin changed: the output is applied" "args:|args:--output eDP-1 --scale 1.000000" "$(paste -sd'|' "$calls")"
-    # A comment naming <margin bottom> changing is not a margin change (the pattern is anchored).
-    oldrc="$(printf '<keys from 16 Oct/>\n<!-- the <margin bottom> above: old -->\n%s' "$marg")" nudge_run
-    is "a comment that names <margin bottom> changing is not a margin change: no output apply" "" "$(cat "$calls")"
-    # The person's rc.xml is a link to a FIFO: the read is bounded, the update finishes, nothing is applied.
-    # The directory is read-only so the copy cannot replace the link: the read stays stuck (124) both times.
-    rcfifo=1 nudge_run; failrc=$?
-    rm -f "$oh/.config/labwc/fifo"; unset rcfifo
-    is "rc.xml a FIFO: the update finishes" "0" "$failrc"
-    is "and no output apply runs" "" "$(cat "$calls")"
-    # The display record is a FIFO: the bounded read gives nothing, so the next login applies it.
-    rm "$rd/yantrik/person-display"; mkfifo "$rd/yantrik/person-display"
-    nudge_run; failrc=$?
-    is "the display record a FIFO: the update finishes" "0" "$failrc"
-    t "and the log has the next-login line" "applies at the next login" "$out"
-    is "and wlr-randr is not called" "" "$(cat "$calls")"
-    rm "$rd/yantrik/person-display"; printf 'wayland-1\n' > "$rd/yantrik/person-display"
-    cp "$op/share/labwc/rc.xml" "$oh/.config/labwc/rc.xml"
-    : > "$calls"; "$fake" 30 & fpid=$!; sleep 0.3
-    out="$(as_old_updater YANTRIK_RUNTIME_DIR="$rd" PATH="$wb:$PATH")"
-    is "keys already this build's: wlr-randr is not called" "" "$(cat "$calls")"
-    kill "$fpid" 2>/dev/null; wait "$fpid" 2>/dev/null
-    printf '#!/bin/sh\nexit 1\n' > "$wb/wlr-randr"
-    nudge_run; local failrc=$?
-    is "a wlr-randr that exits 1 leaves the update's result as it was" "0" "$failrc"
-    t "and says so" "applies at the next login" "$out"
-    rm "$wb/wlr-randr"
-    nudge_run; failrc=$?
-    is "no wlr-randr at all leaves the result as it was" "0" "$failrc"
-    t "and says so" "no wlr-randr" "$out"
-    cp "$cs/labwc/rc.xml" "$op/share/labwc/rc.xml"
+
+
     # The renderer, through the same old apply (it sets the keys' marker, not the renderer's).
     cp "$(command -v sleep)" "$op/bin/yantrik-switcher"
     sw_stand ylabwc-selftest "$op/bin/yantrik-switcher"
@@ -7751,6 +7651,78 @@ c.sendall((json.dumps({"ok": True, "seeded": req["rules"]}) + "\n").encode())' "
   is "workshops folder: a folder of someone else's is refused" "refused" \
     "$(workshops_folder "$wf/plain" "$((wme + 1))" "$wgid" 755 || echo refused)"
 
+  # The root helpers (#1269): a bundle carries every helper the images install, an update keeps them
+  # byte for byte, puts back one a machine lost, and removes one only when root-helpers.list retires it.
+  local hp="$root/helpers" hl="$root/helpers/log" hs="$root/helpers-systemctl" hbfail=0 hbdis=0
+  hb_make() { # hb_make <names to ship...>: a root-owned bundle whose list ships them and retires yantrik-old-helper
+    rm -rf "${hp:?}/bin" "${hp:?}/share"; mkdir -p "$hp/bin" "$hp/share/root-helpers" "$hp/usr-lib"
+    local n; : > "$hp/list"
+    for n in "$@"; do printf 'helper %s\n' "$n" > "$hp/share/root-helpers/$n"; printf 'ship %s %s\n' "$n" "$n" >> "$hp/list"; done
+    printf 'retire yantrik-old-helper\n' >> "$hp/list"; cp "$hp/list" "$hp/share/root-helpers.list"
+    (cd "$hp/share" && sha256sum root-helpers.list root-helpers/*) > "$hp/bin/yantrik-root-files.sha256"
+    chmod 0755 "$hp" "$hp/bin" "$hp/share" "$hp/share/root-helpers"; chmod 0644 "$hp/share/root-helpers.list" "$hp/share/root-helpers/"*
+  }
+  hb_run() { (PREFIX="$hp" SHARE_DIR="$hp/share" BIN_DIR="$hp/bin" ROOT_FILES="$hp/bin/yantrik-root-files.sha256" \
+              HELPERS_DEST="$hp/usr-lib" ROOT_UID="$(command id -u)"
+              id() { echo 0; }
+              systemctl() { printf '%s\n' "$*" >> "$hs"
+                            case "$*" in
+                              "restart --no-block mbpfan.service") [ "$hbfail" = 1 ] && return 1 ;;
+                              "is-enabled --quiet mbpfan.service") [ "$hbdis" = 1 ] && return 1 ;;
+                            esac; return 0; }
+              sudo() { [ "$1" = -n ] && shift; printf '%s\n' "$*" >> "$hl"
+                       if [ "$(command id -u)" != 0 ]; then       # CI is no root: the log still shows what was asked
+                         local a=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; set -- "${a[@]}"
+                       fi
+                       "$@"; }
+              reconcile_helpers 2>&1); }
+  local hn="yantrik-pkg yantrik-mind-log yantrik-broadcom-wifi yantrik-mac-fans" h hsame hout
+  # shellcheck disable=SC2086
+  hb_make $hn
+  for h in $hn; do cp -p "$hp/share/root-helpers/$h" "$hp/usr-lib/$h"; done
+  hout="$(hb_run)"; hsame=yes
+  for h in $hn; do cmp -s "$hp/share/root-helpers/$h" "$hp/usr-lib/$h" || hsame=no; done
+  is "a machine with the helpers updates and keeps all four, byte for byte" "yes" "$hsame"
+  is "and none is rewritten, removed or complained of" "" "$hout"
+  is "a run that restored nothing touches no unit" "" "$(cat "$hs" 2>/dev/null)"
+  rm -f "$hp/usr-lib/yantrik-broadcom-wifi" "$hp/usr-lib/yantrik-mac-fans"; : > "$hl"; : > "$hs"
+  hout="$(hb_run)"; hsame=yes
+  for h in $hn; do cmp -s "$hp/share/root-helpers/$h" "$hp/usr-lib/$h" || hsame=no; done
+  is "a machine that lost the Mac helpers gets them back, identical" "yes" "$hsame"
+  is "with mode 755" "755 755" "$(stat -c %a "$hp/usr-lib/yantrik-broadcom-wifi" "$hp/usr-lib/yantrik-mac-fans" | tr '\n' ' ' | sed 's/ $//')"
+  t "owned by root, as sudo install is asked to" "install -m 0755 -o root -g root $hp/share/root-helpers/yantrik-mac-fans $hp/usr-lib/yantrik-mac-fans" "$(cat "$hl")"
+  t "and the update says so" "root helper in place: $hp/usr-lib/yantrik-mac-fans" "$hout"
+  is "restoring them clears the failed units, then queues the start without waiting (--no-block)" \
+    "reset-failed yantrik-broadcom-wifi.service|start --no-block yantrik-broadcom-wifi.service|reset-failed mbpfan.service|restart --no-block mbpfan.service|" \
+    "$(grep -E '^(reset-failed|restart|start) ' "$hs" | tr '\n' '|')"
+  is "never try-restart, which leaves a failed unit as it is" "no" "$(grep -q try-restart "$hs" && echo yes || echo no)"
+  t "and the update says a start is queued" "mbpfan.service: a start is queued" "$hout"
+  is "and does not say a unit was restarted, which nothing has shown" "no" "$(printf '%s' "$hout" | grep -qi 'restarted' && echo yes || echo no)"
+  rm -f "$hp/usr-lib/yantrik-mac-fans"; hbfail=1; hout="$(hb_run)"; hbfail=0
+  t "a restart that cannot be queued is said, in the update's own output" "could not queue a start of mbpfan.service after putting yantrik-mac-fans back" "$hout"
+  is "and the helper is still put back" "yes" "$([ -f "$hp/usr-lib/yantrik-mac-fans" ] && echo yes || echo no)"
+  rm -f "$hp/usr-lib/yantrik-mac-fans"; : > "$hs"; hbdis=1; hout="$(hb_run)"; hbdis=0
+  is "a unit the person disabled is not started" "no" "$(grep -qE '^(restart|reset-failed) .*mbpfan' "$hs" && echo yes || echo no)"
+  : > "$hs"; hout="$(hb_run)"
+  is "a later run that restored nothing touches no unit" "" "$(cat "$hs")"
+  # A bundle that lacks them (the bug): the machine keeps what it has, and the file is named.
+  hb_make yantrik-pkg yantrik-mind-log
+  hout="$(hb_run)"
+  is "a bundle without the Mac helpers does not remove them" "yes|yes" \
+    "$([ -f "$hp/usr-lib/yantrik-mac-fans" ] && echo yes || echo no)|$([ -f "$hp/usr-lib/yantrik-broadcom-wifi" ] && echo yes || echo no)"
+  t "and it names them as not from this build" "yantrik-mac-fans is not from any package or this build; left as it is" "$hout"
+  # On purpose: listed as retired, removed, said so; a file no list names stays.
+  printf 'old\n' > "$hp/usr-lib/yantrik-old-helper"; printf 'mine\n' > "$hp/usr-lib/my-own-tool"
+  hout="$(hb_run)"
+  is "a helper root-helpers.list retires is removed, and one nothing names is not" "no|yes" \
+    "$([ -e "$hp/usr-lib/yantrik-old-helper" ] && echo yes || echo no)|$([ -e "$hp/usr-lib/my-own-tool" ] && echo yes || echo no)"
+  t "and the retirement is said" "removed $hp/usr-lib/yantrik-old-helper: root-helpers.list retires it" "$hout"
+  # The retire list is read only when it is what the build shipped.
+  printf 'old\n' > "$hp/usr-lib/yantrik-old-helper"; printf 'retire my-own-tool\n' >> "$hp/share/root-helpers.list"
+  hout="$(hb_run)"
+  is "a retire list that is not the one the build shipped removes nothing" "yes|yes" \
+    "$([ -e "$hp/usr-lib/yantrik-old-helper" ] && echo yes || echo no)|$([ -e "$hp/usr-lib/my-own-tool" ] && echo yes || echo no)"
+
   if [ "$fails" = 0 ]; then
     printf '%sall selftest checks passed%s\n' "$c_grn" "$c_off"
     return 0
@@ -7781,6 +7753,18 @@ usage() {
     "12 server unreachable · 13 this machine is ahead of the channel · 14 update information not" \
     "verified (unsigned, wrongly signed, expired or older than one already accepted) · 1 anything else."
 }
+
+# The packages this OS patches (labwc, #872, #1476), sourced from beside this file; without it
+# nothing is installed from share/debs and the updater says so.
+LABWC_LIB="$(dirname "$SELF_PATH")/yantrik-update-labwc"
+# shellcheck source=deploy/yantrik-os/yantrik-update-labwc
+# shellcheck disable=SC1090
+if [ -r "$LABWC_LIB" ] && { ! tree_is_roots || [ "$(stat -c %u "$LABWC_LIB" 2>/dev/null)" = 0 ]; }; then . "$LABWC_LIB"; else
+  reconcile_pinned_debs() { warn "yantrik-update-labwc is missing; labwc was not updated (sudo yantrik-update apply --force)"; return 1; }
+  labwc_installed_version() { :; }
+  rollback_labwc() { :; }
+  deb_state() { :; }
+fi
 
 # What each subcommand takes, checked before it runs (#1103); sourced from beside this file.
 ARGS_LIB="$(dirname "$SELF_PATH")/yantrik-update-args"

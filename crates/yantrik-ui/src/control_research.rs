@@ -6,8 +6,8 @@
 //! off until the person says so. The companion's first wish to search with the person at the desk
 //! raises this action as an approval card (`yantrik_companion_tools::research_offer`), the same
 //! mechanism as `allow_location_lookup` (`control_location.rs`): graded `sensitive`, with a
-//! sentence that says what is sent, to whom, and that it cannot be undone, so every mode raises
-//! the card and none (full bypass included, `gate::always_asked`) runs it unasked.
+//! sentence that says what is sent, to whom, and that it cannot be undone, so every mode but
+//! full bypass raises the card (`gate::always_asked`); full bypass asks nothing and records it.
 //!
 //! The handler is the one place that turns the switch on: it writes `background_research: true`
 //! into the config file and tells the running companion. The dispatch runs it only with a grant
@@ -125,19 +125,22 @@ mod tests {
         Authority { ceiling: "dangerous".into(), mode: GateMode::named(mode), granted: false, asks_above: None }
     }
 
-    /// Every mode but plan asks, full bypass included; plan refuses; the wire gate refuses an
-    /// ungranted call in each, and a person's Allow lets it through.
+    /// Ask, auto and bypass ask; plan refuses; full bypass asks nothing (decision D); the wire gate
+    /// refuses an ungranted call in each but full bypass, and a person's Allow lets it through.
     #[test]
-    fn the_shell_asks_in_every_mode_and_never_runs_it_ungranted() {
+    fn the_shell_asks_in_every_mode_but_full_bypass_and_never_runs_it_ungranted() {
         let said = background_research::OFFER;
         let cannot_be_undone = gate::unrecoverable(said);
         assert!(cannot_be_undone, "the card says it cannot be undone");
-        let decide = |mode| Modes::new(mode).decide(GRADE, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll] {
+        let decide = |mode| crate::mind_mode_set::modes_in(mode).decide(GRADE, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
+        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
+        // Full bypass asks nothing (#1353, decision D).
+        assert!(matches!(decide(Mode::BypassAll), Decision::Run { .. }), "full bypass runs it");
         assert!(matches!(decide(Mode::Plan), Decision::Refuse { .. }), "plan");
-        for mode in ["ask", "auto", "bypass", "bypass_all", "plan"] {
+        assert!(gate::decide(&authority("bypass_all"), "shell", ACTION, GRADE, said).is_ok(), "full bypass on the wire");
+        for mode in ["ask", "auto", "bypass", "plan"] {
             assert!(gate::decide(&authority(mode), "shell", ACTION, GRADE, said).is_err(), "{mode}");
         }
         let granted = Authority { granted: true, ..authority("auto") };
@@ -145,20 +148,27 @@ mod tests {
         assert!(crate::approvals::shown_whole(GRADE, said), "the card shows it whole");
     }
 
-    /// Full bypass asks about all three consents: the two switches and the public report. The
-    /// shell's table and the wire gate agree, and a session rule does not answer them.
+    /// Full bypass asks about none of the seven (#1353, decision D); bypass and auto ask about
+    /// every one, and a session rule does not answer them. The shell's table and the wire gate agree.
     #[test]
-    fn full_bypass_asks_for_all_three_and_a_session_rule_does_not_answer_them() {
+    fn full_bypass_runs_all_seven_and_the_other_modes_ask_whatever_a_rule_says() {
         use yantrik_ipc_transport::always_asked::ALWAYS_ASKED;
-        assert_eq!(ALWAYS_ASKED.len(), 3);
+        assert_eq!(ALWAYS_ASKED.len(), 11, "the three consents, the companion's four questions, send_mail, a command that names places to reach (#1265), the Prepare for me switch (#1416) and importing a door's change (#1448)");
         let now = Instant::now();
         for (app, action) in ALWAYS_ASKED {
-            let mut modes = Modes::new(Mode::Ask);
-            modes.person_set_mode(Mode::BypassAll, crate::mind_mode::Bypass::Hour, now, 0);
-            modes.person_add_rule_at(app, action, "sensitive", "Do it.", now).ok();
-            let decided = modes.decide("sensitive", app, action, crate::mind_mode::Declared::default(), "dangerous", now);
-            assert_eq!(decided, Decision::Ask, "{app}.{action} under Mode::BypassAll");
-            assert!(gate::decide(&authority("bypass_all"), app, action, "sensitive", "Do it.").is_err(), "{action} on the wire gate");
+            for mode in [Mode::Auto, Mode::Bypass] {
+                let mut modes = Modes::new(Mode::Ask);
+                modes.person_set_mode(mode, crate::mind_mode::Bypass::Hour, now, 0);
+                modes.person_add_rule_at(app, action, "sensitive", "Do it.", now).ok();
+                let decided = modes.decide("sensitive", app, action, crate::mind_mode::Declared::default(), "dangerous", now);
+                assert_eq!(decided, Decision::Ask, "{app}.{action} under {mode:?}");
+                assert!(gate::decide(&authority(mode.as_str()), app, action, "sensitive", "Do it.").is_err(), "{action} on the wire gate in {mode:?}");
+            }
+            let mut full = Modes::new(Mode::Ask);
+            full.person_set_mode(Mode::BypassAll, crate::mind_mode::Bypass::Hour, now, 0);
+            let ran = full.decide("sensitive", app, action, crate::mind_mode::Declared::default(), "dangerous", now);
+            assert!(matches!(ran, Decision::Run { .. }), "{app}.{action} under Mode::BypassAll");
+            assert!(gate::decide(&authority("bypass_all"), app, action, "sensitive", "Do it.").is_ok(), "{action} on the wire gate in full bypass");
         }
         let mut full = Modes::new(Mode::Ask);
         full.person_set_mode(Mode::BypassAll, crate::mind_mode::Bypass::Hour, now, 0);
@@ -208,7 +218,11 @@ mod tests {
         let answer = allow().unwrap();
         assert_eq!(answer["saved"], true);
         assert_eq!(status(), "Background research: on");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "user_name: \"Ada\"\nbackground_research: true\n");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("user_name: \"Ada\"\nbackground_research: true\nbackground_research_offer: {}\n", background_research::OFFER_VERSION),
+            "the Allow is kept with the version of the card it answered"
+        );
         // A file that cannot be written: on for now, and the answer says it was not saved.
         background_research::init(false, Some(dir.join("missing/config.yaml")));
         let answer = allow().unwrap();
@@ -250,7 +264,7 @@ background_research: false
     #[test]
     fn only_a_turn_the_person_started_is_marked_as_theirs() {
         let src = include_str!("bridge.rs");
-        let marker = "(!is_system_generated).then(|| (yantrik_companion::background_research::person_turn(), crate::turn_source::the_persons_turn_begins()))";
+        let marker = "(!is_system_generated).then(|| (yantrik_companion::background_research::person_turn(), crate::turn_source::the_persons_turn_begins(remote)))";
         assert_eq!(src.matches("background_research::person_turn").count(), 1, "one place marks a turn");
         let defined = src.find("let is_system_generated = outside || !person").expect("the worker decides who started a turn");
         let marked = src.find(marker).expect("the person's turn is marked");

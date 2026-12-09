@@ -5,12 +5,10 @@ use super::*;
 use crate::wire::provider_panel::{save_form_with, start_or_defer, Reload};
 
 /// What waits for the vault to open is one list for the whole process, so the tests that put
-/// work on it or run it take turns.
+/// work on it or run it take turns (with the account listing's tests too: a listing queues a wait
+/// for the vault, #1516).
 fn deferred_tests() -> std::sync::MutexGuard<'static, ()> {
-    static TURN: Mutex<()> = Mutex::new(());
-    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    yantrik_foundation::vault::opening::forget_waiting();
-    turn
+    crate::provider_vault::deferred_queue_turn()
 }
 
 fn waiting_for_the_vault() -> usize {
