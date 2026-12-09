@@ -1,0 +1,37 @@
+import { Theme } from "theme.slint";
+import { YButton } from "y_button.slint";
+
+// Settings > Privacy & Security: the programs the person said "Always" to when Y Anywhere asked
+// whether to send what it reads in their window to an online model (#1511). One row each, with a
+// button that takes it back. Drawn only when there is at least one.
+export struct AlwaysRow { app: string, exe: string }
+
+export global AskWindowAlwaysState {
+    in property <[AlwaysRow]> rows;
+    callback remove(string, string);
+    // The list is read again when the Privacy page opens: an entry added since shows at once.
+    callback refresh();
+}
+
+export component AskWindowAlwaysList inherits VerticalLayout {
+    spacing: 8px;
+    init => { AskWindowAlwaysState.refresh(); }
+    if AskWindowAlwaysState.rows.length > 0 : Text {
+        text: "Y Anywhere sends what it reads in these programs to your online model without asking:";
+        color: Theme.text-secondary;
+        font-size: Theme.fs-caption;
+        wrap: word-wrap;
+    }
+    for row in AskWindowAlwaysState.rows : HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: row.app + " \u{b7} " + row.exe;
+            color: Theme.text-primary;
+            font-size: Theme.fs-caption;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        YButton { label: "Remove"; variant: 1; size: 0; clicked => { AskWindowAlwaysState.remove(row.exe, row.app); } }
+    }
+}
