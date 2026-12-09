@@ -488,11 +488,12 @@ mod tests {
 
     #[test]
     fn a_tight_free_account_says_what_that_means_for_the_companion_and_another_does_not() {
-        let free = crate::ai_accounts::account::accounts(&[], yantrik_ml::provider::pool::tiers::FREE_TIERS, &Default::default(), &Default::default());
+        let kept: std::collections::BTreeSet<String> = ["openrouter".to_string()].into();
+        let free = crate::ai_accounts::account::accounts(&[], yantrik_ml::provider::pool::tiers::FREE_TIERS, &kept, &Default::default());
         let of = |tier: &str| free.iter().find(|a| a.provider_type == tier).cloned().unwrap_or_else(|| panic!("{tier} is not listed"));
-        let (_, drawn) = rows(&Catalogue { accounts: vec![], at: 0 }, &[of("ovh"), of("kilo")], &Consent::default(), None);
+        let (_, drawn) = rows(&Catalogue { accounts: vec![], at: 0 }, &[of("openrouter"), of("kilo")], &Consent::default(), None);
         assert!(
-            drawn[0].detail.ends_with("It allows 2 requests a minute, so the companion uses it only for what you ask and does not learn from conversations or think by itself on it."),
+            drawn[0].detail.ends_with("It allows 50 requests a day, so the companion uses it only for what you ask and does not learn from conversations or think by itself on it."),
             "{}",
             drawn[0].detail
         );

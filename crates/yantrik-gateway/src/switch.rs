@@ -30,7 +30,7 @@ impl Gateway {
         let mut found = Vec::new();
         for (order, m) in self.accounts.models().iter().enumerate() {
             let Some(r) = route::parse(&m.id).filter(|r| r.account != target.account) else { continue };
-            if self.health.is_down(&r.account) || self.holds.refusing(&r.account).is_some() || self.minute_spent(&r.account, &r.model) {
+            if !self.accounts.offered(&r.account) || self.health.is_down(&r.account) || self.holds.refusing(&r.account).is_some() || self.minute_spent(&r.account, &r.model) {
                 continue;
             }
             let Some((other, daily, today)) = self.takes_the_call(grant, m, &r, need, body, mark) else { continue };

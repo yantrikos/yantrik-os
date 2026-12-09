@@ -15,7 +15,7 @@ Re-check before trusting any number. Free tiers change often: in 2026 alone GitH
 | Z.ai | glm-4.7-flash (200K), glm-4.5-flash | concurrency per user tier, unpublished | **Yes** for individuals (terms of use: content may be used to develop and improve its models; only the Team Plan is excluded) | none (body codes 1302/1308) | docs.z.ai/guides/overview/pricing, docs.z.ai/legal-agreement/terms-of-use |
 | Mistral | mistral-medium (256K) | Free mode: shown only in the console | **Yes, unless you opt out** | `x-ratelimit-remaining-req-minute` | help.mistral.ai/en/articles/698531 |
 | Kilo Gateway | nemotron-3-ultra-550b:free, qwen3.8-27b:free, north-mini-code:free | no key: 200 requests/hour per IP | **Yes** | none | kilo.ai/docs/gateway/usage-and-billing |
-| OVHcloud AI Endpoints | gpt-oss-120b | no key: 2 RPM per IP per model | No | `ratelimit-*`, `retry-after` | docs.ovhcloud.com (AI Endpoints capabilities) |
+| OVHcloud AI Endpoints | gpt-oss-120b | no key: 1 request a year per address (live, 9 Dec 2026; its docs still say 2 RPM). Not offered: below the usable floor (10 requests an hour, `FreeTier::is_usable`) | No | `ratelimit-*`, `retry-after` | docs.ovhcloud.com (AI Endpoints capabilities) |
 
 **Model ids to confirm against each provider's `/models` before first use:** Mistral's `mistral-medium-latest`, and the Kilo and OVH ids, were taken from model lists and pages, not from an id table.
 

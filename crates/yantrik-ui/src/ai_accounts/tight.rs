@@ -38,20 +38,21 @@ mod tests {
     use yantrik_ml::provider::pool::tiers::FREE_TIERS;
 
     fn free(id: &str) -> Account {
-        // The tiers asked for here are keyless: nothing needs to be kept for them to be listed.
-        accounts(&[], FREE_TIERS, &BTreeSet::new(), &BTreeSet::new())
+        // OpenRouter, the tight tier, needs its key kept to be listed; Kilo needs none.
+        let kept: BTreeSet<String> = ["openrouter".to_string()].into();
+        accounts(&[], FREE_TIERS, &kept, &BTreeSet::new())
             .into_iter()
             .find(|a| a.provider_type == id)
             .unwrap_or_else(|| panic!("{id} is not listed"))
     }
 
     #[test]
-    fn the_keyless_tier_is_tight_and_says_so_with_its_own_number() {
-        let ovh = free("ovh");
-        assert!(ovh.tight());
+    fn a_tight_tier_is_tight_and_says_so_with_its_own_number() {
+        let tight = free("openrouter");
+        assert!(tight.tight());
         assert_eq!(
-            words(&ovh).as_deref(),
-            Some("It allows 2 requests a minute, so the companion uses it only for what you ask and does not learn from conversations or think by itself on it.")
+            words(&tight).as_deref(),
+            Some("It allows 50 requests a day, so the companion uses it only for what you ask and does not learn from conversations or think by itself on it.")
         );
     }
 
@@ -64,7 +65,7 @@ mod tests {
 
     #[test]
     fn a_saved_account_is_never_tight() {
-        let mut saved = free("ovh");
+        let mut saved = free("openrouter");
         saved.source = Source::Saved;
         assert!(!saved.tight(), "only a free tier has a limit the OS knows");
         assert_eq!(words(&saved), None);

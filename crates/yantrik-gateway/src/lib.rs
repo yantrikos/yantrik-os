@@ -72,6 +72,8 @@ mod fit_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
+mod offered_tests;
+#[cfg(test)]
 mod move_tests;
 #[cfg(test)]
 mod refusal_tests;
