@@ -316,3 +316,28 @@ fn every_summary_the_bridge_adds_to_a_turns_state_has_a_word_in_the_sentence() {
     }
     assert!(seen >= 5, "the scan found only {seen} summaries: the bridge's code moved, and so must this test");
 }
+
+/// A provider that answered 429 is busy, not out of reach: the card says so, and keeps "could not reach"
+/// for a real connection failure.
+#[test]
+fn a_busy_provider_is_said_busy_and_an_unreachable_one_unreachable() {
+    use super::press::{check, failure_reason};
+    let busy = "the reply came from the desktop, because the model did not answer: the provider answered HTTP 429: API rate limit exceeded";
+    let down = "the reply came from the desktop, because the model did not answer: connection refused";
+    // What reaches the card is the details for a busy provider, the page's reason for any other failure.
+    let reason = "it could not reach its model";
+    assert_eq!(failure_reason(reason, busy), busy);
+    assert_eq!(failure_reason(reason, down), reason);
+    let Outcome::Unanswered(words) = check("OVHcloud AI Endpoints", &|| Err(failure_reason(reason, busy))) else { panic!("unanswered") };
+    assert_eq!(
+        words,
+        "OVHcloud AI Endpoints is busy right now (too many requests). Your choice is kept; try again in a minute, or choose another card."
+    );
+    let Outcome::Unanswered(words) = check("OVHcloud AI Endpoints", &|| Err(failure_reason(reason, down))) else { panic!("unanswered") };
+    assert_eq!(words, "OVHcloud AI Endpoints did not answer: it could not reach its model. Your choice is kept; try again, or choose another card.");
+    // The other spellings a 429 comes in.
+    for said in ["upstream_429", "Rate limit exceeded", "Too Many Requests"] {
+        assert!(super::press::is_busy(said), "{said}");
+    }
+    assert!(!super::press::is_busy("connection refused") && !super::press::is_busy("the model thought but gave no answer"));
+}

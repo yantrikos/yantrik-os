@@ -74,8 +74,24 @@ pub fn failure_words(step: Step, provider: &str, why: &str, left: &[String]) -> 
     )
 }
 
+/// Whether a failure to answer is the provider being busy (HTTP 429, a rate limit), not out of reach:
+/// the free providers allow a few requests a minute to an address, and a busy one has answered.
+pub fn is_busy(why: &str) -> bool {
+    let why = why.to_lowercase();
+    why.contains("429") || why.contains("rate limit") || why.contains("too many requests")
+}
+
+/// What a failed "Can it answer?" says went wrong: the page's reason, or, when the provider was
+/// only busy, the details that say so (the reason, "it could not reach its model", would be untrue).
+pub fn failure_reason(reason: &str, details: &str) -> String {
+    if is_busy(details) { details.to_string() } else { reason.to_string() }
+}
+
 /// The sentence for a provider that did not answer, with the choice kept.
 pub fn unanswered_words(provider: &str, why: &str) -> String {
+    if is_busy(why) {
+        return format!("{provider} is busy right now (too many requests). Your choice is kept; try again in a minute, or choose another card.");
+    }
     format!(
         "{provider} did not answer: {}. Your choice is kept; try again, or choose another card.",
         why.trim().trim_end_matches('.')
