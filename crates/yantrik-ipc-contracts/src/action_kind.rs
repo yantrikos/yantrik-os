@@ -91,6 +91,42 @@ pub fn table_kind(app: &str, actions: &[Value], action: &str) -> Option<ActionKi
     Some(entry["kind"].as_str().and_then(ActionKind::parse).unwrap_or(ActionKind::Change))
 }
 
+/// The apps of the framework that have declared their kinds, by the name the person calls them: the ones the Ask me
+/// first words may promise a card for. Built from `FRAMEWORK_APPS` and `not_declared`, never typed out.
+fn declared_names(not_declared: &[&str]) -> String {
+    let names: Vec<&str> = crate::framework_apps::FRAMEWORK_APPS.iter().filter(|a| !not_declared.contains(&a.id)).map(|a| a.name).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.to_string(),
+        None => String::new(),
+    }
+}
+
+/// What Ask me first says it asks before, true now: while `not_declared` is not empty only the apps that have declared
+/// say "every change, send or delete"; when it is empty, everything does. `long` is the menu's and Settings' sentence,
+/// the short one the one-line label's.
+pub fn ask_sentence(not_declared: &[&str], long: bool) -> String {
+    let take_back = if long { " A new event, note or draft it makes can be taken back." } else { "" };
+    let asks = if long { "It asks" } else { "Asks" };
+    if not_declared.is_empty() {
+        format!("{asks} before it changes, sends or deletes anything.{take_back}")
+    } else {
+        format!("{asks} before anything sensitive, and before every change, send or delete in {}.{take_back}", declared_names(not_declared))
+    }
+}
+
+/// [`ask_sentence`] for the list as it stands, said once.
+pub fn ask_meaning() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| ask_sentence(NOT_YET_DECLARED, true))
+}
+
+/// The one-line form of [`ask_meaning`], for the label under a mode's name.
+pub fn ask_line() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| ask_sentence(NOT_YET_DECLARED, false))
+}
+
 #[cfg(test)]
 #[path = "action_kind_ratchet_tests.rs"]
 mod ratchet;
@@ -116,6 +152,23 @@ mod tests {
         for k in [ActionKind::Change, ActionKind::Send, ActionKind::Delete] {
             assert!(k.asks(true) && k.asks(false));
         }
+    }
+
+    #[test]
+    fn the_ask_words_are_chosen_by_whether_the_list_is_empty() {
+        let now = ask_sentence(NOT_YET_DECLARED, true);
+        assert_eq!(
+            now,
+            "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back."
+        );
+        assert_eq!(ask_line(), "Asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes.");
+        assert_eq!(ask_meaning(), now);
+        // The list emptied: this change's own sentence, with no app names left to say.
+        assert_eq!(ask_sentence(&[], true), "It asks before it changes, sends or deletes anything. A new event, note or draft it makes can be taken back.");
+        assert_eq!(ask_sentence(&[], false), "Asks before it changes, sends or deletes anything.");
+        // The names follow the apps that declared: one more app off the list is one more name.
+        let fewer: Vec<&str> = NOT_YET_DECLARED.iter().copied().filter(|id| *id != "weather").collect();
+        assert!(ask_sentence(&fewer, false).ends_with("in Calendar, Email, Notes and Weather."), "{}", ask_sentence(&fewer, false));
     }
 
     #[test]

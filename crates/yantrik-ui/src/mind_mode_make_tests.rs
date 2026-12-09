@@ -159,3 +159,17 @@ fn an_action_with_no_kind_in_a_declared_table_asks_in_ask() {
         assert_eq!(decide(&in_mode(Mode::Ask, now), "standard", "notes", action, declared, now), expect, "{action}");
     }
 }
+
+/// #1576: the words of Ask me first say only what is true while apps are on `NOT_YET_DECLARED`, and the mode menu's own
+/// copy (a literal in `mind_mode_menu.slint`) is the sentence the list chooses: when the list empties this fails until the
+/// menu says the stronger one.
+#[test]
+fn the_ask_words_everywhere_are_the_one_the_list_chooses() {
+    use yantrik_ipc_contracts::action_kind::{ask_line, ask_meaning, NOT_YET_DECLARED};
+    assert_eq!(Mode::Ask.meaning(), ask_meaning());
+    assert_eq!(crate::assistant_words::mode_words("ask").1, ask_line());
+    let menu = include_str!("../../yantrik-ui-slint/ui/components/mind_mode_menu.slint");
+    assert!(menu.contains(&format!("means: \"{}\";", ask_meaning())), "the mode menu's Ask me first line is not the one the list chooses");
+    assert_eq!(NOT_YET_DECLARED.is_empty(), ask_meaning().starts_with("It asks before it changes"));
+    assert!(!ask_meaning().contains("anything sensitive") || !NOT_YET_DECLARED.is_empty());
+}
