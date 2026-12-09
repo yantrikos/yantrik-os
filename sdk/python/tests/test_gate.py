@@ -244,7 +244,7 @@ class TestDecide(unittest.TestCase):
     def test_an_open_ended_action_asks_once_and_a_session_rule_covers_it(self):
         # Pranab's decision of 29 September 2026, as `gate.rs` holds it.
         support.quoted(self, G, "fn an_open_ended_action_asks_once_and_a_session_rule_covers_it()")
-        support.quoted(self, support.RUST_CONTRACTS,
+        support.quoted(self, "crates/yantrik-ipc-contracts/src/action_words.rs",
                        'pub const OPEN_ENDED: &str = "What it runs can do anything you can.";')
         self.assertEqual(gate.OPEN_ENDED, "What it runs can do anything you can.")
         run = "Type a command line into the active shell and press Return. " + gate.OPEN_ENDED
