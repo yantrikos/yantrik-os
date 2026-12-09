@@ -16,13 +16,15 @@ KINDS = ("read", "make", "change", "send", "delete")
 
 
 def facts(stdout):
-    """`(take_backs, kinds)` from `yos describe --for-act`: the names on the last `take_backs:` line, and the
-    `kinds:` line as `{action: kind}`, or `None` when the app printed none (a table that declares no kind)."""
+    """`(take_backs, kinds, surface)` from `yos describe --for-act`: the names on the last `take_backs:` line, the
+    `kinds:` line as `{action: kind}` (`None` when the app printed none), and the id the app publishes (`surface:`, last
+    line), which is the name every check compares: `container-manager` is `containers` here as it is in the shell."""
     said = re.findall(r"^take_backs: (.*)$", stdout or "", re.M)
     take_backs = {n.strip() for n in said[-1].split(",") if n.strip()} if said else set()
     line = re.findall(r"^kinds: (.*)$", stdout or "", re.M)
     kinds = dict(p.strip().split("=", 1) for p in line[-1].split(",") if "=" in p) if line else None
-    return take_backs, kinds
+    ids = re.findall(r"^surface: (.*)$", stdout or "", re.M)
+    return take_backs, kinds, (ids[-1].strip() if ids else "")
 
 
 def by_kind(kinds, app, action, makes, unbacked, state):

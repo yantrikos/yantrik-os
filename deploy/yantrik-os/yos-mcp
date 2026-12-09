@@ -2237,7 +2237,7 @@ def action_detail(app, action):
     the most actions.
     """
     _LOCAL.start_deadline = time.time() + START_BOUND
-    _LOCAL.take_backs, _LOCAL.kinds = set(), None
+    _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface = set(), None, ""
     p = yos(["describe", app, "--for-act"], FOR_ACT_TIMEOUT)
     if p is not None and p.returncode in (EX_STARTING, EX_NOT_STARTED):
         # The app is a Yantrik app the desktop is starting, or could not start: the act is dropped
@@ -2260,7 +2260,7 @@ def action_detail(app, action):
     # (re-review of #504).
     lines = (p.stdout or "").split("\n")
     # The take-backs the app publishes (#1554) and the kind each action declares (#1576): the lines `yos` printed last.
-    _LOCAL.take_backs, _LOCAL.kinds = facts(p.stdout)
+    _LOCAL.take_backs, _LOCAL.kinds, _LOCAL.surface = facts(p.stdout)
     offered = re.findall(r"^  act: ([A-Za-z0-9_]+)\(", p.stdout or "", re.M)
     if offered:
         ungraded_because(app, action,
@@ -2929,8 +2929,9 @@ def guard_act(args):
     cap = CEILING if CEILING_SET else None
     _CALL.allowed = False
     private = carries_private(app, action, runs_anything, args, purpose)
-    unbacked = unbacked_make(state, app, action, getattr(_LOCAL, "take_backs", ())); runs_anything = runs_anything or unbacked
-    kind_asks = by_kind(getattr(_LOCAL, "kinds", None), surface_name(app), action, MAKES_IF_UNREAD, unbacked, state)  # the declared kind (#1576)
+    surface = getattr(_LOCAL, "surface", "") or surface_name(app)  # the id the app publishes, so an alias is its app (#1576)
+    unbacked = unbacked_make(state, surface, action, getattr(_LOCAL, "take_backs", ())); runs_anything = runs_anything or unbacked
+    kind_asks = by_kind(getattr(_LOCAL, "kinds", None), surface, action, MAKES_IF_UNREAD, unbacked, state)  # the declared kind (#1576)
     conv_ok = bool(private) and mode == "bypass" and _CALL.allowed and not sink_address(app, action, args, purpose)[0]
     # Declared by the action itself: asked in every mode but full bypass, as a tainted sink is.
     declared = always_asks(purpose) or (not private and always_asked(surface_name(app), action) and taint_refusal(*outbound_of({"name": "os_act"}, args)) is None)
@@ -2940,8 +2941,7 @@ def guard_act(args):
     audited = mode == "bypass_all" and (bool(private) or declared)
     private = "" if audited else private
 
-    # One call, one table — the harness's own cap included, so there is nothing here that the
-    # vectors do not cover. See `decide`; `CEILING` is only a cap when somebody set it.
+    # One call, one table, the harness's own cap included. See `decide`; `CEILING` is a cap only when set.
     verdict, detail = decide(level, app, action, cannot_undo, mode, rules, machine, cap=cap,
                              runs_anything=runs_anything, standing=standing,
                              tainted=bool(private) or audited, declared=declared, conversation_allowed=conv_ok, by_kind=kind_asks)
@@ -2993,7 +2993,7 @@ def guard_act(args):
     # Why there is a card at all, when the mode the person chose would otherwise have run this: asked of
     # the table (the same decision without the sentence), so a mind does not read it as a fault.
     asked_anyway = ""
-    if cannot_undo and decide(level, app, action, False, mode, rules, machine, cap=cap)[0] == "run":
+    if cannot_undo and decide(level, app, action, False, mode, rules, machine, cap=cap, by_kind=kind_asks)[0] == "run":
         asked_anyway = (
             "The desktop is in `%s` mode, which would normally have run a `%s` action without "
             "asking — but %s.%s publishes a purpose that says it cannot be undone, and this "
