@@ -52,6 +52,7 @@ pub fn apply(m: &mut Model, fx: &mut Fx, owner: Owner, command: Command) {
         // one of the person's. "Type in all panes" is not a command a Mind has at all.
         Command::SetLayout { tab, panes: n } => panes::set_layout(m, fx, tab, n, Some(owner)),
         Command::SplitPane(how) => panes::split(m, fx, how, Some(owner)),
+        Command::SetSeeThrough(percent) => crate::see_through::set(m, fx, percent),
         Command::FocusPane(index) => panes::focus_at(m, fx, index, Some(owner)),
         _ => refuse(m, fx, "That is not something a Mind asks Terminal for."),
     }

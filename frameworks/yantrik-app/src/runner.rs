@@ -81,6 +81,7 @@ pub fn run<A: App>() -> ExitCode {
     // Every record from here on, a panic's included, goes where this run's other files go.
     problems::set_dir(paths.problems_dir());
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+
     // The launch is parsed before the claim: a command line this app does not take is said and
     // refused here, whichever copy would have run it. Opening the settings and drafts writes
     // nothing a copy that hands over would regret: the one write, settings brought across from
@@ -95,6 +96,9 @@ pub fn run<A: App>() -> ExitCode {
         Ok(opened) => opened,
         Err(e) => return startup_failed(A::ID, "launch", &e.sentence),
     };
+    // An app that kept a see-through window starts on a renderer that can draw one (#1578):
+    // still before any window exists.
+    boot::choose_alpha_backend(A::wants_alpha_window(&boot.settings));
     // The intents are declared, not read from the model, so a deep link's intent is admitted
     // before the claim: a link this app cannot take is refused here, bothering no running copy.
     let mut table = Intents::new();

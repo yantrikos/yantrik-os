@@ -22,6 +22,8 @@ pub const PART_DIALOG: &str = "dialog";
 pub const PART_FONT: &str = "font";
 pub const PART_FOCUS: &str = "focus";
 pub const PART_RAISE: &str = "raise";
+/// How much of the panes' ground shows (`see_through.rs`).
+pub const PART_SEE_THROUGH: &str = "see-through";
 /// The pane grid: where each pane sits, its frame, and the bar over a broadcast.
 pub const PART_PANES: &str = "panes";
 
@@ -130,6 +132,10 @@ pub struct Model {
     pub rows: u16,
     pub cols: u16,
     pub font_size: i32,
+    /// How much of the panes' ground stays, 60 to 100 (`see_through.rs`).
+    pub see_through: i64,
+    /// This window's renderer gives the compositor alpha (`see_through::backend_has_alpha`).
+    pub alpha_now: bool,
     pub notice: String,
     /// The window's tabs, each holding one to six of the shells in `tabs` (`panes.rs`).
     pub groups: Vec<crate::panes::Group>,
@@ -192,6 +198,8 @@ impl Model {
             rows: 24,
             cols: 100,
             font_size: FONT_DEFAULT,
+            see_through: crate::see_through::FULL,
+            alpha_now: true,
             notice: String::new(),
             groups: Vec::new(),
             next_group: 0,
@@ -225,6 +233,7 @@ impl Model {
 
     /// A saved layout is asked for: its shells are started one after another, the first now.
     pub fn restore(&mut self, saved: crate::saved::Saved) {
+        self.see_through = saved.see_through;
         self.plan = saved.plan();
         self.kept = saved;
     }

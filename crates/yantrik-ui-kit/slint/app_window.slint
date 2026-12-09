@@ -85,15 +85,34 @@ export component AppWindow inherits Window {
     callback header-search-edited(string);
     callback header-search-accepted(string);
 
+    // How much of the content ground shows: 1.0 is opaque, as every window was before this. Under
+    // 1.0 the Slint window itself is transparent and `ground` is drawn at this strength under
+    // the app, so the wallpaper and the windows behind show through it. Only the ground: the
+    // bar, an app's own chrome and every glyph keep their colours (#1578). labwc does not blur
+    // what lies behind, so this is clear see-through, not frosted glass.
+    in property <float> see-through: 1.0;
+    // The colour of that ground; an app whose ground is not the theme's names its own.
+    in property <color> ground: Theme.bg-deep;
+
     no-frame: true;
     // No edges to pull on a maximised window: the compositor would refuse the resize, and the
     // pointer would still show that it was offered.
     resize-border-width: WindowChrome.maximized ? 0px : 5px;
-    background: Theme.bg-deep;
+    background: root.see-through < 1.0 ? transparent : Theme.bg-deep;
     default-font-family: Theme.font-ui;
 
     changed width => { WindowChrome.resized(); }
     changed height => { WindowChrome.resized(); }
+
+    // The see-through ground, under the bar and the app. Nothing at 1.0: the window's own
+    // background is the ground then, exactly as before.
+    if root.see-through < 1.0 : Rectangle {
+        x: 0px;
+        y: root.show-bar ? Theme.h-app-header : 0px;
+        width: root.width;
+        height: root.height - self.y;
+        background: root.ground.with-alpha(max(0.0, root.see-through));
+    }
 
     if root.show-bar : AppHeader {
         x: 0px;

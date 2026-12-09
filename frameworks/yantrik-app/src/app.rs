@@ -329,6 +329,14 @@ pub trait App: Sized + 'static {
     /// room: it must pass a security review, and a test holds the list to one app.
     const ON_MINDS_DISPLAY: bool = false;
 
+    /// This launch needs a window the compositor can see through (#1578), given what the app
+    /// kept. The software renderer hands the compositor a buffer with no alpha (softbuffer's
+    /// Wayland buffers are `Xrgb8888`), so an app that answers true here starts on FemtoVG
+    /// instead, and only this app: no other app's renderer changes. Default false.
+    fn wants_alpha_window(_settings: &Self::Settings) -> bool {
+        false
+    }
+
     /// A Mind may be given a window of this app. No app is (design #978, step 1): an agent drives
     /// an app through its intents and `describe`, and the shell starts the app with no window
     /// when it is asked. The shell's list of the framework's apps carries the same declaration
