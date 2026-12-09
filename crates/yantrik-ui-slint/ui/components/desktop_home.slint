@@ -20,6 +20,9 @@ import { YKeycap } from "y_keycap.slint";
 import { YShadow } from "y_shadow.slint";
 import { UrgeCardData, GlanceCard } from "glance_card.slint";
 import { OneTrueLine } from "one_true_line.slint";
+import { DeskNext, DeskNextState } from "desk_next.slint";
+import { MeetingBriefStack } from "meeting_brief_panel.slint";
+import { MeetingBriefState } from "meeting_brief_panel.slint";
 
 export component DesktopHome inherits Rectangle {
     // The machine's desk rather than a person's: adds suggestions, drops recents and the mind line.
@@ -94,6 +97,14 @@ export component DesktopHome inherits Rectangle {
             // The one true line (one_true_line.slint) is declared after the Flickable (above it, and hit first), so its gold tick
             // can hang left of the spine; this row only keeps its room in the flow.
             Rectangle { height: line.block-height + 16px; }
+
+            // The next rows, under the sentence (desk_next.slint): the person's own, at most three.
+            // Ten minutes before a meeting the brief stands here instead of at the bottom right.
+            if !root.agent-mode && MeetingBriefState.cards.length == 0 && DeskNextState.rows.length > 0 : DeskNext { }
+            if !root.agent-mode && MeetingBriefState.cards.length > 0 : MeetingBriefStack {
+                width: min(360px, root.width);
+                height: 240px;
+            }
 
             // The ask field. Its shadow is drawn above, outside the Flickable.
             ask-row := Rectangle {

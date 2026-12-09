@@ -37,6 +37,10 @@ pub struct Line {
     pub show: String,
     /// Live cards waiting besides this one.
     pub more: usize,
+    /// The calendar event the sentence is about (the card id's own part, `card_item_id` form), and
+    /// its name as the card says it. The desk's next rows leave that event out.
+    pub event: String,
+    pub thing: String,
 }
 
 impl Line {
@@ -186,6 +190,20 @@ fn kind_of(n: &Notification) -> Option<Kind> {
     }
 }
 
+/// The calendar event any of the OS's cards is about, in `card_item_id` form: `prep:<e>`,
+/// `prepared:<e>` and `cal-*:<e>:<stamp>`.
+pub fn event_key(notice_id: &str) -> String {
+    let raw = if let Some(e) = notice_id.strip_prefix("prepared:").or_else(|| notice_id.strip_prefix("prep:")) {
+        e
+    } else if notice_id.starts_with("cal-") {
+        let rest = notice_id.split_once(':').map_or("", |(_, r)| r);
+        rest.rsplit_once(':').map_or(rest, |(e, _)| e)
+    } else {
+        ""
+    };
+    card_item_id(raw)
+}
+
 /// The calendar's event a "prep:" card is about: what follows its prefix.
 fn event_of(notice_id: &str) -> Option<&str> {
     notice_id.strip_prefix("prep:").filter(|e| !e.is_empty())
@@ -229,7 +247,7 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
         Some(c) if c.ask.is_some() => ("ask", "Show me".to_string()),
         _ => ("", String::new()),
     };
-    Line { id: n.id.clone(), first, second, did, show_label, show: show.into(), more }
+    Line { id: n.id.clone(), first, second, did, show_label, show: show.into(), more, event: event_key(&c.notice_id), thing }
 }
 
 /// The whole step: the card to draw, or "Nothing needs you right now."

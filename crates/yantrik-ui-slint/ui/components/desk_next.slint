@@ -1,0 +1,77 @@
+// The desk's "next" rows (S18, design/living/plan.md): under the sentence, at most three of the
+// person's own next events, in white. Never the thing the sentence is about (Rust leaves that one
+// out, wire/today.rs), "Tomorrow" in small words when a row is not today's, and a gold line
+// left of a row only when a prepared folder exists for it. No calendar, or nothing coming: no rows
+// and no empty box, the component is 0 px tall.
+//
+// Ten minutes before a meeting the brief stands in this place instead (desktop_home.slint draws the
+// MeetingBriefStack where this would be), so this draws nothing while a brief is up.
+import { Theme } from "theme.slint";
+import { InkTokens } from "../../../yantrik-design-tokens/slint/ink_tokens.slint";
+import { DeskEdge } from "one_true_line.slint";
+
+export struct DeskNextRow {
+    title: string,
+    // "09:30", or "All day".
+    when: string,
+    // Not today's: the row wears a small "Tomorrow".
+    tomorrow: bool,
+    // A prepared folder exists for it: the gold line.
+    prepared: bool,
+}
+
+export global DeskNextState {
+    in property <[DeskNextRow]> rows: [];
+}
+
+export component DeskNext inherits Rectangle {
+    property <int> count: min(3, DeskNextState.rows.length);
+
+    height: root.count > 0 ? list.preferred-height : 0px;
+    visible: root.count > 0;
+
+    list := VerticalLayout {
+        spacing: Theme.sp-1;
+        for row[i] in DeskNextState.rows : Rectangle {
+            visible: i < 3;
+            height: i < 3 ? 28px : 0px;
+            accessible-role: text;
+            accessible-label: (row.tomorrow ? "Tomorrow " : "") + row.when + " " + row.title + (row.prepared ? ", prepared" : "");
+            // Y's words wear the gold edge; so does a row Y has prepared, and only that one.
+            // Inside the home's own box (its scroller clips at the edge), so every row stands
+            // clear of it by the same gutter and the words line up whether or not there is a line.
+            if row.prepared : DeskEdge {
+                x: 0px;
+                height: parent.height;
+            }
+            HorizontalLayout {
+                padding-left: InkTokens.edge + InkTokens.gap;
+                spacing: Theme.sp-2;
+                alignment: start;
+                if row.tomorrow : Text {
+                    text: "Tomorrow";
+                    font-size: Theme.fs-caption;
+                    font-weight: 600;
+                    color: Theme.label-on-wallpaper.with-alpha(0.72);
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: row.when;
+                    width: 52px;
+                    font-size: Theme.fs-body;
+                    color: Theme.label-on-wallpaper.with-alpha(0.72);
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: row.title;
+                    font-size: Theme.fs-body;
+                    font-weight: 600;
+                    color: Theme.label-on-wallpaper;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+    }
+}

@@ -26,9 +26,20 @@ export global OneLineState {
     in property <string> show;
     // Live cards waiting besides this one.
     in property <int> more: 0;
+    // The calendar event the sentence is about, and its words: the desk's next rows leave it out.
+    in property <string> event;
+    in property <string> thing;
     callback show-me(string, string);
     callback not-now(string);
     callback open-list();
+}
+
+// Y's edge as the desk draws it beside a row Y prepared (desk_next.slint): the same gold, the
+// same width as the sentence's tick. Here because the sentence is one of the places the ink rule
+// lets name `Theme.presence`.
+export component DeskEdge inherits Rectangle {
+    width: InkTokens.edge;
+    background: Theme.presence;
 }
 
 export component OneTrueLine inherits Rectangle {

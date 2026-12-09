@@ -1,0 +1,25 @@
+// The desk's fixed scenes (S18), drawn by src/desk_scenes.rs: the bar as on the bare desktop
+// (`airy`, its centre clock hidden because the desk has its own) over the photograph, and the
+// production DesktopHome. What it shows comes from the globals the scene sets.
+import { Theme } from "theme.slint";
+import { DesktopHome } from "components/desktop_home.slint";
+import { StatusBar } from "components/status_bar.slint";
+
+export { OneLineState } from "components/one_true_line.slint";
+export { DeskNextState, DeskNextRow } from "components/desk_next.slint";
+
+export component DeskProbe inherits Window {
+    width: 1280px;
+    height: 800px;
+    default-font-family: Theme.font-ui;
+    Image { width: 100%; height: 100%; source: @image-url("../../crates/yantrik-ui-slint/ui/wallpapers/serenity.png"); image-fit: cover; }
+    StatusBar { y: 0px; clock-text: "10:24"; date-text: "Wed 9 Dec"; network-online: true; airy: true; }
+    DesktopHome {
+        x: 96px; y: 52px;
+        width: 720px; height: parent.height - 120px;
+        clock: "10:24";
+        date: "WEDNESDAY, 9 DECEMBER";
+        mind-name: "Yantrik Mind"; online: true;
+        pins: [];
+    }
+}
