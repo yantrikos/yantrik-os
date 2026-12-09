@@ -52,6 +52,13 @@ pub trait Accounts: Send + Sync {
     fn daily(&self, _account: &str, _model: &str) -> crate::budget::Daily {
         crate::budget::Daily::default()
     }
+    /// Whether the person may be offered this account as a way on when a day is spent: false for a
+    /// free tier whose limit cannot carry a conversation
+    /// (`yantrik_ml::provider::pool::tiers::FreeTier::is_usable`, the one rule). True unless an
+    /// implementation says otherwise.
+    fn offered(&self, _account: &str) -> bool {
+        true
+    }
     /// The effort the person picked for this harness and model, applied when a request names
     /// none: so a harness that never reads the turn's options still thinks as hard as was picked.
     fn effort_for(&self, _harness: &str, _model: &str) -> Option<yantrik_ml::model_caps::Effort> {

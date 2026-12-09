@@ -123,6 +123,15 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         }
     }
 
+    fn offered(&self, account: &str) -> bool {
+        // A free tier is offered only while its catalogued limit can carry a conversation (#1588).
+        ai_accounts::accounts()
+            .iter()
+            .find(|a| a.id == account && a.source == ai_accounts::account::Source::Free)
+            .and_then(|a| yantrik_ml::provider::pool::tiers::tier(&a.provider_type))
+            .is_none_or(|t| t.is_usable())
+    }
+
     fn picked_model(&self, harness: &str) -> Result<String, Refusal> {
         use crate::wire::harness_provider::{starting_model, Unpicked};
         match starting_model(harness) {

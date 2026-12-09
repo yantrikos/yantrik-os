@@ -10,7 +10,7 @@ const TABLE: &[(&str, bool)] = &[
     ("zai", false),        // limits not published
     ("mistral", false),    // limits not published
     ("kilo", false),       // 200 an hour: an hour is not what the rule reads
-    ("ovh", true),         // 2 a minute
+    ("ovh", false),        // 1 a year: not tight, not offered (usable_tests.rs)
 ];
 
 #[test]
@@ -44,7 +44,6 @@ fn the_edges_are_at_most_five_a_minute_and_at_most_a_hundred_a_day() {
 
 #[test]
 fn the_limit_is_told_in_the_tiers_own_number() {
-    assert_eq!(tier("ovh").unwrap().tight_limit().and_then(allows_words).as_deref(), Some("2 requests a minute"));
     assert_eq!(tier("openrouter").unwrap().tight_limit().and_then(allows_words).as_deref(), Some("50 requests a day"));
     assert_eq!(allows_words(&rpm(1, PerModel)).as_deref(), Some("1 request a minute"));
     assert_eq!(allows_words(&rph(200, PerAccount)), None);
