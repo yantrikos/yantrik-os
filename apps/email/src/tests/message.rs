@@ -40,6 +40,29 @@ fn a_row_pressed_opens_from_its_own_folder_and_is_marked_read_there() {
     assert_eq!(state(&app)["open_message"]["body"], "The text of Lunch on Friday.\nSecond line.");
 }
 
+/// #1576: `open_message` is declared a `read`, so a caller's open must not mark the message read on the server
+/// (that is `mark_read`, a change). The person's own open still does (the test after this one).
+#[test]
+fn a_callers_open_leaves_the_message_unread() {
+    let mail = with_inbox().answering("email.get_message", detail("101", "Lunch on Friday", "Priya R. <priya@example.com>", false, ""));
+    let app = started(&mail);
+    act(&app, "open_message", json!({ "which": 1 })).unwrap();
+    quiet(&app);
+    assert!(mail.asked_for("email.mark_read").is_empty(), "a caller's open changes nothing on the server");
+    assert!(!app.model(|m| m.rows[0].item.is_read));
+    assert_eq!(state(&app)["open_message"]["body"], "The text of Lunch on Friday.\nSecond line.", "it still reads the message");
+}
+
+#[test]
+fn the_persons_own_open_marks_the_message_read() {
+    let mail = with_inbox().answering("email.get_message", detail("101", "Lunch on Friday", "Priya R. <priya@example.com>", false, ""));
+    let app = started(&mail);
+    app.ui(|ui| ui.invoke_email_selected(0));
+    quiet(&app);
+    assert_eq!(mail.asked_for("email.mark_read").len(), 1, "the person's open marks it read");
+    assert!(app.model(|m| m.rows[0].item.is_read));
+}
+
 #[test]
 fn a_message_that_will_not_open_or_mark_is_said() {
     let mail = with_inbox().failing("email.get_message", "NO such message");
