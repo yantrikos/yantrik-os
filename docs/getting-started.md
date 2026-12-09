@@ -255,14 +255,13 @@ knows a free provider that needs no sign-up (today OVHcloud AI Endpoints). Nothi
 nothing is chosen, until you press its button; the card says what pressing it does, with the
 provider's name, before you do:
 
-> **What you tell your minds, and what they read on this computer, is sent to the provider, also when a mind works on its own.** That includes your messages and name, the time, what Yantrik remembers about you (a place you saved too), files, pages, command output and any saved password a mind opens for you, the screen and clipboard when a mind looks at them, and your network's name, open apps, battery, processor, memory, disk and how long the computer has been idle. It applies to every mind on Yantrik models. It is free and rate-limited, so it can be slow or busy. Switch it off in Settings → AI & Intelligence.
+> **What you tell your minds, and what they read on this computer, is sent to the provider, also when a mind works on its own.** With each message go your name, the time, what Yantrik remembers about you (places you saved, notifications, names of files and apps you opened), your reminders and tasks, and your network's name, open apps, battery, processor, memory, disk and how long the computer has been idle. Whatever a mind opens or looks at for you goes too: files, web pages, mail, calendar, command output, the screen, the clipboard and any saved password. It applies to every mind on Yantrik models. It is free and rate-limited, so it can be slow or busy. Switch it off in Settings → AI & Intelligence.
 
 One press allows sharing with that provider, gives the companion Yantrik models, makes the
 provider's model the one pick for every mind, and asks whether it can answer. It does not set up
 Hermes (below). If the provider does not answer, the choice is kept, and the page offers "Try
 again" and the other cards. Switching sharing off in Settings → AI & Intelligence → AI accounts
-stops the sending; the card is offered again until you switch the free tier off on the Free AI
-accounts card.
+stops the sending.
 
 Every other card on the page needs an account: Groq ("free, fast open models, needs a free Groq
 account", marked Recommended), Claude, OpenAI, Google Gemini, DeepSeek, OpenRouter and NVIDIA NIM.

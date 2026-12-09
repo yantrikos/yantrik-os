@@ -58,7 +58,7 @@ pub(crate) fn offer() -> StartFreeOffer {
         provider: "OVHcloud AI Endpoints".into(),
         label: "No account needed".into(),
         lead: "What you tell your minds, and what they read on this computer, is sent to OVHcloud AI Endpoints, also when a mind works on its own.".into(),
-        detail: "That includes your messages and name, the time, what Yantrik remembers about you (a place you saved too), files, pages, command output and any saved password a mind opens for you, the screen and clipboard when a mind looks at them, and your network's name, open apps, battery, processor, memory, disk and how long the computer has been idle. It applies to every mind on Yantrik models. It is free and rate-limited, so it can be slow or busy. Switch it off in Settings \u{2192} AI & Intelligence."
+        detail: "With each message go your name, the time, what Yantrik remembers about you (places you saved, notifications, names of files and apps you opened), your reminders and tasks, and your network's name, open apps, battery, processor, memory, disk and how long the computer has been idle. Whatever a mind opens or looks at for you goes too: files, web pages, mail, calendar, command output, the screen, the clipboard and any saved password. It applies to every mind on Yantrik models. It is free and rate-limited, so it can be slow or busy. Switch it off in Settings \u{2192} AI & Intelligence."
             .into(),
         button: "Start free with OVHcloud AI Endpoints".into(),
     }
