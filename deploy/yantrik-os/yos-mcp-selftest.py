@@ -3107,7 +3107,7 @@ with tempfile.TemporaryDirectory() as d:
           and module.browser_args({"app": "downloads", "action": "add", "args": "no object here"}) == {}, "")
 
     # Held to the Rust declarations, so a rewording on one side fails here.
-    rust = (HERE.parent.parent / "crates" / "yantrik-ipc-contracts" / "src" / "control_surface.rs").read_text(encoding="utf-8")
+    rust = (HERE.parent.parent / "crates" / "yantrik-ipc-contracts" / "src" / "action_words.rs").read_text(encoding="utf-8")
     check("the declared sentences are the Rust constants",
           'pub const LEAVES_MACHINE: &str = "%s";' % module.LEAVES_MACHINE in rust
           and 'format!("It fetches the address in `{param}`.")' in rust
@@ -3783,7 +3783,7 @@ with tempfile.TemporaryDirectory() as d:
     check("in full bypass a workshop grant runs with no card and is written down",
           not s.get("requests") and [a["action"] for a in s.get("acted", [])] == ["workshop_create"]
           and [a.get("action") for a in s.get("audited", [])] == ["workshop_create"], (text, s))
-    rust = (HERE.parent.parent / "crates/yantrik-ipc-contracts/src/control_surface.rs").read_text(encoding="utf-8")
+    rust = (HERE.parent.parent / "crates/yantrik-ipc-contracts/src/action_words.rs").read_text(encoding="utf-8")
     sentence = re.search(r'pub const ALWAYS_ASKS: &str = "(.*?)";', rust)
     check("the bridge's always-asked sentence is the gate's, word for word",
           sentence is not None and sentence.group(1) == module.ALWAYS_ASKS and module.always_asks("x. " + module.ALWAYS_ASKS.upper())
