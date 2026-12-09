@@ -24,6 +24,22 @@ fn sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 
 const DECLARES: &str = ".kind(ActionKind::";
 
+/// Today's list, frozen (#1576): `NOT_YET_DECLARED` may lose members and never gain one. Adding an id there means
+/// editing this constant, which review sees. (An app that joins the framework declares its kinds from the start.)
+const FROZEN: &[&str] = &[
+    "arcade", "blender", "browser", "containers", "documents", "download-manager", "editor", "image-viewer",
+    "mind-desk", "music", "network", "notifications", "presentation", "shell", "snippets", "spreadsheet",
+    "studio", "system-monitor", "terminal", "weather",
+];
+
+#[test]
+fn the_list_is_a_subset_of_the_frozen_one() {
+    assert_eq!(FROZEN.len(), 20, "the list as it stood when kinds landed");
+    for id in NOT_YET_DECLARED {
+        assert!(FROZEN.contains(id), "`{id}` was added to NOT_YET_DECLARED: a new app declares its kinds instead (or edit FROZEN, in review)");
+    }
+}
+
 #[test]
 fn the_list_only_shrinks() {
     let mut seen = Vec::new();

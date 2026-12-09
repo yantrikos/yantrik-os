@@ -155,7 +155,7 @@ fn an_action_with_no_kind_in_a_declared_table_asks_in_ask() {
     let now = Instant::now();
     for (action, expect) in [("search", Decision::Run { unasked: false }), ("append", Decision::Ask)] {
         let facts = yantrik_ipc_transport::make_list::published_facts("notes", &reply, action);
-        let declared = Declared { take_back: false, kind: yantrik_ipc_transport::make_list::kind_in(&facts), ..Declared::default() };
+        let declared = Declared { take_back: false, kind: facts.kind, ..Declared::default() };
         assert_eq!(decide(&in_mode(Mode::Ask, now), "standard", "notes", action, declared, now), expect, "{action}");
     }
 }

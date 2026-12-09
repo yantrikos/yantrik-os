@@ -336,7 +336,7 @@ pub struct Declared {
     pub open_ended: bool,
     /// The app publishes the take-back for this action (`make_list::backed_by`). Only a listed make reads it (#1554).
     pub take_back: bool,
-    pub kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>, // the kind its app's table declares (`make_list::kind_in`, #1576); `None`: a table that declares none
+    pub kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>, // the kind its app's table declares (`make_list::published_facts`, #1576); `None`: a table that declares none
 }
 
 impl From<bool> for Declared {

@@ -187,7 +187,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // rule answers it, which `may_offer_session_rule` offers for it.
                 let runs_anything = approvals::open_ended(&published_purpose)
                     || approvals::open_ended(&purpose);
-                let declared = crate::mind_mode::Declared { cannot_be_undone, open_ended: runs_anything, take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs), kind: yantrik_ipc_transport::make_list::kind_in(&take_backs) };
+                let declared = crate::mind_mode::Declared { cannot_be_undone, open_ended: runs_anything, take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs.take_backs), kind: take_backs.kind };
                 // What the phone is shown of it: the app's own sentence, never the caller's, since
                 // a mind could describe a deletion as tidying (security review, 29 Sep 2026).
                 let published_summary = approvals::summary_of(&published_purpose);
@@ -758,7 +758,7 @@ fn settle_grade(
     action: &str,
     claimed: &str,
     args: &serde_json::Value,
-) -> Result<(String, String, String, Naming, String, Option<Vec<String>>, Vec<String>), String> {
+) -> Result<(String, String, String, Naming, String, Option<Vec<String>>, yantrik_ipc_transport::make_list::Published), String> {
     let ((published, purpose, naming, explained), params, take_backs) = published_detail(app, action, args)?;
     let note = grade_note(claimed, &published);
     Ok((published, note, purpose, naming, explained, params, take_backs))
@@ -782,7 +782,7 @@ fn published_detail(
     app: &str,
     action: &str,
     args: &serde_json::Value,
-) -> Result<(Detail, Option<Vec<String>>, Vec<String>), String> {
+) -> Result<(Detail, Option<Vec<String>>, yantrik_ipc_transport::make_list::Published), String> {
     published_detail_full_in(
         &yantrik_ipc_transport::server::socket_dir(),
         &crate::apps::Catalogue::shared().get(),
@@ -816,7 +816,7 @@ fn published_detail_full_in(
     app: &str,
     action: &str,
     args: &serde_json::Value,
-) -> Result<(Detail, Option<Vec<String>>, Vec<String>), String> {
+) -> Result<(Detail, Option<Vec<String>>, yantrik_ipc_transport::make_list::Published), String> {
     let Some(surface) = surface_in(app, installed, dir) else {
         return Err(format!(
             "there is no app called `{app}` on this desktop, so nothing was put in front of the \
@@ -849,7 +849,7 @@ fn published_detail_full_in(
                     Some(Ok(sentence)) => explained_or_unsaid(sanitised_explanation(&sentence)),
                     _ => String::new(),
                 };
-                ((grade.to_string(), purpose, Naming::new(), explained), None, Vec::new())
+                ((grade.to_string(), purpose, Naming::new(), explained), None, Default::default())
             })
             .ok_or_else(|| {
                 format!(
