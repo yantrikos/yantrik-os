@@ -246,6 +246,10 @@ fn paint_line(ui: &App, l: &crate::one_line::Line) {
     if g.get_show_label() != label { g.set_show_label(label.into()); }
     if g.get_show() != show { g.set_show(show.into()); }
     if g.get_more() != l.more as i32 { g.set_more(l.more as i32); }
+    // The sentence's own event stays off the desk's next rows.
+    if g.get_event() != l.event.as_str() { g.set_event(l.event.as_str().into()); }
+    if g.get_thing() != l.thing.as_str() { g.set_thing(l.thing.as_str().into()); }
+    super::today::repaint_desk(ui);
 }
 
 /// One card as the section draws it. Plain text all the way: the words are a mind's.
@@ -490,7 +494,12 @@ fn open_event(ui: &App, card: &str, event: String, say: Say) {
 
 /// What `describe shell` says about the inbox.
 pub fn describe() -> serde_json::Value {
-    with_mirror(|m| notice_inbox::describe(m.all(), chrono::Utc::now(), crate::control_files_mind::a_mind_is_calling())).unwrap_or_else(|| serde_json::json!({ "count": 0, "unread": 0, "newest": [] }))
+    let mut inbox = with_mirror(|m| notice_inbox::describe(m.all(), chrono::Utc::now(), crate::control_files_mind::a_mind_is_calling())).unwrap_or_else(|| serde_json::json!({ "count": 0, "unread": 0, "newest": [] }));
+    // The desk's next rows, as drawn: what a check reads instead of a picture.
+    if let Some(o) = inbox.as_object_mut() {
+        o.insert("desk".into(), super::today::describe_desk());
+    }
+    inbox
 }
 
 #[cfg(test)]

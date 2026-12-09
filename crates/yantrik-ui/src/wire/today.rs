@@ -16,14 +16,16 @@
 //! falls on. The grid's dots and the list under it come from the same count, so they cannot disagree
 //! with each other or with the app.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use yantrik_ipc_contracts::calendar::{method, month_grid, CalendarEvent, EventsParams, WeekStart};
 
-use crate::{App, CalendarDay, TodayEvent, TodayState};
+use crate::{App, CalendarDay, DeskNextRow, DeskNextState, OneLineState, TodayEvent, TodayState};
 
 /// How long the calendar gets to answer. The panel is open and waiting: past this it says the
 /// calendar did not answer, and the next open asks again.
@@ -152,6 +154,135 @@ fn when(event: &CalendarEvent) -> String {
     }
 }
 
+// ── The desk's next rows (S18) ─────────────────────────────────────────────────────────────────
+// Today's and tomorrow's events, read once a minute on a worker (the clock's tick starts it), kept
+// here, and drawn under the sentence by `repaint_desk`. `None` is no calendar: no rows at all.
+
+/// How many rows the desk shows.
+const DESK_ROWS: usize = 3;
+
+/// One row as the desk draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DeskRow {
+    pub title: String,
+    pub when: String,
+    pub tomorrow: bool,
+    /// A prepared folder exists for it: the gold line.
+    pub prepared: bool,
+}
+
+static DESK_EVENTS: Mutex<Option<Vec<CalendarEvent>>> = Mutex::new(None);
+static DESK_DRAWN: Mutex<Vec<DeskRow>> = Mutex::new(Vec::new());
+static DESK_READING: AtomicBool = AtomicBool::new(false);
+
+/// The next rows from `events`: the person's own, not yet started, today or tomorrow, soonest
+/// first, never the event the sentence is about (by its card id, else by its name), at most three.
+/// `prepared` holds the `card_item_id` of every event with a prepared folder.
+pub(crate) fn desk_rows(events: &[CalendarEvent], now: NaiveDateTime, subject_event: &str, subject_thing: &str, prepared: &HashSet<String>) -> Vec<DeskRow> {
+    let today = now.date();
+    let mut next: Vec<(NaiveDateTime, &CalendarEvent)> = events
+        .iter()
+        .filter(|e| !e.is_all_day)
+        .filter_map(|e| parse_start(&e.start).map(|t| (t, e)))
+        .filter(|(t, _)| *t >= now && (t.date() - today).num_days() <= 1)
+        .collect();
+    next.sort_by_key(|(t, _)| *t);
+    next.into_iter()
+        .filter(|(_, e)| {
+            let key = yantrik_ipc_contracts::notifications::prepared::card_item_id(&e.id);
+            let is_subject = (!subject_event.is_empty() && key == subject_event)
+                || (!subject_thing.is_empty() && crate::one_line::shorten(&e.title) == subject_thing);
+            !is_subject
+        })
+        .take(DESK_ROWS)
+        .map(|(t, e)| DeskRow {
+            title: e.title.clone(),
+            when: t.format("%H:%M").to_string(),
+            tomorrow: t.date() != today,
+            prepared: prepared.contains(&yantrik_ipc_contracts::notifications::prepared::card_item_id(&e.id)),
+        })
+        .collect()
+}
+
+fn parse_start(iso: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S").or_else(|_| NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M")).ok()
+}
+
+/// Read today's and tomorrow's events off the UI thread, then draw. At most one read at a time.
+pub(super) fn refresh_desk(ui: &App) {
+    if DESK_READING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("yos-desk-calendar".into()).spawn(move || {
+        let answer = fetch_days(Local::now().date_naive());
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            DESK_READING.store(false, Ordering::SeqCst);
+            // A calendar that does not answer is no calendar: no rows and no empty box.
+            *DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = answer.ok();
+            repaint_desk(&ui);
+        });
+    });
+    if spawned.is_err() {
+        DESK_READING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn fetch_days(today: NaiveDate) -> Result<Vec<CalendarEvent>, String> {
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let client = yantrik_app_runtime::service::client("calendar")?.with_timeout(CALENDAR_TIMEOUT);
+    let params = EventsParams {
+        start_date: format!("{}T00:00:00", today.format("%Y-%m-%d")),
+        end_date: format!("{}T23:59:59", tomorrow.format("%Y-%m-%d")),
+    };
+    let reply = client.call(method::EVENTS, serde_json::to_value(params).map_err(|e| e.to_string())?).map_err(|e| e.message)?;
+    serde_json::from_value(reply).map_err(|e| e.to_string())
+}
+
+/// Draw the rows from what was last read, the sentence as it stands now and the prepared folders
+/// the inbox knows. Cheap, and called again whenever the sentence changes; touches the model only
+/// when the rows differ.
+pub(super) fn repaint_desk(ui: &App) {
+    use yantrik_ipc_contracts::notifications::notice::ActionKind;
+    let one = ui.global::<OneLineState>();
+    let (subject_event, subject_thing) = (one.get_event().to_string(), one.get_thing().to_string());
+    let prepared: HashSet<String> = super::notifications::with_mirror(|m| {
+        m.all()
+            .filter_map(|n| {
+                let c = n.notice.as_ref()?;
+                let key = c.notice_id.strip_prefix("prepared:")?;
+                c.more.iter().any(|a| a.kind == ActionKind::OpenFolder).then(|| yantrik_ipc_contracts::notifications::prepared::card_item_id(key))
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+    let rows = match DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(events) => desk_rows(events, Local::now().naive_local(), &subject_event, &subject_thing, &prepared),
+        None => Vec::new(),
+    };
+    let mut drawn = DESK_DRAWN.lock().unwrap_or_else(|e| e.into_inner());
+    if *drawn == rows {
+        return;
+    }
+    ui.global::<DeskNextState>().set_rows(ModelRc::new(VecModel::from(
+        rows.iter()
+            .map(|r| DeskNextRow { title: r.title.as_str().into(), when: r.when.as_str().into(), tomorrow: r.tomorrow, prepared: r.prepared })
+            .collect::<Vec<_>>(),
+    )));
+    *drawn = rows;
+}
+
+/// What `describe shell` says about the desk's rows: the words on them, so a check reads text and
+/// not pixels.
+pub(crate) fn describe_desk() -> serde_json::Value {
+    let drawn = DESK_DRAWN.lock().unwrap_or_else(|e| e.into_inner());
+    let calendar = DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    serde_json::json!({
+        "calendar": calendar,
+        "next": drawn.iter().map(|r| serde_json::json!({ "title": r.title, "when": r.when, "tomorrow": r.tomorrow, "prepared": r.prepared })).collect::<Vec<_>>(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +358,56 @@ mod tests {
     fn the_last_day_of_a_month_is_found_across_a_year_end() {
         assert_eq!(month_last(NaiveDate::from_ymd_opt(2026, 12, 9).unwrap()), NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
         assert_eq!(month_last(NaiveDate::from_ymd_opt(2028, 2, 1).unwrap()), NaiveDate::from_ymd_opt(2028, 2, 29).unwrap());
+    }
+
+    fn at(h: u32, m: u32) -> NaiveDateTime {
+        oct2().and_hms_opt(h, m, 0).unwrap()
+    }
+
+    fn day_events() -> Vec<CalendarEvent> {
+        vec![
+            event("Past", "2026-10-02T08:00:00", "2026-10-02T09:00:00", false),
+            event("Stand-up", "2026-10-02T09:30:00", "2026-10-02T09:45:00", false),
+            event("Design review", "2026-10-02T11:00:00", "2026-10-02T12:00:00", false),
+            event("Dentist", "2026-10-02T16:00:00", "2026-10-02T17:00:00", false),
+            event("Planning", "2026-10-03T09:00:00", "2026-10-03T10:00:00", false),
+            event("Rent due", "2026-10-02T00:00:00", "2026-10-02T23:59:59", true),
+            event("Later", "2026-10-04T09:00:00", "2026-10-04T10:00:00", false),
+        ]
+    }
+
+    /// Three rows at most, soonest first, none already started, nothing all-day or past tomorrow.
+    #[test]
+    fn the_desk_shows_three_upcoming_rows_and_tomorrow_when_it_is() {
+        let rows = desk_rows(&day_events(), at(9, 0), "", "", &HashSet::new());
+        let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["Stand-up", "Design review", "Dentist"]);
+        assert!(rows.iter().all(|r| !r.tomorrow && !r.prepared));
+        let late = desk_rows(&day_events(), at(15, 0), "", "", &HashSet::new());
+        assert_eq!(late.iter().map(|r| (r.title.as_str(), r.tomorrow)).collect::<Vec<_>>(), [("Dentist", false), ("Planning", true)]);
+    }
+
+    /// The sentence's own event is never a row, by its card id or by its name.
+    #[test]
+    fn the_sentences_subject_is_not_a_row() {
+        let by_id = desk_rows(&day_events(), at(9, 0), "Stand-up", "", &HashSet::new());
+        assert_eq!(by_id[0].title, "Design review");
+        let by_name = desk_rows(&day_events(), at(9, 0), "", "Design review", &HashSet::new());
+        assert_eq!(by_name.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Stand-up", "Dentist", "Planning"]);
+    }
+
+    /// Only an event with a prepared folder gets the gold line.
+    #[test]
+    fn only_a_prepared_event_has_the_gold_line() {
+        let prepared: HashSet<String> = ["Dentist".to_string()].into();
+        let rows = desk_rows(&day_events(), at(9, 0), "", "", &prepared);
+        assert_eq!(rows.iter().map(|r| r.prepared).collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    /// No events: no rows.
+    #[test]
+    fn no_events_gives_no_rows() {
+        assert!(desk_rows(&[], at(9, 0), "", "", &HashSet::new()).is_empty());
     }
 
     /// The calendar is asked on a worker with a timeout, never on the UI thread.

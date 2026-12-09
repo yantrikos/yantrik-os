@@ -26,14 +26,28 @@ export global OneLineState {
     in property <string> show;
     // Live cards waiting besides this one.
     in property <int> more: 0;
+    // The calendar event the sentence is about, and its words: the desk's next rows leave it out.
+    in property <string> event;
+    in property <string> thing;
     callback show-me(string, string);
     callback not-now(string);
     callback open-list();
 }
 
+// Y's edge as the desk draws it beside a row Y prepared (desk_next.slint): the same gold, the
+// same width as the sentence's tick. Here because the sentence is one of the places the ink rule
+// lets name `Theme.presence`.
+export component DeskEdge inherits Rectangle {
+    width: InkTokens.edge;
+    background: Theme.presence;
+}
+
 export component OneTrueLine inherits Rectangle {
     in property <string> clock;
     in property <string> date;
+    // Height of what the desk puts straight under this block (the next rows): the one scrim covers
+    // it too, so those rows read as well as the sentence does. 0 when there are none.
+    in property <length> below: 0px;
 
     // Where the home puts its first row: it reads this, so the ask field starts under the block.
     out property <length> block-height: buttons.y + 40px;
@@ -52,9 +66,9 @@ export component OneTrueLine inherits Rectangle {
     Rectangle {
         width: 1400px;
         height: 1400px;
-        x: root.sentence-x + 300px - self.width / 2;
-        y: root.block-height / 2 - self.height / 2;
-        background: @radial-gradient(circle, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 30%, OneLineTokens.scrim-end 60%);
+        x: root.sentence-x + 220px - self.width / 2;
+        y: (root.block-height + root.below) / 2 - self.height / 2;
+        background: @radial-gradient(circle, OneLineTokens.scrim-start 0%, OneLineTokens.scrim-mid 40%, OneLineTokens.scrim-end 70%);
     }
 
     clock-text := Text {
