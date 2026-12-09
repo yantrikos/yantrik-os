@@ -187,7 +187,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // rule answers it, which `may_offer_session_rule` offers for it.
                 let runs_anything = approvals::open_ended(&published_purpose)
                     || approvals::open_ended(&purpose);
-                let declared = crate::mind_mode::Declared { cannot_be_undone, open_ended: runs_anything, take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs) };
+                let declared = crate::mind_mode::Declared { cannot_be_undone, open_ended: runs_anything, take_back: yantrik_ipc_transport::make_list::backed_by(&app, &action, &take_backs), kind: yantrik_ipc_transport::make_list::kind_in(&take_backs) };
                 // What the phone is shown of it: the app's own sentence, never the caller's, since
                 // a mind could describe a deletion as tidying (security review, 29 Sep 2026).
                 let published_summary = approvals::summary_of(&published_purpose);
@@ -917,8 +917,8 @@ fn published_detail_full_in(
     // action that just said on the first one that it can explain a call of itself, so no card
     // pays for a question its app cannot answer.
     let explained = if published.2 { explained_or_unsaid(explained_in(&address, action, args)) } else { String::new() };
-    // Which of the shell's take-backs the app has (`describe`'s `take_backs`, #1554), for a listed make.
-    let take_backs = reply["take_backs"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(String::from)).collect()).unwrap_or_default();
+    // Which of the shell's take-backs the app has (#1554) and the kind it declares for the action (#1576), one read.
+    let take_backs = yantrik_ipc_transport::make_list::published_facts(&reply, action);
     Ok(((published.0, published.1, naming_in(&reply), explained), params, take_backs))
 }
 

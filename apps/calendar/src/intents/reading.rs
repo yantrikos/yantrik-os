@@ -3,6 +3,7 @@
 //! where its own read lands (`answers.rs`).
 
 use yantrik_app::control::{Action, Param};
+use yantrik_ipc_contracts::action_kind::ActionKind;
 use yantrik_app::intents::{Intent, Intents};
 
 use super::{explicit, refused};
@@ -16,7 +17,7 @@ use crate::Calendar;
 pub fn days_and_months(table: &mut Intents<Calendar>) {
     table.add(explicit(
         Intent::new(
-            Action::new("select_day", "Show what is on one day of the month shown")
+            Action::new("select_day", "Show what is on one day of the month shown").kind(ActionKind::Read)
                 .arg(Param::integer("day").describe("Day of the month, 1-31")),
             |a| {
                 let day = a.raw()["day"].as_i64().ok_or_else(|| refused("`day` must be a number".into()))? as i32;
@@ -33,7 +34,7 @@ pub fn days_and_months(table: &mut Intents<Calendar>) {
         // (`show_month`) or back to today, and `select_day` picks a day of the month shown, so
         // "what is on 25 October" took counting months first (yantrik-mind, 2026-09-27).
         Intent::new(
-            Action::new("show_date", "Show what is on one day, in whatever month it is")
+            Action::new("show_date", "Show what is on one day, in whatever month it is").kind(ActionKind::Read)
                 .arg(Param::text("date").describe("YYYY-MM-DD")),
             |a| {
                 let date = a.raw()["date"].as_str().unwrap_or_default().trim().to_string();
@@ -57,7 +58,7 @@ pub fn days_and_months(table: &mut Intents<Calendar>) {
     ));
     table.add(explicit(
         Intent::new(
-            Action::new("show_month", "Move to the next or previous month")
+            Action::new("show_month", "Move to the next or previous month").kind(ActionKind::Read)
                 .arg(Param::text("direction").describe("next | previous")),
             |a| match a.raw()["direction"].as_str().unwrap_or_default().to_lowercase().as_str() {
                 "next" | "forward" => Ok(Command::ShowMonth(Step::Next)),
@@ -68,7 +69,7 @@ pub fn days_and_months(table: &mut Intents<Calendar>) {
         .reply(answer),
     ));
     table.add(explicit(
-        Intent::new(Action::new("go_to_today", "Jump back to the current month and day"), |_| Ok(Command::Today))
+        Intent::new(Action::new("go_to_today", "Jump back to the current month and day").kind(ActionKind::Read), |_| Ok(Command::Today))
             .reply(answer),
     ));
 }
@@ -80,7 +81,7 @@ pub fn events_between_action() -> Action {
         "events_between",
         "List the events from one date to another, inclusive, up to 62 days, read from the \
          calendar store whatever the window is showing. Each has date, start, end, title and location",
-    )
+    ).kind(ActionKind::Read)
     .arg(Param::text("from").describe("First day, YYYY-MM-DD"))
     .arg(Param::text("to").describe("Last day, YYYY-MM-DD, at most 62 days after `from`"))
     .risk("safe")
@@ -90,7 +91,7 @@ pub fn events_between_action() -> Action {
 pub fn view_switch(table: &mut Intents<Calendar>) {
     table.add(explicit(
         Intent::new(
-            Action::new("set_view", "Switch between the month, week and day views")
+            Action::new("set_view", "Switch between the month, week and day views").kind(ActionKind::Read)
                 .arg(Param::text("view").describe("month | week | day")),
             |a| match a.raw()["view"].as_str().unwrap_or_default().to_lowercase().as_str() {
                 "month" => Ok(Command::SetView(ViewMode::Month)),

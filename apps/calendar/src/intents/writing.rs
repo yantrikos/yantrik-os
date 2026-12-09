@@ -6,6 +6,7 @@
 //! request itself says is consulted.
 
 use yantrik_app::control::{Action, Param};
+use yantrik_ipc_contracts::action_kind::ActionKind;
 use yantrik_app::intents::{Intent, Intents};
 
 use super::{explicit, refused};
@@ -18,7 +19,7 @@ use crate::Calendar;
 pub fn table(table: &mut Intents<Calendar>) {
     table.add(explicit(
         Intent::new(
-            Action::new("add_event", "Put something on the calendar")
+            Action::new("add_event", "Put something on the calendar").kind(ActionKind::Make)
                 .arg(Param::text("title"))
                 .arg(Param::text("date").describe("YYYY-MM-DD"))
                 .arg(Param::text("time")
@@ -62,7 +63,7 @@ pub fn table(table: &mut Intents<Calendar>) {
             // below `dangerous` because it destroys one named thing the caller asked for by name,
             // not a range and not a directory — the range delete Google sync used to do, which
             // took every local event in the window with it, would have been the other grade.
-            Action::new("delete_event", "Take an event off the calendar. It is not recoverable")
+            Action::new("delete_event", "Take an event off the calendar. It is not recoverable").kind(ActionKind::Delete)
                 .risk("sensitive")
                 .arg(Param::text("id")
                     .describe("The id the store gave the event — `add_event` answers with it and \
@@ -95,7 +96,7 @@ pub fn table(table: &mut Intents<Calendar>) {
                 "delete_own_event",
                 "Take an event this caller created itself off the calendar. Anything else is \
                  `delete_event`, which asks a person first",
-            )
+            ).kind(ActionKind::Delete)
             .arg(Param::text("id")
                 .describe("The id the store gave the event — `add_event` answers with it and \
                            `describe` lists it, marked with whether this caller may delete it \
@@ -118,7 +119,7 @@ pub fn table(table: &mut Intents<Calendar>) {
             // which only the shell sends from a person's press. It takes off the one event it is
             // given and only one a helper made (the store has a creator on record): an event a
             // person made in the window has none, and is refused.
-            Action::new("take_back_event", "Take off the calendar one event a helper made, by its id")
+            Action::new("take_back_event", "Take off the calendar one event a helper made, by its id").kind(ActionKind::Delete)
                 .shell_only()
                 .arg(Param::text("id").describe("The id the store gave the event, as the receipt kept it"))
                 .arg(Param::text("key").describe("The key `add_event` answered with, which only this app can make")),
@@ -140,7 +141,7 @@ pub fn table(table: &mut Intents<Calendar>) {
             // event the caller created itself stays `standard`, at `update_own_event` below: the
             // #201 split the two delete doors already have.
             update_door_args(
-                Action::new("update_event", "Move or rename any event that is already on the calendar")
+                Action::new("update_event", "Move or rename any event that is already on the calendar").kind(ActionKind::Change)
                     .risk("sensitive"),
             ),
             |a| update(a.raw(), false),
@@ -159,7 +160,7 @@ pub fn table(table: &mut Intents<Calendar>) {
                 "update_own_event",
                 "Move or rename an event this caller created itself. Anything else is \
                  `update_event`, which asks a person first",
-            )),
+            ).kind(ActionKind::Change)),
             |a| update(a.raw(), true),
         )
         .reply(answer),

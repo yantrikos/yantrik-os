@@ -13,6 +13,7 @@
 //! process at all — the mail service holds the token and the app is told an address.
 
 use std::time::Duration;
+use yantrik_ipc_contracts::action_kind::ActionKind;
 
 use serde_json::{json, Value};
 use yantrik_app::control::{Action, Param};
@@ -59,7 +60,7 @@ pub fn table(table: &mut Intents<Email>) {
         // that did would be `sensitive` at least: mail that has gone cannot be taken back, and a
         // deleted message is not on the server any more. That is why `send`, `delete` and
         // `archive` are not published at all, and why `compose` deliberately stops at a draft.
-        Action::new("open_message", "Open a message by row number, subject or sender")
+        Action::new("open_message", "Open a message by row number, subject or sender").kind(ActionKind::Read)
             .risk("standard")
             .arg(Param::text("which").describe(
                 "The row number from `messages`, counting from 1 \u{2014} or part of the subject, \
@@ -82,7 +83,7 @@ pub fn table(table: &mut Intents<Email>) {
         // caller could tell it from the person), and run only by `app.press`, which only the
         // shell's own press sends. A Mind that could name a folder and an id could walk a
         // mailbox, each message opening in front of the person and marked read out there.
-        Action::new("open_message_id", "Open exactly one message, by the account, folder and id that name it")
+        Action::new("open_message_id", "Open exactly one message, by the account, folder and id that name it").kind(ActionKind::Read)
             .shell_only()
             .risk("standard")
             .arg(Param::text("folder").describe("The folder the message is in, e.g. INBOX or Sent"))
@@ -95,7 +96,7 @@ pub fn table(table: &mut Intents<Email>) {
     table.add(landed(
         // It looks local and is not: switching mailbox asks the mail server for that folder's
         // messages.
-        Action::new("select_folder", "Switch to another mailbox")
+        Action::new("select_folder", "Switch to another mailbox").kind(ActionKind::Read)
             .risk("standard")
             .arg(Param::text("folder").describe("Folder name, e.g. INBOX, Sent, Archive")),
         |a| Command::SelectFolder(arg_text(a, "folder")),
@@ -104,11 +105,16 @@ pub fn table(table: &mut Intents<Email>) {
         // It changes nothing, and it still leaves the machine: the query goes to the mail server
         // as an IMAP SEARCH. A search that could not be run is a refusal: a mail server that
         // refused the query and a mailbox with no matches are not the same answer.
-        Action::new("search", "Search the mailbox").risk("standard").arg(Param::text("query")),
+        // A `send`, not a `read` (#1576, decided): the query is the person's words, typed or chosen by a Mind, and it
+        // leaves this machine for the mail server, which is run by the account's provider and is not always
+        // the person's own (a shared host, a work server). A read that sends something off the machine is a `send`
+        // even where it goes only to the person's own account, because the app cannot tell which it is, and the
+        // person can allow it for the session once. The mailbox's own `open_message` stays a read.
+        Action::new("search", "Search the mailbox").kind(ActionKind::Send).risk("standard").arg(Param::text("query")),
         |a| Command::SearchFor(arg_text(a, "query")),
     ));
     table.add(landed(
-        Action::new("mark_read", "Mark a message as read").risk("standard").arg(
+        Action::new("mark_read", "Mark a message as read").kind(ActionKind::Change).risk("standard").arg(
             Param::text("which").describe("Row number, subject or sender; omit for the open message").optional(),
         ),
         // The flag as the mail server reports it after the change, not the row that was asked
@@ -116,7 +122,7 @@ pub fn table(table: &mut Intents<Email>) {
         |a| Command::Mark { pick: Pick::Named(arg_text(a, "which")), flag: Flag::Read, toggle: false },
     ));
     table.add(landed(
-        Action::new("flag", "Flag a message").risk("standard").arg(
+        Action::new("flag", "Flag a message").kind(ActionKind::Change).risk("standard").arg(
             Param::text("which").describe("Row number, subject or sender; omit for the open message").optional(),
         ),
         |a| Command::Mark { pick: Pick::Named(arg_text(a, "which")), flag: Flag::Starred, toggle: false },
@@ -126,7 +132,7 @@ pub fn table(table: &mut Intents<Email>) {
             Action::new(
                 "compose",
                 "Open the composer with a draft filled in. Does NOT send — the user reviews and sends it.",
-            )
+            ).kind(ActionKind::Make)
             .risk("standard")
             .arg(Param::text("to"))
             .arg(Param::text("subject"))
@@ -154,7 +160,7 @@ pub fn table(table: &mut Intents<Email>) {
         landed(
             // The shell's alone (`shell_only`): the take-back a receipt names for a `compose`. Refused by
             // `app.act` to every caller, run only by `app.press`. It discards the one unsent draft it is given.
-            Action::new("take_back_draft", "Discard one unsent draft a helper made, by its id")
+            Action::new("take_back_draft", "Discard one unsent draft a helper made, by its id").kind(ActionKind::Delete)
                 .shell_only()
                 .arg(Param::text("id").describe("The id `compose` answered with, as the receipt kept it"))
                 .arg(Param::text("key").describe("The key `compose` answered with, which only this app can make")),
@@ -182,7 +188,7 @@ pub fn table(table: &mut Intents<Email>) {
                 "begin_google_sign_in",
                 "Open Google's sign-in page to add a Gmail account. Cannot finish on its own \u{2014} \
                  the user chooses the account and grants access in their browser.",
-            )
+            ).kind(ActionKind::Change)
             .risk("sensitive"),
             |_| Ok(Command::SignInWithGoogle),
         )

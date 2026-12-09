@@ -23,6 +23,7 @@ use crate::Calendar;
 
 mod closing;
 mod describe;
+mod kinds;
 mod ending;
 mod parity;
 mod reading;

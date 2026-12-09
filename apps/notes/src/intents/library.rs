@@ -2,6 +2,7 @@
 //! section. None of them opens a note.
 
 use yantrik_app::intents::Intents;
+use yantrik_ipc_contracts::action_kind::ActionKind;
 
 use super::{act, add, arg, given, needed};
 use crate::command::Act;
@@ -14,7 +15,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "search",
             "Filter the library list to the notes whose text or metadata contains this, without \
              opening anything; `read_notes` returns their text. `set_folder` picks the section.",
-        )
+        ).kind(ActionKind::Read)
         .arg(arg(
             "query",
             "Matched case-insensitively against each note's text and its notebook and tags; an \
@@ -30,7 +31,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "Read the text of many notes in one call, newest first: every note whose text, \
              notebook or tags contain `query`, or all of them, without opening any. One page at \
              a time; the answer names the `skip` for the next page.",
-        )
+        ).kind(ActionKind::Read)
         .arg(
             arg(
                 "query",
@@ -67,7 +68,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "set_folder",
             "Switch the library list to one section of the library. It changes what `search` and \
              `describe.matches` list, and opens nothing.",
-        )
+        ).kind(ActionKind::Read)
         .arg(arg(
             "folder",
             "One of `all`, `recent` (touched in the last seven days), `favorites` (pinned), \

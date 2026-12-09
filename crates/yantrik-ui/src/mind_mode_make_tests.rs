@@ -3,7 +3,7 @@ use crate::mind_mode::{Bypass, Declared, Decision, Mode, Modes};
 use std::time::Instant;
 use yantrik_ipc_transport::make_list::MAKES;
 
-const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false };
+const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None };
 const MODES: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll];
 
 fn in_mode(mode: Mode, now: Instant) -> Modes {
@@ -44,7 +44,7 @@ fn a_listed_make_runs_without_a_card_only_while_its_app_publishes_the_take_back(
     }
 }
 
-/// An action off the list is never quieted or tightened by `take_back`: a `standard` change runs in Ask either way,
+/// An action off the list is never quieted or tightened by `take_back`: a `standard` action of a table that declares no kinds runs in Ask either way,
 /// and a `sensitive` one asks either way.
 #[test]
 fn the_take_back_flag_changes_nothing_for_an_action_off_the_list() {
@@ -123,4 +123,38 @@ fn the_shell_answers_the_make_vectors_the_bridge_is_held_to() {
         }
     }
     assert_eq!(covered, wanted, "make-vectors.json must cover MAKES x every mode x take_back true and false");
+}
+
+/// #1576: what Ask me first does by the kind an action declares, held to the vectors the bridge answers
+/// (`yos-mcp-selftest-kinds.py`). Both read one kind from the app's `describe`; neither keeps a list.
+#[test]
+fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
+    use yantrik_ipc_contracts::action_kind::ActionKind;
+    let file: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/kind-vectors.json")).unwrap();
+    let now = Instant::now();
+    let vectors = file["vectors"].as_array().unwrap();
+    assert!(vectors.len() >= 40);
+    for v in vectors {
+        let mode = Mode::parse(v["mode"].as_str().unwrap()).expect("a mode");
+        let kind = v["kind"].as_str().map(|k| ActionKind::parse(k).expect("a kind this OS defines"));
+        let declared = Declared { take_back: v["take_back"].as_bool().unwrap(), kind, ..Declared::default() };
+        let got = match decide(&in_mode(mode, now), v["grade"].as_str().unwrap(), v["app"].as_str().unwrap(), v["action"].as_str().unwrap(), declared, now) {
+            Decision::Run { .. } => "run",
+            Decision::Ask => "ask",
+            Decision::Refuse { .. } => "refuse",
+        };
+        assert_eq!(got, v["expect"], "{}", v["id"]);
+    }
+}
+
+/// An undeclared kind in a declared table reaches the shell as `change` (`table_kind`), so it asks in Ask me first.
+#[test]
+fn an_action_with_no_kind_in_a_declared_table_asks_in_ask() {
+    let reply = serde_json::json!({ "actions": [{ "name": "search", "kind": "read" }, { "name": "append" }] });
+    let now = Instant::now();
+    for (action, expect) in [("search", Decision::Run { unasked: false }), ("append", Decision::Ask)] {
+        let facts = yantrik_ipc_transport::make_list::published_facts(&reply, action);
+        let declared = Declared { take_back: false, kind: yantrik_ipc_transport::make_list::kind_in(&facts), ..Declared::default() };
+        assert_eq!(decide(&in_mode(Mode::Ask, now), "standard", "notes", action, declared, now), expect, "{action}");
+    }
 }
