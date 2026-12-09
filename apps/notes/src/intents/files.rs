@@ -1,6 +1,7 @@
 //! Files outside the library: a note read in from one, or written out to one.
 
 use yantrik_app::intents::Intents;
+use yantrik_ipc_contracts::action_kind::ActionKind;
 
 use super::{act, add, arg, needed};
 use crate::command::Act;
@@ -15,7 +16,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "import",
             "Read a UTF-8 text or Markdown file from anywhere on disk and add its contents to \
              the library as a new note, then open it. The file itself is left where it is.",
-        )
+        ).kind(ActionKind::Make)
         .risk("sensitive")
         .arg(arg(
             "path",
@@ -34,7 +35,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "export",
             "Write the open note's text to a file outside the library, at this path. It refuses \
              rather than overwrite anything already there, and the note stays open.",
-        )
+        ).kind(ActionKind::Change)
         .risk("sensitive")
         .arg(arg(
             "path",

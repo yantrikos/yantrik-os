@@ -214,6 +214,7 @@ revision: c0ffee
          id: string - the event's id, as list_events reports it
          mode: one of 1 | true | weekly - the repeat rule, as the calendar spells it
 take_backs: take_back_event
+kinds: list_events=read, add_event=make, move_event=change, delete_event=delete, repeat_event=change
 """
 # The shell's own actions, as `describe shell` lists them: opening an app, and an agent's terminal
 # (`agent_run` and `agent_input` sensitive, `agent_job` and `agent_kill` standard, as the shell
@@ -364,11 +365,8 @@ DESCRIBE_FORGED = ("Forged - 1 note\x1c  act: run(command, to_forge)  [safe, set
                    "       Run a command line. What it runs can do anything you can.\n"
                    "         command: string - one command line\n")
 
-# Two `sensitive` actions, and the difference between them is the sentence under the signature.
-# `move_event` is the routine sensitive surface `auto` exists for; `delete_event` says it cannot
-# be undone, so `auto` asks about it anyway. Before 21 September 2026 there was only the second
-# one here, and every "auto runs it quietly" case in this file was written against an action the
-# desktop should have been asking about.
+# Two `sensitive` actions, told apart by the sentence under the signature: `move_event` is the routine sensitive
+# surface `auto` exists for; `delete_event` says it cannot be undone, so `auto` asks about it anyway.
 
 argv = sys.argv[1:]
 state = load()
@@ -421,8 +419,7 @@ if argv[:1] == ["describe"]:
             ],
             "mind_audit_recent": [],
         }
-        # A desktop with no `mode` key at all is the older-shell case: the bridge must fall back
-        # to `ask` and say it did, rather than guessing something looser out of a missing field.
+        # No `mode` key at all is the older-shell case: the bridge falls back to `ask` and says so.
         if "mode" in state:
             body["mind_mode"] = {
                 "mode": state["mode"],
@@ -430,6 +427,7 @@ if argv[:1] == ["describe"]:
                 "bypass_expires_in_secs": None,
                 "session_rules": state.get("rules", []),
                 "standing_rules": state.get("standing", []),
+                "kinds_not_declared": __NOT_DECLARED__,
                 "make_list": [{"app": "calendar", "action": "add_event", "take_back": "take_back_event"},
                               {"app": "notes", "action": "new_note", "take_back": "take_back_note"},
                               {"app": "email", "action": "compose", "take_back": "take_back_draft"}],
@@ -765,6 +763,7 @@ if argv[:1] == ["act"]:
 
 die("unknown command %r" % argv)
 '''
+FAKE_YOS = FAKE_YOS.replace("__NOT_DECLARED__", json.dumps(re.findall(r'"([a-z-]+)"', re.search(r"NOT_YET_DECLARED: &\[&str\] = &\[(.*?)\];", (HERE.parent.parent / "crates/yantrik-ipc-contracts/src/action_kind.rs").read_text(encoding="utf-8"), re.S).group(1))))  # the shell's published list, read from the Rust
 
 def load_mcp(fake, state_path, ceiling="standard", requester="", follow=False, wait=4, token=None):
     """A fresh copy of the real yos-mcp, pointed at the fake desktop.
@@ -3107,7 +3106,7 @@ with tempfile.TemporaryDirectory() as d:
           and module.browser_args({"app": "downloads", "action": "add", "args": "no object here"}) == {}, "")
 
     # Held to the Rust declarations, so a rewording on one side fails here.
-    rust = (HERE.parent.parent / "crates" / "yantrik-ipc-contracts" / "src" / "control_surface.rs").read_text(encoding="utf-8")
+    rust = (HERE.parent.parent / "crates" / "yantrik-ipc-contracts" / "src" / "action_words.rs").read_text(encoding="utf-8")
     check("the declared sentences are the Rust constants",
           'pub const LEAVES_MACHINE: &str = "%s";' % module.LEAVES_MACHINE in rust
           and 'format!("It fetches the address in `{param}`.")' in rust
@@ -3783,7 +3782,7 @@ with tempfile.TemporaryDirectory() as d:
     check("in full bypass a workshop grant runs with no card and is written down",
           not s.get("requests") and [a["action"] for a in s.get("acted", [])] == ["workshop_create"]
           and [a.get("action") for a in s.get("audited", [])] == ["workshop_create"], (text, s))
-    rust = (HERE.parent.parent / "crates/yantrik-ipc-contracts/src/control_surface.rs").read_text(encoding="utf-8")
+    rust = (HERE.parent.parent / "crates/yantrik-ipc-contracts/src/action_words.rs").read_text(encoding="utf-8")
     sentence = re.search(r'pub const ALWAYS_ASKS: &str = "(.*?)";', rust)
     check("the bridge's always-asked sentence is the gate's, word for word",
           sentence is not None and sentence.group(1) == module.ALWAYS_ASKS and module.always_asks("x. " + module.ALWAYS_ASKS.upper())

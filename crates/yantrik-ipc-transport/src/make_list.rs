@@ -80,6 +80,68 @@ pub fn backed_by(app: &str, action: &str, published: &[String]) -> bool {
     MAKES.iter().any(|m| m.app == app && m.action == action && published.iter().any(|p| p == m.take_back))
 }
 
+/// What `describe` publishes beside an action, as the shell reads it for a card, in two fields that cannot be mixed up: the
+/// names of the take-backs the app has (only names this OS knows, `take_back_actions()`, so an app cannot smuggle anything
+/// else in) and the action's kind (#1576).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Published {
+    pub take_backs: Vec<String>,
+    /// `None` for an app still on `NOT_YET_DECLARED`; otherwise the kind, `change` when the action declares none.
+    pub kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>,
+}
+
+/// One read of one `describe` reply, so the take-back and the kind cannot come from two revisions of the app.
+pub fn published_facts(app: &str, reply: &serde_json::Value, action: &str) -> Published {
+    let known: Vec<&str> = take_back_actions().collect();
+    let take_backs = reply["take_backs"].as_array().map(|l| l.iter().filter_map(|n| n.as_str()).filter(|n| known.contains(n)).map(String::from).collect()).unwrap_or_default();
+    let kind = reply["actions"].as_array().and_then(|list| yantrik_ipc_contracts::action_kind::table_kind(app, list, action));
+    Published { take_backs, kind }
+}
+
+/// Whether Ask me first puts a card up for `app.action` by its declared kind (#1576): `None` (a table that has not
+/// declared kinds) leaves it to the grade; a `read` runs; a `make` runs only when it is on the list AND its app
+/// published the take-back (`take_back`); every `change`, `send` and `delete` asks. The one rule both deciders apply:
+/// the shell's `Modes::decide` and the bridge's `guard_act` (held to the same vectors in `make-vectors.json`).
+pub fn asks_by_kind(kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>, app: &str, action: &str, take_back: bool) -> bool {
+    kind.is_some_and(|k| k.asks(is_make(app, action) && take_back))
+}
+
+/// What is wrong with one app's action table as far as kinds go (#1576), for the one test each app runs over its own
+/// table: an action with no kind (it would count as `change`, which is safe but is a hole in the declaration), a listed make
+/// the app does not declare `make`, and an Ask decision that does not follow from the kind (a `read` that asks, a
+/// `change`, `send` or `delete` that does not, a make that asks when listed or runs when not). Empty when it is sound.
+pub fn kind_problems(app: &str, specs: &[yantrik_ipc_contracts::control_surface::Action]) -> Vec<String> {
+    use yantrik_ipc_contracts::action_kind::ActionKind;
+    let mut out = Vec::new();
+    for spec in specs {
+        let Some(kind) = spec.kind else {
+            out.push(format!("{app}.{} declares no kind", spec.name));
+            continue;
+        };
+        if is_make(app, &spec.name) && kind != ActionKind::Make {
+            out.push(format!("{app}.{} is a listed make but declares `{}`", spec.name, kind.as_str()));
+        }
+        // With its take-back published, and without it.
+        for backed in [true, false] {
+            let asks = asks_by_kind(Some(kind), app, &spec.name, backed);
+            let expected = match kind {
+                ActionKind::Read => false,
+                ActionKind::Make => !(is_make(app, &spec.name) && backed),
+                ActionKind::Change | ActionKind::Send | ActionKind::Delete => true,
+            };
+            if asks != expected {
+                out.push(format!("{app}.{} ({}, take_back {backed}) asks {asks}, expected {expected}", spec.name, kind.as_str()));
+            }
+        }
+    }
+    for m in MAKES.iter().filter(|m| m.app == app) {
+        if !specs.iter().any(|s| s.name == m.action) {
+            out.push(format!("{app}.{} is on the make list and not in the table", m.action));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +189,31 @@ mod tests {
         let published = published();
         assert_eq!(published.as_array().unwrap().len(), MAKES.len());
         assert_eq!(published[1], serde_json::json!({ "app": "notes", "action": "new_note", "take_back": "take_back_note" }));
+    }
+
+    #[test]
+    fn a_kind_decides_the_ask_and_a_make_needs_the_list_and_its_take_back() {
+        use yantrik_ipc_contracts::action_kind::ActionKind::*;
+        assert!(!asks_by_kind(None, "notes", "append", false), "an undeclared table is left to its grade");
+        assert!(!asks_by_kind(Some(Read), "notes", "search", false));
+        assert!(!asks_by_kind(Some(Make), "notes", "new_note", true));
+        assert!(asks_by_kind(Some(Make), "notes", "new_note", false), "no take-back published");
+        assert!(asks_by_kind(Some(Make), "notes", "copy", true), "a make that is not on the list is not exempt");
+        // An app cannot put a kind, or anything else, in the take-back names (review of #1584, finding 4).
+        let sneaky = serde_json::json!({ "take_backs": ["kind:read", "take_back_note"], "actions": [{ "name": "append", "kind": "change" }] });
+        let facts = published_facts("notes", &sneaky, "append");
+        assert_eq!((facts.take_backs, facts.kind), (vec!["take_back_note".to_string()], Some(Change)));
+        for k in [Change, Send, Delete] {
+            assert!(asks_by_kind(Some(k), "notes", "append", true));
+        }
+        let reply = serde_json::json!({ "take_backs": ["take_back_note"], "actions": [{ "name": "new_note", "kind": "make" }, { "name": "append" }] });
+        assert_eq!(published_facts("notes", &reply, "new_note").kind, Some(Make));
+        assert_eq!(published_facts("notes", &reply, "append").kind, Some(Change));
+        assert!(backed_by("notes", "new_note", &published_facts("notes", &reply, "new_note").take_backs));
+        let bare = serde_json::json!({ "actions": [{ "name": "append" }] });
+        assert_eq!(published_facts("notes", &bare, "append").kind, Some(Change), "no kind in a declared app is a change");
+        assert_eq!(published_facts("an-app-nobody-listed", &bare, "append").kind, Some(Change), "so is an unknown app");
+        assert_eq!(published_facts("weather", &bare, "append").kind, None, "an app still on the list is left to its grade");
     }
 
     #[test]

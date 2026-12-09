@@ -43,6 +43,7 @@ def run(mode, app, action, published, state, rules=()):
 
     def detail(app_, action_):
         mcp._LOCAL.take_backs = set(published)
+        mcp._LOCAL.kinds = {action_: "make" if any((m["app"], m["action"]) == (app_, action_) for m in VECTORS["make_list"]) else "read"}  # the kind rule is kind-vectors.json's; here only the take-back is under test
         return "standard", PURPOSE
 
     saved = {k: getattr(mcp, k) for k in ("shell_state", "mind_mode", "machine_ceiling", "standing_rules",

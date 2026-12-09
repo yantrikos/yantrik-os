@@ -48,8 +48,8 @@ fn read(tag: &str, describe: serde_json::Value) -> (Vec<String>, bool) {
     serve(&dir.join("app-notes.sock"), describe);
     let installed = crate::surfaces::shipped_catalogue();
     let (_, _, published) = published_detail_full_in(&dir, &installed, "notes", "new_note", &serde_json::json!({ "title": "x" })).expect("described");
-    let backed = backed_by("notes", "new_note", &published);
-    (published, backed)
+    let backed = backed_by("notes", "new_note", &published.take_backs);
+    (published.take_backs, backed)
 }
 
 #[test]

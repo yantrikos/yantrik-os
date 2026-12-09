@@ -163,7 +163,8 @@ pub enum Command {
     // ── A message ──
     Open(Pick),
     /// A message read. `account` is the one it was read from, which the mark that follows uses.
-    Fetched { target: Target, account: String, outcome: Result<EmailDetail, String> },
+    /// `mark_read`: the open is the person's own (a press, or the shell's exact open for the meeting brief), so it marks the message read.
+    Fetched { target: Target, account: String, outcome: Result<EmailDetail, String>, mark_read: bool },
     MarkedOnOpen { id: String, folder: String, outcome: Result<(), String> },
     /// Mark read (`true`), or flag: the toolbar's star turns the flag round, `flag` sets it.
     Mark { pick: Pick, flag: Flag, toggle: bool },
