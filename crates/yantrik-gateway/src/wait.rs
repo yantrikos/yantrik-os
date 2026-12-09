@@ -106,6 +106,9 @@ pub(crate) fn in_our_words(reply: Reply, provider: &str) -> Reply {
         let cut: String = m.chars().take(SAID_LONGEST).collect();
         message.push_str(&format!(" It said: {cut}"));
     }
+    if let Some(d) = reply.retry_after {
+        message.push_str(&format!(" It is busy; trying again in {} s is safe.", d.as_secs()));
+    }
     let out = serde_json::json!({"error": {"message": message, "type": "rate_limit_error", "code": "upstream_429"}});
     Reply { status: 429, content_type: "application/json".into(), retry_after: reply.retry_after, body: Box::new(std::io::Cursor::new(out.to_string().into_bytes())) }
 }

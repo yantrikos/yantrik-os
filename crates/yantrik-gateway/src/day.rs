@@ -63,6 +63,12 @@ pub struct DayLine {
 }
 
 impl DayLine {
+    /// The chip's quiet line, once the day is mostly used ([`crate::spent::quiet_line`]).
+    pub fn quiet_line(&self, provider: &str) -> Option<String> {
+        let pair = |used: u64, limit: Option<u64>| limit.map(|l| (used, l));
+        crate::spent::quiet_line(provider, pair(self.today.tokens, self.daily.tokens), pair(self.today.requests, self.daily.requests), self.today.requests)
+    }
+
     /// "Groq (free), gpt-oss-120b: 150K of 200K tokens and 12 of 1,000 requests today; the companion
     /// has used 50K."
     pub fn words(&self, provider: &str) -> String {
@@ -83,7 +89,7 @@ impl DayLine {
 }
 
 impl Gateway {
-    fn today_of(&self, target: &Target, daily: &Daily) -> Today {
+    pub(crate) fn today_of(&self, target: &Target, daily: &Daily) -> Today {
         self.holds.day.today(&daily.key(&target.account, &target.model), daily.end)
     }
 
@@ -102,7 +108,7 @@ impl Gateway {
     /// Know before sending: `None` when the day takes the call where it is going; the model it was
     /// moved to (`<account>/<model>` and its target) when another model of the account has room;
     /// else the refusal, naming the account, the limit and when it frees up.
-    pub(crate) fn day_gate(&self, grant: &Grant, target: &Target, body: &Value, call: &Call) -> Result<Option<(String, Target)>, Refusal> {
+    pub(crate) fn day_gate(&self, grant: &Grant, target: &Target, body: &Value, call: &mut Call) -> Result<Option<(String, Target)>, Refusal> {
         let daily = self.accounts.daily(&target.account, &target.model);
         if daily.is_none() {
             return Ok(None);
@@ -116,13 +122,18 @@ impl Gateway {
             return Ok(None);
         }
         // The same account first (when its limit is per model), then the person's other accounts.
-        let mark = call.asked.as_deref();
-        let same = (!daily.per_account).then(|| self.model_with_room(grant, target, need, body, mark, true)).flatten();
-        if let Some(moved) = same.or_else(|| self.model_with_room(grant, target, need, body, mark, false)) {
+        let mark = call.asked.clone();
+        if let Some(moved) = (!daily.per_account).then(|| self.model_with_room(grant, target, need, body, mark.as_deref(), true)).flatten() {
             tracing::info!(account = %target.account, from = %target.model, to = %moved.0, "the day cannot take the call on this model; moved to a model with room");
             return Ok(Some(moved));
         }
-        Err(spent(target, &daily, &today, need))
+        match self.move_on(grant, target, need, body, call, &daily, &today) {
+            Ok(moved) => {
+                tracing::info!(account = %target.account, from = %target.model, to = %moved.0, how = ?call.moved_why, "the day cannot take the call; carried on with another model");
+                Ok(Some(moved))
+            }
+            Err(options) => Err(spent(target, &daily, &today, need).with_options(&options, need, today.resets_in.as_secs())),
+        }
     }
 
     /// A model the call may go to instead of `target`: within `target`'s account (`same_account`),
@@ -155,33 +166,16 @@ impl Gateway {
             if !same_account && (self.holds.refusing(&r.account).is_some() || self.minute_spent(&r.account, &r.model)) {
                 continue;
             }
-            // A model that cannot do what the call needs does not take it, whatever room it has.
-            if (wants_tools(body) && !m.caps.tools) || (carries_image(body) && !m.caps.vision) || (m.caps.context > 0 && need > u64::from(m.caps.context)) {
-                continue;
-            }
-            let Ok(other) = self.accounts.target(&r.account, &r.model) else { continue };
-            if policy::decide(grant, &other, self.accounts.private_mode()) != Ok(Decision::Send) {
-                continue;
-            }
-            if crate::asked::kept_for_asked(grant, mark, &other).is_some() {
-                continue;
-            }
-            let daily = self.accounts.daily(&r.account, &r.model);
-            let today = self.today_of(&other, &daily);
-            // An account with no published limit has no day to be spent.
-            if !daily.is_none() && (!daily.takes(&today, need) || crate::asked::over_its_share(grant, mark, &other, &daily, &today).is_some()) {
-                continue;
-            }
-            if self.accounts.room(&r.account, &r.model).per_request().is_some_and(|room| need > room) {
-                continue;
-            }
-            if self.resolve_again(grant, &m.id, &other).is_err() {
-                continue;
-            }
+            let Some((other, daily, today)) = self.takes_the_call(grant, &m, &r, need, body, mark) else { continue };
             if same_account {
                 return Some((m.id.clone(), other));
             }
-            let room = if daily.is_none() { u64::MAX } else { daily.tokens_left(&today).unwrap_or(u64::MAX) };
+            // Never by itself to an account that may cost money or whose day is not known: those
+            // are offered on the card, with their cost, and chosen by the person ([`crate::spent`]).
+            if daily.is_none() {
+                continue;
+            }
+            let room = daily.tokens_left(&today).unwrap_or(u64::MAX);
             fit.push((other.tight, room, order, m.id.clone(), other));
         }
         // Not a tight account (a few requests a minute or a day cannot carry an agent's turn) unless
@@ -190,9 +184,34 @@ impl Gateway {
         fit.into_iter().next().map(|(_, _, _, id, t)| (id, t))
     }
 
+    /// Whether `m` takes the call as the person's own pick would be taken: it can do what the call
+    /// needs (tools, sight, context), policy sends the call there, the companion's rules allow it,
+    /// the day and the request have room, and the call routed again by that name goes there and
+    /// nowhere else. Its target, limits and today's use when it does. The one check a move and the
+    /// options of the spent-quota card ([`crate::switch`]) share.
+    pub(crate) fn takes_the_call(&self, grant: &Grant, m: &crate::server::ModelInfo, r: &route::Route, need: u64, body: &Value, mark: Option<&str>) -> Option<(Target, Daily, Today)> {
+        if (wants_tools(body) && !m.caps.tools) || (carries_image(body) && !m.caps.vision) || (m.caps.context > 0 && need > u64::from(m.caps.context)) {
+            return None;
+        }
+        let other = self.accounts.target(&r.account, &r.model).ok()?;
+        if policy::decide(grant, &other, self.accounts.private_mode()) != Ok(Decision::Send) || crate::asked::kept_for_asked(grant, mark, &other).is_some() {
+            return None;
+        }
+        let daily = self.accounts.daily(&r.account, &r.model);
+        let today = self.today_of(&other, &daily);
+        // An account with no published limit has no day to be spent.
+        if !daily.is_none() && (!daily.takes(&today, need) || crate::asked::over_its_share(grant, mark, &other, &daily, &today).is_some()) {
+            return None;
+        }
+        if self.accounts.room(&r.account, &r.model).per_request().is_some_and(|room| need > room) || self.resolve_again(grant, &m.id, &other).is_err() {
+            return None;
+        }
+        Some((other, daily, today))
+    }
+
     /// Whether the requests `account`'s model takes a minute (where its tier publishes them) have
     /// all been sent in the last minute.
-    fn minute_spent(&self, account: &str, model: &str) -> bool {
+    pub(crate) fn minute_spent(&self, account: &str, model: &str) -> bool {
         self.accounts.room(account, model).requests_per_minute.is_some_and(|n| self.holds.requests_last_minute(&format!("{account}/{model}")) >= n)
     }
 

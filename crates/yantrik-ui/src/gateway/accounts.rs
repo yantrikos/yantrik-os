@@ -143,6 +143,14 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         false
     }
 
+    fn auto_switch(&self, harness: &str) -> bool {
+        super::auto::is_on(harness)
+    }
+
+    fn asks_the_person(&self) -> bool {
+        true
+    }
+
     fn effort_for(&self, harness: &str, model: &str) -> Option<yantrik_ml::model_caps::Effort> {
         let choice = crate::picker::choice_of(harness);
         (choice.model == model).then(|| yantrik_ml::model_caps::Effort::parse(&choice.effort)).flatten()

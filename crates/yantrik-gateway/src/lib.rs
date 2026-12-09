@@ -44,7 +44,12 @@ pub mod route;
 pub mod server;
 pub mod tokens;
 pub mod upstream;
+mod carry_on;
 mod day;
+pub mod cards;
+pub mod spent;
+pub mod switch;
+mod usage;
 mod fall;
 mod refused_param;
 pub mod refused_store;
@@ -76,6 +81,8 @@ mod refused_param_tests;
 mod resend_tests;
 #[cfg(test)]
 mod toolcall_tests;
+#[cfg(test)]
+mod switch_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
