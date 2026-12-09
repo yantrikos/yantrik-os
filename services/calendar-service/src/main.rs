@@ -31,8 +31,7 @@ mod store;
 use std::collections::{HashMap, VecDeque};
 use yantrik_ipc_contracts::action_kind::ActionKind;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use store::EventStore;
 use yantrik_ipc_contracts::calendar::{
