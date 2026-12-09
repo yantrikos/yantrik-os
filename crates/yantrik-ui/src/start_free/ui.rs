@@ -23,7 +23,7 @@ static LAST: Mutex<Option<Offer>> = Mutex::new(None);
 fn can_it_answer() -> Result<String, String> {
     match ask_the_mind(crate::wire::harness::BUILTIN_ID) {
         Proof::Passed { details } => Ok(details),
-        Proof::Attention { reason, .. } => Err(reason),
+        Proof::Attention { reason, details } => Err(press::failure_reason(&reason, &details)),
     }
 }
 
