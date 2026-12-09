@@ -1,13 +1,18 @@
 use super::*;
 
-pub(super) struct Home(pub(super) PathBuf);
+/// A scratch home for a test that applies a plan. Applying registers and withdraws tokens in the
+/// gateway's one in-memory set (`gateway::tokens()`), which a test elsewhere (the start-free card's) reads
+/// back, so it takes the crate-wide test lock (`test_home`) for as long as it lives, as every test that
+/// touches the shell's process-wide state does: two of them at once is a race.
+pub(super) struct Home(pub(super) PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
 impl Home {
     pub(super) fn new(name: &str) -> Home {
+        let turn = crate::test_home::hold_home();
         let dir = std::env::temp_dir().join(format!("handoff-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".config/yantrik")).unwrap();
-        Home(dir)
+        Home(dir, turn)
     }
     fn deepseek(&self) -> PathBuf {
         self.0.join(".config/yantrik/deepseek.json")
