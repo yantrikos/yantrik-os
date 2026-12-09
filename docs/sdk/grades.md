@@ -44,7 +44,7 @@ calendar's author explains why that is `sensitive` and not `dangerous`:
             // not a range and not a directory — the range delete Google sync used to do, which
             // took every local event in the window with it, would have been the other grade.
             Action::new("delete_event", "Take an event off the calendar. It is not recoverable")
-                .risk("sensitive")
+            Action::new("delete_event", "Take an event off the calendar. It is not recoverable").kind(ActionKind::Delete)
 ```
 
 Stopping a container interrupts whatever it was serving, though it can be started again:
