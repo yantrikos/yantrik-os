@@ -219,6 +219,7 @@ mod mind_view_closed;
 mod shell_view;
 mod control_files_cursor;
 mod control_files_make;
+mod control_files_move;
 mod mind_view_desk;
 mod mind_view_launched;
 mod mind_view_show;
