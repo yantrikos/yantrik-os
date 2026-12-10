@@ -24,7 +24,7 @@ fn found(path: &Path) -> Found {
 fn library(dir: &Path, files: &[&Path]) -> Index {
     let mut ix = Index::open_or_rebuild(&dir.join("library.db")).unwrap();
     let found: Vec<Found> = files.iter().map(|p| found(p)).collect();
-    ix.sync(&found, &Places::default(), |p| read_file(p), || false).unwrap();
+    ix.sync(&found, &Places::default(), read_file, || false).unwrap();
     ix
 }
 
@@ -110,7 +110,7 @@ fn a_picture_whose_file_changed_is_read_again_and_its_old_words_are_not_found() 
     assert_eq!(step(&mut ix, &read, t.path(), 5, &Tries::default(), &|| false).unwrap(), Step::Done);
     // The file is replaced by another of another size.
     png(t.path(), "a.png", 50, 30, 99);
-    ix.sync(&[found(&a)], &Places::default(), |p| read_file(p), || false).unwrap();
+    ix.sync(&[found(&a)], &Places::default(), read_file, || false).unwrap();
     assert_eq!(ix.words_of(id).unwrap(), None, "its old words are gone with the old file");
     assert!(ix.word_hits(&["old".into()], &|| false).unwrap()[0].is_empty());
     assert_eq!(ix.unread_count().unwrap(), 1);
@@ -140,7 +140,7 @@ fn a_picture_that_is_gone_takes_its_words_with_it() {
     let read = |_: &Path| Ok(s(&["pump"]));
     step(&mut ix, &read, t.path(), 1, &Tries::default(), &|| false).unwrap();
     assert_eq!(ix.word_hits(&["pump".into()], &|| false).unwrap()[0].len(), 1);
-    ix.sync(&[], &Places::default(), |p| read_file(p), || false).unwrap();
+    ix.sync(&[], &Places::default(), read_file, || false).unwrap();
     assert!(ix.word_hits(&["pump".into()], &|| false).unwrap()[0].is_empty());
 }
 

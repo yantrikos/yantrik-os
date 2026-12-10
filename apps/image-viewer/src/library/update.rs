@@ -134,6 +134,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             look_up_words(m, fx);
             m.library.relayout();
             m.library.scroll_to = 0.0;
+            // The answer is shown from its top: that is where the river says the wall is.
+            m.library.river_here = m.library.month_at(0.0).to_string();
+            fx.changed(PART_HERE);
             fx.changed(PART_ROWS);
             fx.changed(PART_SCROLL);
         }
@@ -155,6 +158,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
                 m.library.ask(&q.text, q.by_agent);
                 m.library.relayout();
                 fx.changed(PART_ROWS);
+            }
+            // Asked for again while this ran: the answer catches up with what was read since.
+            if m.library.look_again.take().as_ref() == Some(&terms) {
+                look_up_words(m, fx);
             }
         }
         Command::Counted { run, unread } => {
@@ -340,6 +347,8 @@ fn look_up_words(m: &mut Model, fx: &mut Effects<ImageViewer>) {
     let (Some(places), Some(terms)) = (m.library.places.clone(), m.library.question_words()) else { return };
     // The same words are not looked up again while that lookup runs: it will say what it finds.
     if m.library.looking.as_ref() == Some(&terms) {
+        // Words may have been stored since that lookup began: it is followed by one more.
+        m.library.look_again = Some(terms);
         return;
     }
     m.library.looking = Some(terms.clone());

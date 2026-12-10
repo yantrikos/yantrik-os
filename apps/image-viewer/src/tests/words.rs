@@ -71,12 +71,23 @@ fn settle(app: &TestApp<ImageViewer>) -> Vec<String> {
 }
 
 fn over(name: &str) -> Over {
+    started(name, false)
+}
+
+/// The app over a folder; with `dead` its reader is a program that exits at once.
+fn started(name: &str, dead: bool) -> Over {
     let folder = Folder::new(name);
     let paths = Paths::temporary("image-viewer");
     let data = paths.data_dir().to_path_buf();
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join("test-pictures"), folder.0.display().to_string()).unwrap();
     stand_in(&data);
+    if dead {
+        let program = data.join("dead-reader.sh");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(data.join("test-reader"), program.display().to_string()).unwrap();
+    }
     let app = TestApp::<ImageViewer>::start_at_with(paths, Vec::new(), std::sync::Arc::new(FakeMind::new()), Services::fakes());
     app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
     Over { app, data, folder }
@@ -337,4 +348,49 @@ fn a_question_of_ten_thousand_characters_is_a_few_words_and_one_lookup() {
     assert_eq!(o.app.model(|m| m.library.question.as_ref().unwrap().asked.words.len()), 8);
     assert_eq!(o.app.jobs_waiting(), 0);
     assert!(o.app.model(|m| m.library.looking.is_none()), "and it is over");
+}
+
+/// Run the jobs, moving the clock past the retry pause each time, until nothing is waiting.
+fn settle_slowly(app: &TestApp<ImageViewer>) {
+    for _ in 0..40 {
+        while app.run_one_job() {}
+        app.advance(Duration::from_secs(61));
+        if app.jobs_waiting() == 0 && !app.model(|m| m.library.reading) {
+            break;
+        }
+    }
+}
+
+fn stored(data: &Path) -> usize {
+    let ix = yantrik_photos::Index::open_or_rebuild(&data.join("library.db")).unwrap();
+    ix.pictures().unwrap().iter().filter(|p| ix.words_of(p.id).unwrap().is_some()).count()
+}
+
+#[test]
+fn a_reader_that_exits_at_once_marks_no_picture_as_read_and_reading_stops_with_a_failure() {
+    let o = started("words-dead-reader", true);
+    settle_slowly(&o.app);
+    // notes.png is text named like a picture: that one is the picture's own doing, and no reader
+    // is asked about it. Every picture the reader was asked about is still waiting.
+    assert_eq!(stored(&o.data), 1, "only notes.png is stored as read: the reader is what failed for the others");
+    assert_eq!(o.app.model(|m| m.library.read_failures), 3, "it stopped after MOST_FAILURES, with the failure, not Done");
+    assert!(!o.app.model(|m| m.library.reading));
+    assert_eq!(working(&o.app), "");
+    assert!(o.app.model(|m| m.library.unread) > 0, "and they are still waiting to be read");
+}
+
+#[test]
+fn a_reader_that_exits_only_for_one_file_name_leaves_that_picture_unreadable_and_reads_the_rest() {
+    let o = over("words-one-bad");
+    let script = std::fs::read_to_string(o.data.join("stand-in-reader.sh")).unwrap();
+    let script = script.replace(r#"*b.png*) lines='[{"text":"Hello there","box":[0,0,1,1]}]';;"#, "*b.png*) exit 0;;");
+    std::fs::write(o.data.join("stand-in-reader.sh"), script).unwrap();
+    settle_slowly(&o.app);
+    assert_eq!(o.app.model(|m| m.library.unread), 0);
+    assert!(!o.app.model(|m| m.library.reading));
+    assert_eq!(o.app.model(|m| m.library.read_failures), 0, "the reader was fine: it was the picture");
+    let ix = yantrik_photos::Index::open_or_rebuild(&o.data.join("library.db")).unwrap();
+    let words = |name: &str| ix.by_path(&o.folder.path(name)).unwrap().and_then(|p| ix.words_of(p.id).unwrap());
+    assert_eq!(words("b.png").as_deref(), Some(""), "kept as unreadable after two tries");
+    assert_eq!(words("a.png").as_deref(), Some("Pump 3 diesel\nTotal 41.20"), "the others are read with their words");
 }

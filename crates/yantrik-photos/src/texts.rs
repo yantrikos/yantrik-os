@@ -40,7 +40,13 @@ pub fn gather(lines: &[String]) -> String {
 /// the bidirectional overrides and isolates (U+202A to U+202E, U+2066 to U+2069), which would
 /// make the back's selectable field show something other than what is stored.
 pub fn plain(text: &str) -> String {
-    text.chars().filter(|c| !(c.is_control() && !matches!(c, '\n' | '\t')) && !matches!(*c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')).collect()
+    text.chars()
+        .filter(|c| {
+            let control = c.is_control() && !matches!(c, '\n' | '\t');
+            let bidi = matches!(*c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+            !control && !bidi
+        })
+        .collect()
 }
 
 /// A picture ready for the reader: the file itself, or a scaled-down copy that is deleted when

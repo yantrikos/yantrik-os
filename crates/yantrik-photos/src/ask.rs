@@ -315,7 +315,7 @@ mod tests {
             answer_by("pump 9 dec", &day, &hits),
             "9 pictures: the word \u{201c}pump\u{201d} is in 6 of them, the name matches in 3 of them, and all are from that day"
         );
-        assert_eq!(answer_by("pump", &asked, &[by_word.clone()]), "1 picture: the word \u{201c}Pump\u{201d} is in it");
+        assert_eq!(answer_by("pump", &asked, std::slice::from_ref(&by_word)), "1 picture: the word \u{201c}Pump\u{201d} is in it");
         assert_eq!(answer_by("pump", &asked, &[by_word.clone(), by_word]), "2 pictures: the word \u{201c}Pump\u{201d} is in all of them");
         // No picture found by its words: the sentence it always was.
         assert_eq!(answer_by("pump", &asked, &[by_name.clone(), by_name]), "2 pictures match \u{201c}pump\u{201d}");

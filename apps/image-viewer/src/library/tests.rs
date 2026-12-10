@@ -156,3 +156,63 @@ fn a_mind_is_not_told_how_far_the_listing_was_cut() {
     assert!(l.status_of(4).contains("the first"), "the person is told");
     assert_eq!(l.status_for(4, false), "4 pictures");
 }
+
+#[test]
+fn the_file_fact_says_the_kind_and_size_and_the_folder_is_from_home() {
+    use std::path::Path;
+    assert_eq!(file_text(Path::new("/h/Pictures/a.png"), 1920, 1080, 2_516_582), "PNG, 1920 \u{d7} 1080, 2.4 MB");
+    assert_eq!(file_text(Path::new("/h/Pictures/a.jpg"), 0, 0, 2048), "JPEG, 2.0 KB", "what the index does not have is left out");
+    assert_eq!(file_text(Path::new("/h/Pictures/noext"), 10, 10, 5), "10 \u{d7} 10, 5 B");
+    let home = Path::new("/home/fresh");
+    assert_eq!(folder_text(Path::new("/home/fresh/Pictures/trips"), Some(home)), "Pictures/trips");
+    assert_eq!(folder_text(Path::new("/home/fresh"), Some(home)), "Home");
+    assert_eq!(folder_text(Path::new("/mnt/usb/photos"), Some(home)), "/mnt/usb/photos", "outside home: the full path");
+    assert_eq!(folder_text(Path::new("/home/freshman/x"), Some(home)), "/home/freshman/x", "a name that only begins like home's");
+    assert_eq!(folder_text(Path::new("/a/b"), None), "/a/b");
+}
+
+#[test]
+fn the_river_marks_where_the_wall_is_from_the_first_look() {
+    let l = lib();
+    assert_eq!(l.river_here, "2026-12", "the first row in view, with no scroll yet");
+}
+
+#[test]
+fn words_stored_while_a_lookup_runs_are_looked_for_again_when_it_ends() {
+    use crate::model::{Command, Model};
+    use yantrik_app::effects::{Effects, Request};
+    use yantrik_app::mind::fake::FakeMind;
+    let spawns = |fx: &Effects<crate::ImageViewer>| fx.requests().iter().filter(|r| matches!(r, Request::Spawn { .. })).count();
+    let mut m = Model::new(std::sync::Arc::new(FakeMind::new()));
+    m.library.places = Some(Places {
+        db: "/nonexistent/library.db".into(),
+        thumbs: "/nonexistent/thumbs".into(),
+        roots: yantrik_photos::Roots::default(),
+        scratch: "/nonexistent/reading".into(),
+        reader: None,
+    });
+    m.library.set_pics(lib().pics.as_ref().clone());
+    m.library.ready = true;
+    let terms = vec!["diesel".to_string()];
+    let mut fx = Effects::<crate::ImageViewer>::recording();
+    // The person asks; the lookup starts.
+    update::update(&mut m, Command::Ask("diesel".into()), &mut fx).unwrap();
+    assert_eq!(spawns(&fx), 1);
+    assert_eq!(m.library.looking.as_ref(), Some(&terms));
+    // Something is read meanwhile and the same words come up again: no second lookup yet.
+    let mut fx = Effects::<crate::ImageViewer>::recording();
+    update::update(&mut m, Command::Ask("diesel".into()), &mut fx).unwrap();
+    assert_eq!(spawns(&fx), 0, "one lookup of these words at a time");
+    assert_eq!(m.library.look_again.as_ref(), Some(&terms));
+    // The first lookup ends (without the new words): one more starts, and the answer then
+    // catches up without the question changing.
+    let mut fx = Effects::<crate::ImageViewer>::recording();
+    update::update(&mut m, Command::WordHits { terms: terms.clone(), sets: vec![Default::default()] }, &mut fx).unwrap();
+    assert_eq!(spawns(&fx), 1, "the lookup that was asked for meanwhile");
+    assert_eq!(m.library.look_again, None);
+    let mut fx = Effects::<crate::ImageViewer>::recording();
+    let found = std::collections::HashSet::from([2u64]);
+    update::update(&mut m, Command::WordHits { terms, sets: vec![found] }, &mut fx).unwrap();
+    assert_eq!(m.library.question.as_ref().unwrap().hits.len(), 1, "the picture read meanwhile answers");
+    assert_eq!(m.library.looking, None);
+}

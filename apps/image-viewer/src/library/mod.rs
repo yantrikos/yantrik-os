@@ -93,6 +93,8 @@ pub struct Library {
     pub tries: Arc<yantrik_photos::texts::Tries>,
     /// The words of the lookup in flight, so the same words are not looked up twice at once.
     pub looking: Option<Vec<String>>,
+    /// Words asked for again while their lookup ran: one more lookup follows it.
+    pub look_again: Option<Vec<String>>,
     /// The reading job in flight, so closing can stop it.
     pub read_job: Option<yantrik_app::jobs::JobId>,
     /// The window is closing: nothing more is read.
@@ -224,6 +226,10 @@ impl Library {
         let mut rows = rows::layout(&self.shown_pics, self.width, rows::target_height(self.density), rows::GAP);
         rows::mark_days_dated(&mut rows, &self.shown_dates, Local::now().year());
         self.rows = rows;
+        // Where the wall is, from the first look: the first row in view, before any scroll.
+        if self.river_here.is_empty() {
+            self.river_here = self.month_at(0.0).to_string();
+        }
         self.lit = match &self.question {
             Some(q) => {
                 let mut keys: Vec<String> = q.hits.iter().map(|(i, _)| self.month_keys[self.month_idx[*i] as usize].clone()).collect();
@@ -334,6 +340,29 @@ pub fn group(n: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// What kind of file, how big and how heavy, in the words a person uses: "PNG, 1920 \u{d7} 1080,
+/// 2.4 MB". The kind is the file's extension and the numbers are the index's, so the file is not
+/// opened for it; what the index does not have is left out.
+pub fn file_text(path: &std::path::Path, width: u32, height: u32, size: u64) -> String {
+    let kind = path.extension().map(|e| e.to_string_lossy().to_uppercase()).map(|e| if e == "JPG" { "JPEG".to_string() } else { e });
+    let mut parts: Vec<String> = kind.into_iter().collect();
+    if width > 0 && height > 0 {
+        parts.push(format!("{width} \u{d7} {height}"));
+    }
+    parts.push(yantrik_image_core::format_file_size(size));
+    parts.join(", ")
+}
+
+/// A folder as the person knows it: from home ("Pictures/trips", "Home" for home itself); one
+/// outside home keeps its full path.
+pub fn folder_text(folder: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| folder.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "Home".to_string(),
+        Some(rest) => rest.display().to_string(),
+        None => folder.display().to_string(),
+    }
 }
 
 /// "Thursday 10 December 2026, 14:02", in the machine's time.

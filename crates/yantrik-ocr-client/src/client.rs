@@ -29,8 +29,8 @@ pub enum ReadError {
 
 impl ReadError {
     fn of(why: String) -> ReadError {
-        if why.starts_with(crate::keeper::COULD_NOT_READ) {
-            ReadError::Unreadable(why[crate::keeper::COULD_NOT_READ.len()..].to_string())
+        if let Some(rest) = why.strip_prefix(crate::keeper::COULD_NOT_READ) {
+            ReadError::Unreadable(rest.to_string())
         } else if crate::keeper::COULD_NOT_START.iter().any(|start| why.starts_with(start)) {
             ReadError::Unavailable(why)
         } else {

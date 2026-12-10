@@ -219,7 +219,7 @@ fn render_library(ui: &ImageViewerApp, m: &Model, changed: &Changed) {
     if changed.has(PART_SCROLL) {
         lib.set_scroll_to(l.scroll_to);
     }
-    if changed.has(PART_HERE) {
+    if changed.has(PART_HERE) || changed.has(PART_ROWS) {
         lib.set_river_here(l.river_here.as_str().into());
     }
     if changed.has(PART_BACK) || changed.has(PART_ROWS) {
@@ -236,13 +236,9 @@ fn render_library(ui: &ImageViewerApp, m: &Model, changed: &Changed) {
                     _ => wall::with(ui, |w| w.held(p.id)).flatten().unwrap_or_default(),
                 };
                 let fact = |label: &str, value: String| PhotoFact { label: label.into(), value: value.into() };
-                let size = if p.width > 0 && p.height > 0 {
-                    format!("{} \u{d7} {}, {}", p.width, p.height, yantrik_image_core::format_file_size(p.size))
-                } else {
-                    yantrik_image_core::format_file_size(p.size)
-                };
-                let folder = p.path.parent().map(|f| f.display().to_string()).unwrap_or_default();
-                let facts = vec![fact("Size", size), fact("File", name.clone()), fact("Folder", folder)];
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                let folder = p.path.parent().map(|f| crate::library::folder_text(f, home.as_deref())).unwrap_or_default();
+                let facts = vec![fact("File", crate::library::file_text(&p.path, p.width, p.height, p.size)), fact("Folder", folder)];
                 lib.set_selected(p.id.to_string().into());
                 lib.set_has_back(true);
                 lib.set_back(PhotoBack {
