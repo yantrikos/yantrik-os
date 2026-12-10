@@ -4685,6 +4685,13 @@ reconcile_mind_units() {
       warn "could not write the Mind's MCP config; it will start without desktop tools"
     fi
   fi
+  # The sleep guard (#1609) is not a mind's unit: it is wanted by sleep.target, so it is enabled
+  # here, where it is installed. Idempotent; its script is a root helper installed by
+  # reconcile_helpers.
+  if [ -f /etc/systemd/system/yantrik-sleep-guard.service ]; then
+    systemctl enable yantrik-sleep-guard.service >/dev/null 2>&1 \
+      || warn "could not enable yantrik-sleep-guard.service; a frozen shell would still sleep unlocked"
+  fi
   if [ "$changed" = 1 ]; then
     systemctl daemon-reload >/dev/null 2>&1
     # A running unit keeps the sandbox it started with until it restarts: the proxy first, so

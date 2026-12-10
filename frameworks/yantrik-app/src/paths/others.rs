@@ -123,6 +123,7 @@ pub const ENTRIES: &[Entry] = &[
     other(Data, "minds", "harness conversations"),
     // state
     other(State, "perception-journal", "perception-journal"),
+    other(State, "perf-history.jsonl", "scripts/perf-scoreboard.sh (one JSON line per run, #1600)"),
     other(State, "gateway-calls.jsonl", "shell gateway"),
     other(State, "gateway-day.json", "shell gateway (the day's ledger, counts only, #1400)"),
     other(State, "gateway-refused.json", "shell gateway (parameters a provider refused, names only, #1566)"),

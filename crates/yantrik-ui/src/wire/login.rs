@@ -150,7 +150,7 @@ pub(crate) fn adopt_session_password(bridge: &Arc<crate::bridge::CompanionBridge
 /// account that has not expired — so every login, and every unlock, accepted any password at all
 /// (verified on VM 520: a wrong password, exit 0). `nonull` is the password check (an empty
 /// password is refused), and the password went down the pipe newline-terminated, which the helper
-/// reads as part of the password. `chkpwd_request` is the one place both are decided.
+/// reads as part of the password. `lock_shared::chkpwd_request` is the one place both are decided (shared with `yantrik-lock --standalone`, #1609).
 ///
 /// A failed check is final. Only when the helper cannot be run at all does root read
 /// /etc/shadow itself (the installer's chroot); there is no third way.
@@ -159,35 +159,11 @@ pub(crate) fn verify_password(username: &str, password: &str) -> bool {
     if password.is_empty() || password.contains('\0') {
         return false;
     }
-    for chkpwd_path in &["/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd"] {
-        if !std::path::Path::new(chkpwd_path).exists() {
-            continue;
-        }
-        let (mode, stdin) = chkpwd_request(password);
-        match Command::new(chkpwd_path)
-            .args([username, mode])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                if let Some(mut pipe) = child.stdin.take() {
-                    use std::io::Write;
-                    let _ = pipe.write_all(&stdin);
-                }
-                return match child.wait() {
-                    Ok(status) => status.success(),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "unix_chkpwd wait failed");
-                        false
-                    }
-                };
-            }
-            Err(e) => {
-                tracing::warn!(path = chkpwd_path, error = %e, "unix_chkpwd spawn failed");
-            }
-        }
+    use yantrik_ui_kit::lock_shared::{check_with_chkpwd, Chkpwd};
+    match check_with_chkpwd(username, password) {
+        Chkpwd::Accepted => return true,
+        Chkpwd::Refused => return false,
+        Chkpwd::NoHelper => tracing::warn!("unix_chkpwd cannot be run"),
     }
 
     // No helper: only root can read /etc/shadow, and then it checks the hash itself.
@@ -208,14 +184,6 @@ pub(crate) fn verify_password(username: &str, password: &str) -> bool {
         tracing::warn!("No unix_chkpwd and no /etc/shadow to read: the password cannot be checked");
     }
     false
-}
-
-/// What `unix_chkpwd` is asked, and what goes down its stdin: the password check (`nonull`), and
-/// the password NUL-terminated, exactly as typed.
-fn chkpwd_request(password: &str) -> (&'static str, Vec<u8>) {
-    let mut stdin = password.as_bytes().to_vec();
-    stdin.push(0);
-    ("nonull", stdin)
 }
 
 /// Verify a password against a shadow hash (e.g. $6$salt$hash).
@@ -270,15 +238,6 @@ fn verify_shadow_hash(password: &str, stored_hash: &str) -> bool {
 #[cfg(test)]
 mod password_check_tests {
     use super::*;
-
-    /// `chkexpiry` never reads the password and passes every account that has not expired: any
-    /// password logged in. The check is `nonull`, and the helper reads up to a NUL.
-    #[test]
-    fn the_helper_is_asked_to_check_the_password_as_typed() {
-        let (mode, stdin) = chkpwd_request("pa ss\u{e9}");
-        assert_eq!(mode, "nonull", "any other mode does not check the password");
-        assert_eq!(stdin, b"pa ss\xc3\xa9\0", "the password, exactly, then NUL; no newline");
-    }
 
     #[test]
     fn an_empty_password_is_wrong_before_anything_is_asked() {

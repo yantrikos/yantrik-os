@@ -74,6 +74,11 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     let mut seen: Option<PathBuf> = newest().map(|(p, _)| p);
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL, move || {
+        if let Some(failure) = sleep_guard_record() {
+            if yantrik_ui_kit::lock_shared::should_show(shown(), failure.when) {
+                tell_slept_unlocked(&w, &failure);
+            }
+        }
         let Some((path, problem)) = newest() else { return };
         if seen.as_ref() == Some(&path) {
             return;
@@ -94,6 +99,59 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     });
     // The timer lives as long as the shell; leaking it is the idiom the other wire modules use.
     std::mem::forget(timer);
+}
+
+/// The record the sleep guard left, root's, when it could not lock this session (or could not
+/// confirm it had) before a sleep (`lock_shared::read_failure`: read only if root owns the file
+/// and no one else can write it).
+fn sleep_guard_record() -> Option<yantrik_ui_kit::lock_shared::GuardFailure> {
+    // SAFETY: getuid takes no arguments and touches no memory.
+    yantrik_ui_kit::lock_shared::read_failure(unsafe { libc::getuid() })
+}
+
+/// The newest record the person has been told about, kept on disk: a record written while the
+/// shell was down (it crashed, the machine slept, the guard failed) is shown once when the shell
+/// is back. The file is the person's own and only says what was shown; it cannot make a record.
+fn shown_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("yantrik/sleep-guard-shown")
+}
+
+fn shown() -> Option<u64> {
+    std::fs::read_to_string(shown_path()).ok()?.trim().parse().ok()
+}
+
+fn mark_shown(when: u64) {
+    let path = shown_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, when.to_string());
+}
+
+/// Say it, once, through the toast and the problem records this module already shows, in the
+/// words of what the guard knew.
+fn tell_slept_unlocked(ui: &slint::Weak<App>, failure: &yantrik_ui_kit::lock_shared::GuardFailure) {
+    use chrono::TimeZone as _;
+    let hhmm = chrono::Local
+        .timestamp_opt(failure.when as i64, 0)
+        .single()
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_default();
+    let message = yantrik_ui_kit::lock_shared::failure_message(&hhmm, failure.kind, &failure.why);
+    tracing::error!(%message, "The sleep guard's report");
+    let record = problems::problem("sleep-guard", "yantrik-sleep-guard", &message, None, None);
+    let _ = problems::write(&record);
+    let title = match failure.kind {
+        yantrik_ui_kit::lock_shared::FailureKind::Unlocked => "This machine went to sleep unlocked",
+        yantrik_ui_kit::lock_shared::FailureKind::Unconfirmed => "The sleep guard could not confirm the lock",
+    };
+    super::toast::local(ui, "Yantrik", title, &message, 2);
+    mark_shown(failure.when);
+    refresh(ui);
 }
 
 /// Every record on disk, newest first — the order a person wants.
