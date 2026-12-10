@@ -64,9 +64,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let weak = ui.as_weak();
         ui.on_screen_closed(move |screen| {
             super::open_screens::close(screen);
-            if let Some(ui) = weak.upgrade() {
-                refresh(&ui, true);
-            }
+            // Not now: every × calls this before it moves `current-screen` off the closed screen,
+            // so a refresh here would `observe` it as still shown and put it straight back on the
+            // list (seen on VM 541: Settings' × only moved it to the end). The event loop runs
+            // this after the handler has finished.
+            let _ = weak.upgrade_in_event_loop(|ui| refresh(&ui, true));
         });
     }
     let weak = ui.as_weak();
