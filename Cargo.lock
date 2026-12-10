@@ -11789,6 +11789,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-ocr-client"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "yantrik-os"
 version = "0.1.0"
 dependencies = [
@@ -12132,6 +12141,7 @@ dependencies = [
  "yantrik-ipc-transport",
  "yantrik-ml",
  "yantrik-nested-labwc",
+ "yantrik-ocr-client",
  "yantrik-os",
  "yantrik-service-sdk",
  "yantrik-shell-core",

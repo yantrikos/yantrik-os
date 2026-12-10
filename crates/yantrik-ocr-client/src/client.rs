@@ -1,0 +1,152 @@
+//! A client of the reader for a caller that sends picture files and wants their lines.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crate::keeper::Keeper;
+use crate::serving::serving;
+
+/// One line of text found in a picture, and where (`x`, `y`, width, height in pixels).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    pub at: [i64; 4],
+}
+
+/// How the reader process is started: the real one, or (in tests) any program that speaks its
+/// protocol.
+enum Start {
+    Reader { bin: PathBuf, models: Option<PathBuf> },
+    Program { program: PathBuf, args: Vec<String> },
+}
+
+/// The reader, started when first needed, kept running between pictures, and ended by
+/// [`Client::stop`] (or by dropping the client).
+pub struct Client {
+    start: Start,
+    keeper: Keeper,
+}
+
+/// Where `yantrik-ocr` is: beside this program, where a release puts it; else the installed
+/// desktop's. `None` when neither is there.
+pub fn find_binary() -> Option<PathBuf> {
+    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("yantrik-ocr")));
+    beside.into_iter().chain([PathBuf::from("/opt/yantrik/bin/yantrik-ocr")]).find(|path| path.is_file())
+}
+
+impl Client {
+    /// A client of the reader at [`find_binary`], with the models it finds for itself
+    /// (`share/ocr` beside it, or the installed desktop's). `None` when there is no reader.
+    pub fn find() -> Option<Client> {
+        find_binary().map(|bin| Client::of(bin, None))
+    }
+
+    /// A client of the reader at `bin`, with its models in `models` when given.
+    pub fn of(bin: PathBuf, models: Option<PathBuf>) -> Client {
+        Client { start: Start::Reader { bin, models }, keeper: Keeper::new() }
+    }
+
+    /// A client of any program that answers the reader's protocol, one JSON line per request
+    /// (a fake in a test).
+    pub fn of_program(program: impl Into<PathBuf>, args: &[&str]) -> Client {
+        Client { start: Start::Program { program: program.into(), args: args.iter().map(|a| a.to_string()).collect() }, keeper: Keeper::new() }
+    }
+
+    fn command(&self) -> Command {
+        match &self.start {
+            Start::Reader { bin, models } => serving(bin, models.as_deref()),
+            Start::Program { program, args } => {
+                let mut cmd = Command::new(program);
+                cmd.args(args);
+                cmd
+            }
+        }
+    }
+
+    /// The lines of text in the picture at `image`, in reading order, reading nothing it has
+    /// seen before into its memory (a picture is not a screen). An error says why it could not
+    /// be read; a picture with no words is `Ok` and empty.
+    pub fn read(&self, image: &Path, limit: Duration) -> Result<Vec<Line>, String> {
+        let request = serde_json::json!({ "image": image, "remember": false });
+        let answer = self.keeper.ask(|| self.command(), &request, limit, self.keeper.epoch())?;
+        Ok(lines(&answer))
+    }
+
+    /// End the reader now. The next [`Client::read`] starts another. Returns at once.
+    pub fn stop(&self) {
+        self.keeper.forget();
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.keeper.forget();
+    }
+}
+
+/// The lines of an answer, in the order the reader gave them (its reading order).
+fn lines(answer: &serde_json::Value) -> Vec<Line> {
+    let Some(found) = answer["lines"].as_array() else { return Vec::new() };
+    found
+        .iter()
+        .filter_map(|line| {
+            let text = line["text"].as_str()?.trim();
+            let at = line["box"].as_array().map(|b| std::array::from_fn(|i| b.get(i).and_then(|n| n.as_i64()).unwrap_or(0))).unwrap_or([0; 4]);
+            (!text.is_empty()).then(|| Line { text: text.to_string(), at })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fake reader: a script that answers each request line with the lines in `$LINES`.
+    fn fake(lines: &str) -> Client {
+        let script = format!(
+            r#"while read line; do id=${{line#*\"id\":}}; id=${{id%%[,\}}]*}}; echo "{{\"id\": $id, \"lines\": {lines}, \"pid\": $$}}"; done"#
+        );
+        Client::of_program("/bin/sh", &["-c", &script])
+    }
+
+    #[test]
+    fn the_lines_come_back_in_the_order_the_reader_gave_them() {
+        let client = fake(r#"[{\"text\": \"Pump 3\", \"box\": [1,2,3,4]}, {\"text\": \"  \", \"box\": [0,0,0,0]}, {\"text\": \"Total 41.20\", \"box\": [5,6,7,8]}]"#);
+        let got = client.read(Path::new("/x.png"), Duration::from_secs(5)).expect("lines");
+        assert_eq!(got, [Line { text: "Pump 3".into(), at: [1, 2, 3, 4] }, Line { text: "Total 41.20".into(), at: [5, 6, 7, 8] }]);
+        client.stop();
+    }
+
+    #[test]
+    fn a_picture_with_no_words_is_ok_and_empty() {
+        let client = fake("[]");
+        assert_eq!(client.read(Path::new("/x.png"), Duration::from_secs(5)), Ok(vec![]));
+    }
+
+    #[test]
+    fn one_reader_answers_many_pictures_and_stop_ends_it() {
+        let client = fake("[]");
+        for _ in 0..3 {
+            client.read(Path::new("/x.png"), Duration::from_secs(5)).expect("read");
+        }
+        client.stop();
+        // After a stop the next read starts a new reader.
+        client.read(Path::new("/x.png"), Duration::from_secs(5)).expect("read again");
+    }
+
+    #[test]
+    fn a_reader_that_will_not_start_or_does_not_answer_is_an_error() {
+        let missing = Client::of_program("/nonexistent/yantrik-ocr", &[]);
+        assert!(missing.read(Path::new("/x.png"), Duration::from_secs(5)).unwrap_err().contains("could not start"));
+        let silent = Client::of_program("/bin/sh", &["-c", "exec sleep 30"]);
+        assert!(silent.read(Path::new("/x.png"), Duration::from_millis(200)).unwrap_err().contains("did not finish"));
+    }
+
+    #[test]
+    fn the_readers_own_error_is_the_error() {
+        let script = r#"while read line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; echo "{\"id\": $id, \"error\": \"cannot open it\"}"; done"#;
+        let client = Client::of_program("/bin/sh", &["-c", script]);
+        assert!(client.read(Path::new("/x.png"), Duration::from_secs(5)).unwrap_err().contains("cannot open it"));
+    }
+}
