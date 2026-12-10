@@ -12,8 +12,8 @@
 //! - `private-control`: no screen draws its own button, chip, pill, badge or card. The kit has
 //!   those (`YButton`, …), and a screen that needs a new one adds it to the kit.
 //! - `std-widgets`: no screen imports Slint's stock widgets, which bring their own look. `ListView`
-//!   alone is let through: it is the only element that makes just the rows in view, which a wall of
-//!   thousands of pictures needs, and it cannot be wrapped in the kit (a component that inherits
+//!   alone is let through, in any screen: it is the only element that makes just the rows in view, which a wall of
+//!   thousands of pictures or a long mailbox needs, and it cannot be wrapped in the kit (a component that inherits
 //!   it loses that and lays every row on top of the others; seen in the renderer, 10 Dec 2026).
 //! - `ink`: one ink. White is yours, a gold edge is Y's, so `Theme.presence` may be named only by
 //!   the components in `INK_OWNERS`. Anything else of Y's is drawn with `YInk` or `YReceiptRow`.
