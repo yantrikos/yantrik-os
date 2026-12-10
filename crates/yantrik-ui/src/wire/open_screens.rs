@@ -42,13 +42,26 @@ pub enum Click {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OpenScreens {
     open: Vec<i32>,
+    /// The screen last shown.
+    showing: i32,
+    /// A screen that was closed while it was the one shown. Showing it again is not opening it:
+    /// every close path moves the shell off the screen a moment after it closes it, and a reading
+    /// in between must not put it back (VM 541: Settings' × only moved it to the end). Clears once
+    /// a different screen is shown.
+    closed_shown: Option<i32>,
 }
 
 impl OpenScreens {
     /// `screen` is being shown. Adds it if it is not open already; an open screen keeps its place.
     /// `is_window` says whether the screen is one a person reads as a window (not the desktop,
-    /// boot, lock, login), so those are never added.
+    /// boot, lock, login), so those are never added. A screen closed while it was shown is not
+    /// added back while it is still the one shown.
     pub fn shown(&mut self, screen: i32, is_window: impl Fn(i32) -> bool) {
+        self.showing = screen;
+        if self.closed_shown == Some(screen) {
+            return;
+        }
+        self.closed_shown = None;
         if is_window(screen) && !self.open.contains(&screen) {
             self.open.push(screen);
         }
@@ -56,6 +69,9 @@ impl OpenScreens {
 
     /// The screen was closed. Only this removes one. Returns whether it was open.
     pub fn closed(&mut self, screen: i32) -> bool {
+        if self.showing == screen {
+            self.closed_shown = Some(screen);
+        }
         let before = self.open.len();
         self.open.retain(|s| *s != screen);
         self.open.len() != before
@@ -104,7 +120,7 @@ struct State {
 }
 
 static LIST: Mutex<State> =
-    Mutex::new(State { list: OpenScreens { open: Vec::new() }, showing: 0, shell_front: None });
+    Mutex::new(State { list: OpenScreens { open: Vec::new(), showing: 0, closed_shown: None }, showing: 0, shell_front: None });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = LIST.lock().unwrap_or_else(|e| e.into_inner());
@@ -153,6 +169,17 @@ pub fn put_away_ids() -> Vec<String> {
         .iter()
         .filter(|o| o.minimized())
         .filter_map(|o| crate::control::screen_entry(o.screen).map(|(n, _)| n.to_string()))
+        .collect()
+}
+
+/// Of the put-away screens' dock ids, those whose dock entry is made of screens alone. An entry
+/// that also has a real window of the same app (`window_apps`: the app ids of every window the dock
+/// lists, `shell:` ones included) keeps its button lit and focused: that window is in sight.
+pub fn dim_only_screens(put_away: &[String], window_apps: &[String]) -> Vec<String> {
+    put_away
+        .iter()
+        .filter(|id| !window_apps.iter().any(|a| a == *id))
+        .cloned()
         .collect()
 }
 
@@ -270,5 +297,52 @@ mod tests {
         assert_eq!(v["in_front"], "memory");
         assert_eq!(v["screens"][0]["minimized"], true);
         assert_eq!(describe_value(&[("files".into(), false, true)])["in_front"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_screen_closed_while_shown_is_not_added_back_by_a_reading_before_the_shell_moves_off_it() {
+        // The × path: the handler closes the screen, then a refresh reads the shell still on it.
+        let mut l = three();
+        l.shown(SETTINGS, window);
+        assert!(l.closed(SETTINGS));
+        l.shown(SETTINGS, window); // the reading in between
+        assert_eq!(screens(&l, SETTINGS), [FILES, MEMORY], "Settings stays off the list");
+        l.shown(DESKTOP, window); // the shell has moved off it
+        assert_eq!(screens(&l, DESKTOP), [FILES, MEMORY]);
+        // And it can be opened again afterwards.
+        l.shown(SETTINGS, window);
+        assert_eq!(screens(&l, SETTINGS), [FILES, MEMORY, SETTINGS]);
+    }
+
+    #[test]
+    fn the_dock_menus_close_of_the_shown_screen_is_held_the_same_way() {
+        // The menu path: closed, then readings while the shell has not left the screen yet.
+        let mut l = three();
+        l.shown(MEMORY, window);
+        l.closed(MEMORY);
+        for _ in 0..3 {
+            l.shown(MEMORY, window);
+        }
+        assert_eq!(screens(&l, MEMORY), [FILES, SETTINGS]);
+        l.shown(DESKTOP, window);
+        assert_eq!(screens(&l, DESKTOP), [FILES, SETTINGS]);
+    }
+
+    #[test]
+    fn closing_a_screen_that_is_not_shown_leaves_nothing_to_remember() {
+        let mut l = three();
+        l.shown(MEMORY, window);
+        l.closed(FILES); // closed from the dock while Memory is shown
+        l.shown(FILES, window); // later opened again on purpose
+        assert_eq!(screens(&l, FILES), [SETTINGS, MEMORY, FILES]);
+    }
+
+    #[test]
+    fn a_put_away_screen_beside_a_real_window_of_the_same_app_is_not_dimmed() {
+        let away = vec!["files".to_string(), "settings".to_string()];
+        // A real `files` window, and the Files screen's own entry.
+        let apps = vec!["shell:files".to_string(), "files".to_string(), "shell:settings".to_string()];
+        assert_eq!(dim_only_screens(&away, &apps), ["settings"]);
+        assert_eq!(dim_only_screens(&away, &["shell:files".to_string()]), ["files", "settings"]);
     }
 }

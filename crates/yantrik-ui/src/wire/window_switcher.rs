@@ -114,6 +114,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                         Some(screen) => {
                             super::open_screens::close(screen);
                             if ui.get_current_screen() == screen {
+                                // Leave the closed screen's frame: the screen first, then the
+                                // handler, as the × does.
+                                ui.set_current_screen(1);
                                 ui.invoke_navigate(1);
                             }
                             super::dock_live::refresh(&ui, true);
@@ -161,9 +164,10 @@ fn switch_to(shell: &slint::Weak<App>, title: &str) {
 
     // The entry for one of the shell's own screens (Files, Settings …) is the shell itself:
     // there is no toplevel by that title to focus, so bring the shell forward instead.
-    if shell.upgrade().is_some_and(|ui| is_screen_entry(&ui, title)) {
-        if let Err(why) = crate::windows::raise_shell() {
-            tracing::warn!(title = %title, %why, "could not bring the shell forward for its screen's entry");
+    // One path for showing a screen: `open_screens::show`, which switches to it and raises the shell.
+    if let Some(screen) = shell.upgrade().and_then(|ui| screen_of_entry(&ui, title)) {
+        if !super::open_screens::show(screen) {
+            tracing::warn!(title = %title, "could not show the screen for its dock entry");
         }
         return;
     }
@@ -186,14 +190,6 @@ fn screen_of_entry(ui: &App, title: &str) -> Option<i32> {
         .iter()
         .find(|w| w.title == title && w.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX))?;
     crate::control::screen_id_of(entry.app_id.trim_start_matches(crate::control::SCREEN_ENTRY_PREFIX))
-}
-
-/// Whether the taskbar entry titled `title` is one of the shell's own screens (`control::screen_entry`).
-fn is_screen_entry(ui: &App, title: &str) -> bool {
-    use slint::Model;
-    ui.get_window_list()
-        .iter()
-        .any(|w| w.title == title && w.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX))
 }
 
 fn menu_rows(pinned: Option<bool>) -> Vec<YMenuAction> {

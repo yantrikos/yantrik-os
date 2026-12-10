@@ -567,6 +567,13 @@ mod tests {
         assert_eq!(items[1].app_id.as_str(), "weather");
         // Weather in front of Files: Weather stays first, and Files is behind it.
         assert_eq!(titles(&window_items(&open(&[(8, false)]), &[weather()], Some(false))), ["Weather", "Files"]);
+        // A screen the shell is on but an app window covers: shown, not in front. The app leads; the
+        // screen follows it, and the screens still behind it keep their order.
+        let covered = [
+            super::super::open_screens::Open { screen: 8, shown: false, front: false },
+            super::super::open_screens::Open { screen: 7, shown: true, front: false },
+        ];
+        assert_eq!(titles(&window_items(&covered, &[weather()], Some(false))), ["Weather", "Files", "Settings"]);
         // Nothing else open: the screen is the only entry.
         assert_eq!(titles(&window_items(&open(&[(8, false)]), &[], Some(false))), ["Files"]);
         // Files, Settings, Memory: all three, Memory in front and so first.
