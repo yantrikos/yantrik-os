@@ -950,6 +950,36 @@ mod consent_buttons_are_pointer_only {
         }
     }
 
+    /// The Bridge's Take back is the person's press, like the approval card's buttons: it is read
+    /// out, and no accessibility default action can press it (`a11y.act` presses any element that
+    /// offers one, and it would reach `take_back_now` without `may_press`).
+    #[test]
+    fn the_bridges_take_back_has_no_default_action() {
+        // The Bridge draws what Y made with the kit's receipt row, and calls take-back from it.
+        let src = read("crates/yantrik-ui-slint/ui/components/desk_bridge.slint");
+        let call = src.find("BridgeState.take-back(").expect("the Bridge calls take-back");
+        let row_at = src[..call].rfind("YReceiptRow {").expect("the kit's receipt row holds the call");
+        let element = &src[row_at..call];
+        assert!(!element.contains("accessible-action"), "the row that calls take-back offers no accessibility action:\n{element}");
+        assert!(
+            !src.lines().any(|l| l.contains("accessible-action-default") && l.contains("take-back")),
+            "no default action calls take-back"
+        );
+        // The row's Take back is a button only the pointer presses...
+        let row = read("crates/yantrik-ui-kit/slint/y_receipt_row.slint");
+        let label = row.find("label: \"Take back\";").expect("the row's Take back button");
+        let button = &row[label..row[label..].find("clicked =>").map(|n| label + n).expect("its click")];
+        assert!(button.contains("pointer-only: true;"), "the receipt row's Take back must be pointer-only:\n{button}");
+        // The button is the row's only way to take something back: no accessibility action on the
+        // row itself, and one call (review of #1613, round 3).
+        assert!(!row.contains("accessible-action"), "the receipt row offers no accessibility action of its own");
+        assert_eq!(row.matches("root.take-back()").count(), 1, "the receipt row calls take-back from one place, its button");
+        // ...and a pointer-only button's accessibility action does nothing.
+        let kit = read("crates/yantrik-ui-kit/slint/y_button.slint");
+        let action = kit.lines().find(|l| l.contains("accessible-action-default")).expect("the button's default action");
+        assert!(action.contains("!root.pointer-only"), "a pointer-only button must ignore its accessibility action: {action}");
+    }
+
     /// A change a mind proposes is a consent too (review item 9): Apply answers a click only.
     #[test]
     fn a_proposals_apply_button_is_pointer_only() {

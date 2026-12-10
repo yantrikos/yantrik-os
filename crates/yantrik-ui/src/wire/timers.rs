@@ -48,6 +48,7 @@ fn tick_clock(ui_weak: slint::Weak<App>, name: String) {
     let Some(ui) = ui_weak.upgrade() else { return };
     ui.set_clock_text(app_context::current_time_hhmm().into());
     ui.set_date_text(app_context::current_date_long().into());
+    super::bridge::paint_minute(&ui);
     ui.set_greeting_text(format!("{}, {}", app_context::time_of_day_greeting(), name).into());
     // The desk's next rows move with the minute: one read on a worker, never on this thread.
     super::today::refresh_desk(&ui);

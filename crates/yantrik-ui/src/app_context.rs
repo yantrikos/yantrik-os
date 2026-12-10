@@ -361,6 +361,7 @@ impl AppContext {
 
         // Set initial clock
         ui.set_clock_text(current_time_hhmm().into());
+        crate::wire::bridge::paint_minute(&ui);
         ui.set_date_text(current_date_short().into());
 
         // Ensure ~/.yantrik directory and cmd_log exist for ErrorCompanion

@@ -38,6 +38,7 @@ import { WindowItem } from "components/window_item.slint";
 import { CommandPalette, CommandItem } from "components/command_palette.slint";
 import { MorningBriefCard, BriefSection } from "components/morning_brief.slint";
 import { WallpaperLayer } from "components/wallpaper_layer.slint";
+import { BridgeHorizon, BridgeGeometry, DeskBridge } from "components/desk_bridge.slint";
 
 import { YContextMenu } from "components/y_context_menu.slint";
 import { Bench } from "components/bench.slint";
@@ -190,6 +191,11 @@ export component DesktopScreen inherits Rectangle {
     // desktop instead. Off by default — the person is the default user.
     in property <bool> agent-mode: false;
 
+    // Which desk draws the same facts: "lake" (the photograph, the sentence up and to the left) or
+    // "bridge" (components/desk_bridge.slint). A theme names it (themes/*.toml, `desk`). Agent mode
+    // has one desk of its own, whatever the theme says.
+    in property <string> desk: "lake";
+    property <bool> bridge: root.desk == "bridge" && !root.agent-mode;
     in property <string> wallpaper-path: "";
     in property <image> wallpaper-image;
 
@@ -263,12 +269,19 @@ export component DesktopScreen inherits Rectangle {
     // starts under the bar: the bar was an opaque strip then, so nothing showed there. On the
     // bare desktop the bar has no plate now (status_bar.slint, `airy`), and what shows through
     // it is the top of the photograph.
-    WallpaperLayer {
+    if !root.bridge : WallpaperLayer {
         width: 100%;
         height: 100%;
         wallpaper-path: root.wallpaper-path;
         wallpaper-image: root.wallpaper-image;
         light-wash: #f3f5f8b0;
+    }
+
+    // The Bridge's backdrop stands where the photograph does: the whole screen, under the bar.
+    // Only while the Bridge is the desk: on Lake nothing of it exists.
+    if root.bridge : BridgeHorizon {
+        width: 100%;
+        height: 100%;
     }
 
     // ── Layer 2: Desktop content area ──
@@ -301,8 +314,18 @@ export component DesktopScreen inherits Rectangle {
         // used to be two designs (a different search field, different pin tiles, different
         // spacing; the agent one lived here, 380 lines of it). Agent mode only adds what the mind
         // proposes and the day-one card, and sits in the centre column the work rail leaves.
+        if root.bridge && !root.focus-mode : DeskBridge {
+            width: 100%;
+            height: 100%;
+            apex: root.height * BridgeGeometry.apex - Theme.status-bar-height;
+            clock: root.clock-text;
+            date: root.date-text;
+            mind-name: root.assistant-name;
+            search => { root.lens-open = true; root.open-lens(); }
+        }
+
         home := DesktopHome {
-            visible: !root.focus-mode;
+            visible: !root.focus-mode && !root.bridge;
             // Centred in what the mind panel, or the open chat, leaves, not under it: with the
             // chat open over its right side the home card's "Open companion" was cut to "Open
             // companio" (13 Oct).
@@ -346,7 +369,7 @@ export component DesktopScreen inherits Rectangle {
         // the TouchArea above. The Bench is under the home (which ends where its content ends),
         // above the dock, and as wide as the screen. The Minds panel, when pinned, is drawn over
         // the rightmost columns; icons do not move out of its way.
-        if !root.agent-mode && !root.focus-mode : Bench {
+        if !root.agent-mode && !root.focus-mode && !root.bridge : Bench {
             x: 0px;
             y: root.bench-top;
             width: parent.width;

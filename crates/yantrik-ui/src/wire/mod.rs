@@ -93,6 +93,7 @@ pub mod theme_files;
 mod system_poll;
 mod system_status;
 mod timers;
+pub(crate) mod bridge;
 mod today;
 pub mod toast;
 mod voice_mode;
