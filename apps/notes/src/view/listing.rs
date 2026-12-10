@@ -17,6 +17,39 @@ pub struct Row {
     pub marker: &'static str,
     pub pinned: bool,
     pub selected: bool,
+    /// An agent wrote this note (its sidecar says so): the row is a `YInk` row.
+    pub by_y: bool,
+    /// What the ink row says, "Y wrote this" for a note of Y's; empty for any other.
+    pub y_says: &'static str,
+    /// When Y wrote it, "09:19" today or "Mar 4" before; empty when the sidecar has no time.
+    pub y_when: String,
+    /// Y wrote it today: with the reveal on, only these rows stay lit.
+    pub y_today: bool,
+}
+
+/// What a note of Y's row says.
+pub const Y_WROTE: &str = "Y wrote this";
+/// What it says once a person has edited the text of a note of Y's.
+pub const Y_WROTE_EDITED: &str = "Y wrote this · you edited it";
+
+/// The row's Y fields for a note: whether it is Y's, the words, when, and whether that is today.
+/// `now` and `written` are seconds since the epoch; days are the person's local days.
+pub fn ink(note: &Note, now: u64) -> (bool, &'static str, String, bool) {
+    if !note.content.written_by_y() {
+        return (false, "", String::new(), false);
+    }
+    let says = if note.content.edited_at().is_some() { Y_WROTE_EDITED } else { Y_WROTE };
+    let Some(at) = note.content.written_at() else {
+        return (true, says, String::new(), false);
+    };
+    let local = |s: u64| {
+        chrono::DateTime::from_timestamp(s as i64, 0).map(|d| d.with_timezone(&chrono::Local))
+    };
+    match (local(at), local(now)) {
+        (Some(w), Some(n)) if w.date_naive() == n.date_naive() => (true, says, w.format("%H:%M").to_string(), true),
+        (Some(w), _) => (true, says, w.format("%b %-d").to_string(), false),
+        _ => (true, says, String::new(), false),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +124,9 @@ pub fn list(library: &[Note], open: Option<&Note>, folder: &str, query: &str, se
             .collect(),
         rows: visible
             .into_iter()
-            .map(|n| Row {
+            .map(|n| {
+                let (by_y, y_says, y_when, y_today) = ink(n, now);
+                Row {
                 id: format!("{}{}", if n.trash { "trash:" } else { "" }, n.id),
                 title: n.title(),
                 preview: n
@@ -109,6 +144,11 @@ pub fn list(library: &[Note], open: Option<&Note>, folder: &str, query: &str, se
                 marker: Kept::of(&n.id).map(said::kept_marker).unwrap_or_default(),
                 pinned: n.content.pinned(),
                 selected: is_open(n),
+                by_y,
+                y_says,
+                y_when,
+                y_today,
+                }
             })
             .collect(),
     }

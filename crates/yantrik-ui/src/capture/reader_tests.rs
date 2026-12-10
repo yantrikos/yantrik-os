@@ -259,9 +259,11 @@ fn private_mode_ends_the_reader_whichever_way_it_goes() {
 
 #[test]
 fn the_lock_ends_the_reader_before_it_can_return_early() {
-    let engage = body(include_str!("../session_lock.rs"), "pub fn engage");
-    let hook = at_top_level(engage).expect("locking ends the reader, at the top of `engage`");
-    let early = engage.lines().position(|line| line.contains("RUNNING.swap(")).expect("the early return");
+    // `start_client` is what every lock goes through: `engage` from the UI thread, and the sleep
+    // watcher's own lock without it (#1606).
+    let start = body(include_str!("../session_lock.rs"), "fn start_client");
+    let hook = at_top_level(start).expect("locking ends the reader, at the top of `start_client`");
+    let early = start.lines().position(|line| line.contains("RUNNING.swap(")).expect("the early return");
     assert!(hook < early, "a second lock, while a client runs, ends the reader too");
 }
 

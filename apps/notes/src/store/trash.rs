@@ -51,7 +51,7 @@ impl Vault {
     }
 
     /// A text file from anywhere, added as a new note. `room` is what the library may still hold.
-    pub fn import(&self, path: &Path, room: usize) -> Result<Note, String> {
+    pub fn import(&self, path: &Path, room: usize, by_y_at: Option<u64>) -> Result<Note, String> {
         let text = read(path, LIMIT)?.ok_or("File not found")?;
         validate(&text)?;
         if text.len() > room {
@@ -59,6 +59,9 @@ impl Vault {
         }
         let mut note = Note::blank("Imported note");
         note.content.text = text;
+        if let Some(at) = by_y_at {
+            note.content.mark_written_by_y(at);
+        }
         let saved = self.save_new(&note.id, &note.content)?;
         Ok(Note { content: saved.content, modified: saved.modified, stored: true, ..note })
     }

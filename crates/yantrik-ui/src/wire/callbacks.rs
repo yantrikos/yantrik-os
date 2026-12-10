@@ -61,8 +61,10 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
 
     let ui_weak_lock = ui.as_weak();
     let lock_bridge = bridge.clone();
+    // The same unlock path for a lock the sleep watcher starts without the UI thread (#1606).
+    let headless_bridge = bridge.clone();
+    crate::session_lock::set_unlock_handler(std::sync::Arc::new(std::sync::Mutex::new(Box::new(move |ui: &App, given: &str, kind| unlocked(ui, &headless_bridge, given, kind)))));
     ui.on_lock_screen(move || {
-        crate::session_lock::screen_up();
         // Before the screen goes dark, not after: the key is zeroed while this is still the
         // person's own action. A locked screen with the vault's key still in memory protects a
         // screen — anything already running as this user could read every credential out of the
@@ -72,6 +74,9 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
         // Nothing is captured while locked: the bar goes, and a recording is finished cleanly
         // rather than left recording the lock screen.
         crate::capture::on_screen_lock();
+        // Last of the three, never first: a sleep that reads this flag must not see "locked"
+        // while the vault key is still in memory or a recording is still being written (#1606).
+        crate::session_lock::screen_up();
         if let Some(ui) = ui_weak_lock.upgrade() {
             // What this lock covers, unless it covers a lock already (a second lock asked for
             // while locked keeps the first one's answer).
@@ -108,6 +113,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
             };
             let secret = lock::secret_for_this_account();
             asking.set(secret);
+            crate::session_lock::note_secret(secret);
             ui.set_lock_prompt(secret.prompt().into());
             tracing::info!(secret = secret.arg(), "Screen locked — the vault's key was zeroed with it");
             // And at the compositor (#313): the shell's screen alone left every app window
@@ -550,6 +556,18 @@ fn wire_file_assistant(ui: &App, ctx: &AppContext) {
 #[cfg(test)]
 mod unlock_screen_tests {
     use super::screen_after_unlock;
+
+    /// A sleep reads `screen_up` as "locked": it comes after the vault key is zeroed and a
+    /// recording is finished, never before (#1606).
+    #[test]
+    fn the_lock_callback_zeroes_the_vault_key_before_it_reports_the_screen_up() {
+        const SRC: &str = include_str!("callbacks.rs");
+        let body = &SRC[SRC.find("ui.on_lock_screen(").unwrap()..SRC.find("fn lock_name(").unwrap()];
+        let key = body.find("vault_unlock::on_screen_lock()").expect("the key is zeroed");
+        let recording = body.find("capture::on_screen_lock()").expect("the recording is finished");
+        let up = body.find("session_lock::screen_up()").expect("the screen is reported up");
+        assert!(key < up && recording < up, "screen_up comes last");
+    }
 
     #[test]
     fn an_unlock_returns_to_what_the_lock_covered() {

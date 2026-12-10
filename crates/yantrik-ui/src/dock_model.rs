@@ -336,6 +336,30 @@ mod tests {
         assert!(!got[0].running() && !got[0].focused);
     }
 
+    /// #1591: a pinned screen that is closed keeps its pin and has no marker: not running, not in
+    /// front, not minimised, even when the list of put-away screens still names it.
+    #[test]
+    fn a_pinned_screen_that_is_closed_keeps_its_pin_and_has_no_marker() {
+        let mut got = build(&[pin("files")], &[], None, &mut LaunchOrder::default());
+        apply_minimized(&mut got, &["files".to_string()]);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].pinned && !got[0].running() && !got[0].focused && !got[0].minimized);
+    }
+
+    /// #1591: screens and apps together make one dock; 14 or more of them page as they always did.
+    #[test]
+    fn fourteen_entries_of_screens_and_apps_page_as_before() {
+        let screens = ["files", "settings", "memory", "system", "agents", "recipes", "about"];
+        let apps = ["notes", "weather", "blender", "gimp", "krita", "inkscape", "terminal"];
+        let mut wins: Vec<Win> = screens.iter().map(|s| win(s, &format!("shell:{s}"))).collect();
+        wins.extend(apps.iter().map(|a| win(a, a)));
+        let got = build(&[], &wins, Some("shell:memory"), &mut LaunchOrder::default());
+        assert_eq!(got.len(), 14, "one entry per screen and per app");
+        assert_eq!(page(got.len(), 13, 0), Page { first: 0, shown: 13, before: 0, after: 1 }, "› +1");
+        assert_eq!(page(got.len(), 14, 0).after, 0, "14 fit when there is room for 14");
+        assert_eq!(page(got.len(), 10, 0).after, 4, "› +4");
+    }
+
     /// 20 apps in room for 16: the first page is 16 with "› +4", and the last page is full.
     #[test]
     fn paging_reports_what_is_out_of_sight() {
