@@ -119,6 +119,37 @@ export global ThemeOverrides {
 // The shell sets it from the system setting; nothing here animates on a timer either way.
 export global MotionPrefs {
     in-out property <bool> reduced: false;
+    // How much the kit may move: "full" (a GPU renderer), "small" (the CPU renderer, where one
+    // full-window repaint costs about 96 ms) or "none" (reduce-motion). Rust sets it once at start
+    // and when the setting changes; `reduced` above also forces "none". Default "small", so a
+    // program that never sets it is safe on any machine.
+    in-out property <string> tier: "small";
+}
+
+// The kit's one motion vocabulary (#1618, rules 4, 5 and 6 of #1595). Components read these and
+// nothing else: no literal duration, no bare `ease-out`. The renderer has no scale transform, so
+// everything that moves is colour, opacity, position or size. On tier "none" every duration is 0
+// except `leave`, which stays: a short fade is the reduce-motion form.
+export global Motion {
+    out property <string> level: MotionPrefs.reduced ? "none" : MotionPrefs.tier;
+    // A control answering a press or hover.
+    out property <duration> press: Motion.level == "none" ? 0ms : 90ms;
+    // A small thing arriving or changing state.
+    out property <duration> pop: Motion.level == "none" ? 0ms : 160ms;
+    // Something travelling: a selection pill, a toast, a dialog.
+    out property <duration> settle: Motion.level == "none" ? 0ms : 240ms;
+    // Anything going away.
+    out property <duration> leave: 120ms;
+    // Quick out, long soft landing.
+    out property <easing> arrive: cubic-bezier(0.16, 1, 0.3, 1);
+    // A small overshoot, for small things only (a switch knob, a selection pill).
+    out property <easing> spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+    // Leaving.
+    out property <easing> depart: cubic-bezier(0.4, 0, 1, 1);
+    // Whether a surface bigger than a control may travel or fade.
+    out property <bool> large: Motion.level == "full";
+    // Whether anything may loop at all, and the loop's step: "small" steps 8 times a second.
+    out property <bool> still: Motion.level == "none";
 }
 
 // The person's "Make text bigger" (the first run's first screen, design/experience-final-
@@ -577,16 +608,16 @@ export global Theme {
 
     // ─── Motion tokens ────────────────────────────────────────────
     // fast = hover/focus, base = panel/state, slow = modal/large
-    out property <duration> dur-fast: 120ms;
-    out property <duration> dur-normal: 200ms;
-    out property <duration> dur-slow: 300ms;
+    out property <duration> dur-fast: Motion.press;
+    out property <duration> dur-normal: Motion.pop;
+    out property <duration> dur-slow: Motion.settle;
     // A popover or other moving surface arriving: dur-fast, or nothing under reduce-motion.
-    out property <duration> dur-pop: MotionPrefs.reduced ? 0ms : root.dur-fast;
+    out property <duration> dur-pop: Motion.pop;
     // How long the pointer rests on a bar indicator before its tooltip appears.
     out property <duration> dur-tooltip: 600ms;
     // The one curve for things that arrive: quick out of the blocks, long soft landing. Use it
     // as `easing: Theme.ease-standard;` on any animate that moves or reveals something.
-    out property <easing> ease-standard: cubic-bezier(0.2, 0.0, 0.0, 1.0);
+    out property <easing> ease-standard: Motion.arrive;
 
     // ─── Control height tokens ────────────────────────────────────
     out property <length> h-compact: 28px;

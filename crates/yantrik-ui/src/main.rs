@@ -392,6 +392,12 @@ fn main() {
     // .slint files scale their phase increments by this, so the motion keeps its speed and only
     // loses smoothness. Measured: drawing this at 60fps on the CPU saturated a core by itself.
     ui.set_ambient_interval_ms(renderer.ambient_interval_ms());
+    // What the kit may animate: full on a GPU, small on the CPU renderer (#1618). The setting
+    // for reduce-motion, when there is one, sets "none" through the same property.
+    {
+        use slint::ComponentHandle as _;
+        ui.global::<MotionPrefs>().set_tier(renderer.motion_tier().into());
+    }
     tracing::info!(
         renderer = ?renderer,
         ambient_interval_ms = renderer.ambient_interval_ms(),

@@ -28,11 +28,12 @@
 // Keys the content does not use bubble up to the panel's scope, which is how Esc is heard
 // from a focused slider or tile. Focus is not trapped: Tab past the last control leaves.
 //
-// Motion. It fades in over `Theme.dur-pop` (120ms) with a 4px drift toward its place, on
-// `Theme.ease-standard`; it fades out the same way. `MotionPrefs.reduced` makes both instant.
+// Motion (#1618). It arrives in `Motion.pop` with `Motion.arrive`: opacity 0 to 1 and 6px
+// toward the anchor to 0. It leaves by opacity only, in `Motion.leave`. `MotionPrefs.reduced`
+// (tier none) makes the arrival instant and leaves the short fade.
 // Slint's software renderer cannot scale an item, so this is fade and drift, not fade and scale.
 // Animations are declarative: no timer, and nothing redraws once it has settled.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { YShadow } from "y_shadow.slint";
 
 export component YPopover inherits Rectangle {
@@ -67,7 +68,7 @@ export component YPopover inherits Rectangle {
 
     // Arrival progress, 0..1. Animated, so there is nothing to tick.
     property <float> t: root.open ? 1 : 0;
-    animate t { duration: Theme.dur-pop; easing: Theme.ease-standard; }
+    animate t { duration: root.open ? Motion.pop : Motion.leave; easing: root.open ? Motion.arrive : Motion.depart; }
 
     width: 100%;
     height: 100%;
@@ -94,7 +95,8 @@ export component YPopover inherits Rectangle {
 
     panel := Rectangle {
         x: root.panel-x;
-        y: root.panel-y + (1 - root.t) * (root.above ? Theme.sp-1 : -Theme.sp-1);
+        // The drift is the arrival only: leaving is opacity alone.
+        y: root.panel-y + (root.open ? (1 - root.t) * (root.above ? 6px : -6px) : 0px);
         width: root.panel-w;
         height: root.panel-h;
         opacity: root.t;

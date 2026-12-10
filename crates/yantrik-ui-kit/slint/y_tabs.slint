@@ -1,5 +1,5 @@
 // YTabs — a tab strip with a 2px accent underline on the active tab.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { AppIdentity } from "app_color.slint";
 import { Icon } from "icon.slint";
 
@@ -26,6 +26,22 @@ export component YTabs inherits Rectangle {
         background: Theme.separator;
     }
 
+    // The one underline (#1618): it travels from the old tab to the new one in `settle` with
+    // `arrive`, in place of each tab growing its own. The active tab says where it is.
+    property <length> mark-x: 0px;
+    property <length> mark-w: 0px;
+    Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        x: root.mark-x;
+        width: root.mark-w;
+        visible: root.active-id != "" && root.mark-w > 0px;
+        border-radius: 1px;
+        background: AppIdentity.accent;
+        animate x { duration: Motion.settle; easing: Motion.arrive; }
+        animate width { duration: Motion.settle; easing: Motion.arrive; }
+    }
+
     HorizontalLayout {
         alignment: start;
         spacing: 2px;
@@ -38,6 +54,17 @@ export component YTabs inherits Rectangle {
             min-width: 56px;
             width: tab-layout.preferred-width + Theme.sp-5;
             height: 100%;
+
+            function follow() {
+                if (is-active) {
+                    root.mark-w = self.width - Theme.sp-3;
+                    root.mark-x = self.x + (self.width - root.mark-w) / 2;
+                }
+            }
+            init => { self.follow(); }
+            changed is-active => { self.follow(); }
+            changed x => { self.follow(); }
+            changed width => { self.follow(); }
 
             tab-ta := TouchArea {
                 mouse-cursor: pointer;
@@ -89,15 +116,6 @@ export component YTabs inherits Rectangle {
                 }
             }
 
-            Rectangle {
-                y: parent.height - 2px;
-                height: 2px;
-                width: is-active ? parent.width - Theme.sp-3 : 0;
-                x: (parent.width - self.width) / 2;
-                border-radius: 1px;
-                background: AppIdentity.accent;
-                animate width { duration: Theme.dur-fast; easing: ease-out; }
-            }
         }
     }
 }

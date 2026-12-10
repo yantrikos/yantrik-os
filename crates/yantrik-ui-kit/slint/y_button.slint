@@ -23,7 +23,7 @@
 // drawn by the shared Icon component so they scale and recolour with the label. The old
 // single-character `icon` still works for call sites that have not moved yet, but a letter in
 // a box is exactly the look this kit exists to retire — prefer the path.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon } from "icon.slint";
 
 export component YButton inherits Rectangle {
@@ -114,8 +114,12 @@ export component YButton inherits Rectangle {
         background: Theme.edge-lit;
     }
 
-    animate background { duration: Theme.dur-fast; }
-    animate opacity { duration: Theme.dur-fast; }
+    // Motion (#1618): the tone answers in `press`; the label and icon sit 1px lower while
+    // pressed and come back in `pop` with `arrive`. Colour and position only, no scale.
+    property <length> nudge: root.pressed ? 1px : 0px;
+    animate nudge { duration: root.pressed ? Motion.press : Motion.pop; easing: root.pressed ? Motion.depart : Motion.arrive; }
+    animate background { duration: Motion.press; }
+    animate opacity { duration: Motion.press; }
 
     keyboard := FocusScope {
         enabled: !root.disabled && !root.loading && !root.pointer-only;
@@ -141,6 +145,8 @@ export component YButton inherits Rectangle {
     HorizontalLayout {
         alignment: center;
         spacing: 7px;
+        // 1px lower while pressed: a position, not padding, so the button's size never depends on it.
+        y: root.nudge;
         padding-left: root.icon-only ? 0 : (root.size == 0 ? 10px : 12px);
         padding-right: root.icon-only ? 0 : (root.size == 0 ? 10px : 12px);
 

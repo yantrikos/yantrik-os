@@ -1,6 +1,6 @@
 // YDialog — modal dialog with backdrop, title/body/footer.
 // Supports standard and destructive confirmation variants.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { YButton } from "y_button.slint";
 
 export component YDialog inherits Rectangle {
@@ -17,17 +17,29 @@ export component YDialog inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    visible: root.open;
+    // Motion (#1618). With `Motion.large` the scrim fades in `pop` and the dialog rises 12px and
+    // fades in `settle`. Without it there is no scrim fade (it is the whole window) and the
+    // dialog fades in `pop`. Leaving is a short fade of the dialog in `leave`.
+    property <float> t: root.open ? 1 : 0;
+    animate t {
+        duration: root.open ? (Motion.large ? Motion.settle : Motion.pop) : Motion.leave;
+        easing: root.open ? Motion.arrive : Motion.depart;
+    }
+    // Scrim fade progress: stays 0 without `Motion.large`, so a CPU machine animates nothing here.
+    property <float> s: root.open && Motion.large ? 1 : 0;
+    animate s { duration: root.open ? Motion.pop : Motion.leave; }
+    visible: root.open || root.t > 0 || root.s > 0;
 
     // Backdrop
     Rectangle {
         width: 100%;
         height: 100%;
         background: Theme.overlay-backdrop;
-        opacity: root.open ? 1.0 : 0.0;
-        animate opacity { duration: Theme.dur-normal; }
+        // Only `Motion.large` fades the scrim; otherwise it cuts in and out with `open`.
+        opacity: Motion.large ? root.s : (root.open ? 1.0 : 0.0);
 
         TouchArea {
+            enabled: root.open;
             clicked => { root.cancelled(); }
         }
     }
@@ -35,7 +47,8 @@ export component YDialog inherits Rectangle {
     // Dialog card
     Rectangle {
         x: (parent.width - 420px) / 2;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height) / 2 + (root.open && Motion.large ? (1 - root.t) * 12px : 0px);
+        opacity: root.t;
         width: 420px;
         min-height: 160px;
         border-radius: Theme.r-lg;

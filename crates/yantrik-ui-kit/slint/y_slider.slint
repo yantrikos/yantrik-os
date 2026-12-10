@@ -31,7 +31,7 @@
 //
 // States: rest, hover (halo), pressed/dragging (stronger halo), keyboard focus (ring), disabled
 // (dimmed, inert, no cursor). Accessible role slider with value, range and increment/decrement.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon } from "icon.slint";
 import { YWheelArea } from "y_wheel.slint";
 
@@ -83,7 +83,13 @@ export component YSlider inherits Rectangle {
     height: Theme.h-regular;
     min-width: Theme.touch-target * 2;
     opacity: root.enabled ? 1.0 : 0.4;
-    animate opacity { duration: Theme.dur-fast; }
+    animate opacity { duration: Motion.press; }
+
+    // The thumb's place. No animation while dragged: the pointer is the animation. A click on the
+    // track (or a key, or the machine moving the value) glides in `Motion.pop` (#1618).
+    property <bool> dragging: false;
+    property <length> glide: root.centre;
+    animate glide { duration: root.dragging ? 0ms : Motion.pop; easing: Motion.arrive; }
 
     // Snap, clamp and report. Everything that can change the value goes through here.
     function commit(raw: float) {
@@ -138,11 +144,13 @@ export component YSlider inherits Rectangle {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                 root.pointer-focus = true;
                 keys.focus();
+                root.dragging = false;
                 root.dragged = root.value;
                 root.from-pointer(self.mouse-x);
             }
+            if (event.kind == PointerEventKind.up) { root.dragging = false; }
         }
-        moved => { if (self.pressed) { root.from-pointer(self.mouse-x); } }
+        moved => { if (self.pressed) { root.dragging = true; root.from-pointer(self.mouse-x); } }
         wheel(steps) => { root.nudge(steps); }
 
         // Groove
@@ -158,25 +166,25 @@ export component YSlider inherits Rectangle {
         Rectangle {
             x: 0;
             y: (parent.height - Theme.slider-track-h) / 2;
-            width: root.centre;
+            width: root.glide;
             height: Theme.slider-track-h;
             border-radius: self.height / 2;
             background: Theme.accent;
         }
         // Halo: hover and drag feedback around the thumb.
         Rectangle {
-            x: root.centre - self.width / 2;
+            x: root.glide - self.width / 2;
             y: (parent.height - self.height) / 2;
             width: Theme.slider-halo;
             height: Theme.slider-halo;
             border-radius: self.height / 2;
             background: area.pressed ? Theme.accent-glow-strong : root.hot ? Theme.accent-glow : transparent;
-            animate background { duration: Theme.dur-fast; }
+            animate background { duration: Motion.press; }
         }
         // Keyboard focus ring, a clear 2px of the surface away from the thumb so it reads as a
         // ring and not as a bigger thumb.
         Rectangle {
-            x: root.centre - self.width / 2;
+            x: root.glide - self.width / 2;
             y: (parent.height - self.height) / 2;
             width: Theme.slider-thumb + 2 * (Theme.focus-ring-width + Theme.focus-ring-width);
             height: self.width;
@@ -186,7 +194,7 @@ export component YSlider inherits Rectangle {
         }
         // Thumb
         Rectangle {
-            x: root.centre - self.width / 2;
+            x: root.glide - self.width / 2;
             y: (parent.height - self.height) / 2;
             width: Theme.slider-thumb;
             height: Theme.slider-thumb;

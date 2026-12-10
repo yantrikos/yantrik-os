@@ -1,7 +1,7 @@
 // Yantrik OS — AI-native desktop shell. Screen numbers: see SCREENS.md beside this file.
 // The AI IS the shell — Intent Lens is the primary interaction.
 
-import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale } from "theme.slint";
+import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale, MotionPrefs } from "theme.slint";
 import { YShadow } from "y_shadow.slint";
 // A window frame's glyph wears its app's colour from the one table, not the minds' teal.
 import { AppColor } from "components/app_color.slint";
@@ -21,7 +21,7 @@ import { BootScreen, BootStage } from "boot.slint";
 // The first boot is the first run (design/experience-final-2026-10-10.md); onboarding.slint
 // is no longer mounted.
 import { FirstRunScreen, FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind } from "onboarding_first_run.slint";
-export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale }
+export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale, MotionPrefs }
 import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";

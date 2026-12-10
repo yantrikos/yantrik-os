@@ -5,11 +5,17 @@
 // the dimmed content: "n from Y today" or "Nothing from Y today" (`Reveal.words`) in the place of
 // its controls, which cannot be pressed while it shows. Not used by an app that shows the bar,
 // where the kit header carries the same words.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Reveal } from "reveal.slint";
 
 export component YRevealBar inherits Rectangle {
-    height: Theme.h-app-header;
+    // With `Motion.large` the bar's height opens in `Motion.settle` (#1618); without it, it is cut
+    // in at full height. The content is laid out at full height and clipped while it opens.
+    property <float> opened: 0;
+    init => { root.opened = Motion.large ? 1 : 0; }
+    animate opened { duration: Motion.settle; easing: Motion.arrive; }
+    clip: true;
+    height: Motion.large ? Theme.h-app-header * root.opened : Theme.h-app-header;
     background: Theme.bg-surface;
     accessible-role: text;
     accessible-label: Reveal.words;
@@ -20,7 +26,7 @@ export component YRevealBar inherits Rectangle {
     Text {
         x: Theme.sp-4;
         width: parent.width - 2 * Theme.sp-4;
-        height: parent.height;
+        height: Theme.h-app-header;
         text: Reveal.words;
         color: Theme.text-primary;
         font-size: Theme.fs-caption;
@@ -29,7 +35,7 @@ export component YRevealBar inherits Rectangle {
     }
 
     Rectangle {
-        y: parent.height - 1px;
+        y: Theme.h-app-header - 1px;
         height: 1px;
         background: Theme.seam;
     }

@@ -1,0 +1,158 @@
+// The motion gallery (#1618): every kit component that moves, each with a control that triggers
+// its motion, and a three-way switch for the tier. Open it on a test VM and record it:
+//
+//   slint-viewer -I crates/yantrik-design-tokens/slint -I crates/yantrik-ui-kit/slint \
+//       crates/yantrik-ui-kit/slint/gallery/motion.slint
+//
+// Kept out of every binary by being imported by nothing: a `.slint` file is compiled only when an
+// app's entry file reaches it, and none reaches this one (the kit's `the_motion_gallery_is_imported_by_nothing`
+// test checks it). Tier: "full" (GPU renderer), "small" (CPU renderer) or "none" (reduce-motion).
+import { Theme, MotionPrefs } from "theme.slint";
+import { YButton } from "../y_button.slint";
+import { YSwitch } from "../y_switch.slint";
+import { YSegmented } from "../y_segmented.slint";
+import { YTabs, YTabItem } from "../y_tabs.slint";
+import { YListItem } from "../y_list_item.slint";
+import { YNavRow } from "../y_nav_row.slint";
+import { YPopover } from "../y_popover.slint";
+import { YContextMenu, YMenuAction } from "../y_context_menu.slint";
+import { YTooltip } from "../y_tooltip.slint";
+import { YOsd } from "../y_osd.slint";
+import { YDialog } from "../y_dialog.slint";
+import { ToastBanner, ToastData } from "../toast_banner.slint";
+import { YNoticeBar } from "../notice_bar.slint";
+import { YToggleTile } from "../y_toggle_tile.slint";
+import { YSlider } from "../y_slider.slint";
+import { YRevealBar } from "../y_reveal_bar.slint";
+import { Reveal } from "../reveal.slint";
+import { YIndicator } from "../y_indicator.slint";
+import { Icons } from "../icon.slint";
+
+export component MotionGallery inherits Window {
+    title: "Yantrik kit motion";
+    width: 1100px;
+    height: 760px;
+    background: Theme.bg-surface;
+
+    property <int> tier-index: 1;
+    property <int> seg: 0;
+    property <string> tab: "a";
+    property <int> row: 0;
+    property <bool> sw: false;
+    property <bool> tile: false;
+    property <int> level: 40;
+    property <bool> pop-open: false;
+    property <bool> menu-open: false;
+    property <bool> dialog-open: false;
+    property <bool> notice-on: false;
+    property <bool> reveal-on: false;
+    property <bool> tip-hover: false;
+    property <[ToastData]> toasts: [];
+    property <[YTabItem]> tab-items: [
+        { id: "a", label: "Inbox", icon: "", icon-path: "", badge-count: 3 },
+        { id: "b", label: "Sent", icon: "", icon-path: "", badge-count: 0 },
+        { id: "c", label: "Drafts and archive", icon: "", icon-path: "", badge-count: 0 },
+    ];
+    property <[YMenuAction]> menu-actions: [
+        { id: "open", icon: "", label: "Open", shortcut: "Enter", disabled: false, separator-after: false, is-danger: false },
+        { id: "rename", icon: "", label: "Rename", shortcut: "F2", disabled: false, separator-after: true, is-danger: false },
+        { id: "delete", icon: "", label: "Delete", shortcut: "Del", disabled: false, separator-after: false, is-danger: true },
+    ];
+
+    // The tier switch: what Rust sets from the renderer and the reduce-motion setting.
+    function set-tier(i: int) {
+        root.tier-index = i;
+        MotionPrefs.tier = i == 0 ? "full" : i == 1 ? "small" : "none";
+    }
+    init => { root.set-tier(1); }
+
+    osd := YOsd { x: (root.width - self.width) / 2; y: root.height - 120px; z: 5; }
+
+    VerticalLayout {
+        padding: Theme.sp-4;
+        spacing: Theme.sp-3;
+
+        HorizontalLayout {
+            spacing: Theme.sp-3;
+            Text { text: "Tier"; color: Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; }
+            YSegmented {
+                label: "Motion tier";
+                items: ["full", "small", "none"];
+                selected: root.tier-index;
+                chosen(i) => { root.set-tier(i); }
+            }
+            Text { text: "(reduce-motion = none)"; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.sp-3;
+            YButton { label: "Button (press me)"; clicked => {} }
+            YSwitch { label: "Switch"; on: root.sw; toggled => { root.sw = !root.sw; } }
+            YSegmented { label: "Segmented"; items: ["Day", "Week", "Month"]; selected: root.seg; chosen(i) => { root.seg = i; } }
+            YToggleTile { title: "Tile"; on: root.tile; toggled => { root.tile = !root.tile; } }
+        }
+
+        YTabs { tabs: root.tab-items; active-id: root.tab; tab-clicked(id) => { root.tab = id; } }
+
+        HorizontalLayout {
+            spacing: Theme.sp-3;
+            VerticalLayout {
+                width: 260px;
+                spacing: Theme.sp-1;
+                YListItem { title: "List item A"; subtitle: "hover, then select"; selected: root.row == 0; clicked => { root.row = 0; } }
+                YListItem { title: "List item B"; subtitle: "hover, then select"; selected: root.row == 1; clicked => { root.row = 1; } }
+                YNavRow { label: "Nav row A"; active: root.row == 0; clicked => { root.row = 0; } }
+                YNavRow { label: "Nav row B"; active: root.row == 1; clicked => { root.row = 1; } }
+            }
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                YSlider { label: "Slider (click the track, then drag)"; value: root.level; max: 100; changed(v) => { root.level = v; } }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    alignment: start;
+                    YButton { label: "Popover"; clicked => { root.pop-open = !root.pop-open; } }
+                    YButton { label: "Context menu"; clicked => { root.menu-open = !root.menu-open; } }
+                    YButton { label: "OSD"; clicked => { osd.show(Icons.volume, true, root.level, root.level + "%", false); } }
+                    YButton { label: "Dialog"; clicked => { root.dialog-open = true; } }
+                    YButton { label: "Toast"; clicked => {
+                        root.toasts = [{ id: "t", app-name: "Gallery", summary: "A toast arrives", body: "", urgency: 1, icon-char: "G", actions: [], has-thumbnail: false }];
+                    } }
+                    YButton { label: "Notice"; clicked => { root.notice-on = !root.notice-on; } }
+                    YButton { label: "Reveal bar"; clicked => { root.reveal-on = !root.reveal-on; Reveal.on = root.reveal-on; } }
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-3;
+                    alignment: start;
+                    tip-target := YButton { label: "Hover for the tooltip"; }
+                    YTooltip { text: "A tooltip"; hovered: tip-target.pointer-over; y: 0; }
+                    // An idle indicator: nothing ticks while it is not hovered, pressed or open.
+                    YIndicator { icon: Icons.volume; tooltip: "Idle indicator"; }
+                }
+                if root.notice-on : YNoticeBar { text: "Something could not be done."; dismissed => { root.notice-on = false; } }
+            }
+        }
+    }
+
+    if root.reveal-on : YRevealBar { y: 0; width: root.width; z: 4; }
+    ToastBanner { toasts: root.toasts; toast-dismissed(id) => { root.toasts = []; } z: 6; }
+    YContextMenu { open: root.menu-open; actions: root.menu-actions; menu-x: 520px; menu-y: 240px; close-menu => { root.menu-open = false; } z: 7; }
+    YPopover {
+        open: root.pop-open;
+        anchor-x: 600px;
+        anchor-y: 300px;
+        screen-width: root.width;
+        screen-height: root.height;
+        label: "Popover";
+        close-requested => { root.pop-open = false; }
+        z: 7;
+        Text { text: "A popover"; color: Theme.text-primary; font-size: Theme.fs-body; }
+    }
+    YDialog {
+        open: root.dialog-open;
+        title: "A dialog";
+        body: "Rises and fades on the full tier; fades alone on the small one.";
+        confirmed => { root.dialog-open = false; }
+        cancelled => { root.dialog-open = false; }
+        z: 8;
+    }
+}
