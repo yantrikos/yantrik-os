@@ -98,19 +98,20 @@ fn wire_frecency_persist(ctx: &AppContext) {
     std::mem::forget(timer);
 }
 
-/// Whisper card tick — drives auto-dismiss animations at 100ms.
+/// Whisper card tick: drives auto-dismiss at 100 ms, but only while a card is up or waiting to be
+/// shown (#1615). At rest there is no card, and the timer is stopped; `cards::push_whisper_cards`
+/// wakes it.
 fn wire_card_tick(ui: &App, ctx: &AppContext) {
     let card_mgr = ctx.card_manager.clone();
     let ui_weak = ui.as_weak();
-    let timer = Timer::default();
-    timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
-        crate::timer_census::tick(concat!(file!(), ":", line!()));
+    let ticker = crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), Duration::from_millis(100), move || {
         let mut mgr = card_mgr.borrow_mut();
         if mgr.tick() {
             cards::sync_whisper_ui(&mgr, &ui_weak);
         }
+        mgr.needs_tick()
     });
-    std::mem::forget(timer);
+    cards::set_ticker(ticker);
 }
 
 /// Hourly system snapshot — flushes the ActivityAccumulator and stores the digest.
