@@ -1265,7 +1265,8 @@ def cmd_describe(argv):
     # `--for-act`: this describe is the first half of an act (the bridge reads the action's grade
     # before it acts), so an app that has to be started is waited for as an act waits, and one
     # that cannot run in time ends the act with the act's sentence, not the describe's.
-    if "--for-act" in argv:
+    for_act = "--for-act" in argv
+    if for_act:
         argv = [a for a in argv if a != "--for-act"]
         try:
             start_framework_app(argv[0], "app.act")
@@ -1307,6 +1308,9 @@ def cmd_describe(argv):
         return
     for action in view.get("actions", []):
         print(render_action(action, brief))
+    if for_act:
+        # Take-backs the app has (#1554), each action's kind when its table declares any, then the id it publishes (#1576): last.
+        print("take_backs: " + ", ".join(str(n) for n in view.get("take_backs") or []) + ("\nkinds: " + ", ".join("%s=%s" % (a["name"], a.get("kind", "change")) for a in view["actions"]) if any("kind" in a for a in view.get("actions", [])) else "") + "\nsurface: " + str(view.get("app", "")))
 
 
 # The fixed presentation order of the state's keys (#319). The wire cannot carry an order:

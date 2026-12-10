@@ -104,7 +104,7 @@ impl Pool {
     }
 
     fn usable(&self, t: &FreeTier) -> bool {
-        self.settings.enabled.iter().any(|e| e == t.id) && (!t.needs_key || self.settings.keyed.iter().any(|k| k == t.id))
+        t.is_usable() && self.settings.enabled.iter().any(|e| e == t.id) && (!t.needs_key || self.settings.keyed.iter().any(|k| k == t.id))
     }
 
     /// A tier's limits, as they apply to this person.

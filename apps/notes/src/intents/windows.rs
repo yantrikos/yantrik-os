@@ -3,6 +3,7 @@
 //! window's note, which `describe.focused_window` names.
 
 use yantrik_app::intents::Intents;
+use yantrik_ipc_contracts::action_kind::ActionKind;
 
 use super::{act, add, arg, given};
 use crate::command::Act;
@@ -18,7 +19,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "Show a note in a new window of its own, beside the one it is open in: the note that is \
              open, or the one `title` names. Both windows show the same note, so an edit in either \
              is in both; the new window is the focused one afterwards.",
-        )
+        ).kind(ActionKind::Read)
         .arg(
             arg(
                 "title",

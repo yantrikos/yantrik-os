@@ -128,27 +128,16 @@ pub use yantrik_ml::refusal::SAMPLING_PARAMETERS as DROPPABLE;
 /// another key of the caller's).
 pub use yantrik_ml::refusal::refused_params;
 
-/// The parameters the gateway knows the target refuses before anything is sent: Claude 5 and later
-/// on Anthropic's own endpoint takes no `temperature`. [`Reasoning::AnthropicBudget`] is the knob
-/// only an `anthropic` account is given (`model_caps::reasoning_for`), so it names that endpoint;
-/// the same model through a router keeps whatever the router accepts, and any other model is left
-/// to the 400 and [`refused_params`].
+/// The parameters the gateway knows the target refuses before anything is sent: on an Anthropic
+/// account, all of them. Current Claude models refuse a non-default `temperature`, `top_p` and
+/// `top_k`, and from API version 2026-10-21 every model does, so the model's own defaults are the
+/// only behaviour there. [`Reasoning::AnthropicBudget`] is the knob only an `anthropic` account is
+/// given (`model_caps::reasoning_for`), so it names that provider type; the same model through a
+/// router keeps whatever the router accepts, and any other model is left to the 400,
+/// [`refused_params`] and what the gateway has learned and kept for it.
 pub fn known_refused(target: &Target) -> &'static [&'static str] {
-    if target.reasoning != yantrik_ml::model_caps::Reasoning::AnthropicBudget {
-        return &[];
-    }
-    let f = yantrik_ml::model_caps::family(&target.model);
-    let parts: Vec<&str> = f.split('-').collect();
-    // `claude-<name>-<major>…`: `claude-sonnet-5-5`, `claude-opus-5`, `claude-fable-5-1`. The older
-    // `claude-3-5-sonnet` puts its version first and is not matched.
-    let major = match parts.as_slice() {
-        ["claude", name, version, ..] if name.chars().all(|c| c.is_ascii_alphabetic()) => {
-            version.split('.').next().and_then(|v| v.parse::<u32>().ok())
-        }
-        _ => None,
-    };
-    if major.is_some_and(|m| m >= 5) {
-        &["temperature"]
+    if target.reasoning == yantrik_ml::model_caps::Reasoning::AnthropicBudget {
+        &DROPPABLE
     } else {
         &[]
     }
@@ -351,13 +340,10 @@ mod tests {
     }
 
     #[test]
-    fn claude_five_on_anthropics_endpoint_is_sent_no_temperature_from_the_start() {
+    fn an_anthropic_account_is_sent_no_sampling_whatever_the_model() {
         let on = |reasoning, model: &str| known_refused(&Target { model: model.into(), ..target(reasoning) });
-        for model in ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5-20261001"] {
-            assert_eq!(on(Reasoning::AnthropicBudget, model), &["temperature"], "{model}");
-        }
-        for model in ["claude-opus-4-1", "claude-sonnet-4-5", "claude-3-7-sonnet-latest", "claude-3-5-sonnet-latest"] {
-            assert!(on(Reasoning::AnthropicBudget, model).is_empty(), "{model}");
+        for model in ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-4-1", "claude-3-7-sonnet-latest"] {
+            assert_eq!(on(Reasoning::AnthropicBudget, model), &DROPPABLE, "{model}");
         }
         // The same model through a router, or an endpoint the person typed, is left to the 400.
         assert!(on(Reasoning::OpenRouter, "anthropic/claude-sonnet-5-5").is_empty());

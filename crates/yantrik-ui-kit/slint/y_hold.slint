@@ -1,0 +1,51 @@
+// YHold — "held" as a thing a pointer area can ask: pressed for 250 ms (`InkTokens.hold`), and the click
+// that follows is not a click. Used by the dock's Y (Hold Y: the reveal).
+//
+//   hold := YHold { pressed: touch.pressed; held(on) => { ... } }
+//   touch.pointer-event(e) => { hold.pointer(e.kind == PointerEventKind.down, e.kind == PointerEventKind.up, e.kind == PointerEventKind.cancel); }
+//   touch.clicked => { if (!hold.take-click()) { ... a real click ... } }
+//
+// `held(true)` fires once the press has lasted `InkTokens.hold`; `held(false)` when it ends, by
+// release or cancel. Nothing ticks while nothing is pressed.
+export component YHold inherits Rectangle {
+    in property <bool> pressed: false;
+    out property <bool> holding: false;
+    callback held(bool);
+    property <bool> suppress: false;
+    width: 0px;
+    height: 0px;
+
+    Timer {
+        // `InkTokens.hold`, written out because the idle lint reads a Timer's rate as a number; the
+        // design lint's `y_hold_waits_the_ink_hold` keeps the two equal.
+        interval: 250ms;
+        running: root.pressed && !root.holding;
+        triggered => { root.holding = true; root.suppress = true; root.held(true); }
+    }
+
+    // The press went away without an up or a cancel reaching `pointer` (the button hidden under it):
+    // the hold ends. (A button destroyed outright, as the dock is on the lock screen, fires nothing;
+    // the shell's `MAX_HOLD` bounds that case.)
+    changed pressed => {
+        if (!root.pressed && root.holding) {
+            root.holding = false;
+            root.held(false);
+        }
+    }
+
+    // Feed it the pointer's edges.
+    public function pointer(down: bool, up: bool, cancel: bool) {
+        if (down) { root.suppress = false; }
+        if ((up || cancel) && root.holding) {
+            root.holding = false;
+            root.suppress = up;
+            root.held(false);
+        }
+    }
+
+    // True once, right after a hold ended in a release: that click is not for the button.
+    public function take-click() -> bool {
+        if (root.suppress) { root.suppress = false; return true; }
+        return false;
+    }
+}

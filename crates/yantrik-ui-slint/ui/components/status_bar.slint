@@ -229,7 +229,10 @@ export component StatusBar inherits Rectangle {
     }
 
     // ── Centre ── on the bar's own middle, not on what the two groups leave between them.
+    // Hidden while the desk's own clock is in view (the bare desktop, `airy`): the date and the
+    // time are not shown twice. Today still opens from Super+N.
     BarClock {
+        visible: !root.airy;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         text: root.date-text != "" ? root.date-text + " · " + root.clock-text : root.clock-text;

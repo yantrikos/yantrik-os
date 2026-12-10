@@ -30,6 +30,7 @@ import { Icon, Icons } from "icon.slint";
 import { YButton } from "y_button.slint";
 import { YSegmented } from "y_segmented.slint";
 import { YTooltip } from "y_tooltip.slint";
+import { YSlider } from "y_slider.slint";
 import { WindowControls } from "window_controls.slint";
 import { AppColor, AppIdentity } from "app_color.slint";
 import { WindowChrome } from "window_chrome.slint";
@@ -152,6 +153,19 @@ export component AppHeader inherits Rectangle {
     // Keep frequent actions on the bar; every remaining action has a named,
     // keyboard-accessible menu entry. Never hide commands in a horizontal scroll.
     property <int> inline-count: root.actions.length > 4 || root.width < 900px ? min(2, root.actions.length) : root.actions.length;
+    // A slider at the foot of the More menu, for one setting an app keeps beside its commands
+    // (the Terminal's see-through background, #1578). No label, no slider. `menu-slider-value`
+    // runs 0..`menu-slider-max`; `menu-slider-readout` is what the person reads beside it.
+    in property <string> menu-slider-label: "";
+    in property <int> menu-slider-value: 0;
+    in property <int> menu-slider-max: 100;
+    in property <string> menu-slider-readout: "";
+    // A sentence under the slider, for when the setting cannot show yet. Empty draws nothing.
+    in property <string> menu-slider-note: "";
+    callback menu-slider(int);
+    // The most the More menu may be: an app in a small window sets it to what its window has
+    // left, and the menu scrolls its list instead of running off the window.
+    in property <length> menu-max-height: 420px;
     property <bool> has-overflow: root.actions.length > root.inline-count;
     property <int> menu-index: root.inline-count;
     // The inline action the pointer is on, and its centre within the header, for its tooltip.
@@ -481,7 +495,9 @@ export component AppHeader inherits Rectangle {
         x: max(0px, root.width - self.width - (root.controls-shown ? 120px : 12px));
         y: root.height - 2px;
         width: 252px;
-        height: min(420px, menu-items.preferred-height);
+        // What the slider row takes below the list, and nothing without one.
+        property <length> slider-room: root.menu-slider-label != "" ? slider-block.preferred-height : 0px;
+        height: min(root.menu-max-height, menu-items.preferred-height + self.slider-room);
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.bg-elevated;
@@ -508,40 +524,65 @@ export component AppHeader inherits Rectangle {
                     reject
                 }
             }
-            Flickable {
-                width: 100%; height: 100%;
-                viewport-width: self.width;
-                viewport-height: menu-items.preferred-height;
-                viewport-y: -min(max(0px, self.viewport-height - self.height), max(0, root.menu-index - root.inline-count - 5) * 34px);
-                menu-items := VerticalLayout {
-                    width: parent.width;
-                    padding: 6px;
-                    spacing: 0px;
-                    for a[idx] in root.actions : Rectangle {
-                        height: idx < root.inline-count ? 0px : a.separator ? 9px : 34px;
-                        visible: idx >= root.inline-count;
-                        border-radius: Theme.r-sm;
-                        background: !a.separator && (row-touch.has-hover || root.menu-index == idx) ? Theme.hover-fill-strong : transparent;
-                        accessible-role: button;
-                        accessible-label: a.label != "" ? a.label : a.id;
-                        accessible-enabled: !a.disabled && !a.loading && !a.separator;
-                        accessible-action-default => {
-                            if (!a.disabled && !a.loading && !a.separator) { root.action(a.id); overflow-menu.close(); }
-                        }
-                        if a.separator : Rectangle { x: 8px; y: 4px; width: parent.width - 16px; height: 1px; background: Theme.separator; }
-                        if !a.separator : HorizontalLayout {
-                            padding-left: 10px; padding-right: 10px; spacing: 10px;
-                            opacity: a.disabled || a.loading ? 0.4 : 1;
-                            Icon { commands: a.icon; size: 16px; y: (parent.height - self.height) / 2; tint: a.emphasis == 3 ? Theme.color-danger : Theme.text-secondary; }
-                            Text { text: a.label != "" ? a.label : a.id; color: a.emphasis == 3 ? Theme.color-danger : Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
-                        }
-                        row-touch := TouchArea {
-                            enabled: !a.disabled && !a.loading && !a.separator;
-                            mouse-cursor: pointer;
-                            clicked => { root.action(a.id); overflow-menu.close(); }
+            VerticalLayout {
+                padding: 0px; spacing: 0px;
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
+                    viewport-height: menu-items.preferred-height;
+                    viewport-y: -min(max(0px, self.viewport-height - self.height), max(0, root.menu-index - root.inline-count - 5) * 34px);
+                    menu-items := VerticalLayout {
+                        width: parent.width;
+                        padding: 6px;
+                        spacing: 0px;
+                        for a[idx] in root.actions : Rectangle {
+                            height: idx < root.inline-count ? 0px : a.separator ? 9px : 34px;
+                            visible: idx >= root.inline-count;
+                            border-radius: Theme.r-sm;
+                            background: !a.separator && (row-touch.has-hover || root.menu-index == idx) ? Theme.hover-fill-strong : transparent;
+                            accessible-role: button;
+                            accessible-label: a.label != "" ? a.label : a.id;
+                            accessible-enabled: !a.disabled && !a.loading && !a.separator;
+                            accessible-action-default => {
+                                if (!a.disabled && !a.loading && !a.separator) { root.action(a.id); overflow-menu.close(); }
+                            }
+                            if a.separator : Rectangle { x: 8px; y: 4px; width: parent.width - 16px; height: 1px; background: Theme.separator; }
+                            if !a.separator : HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 10px;
+                                opacity: a.disabled || a.loading ? 0.4 : 1;
+                                Icon { commands: a.icon; size: 16px; y: (parent.height - self.height) / 2; tint: a.emphasis == 3 ? Theme.color-danger : Theme.text-secondary; }
+                                Text { text: a.label != "" ? a.label : a.id; color: a.emphasis == 3 ? Theme.color-danger : Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
+                            }
+                            row-touch := TouchArea {
+                                enabled: !a.disabled && !a.loading && !a.separator;
+                                mouse-cursor: pointer;
+                                clicked => { root.action(a.id); overflow-menu.close(); }
+                            }
                         }
                     }
+                }
+                // The slider is a row of its own under the list, in the same column: nothing is placed
+                // over anything. The popup is as tall as both, and when the window leaves less the
+                // list scrolls and the row stays whole below it (#1578). An element that sets its own
+                // height cannot be asked for its preferred height here, so the row sets none.
+                slider-block := VerticalLayout {
+                    padding-left: 16px; padding-right: 16px; spacing: 4px;
+                    padding-top: root.menu-slider-label != "" ? 6px : 0px;
+                    padding-bottom: root.menu-slider-label != "" ? 8px : 0px;
+                    if root.menu-slider-label != "" : Rectangle { height: 1px; background: Theme.separator; }
+                    if root.menu-slider-label != "" : HorizontalLayout {
+                        Text { text: root.menu-slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: root.menu-slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
+                    }
+                    if root.menu-slider-label != "" : YSlider {
+                        height: 24px;
+                        label: root.menu-slider-label;
+                        value: root.menu-slider-value;
+                        max: root.menu-slider-max;
+                        changed(v) => { root.menu-slider(v); }
+                    }
+                    if root.menu-slider-note != "" && root.menu-slider-label != "" : Text { text: root.menu-slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
                 }
             }
         }

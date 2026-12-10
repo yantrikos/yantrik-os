@@ -188,6 +188,18 @@ pub fn actions() -> Vec<(Action, Parse)> {
         ),
         (
             act(
+                "set_opacity",
+                "Set how much of the Terminal's background stays opaque: 100 is solid, as it always was, and down to 60 the \
+                 wallpaper and the windows behind show through the panes. Text, the cursor, the header and the pane \
+                 edges stay solid, and a tint of the ground colour stays behind the text so it still reads. It is remembered \
+                 with the window's layout, and `describe` reports it as `see_through_percent`.",
+            )
+            .risk("standard")
+            .arg(Param::integer("percent").describe("The percent of the background that stays, from 60 to 100.")),
+            |a| Command::SetSeeThrough(a.raw().get("percent").and_then(Value::as_i64)),
+        ),
+        (
+            act(
                 "split_pane",
                 "Add one pane to the tab in front, with a fresh shell in the same folder (up to 6 panes). The tab is always \
                  one of the six layouts, so the new pane lands where that layout puts it: `describe` lists the panes \

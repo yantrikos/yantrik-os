@@ -1,10 +1,4 @@
-// Yantrik OS — AI-native desktop shell.
-// Screen states: 0=boot, 1=desktop, 2=onboarding, 3=lock, 4=bond, 5=personality,
-//   6=memory, 7=settings, 8=files, 9=notifications, 10=system,
-//   11=image_viewer, 12=text_editor, 13=media_player, 14=terminal, 15=notes, 16=about,
-//   17=email, 18=calendar, 19=weather, 20=music_player, 21=package_manager, 22=network_manager, 23=system_monitor,
-//   24=download_manager, 25=snippet_manager, 26=container_manager, 27=device_dashboard, 28=permission_dashboard,
-//   29=spreadsheet, 30=document_editor, 31=presentation.
+// Yantrik OS — AI-native desktop shell. Screen numbers: see SCREENS.md beside this file.
 // The AI IS the shell — Intent Lens is the primary interaction.
 
 import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale } from "theme.slint";
@@ -19,7 +13,7 @@ import { GroundedDock, DockButton, DockWindow } from "components/grounded_dock.s
 import { StatusBar } from "components/status_bar.slint";
 import { ShellOverlays } from "components/shell_overlays.slint";
 import { NetworkState, NetworkRow } from "components/bar/network_state.slint";
-export { NetworkState, NetworkRow }
+export { NetworkState, NetworkRow } import { AskWindowAlwaysState, AlwaysRow } from "components/ask_window_always.slint"; export { AskWindowAlwaysState, AlwaysRow }
 import { TodayState, TodayEvent } from "components/bar/today_state.slint";
 import { CalendarDay } from "components/month_grid.slint";
 export { TodayState, TodayEvent, CalendarDay }
@@ -76,6 +70,7 @@ export { ProviderGroup, AccountRow, AccountMeter, AddChoice }
 import { WhisperCardItem } from "components/whisper_card.slint";
 // The Lens's For you inbox and Settings → Minds → Initiative read globals the shell fills.
 export { InboxState, OneLineState, NoticeCardData, MeetingBriefState, MeetingBriefData, BriefLineData } from "components/for_you.slint";
+export { DeskNextState, DeskNextRow } from "components/desk_next.slint";
 export { InitiativeState, FamilyRowData, BindingRowData } from "components/initiative_settings.slint";
 import { BriefSection } from "components/morning_brief.slint";
 import { ClipboardEntryData } from "components/clipboard_panel.slint";
@@ -1472,6 +1467,8 @@ export component App inherits Window {
     callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
+    // The dock's gold Y held (true) and let go (false): the reveal (crates/yantrik-ui/src/reveal.rs).
+    callback y-held(bool);
     // Every app window away and the desktop shown; pressed again, the same windows back (#241).
     callback show-desktop();
     callback close-lens();
@@ -3267,6 +3264,7 @@ export component App inherits Window {
                 // desktop first, as Apps does (#219, #241). The shell's handler for the Lens
                 // opening brings the window forward over whatever app is in front.
                 cards-waiting: root.cards-pending;
+                y-held(on) => { root.y-held(on); }
                 open-companion => {
                     if (!root.lens-open) {
                         if (root.current-screen != 1) {

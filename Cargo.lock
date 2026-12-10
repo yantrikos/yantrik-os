@@ -11453,6 +11453,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "sha2",
  "slint",
  "tracing",
  "tracing-subscriber",
@@ -11751,6 +11752,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "sha2",
  "slint",
  "tracing",
  "uuid7",
@@ -11758,6 +11760,7 @@ dependencies = [
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-ipc-contracts",
+ "yantrik-ipc-transport",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]

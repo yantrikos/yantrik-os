@@ -2,6 +2,7 @@
 //! the person reads.
 
 use serde_json::Value;
+use yantrik_ipc_contracts::action_kind::ActionKind;
 use yantrik_app::intents::Intents;
 
 use super::{act, add, arg, given, needed, refuse};
@@ -16,7 +17,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "Create a note with this title, put `text` in it if given, save it, and open it. The \
              title is written as the note's first line, `# <title>`, which is what the library \
              lists it by; whatever note was open is saved first.",
-        )
+        ).kind(ActionKind::Make)
         .arg(arg(
             "title",
             "The new note's title. It is written as the first line, `# <title>`, and is what \
@@ -49,7 +50,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
              The note that was open is saved first. Only live notes are matched, never the Trash; \
              with several of one title the first listed wins. A trashed note opens read-only, \
              and only by `trash:<filename>`.",
-        )
+        ).kind(ActionKind::Read)
         .arg(arg(
             "title",
             "The note's exact title, or the filename `describe` lists it under (`note-….md`). \
@@ -67,7 +68,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "set_title",
             "Rename the note that is open by rewriting its first `# heading` line, adding one at \
              the top if it has none, and save it. Nothing else in the note changes.",
-        )
+        ).kind(ActionKind::Change)
         .arg(arg("title", "The new title, on one line; any line breaks in it become spaces.")),
         |a| Ok(Act::SetTitle(needed(a, "set_title", "title", "It replaces the `# heading` line.")?)),
     );
@@ -78,7 +79,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "append",
             "Add text to the end of the note that is open and save it. Nothing already in the \
              note is removed; use `set_content` to replace it instead.",
-        )
+        ).kind(ActionKind::Change)
         .arg(arg(
             "text",
             "Exactly what to add. It starts on a new line: a newline goes before it unless the \
@@ -103,7 +104,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "set_content",
             "Replace everything in the note that is open with this text and save it. What was \
              there is gone from the window; `undo` takes it back while the note stays open.",
-        )
+        ).kind(ActionKind::Change)
         .risk("sensitive")
         .arg(arg(
             "text",

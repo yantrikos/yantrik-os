@@ -320,3 +320,31 @@ fn the_rules_see_what_they_are_meant_to() {
     // Comments and strings are not markup.
     assert_eq!(hex_colours(&strip("// #ffffff\ntext: \"#ffffff\";")), 0);
 }
+
+/// `YHold` writes its wait as a number (the idle lint must read a Timer's rate); the number is the
+/// ink's own, `InkTokens.hold`.
+#[test]
+fn y_hold_waits_the_ink_hold() {
+    let read = |path: &str| std::fs::read_to_string(repo().join(path)).unwrap();
+    let tokens = read("crates/yantrik-design-tokens/slint/ink_tokens.slint");
+    let hold = read("crates/yantrik-ui-kit/slint/y_hold.slint");
+    let wait = |src: &str, key: &str| {
+        let at = src.find(key).unwrap_or_else(|| panic!("{key}"));
+        src[at + key.len()..].trim_start().split(|c| c == ';').next().unwrap().trim().to_string()
+    };
+    assert_eq!(wait(&tokens, "out property <duration> hold:"), wait(&hold, "interval:"));
+}
+
+/// The count bar over an app's own header shows only when the kit bar is not drawn and the reveal is on,
+/// and sits outside the dimmed content (a sibling after it, not a child).
+#[test]
+fn the_reveal_bar_shows_only_without_the_kit_bar_and_while_on() {
+    let window = std::fs::read_to_string(repo().join("crates/yantrik-ui-kit/slint/app_window.slint")).unwrap();
+    assert!(window.contains("if !root.show-bar && Reveal.on : YRevealBar {"), "the bar's condition");
+    let content = window.find("@children").expect("the content");
+    let bar = window.find("YRevealBar {").expect("the bar");
+    assert!(bar > content, "drawn after the content, so over it");
+    assert!(window[..bar].matches("opacity: root.dims-by-row ? 1.0 : Reveal.rest;").count() == 1, "the dim is on the content only");
+    let after_content = &window[content..bar];
+    assert!(after_content.contains("\n    }\n"), "the content's rectangle is closed before the bar: it is not dimmed with it");
+}

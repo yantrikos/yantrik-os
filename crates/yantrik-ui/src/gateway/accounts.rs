@@ -123,6 +123,15 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         }
     }
 
+    fn offered(&self, account: &str) -> bool {
+        // A free tier is offered only while its catalogued limit can carry a conversation (#1588).
+        ai_accounts::accounts()
+            .iter()
+            .find(|a| a.id == account && a.source == ai_accounts::account::Source::Free)
+            .and_then(|a| yantrik_ml::provider::pool::tiers::tier(&a.provider_type))
+            .is_none_or(|t| t.is_usable())
+    }
+
     fn picked_model(&self, harness: &str) -> Result<String, Refusal> {
         use crate::wire::harness_provider::{starting_model, Unpicked};
         match starting_model(harness) {
@@ -141,6 +150,14 @@ impl yantrik_gateway::Accounts for ShellAccounts {
         // The setting ("When my account or the network is down, answer from my private model")
         // and its switch arrive with the UI slice of #1304; until then nothing falls.
         false
+    }
+
+    fn auto_switch(&self, harness: &str) -> bool {
+        super::auto::is_on(harness)
+    }
+
+    fn asks_the_person(&self) -> bool {
+        true
     }
 
     fn effort_for(&self, harness: &str, model: &str) -> Option<yantrik_ml::model_caps::Effort> {

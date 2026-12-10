@@ -1,7 +1,8 @@
 //! The free tiers the pool can draw on: what each offers, what it allows, and how it says what is
 //! left. Every number is from the provider's own documentation as read on 2026-09-30 (sources in
 //! docs/free-tiers.md); a limit a provider does not publish is `None`, and the pool learns it
-//! from the provider's refusals instead of guessing it.
+//! from the provider's refusals instead of guessing it. Whether a tier can carry a conversation at
+//! all is one rule, `FreeTier::is_usable` (`usable.rs`), used by every place that offers one.
 //!
 //! Two labels decide where a provider may be used at all:
 //! - `trains_on_prompts`: the free tier may train on what is sent, or let people read it. Never
@@ -52,6 +53,11 @@ const fn rph(n: u64, scope: Scope) -> Limit {
 }
 const fn rpd(n: u64, scope: Scope) -> Limit {
     Limit { counts: Counts::Requests, amount: n, reset: Reset::UtcMidnight, scope }
+}
+/// A year of seconds: the window of a limit that counts per year (OVHcloud's keyless tier).
+pub const YEAR_SECS: u64 = 365 * 24 * 3600;
+const fn rpy(n: u64, scope: Scope) -> Limit {
+    Limit { counts: Counts::Requests, amount: n, reset: Reset::Rolling(YEAR_SECS), scope }
 }
 const fn tpm(n: u64, scope: Scope) -> Limit {
     Limit { counts: Counts::Tokens, amount: n, reset: Reset::Rolling(60), scope }
@@ -223,11 +229,11 @@ pub const FREE_TIERS: &[FreeTier] = &[
         base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
         needs_key: false,
         models: &[model("gpt-oss-120b", 131_072, true, true, 2)],
-        limits: &[rpm(2, PerModel)],
+        limits: &[rpy(1, PerAccount)],
         headers: Headers::IetfDraft,
         trains_on_prompts: false,
         may_serve_public: false,
-        note: "No key: 2 requests a minute per model from this address. Never stores or reuses prompts.",
+        note: "No key: 1 request a year from this address (checked 9 Dec 2026; its docs still say 2 a minute), so it is not offered. Never stores or reuses prompts.",
     },
 ];
 
@@ -352,10 +358,17 @@ pub fn allows_words(limit: &Limit) -> Option<String> {
     let per = match limit.reset {
         Reset::Rolling(60) => "a minute",
         Reset::UtcMidnight | Reset::PacificMidnight => "a day",
+        Reset::Rolling(YEAR_SECS) => "a year",
         Reset::Rolling(_) => return None,
     };
     (limit.counts == Counts::Requests).then(|| format!("{} {} {per}", limit.amount, if limit.amount == 1 { "request" } else { "requests" }))
 }
+
+mod usable;
+pub use usable::{start_free_tier, usable_tiers, MIN_REQUESTS_PER_HOUR};
+
+#[cfg(test)]
+mod usable_tests;
 
 #[cfg(test)]
 mod tight_tests;

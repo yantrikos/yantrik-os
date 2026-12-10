@@ -35,6 +35,8 @@ pub mod network;
 // The kernel's route table, read once for the Network window and network-service alike.
 pub mod route_table;
 pub mod notifications;
+pub mod action_kind;
+pub mod action_words;
 pub mod control_surface;
 pub mod home_paths;
 pub mod framework_apps;

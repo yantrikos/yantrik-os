@@ -180,6 +180,9 @@ pub struct Composer {
     /// The sentence about the text offered at start is owed, once the first look has landed.
     /// Dropped when the person keeps or discards the draft first: they have chosen.
     pub announce_unsent: Option<&'static str>,
+    /// The draft a helper made with `compose` and can take back (#1554): a random nonce and the hash of the text it
+    /// made. Cleared by `take_back::settle` after any command that leaves that draft changed, discarded, sent or replaced.
+    pub made: Option<crate::take_back::Made>,
     /// True while the draft file is being written or removed.
     pub writing: bool,
     /// What to do to the draft file once the write in flight lands: only the latest.
@@ -356,6 +359,7 @@ impl Model {
                 unsure: false,
                 closed_during_send: false,
                 announce_unsent: None,
+                made: None,
                 writing: false,
                 queued: None,
             },

@@ -196,7 +196,7 @@ pub fn destination_line(line: &str) -> String {
 pub fn mode_words(mode: &str) -> (&'static str, &'static str) {
     match mode {
         "plan" => ("Look only", "Reads, doesn\u{2019}t change anything."),
-        "ask" => ("Ask me first", "Asks before anything that could matter."),
+        "ask" => ("Ask me first", yantrik_ipc_contracts::action_kind::ask_line()),
         "auto" => (
             "Do the small things",
             "Asks before anything that can\u{2019}t be undone.",

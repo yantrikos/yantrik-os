@@ -21,6 +21,8 @@ mod app_labels;
 #[cfg(test)]
 mod colour_roles;
 #[cfg(test)]
+mod menu_slider;
+#[cfg(test)]
 mod design_lint;
 #[cfg(test)]
 mod slint_source;

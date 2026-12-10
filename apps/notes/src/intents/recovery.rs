@@ -1,6 +1,7 @@
 //! The recovery bar's choices (step 8d-3), the same commands its buttons run.
 
 use yantrik_app::intents::Intents;
+use yantrik_ipc_contracts::action_kind::ActionKind;
 
 use super::{act, add};
 use crate::command::Act;
@@ -21,7 +22,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
              shows, first in `describe.recovery`) into its note, open it, and save it. If the note's \
              file changed since, nothing is replaced: `describe.outside` becomes `conflict` and the \
              outside choices apply.",
-        )
+        ).kind(ActionKind::Change)
         .risk("sensitive"),
         |_| Ok(Act::RestoreDraft),
     );
@@ -35,7 +36,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
             "Throw away the unsaved text Notes kept from before it closed (the one the recovery bar \
              shows, first in `describe.recovery`). The note stays as its file holds it; the text cannot \
              be got back.",
-        )
+        ).kind(ActionKind::Delete)
         .risk("dangerous"),
         |_| Ok(Act::DiscardDraft),
     );

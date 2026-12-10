@@ -48,7 +48,7 @@ fn every_account_the_person_added_is_listed_once_with_a_readable_id() {
     // Groq is kept; OpenRouter is switched off; Gemini has no key; Kilo needs none.
     let list = accounts(&entries, FREE_TIERS, &set(&["groq", "openrouter"]), &set(&["openrouter"]));
     let ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(ids, ["ollama-cloud", "home-ollama", "ollama-cloud-2", "free-groq", "free-kilo", "free-ovh"]);
+    assert_eq!(ids, ["ollama-cloud", "home-ollama", "ollama-cloud-2", "free-groq", "free-kilo"]);
     assert_eq!(list[0].key, KeyRef::Saved { entry: "a1".into() });
     assert!(list[1].local && list[1].key == KeyRef::None, "a local runtime needs no key");
     assert_eq!(list[3].key, KeyRef::Vault { id: "groq".into(), fill: None });

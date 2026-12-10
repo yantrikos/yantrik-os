@@ -81,6 +81,7 @@ pub fn run<A: App>() -> ExitCode {
     // Every record from here on, a panic's included, goes where this run's other files go.
     problems::set_dir(paths.problems_dir());
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+
     // The launch is parsed before the claim: a command line this app does not take is said and
     // refused here, whichever copy would have run it. Opening the settings and drafts writes
     // nothing a copy that hands over would regret: the one write, settings brought across from
@@ -95,6 +96,9 @@ pub fn run<A: App>() -> ExitCode {
         Ok(opened) => opened,
         Err(e) => return startup_failed(A::ID, "launch", &e.sentence),
     };
+    // An app that kept a see-through window starts on a renderer that can draw one (#1578):
+    // still before any window exists.
+    boot::choose_alpha_backend(A::wants_alpha_window(&boot.settings));
     // The intents are declared, not read from the model, so a deep link's intent is admitted
     // before the claim: a link this app cannot take is refused here, bothering no running copy.
     let mut table = Intents::new();
@@ -232,6 +236,11 @@ pub fn run<A: App>() -> ExitCode {
             // A second launch's `present` goes through the core, which knows which windows are open.
             let presenting = Rc::downgrade(core);
             crate::present::install(move || presenting.upgrade().ok_or("the app is closing")?.present());
+            // `app.reveal`: the shell's hold of Y dims every open window of this app.
+            let revealing = Rc::downgrade(core);
+            crate::control::reveal::install(move |order| {
+                revealing.upgrade().map_or(0, |core| core.apply_reveal(order.on, &order.ids))
+            });
             // A logout or a shutdown (SIGTERM, SIGHUP) asks the app, so it can save, rather than
             // killing it (`quit`). Without the handler the signals keep their default.
             if let Err(e) = crate::quit::listen::<A>(core.post(), crate::quit::SIGNAL_DEADLINE) {

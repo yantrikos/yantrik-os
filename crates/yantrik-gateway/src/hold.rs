@@ -32,6 +32,8 @@ pub struct Holds {
     pub day: crate::budget::Budget,
     /// The open turns (#1407): the gateway's "now", shared with the shell in a running OS.
     pub now: Arc<crate::now::Now>,
+    /// The spent-quota cards waiting on the person ([`crate::cards`]).
+    pub cards: crate::cards::Cards,
 }
 
 impl Default for Holds {
@@ -46,12 +48,18 @@ impl Holds {
     }
 
     pub fn with_budget(clock: Arc<dyn Clock>, day: crate::budget::Budget) -> Holds {
-        Holds { clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), day, now: Arc::default() }
+        Holds { clock, until: Mutex::new(HashMap::new()), refused: Mutex::new(HashMap::new()), requests: Mutex::new(HashMap::new()), spent: Mutex::new(HashMap::new()), day, now: Arc::default(), cards: Default::default() }
     }
 
     /// Holds whose day ledger is kept in the file at `path` across a restart.
     pub fn with_state(path: std::path::PathBuf) -> Holds {
         Holds { now: crate::now::shared(), ..Holds::with_budget(Arc::new(crate::health::RealClock::new()), crate::budget::Budget::at(path)) }
+    }
+
+    /// These holds, with the spent-quota cards held for `cards`' bound.
+    pub fn with_cards(mut self, cards: crate::cards::Cards) -> Holds {
+        self.cards = cards;
+        self
     }
 
     /// An asked call to `account` met a 429 that named `wait` (or none): hold the account for it.

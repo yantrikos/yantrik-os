@@ -54,7 +54,9 @@ component ModeRow inherits Rectangle {
     in property <bool> danger;
     callback chosen();
 
-    height: 44px;
+    // As tall as its words need, never under 44 px: a mode's meaning is read whole, not cut short
+    // (the Ask sentence was cut at "and before eve…" on 9 Dec).
+    height: max(44px, words.preferred-height + 2 * Theme.sp-1);
     border-radius: Theme.r-md;
     background: root.selected ? (root.danger ? Theme.color-danger-dim : Theme.tint-accent)
         : ta.has-hover ? Theme.hover-fill : transparent;
@@ -83,7 +85,7 @@ component ModeRow inherits Rectangle {
                 : transparent;
         }
 
-        VerticalLayout {
+        words := VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
@@ -100,8 +102,7 @@ component ModeRow inherits Rectangle {
                 text: root.means;
                 color: Theme.text-dim;
                 font-size: Theme.fs-micro;
-                wrap: no-wrap;
-                overflow: elide;
+                wrap: word-wrap;
             }
         }
     }
@@ -302,7 +303,7 @@ export component MindModeMenu inherits Rectangle {
                 }
                 ModeRow {
                     label: "Ask me first";
-                    means: "It asks you before anything that could matter.";
+                    means: "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back.";
                     selected: root.mode == "ask";
                     chosen => { root.mode-chosen("ask"); }
                 }

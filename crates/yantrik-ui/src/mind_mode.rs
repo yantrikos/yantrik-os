@@ -195,7 +195,7 @@ impl Mode {
     pub fn meaning(self) -> &'static str {
         match self {
             Mode::Plan => "Look, don't touch. It can read anything and change nothing.",
-            Mode::Ask => "It asks you before anything that could matter.",
+            Mode::Ask => yantrik_ipc_contracts::action_kind::ask_meaning(), // chosen by `NOT_YET_DECLARED.is_empty()` (#1576)
             Mode::Auto => "It gets on with things. You are still asked about the destructive ones, and once per session before it runs commands.",
             Mode::Bypass => "It does not ask, except before anything an app marks as impossible to undo, such as a purchase or a calendar delete, and before sending mail, typing into web pages and the rest of the always-asked list. Commands run unasked and are written to the audit log. Once a conversation has read something private, its first command asks once, and your answer covers the rest of that conversation.",
             Mode::BypassAll => "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded. An app opened in Mind View still fails closed, so it keeps asking.",
@@ -334,11 +334,14 @@ pub struct Declared {
     /// Its description says it runs whatever it is given (`gate::OPEN_ENDED`). Asks once in ask,
     /// auto and bypass, and a session rule answers the rest (Pranab's decision, 29 Sep 2026).
     pub open_ended: bool,
+    /// The app publishes the take-back for this action (`make_list::backed_by`). Only a listed make reads it (#1554).
+    pub take_back: bool,
+    pub kind: Option<yantrik_ipc_contracts::action_kind::ActionKind>, // the kind its app's table declares (`make_list::published_facts`, #1576); `None`: a table that declares none
 }
 
 impl From<bool> for Declared {
     fn from(cannot_be_undone: bool) -> Self {
-        Declared { cannot_be_undone, open_ended: false }
+        Declared { cannot_be_undone, open_ended: false, take_back: false, kind: None }
     }
 }
 
@@ -348,6 +351,7 @@ impl Declared {
         Declared {
             cannot_be_undone: approvals::unrecoverable(purpose),
             open_ended: approvals::open_ended(purpose),
+            take_back: false, kind: None,
         }
     }
 }
@@ -1007,13 +1011,13 @@ impl Modes {
 
         // The app's other word: the action runs whatever it is given (29 September 2026). Asked
         // about in ask and auto, answered by a session rule; cannot-be-undone wins where both.
-        let open = declared.open_ended && rank > 0 && !irreversible;
+        let open = (declared.open_ended || (yantrik_ipc_transport::make_list::is_make(app, action) && !declared.take_back)) && rank > 0 && !irreversible; // + a listed make its app publishes no take-back for (#1554)
 
         // What `ask` mode would have done. This is what the audit log records, and it is also
         // the only place the phrase "unasked" means anything. It carries `irreversible` and
         // `open` so that an action `ask` would now have stopped for is still logged when a
         // looser mode runs it.
-        let would_ask = rank >= SENSITIVE || irreversible || open;
+        let would_ask = rank >= SENSITIVE || irreversible || open || yantrik_ipc_transport::make_list::asks_by_kind(declared.kind, app, action, declared.take_back); // + a declared change, send or delete (#1576)
 
         match self.mode(now) {
             Mode::Plan => {
@@ -1543,7 +1547,7 @@ pub fn snapshot() -> serde_json::Value {
         // the file it came from. They answer only in auto and either bypass, never for anything
         // `dangerous` or that cannot be undone; `suspended` is the person's ✕, until restart.
         "standing_rules": serde_json::Value::Array(standing),
-        "standing_rules_source": STANDING_RULES_PATH,
+        "standing_rules_source": STANDING_RULES_PATH, "make_list": yantrik_ipc_transport::make_list::published(), "kinds_not_declared": yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED, // one list for the bridge too (#1554)
     })
 }
 
@@ -1742,7 +1746,7 @@ mod mind_mode_tests {
     // ── The standing rules of an unattended machine (15 October 2026) ──
 
     /// `shell.agent_run` as the shell publishes it: sensitive, and it runs whatever it is given.
-    const AGENT_RUN: Declared = Declared { cannot_be_undone: false, open_ended: true };
+    const AGENT_RUN: Declared = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None };
 
     fn standing(mode: Mode, rules: &[(&str, &str)], now: Instant) -> Modes {
         let mut modes = at(Mode::Ask).with_standing_rules(
@@ -1944,13 +1948,13 @@ mod mind_mode_tests {
                 if mode == Mode::Bypass { Decision::Run { unasked: true } } else { Decision::Ask },
                 "{mode:?}: a dangerous command is asked about in auto, and runs in a bypass (#1353)"
             );
-            let gone = Declared { cannot_be_undone: true, open_ended: false };
+            let gone = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None };
             assert_eq!(
                 modes.decide("sensitive", "calendar", "delete_event", gone, "dangerous", now),
                 Decision::Ask,
                 "{mode:?}: what cannot be undone is asked about every time"
             );
-            let both = Declared { cannot_be_undone: true, open_ended: true };
+            let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
             assert_eq!(modes.decide("sensitive", "shell", "agent_run", both, "dangerous", now), Decision::Ask);
             // The ceiling first: refused, not asked, and no rule reaches past it.
             assert!(matches!(
@@ -2173,7 +2177,7 @@ mod mind_mode_tests {
     #[test]
     fn mind_mode_a_command_that_can_do_anything_asks_once_per_session() {
         let now = Instant::now();
-        let open = Declared { cannot_be_undone: false, open_ended: true };
+        let open = Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None };
         for mode in Mode::ALL {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
@@ -2247,7 +2251,7 @@ mod mind_mode_tests {
         let after = now + Duration::from_secs(15 * 60 + 1);
         assert!(modes.rules_at(after).is_empty(), "the clock has lowered it already");
         assert_eq!(
-            modes.decide("sensitive", "terminal", "run", Declared { cannot_be_undone: false, open_ended: true }, "dangerous", after),
+            modes.decide("sensitive", "terminal", "run", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }, "dangerous", after),
             Decision::Ask,
             "a rule given in bypass does not answer after it lapsed"
         );
@@ -2292,7 +2296,7 @@ mod mind_mode_tests {
     #[test]
     fn mind_mode_what_cannot_be_undone_wins_over_a_command() {
         let now = Instant::now();
-        let both = Declared { cannot_be_undone: true, open_ended: true };
+        let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
         for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
             let mut modes = at(Mode::Ask);
             modes.rules = vec![Rule { app: "terminal".into(), action: "run_and_clean".into() }];
@@ -2305,7 +2309,7 @@ mod mind_mode_tests {
         let said = "Run it, then delete what it made. It cannot be undone. What it runs can do anything you can.";
         assert!(!approvals::may_offer_session_rule("sensitive", said));
         assert_eq!(Declared::from_purpose(said), both);
-        assert_eq!(Declared::from(true), Declared { cannot_be_undone: true, open_ended: false });
+        assert_eq!(Declared::from(true), Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None });
     }
 
     /// Nothing above the machine ceiling is put in front of a person, this rule included.
@@ -3002,8 +3006,7 @@ mod mind_mode_tests {
         let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 }, "");
         assert_eq!(
             none,
-            "Yantrik is back to \u{201c}Ask me first\u{201d}. It asks you before anything that could matter. \
-             Nothing ran without asking while bypass was on."
+            format!("Yantrik is back to \u{201c}Ask me first\u{201d}. {} Nothing ran without asking while bypass was on.", yantrik_ipc_contracts::action_kind::ask_meaning())
         );
 
         let one = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 1 }, "");
@@ -3208,7 +3211,7 @@ mod mind_mode_tests {
                                 rules.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
                             let modes = modes_for(mode, &borrowed, now);
                             let decision =
-                                modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open }, ceiling, now);
+                                modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
                             // The id names every input, in the order the file's `_` note
                             // explains them, so a failing vector can be read without looking it
                             // up. `unrecoverable=` spells the field it comes from rather than
@@ -3241,7 +3244,7 @@ mod mind_mode_tests {
                             standing.iter().map(|(a, b)| Rule { app: a.clone(), action: b.clone() }).collect(),
                         );
                         let decision =
-                            modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open }, ceiling, now);
+                            modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
                         out.push(serde_json::json!({
                             "id": format!(
                                 "act/{}/{grade}/unrecoverable={cannot_undo}/open_ended={open}/ceiling={ceiling}/rule=standing",
@@ -3283,7 +3286,7 @@ mod mind_mode_tests {
                                 rules.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
                             let modes = modes_for(mode, &borrowed, now);
                             let decision =
-                                modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open }, "dangerous", now);
+                                modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
                             let decision = capped(decision, grade, Some(cap));
                             let id = format!(
                                 "cap/{}/{grade}/unrecoverable={cannot_undo}/open_ended={open}/cap={cap}/rule={rule_name}",
@@ -3319,7 +3322,7 @@ mod mind_mode_tests {
                 let (app, action) = subject(cannot_undo, open);
                 let modes = modes_for(mode, &[], now);
                 let decision =
-                    modes.decide("sensitive", app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open }, "dangerous", now);
+                    modes.decide("sensitive", app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
                 let decision = capped(decision, "sensitive", Some("nonsense"));
                 out.push(serde_json::json!({
                     "id": format!(

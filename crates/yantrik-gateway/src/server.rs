@@ -18,6 +18,8 @@ use crate::route;
 use crate::tokens::{Grant, Tokens};
 use crate::upstream::Upstream;
 
+pub use crate::usage::usage;
+
 /// One model the gateway can route to. No key.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelInfo {
@@ -50,6 +52,13 @@ pub trait Accounts: Send + Sync {
     fn daily(&self, _account: &str, _model: &str) -> crate::budget::Daily {
         crate::budget::Daily::default()
     }
+    /// Whether the person may be offered this account as a way on when a day is spent: false for a
+    /// free tier whose limit cannot carry a conversation
+    /// (`yantrik_ml::provider::pool::tiers::FreeTier::is_usable`, the one rule). True unless an
+    /// implementation says otherwise.
+    fn offered(&self, _account: &str) -> bool {
+        true
+    }
     /// The effort the person picked for this harness and model, applied when a request names
     /// none: so a harness that never reads the turn's options still thinks as hard as was picked.
     fn effort_for(&self, _harness: &str, _model: &str) -> Option<yantrik_ml::model_caps::Effort> {
@@ -74,6 +83,18 @@ pub trait Accounts: Send + Sync {
     fn fall_to_lane(&self) -> bool {
         false
     }
+    /// Whether this harness's person asked for a spent day to be switched past by itself ("Do this
+    /// automatically next time"). Only between accounts that are both off this computer; every
+    /// other switch is asked on the card. On unless an implementation says otherwise, so a gateway
+    /// with nobody to ask carries on as it always has.
+    fn auto_switch(&self, _harness: &str) -> bool {
+        true
+    }
+    /// Whether a person is there to be asked where to carry on (the desktop is). A gateway without
+    /// one refuses a spent day at once instead of holding the call.
+    fn asks_the_person(&self) -> bool {
+        false
+    }
 }
 
 pub struct Gateway {
@@ -87,8 +108,8 @@ pub struct Gateway {
     pub template_refused: Arc<Mutex<std::collections::HashSet<String>>>,
     /// Sampling parameters ([`body::DROPPABLE`]) a model's provider answered 400 to, by
     /// `<account>/<model>`: "`temperature` is deprecated for this model". The call goes again
-    /// without it, once, and later calls to that model are sent none for as long as the gateway runs.
-    pub params_refused: Arc<Mutex<std::collections::HashMap<String, Vec<&'static str>>>>,
+    /// without it, once, and later calls to that model are sent none: kept in a file ([`crate::refused_store`]) so a restart does not ask again. An Anthropic account is never sent sampling at all ([`body::known_refused`]).
+    pub params_refused: Arc<crate::refused_store::Remembered>,
     /// Which accounts are known to be down ([`crate::health`]): a call for one that may fall goes
     /// straight to the private lane.
     pub health: Arc<crate::health::Health>,
@@ -286,7 +307,7 @@ impl Gateway {
         if let Err(refusal) = result {
             call.status = refusal.status;
             call.outcome = refusal.code.to_string();
-            let _ = write_json(out, refusal.status, &error_body(refusal.code, &refusal.message));
+            let _ = write_json(out, refusal.status, &refusal.body());
         }
         call.ms = started.elapsed().as_millis() as u64;
         self.settle_day(&call);
@@ -340,7 +361,7 @@ impl Gateway {
         if !to_lane {
             if let Some((moved_to, sibling)) = self.day_gate(grant, &target, &body, call)? {
                 call.moved_from = Some(format!("{}/{}", target.account, target.model));
-                call.moved_why = Some("day".into());
+                call.moved_why.get_or_insert_with(|| "day".into());
                 (named, asked, target) = (moved_to.clone(), moved_to, sibling);
                 (call.account, call.model) = (target.account.clone(), target.model.clone());
             }
@@ -442,10 +463,11 @@ impl Gateway {
         extra.extend(call.moved_from.as_deref().map(|from| (crate::fall::FELL_FROM, from)));
         extra.extend(said_shrunk.as_deref().map(|s| (crate::fit::SHRUNK, s)));
         let _ = http::write_head_with(out, reply.status, &reply.content_type, &extra);
-        pump(reply.body, out, call);
+        let content_type = reply.content_type.clone();
+        self.pump_continuing(grant, &target, pristine.as_ref(), reply, out, call);
         self.learn_spent(&target, call);
         if pristine.is_some() {
-            crate::fall::say_cut(out, &reply.content_type, call);
+            crate::fall::say_cut(out, &content_type, call);
         }
         Ok(())
     }
@@ -544,23 +566,6 @@ pub(crate) fn pump(mut body: Box<dyn Read + Send>, out: &mut impl Write, call: &
         call.prompt_tokens = p;
         call.completion_tokens = c;
     }
-}
-
-/// The last `usage` an answer reports: a JSON body, or the data lines of a stream.
-pub fn usage(bytes: &[u8]) -> Option<(u64, u64)> {
-    let text = String::from_utf8_lossy(bytes);
-    let read = |v: &Value| {
-        let u = v.get("usage")?;
-        Some((u.get("prompt_tokens")?.as_u64().unwrap_or(0), u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0)))
-    };
-    if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
-        return read(&v);
-    }
-    text.lines()
-        .rev()
-        .filter_map(|l| l.trim().strip_prefix("data:"))
-        .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-        .find_map(|v| read(&v))
 }
 
 fn now() -> i64 {

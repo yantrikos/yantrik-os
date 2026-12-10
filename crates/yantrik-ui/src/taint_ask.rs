@@ -178,7 +178,7 @@ mod tests {
         for mode in Mode::ALL {
             let modes = in_mode(mode, now);
             for grade in GRADES {
-                for declared in [Declared::default(), Declared { cannot_be_undone: false, open_ended: true }] {
+                for declared in [Declared::default(), Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }] {
                     let table = modes.decide(grade, "shell", "agent_run", declared, "dangerous", now);
                     // Not tainted: exactly the table.
                     assert_eq!(settle(table.clone(), false), table, "{mode:?}/{grade}");
@@ -231,7 +231,7 @@ mod tests {
             }
         }
         // What cannot be undone and what always asks stay asked, answer or not.
-        let table = bypass.decide("sensitive", "terminal", "run", Declared { cannot_be_undone: true, open_ended: true }, "dangerous", now);
+        let table = bypass.decide("sensitive", "terminal", "run", Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None }, "dangerous", now);
         assert_eq!(resolve_in(table, false, Some(&yes), false, "terminal", "run", "", true), Decision::Ask);
         let always = yantrik_ipc_transport::gate::ALWAYS_ASKS;
         let table = bypass.decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);

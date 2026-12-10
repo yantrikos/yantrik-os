@@ -2,8 +2,8 @@
 //! panes were in and the shares they had. Never scrollback, never what a shell was running, and
 //! never a Mind's pane: a Mind's shell is the Mind's, and ends with the window.
 //!
-//! The file is only written when it would differ, and only when some tab is split: a window of
-//! single tabs keeps nothing, as before. A file is never trusted past its shape (`sane`).
+//! The file is only written when it would differ, and the layout only when some tab is split: a
+//! window of single tabs keeps no layout, as before. The see-through setting is kept either way. A file is never trusted past its shape (`sane`).
 
 use std::path::PathBuf;
 
@@ -22,11 +22,25 @@ pub struct SavedTab {
     pub focus: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub tabs: Vec<SavedTab>,
     /// The window tab that was in front.
     pub active: usize,
+    /// How much of the panes' ground stays (#1578), 60 to 100. A file from before it has none,
+    /// which is opaque. Kept even for a window of single tabs.
+    #[serde(default = "opaque")]
+    pub see_through: i64,
+}
+
+fn opaque() -> i64 {
+    crate::see_through::FULL
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Saved { tabs: Vec::new(), active: 0, see_through: opaque() }
+    }
 }
 
 impl Settings for Saved {
@@ -57,6 +71,7 @@ impl Saved {
             true
         });
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        self.see_through = self.see_through.clamp(crate::see_through::MIN, crate::see_through::FULL);
         self
     }
 
@@ -93,9 +108,9 @@ impl Saved {
             });
         }
         if split {
-            Saved { tabs, active }
+            Saved { tabs, active, see_through: m.see_through }
         } else {
-            Saved::default()
+            Saved { see_through: m.see_through, ..Saved::default() }
         }
     }
 }

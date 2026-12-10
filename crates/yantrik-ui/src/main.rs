@@ -38,6 +38,7 @@ mod answering;
 mod ai_accounts;
 // The local model gateway on 127.0.0.1:7460, which forwards a mind's calls to those accounts.
 mod gateway;
+mod home_folders;
 mod unasked;
 // The one picker for every mind, in the ask bar and the mind panel (#673).
 mod picker;
@@ -150,8 +151,10 @@ mod control_workroom;
 mod control_mind_desk;
 // Y Anywhere's ask: Super+Y over a window, answered to yantrik-y alone (`ask_about_window`).
 mod control_ask_window;
-mod ask_window_reading;
+mod ask_window_reading; mod ask_window_always; mod ask_window_always_ui; mod ask_window_card; mod ask_window_tree;
+mod control_ask_window_cancel;
 mod control_ask_window_link;
+mod control_ask_window_turn;
 // The chat in one read, for the Yantrik terminal (`chat_view`).
 mod control_chat;
 // Which of the person's conversations a bridge's private reads count against (`taint_scope`,
@@ -247,9 +250,16 @@ mod one_line;
 mod prepare_moment;
 mod prepare_work;
 mod receipts;
+mod person_only;
+mod reveal;
 mod control_receipts;
+mod control_reveal;
+mod control_desk;
 #[cfg(test)]
 mod receipts_spend_tests;
+#[cfg(test)]
+mod mind_mode_make_tests;
+mod make_words;
 mod left_today;
 // Where the harness host posts a mind's notice and reads the person's feedback on it.
 mod notice_desk;
