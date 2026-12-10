@@ -4,6 +4,7 @@
 //! window. The window's side is `wall.rs` (the rows as a model that reads on demand); the work on
 //! disk is `work.rs` (jobs).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -39,6 +40,9 @@ pub fn places(paths: &yantrik_app::Paths) -> Option<Places> {
     let roots = Roots::for_user();
     #[cfg(test)]
     let roots = test_roots(paths.data_dir())?;
+    // The folders list every picture the person has: theirs alone.
+    yantrik_photos::private::dir(paths.data_dir());
+    yantrik_photos::private::dir(paths.cache_dir());
     Some(Places { db: paths.data_dir().join("library.db"), thumbs: paths.cache_dir().join("thumbs"), roots })
 }
 
@@ -53,6 +57,9 @@ fn test_roots(data: &std::path::Path) -> Option<Roots> {
 #[derive(Debug, Clone, Default)]
 pub struct Question {
     pub text: String,
+    /// Asked by a mind or an agent: its hits are only pictures an agent may be shown, and only
+    /// that caller is told the answer's words.
+    pub by_agent: bool,
     pub asked: Asked,
     /// Positions in `Library::pics` that match, newest first, and why each does.
     pub hits: Vec<(usize, String)>,
@@ -68,8 +75,19 @@ pub struct Library {
     pub working: bool,
     pub capped: bool,
     pub places: Option<Places>,
-    /// Every picture, newest first.
+    /// Every picture, newest first. Set with [`Library::set_pics`], which keeps the rest of the
+    /// per-picture facts (below) in step.
     pub pics: Arc<Vec<Picture>>,
+    /// What does not change between layouts, one per picture of `pics`: how it is laid out, the
+    /// day it was taken (local), and which of `month_keys` it falls in.
+    pic_data: Vec<Pic>,
+    dates: Vec<chrono::NaiveDate>,
+    month_idx: Vec<u32>,
+    /// The months that hold a picture, each once ("2026-12").
+    month_keys: Vec<String>,
+    /// The wall's pictures in the order shown, and their dates.
+    shown_pics: Vec<Pic>,
+    shown_dates: Vec<chrono::NaiveDate>,
     /// Which refresh's results are still wanted.
     pub run: u64,
     /// The wall's width and the density it was last asked to be laid out for.
@@ -103,7 +121,11 @@ impl Library {
 
     /// "2,341 pictures", and what is not said when it is all there is.
     pub fn status(&self) -> String {
-        let n = self.pics.len();
+        self.status_of(self.pics.len())
+    }
+
+    /// As [`Library::status`], for `n` pictures.
+    pub fn status_of(&self, n: usize) -> String {
         let mut s = match n {
             0 => String::new(),
             1 => "1 picture".to_string(),
@@ -115,15 +137,25 @@ impl Library {
         s
     }
 
-    /// The pictures on the wall, in order, as the layout takes them.
-    fn pics_shown(&self) -> Vec<Pic> {
-        self.shown
+    /// Take a new list of pictures: what is asked of each (its date, its month, its shape) is
+    /// worked out once here, not at each layout.
+    pub fn set_pics(&mut self, pics: Vec<Picture>) {
+        self.pic_data = pics.iter().map(|p| Pic { id: p.id, aspect: p.aspect(), time: p.taken }).collect();
+        self.dates = pics.iter().map(|p| rows::local_date(p.taken, &Local)).collect();
+        let mut keys: HashMap<(i32, u32), u32> = HashMap::new();
+        self.month_keys.clear();
+        self.month_idx = self
+            .dates
             .iter()
-            .map(|&i| {
-                let p = &self.pics[i];
-                Pic { id: p.id, aspect: p.aspect(), time: p.taken }
+            .map(|d| {
+                *keys.entry((d.year(), d.month())).or_insert_with(|| {
+                    self.month_keys.push(river::month_key(d.year(), d.month()));
+                    self.month_keys.len() as u32 - 1
+                })
             })
-            .collect()
+            .collect();
+        self.river = river::river(&self.pic_data.iter().map(|p| p.time).collect::<Vec<_>>(), Local::now().timestamp(), &Local);
+        self.pics = Arc::new(pics);
     }
 
     /// Choose what is on the wall (all, or the answer) and lay it out again for the last width
@@ -133,14 +165,14 @@ impl Library {
             Some(q) => q.hits.iter().map(|(i, _)| *i).collect(),
             None => (0..self.pics.len()).collect(),
         };
-        let pics = self.pics_shown();
-        let mut rows = rows::layout(&pics, self.width, rows::target_height(self.density), rows::GAP);
-        rows::mark_days(&mut rows, &pics, &Local, Local::now().year());
+        self.shown_pics = self.shown.iter().map(|&i| self.pic_data[i]).collect();
+        self.shown_dates = self.shown.iter().map(|&i| self.dates[i]).collect();
+        let mut rows = rows::layout(&self.shown_pics, self.width, rows::target_height(self.density), rows::GAP);
+        rows::mark_days_dated(&mut rows, &self.shown_dates, Local::now().year());
         self.rows = rows;
-        self.river = river::river(&self.pics.iter().map(|p| p.taken).collect::<Vec<_>>(), Local::now().timestamp(), &Local);
         self.lit = match &self.question {
             Some(q) => {
-                let mut keys: Vec<String> = q.hits.iter().map(|(i, _)| month_key(self.pics[*i].taken)).collect();
+                let mut keys: Vec<String> = q.hits.iter().map(|(i, _)| self.month_keys[self.month_idx[*i] as usize].clone()).collect();
                 keys.sort();
                 keys.dedup();
                 keys
@@ -157,7 +189,9 @@ impl Library {
         }
     }
 
-    pub fn ask(&mut self, text: &str) {
+    /// Ask the library. For an agent only the pictures it may be shown are looked at, so the
+    /// count (and the hits) say nothing of a file or folder it may not be told of.
+    pub fn ask(&mut self, text: &str, by_agent: bool) {
         let asked = ask::parse(text);
         if asked.is_empty() {
             self.question = None;
@@ -167,26 +201,44 @@ impl Library {
             .pics
             .iter()
             .enumerate()
+            .filter(|(_, p)| !by_agent || p.agent_ok)
             .filter_map(|(i, p)| {
                 let name = p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let folder = p.path.parent().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let date = rows::local_date(p.taken, &Local);
-                ask::matches(&asked, &name, &folder, &p.source, date).map(|why| (i, ask::why_text(&why)))
+                ask::matches(&asked, &name, &folder, &p.source, self.dates[i]).map(|why| (i, ask::why_text(&why)))
             })
             .collect();
-        self.question = Some(Question { text: text.trim().to_string(), asked, hits });
+        self.question = Some(Question { text: text.trim().to_string(), by_agent, asked, hits });
     }
 
-    /// One sentence with the count, while a question is shown.
+    /// One sentence with the count, while a question is shown (to the person).
     pub fn answer(&self) -> String {
         self.question.as_ref().map(|q| ask::answer(q.hits.len(), &q.text)).unwrap_or_default()
     }
 
+    /// The answer as `agent` may be told it: only for a question an agent asked itself. The words
+    /// the person typed in the ask field are not for a mind.
+    pub fn answer_for(&self, agent: bool) -> String {
+        match &self.question {
+            Some(q) if !agent || q.by_agent => self.answer(),
+            _ => String::new(),
+        }
+    }
+
+    /// How many pictures `agent` may be told the library has.
+    pub fn count_for(&self, agent: bool) -> usize {
+        if agent {
+            self.pics.iter().filter(|p| p.agent_ok).count()
+        } else {
+            self.pics.len()
+        }
+    }
+
     /// The top of the row holding the first picture of the month `key` ("2026-12"), if the wall has one.
     pub fn scroll_for_month(&self, key: &str) -> Option<f32> {
-        let (year, month) = river::parse_key(key)?;
-        let pics = self.pics_shown();
-        let row = rows::first_row_of_month(&self.rows, &pics, &Local, year, month)?;
+        river::parse_key(key)?;
+        let want = self.month_keys.iter().position(|k| k == key)? as u32;
+        let row = self.rows.iter().position(|r| r.tiles.iter().any(|t| self.month_idx[self.shown[t.index]] == want))?;
         Some(self.top_of(row))
     }
 
@@ -194,17 +246,18 @@ impl Library {
         self.rows.iter().take(row).map(|r| r.height + rows::GAP).sum()
     }
 
-    /// The month of the row at `y` from the top of the wall.
-    pub fn month_at(&self, y: f32) -> String {
+    /// The month of the row at `y` from the top of the wall. Allocates nothing: it is asked up
+    /// to ten times a second while the wall scrolls.
+    pub fn month_at(&self, y: f32) -> &str {
+        let month_of = |r: &Row| r.tiles.first().map_or("", |t| &self.month_keys[self.month_idx[self.shown[t.index]] as usize]);
         let mut top = 0.0;
-        let pics = self.pics_shown();
         for r in &self.rows {
             top += r.height + rows::GAP;
             if top > y {
-                return r.tiles.first().map(|t| month_key(pics[t.index].time)).unwrap_or_default();
+                return month_of(r);
             }
         }
-        self.rows.last().and_then(|r| r.tiles.first()).map(|t| month_key(pics[t.index].time)).unwrap_or_default()
+        self.rows.last().map_or("", month_of)
     }
 }
 

@@ -150,7 +150,7 @@ const SCREENS: &[(&str, i32)] = &[
 /// Screens the shell drew for itself until #253, and where each went. A caller that learnt the
 /// old names is told that, instead of a list without them.
 const BECAME_WINDOWS: &[(&str, &str)] = &[
-    ("images", "Images is an app of its own now: open_app name=image"),
+    ("images", "Photos is an app of its own now: open_app name=image"),
     ("editor", "the Editor is an app of its own now: open_app name=editor, then its own surface, `editor`"),
     ("media", "sound and video play in mpv's own window now: open the file from Files"),
 ];

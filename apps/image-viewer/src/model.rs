@@ -297,6 +297,8 @@ pub enum Command {
     },
     /// The wall's width or the density changed (the last value asked is the one laid out).
     Layout { width: f32, density: i32 },
+    /// The layout, once the last width and density asked have settled (see `Layout`).
+    Relayout,
     /// A tile was pressed, or `select`: the back of that picture.
     Select(u64),
     /// `select` by path.

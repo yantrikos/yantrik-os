@@ -21,6 +21,8 @@ const PREVIEW: JobKey = JobKey { feature: "library-preview", scope: Scope::App }
 /// The river's month in view is set at most this often.
 pub const HERE_EVERY: Duration = Duration::from_millis(100);
 const HERE_LATER: TimerId = TimerId("image-viewer.river-here");
+/// The layout waits for the last width asked (a timer of no delay, replaced by the next ask).
+const LAYOUT_LATER: TimerId = TimerId("image-viewer.layout");
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) -> Result<(), Refused> {
     match command {
@@ -38,12 +40,12 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             }
             match outcome {
                 Ok((pics, capped)) => {
-                    m.library.pics = std::sync::Arc::new(pics);
+                    m.library.set_pics(pics);
                     m.library.capped = capped;
                     m.library.ready = true;
                     // An answer on the wall is asked again of the new list.
                     if let Some(q) = m.library.question.take() {
-                        m.library.ask(&q.text);
+                        m.library.ask(&q.text, q.by_agent);
                     }
                     if m.library.selected.is_some_and(|id| m.library.pic(id).is_none()) {
                         m.library.selected = None;
@@ -68,8 +70,14 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             fx.changed(PART_LIBRARY);
         }
         Command::Layout { width, density } => {
+            // Only the last value asked is laid out: a drag of the window's edge asks for many.
             m.library.width = width;
             m.library.density = density;
+            if m.library.ready {
+                fx.after(LAYOUT_LATER, Duration::ZERO, Command::Relayout);
+            }
+        }
+        Command::Relayout => {
             if m.library.ready {
                 m.library.relayout();
                 fx.changed(PART_ROWS);
@@ -77,11 +85,17 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
         }
         Command::Select(id) => select(m, fx, id)?,
         Command::SelectPath(path) => {
-            let Some(id) = m.library.by_path(&path).map(|p| p.id) else {
-                return Err(Refused::new(
-                    "not_in_library",
-                    if m.library.ready { "that picture is not in the library" } else { "the library is still being read" },
-                ));
+            // An agent is told one thing for "not in the library" and "not shown to an agent":
+            // a refusal must not say whether a path is in the library.
+            let agent = matches!(fx.origin(), Origin::Surface { agent: true });
+            let Some(id) = m.library.by_path(&path).filter(|p| !agent || p.agent_ok).map(|p| p.id) else {
+                return Err(if !m.library.ready {
+                    Refused::new("not_in_library", "the library is still being read")
+                } else if agent {
+                    Refused::new("not_shown", "that picture is not one an agent is shown")
+                } else {
+                    Refused::new("not_in_library", "that picture is not in the library")
+                });
             };
             select(m, fx, id)?;
         }
@@ -99,7 +113,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             crate::update::start_open(m, fx, path, OpenAs::Asked);
         }
         Command::Ask(text) => {
-            m.library.ask(&text);
+            m.library.ask(&text, matches!(fx.origin(), Origin::Surface { agent: true }));
             m.library.relayout();
             m.library.scroll_to = 0.0;
             fx.changed(PART_ROWS);
@@ -131,7 +145,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
                     m.here_set = Some(now);
                     let here = m.library.month_at(y);
                     if here != m.library.river_here {
-                        m.library.river_here = here;
+                        m.library.river_here = here.to_string();
                         fx.changed(PART_HERE);
                     }
                 }
@@ -170,7 +184,7 @@ fn refresh(m: &mut Model, fx: &mut Effects<ImageViewer>) {
         LISTING,
         Concurrency::ReplacePrevious,
         Command::Listed { run, outcome: Err("the library was not read".into()), fresh: false },
-        move |_| Command::Listed { run, outcome: work::load(&places).map(|p| (p, false)), fresh: false },
+        move |cancel| Command::Listed { run, outcome: work::load(&places, cancel).map(|p| (p, false)), fresh: false },
     );
 }
 
@@ -183,7 +197,7 @@ fn list_folders(m: &mut Model, fx: &mut Effects<ImageViewer>) {
         LISTING,
         Concurrency::ReplacePrevious,
         Command::Listed { run, outcome: Err("the folders were not listed".into()), fresh: true },
-        move |_| Command::Listed { run, outcome: work::sync(&places), fresh: true },
+        move |cancel| Command::Listed { run, outcome: work::sync(&places, cancel), fresh: true },
     );
 }
 

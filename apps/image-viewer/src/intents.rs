@@ -1,4 +1,4 @@
-//! What the Mind, the launcher and Files may ask Images by name: the same eight actions, with
+//! What the Mind, the launcher and Files may ask Photos by name: the same eight actions, with
 //! the same names, descriptions, parameters and grades (none is graded: each is the surface's
 //! `standard` floor, and none writes anything that outlives the turn, #48), each the command a
 //! button runs.
@@ -140,10 +140,11 @@ pub fn table(table: &mut Intents<ImageViewer>) {
 /// What the library actions answer: the mode, how many pictures, the answer shown and the one chosen.
 fn library_json(m: &Model) -> serde_json::Value {
     let l = &m.library;
+    let agent = yantrik_app::control::agent_is_calling();
     json!({
         "mode": if l.on { "library" } else { "viewer" },
-        "pictures": l.pics.len(),
-        "answer": l.answer(),
+        "pictures": l.count_for(agent),
+        "answer": l.answer_for(agent),
         "chosen": crate::describe::chosen_name(m),
     })
 }

@@ -168,7 +168,16 @@ fn wire_library(cx: &Cx<ImageViewer>) {
     lib.on_ask(cx.cmd1(|text: SharedString| Command::Ask(text.to_string())));
     lib.on_clear_ask(cx.cmd(|| Command::ClearAsk));
     lib.on_jump(cx.cmd1(|key: SharedString| Command::Jump(key.to_string())));
-    lib.on_scrolled(cx.cmd1(|y: f32| Command::Scrolled(y)));
+    // The wall hears of a scroll at once (a request for a row that has gone is dropped); the
+    // river's month is set at most ten times a second, by the command.
+    let scrolled = cx.cmd1(|y: f32| Command::Scrolled(y));
+    let weak = ui.as_weak();
+    lib.on_scrolled(move |y| {
+        if let Some(ui) = weak.upgrade() {
+            wall::with(&ui, |w| w.scrolled(y));
+        }
+        scrolled(y);
+    });
     lib.on_show_in_folder(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::ShowInFolder)));
     // Y has nothing to say in this slice.
     lib.on_y_accept(|| {});

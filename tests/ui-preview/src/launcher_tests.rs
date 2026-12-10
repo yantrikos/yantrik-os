@@ -64,7 +64,7 @@ fn catalogue() -> Vec<AppGridItem> {
     vec![
         app("files", "Files"), app("notes", "Notes"), app("terminal", "Terminal"),
         app("calendar", "Calendar"), app("email", "Email"), app("music", "Music"),
-        app("image", "Images"), app("weather", "Weather"), app("settings", "Settings"),
+        app("image", "Photos"), app("weather", "Weather"), app("settings", "Settings"),
         app("editor", "Editor"), app("sysmonitor", "System Monitor"), app("downloads", "Downloads"),
         app("browser", "Browser"), app("spreadsheet", "Spreadsheet"), app("presentation", "Slides"),
         app("network", "Network"), app("studio", "Studio"), app("packages", "Software"),

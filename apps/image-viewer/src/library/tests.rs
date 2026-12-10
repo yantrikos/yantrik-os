@@ -1,7 +1,7 @@
 use super::*;
 
 fn pic(id: u64, path: &str, taken: i64, source: &str) -> Picture {
-    Picture { id, path: PathBuf::from(path), mtime_ns: 0, size: 10, width: 300, height: 200, taken, source: source.into() }
+    Picture { id, path: PathBuf::from(path), mtime_ns: 0, size: 10, width: 300, height: 200, taken, source: source.into(), agent_ok: true }
 }
 
 fn at(y: i32, m: u32, d: u32) -> i64 {
@@ -10,7 +10,7 @@ fn at(y: i32, m: u32, d: u32) -> i64 {
 
 fn lib() -> Library {
     let mut l = Library { width: 1000.0, density: 1, ..Library::default() };
-    l.pics = Arc::new(vec![
+    l.set_pics(vec![
         pic(1, "/h/Pictures/trip/Pump-room.jpg", at(2026, 12, 9), "From trip"),
         pic(2, "/h/Pictures/Screenshot 1.png", at(2026, 12, 9), "A screenshot"),
         pic(3, "/h/Pictures/trip/beach.jpg", at(2026, 10, 2), "From trip"),
@@ -34,26 +34,26 @@ fn the_whole_wall_is_every_picture_in_rows() {
 #[test]
 fn an_answer_says_why_and_lights_the_months() {
     let mut l = lib();
-    l.ask("pump");
+    l.ask("pump", false);
     l.relayout();
     assert_eq!(l.shown, [0, 3]);
     assert_eq!(l.whys(), ["its name", "its name"]);
     assert_eq!(l.answer(), "2 pictures match \u{201c}pump\u{201d}");
     assert_eq!(l.lit, ["2026-08", "2026-12"]);
-    l.ask("trip");
+    l.ask("trip", false);
     l.relayout();
     assert_eq!(l.whys(), ["its folder", "its folder"]);
-    l.ask("9 dec");
+    l.ask("9 dec", false);
     l.relayout();
     assert_eq!(l.shown, [0, 1]);
     assert_eq!(l.whys(), ["the day", "the day"]);
-    l.ask("screenshot");
+    l.ask("screenshot", false);
     assert_eq!(l.question.as_ref().unwrap().hits.len(), 1);
-    l.ask("nothing like this");
+    l.ask("nothing like this", false);
     l.relayout();
     assert!(l.rows.is_empty());
     assert_eq!(l.answer(), "No picture matches \u{201c}nothing like this\u{201d}");
-    l.ask("   ");
+    l.ask("   ", false);
     l.relayout();
     assert!(l.question.is_none(), "an empty question brings the whole wall back");
     assert_eq!(l.shown.len(), 4);

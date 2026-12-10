@@ -36,6 +36,7 @@ fn started_with_no_file_it_is_the_wall_of_the_folder() {
     assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_status().to_string()), "3 pictures");
     // The window is laid out for its width by the wall itself, and every picture is on a row.
     app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+    app.advance(std::time::Duration::ZERO);
     assert_eq!(tiles(&app), 3);
     let d = app.describe();
     assert_eq!(d["state"]["mode"], json!("library"));
@@ -58,6 +59,7 @@ fn search_select_open_and_the_way_back() {
     let folder = Folder::new("ask");
     let app = library_over(&folder);
     app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+    app.advance(std::time::Duration::ZERO);
 
     let r = app.act("search", json!({ "text": "a.png" })).unwrap().settle().unwrap();
     assert_eq!(r["answer"], json!("1 picture matches \u{201c}a.png\u{201d}"));
@@ -100,6 +102,7 @@ fn thumbnails_are_asked_for_only_rows_the_list_reads_and_come_from_a_worker() {
     let folder = Folder::new("thumbs");
     let app = library_over(&folder);
     app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+    app.advance(std::time::Duration::ZERO);
     // Reading the rows (as the list does) asks for their thumbnails and returns at once, with the ground.
     let first = app.ui(|ui| {
         let row = ui.global::<PhotoLibrary>().get_rows().row_data(0).unwrap();

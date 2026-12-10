@@ -187,6 +187,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
         command @ (Command::LibraryOn
         | Command::Listed { .. }
         | Command::Layout { .. }
+        | Command::Relayout
         | Command::Select(_)
         | Command::SelectPath(_)
         | Command::Previewed { .. }

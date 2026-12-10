@@ -106,9 +106,16 @@ pub fn day_label(date: NaiveDate, this_year: i32) -> String {
 
 /// Put the day on the first picture (in the order shown) of each local day.
 pub fn mark_days<Tz: TimeZone>(rows: &mut [Row], pics: &[Pic], tz: &Tz, this_year: i32) {
+    let dates: Vec<NaiveDate> = pics.iter().map(|p| local_date(p.time, tz)).collect();
+    mark_days_dated(rows, &dates, this_year);
+}
+
+/// As [`mark_days`], with each picture's local date already known (`dates[i]` is the date of the
+/// picture a tile's `index` names): a relayout then does no time-zone work.
+pub fn mark_days_dated(rows: &mut [Row], dates: &[NaiveDate], this_year: i32) {
     let mut last: Option<NaiveDate> = None;
     for tile in rows.iter_mut().flat_map(|r| r.tiles.iter_mut()) {
-        let date = local_date(pics[tile.index].time, tz);
+        let date = dates[tile.index];
         if last != Some(date) {
             tile.day = day_label(date, this_year);
             last = Some(date);
