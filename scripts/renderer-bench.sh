@@ -9,12 +9,17 @@
 #                10 s (the only measure the software renderer has), plus frames and frame times
 #                where the renderer gives them.
 #
+# TEST MACHINES ONLY. The scratch shell is a second shell in the person's own home: it shares
+# their config, state and the approvals store with the session's shell (not checked what a second
+# instance does to those files), and its window covers the session's shell on screen while it
+# runs. Run it on a spare VM, not on a machine someone is using. No separate home is built.
+#
 # Table: backend, idle_cpu%, rss_MB, cpu_s, frames, median_ms, p95_ms, worst_ms. Empty cells: n/a.
 #
 # Frame times (YANTRIK_FRAME_BENCH=1, frame_bench.rs) cover the CPU side of a frame only: Slint's
 # BeforeRendering..AfterRendering. They leave out the buffer swap and the GPU's own work, so on
 # the GPU tier they read lower than what a person sees and are not a full Skia-vs-FemtoVG
-# comparison. They include startup frames (the counter runs from process start). The software
+# comparison. They cover only the frame window (SIGUSR1 clears start-up and rest). The software
 # renderer has no rendering notifier, so its frame cells are n/a; use cpu_s there.
 #
 # frames is the frame bench's own count= line where there is one, else a best-effort grep of
@@ -26,12 +31,21 @@
 # If the scratch shell exits within 2 s its last log lines are printed.
 #
 # BACKEND CONFIRMATION: a row has numbers only when the shell's own log confirms it runs the
-# backend asked for ("Renderer set explicitly" naming it). A Skia backend in a build without the
+# backend asked for: "Renderer set explicitly" naming it, and for the GPU backends also
+# `frame-bench: graphics_api=` (the API the renderer reports at setup: OpenGL, Vulkan or WGPU).
+# A log with "unrecognized renderer" or "falling back" is never confirmed. A Skia backend in a build without the
 # `skia` feature logs an error and falls back; that row prints `not built`. Anything else the log
 # does not confirm prints `unconfirmed`.
 #
-# IDLE WINDOW: starts after the shell has logged `shell-ready` (fallback: 20 s) plus 10 s more, so
-# it measures rest and not start-up.
+# IDLE WINDOW: starts after the shell has logged "Starting Yantrik OS desktop shell" (main.rs, the
+# line just before the event loop starts and the window is shown; waited for up to 20 s), plus a
+# FIXED 10 s wait, which is a guess at how long first paint and start-up work take, not a
+# measurement. Once #1602 is merged the wait should move to its `shell-ready` line, and the fixed
+# wait can shrink.
+#
+# FRAME WINDOW: only the driven activity. The script sends SIGUSR1 to the shell just before the
+# activity (the frame bench clears its samples) and SIGTERM after it (prints, exits), so start-up
+# and rest never reach the table. `frames` is that window's sample count.
 #
 # LOCK SCREEN: a new shell starts locked ("Starting locked") unless the machine is a live image,
 # declared open at boot, or the account has no password. A locked shell has no desktop for the
@@ -92,25 +106,35 @@ start() {
     tail -n 15 "$log" | sed 's/^/    /' >&2
     PID=""; return 1
   fi
-  # Wait for shell-ready (up to 20 s from start), then 10 s more: start-up is not rest.
-  local i
-  for i in $(seq 1 18); do grep -q 'shell-ready' "$log" && break; sleep 1; done
-  sleep 10
+  # Wait for the shell's own start line (up to 20 s), then a fixed wait: start-up is not rest.
+  for _ in $(seq 1 18); do grep -q 'Starting Yantrik OS desktop shell' "$log" && break; sleep 1; done
+  sleep 10   # fixed wait: a guess, see IDLE WINDOW above
 }
 # confirmed LOG BACKEND: prints ok | not-built | unconfirmed
 confirmed() {
-  if grep -q 'without the `skia`' "$1"; then echo not-built
-  elif sed 's/\x1b\[[0-9;]*m//g' "$1" | grep -q "Renderer set explicitly.*backend=$2\( \|$\)"; then echo ok
-  else echo unconfirmed; fi
+  local clean; clean=$(sed 's/\x1b\[[0-9;]*m//g' "$1")
+  if echo "$clean" | grep -q 'without the `skia`'; then echo not-built; return; fi
+  echo "$clean" | grep -qiE 'unrecognized renderer|falling back' && { echo unconfirmed; return; }
+  echo "$clean" | grep -q "Renderer set explicitly.*backend=$2\( \|$\)" || { echo unconfirmed; return; }
+  case "$2" in
+    *software) echo ok ;;   # no rendering notifier on CPU renderers: the name is all there is
+    *) echo "$clean" | grep -qE 'frame-bench: graphics_api=(NativeOpenGL|WGPU|Vulkan)' && echo ok || echo unconfirmed ;;
+  esac
 }
 LOCKED=0
-stop() { kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; PID=""; }
+stop() {
+  kill -TERM "$PID" 2>/dev/null
+  local n=0
+  while kill -0 "$PID" 2>/dev/null && [ $n -lt 10 ]; do sleep 0.5; n=$((n+1)); done
+  kill -0 "$PID" 2>/dev/null && { echo "  shell did not exit within 5 s; killing it" >&2; kill -KILL "$PID" 2>/dev/null; }
+  wait "$PID" 2>/dev/null; PID=""
+}
 
 printf '%-22s %9s %7s %7s %7s %9s %9s %9s\n' backend idle_cpu% rss_MB cpu_s frames median_ms p95_ms worst_ms
 for b in "${BACKENDS[@]}"; do
   log=$(mktemp)
   # ---- idle pass: nothing driving it, no SLINT_DEBUG_PERFORMANCE ----
-  if ! start "$b" "$log"; then
+  if ! start "$b" "$log" YANTRIK_FRAME_BENCH=1; then
     printf '%-22s FAILED (see above)\n' "$b"; rm -f "$log"; continue
   fi
   case "$(confirmed "$log" "$b")" in
@@ -129,6 +153,7 @@ for b in "${BACKENDS[@]}"; do
     printf '%-22s %9s %7s %7s %7s %9s %9s %9s\n' "$b" "$idle" "$rss" n/a n/a n/a n/a n/a; rm -f "$log"; continue
   fi
   lock=""; grep -q 'Starting locked' "$log" && { lock="*"; LOCKED=1; }
+  kill -USR1 "$PID"   # open the measurement window: the frame bench clears its samples
   activity & ACT=$!
   c0=$(ticks); sleep 10; c1=$(ticks)
   kill "$ACT" 2>/dev/null; wait "$ACT" 2>/dev/null; ACT=""

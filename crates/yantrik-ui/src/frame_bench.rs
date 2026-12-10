@@ -7,6 +7,10 @@
 //!
 //! `frame-bench: count=N median_ms=M p95_ms=P worst_ms=W`
 //!
+//! SIGUSR1 clears the samples, so the script can open a measurement window (the activity) and
+//! keep start-up and rest out of the numbers; SIGTERM / SIGINT print and exit. At setup it also
+//! logs `frame-bench: graphics_api=...`, the API the renderer is really drawing with.
+//!
 //! WHAT IT COVERS: the CPU side of a frame, Slint's BeforeRendering..AfterRendering. It leaves
 //! out the buffer swap and the GPU's own work, so on the GPU tier it reads lower than what a
 //! person sees, and Skia vs FemtoVG is not compared on the work the GPU does.
@@ -25,9 +29,15 @@ pub fn install(ui: &yantrik_ui_slint::App) {
         return;
     }
     let samples: Arc<Mutex<Vec<Duration>>> = Arc::default();
+    let clear = samples.clone();
     let start: Arc<Mutex<Option<Instant>>> = Arc::default();
     let (s, st) = (samples.clone(), start.clone());
-    let res = ui.window().set_rendering_notifier(move |state, _api| match state {
+    let res = ui.window().set_rendering_notifier(move |state, api| match state {
+        // The graphics API the renderer is really drawing with, for the bench script to check
+        // against the backend it asked for (Slint exposes no renderer name).
+        slint::RenderingState::RenderingSetup => {
+            eprintln!("frame-bench: graphics_api={:?}", api)
+        }
         slint::RenderingState::BeforeRendering => *st.lock().unwrap() = Some(Instant::now()),
         slint::RenderingState::AfterRendering => {
             if let Some(t) = st.lock().unwrap().take() {
@@ -40,11 +50,15 @@ pub fn install(ui: &yantrik_ui_slint::App) {
         eprintln!("frame-bench: unavailable on this renderer ({e:?})");
     }
     std::thread::spawn(move || {
-        use signal_hook::consts::{SIGINT, SIGTERM};
-        let Ok(mut sigs) = signal_hook::iterator::Signals::new([SIGINT, SIGTERM]) else {
+        use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1};
+        let Ok(mut sigs) = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGUSR1]) else {
             return;
         };
-        if sigs.forever().next().is_some() {
+        for sig in sigs.forever() {
+            if sig == SIGUSR1 {
+                clear.lock().unwrap().clear();
+                continue;
+            }
             let v = samples.lock().unwrap().clone();
             match summarize(&v) {
                 None => eprintln!("frame-bench: count=0"),
