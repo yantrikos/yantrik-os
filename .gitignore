@@ -39,6 +39,11 @@ scripts/*
 !scripts/render-scene-wallpapers.py
 !scripts/render-wallpaper-previews.py
 !scripts/render-window-buttons.py
+!scripts/perf-scoreboard.sh
+!scripts/perf_scoreboard.py
+!scripts/perf-budgets.conf
+!scripts/perf-scoreboard-test/
+!scripts/perf-scoreboard-test/**
 
 # Python
 __pycache__/

@@ -504,6 +504,11 @@ fn main() {
     // A logout ends this loop by taking the compositor away, which winit returns as an error. That
     // is an ending, not a crash: the helper logs it and returns, so the shutdown below runs on
     // every ending. Unwrapped, every logout filed a crash record and orphaned agents' commands (#196).
+    // `shell-ready`: one stable line, read by scripts/perf-scoreboard.sh for the boot measure (#1600).
+    // It means the first pass of the event loop after the window is shown. It is NOT a presented
+    // frame: the software renderer has no frame callback to hang one on. A zero-delay timer runs
+    // on that first pass.
+    slint::Timer::single_shot(std::time::Duration::ZERO, || tracing::info!("shell-ready"));
     yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
 
     // Clean shutdown

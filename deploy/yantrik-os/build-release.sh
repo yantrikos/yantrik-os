@@ -393,6 +393,9 @@ bash "$SCRIPT_DIR/bundle-root-helpers.sh" "$ROOT" || fail "the root helpers did 
 # into /etc/systemd/system by `yantrik-update`; enabled by `yantrik-update migrate-minds`.
 mkdir -p "$ROOT/share/systemd"
 cp "$PROJECT_ROOT/config/systemd/"*.service "$ROOT/share/systemd/"
+# The sleep guard's unit (#1609): its script is a root helper (root-helpers.list); the unit goes
+# the same way as the minds', and `yantrik-update` enables it (it is wanted by sleep.target).
+cp "$SCRIPT_DIR/yantrik-sleep-guard.service" "$ROOT/share/systemd/"
 # The root of the Minds' workshops (#1124): root's, made at every boot, installed by `yantrik-update`.
 mkdir -p "$ROOT/share/tmpfiles.d"
 cp "$PROJECT_ROOT/config/tmpfiles.d/yantrik-workshops.conf" "$ROOT/share/tmpfiles.d/"
