@@ -246,6 +246,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 ui.set_bar_disk_text(format!("{} / {}", format_bytes(used), format_bytes(snap.disk_total_bytes)).into());
             }
 
+            // The Bridge's gauges: the same snapshot, set only when a shown text changes (no-op on Lake).
+            super::bridge::paint_machine(&ui, &snap);
+
             // Auto-lock when the person has left the seat (0 = never). Idle is the compositor's
             // count of keyboard and mouse (#412), so an agent working does not hold it off.
             // From any screen but boot, first run and the lock itself: it was the desktop only,

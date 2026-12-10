@@ -256,6 +256,10 @@ pub(super) fn repaint_desk(ui: &App) {
             .collect()
     })
     .unwrap_or_default();
+    // The Bridge's horizon reads the same events: all of today's, nothing hidden (a no-op on Lake).
+    if let Some(events) = DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        super::bridge::paint_events(ui, events, Local::now().naive_local(), &prepared);
+    }
     let rows = match DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(events) => desk_rows(events, Local::now().naive_local(), &subject_event, &subject_thing, &prepared),
         None => Vec::new(),
