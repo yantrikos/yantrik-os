@@ -134,7 +134,7 @@ fn made_text(f: &Facts) -> String {
     let (verb, noun) = match (f.app.as_str(), f.action.as_str()) {
         ("calendar", "add_event") => ("Added", "the event"),
         ("notes", "new_note") => ("Wrote", "the note"),
-        ("email", "compose") => ("Drafted", "the draft"),
+        ("email", "compose") => ("Drafted", "the mail"),
         _ => ("Made", "this"),
     };
     match &f.label {
@@ -149,16 +149,29 @@ fn newest_first(mut v: Vec<Facts>) -> Vec<Facts> {
 }
 
 /// The lines for what left today, newest first: the same receipts `left_today` counts.
-pub(crate) fn left_lines(all: &[Facts], clock: &dyn Fn(u64) -> String) -> Vec<(String, String, String)> {
+pub(crate) fn left_lines(all: &[Facts], clock: &dyn Fn(u64) -> String) -> Vec<Line> {
     let sent = all.iter().filter(|f| f.state == State::Sent || (f.state == State::TakenBack && receipts::is_send(&f.app, &f.action))).cloned().collect();
-    newest_first(sent).iter().map(|f| (clock(f.unix), left_text(f), String::new())).collect()
+    newest_first(sent).iter().map(|f| (clock(f.unix), left_text(f), String::new(), String::new())).collect()
+}
+
+/// The app as a word, for a receipt row's second line.
+fn app_word(app: &str) -> String {
+    match app {
+        "notes" => "Notes".to_string(),
+        "calendar" => "Calendar".to_string(),
+        "email" => "Mail".to_string(),
+        other => {
+            let mut c = other.chars();
+            c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+        }
+    }
 }
 
 /// The lines for what Y made today, newest first: `(when, text, undo)`, `undo` the receipt's id
 /// when it can be taken back and empty when it cannot.
-pub(crate) fn made_lines(all: &[Facts], clock: &dyn Fn(u64) -> String) -> Vec<(String, String, String)> {
+pub(crate) fn made_lines(all: &[Facts], clock: &dyn Fn(u64) -> String) -> Vec<Line> {
     let made = all.iter().filter(|f| f.state == State::Done).cloned().collect();
-    newest_first(made).iter().map(|f| (clock(f.unix), made_text(f), if f.can_take_back { f.id.clone() } else { String::new() })).collect()
+    newest_first(made).iter().map(|f| (clock(f.unix), made_text(f), if f.can_take_back { f.id.clone() } else { String::new() }, app_word(&f.app))).collect()
 }
 
 fn local_clock(unix: u64) -> String {
@@ -167,7 +180,8 @@ fn local_clock(unix: u64) -> String {
 
 // ── The UI side ────────────────────────────────────────────────────────────────────────────────
 
-type Line = (String, String, String);
+/// One line of a panel: `(when, text, undo, app)`.
+pub(crate) type Line = (String, String, String, String);
 
 #[derive(Default)]
 struct Drawn {
@@ -207,7 +221,7 @@ pub(crate) fn take_back_words(outcome: &Result<String, String>) -> (String, Stri
 
 fn lines_model(lines: &[Line]) -> ModelRc<BridgeLine> {
     ModelRc::new(VecModel::from(
-        lines.iter().map(|(w, t, u)| BridgeLine { when: w.as_str().into(), text: t.as_str().into(), undo: u.as_str().into() }).collect::<Vec<_>>(),
+        lines.iter().map(|(w, t, u, a)| BridgeLine { when: w.as_str().into(), text: t.as_str().into(), undo: u.as_str().into(), app: a.as_str().into() }).collect::<Vec<_>>(),
     ))
 }
 
@@ -474,6 +488,7 @@ mod tests {
         assert_eq!(got.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["14:02", "11:00", "09:00"]);
         assert_eq!(got[0].1, "Added the event \u{201c}Plan\u{201d}");
         assert_eq!(got[1].2, "", "no take-back, no undo");
+        assert_eq!(got.iter().map(|l| l.3.as_str()).collect::<Vec<_>>(), ["Calendar", "Mail", "Notes"], "the app as a word");
     }
 
     #[test]
