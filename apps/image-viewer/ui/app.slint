@@ -7,8 +7,10 @@ export { WindowChrome, Reveal } from "@yantrik-kit/app_window.slint";
 import { AgentContextItem } from "@yantrik-kit/agent_rail.slint";
 import { AppIdentity } from "@yantrik-kit/app_color.slint";
 import { ImageViewer } from "image_viewer.slint";
+import { PhotoWall, PhotoLibrary, PhotoTile, PhotoRow, RiverBar, PhotoFact, PhotoBack } from "photo_wall.slint";
 
 export { AgentContextItem, ThemeMode, AccentPreset }
+export { PhotoLibrary, PhotoTile, PhotoRow, RiverBar, PhotoFact, PhotoBack }
 
 export component ImageViewerApp inherits AppWindow {
     // The screen's own header is this window's title bar (#256).
@@ -100,7 +102,19 @@ export component ImageViewerApp inherits AppWindow {
     changed viewer-slideshow-active => { root.view-changed(); }
     changed viewer-slideshow-paused => { root.view-changed(); }
 
+    // ── The library ──
+    //
+    // Opened with no picture, the app is the wall of all of them (photo_wall.slint); opened with
+    // one, or once one is opened from the wall, it is the viewer below. Rust says which.
+    in property <bool> library: false;
+    if root.library : PhotoWall {
+        window-bar: true;
+        max-width: 100000px;
+        max-height: 100000px;
+    }
+
     viewer := ImageViewer {
+        visible: !root.library;
         window-bar: true;
         // Fills the window (no explicit size: Slint forbids width/height next to max-*).
         // The screen's own layouts may report a bounded maximum (a stretch layout of fixed rows);
