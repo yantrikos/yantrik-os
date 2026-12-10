@@ -4,7 +4,7 @@
 //
 // Efficiency: nothing here moves by itself. Every position is a function of `now-minute` and the
 // lists, so the desk is drawn again once a minute and when a fact changes, never by a timer.
-import { Theme } from "theme.slint";
+import { Theme, TextScale } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { YKeycap } from "y_keycap.slint";
 import { MindPanelState, StateDot } from "mind_panel.slint";
@@ -384,21 +384,36 @@ export component DeskBridge inherits Rectangle {
     // and the first line of what left this machine. The room past that goes, in this order, to
     // the agents at work, to more of what left, and last to the mind's two standing lines.
     property <length> machine-height: 52px + 30px * root.k * BridgeState.machine.length;
-    property <length> minds-least: 56px + 56px * root.k;
-    property <length> left-least: BridgeState.left.length == 0 ? 84px : 52px + 40px * root.k;
+    // Words grow with the person's text size (TextScale) as well as with a wide screen, so the
+    // estimates do too: the mind's name and a model line that wraps to two (53 px of words and
+    // their gaps at the plain size), and 40 px for the two standing lines.
+    property <float> words: root.k * TextScale.factor;
+    property <length> minds-least: 60px + 53px * root.words;
+    // With no room even for one line of what left, that station keeps its heading and its count.
+    property <length> left-head: 52px;
+    property <length> left-least: BridgeState.left.length == 0 ? 84px : root.left-head;
     property <length> left-spare: root.left-room - root.machine-height - 32px - root.minds-least - root.left-least;
-    property <int> agent-rows: max(0, min(min(MindPanelState.agents.length, 3), floor(root.left-spare / (34px * root.k))));
-    property <length> left-spare-2: root.left-spare - root.agent-rows * 34px * root.k;
-    property <int> left-rows: max(1, min(4, 1 + floor(root.left-spare-2 / (40px * root.k))));
-    property <length> left-spare-3: root.left-spare-2 - max(0, min(BridgeState.left.length, root.left-rows) - 1) * 40px * root.k;
-    property <bool> minds-standing: root.left-spare-3 >= 40px * root.k;
+    property <length> left-row: 40px * root.k;
+    property <length> agent-row: 34px * root.k + 5px;
+    // One line of what left comes first; then the agents at work; then more of what left; then
+    // the mind's standing lines.
+    property <int> left-first: BridgeState.left.length > 0 && root.left-spare >= root.left-row ? 1 : 0;
+    property <length> left-spare-1: root.left-spare - root.left-first * root.left-row;
+    property <int> agent-rows: max(0, min(min(MindPanelState.agents-at-work.length, 3), floor(root.left-spare-1 / root.agent-row)));
+    property <length> left-spare-2: root.left-spare-1 - root.agent-rows * root.agent-row;
+    property <int> left-rows: root.left-first == 0 ? 0 : max(1, min(4, 1 + floor(root.left-spare-2 / root.left-row)));
+    property <length> left-spare-3: root.left-spare-2 - max(0, min(BridgeState.left.length, root.left-rows) - 1) * root.left-row;
+    property <bool> minds-standing: root.left-spare-3 >= 40px * root.words;
     property <string> ask-words: "Ask " + (root.mind-name == "" ? "Yantrik" : root.mind-name) + "…";
 
     // The sentence: the same component the Lake desk uses, standing in the middle of the sky.
     OneTrueLine {
         x: max(root.side + 40px, (root.width - 640px) / 2);
         y: root.top-inset + 28px;
-        width: max(120px, min(640px, root.width - self.x - root.made-width - root.right-inset - 48px));
+        width: max(0px, min(640px, root.width - self.x - root.made-width - root.right-inset - 48px));
+        // Under 120 px there is no sentence to read: a pinned Minds panel on a 1024 px screen leaves
+        // that little, and a sentence forced wider ran under the right column.
+        visible: self.width >= 120px;
         clock: root.clock;
         date: root.date;
         scrim: false;
@@ -506,19 +521,23 @@ export component DeskBridge inherits Rectangle {
                         text: MindPanelState.now.memory;
                         color: BridgeTokens.ink-dim; font-size: root.fs-row; overflow: elide;
                     }
-                    for a[i] in MindPanelState.agents : Rectangle {
-                        visible: i < root.agent-rows;
-                        height: i < root.agent-rows ? 34px * root.k : 0px;
-                        Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: BridgeTokens.line.with-alpha(0.12); visible: i == 0; }
-                        StateDot { x: 0; y: 11px * root.k; state: a.state; }
-                        Text { x: 16px; y: 5px * root.k; width: parent.width - 16px; text: a.mind + "  " + a.title; color: BridgeTokens.ink; font-size: root.fs-row; overflow: elide; }
-                        Text {
-                            x: 16px; y: 20px * root.k; width: parent.width - 16px;
-                            // The state alone: how long ("12s") is the Minds panel's to say. Drawn
-                            // here it changed every second, and the bare desk repainted with it.
-                            text: a.label;
-                            color: a.state == "waiting_for_you" ? Theme.amber : BridgeTokens.ink-dim;
-                            font-size: root.fs-fine; overflow: elide;
+                    // In a layout of their own with no spacing: a row the budget leaves out is
+                    // 0 px tall and costs nothing (in the layout above it still cost a gap).
+                    VerticalLayout {
+                        spacing: 0px;
+                        for a[i] in MindPanelState.agents-at-work : Rectangle {
+                            visible: i < root.agent-rows;
+                            height: i < root.agent-rows ? root.agent-row - 5px : 0px;
+                            Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: BridgeTokens.line.with-alpha(0.12); visible: i == 0; }
+                            StateDot { x: 0; y: 11px * root.k; state: a.state; }
+                            Text { x: 16px; y: 5px * root.k; width: parent.width - 16px; text: a.mind + "  " + a.title; color: BridgeTokens.ink; font-size: root.fs-row; overflow: elide; }
+                            // The state alone: how long ("12s") is the Minds panel's to say.
+                            Text {
+                                x: 16px; y: 20px * root.k; width: parent.width - 16px;
+                                text: a.label;
+                                color: a.state == "waiting_for_you" ? Theme.amber : BridgeTokens.ink-dim;
+                                font-size: root.fs-fine; overflow: elide;
+                            }
                         }
                     }
                 }
@@ -532,7 +551,7 @@ export component DeskBridge inherits Rectangle {
             }
 
             BridgePanel {
-                height: BridgeState.left.length == 0 ? 84px : 52px + 40px * root.k * min(root.left-rows, BridgeState.left.length);
+                height: BridgeState.left.length == 0 ? 84px : root.left-head + root.left-row * min(root.left-rows, BridgeState.left.length);
                 title: "LEFT THIS MACHINE";
                 title-size: root.fs-stamp;
                 count: BridgeState.left.length == 0 ? "" : "" + BridgeState.left.length;

@@ -997,8 +997,12 @@ mod consent_buttons_are_pointer_only {
             "the Bridge reads the cards and their count, and opens the centre: nothing else of the inbox");
         // The same for the minds: what it is now, the agents at work, and the one open. A setter or a
         // callback of the panel's (`set-shown`, `set-expanded`, one added later) is not on the desk.
-        assert_eq!(src.matches("MindPanelState.").count(), src.matches("MindPanelState.now.").count() + src.matches("MindPanelState.agents").count() + 2,
+        assert_eq!(src.matches("MindPanelState.").count(), src.matches("MindPanelState.now.").count() + src.matches("MindPanelState.agents-at-work").count() + 2,
             "the Bridge reads the mind and its agents, and opens the panel: nothing else of it");
+        // The list with `since` in it is a new model every second for an agent's first minute: the
+        // desk binds to the one without (review of #1622, round 2).
+        assert!(!src.contains("MindPanelState.agents ") && !src.contains("MindPanelState.agents.") && !src.contains("MindPanelState.agents:"),
+            "the Bridge reads `agents-at-work`, never the list that ticks");
     }
 
     /// A change a mind proposes is a consent too (review item 9): Apply answers a click only.
