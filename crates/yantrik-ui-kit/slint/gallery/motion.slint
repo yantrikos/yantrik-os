@@ -47,7 +47,11 @@ export component MotionGallery inherits Window {
     property <bool> notice-on: false;
     property <bool> reveal-on: false;
     property <bool> tip-hover: false;
-    property <[ToastData]> toasts: [];
+    // Each press adds a NEW row, so the arrival of a toast that is not the first is seen too.
+    property <int> toast-count: 0;
+    property <[ToastData]> toasts: root.toast-count >= 3 ? [root.toast-1, root.toast-1, root.toast-1]
+        : root.toast-count == 2 ? [root.toast-1, root.toast-1] : root.toast-count == 1 ? [root.toast-1] : [];
+    property <ToastData> toast-1: { id: "t", app-name: "Gallery", summary: "A toast arrives", body: "", urgency: 1, icon-char: "G", actions: [], has-thumbnail: false };
     property <[YTabItem]> tab-items: [
         { id: "a", label: "Inbox", icon: "", icon-path: "", badge-count: 3 },
         { id: "b", label: "Sent", icon: "", icon-path: "", badge-count: 0 },
@@ -86,7 +90,9 @@ export component MotionGallery inherits Window {
 
         HorizontalLayout {
             spacing: Theme.sp-3;
-            YButton { label: "Button (press me)"; clicked => {} }
+            YButton { label: "Button (press me)"; width: 150px; clicked => {} }
+            // A large button: its label and icon drop 1px while pressed (the nudge), easy to see on this one.
+            YButton { label: "Large button, press and hold"; width: 320px; height: 96px; clicked => {} }
             YSwitch { label: "Switch"; on: root.sw; toggled => { root.sw = !root.sw; } }
             YSegmented { label: "Segmented"; items: ["Day", "Week", "Month"]; selected: root.seg; chosen(i) => { root.seg = i; } }
             YToggleTile { title: "Tile"; on: root.tile; toggled => { root.tile = !root.tile; } }
@@ -110,20 +116,19 @@ export component MotionGallery inherits Window {
                 HorizontalLayout {
                     spacing: Theme.sp-2;
                     alignment: start;
-                    YButton { label: "Popover"; clicked => { root.pop-open = !root.pop-open; } }
-                    YButton { label: "Context menu"; clicked => { root.menu-open = !root.menu-open; } }
-                    YButton { label: "OSD"; clicked => { osd.show(Icons.volume, true, root.level, root.level + "%", false); } }
-                    YButton { label: "Dialog"; clicked => { root.dialog-open = true; } }
-                    YButton { label: "Toast"; clicked => {
-                        root.toasts = [{ id: "t", app-name: "Gallery", summary: "A toast arrives", body: "", urgency: 1, icon-char: "G", actions: [], has-thumbnail: false }];
-                    } }
-                    YButton { label: "Notice"; clicked => { root.notice-on = !root.notice-on; } }
-                    YButton { label: "Reveal bar"; clicked => { root.reveal-on = !root.reveal-on; Reveal.on = root.reveal-on; } }
+                    YButton { label: "Popover"; width: 150px; clicked => { root.pop-open = !root.pop-open; } }
+                    YButton { label: "Context menu"; width: 150px; clicked => { root.menu-open = !root.menu-open; } }
+                    YButton { label: "OSD"; width: 150px; clicked => { osd.show(Icons.volume, true, root.level, root.level + "%", false); } }
+                    YButton { label: "Dialog"; width: 150px; clicked => { root.dialog-open = true; } }
+                    YButton { label: "Toast (again)"; width: 150px; clicked => { root.toast-count = min(3, root.toast-count + 1); } }
+                    YButton { label: "Clear toasts"; width: 150px; clicked => { root.toast-count = 0; } }
+                    YButton { label: "Notice"; width: 150px; clicked => { root.notice-on = !root.notice-on; } }
+                    YButton { label: "Reveal bar"; width: 150px; clicked => { root.reveal-on = !root.reveal-on; Reveal.on = root.reveal-on; } }
                 }
                 HorizontalLayout {
                     spacing: Theme.sp-3;
                     alignment: start;
-                    tip-target := YButton { label: "Hover for the tooltip"; }
+                    tip-target := YButton { label: "Hover for the tooltip"; width: 190px; }
                     YTooltip { text: "A tooltip"; hovered: tip-target.pointer-over; y: 0; }
                     // An idle indicator: nothing ticks while it is not hovered, pressed or open.
                     YIndicator { icon: Icons.volume; tooltip: "Idle indicator"; }
@@ -134,7 +139,7 @@ export component MotionGallery inherits Window {
     }
 
     if root.reveal-on : YRevealBar { y: 0; width: root.width; z: 4; }
-    ToastBanner { toasts: root.toasts; toast-dismissed(id) => { root.toasts = []; } z: 6; }
+    ToastBanner { toasts: root.toasts; toast-dismissed(id) => { root.toast-count = 0; } z: 6; }
     YContextMenu { open: root.menu-open; actions: root.menu-actions; menu-x: 520px; menu-y: 240px; close-menu => { root.menu-open = false; } z: 7; }
     YPopover {
         open: root.pop-open;

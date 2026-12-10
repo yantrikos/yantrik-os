@@ -473,3 +473,33 @@ fn the_motion_gallery_is_imported_by_nothing() {
         assert!(!imports, "{} imports the gallery", f.display());
     }
 }
+
+/// The gallery is the page a person is asked to judge, so it must compile: through the same
+/// compiler front end `slint-viewer` uses (`slint-interpreter`, no window), with the include
+/// paths its header gives. Chosen over a `slint-build` script because a test fails in
+/// `cargo test -p yantrik-ui-kit` and costs nothing in any binary's build.
+#[test]
+fn the_motion_gallery_compiles() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let root = repo();
+    let mut compiler = slint_interpreter::Compiler::default();
+    compiler.set_include_paths(vec![
+        root.join("crates/yantrik-design-tokens/slint"),
+        root.join("crates/yantrik-ui-kit/slint"),
+    ]);
+    let mut fut = Box::pin(compiler.build_from_path(root.join("crates/yantrik-ui-kit/slint/gallery/motion.slint")));
+    let mut cx = Context::from_waker(Waker::noop());
+    let result = loop {
+        if let Poll::Ready(r) = fut.as_mut().poll(&mut cx) {
+            break r;
+        }
+    };
+    let errors: Vec<String> = result
+        .diagnostics()
+        .filter(|d| d.level() == slint_interpreter::DiagnosticLevel::Error)
+        .map(|d| d.to_string())
+        .collect();
+    assert!(errors.is_empty(), "the gallery does not compile:\n  {}", errors.join("\n  "));
+    assert!(result.component("MotionGallery").is_some(), "it exports MotionGallery");
+}

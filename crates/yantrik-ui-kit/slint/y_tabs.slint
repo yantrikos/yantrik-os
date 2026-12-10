@@ -51,7 +51,8 @@ export component YTabs inherits Rectangle {
             property <bool> is-active: tab.id == root.active-id;
             property <bool> hovered: tab-ta.has-hover;
 
-            width: max(56px, tab-layout.preferred-width + Theme.sp-5);
+            // The active label is heavier and wider; every tab keeps the width it has when active.
+            width: max(56px, tab-layout.preferred-width + Theme.sp-5 + max(0px, tab-bold.preferred-width - tab-label.preferred-width));
             height: 100%;
 
             function follow() {
@@ -64,6 +65,13 @@ export component YTabs inherits Rectangle {
             changed is-active => { self.follow(); }
             changed x => { self.follow(); }
             changed width => { self.follow(); }
+
+            tab-bold := Text {
+                visible: false;
+                text: tab.label;
+                font-size: Theme.font-label;
+                font-weight: 500;
+            }
 
             tab-ta := TouchArea {
                 mouse-cursor: pointer;
@@ -87,7 +95,7 @@ export component YTabs inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                Text {
+                tab-label := Text {
                     text: tab.label;
                     color: is-active ? Theme.text-primary
                          : hovered ? Theme.text-secondary

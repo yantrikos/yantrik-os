@@ -55,7 +55,8 @@ export component YSegmented inherits Rectangle {
 
         for item[i] in root.items : seg := Rectangle {
             property <bool> in-force: i == root.selected;
-            min-width: 30px;
+            // As wide as its bold label whatever its state, so choosing never changes the layout.
+            width: max(30px, seg-bold.preferred-width + 2 * Theme.sp-2);
             horizontal-stretch: 0;
             border-radius: Theme.r-sm;
             background: !seg.in-force && seg-ta.has-hover ? Theme.hover-fill : transparent;
@@ -67,6 +68,13 @@ export component YSegmented inherits Rectangle {
             changed in-force => { seg.follow(); }
             changed x => { seg.follow(); }
             changed width => { seg.follow(); }
+
+            seg-bold := Text {
+                visible: false;
+                text: item;
+                font-size: Theme.fs-caption;
+                font-weight: 600;
+            }
 
             seg-keys := FocusScope {
                 accessible-role: button;
