@@ -48,6 +48,9 @@ export component OneTrueLine inherits Rectangle {
     // Height of what the desk puts straight under this block (the next rows): the one scrim covers
     // it too, so those rows read as well as the sentence does. 0 when there are none.
     in property <length> below: 0px;
+    // The dark fade behind the words, for a photograph. A desk with a dark sky of its own (the
+    // Bridge) turns it off: over that sky it only dims what stands behind the sentence.
+    in property <bool> scrim: true;
 
     // Where the home puts its first row: it reads this, so the ask field starts under the block.
     out property <length> block-height: buttons.y + 40px;
@@ -63,7 +66,7 @@ export component OneTrueLine inherits Rectangle {
     // The scrim: about 55% of the wallpaper's darkest tone behind the words, fading to nothing in
     // every direction. A round fade centred on the block, clear well before the square's sides, so
     // no edge of it is ever drawn (a rectangle's linear fade left a hard bottom and right edge).
-    Rectangle {
+    if root.scrim : Rectangle {
         width: 1400px;
         height: 1400px;
         x: root.sentence-x + 220px - self.width / 2;

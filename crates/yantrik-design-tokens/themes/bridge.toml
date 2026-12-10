@@ -1,0 +1,27 @@
+# Bridge: the desk as a ship's bridge (design/motion-and-light-2026-12-10.md, "Scenes"). The same
+# facts as Lake, drawn on a horizon that is today: midnight to midnight along the planet's edge,
+# the light where the time is, what is coming standing at its hour. Darker grounds than Lake, the
+# same soft blue for the system, gold for Y, amber for "needs you".
+id = "bridge"
+name = "Bridge"
+description = "A ship's bridge: your day along the horizon, the machine and Y's work at the sides."
+dark = true
+accent = "cyan"
+# The photograph the lock screen and the other screens show. The Bridge's own desk draws its sky
+# itself (components/desk_bridge.slint) and shows no photograph.
+wallpaper = "nightfall"
+overrides = true
+# Which desk draws the facts: "lake" (the default when the key is absent) or "bridge".
+desk = "bridge"
+
+[palette]
+bg_deep = "#05080e"
+bg_surface = "#0a111c"
+bg_card = "#101a29"
+bg_elevated = "#172335"
+amber = "#d4a574"   # needs-you: the same on every theme (colour system)
+cyan = "#38d8cd"    # the minds' teal: the same on every theme (colour system)
+text_primary = "#e9f1ff"
+text_secondary = "#a9bad3"
+text_dim = "#8496b1"
+accent = "#7cb8ff"

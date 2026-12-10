@@ -1,0 +1,385 @@
+// The Bridge desk (design/motion-and-light-2026-12-10.md, "Scenes"): the same facts the Lake desk
+// shows, drawn as a ship's bridge. The horizon is today, midnight to midnight; the light on it is
+// the time; what is coming stands on it. Left: this machine and what left it. Right: what Y made.
+//
+// Efficiency: nothing here moves by itself. Every position is a function of `now-minute` and the
+// lists, so the desk is drawn again once a minute and when a fact changes, never by a timer.
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { YKeycap } from "y_keycap.slint";
+import { OneTrueLine } from "one_true_line.slint";
+
+export struct BridgeEvent {
+    title: string,
+    // "09:30".
+    when: string,
+    // Minutes after midnight, today.
+    minute: int,
+    // Y has prepared something for it: the post is gold.
+    prepared: bool,
+}
+
+export struct BridgeLine {
+    // "14:02".
+    when: string,
+    text: string,
+    // An id for Take back; empty when the thing cannot be taken back.
+    undo: string,
+}
+
+export struct BridgeGauge {
+    label: string,
+    // "38%" or "1.2 MB/s".
+    value: string,
+    // 0..1; below 0 draws no bar.
+    level: float,
+}
+
+export global BridgeState {
+    in property <int> now-minute: 0;
+    in property <[BridgeEvent]> events: [];
+    // "Tomorrow 11:00 Haircut": what is past the right end of today's horizon. Empty: nothing.
+    in property <string> beyond: "";
+    in property <[BridgeGauge]> machine: [];
+    in property <[BridgeLine]> left: [];
+    in property <[BridgeLine]> made: [];
+    callback take-back(string);
+    callback open-receipts();
+    callback open-left();
+}
+
+// The Bridge's own inks. Gold is Y, the accent is the system, amber is "needs you": the roles the
+// rest of the shell gives them.
+global BridgeInk {
+    out property <color> space-high: #03050a;
+    out property <color> space-low: #0a1322;
+    out property <color> planet-rim: #0e1a2c;
+    out property <color> planet-core: #04070d;
+    out property <color> line: Theme.accent;
+    out property <color> ink: #e9f1ff;
+    out property <color> ink-dim: #9fb3cf;
+    out property <color> plate: #060b14b8;
+}
+
+// A panel: a dark plate with a hairline and four corner ticks.
+component BridgePanel inherits Rectangle {
+    in property <string> title;
+    in property <string> count: "";
+    background: BridgeInk.plate;
+    border-width: 1px;
+    border-color: BridgeInk.line.with-alpha(0.14);
+    border-radius: 2px;
+    // Corner ticks: two 10 px strokes at each corner.
+    for c in 4 : Rectangle {
+        x: mod(c, 2) == 0 ? 0px : parent.width - 10px;
+        y: c < 2 ? 0px : parent.height - 1px;
+        width: 10px; height: 1px;
+        background: BridgeInk.line.with-alpha(0.75);
+    }
+    for c in 4 : Rectangle {
+        x: mod(c, 2) == 0 ? 0px : parent.width - 1px;
+        y: c < 2 ? 0px : parent.height - 10px;
+        width: 1px; height: 10px;
+        background: BridgeInk.line.with-alpha(0.75);
+    }
+    Text {
+        x: 16px; y: 14px;
+        text: root.title;
+        color: BridgeInk.line;
+        font-family: Theme.font-mono;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 2px;
+    }
+    if root.count != "" : Text {
+        x: parent.width - self.width - 16px; y: 14px;
+        text: root.count;
+        color: BridgeInk.ink-dim;
+        font-family: Theme.font-mono;
+        font-size: 11px;
+    }
+    Rectangle { x: 16px; y: 36px; width: parent.width - 32px; height: 1px; background: BridgeInk.line.with-alpha(0.12); }
+    @children
+}
+
+// The sky, the planet and the day drawn along its edge.
+export component BridgeHorizon inherits Rectangle {
+    in property <int> now-minute: BridgeState.now-minute;
+    // The top of the curve, and the circle it is part of.
+    out property <length> apex: self.height * 0.615;
+    property <length> r: self.width * 0.98;
+    property <length> cx: self.width / 2;
+    property <length> cy: self.apex + self.r;
+    property <length> x0: self.width * 0.047;
+    property <length> span: self.width - 2 * self.x0;
+    property <length> now-x: tx(self.now-minute);
+    property <length> now-y: ty(self.now-x);
+
+    pure function tx(minute: int) -> length { self.x0 + self.span * minute / 1440 }
+    // The height of the edge at x; `ty-at` is the same for a circle `d` larger (the air) or smaller.
+    pure function ty-at(x: length, d: length) -> length {
+        self.cy - 1px * sqrt(max(0, pow((self.r + d) / 1px, 2) - pow((x - self.cx) / 1px, 2)))
+    }
+    pure function ty(x: length) -> length { self.ty-at(x, 0px) }
+    // " A ..." to the point above `to` on the circle `d` away from the edge (the path is already at `from`).
+    pure function arc(d: length, from: length, to: length) -> string {
+        " A " + ((self.r + d) / 1px) + " " + ((self.r + d) / 1px) + " 0 0 1 " + (to / 1px) + " " + (self.ty-at(to, d) / 1px)
+    }
+
+    clip: true;
+    background: @linear-gradient(180deg, BridgeInk.space-high 0%, BridgeInk.space-low 62%, #0d1a2e 100%);
+
+    // Stars: fixed places from a small formula, brighter near the top.
+    for i in 110 : Rectangle {
+        property <float> u: mod(i * 7919 + 131, 1000) / 1000;
+        property <float> v: mod(i * 6151 + 577, 1000) / 1000;
+        x: root.width * self.u;
+        y: root.apex * 0.94 * self.v;
+        width: mod(i, 9) == 0 ? 2px : 1px;
+        height: self.width;
+        background: #ffffff;
+        opacity: (mod(i, 5) + 2) / 9 * (1 - self.v * 0.6);
+    }
+
+    // The light: where the day is now, a soft glow standing on the edge.
+    Rectangle {
+        width: 520px; height: 520px;
+        x: root.now-x - self.width / 2;
+        y: root.now-y - self.height / 2;
+        background: @radial-gradient(circle, BridgeInk.line.with-alpha(0.42) 0%, BridgeInk.line.with-alpha(0.12) 34%, BridgeInk.line.with-alpha(0) 70%);
+    }
+
+    // The planet: everything under the edge, one filled shape.
+    Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        fill: BridgeInk.planet-core;
+        stroke-width: 0px;
+        commands: "M 0 " + (root.ty(0px) / 1px) + root.arc(0px, 0px, root.width)
+            + " L " + (root.width / 1px) + " " + (root.height / 1px) + " L 0 " + (root.height / 1px) + " Z";
+    }
+    // Its air: light just above the edge and just under it, fainter with distance.
+    for air[i] in [4px, 12px, 28px, -5px, -18px, -44px] : Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        stroke: BridgeInk.line.with-alpha(i == 0 ? 0.20 : i == 1 ? 0.08 : i == 2 ? 0.035 : i == 3 ? 0.13 : i == 4 ? 0.06 : 0.03);
+        stroke-width: i == 0 ? 6px : i == 1 ? 12px : i == 2 ? 22px : i == 3 ? 8px : i == 4 ? 20px : 34px;
+        commands: "M -80 " + (root.ty-at(-80px, air) / 1px) + root.arc(air, -80px, root.width + 80px);
+    }
+    // Lines of latitude on the planet: an instrument, not a photograph.
+    for lat[i] in [-90px, -190px] : Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        stroke: BridgeInk.line.with-alpha(i == 0 ? 0.10 : 0.06);
+        stroke-width: 1px;
+        commands: "M -80 " + (root.ty-at(-80px, lat) / 1px) + root.arc(lat, -80px, root.width + 80px);
+    }
+
+    // The whole day along the edge, faint; then the part already lived, bright.
+    Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        stroke: BridgeInk.line.with-alpha(0.55);
+        stroke-width: 1.5px;
+        commands: "M " + (root.x0 / 1px) + " " + (root.ty(root.x0) / 1px) + root.arc(0px, root.x0, root.x0 + root.span);
+    }
+    Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        stroke: BridgeInk.ink;
+        stroke-width: 2.5px;
+        commands: "M " + (root.x0 / 1px) + " " + (root.ty(root.x0) / 1px) + root.arc(0px, root.x0, root.now-x);
+    }
+
+    // Hours: a dot under the edge every three hours, a number every six.
+    for h in 9 : Rectangle {
+        property <length> hx: root.tx(h * 180);
+        x: self.hx - 1.5px; y: root.ty(self.hx) + 9px;
+        width: 3px; height: 3px; border-radius: 1.5px;
+        background: BridgeInk.line.with-alpha(h * 180 <= root.now-minute ? 0.9 : 0.4);
+    }
+    for h in 5 : Text {
+        property <length> hx: root.tx(h * 360);
+        x: self.hx - self.width / 2; y: root.ty(self.hx) + 20px;
+        text: h == 0 ? "00" : h == 1 ? "06" : h == 2 ? "12" : h == 3 ? "18" : "24";
+        color: BridgeInk.ink-dim.with-alpha(h * 360 <= root.now-minute ? 1 : 0.6);
+        font-family: Theme.font-mono;
+        font-size: 11px;
+        letter-spacing: 1px;
+    }
+
+    // Now: a short bright post through the edge.
+    Rectangle {
+        x: root.now-x - 1px; y: root.now-y - 14px;
+        width: 2px; height: 28px;
+        background: BridgeInk.ink;
+    }
+    Rectangle {
+        x: root.now-x - 4px; y: root.now-y - 4px;
+        width: 8px; height: 8px; border-radius: 4px;
+        background: BridgeInk.ink;
+    }
+
+    // What is coming, standing on the edge at its hour. Posts alternate two heights so two
+    // neighbours' words do not share a line.
+    for e[i] in BridgeState.events : Rectangle {
+        property <length> ex: root.tx(e.minute);
+        property <length> ey: root.ty(self.ex);
+        property <length> post: mod(i, 2) == 0 ? 44px : 82px;
+        property <bool> past: e.minute < root.now-minute;
+        property <color> ink: e.prepared ? Theme.presence : BridgeInk.ink;
+        x: self.ex - 110px; y: self.ey - self.post - 40px;
+        width: 220px; height: self.post + 44px;
+        opacity: self.past ? 0.45 : 1;
+        accessible-role: text;
+        accessible-label: e.when + " " + e.title + (e.prepared ? ", prepared" : "");
+        Rectangle { x: 109.5px; y: 40px; width: 1px; height: parent.post - 4px; background: parent.ink.with-alpha(0.7); }
+        Rectangle { x: 107px; y: 40px + parent.post - 6px; width: 6px; height: 6px; border-radius: 3px; background: parent.ink; }
+        Text {
+            x: 0; y: 0; width: parent.width;
+            horizontal-alignment: center;
+            text: e.when;
+            color: parent.ink;
+            font-family: Theme.font-mono;
+            font-size: 11px;
+            letter-spacing: 1px;
+        }
+        Text {
+            x: 0; y: 16px; width: parent.width;
+            horizontal-alignment: center;
+            text: e.title;
+            color: BridgeInk.ink;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+    }
+
+    if BridgeState.beyond != "" : Text {
+        x: root.width - self.width - 28px; y: root.ty(root.x0 + root.span) - 34px;
+        text: BridgeState.beyond + "  ›";
+        color: BridgeInk.ink-dim;
+        font-size: 12px;
+    }
+}
+
+// The desk on the Bridge: the sentence in the sky, the ask field on the planet, the two panels at
+// the sides. It draws over a BridgeHorizon the desktop puts behind it (the horizon is the whole
+// screen's backdrop, this is the content area's), and takes the top of the curve from it.
+export component DeskBridge inherits Rectangle {
+    in property <string> clock;
+    in property <string> date;
+    in property <string> mind-name;
+    // The top of the horizon's curve, in this component's own coordinates.
+    in property <length> apex;
+    in property <length> top-inset: 0px;
+    callback search();
+
+    property <length> side: 264px;
+    property <string> ask-words: "Ask " + (root.mind-name == "" ? "Yantrik" : root.mind-name) + "…";
+
+    // The sentence: the same component the Lake desk uses, standing in the middle of the sky.
+    OneTrueLine {
+        x: max(root.side + 40px, (root.width - 640px) / 2);
+        y: root.top-inset + 28px;
+        width: min(640px, root.width - 2 * root.side - 80px);
+        clock: root.clock;
+        date: root.date;
+        scrim: false;
+    }
+
+    // The ask field, on the planet under the top of the curve.
+    Rectangle {
+        width: min(520px, root.width - 2 * root.side - 80px);
+        height: 52px;
+        x: (root.width - self.width) / 2;
+        y: root.apex + 64px;
+        background: #0a1220e6;
+        border-radius: 26px;
+        border-width: 1px;
+        border-color: ask-focus.has-focus ? BridgeInk.line : BridgeInk.line.with-alpha(ask-touch.has-hover ? 0.6 : 0.3);
+        animate border-color { duration: Theme.dur-fast; }
+        accessible-role: button;
+        accessible-label: root.ask-words;
+        accessible-action-default => { root.search(); }
+        ask-focus := FocusScope {
+            key-pressed(e) => {
+                if (e.text == "\n" || e.text == " ") { root.search(); return accept; }
+                reject
+            }
+        }
+        ask-touch := TouchArea { mouse-cursor: pointer; clicked => { root.search(); } }
+        HorizontalLayout {
+            padding-left: 22px; padding-right: 16px; spacing: 12px;
+            Icon { commands: Icons.search; size: 16px; tint: BridgeInk.ink-dim; y: (parent.height - self.height) / 2; }
+            Text { text: root.ask-words; color: BridgeInk.ink-dim; font-size: Theme.fs-reading; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            VerticalLayout { alignment: center; HorizontalLayout { spacing: 4px; YKeycap { key: "Super"; } YKeycap { key: "K"; } } }
+        }
+    }
+
+    // Left: this machine, and what left it today.
+    BridgePanel {
+        x: 24px; y: root.top-inset + 28px;
+        width: root.side - 24px;
+        height: 52px + 30px * BridgeState.machine.length;
+        title: "THIS MACHINE";
+        for g[i] in BridgeState.machine : Rectangle {
+            x: 16px; y: 48px + 30px * i; width: parent.width - 32px; height: 26px;
+            Text { x: 0; y: 0; text: g.label; color: BridgeInk.ink-dim; font-size: 12px; }
+            Text { x: parent.width - self.width; y: 0; text: g.value; color: BridgeInk.ink; font-family: Theme.font-mono; font-size: 12px; }
+            if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width; height: 2px; background: BridgeInk.line.with-alpha(0.15); }
+            if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width * min(1, g.level); height: 2px; background: g.level > 0.9 ? Theme.amber : BridgeInk.line; }
+        }
+    }
+    BridgePanel {
+        x: 24px; y: root.top-inset + 28px + 52px + 30px * BridgeState.machine.length + 16px;
+        width: root.side - 24px;
+        height: BridgeState.left.length == 0 ? 84px : 52px + 40px * min(4, BridgeState.left.length);
+        title: "LEFT THIS MACHINE";
+        count: BridgeState.left.length == 0 ? "" : "" + BridgeState.left.length;
+        if BridgeState.left.length == 0 : Text {
+            x: 16px; y: 50px; width: parent.width - 32px;
+            text: "Nothing has left this machine today.";
+            color: BridgeInk.ink-dim; font-size: 12px; wrap: word-wrap;
+        }
+        for l[i] in BridgeState.left : Rectangle {
+            visible: i < 4;
+            x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
+            Text { x: 0; y: 0; text: l.when; color: BridgeInk.line; font-family: Theme.font-mono; font-size: 11px; }
+            Text { x: 0; y: 15px; width: parent.width; text: l.text; color: BridgeInk.ink; font-size: 12px; overflow: elide; }
+        }
+        TouchArea { mouse-cursor: pointer; clicked => { BridgeState.open-left(); } }
+    }
+
+    // Right: what Y made today, each with its way back.
+    BridgePanel {
+        x: root.width - root.side; y: root.top-inset + 28px;
+        width: root.side - 24px;
+        height: BridgeState.made.length == 0 ? 84px : 52px + 46px * min(5, BridgeState.made.length);
+        title: "MADE FOR YOU TODAY";
+        count: BridgeState.made.length == 0 ? "" : "" + BridgeState.made.length;
+        // Y's panel wears Y's gold on its left edge.
+        Rectangle { x: 0; y: 0; width: 2px; height: parent.height; background: Theme.presence; }
+        if BridgeState.made.length == 0 : Text {
+            x: 16px; y: 50px; width: parent.width - 32px;
+            text: "Nothing made for you yet today.";
+            color: BridgeInk.ink-dim; font-size: 12px; wrap: word-wrap;
+        }
+        for m[i] in BridgeState.made : Rectangle {
+            visible: i < 5;
+            x: 16px; y: 48px + 46px * i; width: parent.width - 32px; height: 42px;
+            Text { x: 0; y: 0; text: m.when; color: Theme.presence; font-family: Theme.font-mono; font-size: 11px; }
+            Text { x: 0; y: 15px; width: parent.width - (m.undo != "" ? 76px : 0px); text: m.text; color: BridgeInk.ink; font-size: 12px; overflow: elide; }
+            if m.undo != "" : Rectangle {
+                x: parent.width - 70px; y: 10px; width: 70px; height: 24px;
+                border-radius: 12px; border-width: 1px;
+                border-color: BridgeInk.ink-dim.with-alpha(back-touch.has-hover ? 0.9 : 0.4);
+                accessible-role: button;
+                accessible-label: "Take back " + m.text;
+                accessible-action-default => { BridgeState.take-back(m.undo); }
+                Text { text: "Take back"; color: BridgeInk.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                back-touch := TouchArea { mouse-cursor: pointer; clicked => { BridgeState.take-back(m.undo); } }
+            }
+        }
+    }
+}

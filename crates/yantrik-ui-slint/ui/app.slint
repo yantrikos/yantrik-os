@@ -736,6 +736,8 @@ export component App inherits Window {
     in-out property <string> settings-accent-color: "cyan";
     // The theme in use (an id from crates/yantrik-design-tokens/themes), and the cards to show.
     in-out property <string> settings-theme: "lake";
+    // The desk the theme in use names (themes/*.toml, `desk`): "lake" or "bridge".
+    in property <string> desk: "lake";
     in property <[ThemeCardData]> theme-cards;
     callback choose-theme(string);
 
@@ -1747,6 +1749,7 @@ export component App inherits Window {
             settings-incognito-mode: root.settings-incognito-mode;
             dnd-mode: root.dnd-mode;
             // Wallpaper
+            desk: root.desk;
             wallpaper-path: root.wallpaper-path;
             wallpaper-image: root.wallpaper-image;
             // V61 — AI privacy mode
