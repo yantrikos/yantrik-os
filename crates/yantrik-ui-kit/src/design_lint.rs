@@ -139,9 +139,65 @@ fn ink_uses(code: &str) -> usize {
         .count()
 }
 
-/// `animate … { duration: 90ms; easing: ease-out; }`: a block with a literal duration (one that
-/// names no `Motion.`/`Theme.` token) or an easing that is not a token. The duration of `0ms`
-/// inside an expression that also names a token (`dragging ? 0ms : Motion.pop`) is not raw.
+/// `value` with the motion tokens taken out: `Motion.name`, `Theme.dur-name` and `Theme.ease-name`.
+fn without_motion_tokens(value: &str) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while !rest.is_empty() {
+        let hit = ["Motion.", "Theme.dur-", "Theme.ease-"]
+            .iter()
+            .filter_map(|p| rest.find(p).map(|i| (i, p.len())))
+            .min();
+        let Some((at, plen)) = hit else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..at]);
+        let after = &rest[at + plen..];
+        let name = after
+            .find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(after.len());
+        out.push(' ');
+        rest = &after[name..];
+    }
+    out
+}
+
+/// A duration literal other than `0ms` left in `s`: digits then `ms` or `s`, as a whole word.
+fn has_duration_literal(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'-')) {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                i += 1;
+            }
+            let num = &s[start..i];
+            let unit = s[i..].chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>();
+            if unit == "ms" || unit == "s" {
+                if num.parse::<f64>().map_or(true, |n| n != 0.0) {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// An easing that is not a motion token: it must name `Motion.` or `Theme.ease-`, and nothing
+/// else (no `ease`, `linear` or `cubic-bezier` of its own, no other `Theme.` name).
+fn raw_easing(value: &str) -> bool {
+    let named = value.contains("Motion.") || value.contains("Theme.ease-");
+    let rest = without_motion_tokens(value);
+    !named || ["ease", "linear", "cubic-bezier", "Theme."].iter().any(|w| rest.contains(w))
+}
+
+/// `animate … { duration: 90ms; easing: ease-out; }`: a block whose duration holds a literal (once
+/// the motion tokens are taken out, anything but `0ms`) or whose easing is not a motion token; and a
+/// `<duration>` or `<easing>` property declared with a literal, which would let a block read it.
 fn raw_motion(code: &str) -> usize {
     let mut n = 0;
     for (at, _) in code.match_indices("animate") {
@@ -161,15 +217,31 @@ fn raw_motion(code: &str) -> usize {
         for field in body.split(';') {
             let Some((key, value)) = field.split_once(':') else { continue };
             let (key, value) = (key.trim(), value.trim());
-            let tokened = value.contains("Motion.") || value.contains("Theme.");
             match key {
-                "duration" if !tokened => raw = true,
-                "easing" if !tokened => raw = true,
+                "duration" => {
+                    if !value.contains("Motion.") && !value.contains("Theme.dur-") || has_duration_literal(&without_motion_tokens(value)) {
+                        raw = true;
+                    }
+                }
+                "easing" => raw |= raw_easing(value),
                 _ => {}
             }
         }
         if raw {
             n += 1;
+        }
+    }
+    for kind in ["<duration>", "<easing>"] {
+        for (at, _) in code.match_indices(kind) {
+            let decl = code[at + kind.len()..].split(';').next().unwrap_or("");
+            let Some((_, value)) = decl.split_once(':') else { continue };
+            if decl.contains('{') {
+                continue;
+            }
+            let raw = if kind == "<duration>" { has_duration_literal(&without_motion_tokens(value)) } else { raw_easing(value) };
+            if raw {
+                n += 1;
+            }
         }
     }
     n
@@ -366,6 +438,15 @@ fn the_rules_see_what_they_are_meant_to() {
         3,
         "a literal duration and a bare easing count; tokens, and a zero beside a token, do not"
     );
+    // The trivial rewrites: a literal beside a token, a duration property, a non-motion Theme name.
+    assert_eq!(raw_motion("animate a { duration: 500ms + Motion.press * 0; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: 1s + Theme.dur-fast * 0; }"), 1);
+    assert_eq!(raw_motion("property <duration> d: 500ms;\nanimate a { duration: root.d + Motion.pop; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: Motion.pop; easing: Theme.accent; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: Theme.bg; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: Motion.pop; easing: d ? ease-out : Motion.arrive; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: d ? 0ms : Motion.pop; easing: Theme.ease-standard; }"), 0);
+    assert_eq!(raw_motion("property <duration> d: Motion.pop;"), 0);
     // Comments and strings are not markup.
     assert_eq!(hex_colours(&strip("// #ffffff\ntext: \"#ffffff\";")), 0);
 }
@@ -424,9 +505,10 @@ fn no_kit_timer_runs_without_a_condition() {
     let mut bad = Vec::new();
     for f in files {
         let code = strip(&std::fs::read_to_string(&f).unwrap_or_default());
-        for (at, _) in code.match_indices("Timer {") {
-            let before_ok = code[..at].chars().next_back().map_or(true, |c| !(c.is_alphanumeric() || c == '_'));
-            if !before_ok {
+        for (at, _) in code.match_indices("Timer") {
+            let before_ok = code[..at].chars().next_back().map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            let after = code[at + "Timer".len()..].trim_start();
+            if !before_ok || !after.starts_with('{') {
                 continue;
             }
             // The Timer's own block: to the first `}` that closes it (a handler's braces nest).
@@ -450,7 +532,11 @@ fn no_kit_timer_runs_without_a_condition() {
                 .split_once("running:")
                 .map(|(_, rest)| rest.split(';').next().unwrap_or("").trim().to_string());
             match gate.as_deref() {
-                None | Some("true") | Some("") => bad.push(f.display().to_string()),
+                None => bad.push(f.display().to_string()),
+                // A constant (`true`, `!false`, `(true)`) is no condition at all.
+                Some(g) if matches!(g.replace(['(', ')', '!', ' ', '\t', '\n'], "").as_str(), "true" | "false") => {
+                    bad.push(f.display().to_string())
+                }
                 _ => {}
             }
         }

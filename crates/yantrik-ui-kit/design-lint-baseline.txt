@@ -73,7 +73,7 @@ raw-motion 1 apps/image-viewer/ui/image_viewer.slint
 raw-motion 1 apps/network-manager/ui/network_manager.slint
 raw-motion 3 apps/system-monitor/ui/system_monitor.slint
 raw-motion 14 crates/yantrik-ui-slint/ui/app.slint
-raw-motion 5 crates/yantrik-ui-slint/ui/boot.slint
+raw-motion 6 crates/yantrik-ui-slint/ui/boot.slint
 raw-motion 7 crates/yantrik-ui-slint/ui/components/intent_lens.slint
 raw-motion 3 crates/yantrik-ui-slint/ui/components/morning_brief.slint
 raw-motion 2 crates/yantrik-ui-slint/ui/components/status_bar.slint

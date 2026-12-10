@@ -35,6 +35,7 @@ export component YSegmented inherits Rectangle {
     // when it is in force (or moves while in force), and the pill follows.
     property <length> pill-x: 2px;
     property <length> pill-w: 0px;
+    property <bool> travel: false;
     Rectangle {
         x: root.pill-x;
         y: 2px;
@@ -45,8 +46,10 @@ export component YSegmented inherits Rectangle {
         background: Theme.control-fill-hover;
         border-width: 1px;
         border-color: Theme.control-edge-strong;
-        animate x { duration: Motion.settle; easing: Motion.arrive; }
-        animate width { duration: Motion.settle; easing: Motion.arrive; }
+        // It is in place when the control first appears and travels only when the selection changes
+        // after that: `travel` is raised by a change of selection and dropped by a change of layout.
+        animate x { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
+        animate width { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
     }
 
     HorizontalLayout {
@@ -65,9 +68,9 @@ export component YSegmented inherits Rectangle {
             animate background { duration: Motion.press; }
             function follow() { if (seg.in-force) { root.pill-x = seg.x; root.pill-w = seg.width; } }
             init => { seg.follow(); }
-            changed in-force => { seg.follow(); }
-            changed x => { seg.follow(); }
-            changed width => { seg.follow(); }
+            changed in-force => { root.travel = true; seg.follow(); }
+            changed x => { root.travel = false; seg.follow(); }
+            changed width => { root.travel = false; seg.follow(); }
 
             seg-bold := Text {
                 visible: false;

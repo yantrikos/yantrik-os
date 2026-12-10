@@ -121,8 +121,10 @@ export global MotionPrefs {
     in-out property <bool> reduced: false;
     // How much the kit may move: "full" (a GPU renderer), "small" (the CPU renderer, where one
     // full-window repaint costs about 96 ms) or "none" (reduce-motion). Rust sets it once at start
-    // and when the setting changes; `reduced` above also forces "none". Default "small", so a
-    // program that never sets it is safe on any machine.
+    // from the renderer; `reduced` above also forces "none". Default "small", so a
+    // program that never sets it is safe on any machine. Today only the renderer sets it, once at
+    // start (main.rs); nothing sets `reduced` or "none" until the reduce-motion setting exists
+    // (#1623). Tier "none" is real and is tried in the motion gallery.
     in-out property <string> tier: "small";
 }
 

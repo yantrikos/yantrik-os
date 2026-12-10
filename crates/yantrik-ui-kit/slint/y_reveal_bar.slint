@@ -9,11 +9,12 @@ import { Theme, Motion } from "theme.slint";
 import { Reveal } from "reveal.slint";
 
 export component YRevealBar inherits Rectangle {
-    // With `Motion.large` the bar's height opens in `Motion.settle` (#1618); without it, it is cut
-    // in at full height. The content is laid out at full height and clipped while it opens.
+    // `opened` always ends at 1, whatever the tier was when the bar was made, so a bar made before
+    // the tier is set never stays shut. The tier only chooses whether the height animates: with
+    // `Motion.large` it opens in `Motion.settle` (#1618); without it, it is cut in at full height.
     property <float> opened: 0;
-    init => { root.opened = Motion.large ? 1 : 0; }
-    animate opened { duration: Motion.settle; easing: Motion.arrive; }
+    init => { root.opened = 1; }
+    animate opened { duration: Motion.large ? Motion.settle : 0ms; easing: Motion.arrive; }
     clip: true;
     height: Motion.large ? Theme.h-app-header * root.opened : Theme.h-app-header;
     background: Theme.bg-surface;

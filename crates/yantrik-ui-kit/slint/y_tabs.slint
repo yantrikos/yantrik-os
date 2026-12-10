@@ -30,6 +30,7 @@ export component YTabs inherits Rectangle {
     // `arrive`, in place of each tab growing its own. The active tab says where it is.
     property <length> mark-x: 0px;
     property <length> mark-w: 0px;
+    property <bool> travel: false;
     Rectangle {
         y: parent.height - 2px;
         height: 2px;
@@ -38,8 +39,10 @@ export component YTabs inherits Rectangle {
         visible: root.active-id != "" && root.mark-w > 0px;
         border-radius: 1px;
         background: AppIdentity.accent;
-        animate x { duration: Motion.settle; easing: Motion.arrive; }
-        animate width { duration: Motion.settle; easing: Motion.arrive; }
+        // In place when the strip first appears; travels only when the active tab changes after
+        // that (`travel` is raised by a change of tab and dropped by a change of layout).
+        animate x { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
+        animate width { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
     }
 
     HorizontalLayout {
@@ -62,9 +65,9 @@ export component YTabs inherits Rectangle {
                 }
             }
             init => { self.follow(); }
-            changed is-active => { self.follow(); }
-            changed x => { self.follow(); }
-            changed width => { self.follow(); }
+            changed is-active => { root.travel = true; self.follow(); }
+            changed x => { root.travel = false; self.follow(); }
+            changed width => { root.travel = false; self.follow(); }
 
             tab-bold := Text {
                 visible: false;

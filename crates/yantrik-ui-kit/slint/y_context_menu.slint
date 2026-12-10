@@ -71,7 +71,7 @@ export component YContextMenu inherits Rectangle {
                     opacity: action.disabled ? 0.4 : 1.0;
 
                     action-ta := TouchArea {
-                        enabled: !action.disabled;
+                        enabled: !action.disabled && root.open;
                         mouse-cursor: action.disabled ? default : pointer;
                         clicked => {
                             root.action-clicked(action.id);

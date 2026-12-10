@@ -1082,7 +1082,10 @@ mod kit_sizes_hold {
     #[test]
     fn the_dialogs_card_hugs_its_content() {
         let src = read("crates/yantrik-ui-kit/slint/y_dialog.slint");
-        assert!(src.contains("height: max(160px, card.preferred-height);"));
+        assert!(src.contains("height: min(max(160px, card.preferred-height), parent.height - 2 * Theme.sp-6);"), "hugs, and is capped at the window less a margin each side");
+        assert!(src.contains("body-view := Flickable {"), "a long body scrolls, so the title and the buttons stay in view");
+        assert!(src.contains("viewport-height: body-text.preferred-height;"));
+        assert!(src.matches("if (root.open) { root.").count() >= 3, "the callbacks fire only while open");
         assert!(src.contains("card := VerticalLayout {"));
     }
 }

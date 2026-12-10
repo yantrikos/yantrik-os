@@ -85,11 +85,13 @@ export component YSlider inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.4;
     animate opacity { duration: Motion.press; }
 
-    // The thumb's place. No animation while dragged: the pointer is the animation. A click on the
-    // track (or a key, or the machine moving the value) glides in `Motion.pop` (#1618).
-    property <bool> dragging: false;
+    // The thumb's place. It glides in `Motion.pop` (#1618) only for a click on the track: `gliding`
+    // is raised by that press and dropped by a drag, a key, the wheel, a cancelled pointer or a
+    // change of width, so a resize or a drag never animates.
+    property <bool> gliding: false;
     property <length> glide: root.centre;
-    animate glide { duration: root.dragging ? 0ms : Motion.pop; easing: Motion.arrive; }
+    animate glide { duration: root.gliding ? Motion.pop : 0ms; easing: Motion.arrive; }
+    changed width => { root.gliding = false; }
 
     // Snap, clamp and report. Everything that can change the value goes through here.
     function commit(raw: float) {
@@ -111,6 +113,7 @@ export component YSlider inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             root.pointer-focus = false;
+            root.gliding = false;
             if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.nudge(-1); return accept; }
             if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.nudge(1); return accept; }
             if (event.text == Key.PageDown) { root.nudge(-10); return accept; }
@@ -144,14 +147,14 @@ export component YSlider inherits Rectangle {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                 root.pointer-focus = true;
                 keys.focus();
-                root.dragging = false;
+                root.gliding = true;
                 root.dragged = root.value;
                 root.from-pointer(self.mouse-x);
             }
-            if (event.kind == PointerEventKind.up) { root.dragging = false; }
+            if (event.kind == PointerEventKind.cancel) { root.gliding = false; }
         }
-        moved => { if (self.pressed) { root.dragging = true; root.from-pointer(self.mouse-x); } }
-        wheel(steps) => { root.nudge(steps); }
+        moved => { if (self.pressed) { root.gliding = false; root.from-pointer(self.mouse-x); } }
+        wheel(steps) => { root.gliding = false; root.nudge(steps); }
 
         // Groove
         Rectangle {

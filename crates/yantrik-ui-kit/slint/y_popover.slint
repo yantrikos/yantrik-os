@@ -110,7 +110,8 @@ export component YPopover inherits Rectangle {
         accessible-label: root.label;
 
         // A press on the panel's own surface is not a press on the backdrop.
-        TouchArea { width: 100%; height: 100%; }
+        // Nothing that is fading out takes a click.
+        TouchArea { width: 100%; height: 100%; enabled: root.open; }
 
         scope := FocusScope {
             width: 100%;
