@@ -62,7 +62,8 @@ fn day_words(day: NaiveDate) -> String {
 }
 
 /// The first timed row that is not today's: `"Tomorrow 11:00 Haircut"` for tomorrow, `"Sat 11:00
-/// Haircut"` for a later day; empty when there is none.
+/// Haircut"` for a later day; empty when there is none. The desk reads today through today + 6,
+/// so no day read shares today's weekday and the weekday alone is never ambiguous.
 pub(crate) fn beyond(events: &[CalendarEvent], today: NaiveDate) -> String {
     let next = events.iter().filter(|e| !e.is_all_day).filter_map(|e| parse_start(&e.start).map(|t| (t, e))).filter(|(t, _)| t.date() > today).min_by_key(|(t, _)| *t);
     match next {
@@ -519,6 +520,14 @@ mod tests {
     fn beyond_names_a_day_past_tomorrow() {
         assert_eq!(beyond(&[ev("a", "Haircut", "2026-12-12T11:00:00", false)], day()), "Sat 11:00 Haircut");
         assert_eq!(beyond(&[ev("a", "Haircut", "2026-12-11T11:00:00", false)], day()), "Tomorrow 11:00 Haircut");
+    }
+
+    #[test]
+    fn the_last_day_read_is_worded_with_its_weekday_and_is_not_todays() {
+        // Today is Thu 10 Dec: today + 6 is Wed 16 Dec, a weekday no earlier day read has.
+        let got = beyond(&[ev("a", "Haircut", "2026-12-16T11:00:00", false)], day());
+        assert_eq!(got, "Wed 11:00 Haircut");
+        assert!(!got.starts_with("Thu"));
     }
 
     #[test]

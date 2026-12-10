@@ -1020,7 +1020,7 @@ pub fn publish(
                 .with("notifications", crate::wire::notifications::describe_summary())
                 // What the For you inbox holds — how many cards, how many unread, the newest five
                 // ids and titles — so an agent test can read what the person sees there.
-                .with("inbox", crate::wire::for_you::describe())
+                .with("inbox", crate::wire::for_you::describe(ui.global::<crate::BridgeState>().get_ahead_drawn().max(0) as usize))
                 // The meeting brief cards: per card its title, its start and how many lines each
                 // section has, never what the lines say.
                 .with("meeting_briefs", crate::wire::meeting_brief::describe())
