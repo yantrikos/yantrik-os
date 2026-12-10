@@ -50,6 +50,17 @@ So there are two tiers, and every effect is designed for both:
 8. **Y1. The gold thread.** While Y acts in a window, a thread runs from the Y to that window. Hold Y's reveal becomes one sweep of light across the screen instead of separate fades.
 9. **W1. Snap, Spaces, desk sections,** from the "Yantrik Windows, Alive" concept, on top of M1.
 
+## The architecture this needs (decided 10 Dec, after "I want the best possible in industry")
+
+Effects on top of today's structure would be decoration on a slow base. Four changes to the base come with the moments above.
+
+1. **Rendering is GPU-first, chosen by measurement (R1).** G1 turns the GPU on. R1 then measures Slint's three renderers (Skia, FemtoVG, software) on both tiers: frame time, idle cost, memory, and how sharp 12 to 14 px text is. Skia is the candidate for both tiers, because it draws shadows and hinted text on the CPU as well. The numbers decide.
+2. **The shell stops being one fullscreen window (C1).** The bar, the dock, the launcher, Y's panel, toasts and the wallpaper each become their own layer-shell surface, on one shared crate grown from `yantrik-y`'s Slint-on-layer-shell platform. The 13 screens still inside the shell become real windows (#253). Then the compositor can slide and fade each surface (rule 2), a toast is never behind a window (#1223), and opening Settings no longer covers every app (#733).
+3. **The lock is the compositor's, not a screen (C1).** The lock moves to `ext-session-lock-v1`, where the compositor guarantees nothing else is shown or receives input, including when the lock's own process dies.
+4. **The compositor stays our labwc for now.** M1, the overview and Spaces go in as patches. Blur, shadows and round corners on the GPU tier are tried with scenefx (a replacement for the wlroots scene renderer) as a spike. The decision to write our own compositor on Smithay is taken after O1, on one question: can patches still carry what the design asks?
+
+**A scoreboard keeps it efficient (P1).** Each nightly records, on VM 541: boot to desktop, app launch to first frame, worst frame of each transition, idle CPU and memory. Each has a budget, and a regression past it fails the run.
+
 ## What stays out
 
 - Motion that runs when nothing is happening: breathing, drifting, particles.
