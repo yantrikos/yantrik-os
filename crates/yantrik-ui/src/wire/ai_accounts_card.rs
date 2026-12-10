@@ -8,7 +8,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::ai_accounts::{self, account::{Account, Source}, consent::{self, Consent, Sharing}, models::Listing, store::Catalogue};
 use crate::app_context::AppContext;
-use crate::{AiAccountRow, AiAccountsState, App};
+use crate::{AiAccountRow, AiAccountsState, App, AutoSwitchRow};
 
 /// One row, as words.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +185,9 @@ fn render(ui: &App) {
         })
         .collect();
     g.set_rows(ModelRc::new(VecModel::from(items)));
+    let minds: Vec<(String, String)> = crate::picker::minds_on_gateway();
+    let auto: Vec<AutoSwitchRow> = crate::gateway::auto::rows(&minds).into_iter().map(|(mind, name, on)| AutoSwitchRow { mind: mind.into(), name: name.into(), on }).collect();
+    g.set_auto_switch(ModelRc::new(VecModel::from(auto)));
     g.set_summary(summary.into());
     g.set_lane(lane_words(&ai_accounts::catalogue(), &ai_accounts::accounts(), &ai_accounts::consent::load(&ai_accounts::consent::path())).into());
 }
@@ -228,6 +231,13 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // A mind on the gateway may now be refused, or sent again: the composer's line says so.
         crate::wire::runs_on_card::publish(&ui);
         render(&ui);
+    });
+    let weak = ui.as_weak();
+    g.on_set_auto_switch(move |mind, on| {
+        crate::gateway::auto::set(&mind, on);
+        if let Some(ui) = weak.upgrade() {
+            render(&ui);
+        }
     });
     let weak = ui.as_weak();
     g.on_use_as_lane(move |model| {
@@ -478,11 +488,12 @@ mod tests {
 
     #[test]
     fn a_tight_free_account_says_what_that_means_for_the_companion_and_another_does_not() {
-        let free = crate::ai_accounts::account::accounts(&[], yantrik_ml::provider::pool::tiers::FREE_TIERS, &Default::default(), &Default::default());
+        let kept: std::collections::BTreeSet<String> = ["openrouter".to_string()].into();
+        let free = crate::ai_accounts::account::accounts(&[], yantrik_ml::provider::pool::tiers::FREE_TIERS, &kept, &Default::default());
         let of = |tier: &str| free.iter().find(|a| a.provider_type == tier).cloned().unwrap_or_else(|| panic!("{tier} is not listed"));
-        let (_, drawn) = rows(&Catalogue { accounts: vec![], at: 0 }, &[of("ovh"), of("kilo")], &Consent::default(), None);
+        let (_, drawn) = rows(&Catalogue { accounts: vec![], at: 0 }, &[of("openrouter"), of("kilo")], &Consent::default(), None);
         assert!(
-            drawn[0].detail.ends_with("It allows 2 requests a minute, so the companion uses it only for what you ask and does not learn from conversations or think by itself on it."),
+            drawn[0].detail.ends_with("It allows 50 requests a day, so the companion uses it only for what you ask and does not learn from conversations or think by itself on it."),
             "{}",
             drawn[0].detail
         );

@@ -22,6 +22,8 @@ export component NetworkIndicator inherits YIndicator {
         : NetworkState.mark == "vpn" ? Icons.shield
         : NetworkState.mark == "wired" ? Icons.network
         : Icons.network-off;
+    // Offline is said in a word beside the mark, not left to a glyph and a tooltip.
+    label: NetworkState.mark == "offline" ? "Offline" : "";
     icon-under: NetworkState.mark == "wifi" ? Icons.signal-bars : "";
     tooltip: NetworkState.requested-ssid != ""
         ? NetworkState.requested-by + " asked to join " + NetworkState.requested-ssid

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::command::Command;
 use crate::model::{Model, Work};
-use crate::note::{Kept, Note};
+use crate::note::{Kept, Note, NoteText};
 use crate::store::{Loaded, MAX_NOTES, VAULT_LIMIT};
 use crate::view::render::{CHROME, STATUS};
 use crate::Notes;
@@ -143,6 +143,21 @@ pub fn trash(m: &mut Model, fx: &mut Effects<Notes>) {
     else {
         return;
     };
+    trash_note(m, fx, id, on_disk, modified);
+}
+
+/// `take_back_note`: the note `id` to the Trash, only if its files still say what the key was made for.
+pub fn take_back_note(m: &mut Model, fx: &mut Effects<Notes>, id: String, key: String) {
+    let lost = Command::Trashed { id: id.clone(), result: Err(WORKER_STOPPED.into()) };
+    begin(m, fx, Work::Trash, lost, move |vault| {
+        let result = vault.take_back(&id, |on_disk| crate::take_back_key::opens_for(&id, on_disk, &key), super::surface::take_back::NOT_AS_MADE);
+        Command::Trashed { id, result }
+    });
+}
+
+/// The note `id` to the Trash by the store's job, whichever note is open. The store refuses when its files are
+/// no longer what `on_disk` says they hold.
+pub fn trash_note(m: &mut Model, fx: &mut Effects<Notes>, id: String, on_disk: NoteText, modified: u64) {
     let lost = Command::Trashed { id: id.clone(), result: Err(WORKER_STOPPED.into()) };
     begin(m, fx, Work::Trash, lost, move |vault| {
         let result = vault.trash(&id, &on_disk, modified);
@@ -156,6 +171,13 @@ pub fn trashed(m: &mut Model, fx: &mut Effects<Notes>, id: &str, result: Result<
         Ok(()) => {
             if let Some(n) = m.library.iter_mut().find(|n| n.id == id && !n.trash) {
                 n.trash = true;
+            }
+            // A note the window does not show (a take-back of one Y made, #1554): the window is left as it is.
+            if m.current().is_none_or(|c| c.id() != id) && m.library.iter().any(|n| n.id == id && n.trash) {
+                m.notice = "Moved to Trash. You can restore it from the library.".into();
+                fx.changed(STATUS);
+                relist(m, fx);
+                return after_store(m, fx);
             }
             // The Trash holds the note as its file held it. Text typed while the job ran is in
             // the window only: it becomes a note of its own, saved at once, never closed away.
@@ -217,8 +239,10 @@ pub fn import(m: &mut Model, fx: &mut Effects<Notes>, path: PathBuf, agent: bool
         return;
     }
     let room = VAULT_LIMIT.saturating_sub(m.library_text());
+    // A note an agent imported is Y's: the agent brought it in.
+    let by_y_at = agent.then(crate::note::now);
     begin(m, fx, Work::Import, Command::Imported(Err(WORKER_STOPPED.into())), move |vault| {
-        Command::Imported(agents_file(agent, &path, home_paths::may_read_file).and_then(|()| vault.import(&path, room)))
+        Command::Imported(agents_file(agent, &path, home_paths::may_read_file).and_then(|()| vault.import(&path, room, by_y_at)))
     });
 }
 

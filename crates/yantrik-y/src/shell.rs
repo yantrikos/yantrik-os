@@ -206,6 +206,9 @@ pub struct Reading {
     /// A line from the shell that is not the answer: what the mind could and could not see, or
     /// why there is no answer.
     pub note: String,
+    /// What the shell read of the window, once the turn has read it (the scope line comes with
+    /// the turn's first progress): `None` while it is still reading, and for an older shell.
+    pub sees: Option<Sees>,
 }
 
 pub fn reading_of(reply: &serde_json::Value) -> Reading {
@@ -214,6 +217,7 @@ pub fn reading_of(reply: &serde_json::Value) -> Reading {
         text: r["text"].as_str().unwrap_or("").to_string(),
         done: r["done"].as_bool().unwrap_or(false),
         note: r["note"].as_str().unwrap_or("").to_string(),
+        sees: (r["scope"].is_string() || r["sees"].is_string()).then(|| Sees::from_reply(r)),
     }
 }
 
@@ -270,7 +274,7 @@ pub fn ask(
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| "the shell gave no turn".to_string())?;
-    Ok((turn, Sees::of(r["sees"].as_str().unwrap_or(""))))
+    Ok((turn, Sees::from_reply(r)))
 }
 
 /// The arguments of `ask_about_window_open_link`: the address as the answer wrote it. The shell
@@ -282,6 +286,18 @@ pub fn link_args(url: &str) -> serde_json::Value {
 /// Ask the shell to open a link the person pressed in the answer. Blocking: not for the UI thread.
 pub fn open_link(url: &str) -> Result<(), String> {
     act("ask_about_window_open_link", link_args(url)).map(|_| ())
+}
+
+/// The arguments of `ask_about_window_cancel`.
+pub fn cancel_args(turn: &str) -> serde_json::Value {
+    serde_json::json!({ "turn": turn })
+}
+
+/// Tell the shell the bubble is gone (closed, or asked again) or gave up waiting: it stops the turn
+/// and takes back its card, so nothing is sent for nobody. Best effort: an error is not shown, since
+/// there is no bubble to show it in.
+pub fn cancel(turn: &str) {
+    let _ = act("ask_about_window_cancel", cancel_args(turn));
 }
 
 /// The answer so far.
@@ -443,7 +459,8 @@ mod tests {
             Reading {
                 text: "hi".into(),
                 done: true,
-                note: "n".into()
+                note: "n".into(),
+                sees: None
             }
         );
         assert!(!reading_of(&serde_json::json!({ "text": "x" })).done);

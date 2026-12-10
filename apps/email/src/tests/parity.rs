@@ -81,6 +81,15 @@ const BEFORE: &[Golden] = &[
         ],
     },
     Golden {
+        name: "take_back_draft",
+        risk: "standard",
+        description: r#"Discard one unsent draft a helper made, by its id"#,
+        params: &[
+            ("id", true, r#"The id `compose` answered with, as the receipt kept it"#),
+            ("key", true, r#"The key `compose` answered with, which only this app can make"#),
+        ],
+    },
+    Golden {
         name: "begin_google_sign_in",
         risk: "sensitive",
         description: r#"Open Google's sign-in page to add a Gmail account. Cannot finish on its own — the user chooses the account and grants access in their browser."#,
@@ -89,7 +98,7 @@ const BEFORE: &[Golden] = &[
 ];
 
 /// What the table declares and `describe` and the docs do not publish: the shell's alone.
-const SHELL_ONLY: [&str; 1] = ["open_message_id"];
+const SHELL_ONLY: [&str; 2] = ["open_message_id", "take_back_draft"];
 
 #[test]
 fn the_action_table_is_the_one_email_always_published() {
@@ -266,6 +275,7 @@ fn the_summary_says_what_it_always_said() {
 
     act(&app, "compose", json!({ "to": "", "subject": "Hi", "body": "Hello" })).unwrap();
     assert_eq!(summary(&app), "Email — composing to (nobody yet)");
+    app.run(crate::command::Command::Edited { text: crate::state::Draft::default(), query: String::new() });
     act(&app, "compose", json!({ "to": "ananya@example.com", "subject": "Hi", "body": "Hello" })).unwrap();
     assert_eq!(summary(&app), "Email — composing to ananya@example.com");
 }

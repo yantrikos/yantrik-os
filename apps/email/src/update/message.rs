@@ -38,6 +38,8 @@ pub fn open(m: &mut Model, pick: &Pick, fx: &mut Effects<Email>) -> Result<(), R
         Pick::Exact { account, .. } => account.clone(),
         _ => String::new(),
     };
+    // The person's own open marks the message read; a caller's (a Mind, `yos`) is a read and does not (#1576).
+    let mark_read = fx.origin() == Origin::Local || matches!(pick, Pick::Exact { .. });
     let mail = m.mail.clone();
     fx.spawn_keyed_or(
         JobKey { feature: "open", scope: Scope::App },
@@ -46,12 +48,12 @@ pub fn open(m: &mut Model, pick: &Pick, fx: &mut Effects<Email>) -> Result<(), R
         move |cancel| {
             // Another message was opened before this one started; its result would be dropped.
             if cancel.is_set() {
-                return Command::Fetched { target, account, outcome: Err(super::mailbox::REPLACED.to_string()) };
+                return Command::Fetched { target, account, outcome: Err(super::mailbox::REPLACED.to_string()), mark_read };
             }
             let account = if account.is_empty() {
                 match the_account(mail.as_ref(), &asked) {
                     Ok(id) => id,
-                    Err(e) => return Command::Fetched { target, account, outcome: Err(e) },
+                    Err(e) => return Command::Fetched { target, account, outcome: Err(e), mark_read },
                 }
             } else {
                 account
@@ -60,7 +62,7 @@ pub fn open(m: &mut Model, pick: &Pick, fx: &mut Effects<Email>) -> Result<(), R
             // different message, which is what opening mail outside INBOX used to show (#275).
             let outcome = calls::get_message(mail.as_ref(), &account, &target.folder, &target.id)
                 .map_err(|e| format!("Could not open that message: {e}"));
-            Command::Fetched { target, account, outcome }
+            Command::Fetched { target, account, outcome, mark_read }
         },
     );
     Ok(())
@@ -81,7 +83,7 @@ fn the_account(mail: &dyn MailService, asked: &str) -> Result<String, String> {
     }
 }
 
-pub fn fetched(m: &mut Model, target: Target, account: &str, outcome: Result<EmailDetail, String>, fx: &mut Effects<Email>) {
+pub fn fetched(m: &mut Model, target: Target, account: &str, outcome: Result<EmailDetail, String>, mark_read: bool, fx: &mut Effects<Email>) {
     let detail = match outcome {
         Ok(detail) => detail,
         Err(e) => {
@@ -102,9 +104,10 @@ pub fn fetched(m: &mut Model, target: Target, account: &str, outcome: Result<Ema
         "read": detail.is_read,
     });
 
-    // Reading a message marks it read on the mail server. A failure to do that is said, so the
-    // row's unread dot is never left there without an explanation.
-    if !detail.is_read {
+    // The person opening a message marks it read on the mail server. A failure to do that is said, so the
+    // row's unread dot is never left there without an explanation. A caller's open (a Mind, `yos`) is a
+    // read and leaves it unread: marking read is `mark_read`, a change, which asks (#1576).
+    if !detail.is_read && mark_read {
         // The flag goes to the mailbox the message is in, and the unread count that moves is
         // that mailbox's — the same reason the fetch above names its folder.
         let account = account.to_string();

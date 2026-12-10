@@ -59,6 +59,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                         "start": event.start,
                         "end": event.end,
                         "all_day": event.is_all_day,
+                        "notes": event.description,
                         "reminder_minutes": event.reminder_minutes,
                     });
                     answers::settle(m, fx, answer);

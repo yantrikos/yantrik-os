@@ -1,24 +1,27 @@
 import { Theme, ThemeMode, AccentPreset } from "theme.slint";
 import { AppIdentity } from "app_color.slint";
 import { AppWindow } from "app_window.slint";
-export { WindowChrome } from "app_window.slint";
+export { WindowChrome, Reveal } from "app_window.slint";
 import { YButton, YIconButton } from "y_button.slint";
 import { YInput } from "y_input.slint";
 import { YNavRow } from "y_nav_row.slint";
 import { YStatusPill } from "y_status_pill.slint";
 import { Icon, Icons } from "icon.slint";
 import { ScrollView } from "std-widgets.slint";
+import { YInk } from "y_ink.slint";
+import { InkTokens } from "ink_tokens.slint";
+import { Reveal } from "reveal.slint";
 export { ThemeMode, AccentPreset }
-export struct NoteRow { id:string, title:string, preview:string, date:string, marker:string, pinned:bool, selected:bool }
+export struct NoteRow { id:string, title:string, preview:string, date:string, marker:string, pinned:bool, selected:bool, by-y:bool, y-says:string, y-when:string, y-today:bool }
 export struct BookRow { name:string, count:int, selected:bool }
 export struct PreviewBlock { text:string, kind:int }
 export component NotesApp inherits AppWindow {
  title:"Notes";preferred-width:1120px;preferred-height:760px;min-width:680px;min-height:460px;
  init=>{AppIdentity.id="notes";}
  // No header subtitle: the save state is said once, in the footer beside the word count.
- app-id:"notes";header-icon:Icons.notes;
+ app-id:"notes";dims-by-row:true;header-icon:Icons.notes;
  header-leading-actions:[{id:"focus",icon:Icons.list,label:root.focus-mode?"Library":"Focus",active:root.focus-mode}];
- header-actions:[{id:"reload",icon:Icons.refresh,label:"Refresh"},{id:"import",icon:Icons.import,label:"Import"},{id:"new",icon:Icons.plus,label:"New note",emphasis:2}];
+ header-actions:[{id:"import",icon:Icons.import,label:"Import"},{id:"new",icon:Icons.plus,label:"New note",emphasis:2}];
  header-action(id)=>{root.action(id);}
  in property <[NoteRow]> notes;
  in property <[BookRow]> books;
@@ -164,17 +167,20 @@ export component NotesApp inherits AppWindow {
      ScrollView {vertical-stretch:1;viewport-width:self.visible-width;
       VerticalLayout {alignment:start;spacing:5px;
        if root.notes.length==0 : Text{text:"No notes here yet.";color:Theme.text-dim;font-size:13px;height:70px;horizontal-alignment:center;vertical-alignment:center;}
-       for note in root.notes : TouchArea {height:99px;clicked=>{root.choose(note.id);}
-        Rectangle {border-radius:9px;clip:true;background:note.selected?Theme.hover-fill-strong:parent.has-hover?Theme.hover-fill:transparent;
-         if note.selected : Rectangle{x:0px;y:16px;width:3px;height:65px;background:Theme.amber;border-radius:2px;}
+       for note in root.notes : TouchArea {height:row-box.preferred-height;clicked=>{root.choose(note.id);}
+        // Rows dim one at a time while Y is held: a row stays lit when Y wrote it today.
+        row-box:=Rectangle {border-radius:9px;clip:true;background:note.selected?Theme.hover-fill-strong:parent.has-hover?Theme.hover-fill:transparent;
+         opacity:(Reveal.on && !note.y-today) ? InkTokens.dim : 1.0;
+         if note.selected && !note.by-y : Rectangle{x:0px;y:16px;width:3px;height:parent.height - 32px;background:Theme.accent;border-radius:2px;}
          VerticalLayout {padding:12px;spacing:5px;
           HorizontalLayout{spacing:5px;
            if note.pinned : Icon{commands:Icons.star;size:12px;tint:Theme.amber;y:(parent.height - self.height)/2;}
-           Text{text:note.title;color:Theme.text-primary;font-size:14px;font-weight:600;overflow:elide;horizontal-stretch:1;}
+           if !note.by-y : Text{text:note.title;color:Theme.text-primary;font-size:14px;font-weight:600;wrap:word-wrap;horizontal-stretch:1;}
+           if note.by-y : YInk{words:note.title;words-size:14px;words-weight:600;source:note.y-says;when:note.y-when;horizontal-stretch:1;}
            // A copy or a recovered note has the title of the note it was kept from: its card says which it is.
            if note.marker!="" : YStatusPill{text:note.marker;}
           }
-          Text{text:note.preview;color:Theme.text-secondary;font-size:12px;overflow:elide;}
+          Text{text:note.preview;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
           Text{text:note.date;color:Theme.text-dim;font-size:10px;overflow:elide;}
          }
         }

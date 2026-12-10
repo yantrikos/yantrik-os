@@ -211,6 +211,8 @@ pub fn tick(ui: &App) {
         }
     }
 
+    let mut cards = cards;
+    cards.extend(crate::gateway::card::for_you_cards(&crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default(), ui.get_lens_open()));
     let changed = DRAWN.with(|d| {
         let mut d = d.borrow_mut();
         if *d == cards {
@@ -244,6 +246,10 @@ fn paint_line(ui: &App, l: &crate::one_line::Line) {
     if g.get_show_label() != label { g.set_show_label(label.into()); }
     if g.get_show() != show { g.set_show(show.into()); }
     if g.get_more() != l.more as i32 { g.set_more(l.more as i32); }
+    // The sentence's own event stays off the desk's next rows.
+    if g.get_event() != l.event.as_str() { g.set_event(l.event.as_str().into()); }
+    if g.get_thing() != l.thing.as_str() { g.set_thing(l.thing.as_str().into()); }
+    super::today::repaint_desk(ui);
 }
 
 /// One card as the section draws it. Plain text all the way: the words are a mind's.
@@ -301,6 +307,9 @@ fn toast(ui: &App, n: &Notification) {
 
 /// Press a card's one button: open what it names, as the person, if its check still holds.
 pub(crate) fn open_action(ui: &App, id: &str) {
+    if !crate::control::locked_screen(ui.get_current_screen()) && crate::gateway::card::pressed_in_for_you(id, 0) {
+        return tick(ui);
+    }
     if crate::control::locked_screen(ui.get_current_screen()) {
         return;
     }
@@ -322,6 +331,9 @@ pub(crate) fn open_action(ui: &App, id: &str) {
 /// Press a card's second button: the words it carries go into the ask bar, ready to read and edit.
 /// The person presses send; nothing is sent for them, and no mind is asked.
 pub(crate) fn ask_action(ui: &App, id: &str) {
+    if !crate::control::locked_screen(ui.get_current_screen()) && crate::gateway::card::pressed_in_for_you(id, 1) {
+        return tick(ui);
+    }
     if crate::control::locked_screen(ui.get_current_screen()) {
         return;
     }
@@ -351,6 +363,9 @@ pub(crate) fn ask_action(ui: &App, id: &str) {
 /// card away. Neither deletes anything. The folder must be one Prepare for me made (directly in
 /// `Documents/Prepared`, not hidden, not a link); anything else is said on the card and left.
 pub(crate) fn more_action(ui: &App, id: &str, kind: &str) {
+    if !crate::control::locked_screen(ui.get_current_screen()) && crate::gateway::card::pressed_in_for_you(id, if kind == "open_folder" { 2 } else { 3 }) {
+        return tick(ui);
+    }
     if crate::control::locked_screen(ui.get_current_screen()) {
         return;
     }
@@ -479,7 +494,12 @@ fn open_event(ui: &App, card: &str, event: String, say: Say) {
 
 /// What `describe shell` says about the inbox.
 pub fn describe() -> serde_json::Value {
-    with_mirror(|m| notice_inbox::describe(m.all(), chrono::Utc::now(), crate::control_files_mind::a_mind_is_calling())).unwrap_or_else(|| serde_json::json!({ "count": 0, "unread": 0, "newest": [] }))
+    let mut inbox = with_mirror(|m| notice_inbox::describe(m.all(), chrono::Utc::now(), crate::control_files_mind::a_mind_is_calling())).unwrap_or_else(|| serde_json::json!({ "count": 0, "unread": 0, "newest": [] }));
+    // The desk's next rows, as drawn: what a check reads instead of a picture.
+    if let Some(o) = inbox.as_object_mut() {
+        o.insert("desk".into(), super::today::describe_desk());
+    }
+    inbox
 }
 
 #[cfg(test)]

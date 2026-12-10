@@ -102,7 +102,9 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
                                 col: r.col.into(),
                                 columns: r.width.into(),
                                 fg: rgb(r.fg),
-                                bg: rgb(r.bg),
+                                // The ground's own colour is the ground: drawn as nothing, so that a
+                                // see-through ground shows through the cells that have no colour.
+                                bg: if r.bg == crate::see_through::GROUND { slint::Color::from_argb_u8(0, 0, 0, 0) } else { rgb(r.bg) },
                                 bold: r.bold,
                                 underline: r.underline,
                             })

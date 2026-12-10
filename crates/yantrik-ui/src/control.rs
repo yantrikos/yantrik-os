@@ -196,6 +196,11 @@ pub(crate) fn screen_entry(id: i32) -> Option<(&'static str, String)> {
     Some((name, title))
 }
 
+/// The screen id for a screen's name (`files` -> 8), the reverse of [`screen_name`].
+pub(crate) fn screen_id_of(name: &str) -> Option<i32> {
+    SCREENS.iter().find(|(n, _)| *n == name).map(|(_, id)| *id)
+}
+
 /// The app id a screen's taskbar entry carries: no program has it, so the entry can never be
 /// taken for a window of one.
 pub(crate) const SCREEN_ENTRY_PREFIX: &str = "shell:";
@@ -778,6 +783,9 @@ pub fn publish(
                 // focused), which page of them is showing, and whether a mind is waiting on the
                 // person (the amber dot). What a pointer reads off the bar, a mind reads here.
                 .with("dock", crate::wire::dock_bar::for_describe(&ui))
+                // The shell's open screens (#1591), oldest first, and the one in front: the list
+                // the dock and Alt+Tab draw from.
+                .with("open_screens", crate::wire::open_screens::describe_value(&crate::wire::open_screens::rows()))
                 // Which of them the person is looking at. The list's order is not that answer —
                 // the registry's launches come first. `desktop_in_front` is true for the desktop
                 // itself (or one of its screens), false for an app window, null when the
@@ -838,6 +846,8 @@ pub fn publish(
                 .with("mind_audit_recent", { let audit = crate::control_approvals::mind_audit_for_describe(); if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit } })
                 // What Y did today, each with its object and take-back, and what left this machine (#1545).
                 .with("receipts_today", crate::control_receipts::receipts_today(agent_reading)).with("left_today", crate::control_receipts::left_today(agent_reading))
+                // Whether the reveal (hold Y) is on, how many of Y's things the apps were told about, and how many answered.
+                .with("reveal", crate::reveal::describe())
                 // The mind panel at the right edge: where it is, whether it is open, the choice
                 // each place keeps, and how much it is showing. `set_mind_panel` changes it.
                 .with("mind_panel", crate::mind_panel::for_describe(&ui))
@@ -851,6 +861,9 @@ pub fn publish(
                 // interpret. Never carries the passphrase, or anything derived from one — see
                 // `secret_never_reaches_a_message` in vault_unlock.rs.
                 .with("vault", crate::vault_unlock::cached_status().to_json())
+                // Whether the sleep inhibitor is held (#1606): when it is missing, a lid close
+                // does not wait for the lock.
+                .with("sleep_lock", yantrik_os::sleep_lock::status_json())
                 // Which mind is answering, and what else could. An agent that can switch this
                 // has to be able to see it first, and without the list it would be guessing at
                 // ids for `use_harness`.
@@ -2259,19 +2272,15 @@ pub fn publish(
     let surface = crate::control_overlays::actions(surface, ui);
     // The media keys' actions: set_volume, set_mute, set_brightness, set_mic_mute, mute_mic, show_caps_lock.
     let surface = crate::control_levels_actions::actions(surface, ui);
-    // "Prepare for me": set_prepare_for_me, sensitive. See `control_prepare`.
-    let surface = crate::control_prepare::actions(surface, ui);
-    // The desktop's theme: set_theme. See `control_theme`.
-    let surface = crate::control_theme::actions(surface, ui);
-    // The desktop's icons: desktop_place and desktop_archive, both sensitive. See `control_bench`.
-    let surface = crate::control_bench::actions(surface, ui);
+    // "Prepare for me", the theme, the desktop's icons and power: see `control_desk`.
+    let surface = crate::control_desk::actions(surface, ui);
     // The network mark's popover as data: set_wifi, disconnect_network, connect_wifi. See
     // `control_network`, which also says why no action there takes a password.
     let surface = crate::control_network::actions(surface, ui);
     // The "Wi-Fi disconnected" notification's two buttons: reconnect_wifi, choose_wifi_network.
     let surface = crate::control_wifi_reconnect::actions(surface, ui);
-    // Suspend, hibernate, log out, restart and shut down: the power popover's acts, graded.
-    let surface = crate::control_power::actions(surface, ui);
+    // Hold Y's reveal: `reveal {on}`, the person's only.
+    let surface = crate::control_reveal::actions(surface);
     // Questions that do nothing themselves: `send_mail`, the four companion questions (#1311) and `allow_location_lookup` (#1171).
     let surface = crate::control_receipts::actions(crate::control_door::actions(crate::control_web_search::actions(crate::control_research::actions(crate::control_location::actions(crate::control_questions::actions(crate::control_mail::actions(surface)))), ui)));
     // The window overview (Super+Tab): open_switcher, switcher_move, switcher_commit, switcher_cancel.

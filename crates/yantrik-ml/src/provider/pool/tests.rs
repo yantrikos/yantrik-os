@@ -29,14 +29,18 @@ fn only_switched_on_providers_with_their_key_are_used() {
     let status = p.status(NOON);
     assert_eq!(status.iter().find(|s| s.id == "groq").unwrap().state, "Needs a key");
     assert_eq!(status.iter().find(|s| s.id == "openrouter").unwrap().state, "Off");
-    let mut p = pool(&["groq", "ovh"], &["groq"]);
+    let share = Need { shareable: true, ..Need::default() };
+    let mut p = pool(&["groq", "kilo"], &["groq"]);
     for _ in 0..10 {
-        let pick = p.pick(&Need::default(), NOON).unwrap();
-        assert!(["groq", "ovh"].contains(&pick.tier.id));
+        let pick = p.pick(&share, NOON).unwrap();
+        assert!(["groq", "kilo"].contains(&pick.tier.id));
     }
-    // OVH needs no key.
+    // Kilo needs no key.
+    let mut p = pool(&["kilo"], &[]);
+    assert_eq!(p.pick(&share, NOON).unwrap().tier.id, "kilo");
+    // OVHcloud is switched on and needs no key, but it is one request a year: never picked (#1588).
     let mut p = pool(&["ovh"], &[]);
-    assert_eq!(p.pick(&Need::default(), NOON).unwrap().tier.id, "ovh");
+    assert!(p.pick(&Need::default(), NOON).is_err(), "a tier that cannot carry a conversation is not used");
 }
 
 #[test]
@@ -108,10 +112,13 @@ fn a_full_daily_window_moves_on_and_says_when_it_frees() {
 
 #[test]
 fn a_refusal_rests_for_as_long_as_it_asked_and_no_longer() {
-    let mut p = pool(&["ovh"], &[]);
-    let need = Need::default();
-    let pick = p.pick(&need, NOON).unwrap();
-    p.record(pick, &need, NOON, &refused(Some(30.0)));
+    let mut p = pool(&["kilo"], &[]);
+    let need = Need { shareable: true, ..Need::default() };
+    // Each of Kilo's models is refused in turn; every one rests for the 30 s it asked.
+    for _ in 0..3 {
+        let pick = p.pick(&need, NOON).unwrap();
+        p.record(pick, &need, NOON, &refused(Some(30.0)));
+    }
     assert!(p.pick(&need, NOON + 29).is_err());
     assert!(p.pick(&need, NOON + 31).is_ok());
 }
@@ -160,9 +167,9 @@ fn a_refused_key_stops_that_provider_until_it_is_set_up_again() {
 
 #[test]
 fn three_failures_in_a_row_open_the_breaker() {
-    // OVH allows 2 a minute: the failures are 31 s apart, so only the breaker can stop the fourth.
-    let mut p = pool(&["ovh"], &[]);
-    let need = Need::default();
+    // Kilo allows 200 an hour: only the breaker can stop the fourth.
+    let mut p = pool(&["kilo"], &[]);
+    let need = Need { shareable: true, ..Need::default() };
     for i in 0..3 {
         let pick = p.pick(&need, NOON + i * 31).unwrap();
         p.record(pick, &need, NOON + i * 31, &Outcome { status: 502, ..Outcome::default() });

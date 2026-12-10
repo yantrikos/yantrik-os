@@ -29,9 +29,9 @@
 mod store;
 
 use std::collections::{HashMap, VecDeque};
+use yantrik_ipc_contracts::action_kind::ActionKind;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use store::EventStore;
 use yantrik_ipc_contracts::calendar::{
@@ -283,7 +283,7 @@ fn published_grade(action: &str) -> Option<&'static str> {
 /// default is the seven days `describe` reports on, so a caller that says nothing sees what the
 /// window opens on.
 fn list_events_action() -> Action {
-    Action::new("list_events", "List the events overlapping a date range, oldest first")
+    Action::new("list_events", "List the events overlapping a date range, oldest first").kind(ActionKind::Read)
         .risk("safe")
         .arg(Param::text("start_date").describe("`YYYY-MM-DDTHH:MM:SS` or `YYYY-MM-DD`; defaults to now").optional())
         .arg(Param::text("end_date").describe("The other end of the range; defaults to seven days out").optional())
@@ -296,7 +296,7 @@ fn list_events_action() -> Action {
 /// arguments are the store's own (`start`, `end`), not the window's date-and-time pair, because
 /// this door reaches the same store the method above does.
 fn add_event_action() -> Action {
-    Action::new("add_event", "Put a new event on the calendar")
+    Action::new("add_event", "Put a new event on the calendar").kind(ActionKind::Make)
         .arg(Param::text("title").describe("What the event is called"))
         .arg(Param::text("start").describe("When it begins: `YYYY-MM-DDTHH:MM:SS` or `YYYY-MM-DD`"))
         .arg(Param::text("end").describe("When it ends; not before `start`"))
@@ -342,7 +342,7 @@ fn update_event_args(action: Action) -> Action {
 /// `standard`, at `update_own_event` below: the #201 split the delete doors already have.
 fn update_event_action() -> Action {
     update_event_args(
-        Action::new("update_event", "Change any stored event; fields left out keep what they had")
+        Action::new("update_event", "Change any stored event; fields left out keep what they had").kind(ActionKind::Change)
             .risk("sensitive"),
     )
 }
@@ -359,7 +359,7 @@ fn update_own_event_action() -> Action {
         "update_own_event",
         "Change an event this caller created itself; fields left out keep what they had. Any \
          other event is `update_event`, which asks a person first",
-    ))
+    ).kind(ActionKind::Change))
 }
 
 fn list_events(store: &EventStore, args: &serde_json::Value) -> Result<serde_json::Value, String> {

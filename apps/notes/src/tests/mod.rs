@@ -17,6 +17,7 @@ use crate::Notes;
 
 mod agent_files;
 mod asking;
+mod author;
 mod closing;
 mod drawn;
 mod failures;
@@ -39,6 +40,8 @@ mod rest;
 mod saving;
 mod startup;
 mod store;
+mod take_back;
+mod kinds;
 mod surface;
 mod trash_and_append;
 mod version;

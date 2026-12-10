@@ -97,6 +97,8 @@ mod registry;
 mod shell_only;
 mod surface;
 #[cfg(test)]
+mod take_backs_tests;
+#[cfg(test)]
 mod vectors;
 
 pub use args::{

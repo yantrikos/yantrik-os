@@ -55,7 +55,7 @@ def run(mode, app, action, args, purpose=NO_SENTENCE):
 
     saved = {k: getattr(mcp, k) for k in ("shell_state", "mind_mode", "machine_ceiling", "standing_rules",
              "action_detail", "carries_private", "ask_the_person", "shell_call")}
-    mcp.shell_state = lambda: {}
+    mcp.shell_state = lambda: {"mind_mode": {"kinds_not_declared": ["browser", "shell"]}}  # apps still on the shell's list (#1576)
     mcp.mind_mode = lambda state: (mode, [])
     mcp.machine_ceiling = lambda state: "dangerous"
     mcp.standing_rules = lambda state: []

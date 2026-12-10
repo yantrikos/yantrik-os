@@ -9,6 +9,8 @@
 //! harness says so, the same as its turn would.
 
 pub(crate) mod accounts;
+pub(crate) mod auto;
+pub(crate) mod card;
 
 pub(crate) use accounts::{room_of, sharing};
 
@@ -44,12 +46,36 @@ pub fn day_path() -> PathBuf {
     home().join(".local/state/yantrik/gateway-day.json")
 }
 
+/// The sampling parameters each model's provider refused, parameter names only, next to the day's
+/// ledger so a restart does not pay the refused first call again.
+pub fn refused_path() -> PathBuf {
+    home().join(".local/state/yantrik/gateway-refused.json")
+}
+
 /// Each model's use today against its account's published daily limits, in words, for the
 /// account named: "Groq (free), openai/gpt-oss-120b: 150K of 200K tokens and 12 of 1,000 requests
 /// today; the companion has used 50K tokens." Empty when the gateway is not up or the account
 /// publishes no daily limit.
 pub fn today_words(account: &str, provider: &str) -> Vec<String> {
     GATEWAY.get().map(|g| g.day_lines(account).iter().map(|l| l.words(provider)).collect()).unwrap_or_default()
+}
+
+/// The spent-quota cards waiting on the person ([`card`]).
+pub(crate) fn pending_cards() -> Vec<yantrik_gateway::cards::Card> {
+    GATEWAY.get().map(|g| g.holds.cards.pending()).unwrap_or_default()
+}
+
+/// The person's answer to a card, handed to the call the gateway is holding.
+pub(crate) fn choose_card(id: u64, choice: yantrik_gateway::cards::Choice) -> Result<(), &'static str> {
+    GATEWAY.get().ok_or("the gateway is not running")?.holds.cards.choose(id, choice)
+}
+
+/// "Groq (free): about 12 questions left today" once `account`'s day for `model` is mostly used:
+/// the quiet line on the model chip. `None` when it is not, or the account publishes no day limit.
+pub fn quiet_line(account: &str, provider: &str, model: &str) -> Option<String> {
+    let gateway = GATEWAY.get()?;
+    let lines = gateway.day_lines(account);
+    lines.iter().find(|l| l.model == model).or(lines.first())?.quiet_line(provider)
 }
 
 /// The tokens it accepts. Opened once; the same set the server checks.
@@ -178,7 +204,7 @@ pub fn start(bridge: Arc<CompanionBridge>) {
         upstream: Arc::new(Http::default()),
         log: log(),
         template_refused: Default::default(),
-        params_refused: Default::default(),
+        params_refused: Arc::new(yantrik_gateway::refused_store::Remembered::with_state(refused_path())),
         health: Default::default(),
         holds: Arc::new(yantrik_gateway::hold::Holds::with_state(day_path())),
     });

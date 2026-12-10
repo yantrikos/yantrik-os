@@ -6,7 +6,7 @@ use super::*;
 /// The programs that may say an app made something, by app: the installed program the kernel names for
 /// the caller of `record_made` (`control_receipts`). One row for each app that has a row in
 /// [`take_back_for`].
-pub const MADE_BY: &[(&str, &str)] = &[("calendar", "yantrik-calendar")];
+pub const MADE_BY: &[(&str, &str)] = &[("calendar", "yantrik-calendar"), ("notes", "yantrik-notes"), ("email", "yantrik-email")];
 
 /// The app whose installed program `is_it` says is calling: the first row of [`MADE_BY`] it answers for.
 pub fn app_of(is_it: impl Fn(&str) -> bool) -> Option<&'static str> {

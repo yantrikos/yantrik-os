@@ -150,7 +150,8 @@ pub fn accounts(saved: &[ProviderStoreEntry], free: &[FreeTier], kept: &BTreeSet
         });
     }
     for t in free {
-        if withdrawn(t, kept, off).is_some() {
+        // A tier whose limit cannot carry a conversation is not an account to offer (#1588).
+        if !t.is_usable() || withdrawn(t, kept, off).is_some() {
             continue;
         }
         let values = value_ids(t);

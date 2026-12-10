@@ -11,7 +11,20 @@ use serde_json::{json, Value};
 
 use super::ToolContext;
 use crate::app_reach;
-use crate::app_ui::{act_asking, beyond_cap, describe, Desk};
+use crate::app_ask::act_asking_with;
+use crate::app_ui::{beyond_cap, describe, Desk};
+use yantrik_ipc_transport::make_list::{backed_by, is_make};
+
+/// Whether a card must go up before the act (#1554): the action is a listed make and the app's `describe` does
+/// not publish its take-back (or could not be read). The app's own door lets a `standard` make through unasked, so
+/// only a caller that knows the surface can ask first; the shell's table asks for it too (`Declared::take_back`).
+pub(crate) fn card_first(app: &str, action: &str, described: Option<&Value>) -> bool {
+    let published: Vec<String> = described
+        .and_then(|d| d["take_backs"].as_array())
+        .map(|l| l.iter().filter_map(|n| n.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    is_make(app, action) && !backed_by(app, action, &published)
+}
 
 /// `app_action`'s arguments for this app and action, which is how `reach` and `check_call` read it.
 pub(crate) fn as_app_action(app: &str, action: &str, args: &Value) -> Value {
@@ -57,7 +70,7 @@ pub(crate) fn gated_act(ctx: &ToolContext, app: &str, action: &str, args: &Value
     }
     // The act reaches a bound socket only: with none bound the allow list above read the table's guess.
     crate::app_guard::require_bound(app)?;
-    act_asking(&Desk::session(), app, action, args, expect, &purpose)
+    act_asking_with(&Desk::session(), app, action, args, expect, &purpose, card_first(app, action, described.as_ref().ok()))
 }
 
 /// A companion tool's own act on an app, for a thing the tool exists to make (`calendar_create_event`
@@ -69,7 +82,9 @@ pub fn act_for_own_tool(app: &str, action: &str, args: &Value, purpose: &str) ->
     crate::app_start::ensure(app, true)?;
     crate::app_guard::require_bound(app)?;
     note_own_call(app, action, args);
-    act_asking(&Desk::session(), app, action, args, "", purpose)
+    // One more read of the surface, for a listed make only: the others are asked for by their own door.
+    let described = if is_make(app, action) { describe(app).ok() } else { None };
+    act_asking_with(&Desk::session(), app, action, args, "", purpose, card_first(app, action, described.as_ref()))
 }
 
 /// Tell the shell that something left this machine by the companion's own hand: `what` went `to` a service

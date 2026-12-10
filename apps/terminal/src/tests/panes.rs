@@ -510,13 +510,13 @@ fn a_saved_file_is_not_trusted() {
     use crate::layout::Sizes;
     use crate::saved::{Saved, SavedTab};
     let tab = |n: usize| SavedTab { folders: vec!["/".into(); n], sizes: Sizes::default(), focus: 99 };
-    let s = Saved { tabs: vec![tab(0), tab(9), tab(2)], active: 40 }.sane();
+    let s = Saved { tabs: vec![tab(0), tab(9), tab(2)], active: 40, ..Saved::default() }.sane();
     assert_eq!(s.tabs.len(), 2, "a tab with no folders goes");
     assert_eq!(s.tabs[0].folders.len(), MAX_PANES, "six panes at most");
     assert_eq!(s.tabs[0].sizes, Sizes::equal(6), "sizes that do not fit are made equal");
     assert_eq!(s.tabs[0].focus, 5);
     assert_eq!(s.active, 1);
-    let many = Saved { tabs: (0..20).map(|_| tab(6)).collect(), active: 0 }.sane();
+    let many = Saved { tabs: (0..20).map(|_| tab(6)).collect(), active: 0, ..Saved::default() }.sane();
     assert!(many.plan().len() <= MAX_TABS, "never more shells than the limit");
 }
 

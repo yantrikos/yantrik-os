@@ -107,7 +107,7 @@ second part:
             Action::new(
                 "compose",
                 "Open the composer with a draft filled in. Does NOT send — the user reviews and sends it.",
-            )
+            ).kind(ActionKind::Make)
 ```
 
 and LibreOffice's `open` of the other three — it names what is left alone, what it will not do

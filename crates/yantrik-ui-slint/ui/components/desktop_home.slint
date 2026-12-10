@@ -20,6 +20,9 @@ import { YKeycap } from "y_keycap.slint";
 import { YShadow } from "y_shadow.slint";
 import { UrgeCardData, GlanceCard } from "glance_card.slint";
 import { OneTrueLine } from "one_true_line.slint";
+import { DeskNext, DeskNextState } from "desk_next.slint";
+import { MeetingBriefStack } from "meeting_brief_panel.slint";
+import { MeetingBriefState } from "meeting_brief_panel.slint";
 
 export component DesktopHome inherits Rectangle {
     // The machine's desk rather than a person's: adds suggestions, drops recents and the mind line.
@@ -53,6 +56,10 @@ export component DesktopHome inherits Rectangle {
     // two read as a pair of equal boxes). The Continue row is under it now. 560 is the art
     // direction's width for it (design/art-direction-2026-10-20.md, 3B).
     property <length> ask-width: root.agent-mode ? root.width - 8px : min(root.width - 8px, 560px);
+
+    // The next rows: none in agent mode or while a brief stands in their place. Each is 28 px, 4 apart.
+    property <length> next-h: (!root.agent-mode && MeetingBriefState.cards.length == 0 && DeskNextState.rows.length > 0)
+        ? 32px * min(3, DeskNextState.rows.length) - 4px : 0px;
 
     property <int> columns: max(2, min(6, floor((self.width - 48px) / 104px)));
     // The box says where its words go: it opens the chat with the mind that answers, and that
@@ -94,6 +101,15 @@ export component DesktopHome inherits Rectangle {
             // The one true line (one_true_line.slint) is declared after the Flickable (above it, and hit first), so its gold tick
             // can hang left of the spine; this row only keeps its room in the flow.
             Rectangle { height: line.block-height + 16px; }
+
+            // The next rows, under the sentence (desk_next.slint): the person's own, at most three.
+            // Ten minutes before a meeting the brief stands here instead of at the bottom right.
+            // Only the room here; the rows are drawn inside the line below, over its scrim.
+            if root.next-h > 0px : Rectangle { height: root.next-h; }
+            if !root.agent-mode && MeetingBriefState.cards.length > 0 : MeetingBriefStack {
+                width: min(360px, root.width);
+                height: 240px;
+            }
 
             // The ask field. Its shadow is drawn above, outside the Flickable.
             ask-row := Rectangle {
@@ -248,5 +264,8 @@ export component DesktopHome inherits Rectangle {
         width: root.width;
         clock: root.clock;
         date: root.date;
+        // The rows start 32 px under the block (the flow's padding, spacer and spacing); the scrim reaches 40 px past them so the lowest row is as well covered as the sentence.
+        below: root.next-h > 0px ? 72px + root.next-h : 0px;
+        DeskNext { x: 4px; y: parent.block-height + 32px; width: root.ask-width; }
     }
 }

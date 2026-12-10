@@ -3,6 +3,7 @@
 
 use yantrik_app::effects::Effects;
 use yantrik_app::jobs::{Concurrency, JobKey, Scope};
+use yantrik_app::Refused;
 
 use super::drafts::{file_op, UNSURE, UNSURE_STATUS};
 use super::say;
@@ -51,23 +52,23 @@ pub fn compose_new(m: &mut Model, fx: &mut Effects<Email>) {
     }
 }
 
-/// `compose`: the composer opened as Compose opens it, with these filled in. Sending is not
-/// offered on the surface on purpose: a draft can be read before it leaves, and mail that has
-/// already gone cannot be taken back.
-pub fn compose(m: &mut Model, to: String, subject: String, body: String, fx: &mut Effects<Email>) {
-    compose_new(m, fx);
-    m.composer.text.to = to;
-    m.composer.text.subject = subject;
-    m.composer.text.body = body;
-    fx.changed(part::COMPOSE_TEXT);
-    // New text: not the message whose send may have gone, so it is not said or kept as one.
-    if m.composer.unsure {
-        m.composer.unsure = false;
-        m.composer.status = "Draft restored".into();
-        if m.notice == UNSURE {
-            super::clear_notice(m, fx);
-        }
+/// `compose`: a new draft with these filled in, only when it reaches nothing (#1554). Sending is not
+/// offered on the surface on purpose: a draft can be read before it leaves, and mail that has already
+/// gone cannot be taken back. A composer with text, a saved draft, one that may already have been sent, or
+/// text offered at start is the person's: it is not opened over, and the refusal says why. The app cannot
+/// raise a card, so the refusal is how Y is told to ask the person first.
+pub fn compose(m: &mut Model, to: String, subject: String, body: String, fx: &mut Effects<Email>) -> Result<(), Refused> {
+    if let Some(why) = crate::take_back::would_reach(m) {
+        return Err(Refused::new("would_replace_a_draft", why));
     }
+    opened_on_new_text(m);
+    // Y's draft starts from nothing: no cc or bcc of the person's carries over.
+    m.composer.text = Draft { to, subject, body, ..Draft::default() };
+    m.composer.status.clear();
+    m.composer.made = crate::take_back::mint_made(&m.composer.text);
+    fx.changed(part::STATUS);
+    fx.changed(part::COMPOSE_TEXT);
+    Ok(())
 }
 
 /// Reply, or reply to all: the composer opened on the message that is open. None of this needs a

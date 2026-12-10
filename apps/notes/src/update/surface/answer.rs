@@ -21,6 +21,10 @@ pub(super) fn answer(m: &Model, expect: Expect, landed: bool, kept: Option<Strin
             let mut answer = note()?;
             let (id, title) = (answer["filename"].clone(), answer["title"].clone());
             answer["object"] = json!({ "kind": "note", "id": id, "label": title });
+            // The one press that moves it to the Trash again, while it still says what Y wrote (#1554).
+            if let (Some(file), Some(current)) = (id.as_str(), m.current().filter(|c| !c.unsaved())) {
+                answer["take_back"] = json!({ "action": "take_back_note", "args": { "id": file, "key": crate::take_back_key::mint_for(file, current.content()) } });
+            }
             Ok(answer)
         }
         Expect::Saved => {

@@ -26,6 +26,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 uuid7 = { workspace = true }
 chrono = { workspace = true }
+sha2 = { workspace = true }
 
 libc = "0.2"
 pulldown-cmark = { version = "0.13.1", default-features = false }
@@ -34,6 +35,7 @@ pulldown-cmark = { version = "0.13.1", default-features = false }
 yantrik-testing = { workspace = true }
 # FaultyDisk, to make any step of any write fail.
 yantrik-app = { workspace = true, features = ["testing"] }
+yantrik-ipc-transport = { workspace = true }
 png = "0.18"
 
 [build-dependencies]

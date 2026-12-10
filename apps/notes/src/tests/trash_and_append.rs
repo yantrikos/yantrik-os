@@ -97,11 +97,12 @@ fn editing_a_trashed_note_says_to_ask_the_person_before_restoring_it() {
 }
 
 #[test]
-fn a_made_note_names_its_object_and_offers_no_take_back_until_notes_keeps_a_key() {
+fn a_made_note_names_its_object_and_offers_only_a_keyed_take_back_no_caller_can_act() {
     let app = started();
     let made = note(&app, "Receipt", "x");
     let id = made["filename"].as_str().unwrap().to_string();
     assert_eq!(made["object"], json!({ "kind": "note", "id": id, "label": "Receipt" }));
-    assert!(made.get("take_back").is_none(), "no unkeyed take-back that trashes any note by its name");
-    assert!(app.act("take_back_note", json!({ "id": id })).is_err(), "and no such action");
+    assert_eq!(made["take_back"]["action"], json!("take_back_note"));
+    assert!(made["take_back"]["args"]["key"].as_str().is_some_and(|k| k.len() == 64), "keyed by Notes");
+    assert!(app.act("take_back_note", json!({ "id": id, "key": made["take_back"]["args"]["key"] })).is_err(), "`app.act` refuses it to every caller");
 }

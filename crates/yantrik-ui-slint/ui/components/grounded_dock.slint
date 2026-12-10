@@ -29,8 +29,8 @@
 // are the same (models::update), so a terminal's title changing under a resting pointer does not
 // clear the label or close a list the person is reading. Only a changed set of apps clears them.
 //
-// Idle: the three Timers below run only while a pointer rests on a button or the list is waiting
-// to close, and each stops itself. At rest nothing ticks and nothing animates.
+// Idle: the Timers below run only while a pointer rests on a button, the list is waiting to close,
+// or the Y is pressed (its hold), and each stops itself. At rest nothing ticks and nothing animates.
 
 import { YShadow } from "y_shadow.slint";
 import { Theme } from "theme.slint";
@@ -40,35 +40,11 @@ import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { YWheelArea } from "y_wheel.slint";
 import { YDiamond } from "y_diamond.slint";
+import { YHold } from "y_hold.slint";
+import { DockButton, DockWindow } from "dock_types.slint";
+export { DockButton, DockWindow }
 
 // One button of the middle of the dock: an app, pinned or running or both.
-export struct DockButton {
-    app-id: string,
-    label: string,
-    // What to draw (the launcher's own tile): the shell's glyph id, or a real icon from the theme.
-    icon-id: string,
-    has-icon: bool,
-    icon: image,
-    pinned: bool,
-    running: bool,
-    // The window in front belongs to this app.
-    focused: bool,
-    // Every window of this app is minimized: running, but put away (never `focused`).
-    minimized: bool,
-    windows: int,
-    // The title of its first window: what a click activates when there is exactly one.
-    title: string,
-}
-
-// One window of an app, for the list that opens over its button.
-export struct DockWindow {
-    app-id: string,
-    title: string,
-    // Empty where the compositor does not say; the row then shows no workspace at all.
-    workspace: string,
-    current: bool,
-}
-
 // A dock button: the same plate under the Apps button, an app and the mind, so state looks alike.
 component DockBtn inherits Rectangle {
     in property <bool> focused: false;
@@ -87,6 +63,9 @@ component DockBtn inherits Rectangle {
     callback secondary();
     callback attention(bool);
     callback wheel(int);
+    // Hold Y (S7): the press lasted `InkTokens.hold` (true), then ended (false). Only the Y sets `holdable`.
+    in property <bool> holdable: false;
+    callback held(bool);
     // True when it put something away; false lets Escape reach the shell (it closes menus there).
     callback escape() -> bool;
 
@@ -172,6 +151,10 @@ component DockBtn inherits Rectangle {
         }
     }
 
+    hold := YHold {
+        pressed: root.holdable && touch.pressed;
+        held(on) => { root.held(on); }
+    }
     touch := YWheelArea {
         width: 100%; height: 100%;
         mouse-cursor: pointer;
@@ -179,9 +162,13 @@ component DockBtn inherits Rectangle {
         clicked => {
             keys.pointer-focus = true;
             keys.focus();
-            root.clicked();
+            // The click that ends a hold is not a click.
+            if (!hold.take-click()) {
+                root.clicked();
+            }
         }
         pointer-event(e) => {
+            hold.pointer(e.kind == PointerEventKind.down, e.kind == PointerEventKind.up, e.kind == PointerEventKind.cancel);
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                 keys.focus();
                 root.secondary();
@@ -206,16 +193,6 @@ export component GroundedDock inherits Rectangle {
     // How many buttons fit at once, reported so Rust describes the same page the person sees.
     out property <int> capacity: root.paged ? root.paged-cap : root.buttons.length;
 
-    // ── The shell's own screens put away ──
-    //
-    // Settings, Files and the rest are screens inside this process, not toplevels, so the
-    // compositor never lists them. Minimising one used to leave no way back but the launcher;
-    // it keeps a button here until it is restored.
-    in property <int> minimized-screen: 0;
-    in property <string> minimized-title: "";
-    in property <string> minimized-app-id: "";
-    callback restore-screen();
-
     in property <string> launcher-label: "Apps";
     // The mind that answers, by name (app.slint binds it). Never a mind by default: the nightly
     // may ship without Yantrik Mind, and a button named after a mind that is not there is a lie.
@@ -231,6 +208,8 @@ export component GroundedDock inherits Rectangle {
     callback launch-app(string);
     callback activate-window(string);
     callback open-companion();
+    // The gold Y held (true) and let go (false): the reveal.
+    callback y-held(bool);
     callback show-desktop();
     // A right-click, or the Menu key, on a running app's button: (title, app-id, x, y) of its
     // front window, at the button's corner, for the shell's window menu (#232).
@@ -239,17 +218,16 @@ export component GroundedDock inherits Rectangle {
     // ── Geometry: the dock is as wide as its buttons, up to a limit, then it pages ──
     //
     // Width of everything but the middle: the Apps and mind buttons, the divider, two gaps. Each
-    // middle button, and the minimised screen's, costs one button and one gap.
+    // middle button costs one button and one gap.
     property <length> max-body: min(Theme.dock-max-w, root.width - Theme.dock-side-margin);
     property <length> slot: Theme.dock-button + Theme.dock-gap;
     property <length> fixed-w: 2 * Theme.dock-button + 1px + 2 * Theme.dock-gap;
-    property <int> extra: root.minimized-screen != 0 ? 1 : 0;
     property <length> room: root.max-body - 2 * Theme.dock-pad - root.fixed-w;
-    property <int> fit-all: Math.max(0, Math.floor(root.room / root.slot) - root.extra);
+    property <int> fit-all: Math.max(0, Math.floor(root.room / root.slot));
     property <bool> paged: root.buttons.length > root.fit-all;
     // With paging, both page buttons are reserved whether or not they are lit, so the dock does
     // not change width as pages turn.
-    property <int> paged-cap: Math.max(1, Math.floor((root.room - 2 * (Theme.dock-pager-w + Theme.dock-gap)) / root.slot) - root.extra);
+    property <int> paged-cap: Math.max(1, Math.floor((root.room - 2 * (Theme.dock-pager-w + Theme.dock-gap)) / root.slot));
     property <int> cap: root.paged ? root.paged-cap : root.buttons.length;
     property <int> start: root.paged ? Math.max(0, Math.min(root.first, root.buttons.length - root.cap)) : 0;
     property <int> before: root.start;
@@ -415,23 +393,6 @@ export component GroundedDock inherits Rectangle {
                 }
             }
 
-            // ── A shell screen put away ──
-            if root.minimized-screen != 0 : DockBtn {
-                name: root.minimized-title;
-                running: true;
-                clicked => { root.close-list(); root.restore-screen(); }
-                wheel(n) => { root.page-by(n); }
-                attention(on) => { root.attend(on, "minimized", root.minimized-title, 0, self.anchor-x); }
-                AppTile {
-                    size: Theme.dock-icon;
-                    app-id: root.minimized-app-id;
-                    glyph: Icons.app-or-window(root.minimized-app-id);
-                    dimmed: true;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
-            }
-
             // ── Page back ──
             if root.paged : Rectangle {
                 width: Theme.dock-pager-w;
@@ -566,6 +527,8 @@ export component GroundedDock inherits Rectangle {
                 name: root.cards-waiting > 0 ? root.mind-label + ", " + root.cards-waiting + " waiting for you" : root.mind-label;
                 needs-you: root.cards-waiting > 0;
                 clicked => { root.close-list(); root.open-companion(); }
+                holdable: true;
+                held(on) => { root.y-held(on); }
                 wheel(n) => { root.page-by(n); }
                 attention(on) => { root.attend(on, "presence", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label, 0, self.anchor-x); }
                 Rectangle {

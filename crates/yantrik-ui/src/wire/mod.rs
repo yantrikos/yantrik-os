@@ -65,6 +65,7 @@ pub(crate) mod browser_pipe;
 pub mod dock_bar;
 /// The dock kept as current as the compositor's window stream (#1423).
 pub mod dock_live;
+pub mod open_screens;
 pub mod harness;
 mod first_party_claim;
 pub mod i18n;
@@ -181,6 +182,8 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     window_switcher::wire(ui, ctx);
     crate::control_switcher::wire(ui);
     show_desktop::wire(ui);
+    // Hold Y: the dock's gold Y held dims every window of ours but what Y made (S7).
+    crate::reveal::wire(ui);
     // The desktop's icons (#1030).
     crate::bench::wire(ui, ctx);
     voice_mode::wire(ui, ctx);

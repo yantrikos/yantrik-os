@@ -1,6 +1,6 @@
 import { Theme, ThemeMode, AccentPreset } from "theme.slint";
 import { AppWindow } from "app_window.slint";
-export { WindowChrome } from "app_window.slint";
+export { WindowChrome, Reveal } from "app_window.slint";
 import { AppIdentity } from "app_color.slint";
 import { TerminalWorkbench, SessionTab, TerminalRun, PaneView, DividerView } from "terminal_workbench.slint";
 export { ThemeMode, AccentPreset, SessionTab, TerminalRun, PaneView, DividerView }
@@ -11,7 +11,8 @@ export component TerminalApp inherits AppWindow {
     preferred-width: 1000px; preferred-height: 680px;
     min-width: 640px; min-height: 400px;
     default-font-family: Theme.font-ui;
-    background: Theme.bg-deep;
+    // The terminal's own ground, under every pane: the kit draws it at `see-through`.
+    ground: workbench.ground-color;
     init => { AppIdentity.id = "terminal"; }
     in property <[SessionTab]> tabs <=> workbench.tabs;
     in property <[PaneView]> panes <=> workbench.panes;
@@ -27,6 +28,11 @@ export component TerminalApp inherits AppWindow {
     in property <string> notice <=> workbench.notice;
     in property <int> scrollback <=> workbench.scrollback;
     in-out property <int> font-size <=> workbench.font-size;
+    in property <float> window-see-through <=> root.see-through;
+    in property <int> see-through-step <=> workbench.see-through-step;
+    in property <string> see-through-readout <=> workbench.see-through-readout;
+    in property <string> see-through-note <=> workbench.see-through-note;
+    callback see-through-set <=> workbench.see-through-set;
     in-out property <bool> show-search <=> workbench.show-search;
     in-out property <string> query <=> workbench.query;
     in property <int> match-count <=> workbench.match-count;
@@ -54,5 +60,5 @@ export component TerminalApp inherits AppWindow {
     public function focus-terminal() { workbench.focus-terminal(); }
     public function copy-screen() { workbench.copy-screen(); }
     public function paste-clipboard() { workbench.paste-clipboard(); }
-    workbench := TerminalWorkbench { max-width: 100000px; max-height: 100000px; window-bar: true; }
+    workbench := TerminalWorkbench { see-through: root.see-through; max-width: 100000px; max-height: 100000px; window-bar: true; }
 }

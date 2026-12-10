@@ -280,6 +280,36 @@ pub fn choose_backend() {
     }
 }
 
+/// The renderer an app that needs an alpha window starts on, given what the session chose
+/// (`SLINT_BACKEND`, after [`choose_backend`]): FemtoVG in place of the software renderer, and
+/// nothing else changed. An explicit choice other than the software renderer is the session's.
+pub fn alpha_backend(wants_alpha: bool, current: &str) -> Option<&'static str> {
+    (wants_alpha && current == "winit-software").then_some("winit-femtovg")
+}
+
+/// [`alpha_backend`] applied, before any component exists.
+pub fn choose_alpha_backend(wants_alpha: bool) {
+    let current = std::env::var("SLINT_BACKEND").unwrap_or_default();
+    if let Some(backend) = alpha_backend(wants_alpha, &current) {
+        tracing::info!(from = %current, to = backend, "this window needs alpha: starting on FemtoVG");
+        std::env::set_var("SLINT_BACKEND", backend);
+    }
+}
+
+#[cfg(test)]
+mod alpha_tests {
+    use super::alpha_backend;
+
+    #[test]
+    fn only_the_software_renderer_is_replaced_and_only_when_alpha_is_wanted() {
+        assert_eq!(alpha_backend(true, "winit-software"), Some("winit-femtovg"));
+        assert_eq!(alpha_backend(false, "winit-software"), None);
+        for other in ["", "winit", "winit-femtovg", "winit-skia"] {
+            assert_eq!(alpha_backend(true, other), None, "{other:?} is the session's");
+        }
+    }
+}
+
 #[cfg(test)]
 mod app_id_tests {
     use super::window_app_id;

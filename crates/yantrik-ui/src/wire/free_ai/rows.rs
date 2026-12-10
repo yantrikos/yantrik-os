@@ -62,7 +62,7 @@ pub struct Card {
 /// The tiers in the card's order: those that never train on prompts first, each group in the
 /// pool's own order (most generous first).
 fn ordered() -> Vec<&'static FreeTier> {
-    let mut tiers: Vec<&FreeTier> = FREE_TIERS.iter().collect();
+    let mut tiers: Vec<&FreeTier> = FREE_TIERS.iter().filter(|t| t.is_usable()).collect();
     tiers.sort_by_key(|t| t.trains_on_prompts);
     tiers
 }
@@ -187,12 +187,12 @@ mod tests {
     #[test]
     fn a_fresh_machine_offers_the_first_provider_and_counts_honestly() {
         let c = card(&Choices::default(), &BTreeMap::new(), &Session::default());
-        assert_eq!(c.rows.len(), FREE_TIERS.len());
-        // Those that never train first; Kilo and OVH need no account and are ready as they are.
+        assert_eq!(c.rows.len(), FREE_TIERS.len() - 1, "OVHcloud is one request a year: not a row (#1588)");
+        // Those that never train first; Kilo needs no account and is ready as it is.
         assert!(!c.rows[0].trains && c.rows.last().unwrap().trains);
-        assert_eq!(find(&c, "ovh").state, "open");
+        assert!(c.rows.iter().all(|r| r.id != "ovh"));
         assert_eq!(find(&c, "kilo").state, "open");
-        assert_eq!(c.summary, "2 of 8 ready · 6 to set up · 0 skipped");
+        assert_eq!(c.summary, "1 of 7 ready · 6 to set up · 0 skipped");
         assert_eq!(c.next_id, "groq");
         assert!(c.next_line.starts_with("Next: Groq · an account · about 3 min"), "{}", c.next_line);
         assert_eq!(c.chip_label, "", "no chip while nothing is awaited");

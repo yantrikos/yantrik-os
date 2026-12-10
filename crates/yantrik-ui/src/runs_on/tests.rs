@@ -160,6 +160,17 @@ fn the_composer_line_says_where_words_go_or_nothing() {
     assert_eq!(ollama[0].destination(), "Sends your message and conversation context to: Ollama \u{b7} qwen3.5:9b");
 }
 
+/// Review of #1513, H1: only the one certain case is local. An in-process model with a fallback
+/// ("Runs in this process") and every API are not.
+#[test]
+fn stays_here_is_only_the_one_certain_case() {
+    let builtin = [MindFact { id: "companion".into(), name: "Yantrik Companion".into(), detail: None, answering: true, builtin: true, gateway: None }];
+    let here = |c: CompanionFact| resolve(&builtin, Some(&c))[0].stays_here();
+    assert!(here(CompanionFact { backend: Backend::InProcess, model: "m".into(), ..CompanionFact::default() }));
+    assert!(!here(CompanionFact { backend: Backend::InProcess, model: "m".into(), fallback: Some("a cloud API".into()), ..CompanionFact::default() }));
+    assert!(!here(CompanionFact { base_url: "http://127.0.0.1:11434/v1".into(), model: "m".into(), source: "config.yaml".into(), ..CompanionFact::default() }));
+}
+
 /// Security review of #648, H1: "Stays on this machine" was said where it could be false. It is
 /// said for a model in this process with no fallback and nothing else: every API, loopback
 /// included, is named as it was seen, a proxy or a cloud model behind it as forwarding, and a
