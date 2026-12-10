@@ -201,6 +201,9 @@ export component DesktopScreen inherits Rectangle {
     property <length> bridge-apex: root.height * BridgeGeometry.share(root.height) - Theme.status-bar-height;
     property <length> deck-top: root.bridge-apex + BridgeGeometry.deck-drop;
     property <length> deck-inset: BridgeGeometry.deck-inset(root.width);
+    // What is left for icons between the ask field and the dock. Under one row of them (a very
+    // short screen) the deck holds none: half an icon over the dock is worse than no icons.
+    property <length> deck-room: root.height - Theme.status-bar-height - root.deck-top - Theme.taskbar-height - 8px;
     in property <string> wallpaper-path: "";
     in property <image> wallpaper-image;
 
@@ -377,11 +380,11 @@ export component DesktopScreen inherits Rectangle {
         // the rightmost columns; icons do not move out of its way.
         // On the Bridge it stands on the deck: one row of icons on a small screen, more on a tall
         // one. The Bench keeps a layout per area size, so the Lake's arrangement is not disturbed.
-        if !root.agent-mode && !root.focus-mode : Bench {
+        if !root.agent-mode && !root.focus-mode && (!root.bridge || root.deck-room >= 124px) : Bench {
             x: root.bridge ? root.deck-inset : 0px;
             y: root.bridge ? root.deck-top : root.bench-top;
             width: parent.width - 2 * self.x;
-            height: max(0px, parent.height - self.y - Theme.taskbar-height - (root.bridge ? 8px : 24px));
+            height: root.bridge ? root.deck-room : max(0px, parent.height - self.y - Theme.taskbar-height - 24px);
         }
 
         // ── Working set (left rail, hidden in focus mode) ──

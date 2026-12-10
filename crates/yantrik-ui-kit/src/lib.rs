@@ -995,6 +995,10 @@ mod consent_buttons_are_pointer_only {
         assert_eq!(src.matches("MindPanelState.peek = true").count(), 2, "the minds station opens the Minds panel");
         assert_eq!(src.matches("InboxState.").count(), src.matches("InboxState.cards").count() + src.matches("InboxState.more").count() + 2,
             "the Bridge reads the cards and their count, and opens the centre: nothing else of the inbox");
+        // The same for the minds: what it is now, the agents at work, and the one open. A setter or a
+        // callback of the panel's (`set-shown`, `set-expanded`, one added later) is not on the desk.
+        assert_eq!(src.matches("MindPanelState.").count(), src.matches("MindPanelState.now.").count() + src.matches("MindPanelState.agents").count() + 2,
+            "the Bridge reads the mind and its agents, and opens the panel: nothing else of it");
     }
 
     /// A change a mind proposes is a consent too (review item 9): Apply answers a click only.

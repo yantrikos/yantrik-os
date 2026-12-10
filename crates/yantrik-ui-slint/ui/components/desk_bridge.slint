@@ -52,6 +52,9 @@ export global BridgeState {
     // has the room; while it does, the one line at the planet's
     // edge stands down: it would say the first of them twice.
     in property <[BridgeLine]> ahead: [];
+    // How many of them the desk is drawing now (0: the station is not there). Set by the desk, so
+    // `describe shell` says what is on the screen and not what was read.
+    in-out property <int> ahead-drawn: 0;
     in property <[BridgeGauge]> machine: [];
     in property <[BridgeLine]> left: [];
     in property <[BridgeLine]> made: [];
@@ -109,7 +112,7 @@ component BridgePanel inherits Rectangle {
 export global BridgeGeometry {
     // The top of the curve as a share of the screen's height. A short screen lifts it a little, so
     // the deck under the ask field still holds a row of the person's icons above the dock.
-    public pure function share(h: length) -> float { h < 900px ? 0.585 : 0.615 }
+    public pure function share(h: length) -> float { h < 760px ? 0.56 : h < 900px ? 0.585 : 0.615 }
     // The ask field: how far under the top of the curve it starts, and how tall it is. The deck
     // (the Bench on this desk, placed by desktop.slint) starts under it.
     out property <length> ask-drop: 56px;
@@ -363,27 +366,39 @@ export component DeskBridge inherits Rectangle {
     }
     property <length> column-top: root.top-inset + 28px;
     // The right column ends above the evening's events: a post and its words stand 126 px above
-    // the edge at most. The left column may run down to the edge itself (the small hours).
+    // the edge at most. The left column may run down to the edge itself (the small hours), and
+    // no further: past it are the deck and the person's icons.
     property <length> right-x: root.width - root.right-inset - root.made-width - 24px;
     property <length> right-room: root.apex + root.drop(root.right-x) - 126px - root.column-top;
     property <length> left-room: root.apex + root.drop(root.side) - 12px - root.column-top;
     // A short screen shows fewer rows in each station; the counts in the headers stay whole.
-    property <bool> roomy: root.left-room >= 560px;
-    property <int> waiting-rows: min(InboxState.cards.length, root.roomy ? 3 : 2);
+    property <int> waiting-rows: min(InboxState.cards.length, root.right-room >= 420px ? 3 : 2);
     property <length> waiting-height: root.waiting-rows == 0 ? 0px : 52px + 40px * root.k * root.waiting-rows;
     property <int> made-rows: max(1, min(5, floor((root.right-room - (root.waiting-rows == 0 ? 0px : root.waiting-height + 16px) - 48px) / 56px)));
     property <length> made-height: BridgeState.made.length == 0 ? 84px : 48px + 56px * min(root.made-rows, BridgeState.made.length);
     // The days ahead take what room the column has left, and stand down when there is none.
     property <int> ahead-rows: max(0, min(BridgeState.ahead.length, floor((root.right-room - (root.waiting-rows == 0 ? 0px : root.waiting-height + 16px) - root.made-height - 16px - 52px) / (40px * root.k))));
-    property <int> left-rows: root.roomy ? 4 : 2;
-    property <int> agent-rows: min(MindPanelState.agents.length, root.roomy ? 3 : 2);
+    changed ahead-rows => { BridgeState.ahead-drawn = root.ahead-rows; }
+    init => { BridgeState.ahead-drawn = root.ahead-rows; }
+    // The left column's budget. It always holds the gauges, the mind's name with what it runs on,
+    // and the first line of what left this machine. The room past that goes, in this order, to
+    // the agents at work, to more of what left, and last to the mind's two standing lines.
+    property <length> machine-height: 52px + 30px * root.k * BridgeState.machine.length;
+    property <length> minds-least: 56px + 56px * root.k;
+    property <length> left-least: BridgeState.left.length == 0 ? 84px : 52px + 40px * root.k;
+    property <length> left-spare: root.left-room - root.machine-height - 32px - root.minds-least - root.left-least;
+    property <int> agent-rows: max(0, min(min(MindPanelState.agents.length, 3), floor(root.left-spare / (34px * root.k))));
+    property <length> left-spare-2: root.left-spare - root.agent-rows * 34px * root.k;
+    property <int> left-rows: max(1, min(4, 1 + floor(root.left-spare-2 / (40px * root.k))));
+    property <length> left-spare-3: root.left-spare-2 - max(0, min(BridgeState.left.length, root.left-rows) - 1) * 40px * root.k;
+    property <bool> minds-standing: root.left-spare-3 >= 40px * root.k;
     property <string> ask-words: "Ask " + (root.mind-name == "" ? "Yantrik" : root.mind-name) + "…";
 
     // The sentence: the same component the Lake desk uses, standing in the middle of the sky.
     OneTrueLine {
         x: max(root.side + 40px, (root.width - 640px) / 2);
         y: root.top-inset + 28px;
-        width: min(640px, root.width - self.x - root.made-width - root.right-inset - 48px);
+        width: max(120px, min(640px, root.width - self.x - root.made-width - root.right-inset - 48px));
         clock: root.clock;
         date: root.date;
         scrim: false;
@@ -456,11 +471,10 @@ export component DeskBridge inherits Rectangle {
 
             // The minds: who answers on this machine, what it runs on, what it remembers, and the
             // agents at work. The same facts the Minds panel holds (MindPanelState); the station
-            // opens that panel for a look. With agents at work on a short screen, the two standing
-            // lines give them their room.
+            // opens that panel for a look. The two standing lines show when the column has the room
+            // (see `minds-standing`).
             BridgePanel {
                 property <bool> says-model: MindPanelState.now.known && MindPanelState.now.state != "own" && MindPanelState.now.state != "unknown" && MindPanelState.now.model != "";
-                property <bool> standing: root.roomy || root.agent-rows == 0;
                 height: 46px + minds-rows.preferred-height + 14px;
                 title: "MINDS";
                 title-size: root.fs-stamp;
@@ -484,11 +498,11 @@ export component DeskBridge inherits Rectangle {
                         text: MindPanelState.now.model;
                         color: BridgeTokens.ink-dim; font-size: root.fs-row; wrap: word-wrap;
                     }
-                    if parent.standing && MindPanelState.now.minds != "" : Text {
+                    if root.minds-standing && MindPanelState.now.minds != "" : Text {
                         text: MindPanelState.now.minds;
                         color: BridgeTokens.ink-dim; font-size: root.fs-row; overflow: elide;
                     }
-                    if parent.standing && MindPanelState.now.memory-known : Text {
+                    if root.minds-standing && MindPanelState.now.memory-known : Text {
                         text: MindPanelState.now.memory;
                         color: BridgeTokens.ink-dim; font-size: root.fs-row; overflow: elide;
                     }
@@ -500,7 +514,9 @@ export component DeskBridge inherits Rectangle {
                         Text { x: 16px; y: 5px * root.k; width: parent.width - 16px; text: a.mind + "  " + a.title; color: BridgeTokens.ink; font-size: root.fs-row; overflow: elide; }
                         Text {
                             x: 16px; y: 20px * root.k; width: parent.width - 16px;
-                            text: a.since == "" ? a.label : a.label + " · " + a.since;
+                            // The state alone: how long ("12s") is the Minds panel's to say. Drawn
+                            // here it changed every second, and the bare desk repainted with it.
+                            text: a.label;
                             color: a.state == "waiting_for_you" ? Theme.amber : BridgeTokens.ink-dim;
                             font-size: root.fs-fine; overflow: elide;
                         }
