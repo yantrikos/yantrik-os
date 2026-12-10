@@ -33,6 +33,8 @@ fn mark_agent_ok(pics: &mut [Picture], cancel: &Cancel) {
 
 /// The last index, as it was left: the wall is drawn from this at once.
 pub fn load(places: &Places, cancel: &Cancel) -> Result<Vec<Picture>, String> {
+    // Copies a killed process left behind: nothing is reading yet, so none is in use.
+    texts::sweep(&places.scratch);
     let index = Index::open_or_rebuild(&places.db).map_err(|e| e.to_string())?;
     let mut pics = index.pictures().map_err(|e| e.to_string())?;
     mark_agent_ok(&mut pics, cancel);
@@ -125,7 +127,7 @@ pub fn unread_count(places: &Places) -> usize {
 
 /// Read pictures, newest first, one at a time, until [`ONE_JOB`] has passed (always at least one),
 /// nothing is left, the reader fails, the battery is low or `cancel` is set.
-pub fn read_words(places: &Places, client: &yantrik_ocr_client::Client, cancel: &Cancel, power: &Path) -> Reading {
+pub fn read_words(places: &Places, client: &yantrik_ocr_client::Client, tries: &texts::Tries, cancel: &Cancel, power: &Path) -> Reading {
     let mut out = Reading { read: Vec::new(), left: 0, end: End::More };
     let mut index = match Index::open_or_rebuild(&places.db) {
         Ok(index) => index,
@@ -148,15 +150,26 @@ pub fn read_words(places: &Places, client: &yantrik_ocr_client::Client, cancel: 
         if !out.read.is_empty() && began.elapsed() >= ONE_JOB {
             return out;
         }
-        let read = |file: &Path| client.read(file, ONE_PICTURE).map(|lines| lines.into_iter().map(|l| l.text).collect());
-        match texts::step(&mut index, &read, &places.scratch, chrono::Utc::now().timestamp()) {
+        let read = |file: &Path| {
+            client.read(file, ONE_PICTURE).map(|lines| lines.into_iter().map(|l| l.text).collect()).map_err(|e| match e {
+                yantrik_ocr_client::ReadError::Unreadable(w) => texts::ReadFailure::Unreadable(w),
+                yantrik_ocr_client::ReadError::Failed(w) => texts::ReadFailure::Crashed(w),
+                yantrik_ocr_client::ReadError::Unavailable(w) => texts::ReadFailure::Unavailable(w),
+            })
+        };
+        match texts::step(&mut index, &read, &places.scratch, chrono::Utc::now().timestamp(), tries, &|| cancel.is_set()) {
             Ok(texts::Step::Done) => {
                 out.end = End::Done;
                 return out;
             }
             Ok(texts::Step::Read { id, body }) => out.read.push((id, body)),
             Ok(texts::Step::Unreadable { id }) => out.read.push((id, String::new())),
-            Ok(texts::Step::Changed { .. }) => {}
+            // Changed under the reader, or the reader stopped on it once: the loop asks again.
+            Ok(texts::Step::Changed { .. } | texts::Step::Crashed { .. }) => {}
+            Ok(texts::Step::Stopped) => {
+                out.end = End::Stopped;
+                return out;
+            }
             Ok(texts::Step::Failed(why)) => {
                 out.end = End::Failed(why);
                 return out;
@@ -172,22 +185,49 @@ pub fn read_words(places: &Places, client: &yantrik_ocr_client::Client, cancel: 
 /// Where the kernel lists the power supplies.
 pub const POWER_SUPPLY: &str = "/sys/class/power_supply";
 
-/// Whether the machine is running on a battery that is under [`LOW_BATTERY`] percent. A machine
-/// with no battery (a desktop, a virtual machine), or one on mains, is not.
+/// Whether the machine is running on its batteries and they hold under [`LOW_BATTERY`] percent
+/// between them: the sum of `energy_now` over the sum of `energy_full`, or, for batteries that do
+/// not say it, the mean of their `capacity`. One low battery beside a full one is not low. A
+/// machine with no battery (a desktop, a virtual machine), or one on mains, is not.
 pub fn on_low_battery(root: &Path) -> bool {
     let Ok(dir) = std::fs::read_dir(root) else { return false };
-    dir.flatten().any(|supply| {
+    let (mut discharging, mut now, mut full) = (false, 0u64, 0u64);
+    let (mut capacity_sum, mut capacity_n) = (0u64, 0u64);
+    let mut all_energy = true;
+    let mut batteries = 0;
+    for supply in dir.flatten() {
         let path = supply.path();
         let read = |name: &str| std::fs::read_to_string(path.join(name)).ok().map(|t| t.trim().to_string());
-        read("type").as_deref() == Some("Battery")
-            && read("status").as_deref() == Some("Discharging")
-            && read("capacity").and_then(|c| c.parse::<u32>().ok()).is_some_and(|c| c < LOW_BATTERY)
-    })
+        let number = |name: &str| read(name).and_then(|t| t.parse::<u64>().ok());
+        if read("type").as_deref() != Some("Battery") {
+            continue;
+        }
+        batteries += 1;
+        discharging |= read("status").as_deref() == Some("Discharging");
+        match (number("energy_now"), number("energy_full").filter(|f| *f > 0)) {
+            (Some(n), Some(f)) => {
+                now += n;
+                full += f;
+            }
+            _ => all_energy = false,
+        }
+        if let Some(c) = number("capacity") {
+            capacity_sum += c.min(100);
+            capacity_n += 1;
+        }
+    }
+    if batteries == 0 || !discharging {
+        return false;
+    }
+    if all_energy && full > 0 {
+        return now * 100 < full * u64::from(LOW_BATTERY);
+    }
+    capacity_n > 0 && capacity_sum < capacity_n * u64::from(LOW_BATTERY)
 }
 
 /// For each word of a question, the pictures that have it among the words read in them.
-pub fn word_hits(places: &Places, terms: &[String]) -> Vec<HashSet<u64>> {
-    match Index::open_or_rebuild(&places.db).and_then(|ix| ix.word_hits(terms)) {
+pub fn word_hits(places: &Places, terms: &[String], cancel: &Cancel) -> Vec<HashSet<u64>> {
+    match Index::open_or_rebuild(&places.db).and_then(|ix| ix.word_hits(terms, &|| cancel.is_set())) {
         Ok(sets) => sets,
         Err(e) => {
             tracing::warn!(error = %e, "The words in pictures could not be searched");

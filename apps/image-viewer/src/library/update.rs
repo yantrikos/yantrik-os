@@ -144,6 +144,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             }
         }
         Command::WordHits { terms, sets } => {
+            if m.library.looking.as_ref() == Some(&terms) {
+                m.library.looking = None;
+            }
             if sets.len() != terms.len() {
                 return Ok(());
             }
@@ -160,7 +163,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             }
             m.library.unread = unread;
             // No text reader on this machine: the words are not read, and nothing says they are.
-            m.library.reader = m.library.places.as_ref().and_then(work::reader_for);
+            // One reader for the window: a fresh listing keeps the one it has.
+            if m.library.reader.is_none() {
+                m.library.reader = m.library.places.as_ref().and_then(work::reader_for);
+            }
             m.library.reading = unread > 0 && m.library.reader.is_some();
             fx.changed(PART_LIBRARY);
             if m.library.reading {
@@ -318,24 +324,30 @@ fn read_next(m: &mut Model, fx: &mut Effects<ImageViewer>) {
     if m.library.closing {
         return;
     }
+    let tries = m.library.tries.clone();
     let run = m.library.read_run;
     let stopped = work::Reading { read: Vec::new(), left: m.library.unread, end: work::End::Stopped };
     m.library.read_job = Some(fx.spawn_keyed_or(
         READING,
         Concurrency::ReplacePrevious,
         Command::WordsRead { run, step: stopped },
-        move |cancel| Command::WordsRead { run, step: work::read_words(&places, &client, cancel, std::path::Path::new(work::POWER_SUPPLY)) },
+        move |cancel| Command::WordsRead { run, step: work::read_words(&places, &client, &tries, cancel, std::path::Path::new(work::POWER_SUPPLY)) },
     ));
 }
 
 /// Look up the words of the question on the wall in the pictures' own words.
 fn look_up_words(m: &mut Model, fx: &mut Effects<ImageViewer>) {
     let (Some(places), Some(terms)) = (m.library.places.clone(), m.library.question_words()) else { return };
+    // The same words are not looked up again while that lookup runs: it will say what it finds.
+    if m.library.looking.as_ref() == Some(&terms) {
+        return;
+    }
+    m.library.looking = Some(terms.clone());
     fx.spawn_keyed_or(
         WORDS,
         Concurrency::ReplacePrevious,
         Command::WordHits { terms: terms.clone(), sets: Vec::new() },
-        move |_| Command::WordHits { sets: work::word_hits(&places, &terms), terms },
+        move |cancel| Command::WordHits { sets: work::word_hits(&places, &terms, cancel), terms },
     );
 }
 

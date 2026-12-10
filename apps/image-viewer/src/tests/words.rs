@@ -227,13 +227,31 @@ fn on_a_battery_under_twenty_percent_nothing_is_read() {
     assert!(!on_low_battery(&power), "20% is enough");
     supply("BAT0", "Battery", "Charging\n", "5\n");
     assert!(!on_low_battery(&power), "on the charger it does not matter");
+    // Two batteries: the machine's charge is the sum of energy_now over the sum of energy_full.
+    let energy = |name: &str, status: &str, now: &str, full: &str| {
+        supply(name, "Battery", status, "50\n");
+        std::fs::write(power.join(name).join("energy_now"), now).unwrap();
+        std::fs::write(power.join(name).join("energy_full"), full).unwrap();
+    };
+    energy("BAT0", "Discharging\n", "1000\n", "10000\n");
+    energy("BAT1", "Discharging\n", "10000\n", "10000\n");
+    assert!(!on_low_battery(&power), "one low battery beside a full one: 55% between them");
+    energy("BAT1", "Discharging\n", "100\n", "10000\n");
+    assert!(on_low_battery(&power), "5.5% between them");
+    // Without energy figures the mean of the capacities is used.
+    let _ = std::fs::remove_dir_all(&power);
+    supply("BAT0", "Battery", "Discharging\n", "5\n");
+    supply("BAT1", "Battery", "Discharging\n", "95\n");
+    assert!(!on_low_battery(&power), "mean 50%");
+    supply("BAT1", "Battery", "Discharging\n", "10\n");
+    assert!(on_low_battery(&power), "mean 7.5%");
 
     // And the reading itself: under 20% on battery it reads none and says why.
     let o = over("words-battery");
     let places = o.app.model(|m| m.library.places.clone()).unwrap();
     supply("BAT0", "Battery", "Discharging\n", "10\n");
     let client = yantrik_ocr_client::Client::of_program(places.reader.clone().unwrap(), &[]);
-    let step = read_words(&places, &client, &yantrik_app::jobs::Cancel::new(), &power);
+    let step = read_words(&places, &client, &yantrik_photos::texts::Tries::default(), &yantrik_app::jobs::Cancel::new(), &power);
     assert_eq!((step.end, step.read.len()), (End::LowBattery, 0));
     assert_eq!(reads(&o.data), 0);
     let _ = std::fs::remove_dir_all(&power);
@@ -271,4 +289,52 @@ fn the_viewer_started_on_a_file_does_not_read_the_library() {
     app.run_jobs();
     assert!(!app.model(|m| m.library.reading));
     assert_eq!(app.jobs_waiting(), 0);
+}
+
+#[test]
+fn a_picture_the_reader_cannot_read_does_not_stop_the_others() {
+    let o = over("words-unreadable");
+    // The reader answers an error for b.png, as it would for a truncated download.
+    let script = std::fs::read_to_string(o.data.join("stand-in-reader.sh")).unwrap();
+    let script = script.replace(r#"*b.png*) lines='[{"text":"Hello there","box":[0,0,1,1]}]';;"#, r#"*b.png*) echo "{\"id\": $id, \"error\": \"cannot read it\"}"; continue;;"#);
+    std::fs::write(o.data.join("stand-in-reader.sh"), script).unwrap();
+    settle(&o.app);
+    assert_eq!(o.app.model(|m| m.library.unread), 0, "every picture is read, the unreadable one as having none");
+    assert!(!o.app.model(|m| m.library.reading));
+    assert_eq!(o.app.model(|m| m.library.read_failures), 0);
+    let a_png = o.folder.path("a.png");
+    let id = o.app.model(move |m| m.library.by_path(&a_png).map(|p| p.id)).unwrap();
+    assert_eq!(yantrik_photos::Index::open_or_rebuild(&o.data.join("library.db")).unwrap().words_of(id).unwrap().as_deref(), Some("Pump 3 diesel\nTotal 41.20"));
+    o.app.act("select", json!({ "path": o.folder.text("b.png") })).unwrap().settle().unwrap();
+    o.app.run_jobs();
+    let (words, read) = o.app.ui(|ui| {
+        let b = ui.global::<PhotoLibrary>().get_back();
+        (b.words.to_string(), b.read)
+    });
+    assert_eq!((words.as_str(), read), ("", true));
+}
+
+#[test]
+fn a_fresh_listing_keeps_the_reader_it_has() {
+    let o = over("words-one-reader");
+    settle(&o.app);
+    let first = o.app.model(|m| m.library.reader.clone()).expect("a reader");
+    o.app.act("library", json!({})).unwrap().settle().unwrap();
+    settle(&o.app);
+    let second = o.app.model(|m| m.library.reader.clone()).expect("a reader");
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "never a second reader for one window");
+}
+
+#[test]
+fn a_question_of_ten_thousand_characters_is_a_few_words_and_one_lookup() {
+    let o = over("words-long");
+    settle(&o.app);
+    let long = (0..5_000).map(|i| format!("w{}", i % 700)).collect::<Vec<_>>().join(" ");
+    assert!(long.len() > 10_000 - 2_000);
+    o.app.act("search", json!({ "text": long })).unwrap().settle().unwrap();
+    assert!(o.app.model(|m| m.library.looking.is_some()), "one lookup is running");
+    settle(&o.app);
+    assert_eq!(o.app.model(|m| m.library.question.as_ref().unwrap().asked.words.len()), 8);
+    assert_eq!(o.app.jobs_waiting(), 0);
+    assert!(o.app.model(|m| m.library.looking.is_none()), "and it is over");
 }

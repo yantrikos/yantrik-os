@@ -89,6 +89,10 @@ pub struct Library {
     /// Which reading's results are still wanted, and how many in a row the reader failed.
     pub read_run: u64,
     pub read_failures: u8,
+    /// How often the reader failed on each picture (in memory only).
+    pub tries: Arc<yantrik_photos::texts::Tries>,
+    /// The words of the lookup in flight, so the same words are not looked up twice at once.
+    pub looking: Option<Vec<String>>,
     /// The reading job in flight, so closing can stop it.
     pub read_job: Option<yantrik_app::jobs::JobId>,
     /// The window is closing: nothing more is read.
