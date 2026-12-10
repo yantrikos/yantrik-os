@@ -241,8 +241,14 @@ mod bus {
         struct Shutdown(Option<zbus::blocking::Connection>);
         impl Drop for Shutdown {
             fn drop(&mut self) {
+                // The inhibitor goes with this run, so the status must not go on saying "held".
+                super::note(false, Some("the sleep watcher's run ended; it is being restarted".to_string()));
                 if let Some(c) = self.0.take() {
-                    c.graceful_shutdown();
+                    // `close`, never the graceful shutdown: that one waits for every other
+                    // reference to be dropped, and `conn` and the signal thread's iterator are
+                    // both still alive here. It never returned, so the watcher was never
+                    // restarted and every later sleep went unlocked (review at 36aff047).
+                    let _ = c.close();
                 }
             }
         }
@@ -479,6 +485,18 @@ mod tests {
         note(false, Some("boom".into()));
         let s = status_json();
         assert_eq!((s["inhibitor"].as_str(), s["last_error"].as_str()), (Some("missing"), Some("boom")));
+    }
+
+    /// Ending a run must return at once: the guard closes the connection, which ends the signal
+    /// thread, and waits for nobody. It also takes "held" off the status.
+    #[test]
+    fn ending_a_run_closes_the_bus_and_waits_for_no_other_holder() {
+        const SRC: &str = include_str!("sleep_lock.rs");
+        let from = SRC.find("impl Drop for Shutdown").expect("the guard");
+        let guard = &SRC[from..from + SRC[from..].find("let _shutdown").expect("the guard is made after it")];
+        assert!(guard.contains("c.close()"), "the guard closes the connection");
+        assert!(!guard.contains(concat!(".graceful", "_shutdown()")), "it must not wait for the other references");
+        assert!(guard.contains("note(false"), "the status stops saying the inhibitor is held");
     }
 
     #[test]
