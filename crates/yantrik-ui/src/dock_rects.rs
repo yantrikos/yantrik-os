@@ -40,13 +40,11 @@ pub struct Geometry {
 /// `dock-side-margin`.
 pub const THEME: Geometry = Geometry { button: 52, pad: 6, gap: 4, pager_w: 32, bar_h: 64, max_w: 880, side_margin: 32 };
 
-/// What the dock shows: the middle's app ids in order, the page it is on, and whether a shell
-/// screen put away takes a button after Apps.
+/// What the dock shows: the middle's app ids in order, and the page it is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dock {
     pub apps: Vec<String>,
     pub first: usize,
-    pub minimized_screen: bool,
     /// The shell window's size.
     pub width: i32,
     pub height: i32,
@@ -59,12 +57,12 @@ fn slot(g: &Geometry) -> i32 {
 
 /// How many middle buttons fit with no paging, and with paging (both page buttons reserved).
 /// Mirrors `fit-all` and `paged-cap`.
-fn capacities(g: &Geometry, width: i32, extra: i32) -> (i32, i32) {
+fn capacities(g: &Geometry, width: i32) -> (i32, i32) {
     let max_body = g.max_w.min(width - g.side_margin);
     let fixed_w = 2 * g.button + 1 + 2 * g.gap;
     let room = max_body - 2 * g.pad - fixed_w;
-    let fit_all = (room.div_euclid(slot(g)) - extra).max(0);
-    let paged_cap = ((room - 2 * (g.pager_w + g.gap)).div_euclid(slot(g)) - extra).max(1);
+    let fit_all = room.div_euclid(slot(g)).max(0);
+    let paged_cap = (room - 2 * (g.pager_w + g.gap)).div_euclid(slot(g)).max(1);
     (fit_all, paged_cap)
 }
 
@@ -76,8 +74,7 @@ pub fn rects(g: &Geometry, dock: &Dock) -> HashMap<String, Rect> {
         return out;
     }
     let n = dock.apps.len() as i32;
-    let extra = i32::from(dock.minimized_screen);
-    let (fit_all, paged_cap) = capacities(g, dock.width, extra);
+    let (fit_all, paged_cap) = capacities(g, dock.width);
     let paged = n > fit_all;
     let cap = if paged { paged_cap } else { n };
     let start = if paged { (dock.first as i32).min(n - cap).max(0) } else { 0 };
@@ -85,9 +82,6 @@ pub fn rects(g: &Geometry, dock: &Dock) -> HashMap<String, Rect> {
 
     // The body's children, left to right, each with its width. Spacing is `gap` between children.
     let mut widths: Vec<i32> = vec![g.button]; // Apps
-    if extra == 1 {
-        widths.push(g.button);
-    }
     let back = if paged { widths.push(g.pager_w); Some(widths.len() - 1) } else { None };
     let middle = if n > 0 { widths.push((shown * slot(g) - g.gap).max(0)); Some(widths.len() - 1) } else { None };
     let fwd = if paged { widths.push(g.pager_w); Some(widths.len() - 1) } else { None };
@@ -149,7 +143,7 @@ mod tests {
     use super::*;
 
     fn dock(apps: &[&str], first: usize, w: i32) -> Dock {
-        Dock { apps: apps.iter().map(|s| s.to_string()).collect(), first, minimized_screen: false, width: w, height: 800 }
+        Dock { apps: apps.iter().map(|s| s.to_string()).collect(), first, width: w, height: 800 }
     }
 
     #[test]
@@ -162,7 +156,8 @@ mod tests {
             assert!(theme.contains(&needle), "Theme.{name} is no longer {v}px: update dock_rects::THEME");
         }
         assert!(slint.contains("property <length> fixed-w: 2 * Theme.dock-button + 1px + 2 * Theme.dock-gap;"));
-        assert!(slint.contains("(Theme.dock-pager-w + Theme.dock-gap)) / root.slot) - root.extra"));
+        assert!(slint.contains("property <int> fit-all: Math.max(0, Math.floor(root.room / root.slot));"));
+        assert!(slint.contains("(Theme.dock-pager-w + Theme.dock-gap)) / root.slot));"));
     }
 
     #[test]
@@ -190,7 +185,7 @@ mod tests {
         let refs: Vec<&str> = apps.iter().map(|s| s.as_str()).collect();
         let d = dock(&refs, 3, 600);
         let r = rects(&THEME, &d);
-        let (_, cap) = capacities(&THEME, 600, 0);
+        let (_, cap) = capacities(&THEME, 600);
         assert!(cap >= 1 && (cap as usize) < 12);
         // a0 is before the page: the back pager (32 wide); the last is after it: the forward one.
         assert_eq!(r["a0"].w, 32);
@@ -206,7 +201,7 @@ mod tests {
         let apps: Vec<String> = (0..12).map(|i| format!("a{i}")).collect();
         let refs: Vec<&str> = apps.iter().map(|s| s.as_str()).collect();
         let r = rects(&THEME, &dock(&refs, 99, 600));
-        let (_, cap) = capacities(&THEME, 600, 0);
+        let (_, cap) = capacities(&THEME, 600);
         // Clamped to n - cap: the last app is the last button of the page, not after it.
         assert_eq!(r["a11"].w, 52);
         assert_eq!(r[&format!("a{}", 12 - cap)].w, 52);

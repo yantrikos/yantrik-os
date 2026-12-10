@@ -192,7 +192,7 @@ pub fn set_dock_rects(rects: std::collections::HashMap<String, crate::dock_rects
 /// window's (Slint owns that one), so it names a plain surface made here; labwc's patch reads the
 /// rectangle relative to the origin of the window's output when the surface is not a window of
 /// its own, which is where the shell's fullscreen window sits. Does nothing while the stream is
-/// not followed, or when the compositor is older than the request (handle version < 2).
+/// not followed. `set_rectangle` has no `since` in wlr-foreign-toplevel-management-unstable-v1.xml, so it exists from version 1 of the handle: no version is checked.
 pub fn send_rectangles() {
     if !LIVE.load(Ordering::Relaxed) {
         return;
@@ -220,9 +220,7 @@ pub fn send_rectangles() {
     let Ok(handles) = HANDLES.lock() else { return };
     for (id, r) in changes {
         if let Some((_, h)) = handles.iter().find(|(k, _)| *k == id) {
-            if h.version() >= 2 {
-                h.set_rectangle(&surface, r.x, r.y, r.w, r.h);
-            }
+            h.set_rectangle(&surface, r.x, r.y, r.w, r.h);
         }
     }
     drop(handles);

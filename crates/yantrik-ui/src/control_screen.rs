@@ -173,7 +173,7 @@ fn refuse_while_closed() -> Result<(), String> {
     if crate::private_mode::is_on() {
         return Err("Private mode is on: nothing is read".to_string());
     }
-    if crate::session_lock::is_locked() {
+    if crate::session_lock::lock_asked_or_up() {
         return Err("the screen is locked: nothing is read".to_string());
     }
     Ok(())

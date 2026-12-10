@@ -32,6 +32,9 @@ import { YPopover } from "y_popover.slint";
 
 export component YInk inherits Rectangle {
     in property <string> words: "";
+    // The words' type, for a row whose words are a title (the list's title size and weight).
+    in property <length> words-size: Theme.fs-body;
+    in property <int> words-weight: Theme.fw-body;
     in property <string> source: "";
     // The block's own time, e.g. "09:19". Empty draws nothing.
     in property <string> when: "";
@@ -52,11 +55,6 @@ export component YInk inherits Rectangle {
 
     preferred-height: column.preferred-height;
     min-height: column.min-height;
-    accessible-role: button;
-    accessible-label: root.words;
-    accessible-description: root.source;
-    accessible-action-default => { root.open-source(); }
-
     function open-source() {
         if (root.source-detail != "") {
             root.source-open = true;
@@ -82,8 +80,8 @@ export component YInk inherits Rectangle {
         Text {
             text: root.words;
             color: Theme.text-primary;
-            font-size: Theme.fs-body;
-            font-weight: Theme.fw-body;
+            font-size: root.words-size;
+            font-weight: root.words-weight;
             wrap: word-wrap;
         }
         HorizontalLayout {
@@ -104,6 +102,15 @@ export component YInk inherits Rectangle {
             }
             @children
         }
+    }
+
+    // A button for assistive tech only while there is a source to open; without one the block is
+    // its words, read as text.
+    if root.source-detail != "" : Rectangle {
+        accessible-role: button;
+        accessible-label: root.words;
+        accessible-description: root.source;
+        accessible-action-default => { root.open-source(); }
     }
 
     area := TouchArea {

@@ -62,7 +62,7 @@ pub fn for_describe(screen: i32) -> serde_json::Value {
             "pages": s.pages(),
             "status": s.status(),
             "previews": "none: each cell is the app's tile, its name and the window's title",
-            "order_source": if s.cells().iter().all(Cell::is_live) { "compositor focus stream" } else { "the compositor's listing order (the focus stream is off)" },
+            "order_source": if s.cells().iter().filter(|c| !c.is_screen()).all(Cell::is_live) { "compositor focus stream" } else { "the compositor's listing order (the focus stream is off)" },
             "left_out": ["Mind View scope", "workspace in the footer", "previews"],
         }),
     }
@@ -106,7 +106,45 @@ fn gather() -> Vec<Cell> {
     if !open.iter().any(|c| c.title == SHELL_WINDOW_TITLE) {
         open.push(Cell::listed(open.len(), SHELL_WINDOW_TITLE.into(), DESKTOP_ID.into(), name(DESKTOP_ID, SHELL_WINDOW_TITLE)));
     }
-    crate::alt_tab::order(open, &crate::toplevel_watch::recency_ids())
+    let cells = crate::alt_tab::order(open, &crate::toplevel_watch::recency_ids());
+    // Every open screen of the shell is a window to a person, so it is a cell, in the order the
+    // screens were opened: the list the dock and `describe shell` carry (#1591).
+    let rows = crate::wire::open_screens::rows();
+    let names: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let shown = rows.iter().find(|r| !r.2).map(|r| r.0.as_str());
+    with_screens(cells, &names, shown)
+}
+
+/// `cells` (the toplevels, most recent first) with a cell for each open screen after them. The
+/// screen the shell is on stands in for the shell's own cell, in that cell's place: first while the
+/// shell is in front, and behind the app that covers it otherwise, so a quick tap still goes to the
+/// window before this one and never to the one already in front.
+fn with_screens(mut cells: Vec<Cell>, names: &[String], shown: Option<&str>) -> Vec<Cell> {
+    let mut screens = screen_cells(names, cells.len());
+    if let Some(shown) = shown {
+        let app_id = format!("{}{shown}", crate::control::SCREEN_ENTRY_PREFIX);
+        if let Some(at) = screens.iter().position(|c| c.app_id == app_id) {
+            let lead = screens.remove(at);
+            match cells.iter().position(|c| c.title_is_shell()) {
+                Some(shell) => cells[shell] = lead,
+                None => cells.insert(0, lead),
+            }
+        }
+    }
+    cells.extend(screens);
+    cells
+}
+
+/// The cells for the shell's open screens, by name, numbered from `base` in the listing.
+fn screen_cells(names: &[String], base: usize) -> Vec<Cell> {
+    names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, name)| {
+            let (_, title) = crate::control::screen_id_of(name).and_then(crate::control::screen_entry)?;
+            Some(Cell::listed(base + i, title.clone(), format!("{}{name}", crate::control::SCREEN_ENTRY_PREFIX), title))
+        })
+        .collect()
 }
 
 /// One cell as `describe shell` and the actions' answers report it: the same name and title the
@@ -293,7 +331,10 @@ fn activate_origin(origin: &Origin) -> bool {
 
 /// Ask the compositor for `cell`: by its id when the stream named it, else by title.
 fn activate_cell(cell: &Cell) -> bool {
-    if cell.title_is_shell() {
+    if cell.is_screen() {
+        let name = cell.app_id.trim_start_matches(crate::control::SCREEN_ENTRY_PREFIX);
+        crate::control::screen_id_of(name).is_some_and(crate::wire::open_screens::show)
+    } else if cell.title_is_shell() {
         crate::windows::raise_shell().is_ok()
     } else if cell.is_live() {
         crate::toplevel_watch::activate(cell.id)
@@ -727,5 +768,56 @@ mod tests {
         assert!(theme.contains("osd.bg.color: #151A1E") && theme.contains("osd.window-switcher.item.active.border.color: #ffffff"));
         let osd = &theme[theme.find("On-screen display").unwrap()..];
         assert!(!osd.to_lowercase().contains("4ecdc4"), "teal is for minds");
+    }
+
+}
+
+#[cfg(test)]
+mod open_screen_cells_tests {
+    use super::{screen_cells, with_screens};
+
+    /// Alt+Tab lists every open screen of the shell, in the order they were opened (#1591).
+    #[test]
+    fn alt_tab_lists_every_open_screen_in_the_order_opened() {
+        let names: Vec<String> = ["files", "settings", "memory"].iter().map(|n| n.to_string()).collect();
+        let cells = screen_cells(&names, 4);
+        let titles: Vec<&str> = cells.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Files", "Settings", "Memory"]);
+        assert!(cells.iter().all(|c| c.is_screen() && !c.title_is_shell()));
+        assert_eq!(cells[1].app_id, "shell:settings");
+        let ids: std::collections::HashSet<u64> = cells.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), 3, "told apart");
+        assert!(screen_cells(&[], 0).is_empty());
+    }
+
+    fn toplevel(title: &str, app: &str, id: u64) -> crate::alt_tab::Cell {
+        crate::alt_tab::Cell { id, title: title.into(), app_id: app.into(), app_name: title.into() }
+    }
+
+    /// Finding 5: with a screen shown the desktop's cell goes and the shown screen leads.
+    #[test]
+    fn alt_tab_drops_the_desktop_while_a_screen_is_shown_and_puts_that_screen_first() {
+        let names: Vec<String> = ["files", "settings", "memory"].iter().map(|n| n.to_string()).collect();
+        let open = || {
+            vec![
+                toplevel(crate::windows::SHELL_WINDOW_TITLE, "desktop", 1),
+                toplevel("Weather", "weather", 2),
+            ]
+        };
+        let titles = |cells: &[crate::alt_tab::Cell]| cells.iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        let got = with_screens(open(), &names, Some("settings"));
+        assert_eq!(titles(&got), ["Settings", "Weather", "Files", "Memory"]);
+        assert!(!got.iter().any(|c| c.title_is_shell()), "the desktop's cell is gone");
+        // An app covers the shell while it is on Settings: the app stays first, and Settings takes
+        // the shell's place behind it.
+        let covered = vec![
+            toplevel("Weather", "weather", 2),
+            toplevel(crate::windows::SHELL_WINDOW_TITLE, "desktop", 1),
+        ];
+        let got = with_screens(covered, &names, Some("settings"));
+        assert_eq!(titles(&got), ["Weather", "Settings", "Files", "Memory"]);
+        // No screen shown (the shell is on the desktop): the desktop's cell stays, screens follow.
+        let got = with_screens(open(), &names, None);
+        assert_eq!(titles(&got), [crate::windows::SHELL_WINDOW_TITLE, "Weather", "Files", "Settings", "Memory"]);
     }
 }

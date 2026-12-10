@@ -239,8 +239,10 @@ pub fn import(m: &mut Model, fx: &mut Effects<Notes>, path: PathBuf, agent: bool
         return;
     }
     let room = VAULT_LIMIT.saturating_sub(m.library_text());
+    // A note an agent imported is Y's: the agent brought it in.
+    let by_y_at = agent.then(crate::note::now);
     begin(m, fx, Work::Import, Command::Imported(Err(WORKER_STOPPED.into())), move |vault| {
-        Command::Imported(agents_file(agent, &path, home_paths::may_read_file).and_then(|()| vault.import(&path, room)))
+        Command::Imported(agents_file(agent, &path, home_paths::may_read_file).and_then(|()| vault.import(&path, room, by_y_at)))
     });
 }
 

@@ -58,10 +58,10 @@ index a1d2716..706ad39 100644
  	struct wlr_renderer *renderer;
 diff --git a/include/motion-core.h b/include/motion-core.h
 new file mode 100644
-index 0000000..e98d4fe
+index 0000000..0701f15
 --- /dev/null
 +++ b/include/motion-core.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,183 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_MOTION_CORE_H
 +#define LABWC_MOTION_CORE_H
@@ -184,13 +184,73 @@ index 0000000..e98d4fe
 + */
 +bool motion_governor_report(struct motion_governor *gov, int64_t worst_us, int64_t budget_us);
 +
++/* ---- the dock's button rectangles, by app id ------------------------------------------ */
++
++#define MOTION_MAX_APP_ICONS 64
++
++/* The rectangles of the last 64 apps that sent one: a ring, the oldest is overwritten. */
++struct motion_icons {
++	char *app[MOTION_MAX_APP_ICONS];
++	struct motion_box box[MOTION_MAX_APP_ICONS];
++	uint64_t serial[MOTION_MAX_APP_ICONS];
++	uint64_t next;
++};
++
++/* Sets the app's rectangle; an empty rectangle (no width or height) removes the app's entry. */
++void motion_icons_set(struct motion_icons *t, const char *app, struct motion_box box);
++bool motion_icons_get(const struct motion_icons *t, const char *app, struct motion_box *box);
++void motion_icons_finish(struct motion_icons *t);
++
++/* ---- what the governor may learn from -------------------------------------------------- */
++
++/* A session this young is still starting (autostart apps, the shell): nothing it does counts. */
++#define MOTION_GOVERNOR_QUIET_MS 20000
++
++/* A transition counts only if it ran to its end, was not taken over, and the session is not new. */
++bool motion_governor_counts(int64_t session_ms, bool interrupted, bool ran_to_end);
++
++/*
++ * What motion added to a frame: the time spent in motion's own work before the commit (the
++ * picture, moving the pictures), plus what the commit cost over the usual commit of a frame with
++ * no transition (`baseline_us`, 0 when not known yet: then only the first part is counted).
++ */
++int64_t motion_cost_us(int64_t own_us, int64_t commit_us, int64_t baseline_us);
++
++/* The usual commit time, from frames with no transition: a running mean, 0 until the first. */
++int64_t motion_baseline_update(int64_t baseline_us, int64_t commit_us);
++
++/* ---- the saved tier -------------------------------------------------------------------- */
++
++/* The tier a machine starts at, from its renderer, before anything is learned. */
++enum motion_tier motion_start_tier(bool gpu);
++
++/* "<tier> <os version>\n" */
++int motion_saved_format(char *buf, unsigned size, enum motion_tier tier, const char *os_version);
++/* False for anything that is not that (a file from before the version was stored included). */
++bool motion_saved_parse(const char *text, enum motion_tier *tier, char *os_version, unsigned size);
++
++/*
++ * The tier to start at: the renderer's, lowered by a saved step-down, but only one saved on this
++ * OS version. After an OS update the machine tries again from the renderer's tier.
++ */
++enum motion_tier motion_tier_at_start(enum motion_tier start, bool have_saved, enum motion_tier saved,
++	const char *saved_os, const char *os_now);
++
++/* What the person chose: when it changes, what was learned is forgotten. */
++struct motion_setting {
++	bool automatic;
++	enum motion_tier tier;
++	bool reduced;
++};
++bool motion_setting_changed(const struct motion_setting *a, const struct motion_setting *b);
++
 +#endif /* LABWC_MOTION_CORE_H */
 diff --git a/include/motion.h b/include/motion.h
 new file mode 100644
-index 0000000..6af04c0
+index 0000000..9d4bec2
 --- /dev/null
 +++ b/include/motion.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,90 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_MOTION_H
 +#define LABWC_MOTION_H
@@ -211,8 +271,6 @@ index 0000000..6af04c0
 +struct output;
 +struct wlr_buffer;
 +
-+#define MOTION_MAX_APP_ICONS 64
-+
 +/* Per view. */
 +struct motion_view {
 +	/* The dock button's rectangle from set_rectangle, in layout coordinates */
@@ -221,7 +279,7 @@ index 0000000..6af04c0
 +	/* The picture of this view in flight, if any; owned by server->motion.ghosts */
 +	struct motion_ghost *ghost;
 +	/* The view was mapped (or restored) and its picture is taken at the next frame */
-+	bool enter_pending;
++	bool enter_pending;      /* only through set_pending(); counted in motion_server.pending_enters */
 +	enum motion_kind enter_kind;
 +	/* minimize/restore is going through impl->map/unmap */
 +	bool restoring;
@@ -238,11 +296,14 @@ index 0000000..6af04c0
 +	char *state_file;              /* $XDG_STATE_HOME/yantrik/motion-tier */
 +	bool reduced_file;             /* motion-reduced says yes (checked at most once a second) */
 +	int64_t reduced_checked_ms;
-+	struct {
-+		char *app_id;
-+		struct wlr_box box;
-+	} icons[MOTION_MAX_APP_ICONS]; /* the last rectangle each app's dock button had */
-+	int n_icons;
++	struct motion_icons icons;     /* the last rectangle of each of the last 64 apps' buttons */
++	int pending_enters;            /* views waiting for their first picture (rule 4: no walk at rest) */
++	int64_t started_ms;            /* the session's age is measured from here */
++	int64_t baseline_us;           /* the usual output commit with no transition */
++	char *os_version;              /* /etc/os-release VERSION_ID; a saved step-down is for this one */
++	struct motion_setting setting; /* what rc.xml and the reduced file said at the last look */
++	struct wl_listener session_active;
++	bool session_listening;
 +	int64_t frames_with_motion;    /* counter: output frames that ticked a transition */
 +	int64_t frames_scheduled;      /* counter: frames motion asked for (zero at rest) */
 +};
@@ -269,7 +330,15 @@ index 0000000..6af04c0
 + * a transition runs on this output).
 + */
 +int64_t motion_frame_begin(struct output *output);
-+void motion_frame_end(struct output *output, int64_t begin_us);
++void motion_frame_end(struct output *output, int64_t own_us, int64_t commit_us);
++
++/*
++ * A real window is never left see-through: every way a transition can end without its last
++ * frame finishes it as a cut. All of them call these.
++ */
++void motion_cut_output(struct output *output);   /* the output went away, or cannot draw */
++void motion_cut_all(struct server *server);      /* reconfigure, the session going inactive */
++void motion_reconfigure(struct server *server);  /* rc.xml was read again */
 +
 +#endif /* LABWC_MOTION_H */
 diff --git a/include/view.h b/include/view.h
@@ -410,12 +479,15 @@ index 39fa0e8..67200bc 100644
    'debug.c',
 diff --git a/src/motion-core.c b/src/motion-core.c
 new file mode 100644
-index 0000000..4c4b7d4
+index 0000000..fde3dfd
 --- /dev/null
 +++ b/src/motion-core.c
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,354 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
 +#include <strings.h>
 +#include "motion-core.h"
 +
@@ -614,12 +686,163 @@ index 0000000..4c4b7d4
 +	gov->tier = motion_tier_down(gov->tier);
 +	return true;
 +}
++
++/* ---- icons ----------------------------------------------------------------------------- */
++
++static int
++icon_find(const struct motion_icons *t, const char *app)
++{
++	for (int i = 0; i < MOTION_MAX_APP_ICONS; i++) {
++		if (t->app[i] && !strcmp(t->app[i], app)) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++void
++motion_icons_set(struct motion_icons *t, const char *app, struct motion_box box)
++{
++	if (!app || !app[0]) {
++		return;
++	}
++	int i = icon_find(t, app);
++	if (!(box.w > 0 && box.h > 0)) {
++		if (i >= 0) {
++			free(t->app[i]);
++			t->app[i] = NULL;
++		}
++		return;
++	}
++	if (i < 0) {
++		/* a free slot, else the oldest */
++		int oldest = 0;
++		i = -1;
++		for (int k = 0; k < MOTION_MAX_APP_ICONS; k++) {
++			if (!t->app[k]) {
++				i = k;
++				break;
++			}
++			if (t->serial[k] < t->serial[oldest]) {
++				oldest = k;
++			}
++		}
++		if (i < 0) {
++			i = oldest;
++			free(t->app[i]);
++		}
++		size_t n = strlen(app) + 1;
++		t->app[i] = malloc(n);
++		if (!t->app[i]) {
++			return;
++		}
++		memcpy(t->app[i], app, n);
++	}
++	t->box[i] = box;
++	t->serial[i] = ++t->next;
++}
++
++bool
++motion_icons_get(const struct motion_icons *t, const char *app, struct motion_box *box)
++{
++	int i = app ? icon_find(t, app) : -1;
++	if (i < 0) {
++		return false;
++	}
++	*box = t->box[i];
++	return true;
++}
++
++void
++motion_icons_finish(struct motion_icons *t)
++{
++	for (int i = 0; i < MOTION_MAX_APP_ICONS; i++) {
++		free(t->app[i]);
++		t->app[i] = NULL;
++	}
++}
++
++/* ---- governor inputs ------------------------------------------------------------------- */
++
++bool
++motion_governor_counts(int64_t session_ms, bool interrupted, bool ran_to_end)
++{
++	return ran_to_end && !interrupted && session_ms >= MOTION_GOVERNOR_QUIET_MS;
++}
++
++int64_t
++motion_cost_us(int64_t own_us, int64_t commit_us, int64_t baseline_us)
++{
++	int64_t extra = baseline_us > 0 && commit_us > baseline_us ? commit_us - baseline_us : 0;
++	return own_us + extra;
++}
++
++int64_t
++motion_baseline_update(int64_t baseline_us, int64_t commit_us)
++{
++	if (commit_us < 0) {
++		return baseline_us;
++	}
++	return baseline_us <= 0 ? commit_us : (baseline_us * 7 + commit_us) / 8;
++}
++
++/* ---- saved tier ------------------------------------------------------------------------ */
++
++enum motion_tier
++motion_start_tier(bool gpu)
++{
++	return gpu ? MOTION_FULL : MOTION_PLAIN;
++}
++
++int
++motion_saved_format(char *buf, unsigned size, enum motion_tier tier, const char *os_version)
++{
++	return snprintf(buf, size, "%s %s\n", motion_tier_name(tier),
++		os_version && os_version[0] ? os_version : "unknown");
++}
++
++bool
++motion_saved_parse(const char *text, enum motion_tier *tier, char *os_version, unsigned size)
++{
++	char word[16], os[64];
++	if (!text || sscanf(text, "%15s %63s", word, os) != 2) {
++		return false;
++	}
++	bool automatic;
++	enum motion_tier t = MOTION_FULL;
++	if (!motion_tier_parse(word, &t, &automatic) || automatic) {
++		return false;
++	}
++	if (strlen(os) >= size) {
++		return false;
++	}
++	*tier = t;
++	strcpy(os_version, os);
++	return true;
++}
++
++enum motion_tier
++motion_tier_at_start(enum motion_tier start, bool have_saved, enum motion_tier saved,
++		const char *saved_os, const char *os_now)
++{
++	if (!have_saved || !saved_os || !os_now || strcmp(saved_os, os_now) != 0) {
++		return start;
++	}
++	return saved < start ? saved : start;
++}
++
++bool
++motion_setting_changed(const struct motion_setting *a, const struct motion_setting *b)
++{
++	return a->automatic != b->automatic || a->reduced != b->reduced
++		|| (!a->automatic && a->tier != b->tier);
++}
 diff --git a/src/motion.c b/src/motion.c
 new file mode 100644
-index 0000000..9c694c3
+index 0000000..45d01a9
 --- /dev/null
 +++ b/src/motion.c
-@@ -0,0 +1,778 @@
+@@ -0,0 +1,971 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Yantrik OS: windows come from the dock (#1597; design/motion-and-light-2026-12-10.md rules 2-7).
@@ -654,10 +877,10 @@ index 0000000..9c694c3
 +#include <sys/stat.h>
 +#include <drm_fourcc.h>
 +#include <math.h>
++#include <wlr/backend/session.h>
 +#include <wlr/render/allocator.h>
 +#include <wlr/render/drm_format_set.h>
 +#include <wlr/render/pixman.h>
-+#include <wlr/render/swapchain.h>
 +#include <wlr/render/wlr_renderer.h>
 +#include <wlr/render/wlr_texture.h>
 +#include <wlr/types/wlr_output_layout.h>
@@ -683,6 +906,7 @@ index 0000000..9c694c3
 +	enum motion_tier tier;
 +	bool real_hidden;                /* the view's own buffers and decorations are hidden */
 +	bool ticked;                     /* moved on this output frame */
++	bool interrupted;                /* taken over by another transition: not counted by the governor */
 +	int frames;
 +	int64_t worst_us;
 +};
@@ -719,22 +943,63 @@ index 0000000..9c694c3
 +	return xstrdup(buf);
 +}
 +
++/* VERSION_ID of /etc/os-release: a saved step-down is only good for the OS it was learned on. */
++static char *
++os_version(void)
++{
++	FILE *f = fopen("/etc/os-release", "r");
++	char line[256], *found = NULL;
++	while (f && fgets(line, sizeof(line), f)) {
++		if (!strncmp(line, "VERSION_ID=", 11)) {
++			char *v = line + 11;
++			v[strcspn(v, "\r\n")] = '\0';
++			if (*v == '"') {
++				v++;
++				char *q = strchr(v, '"');
++				if (q) {
++					*q = '\0';
++				}
++			}
++			/* one word: it is stored in a space separated line */
++			for (char *c = v; *c; c++) {
++				if (*c == ' ') {
++					*c = '_';
++				}
++			}
++			found = xstrdup(v);
++			break;
++		}
++	}
++	if (f) {
++		fclose(f);
++	}
++	return found ? found : xstrdup("unknown");
++}
++
 +static bool
-+read_saved_tier(const char *path, enum motion_tier *tier)
++read_saved_tier(const char *path, enum motion_tier *tier, char *os, unsigned os_size)
 +{
 +	FILE *f = path ? fopen(path, "r") : NULL;
 +	if (!f) {
 +		return false;
 +	}
-+	char word[32] = { 0 };
-+	bool automatic = false, ok = fscanf(f, "%31s", word) == 1
-+		&& motion_tier_parse(word, tier, &automatic) && !automatic;
++	char text[128] = { 0 };
++	size_t n = fread(text, 1, sizeof(text) - 1, f);
 +	fclose(f);
-+	return ok;
++	text[n] = '\0';
++	return motion_saved_parse(text, tier, os, os_size);
 +}
 +
 +static void
-+write_saved_tier(const char *path, enum motion_tier tier)
++forget_saved_tier(const char *path)
++{
++	if (path) {
++		(void)unlink(path);
++	}
++}
++
++static void
++write_saved_tier(const char *path, enum motion_tier tier, const char *os)
 +{
 +	if (!path) {
 +		return;
@@ -761,9 +1026,13 @@ index 0000000..9c694c3
 +		wlr_log(WLR_INFO, "motion: cannot save tier to %s: %s", path, strerror(errno));
 +		return;
 +	}
-+	fprintf(f, "%s\n", motion_tier_name(tier));
++	char line[128];
++	motion_saved_format(line, sizeof(line), tier, os);
++	fputs(line, f);
 +	fclose(f);
 +}
++
++static void cut_all_for_session(struct wl_listener *listener, void *data);
 +
 +void
 +motion_init(struct server *server)
@@ -772,15 +1041,25 @@ index 0000000..9c694c3
 +	memset(m, 0, sizeof(*m));
 +	wl_list_init(&m->ghosts);
 +	m->gpu = !wlr_renderer_is_pixman(server->renderer);
-+	m->gov.tier = m->gpu ? MOTION_FULL : MOTION_PLAIN;
++	m->started_ms = now_ms();
++	m->os_version = os_version();
 +	m->state_file = state_file_path();
-+	enum motion_tier saved;
-+	/* Never steps up by itself: a saved tier only lowers the start */
-+	if (read_saved_tier(m->state_file, &saved) && saved < m->gov.tier) {
-+		m->gov.tier = saved;
++	enum motion_tier saved = MOTION_FULL;
++	char saved_os[64] = { 0 };
++	bool have = read_saved_tier(m->state_file, &saved, saved_os, sizeof(saved_os));
++	/* Never steps up by itself; but a step saved on another OS version is not carried over */
++	m->gov.tier = motion_tier_at_start(motion_start_tier(m->gpu), have, saved, saved_os,
++		m->os_version);
++	m->setting = (struct motion_setting){ rc.yantrik_motion.automatic, rc.yantrik_motion.tier,
++		rc.yantrik_motion.reduced };
++	/* A session that goes inactive stops drawing: no transition may be left half way */
++	if (server->session) {
++		m->session_active.notify = cut_all_for_session;
++		wl_signal_add(&server->session->events.active, &m->session_active);
++		m->session_listening = true;
 +	}
-+	wlr_log(WLR_INFO, "motion: start tier %s (%s renderer)",
-+		motion_tier_name(m->gov.tier), m->gpu ? "gpu" : "pixman");
++	wlr_log(WLR_INFO, "motion: start tier %s (%s renderer, os %s)",
++		motion_tier_name(m->gov.tier), m->gpu ? "gpu" : "pixman", m->os_version);
 +}
 +
 +/*
@@ -916,16 +1195,19 @@ index 0000000..9c694c3
 +	if (box.width <= 0 || box.height <= 0 || !view->scene_tree) {
 +		return NULL;
 +	}
-+	struct wlr_drm_format fallback = {
++	/*
++	 * Always ARGB8888, never the output's own format: that is usually XRGB8888, which has no
++	 * alpha, and the clear to transparent below would be opaque black (black corners and
++	 * shadows on every client-side decorated window). If the renderer cannot draw into
++	 * ARGB8888 (the allocator returns no buffer), there is no picture and the transition is a cut.
++	 */
++	struct wlr_drm_format argb = {
 +		.format = DRM_FORMAT_ARGB8888,
 +		.len = 1,
 +		.capacity = 1,
 +		.modifiers = (uint64_t[]){ DRM_FORMAT_MOD_INVALID },
 +	};
-+	const struct wlr_drm_format *format = &fallback;
-+	if (view->output && view->output->wlr_output && view->output->wlr_output->swapchain) {
-+		format = &view->output->wlr_output->swapchain->format;
-+	}
++	const struct wlr_drm_format *format = &argb;
 +	struct wlr_buffer *buffer =
 +		wlr_allocator_create_buffer(server->allocator, box.width, box.height, format);
 +	if (!buffer) {
@@ -961,20 +1243,40 @@ index 0000000..9c694c3
 +	wlr_scene_buffer_set_opacity(sb, *(float *)data);
 +}
 +
++/* Hide the real window behind its picture: every buffer it has now, and its decorations. */
++static void
++hide_real(struct motion_ghost *g)
++{
++	struct view *view = g->view;
++	if (!view) {
++		return;
++	}
++	float opacity = 0.0f;
++	wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &opacity);
++	if (view->ssd && view->ssd->tree) {
++		wlr_scene_node_set_enabled(&view->ssd->tree->node, false);
++	}
++	g->real_hidden = true;
++}
++
++/* Only acts on a change: showing what is hidden, or hiding what is shown */
 +static void
 +set_real_visible(struct motion_ghost *g, bool visible)
 +{
 +	struct view *view = g->view;
-+	/* Only acts on a change: showing what is hidden, or hiding what is shown */
 +	if (!view || visible != g->real_hidden) {
 +		return;
 +	}
-+	float opacity = visible ? 1.0f : 0.0f;
++	if (!visible) {
++		hide_real(g);
++		return;
++	}
++	float opacity = 1.0f;
 +	wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &opacity);
 +	if (view->ssd && view->ssd->tree) {
-+		wlr_scene_node_set_enabled(&view->ssd->tree->node, visible);
++		wlr_scene_node_set_enabled(&view->ssd->tree->node, true);
 +	}
-+	g->real_hidden = !visible;
++	g->real_hidden = false;
 +}
 +
 +/* ---- poses --------------------------------------------------------------------------- */
@@ -993,15 +1295,13 @@ index 0000000..9c694c3
 +		*out = view->motion.icon;
 +		return true;
 +	}
-+	const char *app_id = view->impl->get_string_prop(view, "app_id");
-+	struct motion_server *m = &view->server->motion;
-+	for (int i = 0; app_id && i < m->n_icons; i++) {
-+		if (!strcmp(m->icons[i].app_id, app_id)) {
-+			*out = m->icons[i].box;
-+			return true;
-+		}
++	struct motion_box b;
++	if (!motion_icons_get(&view->server->motion.icons,
++			view->impl->get_string_prop(view, "app_id"), &b)) {
++		return false;
 +	}
-+	return false;
++	*out = (struct wlr_box){ (int)b.x, (int)b.y, (int)b.w, (int)b.h };
++	return true;
 +}
 +
 +/*
@@ -1054,25 +1354,32 @@ index 0000000..9c694c3
 +	free(g);
 +}
 +
++/* Ends a transition at once: the real window is made visible, the picture goes. No governor. */
++static void
++ghost_cut(struct motion_ghost *g)
++{
++	set_real_visible(g, true);
++	ghost_free(g);
++}
++
 +static void
 +ghost_finish(struct motion_ghost *g)
 +{
 +	struct server *server = g->server;
-+	if (g->view) {
-+		set_real_visible(g, true);
-+	}
++	struct motion_server *m = &server->motion;
++	set_real_visible(g, true);
 +	wlr_log(WLR_DEBUG, "motion: kind=%s tier=%s frames=%d worst_us=%lld",
 +		motion_kind_name(g->anim.kind), motion_tier_name(g->tier), g->frames,
 +		(long long)g->worst_us);
-+	/* Only transitions that ran under the governor's own tier count towards it */
-+	if (rc.yantrik_motion.automatic && g->frames > 0) {
-+		enum motion_tier before = server->motion.gov.tier;
-+		if (motion_governor_report(&server->motion.gov, g->worst_us,
-+				motion_budget_us(server->motion.gpu))) {
-+			wlr_log(WLR_INFO, "motion: 3 transitions over budget (%lld us): tier %s -> %s",
++	/* Only a transition that ran to its end, not taken over, once the session has settled */
++	if (rc.yantrik_motion.automatic && g->frames > 0
++			&& motion_governor_counts(now_ms() - m->started_ms, g->interrupted, true)) {
++		enum motion_tier before = m->gov.tier;
++		if (motion_governor_report(&m->gov, g->worst_us, motion_budget_us(m->gpu))) {
++			wlr_log(WLR_INFO, "motion: 3 transitions over budget (%lld us of motion's own cost): tier %s -> %s",
 +				(long long)g->worst_us, motion_tier_name(before),
-+				motion_tier_name(server->motion.gov.tier));
-+			write_saved_tier(server->motion.state_file, server->motion.gov.tier);
++				motion_tier_name(m->gov.tier));
++			write_saved_tier(m->state_file, m->gov.tier, m->os_version);
 +		}
 +	}
 +	ghost_free(g);
@@ -1107,6 +1414,7 @@ index 0000000..9c694c3
 +	if (g) {
 +		/* Interrupted: from the current pose, same picture */
 +		from = g->pose;
++		g->interrupted = true;
 +		if (buffer) {
 +			wlr_buffer_drop(buffer);
 +		}
@@ -1138,7 +1446,7 @@ index 0000000..9c694c3
 +	ghost_place(g, &from);
 +	/* Open, restore and box changes: the real window waits behind the picture */
 +	if (kind == MOTION_OPEN || kind == MOTION_RESTORE || kind == MOTION_BOX) {
-+		set_real_visible(g, false);
++		hide_real(g);
 +	}
 +	schedule(g->output);
 +	server->motion.frames_scheduled++;
@@ -1158,21 +1466,29 @@ index 0000000..9c694c3
 +{
 +	view->motion.icon = box;
 +	view->motion.has_icon = !wlr_box_empty(&box);
-+	const char *app_id = view->impl->get_string_prop(view, "app_id");
-+	struct motion_server *m = &view->server->motion;
-+	if (!app_id || !app_id[0] || wlr_box_empty(&box)) {
++	/* an empty rectangle also removes the app's own entry */
++	motion_icons_set(&view->server->motion.icons, view->impl->get_string_prop(view, "app_id"),
++		to_box(box));
++}
++
++/* enter_pending, with its count: the frame walks the views only while any is waiting */
++static void
++set_pending(struct view *view, bool pending)
++{
++	if (view->motion.enter_pending == pending) {
 +		return;
 +	}
-+	for (int i = 0; i < m->n_icons; i++) {
-+		if (!strcmp(m->icons[i].app_id, app_id)) {
-+			m->icons[i].box = box;
-+			return;
-+		}
-+	}
-+	if (m->n_icons < MOTION_MAX_APP_ICONS) {
-+		m->icons[m->n_icons].app_id = xstrdup(app_id);
-+		m->icons[m->n_icons].box = box;
-+		m->n_icons++;
++	view->motion.enter_pending = pending;
++	view->server->motion.pending_enters += pending ? 1 : -1;
++}
++
++/* A transition on this view ends now, as a cut: the real window is solid, the picture gone. */
++static void
++view_cut(struct view *view)
++{
++	set_pending(view, false);
++	if (view->motion.ghost) {
++		ghost_cut(view->motion.ghost);
 +	}
 +}
 +
@@ -1182,9 +1498,10 @@ index 0000000..9c694c3
 +motion_view_mapped(struct view *view)
 +{
 +	if (motion_tier_now(view->server) == MOTION_OFF) {
++		view_cut(view);
 +		return;
 +	}
-+	view->motion.enter_pending = true;
++	set_pending(view, true);
 +	view->motion.enter_kind = view->motion.restoring ? MOTION_RESTORE : MOTION_OPEN;
 +	if (view->output) {
 +		wlr_output_schedule_frame(view->output->wlr_output);
@@ -1196,13 +1513,11 @@ index 0000000..9c694c3
 +void
 +motion_view_will_unmap(struct view *view, bool client_request)
 +{
-+	view->motion.enter_pending = false;
++	set_pending(view, false);
 +	enum motion_tier tier = motion_tier_now(view->server);
-+	if (tier == MOTION_OFF || !view->mapped) {
-+		return;
-+	}
 +	/* An unmap the client did not ask for is a minimize; anything else that is not is a cut */
-+	if (!client_request && !view->minimized) {
++	if (tier == MOTION_OFF || !view->mapped || (!client_request && !view->minimized)) {
++		view_cut(view);
 +		return;
 +	}
 +	enum motion_kind kind = client_request ? MOTION_CLOSE : MOTION_MINIMIZE;
@@ -1231,11 +1546,16 @@ index 0000000..9c694c3
 +	ghost_begin(view, kind, tier, picture, from, to);
 +}
 +
-+/* A box change (maximize, restore size, snap) is about to be asked: keep how it looks now. */
++/* A box change (maximize, snap, fullscreen, restore size) is about to be asked: keep how it
++ * looks now. A drag-resize never calls this: it follows the pointer and stays a cut. */
 +void
 +motion_view_box_begin(struct view *view)
 +{
 +	struct motion_view *m = &view->motion;
++	/* Several steps of one change (a snap that first unmaximizes) take one picture */
++	if (m->box_snap && now_ms() - m->box_snap_ms < 100) {
++		return;
++	}
 +	if (m->box_snap) {
 +		wlr_buffer_drop(m->box_snap);
 +		m->box_snap = NULL;
@@ -1254,6 +1574,11 @@ index 0000000..9c694c3
 +{
 +	struct motion_view *m = &view->motion;
 +	struct motion_ghost *g = m->ghost;
++	if (g && view->output && g->output != view->output->wlr_output) {
++		/* moved to another output while it ran: the picture is on the wrong one */
++		view_cut(view);
++		return;
++	}
 +	if (g && g->anim.kind != MOTION_CLOSE && g->anim.kind != MOTION_MINIMIZE) {
 +		/* retarget: the end is the window's final box, wherever it is now */
 +		g->anim.to.box = to_box(view_full_box(view));
@@ -1285,6 +1610,7 @@ index 0000000..9c694c3
 +void
 +motion_view_destroy(struct view *view)
 +{
++	set_pending(view, false);
 +	if (view->motion.box_snap) {
 +		wlr_buffer_drop(view->motion.box_snap);
 +		view->motion.box_snap = NULL;
@@ -1300,6 +1626,71 @@ index 0000000..9c694c3
 +	}
 +}
 +
++/* ---- ways a transition ends without its last frame ------------------------------------- */
++
++void
++motion_cut_output(struct output *output)
++{
++	struct motion_ghost *g, *tmp;
++	wl_list_for_each_safe(g, tmp, &output->server->motion.ghosts, link) {
++		if (g->output == output->wlr_output) {
++			ghost_cut(g);
++		}
++	}
++	/* waiting views on it come up without a picture */
++	struct view *view;
++	wl_list_for_each(view, &output->server->views, link) {
++		if (view->motion.enter_pending && view->output == output) {
++			set_pending(view, false);
++		}
++	}
++}
++
++void
++motion_cut_all(struct server *server)
++{
++	struct motion_ghost *g, *tmp;
++	wl_list_for_each_safe(g, tmp, &server->motion.ghosts, link) {
++		ghost_cut(g);
++	}
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		set_pending(view, false);
++	}
++}
++
++static void
++cut_all_for_session(struct wl_listener *listener, void *data)
++{
++	struct motion_server *m = wl_container_of(listener, m, session_active);
++	struct server *server = wl_container_of(m, server, motion);
++	if (server->session && !server->session->active) {
++		motion_cut_all(server);
++	}
++}
++
++/*
++ * rc.xml was read again. When the person's choice changed (the tier, auto, reduce motion) what
++ * the governor learned is forgotten: the machine starts again from what its renderer allows.
++ * Transitions in flight are cut, so none is left half way across a change.
++ */
++void
++motion_reconfigure(struct server *server)
++{
++	struct motion_server *m = &server->motion;
++	motion_cut_all(server);
++	m->reduced_checked_ms = 0;
++	struct motion_setting now = { rc.yantrik_motion.automatic, rc.yantrik_motion.tier,
++		reduced_now(server) };
++	if (motion_setting_changed(&m->setting, &now)) {
++		m->gov = (struct motion_governor){ motion_start_tier(m->gpu), 0 };
++		forget_saved_tier(m->state_file);
++		wlr_log(WLR_INFO, "motion: setting changed, tier starts again at %s",
++			motion_tier_name(m->gov.tier));
++	}
++	m->setting = now;
++}
++
 +/* ---- the frame ----------------------------------------------------------------------- */
 +
 +static void
@@ -1309,7 +1700,7 @@ index 0000000..9c694c3
 +	if (!m->enter_pending || !view->mapped || wlr_box_empty(&view->current)) {
 +		return;
 +	}
-+	m->enter_pending = false;
++	set_pending(view, false);
 +	enum motion_tier tier = motion_tier_now(view->server);
 +	if (tier == MOTION_OFF) {
 +		return;
@@ -1324,20 +1715,28 @@ index 0000000..9c694c3
 +	ghost_begin(view, m->enter_kind, tier, picture, from, to);
 +}
 +
++/* Returns what motion's own work in this frame cost, µs (0 at rest). */
 +int64_t
 +motion_frame_begin(struct output *output)
 +{
 +	struct server *server = output->server;
++	struct motion_server *m = &server->motion;
++	/* Rule 4: at rest there is nothing to look at */
++	if (wl_list_empty(&m->ghosts) && m->pending_enters == 0) {
++		return 0;
++	}
 +	int64_t begin = now_us();
-+	struct view *view;
-+	wl_list_for_each(view, &server->views, link) {
-+		if (view->motion.enter_pending && view->output == output) {
-+			start_pending_enter(view);
++	if (m->pending_enters > 0) {
++		struct view *view;
++		wl_list_for_each(view, &server->views, link) {
++			if (view->motion.enter_pending && view->output == output) {
++				start_pending_enter(view);
++			}
 +		}
 +	}
 +	int64_t t = now_ms();
 +	struct motion_ghost *g, *tmp;
-+	wl_list_for_each_safe(g, tmp, &server->motion.ghosts, link) {
++	wl_list_for_each_safe(g, tmp, &m->ghosts, link) {
 +		if (g->output != output->wlr_output) {
 +			continue;
 +		}
@@ -1352,36 +1751,50 @@ index 0000000..9c694c3
 +			ghost_finish(g);
 +			continue;
 +		}
++		/* A subsurface or popup that appeared meanwhile, or decorations made late */
++		if (g->real_hidden) {
++			hide_real(g);
++		}
 +		ghost_place(g, &pose);
-+		/* A picture ghost_place just moved is timed with the rest of this frame */
 +	}
-+	return begin;
++	return now_us() - begin;
 +}
 +
++/*
++ * `own_us` is what motion_frame_begin cost, `commit_us` the scene commit. What counts against
++ * the budget is what motion added (its own work, plus the commit over the usual commit of a
++ * frame with no transition), not the whole output commit.
++ */
 +void
-+motion_frame_end(struct output *output, int64_t begin_us)
++motion_frame_end(struct output *output, int64_t own_us, int64_t commit_us)
 +{
 +	struct server *server = output->server;
-+	int64_t took = now_us() - begin_us;
-+	bool more = false;
++	struct motion_server *m = &server->motion;
++	bool more = false, any_ticked = false;
 +	struct motion_ghost *g;
-+	wl_list_for_each(g, &server->motion.ghosts, link) {
++	int64_t cost = motion_cost_us(own_us, commit_us, m->baseline_us);
++	wl_list_for_each(g, &m->ghosts, link) {
 +		if (g->output != output->wlr_output) {
 +			continue;
 +		}
 +		if (g->ticked) {
 +			g->ticked = false;
++			any_ticked = true;
 +			g->frames++;
-+			if (took > g->worst_us) {
-+				g->worst_us = took;
++			if (cost > g->worst_us) {
++				g->worst_us = cost;
 +			}
-+			server->motion.frames_with_motion++;
++			m->frames_with_motion++;
 +		}
 +		more = true;
 +	}
++	if (!any_ticked && !more) {
++		/* a frame with no transition: what a commit usually costs */
++		m->baseline_us = motion_baseline_update(m->baseline_us, commit_us);
++	}
 +	/* Only while something moves: the next frame, and nothing at rest */
 +	if (more) {
-+		server->motion.frames_scheduled++;
++		m->frames_scheduled++;
 +		wlr_output_schedule_frame(output->wlr_output);
 +	}
 +}
@@ -1389,17 +1802,20 @@ index 0000000..9c694c3
 +void
 +motion_finish(struct server *server)
 +{
++	struct motion_server *m = &server->motion;
 +	struct motion_ghost *g, *tmp;
-+	wl_list_for_each_safe(g, tmp, &server->motion.ghosts, link) {
-+		ghost_free(g);
++	wl_list_for_each_safe(g, tmp, &m->ghosts, link) {
++		ghost_cut(g);
 +	}
-+	for (int i = 0; i < server->motion.n_icons; i++) {
-+		free(server->motion.icons[i].app_id);
++	if (m->session_listening) {
++		wl_list_remove(&m->session_active.link);
 +	}
-+	free(server->motion.state_file);
++	motion_icons_finish(&m->icons);
++	free(m->state_file);
++	free(m->os_version);
 +}
 diff --git a/src/output.c b/src/output.c
-index cafc193..984a165 100644
+index cafc193..95a32c2 100644
 --- a/src/output.c
 +++ b/src/output.c
 @@ -23,6 +23,7 @@
@@ -1410,26 +1826,63 @@ index cafc193..984a165 100644
  #include "layers.h"
  #include "node.h"
  #include "output-state.h"
-@@ -116,6 +117,8 @@ output_frame_notify(struct wl_listener *listener, void *data)
+@@ -113,7 +114,12 @@ output_frame_notify(struct wl_listener *listener, void *data)
+ 	 * frame - which is typically at 60 Hz.
+ 	 */
+ 	struct output *output = wl_container_of(listener, output, frame);
++	/*
++	 * Yantrik OS (motion.c): every way out of here without drawing ends the transitions on this
++	 * output as a cut, so a window is never left see-through behind a picture nobody draws.
++	 */
  	if (!output_is_usable(output)) {
++		motion_cut_output(output);
  		return;
  	}
-+	/* Yantrik OS: moves the pictures of running transitions (motion.c) */
-+	int64_t motion_begin_us = motion_frame_begin(output);
  
- 	/*
+@@ -121,6 +127,7 @@ output_frame_notify(struct wl_listener *listener, void *data)
  	 * skip painting the session when it exists but is not active.
-@@ -153,6 +156,8 @@ output_frame_notify(struct wl_listener *listener, void *data)
- 		lab_wlr_scene_output_commit(scene_output, pending);
+ 	 */
+ 	if (output->server->session && !output->server->session->active) {
++		motion_cut_output(output);
+ 		return;
  	}
  
-+	motion_frame_end(output, motion_begin_us);
+@@ -132,9 +139,15 @@ output_frame_notify(struct wl_listener *listener, void *data)
+ 		 *       creating them on new_output_notify() only.
+ 		 */
+ 		wlr_log(WLR_INFO, "Failed to render new frame: no scene-output");
++		motion_cut_output(output);
+ 		return;
+ 	}
+ 
++	/* Yantrik OS: moves the pictures of running transitions (motion.c) */
++	int64_t motion_own_us = motion_frame_begin(output);
++	struct timespec commit_start = { 0 };
++	clock_gettime(CLOCK_MONOTONIC, &commit_start);
 +
+ 	if (output->gamma_lut_changed) {
+ 		/*
+ 		 * We are not mixing the gamma state with
+@@ -155,6 +168,9 @@ output_frame_notify(struct wl_listener *listener, void *data)
+ 
  	struct timespec now = { 0 };
  	clock_gettime(CLOCK_MONOTONIC, &now);
++	motion_frame_end(output, motion_own_us,
++		((int64_t)now.tv_sec - commit_start.tv_sec) * 1000000
++		+ (now.tv_nsec - commit_start.tv_nsec) / 1000);
  	wlr_scene_output_send_frame_done(output->scene_output, &now);
+ }
+ 
+@@ -163,6 +179,7 @@ output_destroy_notify(struct wl_listener *listener, void *data)
+ {
+ 	struct output *output = wl_container_of(listener, output, destroy);
+ 	struct seat *seat = &output->server->seat;
++	motion_cut_output(output);
+ 	regions_evacuate_output(output);
+ 	regions_destroy(seat, &output->regions);
+ 	if (seat->overlay.active.output == output) {
 diff --git a/src/server.c b/src/server.c
-index 7e11733..a1a7ce1 100644
+index 7e11733..4da54b1 100644
 --- a/src/server.c
 +++ b/src/server.c
 @@ -39,6 +39,7 @@
@@ -1440,7 +1893,19 @@ index 7e11733..a1a7ce1 100644
  #include "layers.h"
  #include "magnifier.h"
  #include "menu/menu.h"
-@@ -550,6 +551,8 @@ server_init(struct server *server)
+@@ -68,8 +69,11 @@ static void
+ reload_config_and_theme(struct server *server)
+ {
+ 	scaled_scene_buffer_invalidate_sharing();
++	/* Yantrik OS: no transition is left half way across a reconfigure (motion.c) */
++	motion_cut_all(server);
+ 	rcxml_finish();
+ 	rcxml_read(rc.config_file);
++	motion_reconfigure(server);
+ 	theme_finish(server->theme);
+ 	theme_init(server->theme, server, rc.theme_name);
+ 
+@@ -550,6 +554,8 @@ server_init(struct server *server)
  		exit(EXIT_FAILURE);
  	}
  
@@ -1449,7 +1914,7 @@ index 7e11733..a1a7ce1 100644
  	wl_list_init(&server->views);
  	wl_list_init(&server->unmanaged_surfaces);
  
-@@ -758,6 +761,7 @@ server_finish(struct server *server)
+@@ -758,6 +764,7 @@ server_finish(struct server *server)
  {
  	switcher_renderer_finish(server);
  	window_locator_finish(server);
@@ -1478,7 +1943,7 @@ index 0731122..3ce33d0 100644
  	view_update_title(view);
  	view_update_app_id(view);
 diff --git a/src/view.c b/src/view.c
-index af02d2f..21cb905 100644
+index af02d2f..a0106b1 100644
 --- a/src/view.c
 +++ b/src/view.c
 @@ -13,6 +13,7 @@
@@ -1520,7 +1985,31 @@ index af02d2f..21cb905 100644
  	set_maximized(view, axis);
  	if (view_is_floating(view)) {
  		view_apply_natural_geometry(view);
-@@ -2506,6 +2512,7 @@ view_destroy(struct view *view)
+@@ -1735,6 +1741,7 @@ view_set_fullscreen(struct view *view, bool fullscreen)
+ 		view_invalidate_last_layout_geometry(view);
+ 	}
+ 
++	motion_view_box_begin(view);
+ 	set_fullscreen(view, fullscreen);
+ 	if (view_is_floating(view)) {
+ 		view_apply_natural_geometry(view);
+@@ -2163,6 +2170,7 @@ view_snap_to_edge(struct view *view, enum view_edge edge,
+ 		view_store_natural_geometry(view);
+ 		view_invalidate_last_layout_geometry(view);
+ 	}
++	motion_view_box_begin(view);
+ 	view_set_untiled(view);
+ 	view_set_output(view, output);
+ 	view->tiled = edge;
+@@ -2198,6 +2206,7 @@ view_snap_to_region(struct view *view, struct region *region,
+ 		view_store_natural_geometry(view);
+ 		view_invalidate_last_layout_geometry(view);
+ 	}
++	motion_view_box_begin(view);
+ 	view_set_untiled(view);
+ 	view->tiled_region = region;
+ 	view_notify_tiled(view);
+@@ -2506,6 +2515,7 @@ view_destroy(struct view *view)
  	struct server *server = view->server;
  
  	snap_constraints_invalidate(view);
@@ -1593,16 +2082,18 @@ index eb997fe..6bf40f5 100644
      'test_@0@'.format(t),
 diff --git a/t/motion.c b/t/motion.c
 new file mode 100644
-index 0000000..49bf79d
+index 0000000..707fed8
 --- /dev/null
 +++ b/t/motion.c
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,295 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <math.h>
++#include <stdio.h>
 +#include <setjmp.h>
 +#include <stdarg.h>
 +#include <stddef.h>
 +#include <cmocka.h>
++#include <string.h>
 +#include "motion-core.h"
 +
 +static void
@@ -1753,6 +2244,121 @@ index 0000000..49bf79d
 +	assert_int_equal(g.tier, MOTION_FADE);
 +}
 +
++static struct motion_box
++rect(double x)
++{
++	return (struct motion_box){ x, 0, 52, 52 };
++}
++
++static void
++test_icons_ring_keeps_the_last_64(void **state)
++{
++	struct motion_icons t = { 0 };
++	char name[16];
++	for (int i = 0; i < 70; i++) {
++		snprintf(name, sizeof(name), "app%d", i);
++		motion_icons_set(&t, name, rect(i));
++	}
++	struct motion_box b;
++	/* the first six were overwritten, the last 64 are there */
++	for (int i = 0; i < 6; i++) {
++		snprintf(name, sizeof(name), "app%d", i);
++		assert_false(motion_icons_get(&t, name, &b));
++	}
++	for (int i = 6; i < 70; i++) {
++		snprintf(name, sizeof(name), "app%d", i);
++		assert_true(motion_icons_get(&t, name, &b));
++		assert_true(b.x == i);
++	}
++	/* an update does not evict anything and is the newest */
++	motion_icons_set(&t, "app6", rect(999));
++	motion_icons_set(&t, "new", rect(1));
++	assert_true(motion_icons_get(&t, "app6", &b) && b.x == 999);
++	assert_false(motion_icons_get(&t, "app7", &b));
++	motion_icons_finish(&t);
++}
++
++static void
++test_icons_empty_removes(void **state)
++{
++	struct motion_icons t = { 0 };
++	struct motion_box b;
++	motion_icons_set(&t, "notes", rect(5));
++	assert_true(motion_icons_get(&t, "notes", &b));
++	motion_icons_set(&t, "notes", (struct motion_box){ 0, 0, 0, 0 });
++	assert_false(motion_icons_get(&t, "notes", &b));
++	motion_icons_set(&t, "never", (struct motion_box){ 0, 0, 0, 0 }); /* harmless */
++	motion_icons_set(&t, NULL, rect(1));
++	assert_false(motion_icons_get(&t, NULL, &b));
++	motion_icons_finish(&t);
++}
++
++static void
++test_governor_counts_only_what_it_may_learn_from(void **state)
++{
++	assert_false(motion_governor_counts(5000, false, true));      /* session still starting */
++	assert_false(motion_governor_counts(19999, false, true));
++	assert_true(motion_governor_counts(20000, false, true));
++	assert_false(motion_governor_counts(60000, true, true));      /* taken over */
++	assert_false(motion_governor_counts(60000, false, false));    /* did not run to its end */
++}
++
++static void
++test_cost_is_what_motion_added(void **state)
++{
++	/* the usual commit is 10 ms; this frame's was 25 ms and motion's own work 3 ms: 18 ms */
++	assert_int_equal(motion_cost_us(3000, 25000, 10000), 18000);
++	/* a commit cheaper than usual adds nothing */
++	assert_int_equal(motion_cost_us(3000, 8000, 10000), 3000);
++	/* no baseline yet: only motion's own work, the whole commit is not blamed on it */
++	assert_int_equal(motion_cost_us(3000, 90000, 0), 3000);
++	assert_int_equal(motion_baseline_update(0, 10000), 10000);
++	assert_int_equal(motion_baseline_update(10000, 18000), 11000);
++	assert_int_equal(motion_baseline_update(10000, -1), 10000);
++}
++
++static void
++test_saved_tier_round_trip_and_os_update(void **state)
++{
++	char buf[64], os[64];
++	enum motion_tier t = MOTION_FULL;
++	assert_true(motion_saved_format(buf, sizeof(buf), MOTION_FADE, "13.2") > 0);
++	assert_true(motion_saved_parse(buf, &t, os, sizeof(os)));
++	assert_int_equal(t, MOTION_FADE);
++	assert_string_equal(os, "13.2");
++	/* the old format (a tier alone), a bad word and "auto" are not a saved step-down */
++	assert_false(motion_saved_parse("fade\n", &t, os, sizeof(os)));
++	assert_false(motion_saved_parse("turbo 13.2\n", &t, os, sizeof(os)));
++	assert_false(motion_saved_parse("auto 13.2\n", &t, os, sizeof(os)));
++	assert_false(motion_saved_parse(NULL, &t, os, sizeof(os)));
++	/* same OS: the lower tier holds; never above the renderer's start */
++	assert_int_equal(motion_tier_at_start(MOTION_PLAIN, true, MOTION_FADE, "13.2", "13.2"), MOTION_FADE);
++	assert_int_equal(motion_tier_at_start(MOTION_PLAIN, true, MOTION_FULL, "13.2", "13.2"), MOTION_PLAIN);
++	/* after an OS update it starts again from the renderer's tier */
++	assert_int_equal(motion_tier_at_start(MOTION_PLAIN, true, MOTION_OFF, "13.2", "13.3"), MOTION_PLAIN);
++	assert_int_equal(motion_tier_at_start(MOTION_FULL, false, MOTION_OFF, "", "13.3"), MOTION_FULL);
++	assert_int_equal(motion_start_tier(true), MOTION_FULL);
++	assert_int_equal(motion_start_tier(false), MOTION_PLAIN);
++}
++
++static void
++test_setting_change(void **state)
++{
++	struct motion_setting a = { true, MOTION_FULL, false };
++	struct motion_setting b = a;
++	assert_false(motion_setting_changed(&a, &b));
++	b.tier = MOTION_OFF;   /* the tier is ignored in auto mode */
++	assert_false(motion_setting_changed(&a, &b));
++	b.reduced = true;
++	assert_true(motion_setting_changed(&a, &b));
++	b = a;
++	b.automatic = false;
++	assert_true(motion_setting_changed(&a, &b));
++	struct motion_setting c = b;
++	c.tier = MOTION_FADE;
++	assert_true(motion_setting_changed(&b, &c));
++}
++
 +int
 +main(void)
 +{
@@ -1766,6 +2372,12 @@ index 0000000..49bf79d
 +		cmocka_unit_test(test_interrupt_starts_from_current),
 +		cmocka_unit_test(test_governor_steps_down_after_three_over_budget),
 +		cmocka_unit_test(test_governor_never_steps_up),
++		cmocka_unit_test(test_icons_ring_keeps_the_last_64),
++		cmocka_unit_test(test_icons_empty_removes),
++		cmocka_unit_test(test_governor_counts_only_what_it_may_learn_from),
++		cmocka_unit_test(test_cost_is_what_motion_added),
++		cmocka_unit_test(test_saved_tier_round_trip_and_os_update),
++		cmocka_unit_test(test_setting_change),
 +	};
 +	return cmocka_run_group_tests(tests, NULL, NULL);
 +}

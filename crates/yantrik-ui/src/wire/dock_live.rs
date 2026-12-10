@@ -47,6 +47,30 @@ pub fn stream_changed() {
 
 pub fn wire(ui: &App, ctx: &AppContext) {
     let _ = CATALOGUE.set(ctx.installed_apps.clone());
+    {
+        let weak = ui.as_weak();
+        super::open_screens::set_show(Box::new(move |screen| {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ui.get_current_screen() != screen {
+                    ui.set_current_screen(screen);
+                    ui.invoke_navigate(screen);
+                }
+                refresh(&ui, true);
+            });
+        }));
+    }
+    // A screen's × (#1591): the only thing, besides the dock's menu, that takes a screen off the list.
+    {
+        let weak = ui.as_weak();
+        ui.on_screen_closed(move |screen| {
+            super::open_screens::close(screen);
+            // Not now: every × calls this before it moves `current-screen` off the closed screen,
+            // so a refresh here would `observe` it as still shown and put it straight back on the
+            // list (seen on VM 541: Settings' × only moved it to the end). The event loop runs
+            // this after the handler has finished.
+            let _ = weak.upgrade_in_event_loop(|ui| refresh(&ui, true));
+        });
+    }
     let weak = ui.as_weak();
     static PENDING: std::sync::LazyLock<Coalesce> = std::sync::LazyLock::new(Coalesce::default);
     let _ = HOOK.set(Box::new(move || {
@@ -67,7 +91,9 @@ pub fn refresh(ui: &App, event: bool) {
     let installed = catalogue.get();
     let wins = crate::windows::list_windows_throttled();
     super::pins::publish(ui, &installed);
-    let items = super::system_poll::window_items(ui.get_current_screen(), &wins, crate::windows::shell_in_front());
+    let front = crate::windows::shell_in_front();
+    let open = super::open_screens::observe(ui.get_current_screen(), front);
+    let items = super::system_poll::window_items(&open, &wins, front);
     if let Some(model) = crate::models::changed(ui.get_window_list(), items) {
         ui.set_window_list(model);
     }

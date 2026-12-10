@@ -84,7 +84,13 @@ pub fn publish(ui: &App, installed: &[DesktopEntry]) {
 
     let mut entries = entries;
     // From the compositor's own stream; when it is not followed nothing is claimed minimized.
-    dock_model::apply_minimized(&mut entries, &crate::toplevel_stack::minimized_apps());
+    let mut put_away = crate::toplevel_stack::minimized_apps();
+    // A screen of the shell that is open and not on show is minimised like an app (#1591, #1419).
+    // Only where every window of the entry is the screen's own: a real window of the same app is in
+    // sight, so its button stays lit.
+    let window_apps: Vec<String> = wins.iter().map(|w| w.app_id.clone()).collect();
+    put_away.extend(super::open_screens::dim_only_screens(&super::open_screens::put_away_ids(), &window_apps));
+    dock_model::apply_minimized(&mut entries, &put_away);
 
     let buttons: Vec<DockButton> = entries
         .iter()
@@ -152,7 +158,6 @@ pub fn publish_rects(ui: &App) {
     let dock = crate::dock_rects::Dock {
         apps: ui.get_dock_buttons().iter().map(|b| b.app_id.to_string()).collect(),
         first: ui.get_dock_first().max(0) as usize,
-        minimized_screen: ui.get_minimized_screen() != 0,
         width: size.width as i32,
         height: size.height as i32,
     };

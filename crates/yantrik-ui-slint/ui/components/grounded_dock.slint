@@ -193,16 +193,6 @@ export component GroundedDock inherits Rectangle {
     // How many buttons fit at once, reported so Rust describes the same page the person sees.
     out property <int> capacity: root.paged ? root.paged-cap : root.buttons.length;
 
-    // ── The shell's own screens put away ──
-    //
-    // Settings, Files and the rest are screens inside this process, not toplevels, so the
-    // compositor never lists them. Minimising one used to leave no way back but the launcher;
-    // it keeps a button here until it is restored.
-    in property <int> minimized-screen: 0;
-    in property <string> minimized-title: "";
-    in property <string> minimized-app-id: "";
-    callback restore-screen();
-
     in property <string> launcher-label: "Apps";
     // The mind that answers, by name (app.slint binds it). Never a mind by default: the nightly
     // may ship without Yantrik Mind, and a button named after a mind that is not there is a lie.
@@ -228,17 +218,16 @@ export component GroundedDock inherits Rectangle {
     // ── Geometry: the dock is as wide as its buttons, up to a limit, then it pages ──
     //
     // Width of everything but the middle: the Apps and mind buttons, the divider, two gaps. Each
-    // middle button, and the minimised screen's, costs one button and one gap.
+    // middle button costs one button and one gap.
     property <length> max-body: min(Theme.dock-max-w, root.width - Theme.dock-side-margin);
     property <length> slot: Theme.dock-button + Theme.dock-gap;
     property <length> fixed-w: 2 * Theme.dock-button + 1px + 2 * Theme.dock-gap;
-    property <int> extra: root.minimized-screen != 0 ? 1 : 0;
     property <length> room: root.max-body - 2 * Theme.dock-pad - root.fixed-w;
-    property <int> fit-all: Math.max(0, Math.floor(root.room / root.slot) - root.extra);
+    property <int> fit-all: Math.max(0, Math.floor(root.room / root.slot));
     property <bool> paged: root.buttons.length > root.fit-all;
     // With paging, both page buttons are reserved whether or not they are lit, so the dock does
     // not change width as pages turn.
-    property <int> paged-cap: Math.max(1, Math.floor((root.room - 2 * (Theme.dock-pager-w + Theme.dock-gap)) / root.slot) - root.extra);
+    property <int> paged-cap: Math.max(1, Math.floor((root.room - 2 * (Theme.dock-pager-w + Theme.dock-gap)) / root.slot));
     property <int> cap: root.paged ? root.paged-cap : root.buttons.length;
     property <int> start: root.paged ? Math.max(0, Math.min(root.first, root.buttons.length - root.cap)) : 0;
     property <int> before: root.start;
@@ -399,23 +388,6 @@ export component GroundedDock inherits Rectangle {
                     size: Theme.dock-icon;
                     app-id: "launchpad";
                     glyph: Icons.apps;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
-            }
-
-            // ── A shell screen put away ──
-            if root.minimized-screen != 0 : DockBtn {
-                name: root.minimized-title;
-                running: true;
-                clicked => { root.close-list(); root.restore-screen(); }
-                wheel(n) => { root.page-by(n); }
-                attention(on) => { root.attend(on, "minimized", root.minimized-title, 0, self.anchor-x); }
-                AppTile {
-                    size: Theme.dock-icon;
-                    app-id: root.minimized-app-id;
-                    glyph: Icons.app-or-window(root.minimized-app-id);
-                    dimmed: true;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                 }
