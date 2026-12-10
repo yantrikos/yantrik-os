@@ -1087,6 +1087,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let state_clone = state.clone();
         let ui_weak = ui.as_weak();
         refresh_timer.start(TimerMode::Repeated, Duration::from_secs(10), move || {
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             // Sync to UI
             if let Some(ui) = ui_weak.upgrade() {
                 // Only update when Device Dashboard (screen 27) is active
@@ -1112,6 +1113,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let was_visible = std::cell::Cell::new(false);
         let init_timer = Timer::default();
         init_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             if let Some(ui) = ui_weak.upgrade() {
                 if ui.get_current_screen() != 27 {
                     was_visible.set(false);

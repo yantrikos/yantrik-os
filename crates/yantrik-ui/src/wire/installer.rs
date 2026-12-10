@@ -86,7 +86,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             // Report initial status
             {
                 let w = weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     if let Some(ui) = w.upgrade() {
                         ui.set_onboard_install_status("Preparing installation...".into());
                     }
@@ -147,7 +147,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
                 tracing::info!(percent, status, "Install progress");
                 let weak3 = weak2.clone();
                 let status = status.to_string();
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     if let Some(ui) = weak3.upgrade() {
                         ui.set_onboard_install_progress(percent);
                         ui.set_onboard_install_status(status.into());
@@ -156,7 +156,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             }));
 
             let weak_final = weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak_final.upgrade() {
                     // Whatever happened, the work has stopped. `installing` is what the
                     // Install button and the control surface both check before starting one,
@@ -255,7 +255,7 @@ fn prepare(ui: &App) {
             live.as_deref().is_some_and(|d| disk_is_external(&format!("/dev/{d}"))),
         );
         tracing::info!(?medium, live = ?live, "Installer: running from");
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_onboard_install_media_hint(crate::installer_medium::finish_hint(medium).into());
             // A disk is preselected only when there is nothing to guess: exactly one internal
@@ -290,7 +290,7 @@ fn prepare(ui: &App) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let scan = installer_partition::scan();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             installer_partition::show(&ui, &scan);
         });

@@ -33,7 +33,7 @@ mod tests_small;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use yantrik_harness::protocol::{Attachment, TurnOptions};
@@ -126,6 +126,11 @@ pub(crate) fn minds_on_gateway() -> Vec<(String, String)> {
 }
 
 fn minds_seen() -> Vec<MindSeen> {
+    minds_seen_within(crate::harness_catalogue::CACHE)
+}
+
+/// [`minds_seen`] with unit state up to `units_age` old.
+fn minds_seen_within(units_age: Duration) -> Vec<MindSeen> {
     let home = home();
     let entries = crate::wire::harness::host().map(|h| h.list()).unwrap_or_default();
     let seen = |id: &str, name: &str, attached: bool, active: bool, state: String, builtin: bool| MindSeen {
@@ -140,7 +145,7 @@ fn minds_seen() -> Vec<MindSeen> {
         request_need: crate::harness_request::request_need(id),
     };
     let mut out: Vec<MindSeen> = entries.iter().map(|e| seen(&e.id, &e.name, true, e.active, String::new(), e.builtin)).collect();
-    for row in crate::wire::harness::catalogue_for_describe().as_array().into_iter().flatten() {
+    for row in crate::wire::harness::catalogue_within(units_age).as_array().into_iter().flatten() {
         let id = row["id"].as_str().unwrap_or_default();
         if id.is_empty() || out.iter().any(|m| m.id == id) {
             continue;
@@ -282,7 +287,8 @@ fn fallback_words(mind: &MindSeen) -> Option<String> {
 
 /// The status for the mind panel's Now line: (state, words).
 pub fn panel_status() -> (String, String) {
-    let s = status_now(&minds_seen());
+    // Called from the panel's worker, a second apart: the shared snapshot, not a pass of its own.
+    let s = status_now(&minds_snapshot(SEEN_AT_REST, true));
     (s.state.to_string(), s.words)
 }
 
@@ -293,10 +299,72 @@ fn files_rows() -> Vec<PickerFile> {
         .collect()
 }
 
-/// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing.
+/// The minds as the last pass of the one gatherer saw them, and when.
+static SEEN: Mutex<Option<(Instant, Vec<MindSeen>)>> = Mutex::new(None);
+static GATHERING: crate::one_pass::OnePass = crate::one_pass::OnePass::new();
+/// What to draw again when a pass finds the minds changed: the window and the bridge `render` takes.
+static REDRAW: Mutex<Option<(slint::Weak<App>, Arc<CompanionBridge>)>> = Mutex::new(None);
+/// A snapshot younger than this is not gathered again for a draw, so a burst of draws is one pass.
+const SEEN_FRESH: Duration = Duration::from_millis(300);
+/// The panel's tick, a second apart, takes a snapshot this old: nothing it shows moves faster.
+pub const SEEN_AT_REST: Duration = Duration::from_secs(5);
+/// How old a unit's state may be in a pass at rest. A unit's state is the one thing the pass reads
+/// with no cheap change check (it is a `systemctl show`), so at rest it is asked this rarely; the
+/// Settings page, which a person is looking at, asks every two seconds.
+const UNITS_AT_REST: Duration = Duration::from_secs(15);
+
+/// The minds, from the one gatherer's last pass, at once and without reading anything: a pass
+/// older than `max_age` is started on a worker (one at a time) and the next caller gets its answer.
+/// `minds_seen` reads the harness manifests, systemd unit state and a marker file per mind, none of
+/// which belongs on the UI thread (#1615), and the panel and the picker share this one pass and
+/// this one snapshot, so the work is done once. With `first_inline` a caller that is itself a
+/// worker takes the very first pass on its own thread, so it never sees an empty list.
+fn minds_snapshot(max_age: Duration, first_inline: bool) -> Vec<MindSeen> {
+    let (age, kept) = {
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.as_ref() {
+            Some((at, minds)) => (Some(at.elapsed()), minds.clone()),
+            None => (None, Vec::new()),
+        }
+    };
+    if age.is_none() && first_inline {
+        let minds = minds_seen_within(UNITS_AT_REST);
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds.clone()));
+        return minds;
+    }
+    // A periodic request: one that arrives while a pass runs does not ask for another.
+    if age.map_or(true, |a| a >= max_age) && GATHERING.claim_quietly() {
+        let before = kept.clone();
+        let spawned = std::thread::Builder::new().name("picker-minds".into()).spawn(move || {
+            // A pass that panics releases the claim, so the next pass still runs.
+            GATHERING.run(|| {
+                let minds = minds_seen_within(UNITS_AT_REST);
+                let changed = minds != before;
+                *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds));
+                if changed {
+                    let hook = REDRAW.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some((weak, bridge)) = hook {
+                        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| render(&ui, &bridge));
+                    }
+                }
+            });
+        });
+        if spawned.is_err() {
+            GATHERING.release();
+        }
+    }
+    kept
+}
+
+fn minds_for_render() -> Vec<MindSeen> {
+    minds_snapshot(SEEN_FRESH, false)
+}
+
+/// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing,
+/// and the minds come from a snapshot gathered on a worker ([`minds_for_render`]).
 fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     let g = ui.global::<PickerState>();
-    let minds = minds_seen();
+    let minds = minds_for_render();
     let rows: Vec<PickerMind> = menu::mind_rows(&minds)
         .into_iter()
         .map(|r| PickerMind { id: r.id.into(), name: r.name.into(), words: r.words.into(), selectable: r.selectable, current: r.current })
@@ -543,6 +611,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(ui) = w.upgrade() {
             render(&ui, &b);
         }
@@ -552,12 +621,13 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     ai_accounts::on_change(move || {
         let w = w.clone();
         let b = bridge.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = w.upgrade() {
                 render(&ui, &b);
             }
         });
     });
+    *REDRAW.lock().unwrap_or_else(|e| e.into_inner()) = Some((ui.as_weak(), ctx.bridge.clone()));
     browse(ui, "");
     render(ui, &ctx.bridge);
 }

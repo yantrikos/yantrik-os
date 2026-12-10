@@ -53,7 +53,7 @@ pub(super) fn refresh_on_open(ui: &App) {
     let weak = ui.as_weak();
     let spawned = std::thread::Builder::new().name("yos-today-calendar".into()).spawn(move || {
         let answer = fetch_month(today);
-        let _ = weak.upgrade_in_event_loop(move |ui| {
+        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             if OPEN.load(Ordering::SeqCst) != open {
                 return;
             }
@@ -216,7 +216,7 @@ pub(super) fn refresh_desk(ui: &App) {
     let weak = ui.as_weak();
     let spawned = std::thread::Builder::new().name("yos-desk-calendar".into()).spawn(move || {
         let answer = fetch_days(Local::now().date_naive());
-        let _ = weak.upgrade_in_event_loop(move |ui| {
+        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             DESK_READING.store(false, Ordering::SeqCst);
             // A calendar that does not answer is no calendar: no rows and no empty box.
             *DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = answer.ok();
@@ -420,7 +420,7 @@ mod tests {
         let code = src.split("#[cfg(test)]").next().unwrap();
         let open = &code[code.find("pub(super) fn refresh_on_open").unwrap()..code.find("fn fetch_month").unwrap()];
         assert!(open.contains("std::thread::Builder"), "the read runs on a worker");
-        assert!(open.contains("upgrade_in_event_loop"), "and is handed back to the UI thread");
+        assert!(open.contains("timer_census::upgrade("), "and is handed back to the UI thread");
         assert!(open.find("spawn").unwrap() < open.find("fetch_month(today)").unwrap(), "fetched inside the worker, not before it");
         assert!(code.contains("with_timeout(CALENDAR_TIMEOUT)"), "with the short timeout");
         assert!(!code.contains("Timer"), "Today runs no timer");

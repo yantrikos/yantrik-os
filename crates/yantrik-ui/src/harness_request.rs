@@ -6,25 +6,25 @@
 //! for the harness by default, the picker marks it, and the harness's card says so before the
 //! first message when nothing fits.
 //!
-//! Pure except [`request_need`], which reads the staged manifest.
-
-use serde::Deserialize;
+//! Pure except [`request_need`], which looks `id` up in the one manifest table
+//! (`harness_catalogue::manifests`); it reads no file of its own (#1615).
 
 use yantrik_gateway::Room;
 
-use crate::harness_catalogue::{read_manifests, roots};
-
-#[derive(Deserialize, Default)]
-struct Need {
-    #[serde(default)]
-    request_tokens: u64,
-}
-
 /// The request size `id` declares in its manifest, 0 when it declares none.
 pub fn request_need(id: &str) -> u64 {
-    let Some(manifest) = read_manifests(&roots()).remove(id) else { return 0 };
-    let Ok(text) = std::fs::read_to_string(manifest.dir.join(crate::harness_catalogue::MANIFEST)) else { return 0 };
-    serde_yaml::from_str::<Need>(&text).map(|n| n.request_tokens).unwrap_or(0)
+    need_in(&crate::harness_catalogue::manifests(), id)
+}
+
+/// [`request_need`] for a decision on a person's action (a refusal of a model for a harness): the
+/// manifests as they are on disk now. Not for a timer or the UI thread.
+pub fn request_need_fresh(id: &str) -> u64 {
+    need_in(&crate::harness_catalogue::manifests_fresh(), id)
+}
+
+/// `id`'s declared request size in an already-read table: a lookup, no file.
+fn need_in(table: &std::collections::HashMap<String, crate::harness_catalogue::Manifest>, id: &str) -> u64 {
+    table.get(id).map_or(0, |m| m.request_tokens)
 }
 
 /// Whether a model whose room is `room` cannot take a harness's request of `need` tokens.
@@ -105,6 +105,28 @@ mod tests {
     }
 
     #[test]
+    fn request_need_is_a_lookup_in_the_table() {
+        use crate::harness_catalogue::Manifest;
+        let table = std::collections::HashMap::from([("hermes".to_string(), Manifest { id: "hermes".into(), request_tokens: 12_000, ..Default::default() })]);
+        assert_eq!(need_in(&table, "hermes"), 12_000);
+        assert_eq!(need_in(&table, "pi"), 0, "no manifest: no declared need");
+    }
+
+    #[test]
+    fn asking_a_request_need_twice_reads_the_manifests_once() {
+        let root = std::env::temp_dir().join(format!("harness-request-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("hermes")).unwrap();
+        std::fs::write(root.join("hermes").join(crate::harness_catalogue::MANIFEST), "id: hermes\nrequest_tokens: 12000\n").unwrap();
+        let table = crate::harness_catalogue::ManifestTable::new(vec![root]);
+        let now = std::time::Instant::now();
+        assert_eq!(need_in(&table.fresh(now), "hermes"), 12_000);
+        // A person's action asks again (`request_need_fresh` is this): a stat sweep, no parse.
+        assert_eq!(need_in(&table.fresh(now), "hermes"), 12_000);
+        assert_eq!(table.loads(), 1, "the second ask read no manifest");
+    }
+
+    #[test]
     fn a_published_cap_below_the_need_rules_a_model_out() {
         let groq = room(Some(8_000), Some(131_072));
         assert!(too_small(12_000, &groq), "Groq free: 8,000 a request is below Hermes's 12,000");
@@ -144,7 +166,7 @@ mod tests {
     #[test]
     fn hermes_declares_a_need_above_groqs_free_cap() {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../harnesses/hermes/harness.yaml")).unwrap();
-        let need = serde_yaml::from_str::<Need>(&text).unwrap().request_tokens;
+        let need = serde_yaml::from_str::<crate::harness_catalogue::Manifest>(&text).unwrap().request_tokens;
         let groq = yantrik_ml::provider::pool::tiers::tier("groq").unwrap();
         assert!(need > groq.tokens_per_minute().unwrap(), "{need}");
     }

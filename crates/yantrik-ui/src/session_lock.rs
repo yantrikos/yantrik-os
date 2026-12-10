@@ -142,7 +142,7 @@ pub fn install_lock_hook(ui: &App) {
         let weak = weak.clone();
         let asked = GENERATION.load(Ordering::SeqCst);
         LOCK_ASKED.store(true, Ordering::SeqCst);
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if !request_is_current(asked, GENERATION.load(Ordering::SeqCst)) {
                 tracing::info!("A queued lock request is stale: the person unlocked since it was asked for");
                 return;
@@ -555,7 +555,7 @@ fn hold(
                 released();
                 end_lock();
                 let (ui, on_unlock) = (ui.clone(), on_unlock.clone());
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     if let Some(ui) = ui.upgrade() {
                         on_unlock(&ui, &pin, checked);
                     }
@@ -782,7 +782,7 @@ mod tests {
         let hook = &SRC[SRC.find("pub fn install_lock_hook").unwrap()..SRC.find("pub fn request_lock").unwrap()];
         assert!(hook.find("request_is_current(").unwrap() < hook.find("invoke_lock_screen()").unwrap());
         let hold = &SRC[SRC.find("fn hold(").unwrap()..SRC.find("enum Outcome").unwrap()];
-        assert!(hold.find("end_lock();").unwrap() < hold.find("invoke_from_event_loop").unwrap());
+        assert!(hold.find("end_lock();").unwrap() < hold.find("timer_census::post(").unwrap());
     }
 
     /// `ok` clears the compositor flag before it is written to the client.

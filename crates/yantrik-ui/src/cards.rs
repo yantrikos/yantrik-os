@@ -222,7 +222,7 @@ pub fn push_queue_cards(ui_weak: &slint::Weak<App>, scored: &[features::ScoredUr
     }
 
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             let existing = ui.get_urges();
             let model = existing

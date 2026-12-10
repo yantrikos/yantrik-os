@@ -106,6 +106,7 @@ pub fn wire(ui: &App) {
     let weak = ui.as_weak();
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(ui) = weak.upgrade() {
             publish(&ui);
         }

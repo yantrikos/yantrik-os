@@ -282,6 +282,8 @@ mod render_backend;
 mod recipes;
 mod running;
 mod streaming;
+mod one_pass;
+mod timer_census;
 mod surfaces;
 mod system_context;
 // The taint's scope: one per mind's conversation in the Lens, begun only by the person's +.

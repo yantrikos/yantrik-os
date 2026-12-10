@@ -108,7 +108,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let choices = accounts::choices(&facts);
             let keys = accounts::keys_line(&facts);
             let weak = weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = weak.upgrade() else { return };
                 show(&ui, &groups, &choices, &keys, status);
                 if let After::Settings = after {
@@ -158,6 +158,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let timer = Box::leak(Box::new(Timer::default()));
     let weak = ui.as_weak();
     timer.start(TimerMode::Repeated, TICK, move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if weak.upgrade().is_some_and(|ui| ui.get_minds_panel_open() || accounts_page_open(&ui)) {
             refresh(&tx);
         }
