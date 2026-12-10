@@ -136,8 +136,14 @@ RENDER_RECORD="$LOG_DIR/renderer-fallback"
 # labwc on pixman whatever the probe says, so the probe is told of it and reports the CPU tier
 # (`legacy-environment-file`) rather than a tier the compositor is not on.
 # The file labwc applies over this environment is /etc/yantrik/labwc/environment. Where that directory
-# does not exist labwc reads the home's instead; this script reads nothing from the home before the lock
-# (#548), so that case is not guarded here (see the PR, round 3, finding 3).
+# does not exist (a machine the update has not reached) labwc reads the home's instead, and this script
+# does NOT read the home before the lock (#548, held by boot-unlock/selftest). Decided in the review of
+# #1604: that gap is accepted, because it is bounded. A stale home `environment` that sets only
+# WLR_RENDERER=pixman is reported `gpu` for one boot; if it also sets LIBGL_ALWAYS_SOFTWARE=1 the shell's
+# GL context is llvmpipe, which the shell catches (`is_software_gl`), and it falls back and records; with
+# WLR_RENDERER alone the shell may get real GL on a pixman compositor, which works or is caught the same
+# way. The cost is one restart and one wrong `describe shell` line, on a machine whose next update creates
+# /etc/yantrik/labwc and ends the gap.
 LABWC_ENV=/etc/yantrik/labwc/environment
 # The supervisor of the shell (yantrik-shell) reads these: where the record is, and the probe.
 export YANTRIK_RENDERER_RECORD="$RENDER_RECORD" YANTRIK_RENDER_PROBE="$PROBE"

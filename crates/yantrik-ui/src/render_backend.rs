@@ -105,11 +105,28 @@ pub fn exit_if_gpu_renderer_failed(what: &str, error: &dyn std::fmt::Display) {
     }
 }
 
-static SOFTWARE_GL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set once the rendering notifier has reached its setup state: the GL context exists.
+static GL_SET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when the renderer failed on the GPU tier and the shell must end with the renderer-failed code.
+static RENDERER_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// True once [`check_gl_context`] found a software GL context on the GPU tier.
-pub fn software_gl_seen() -> bool {
-    SOFTWARE_GL.load(std::sync::atomic::Ordering::SeqCst)
+/// True once the shell found its renderer failed on the GPU tier (a software GL context, or an event
+/// loop that failed before any GL context existed). `main` ends with the renderer-failed exit code
+/// after its normal shutdown.
+pub fn renderer_failed() -> bool {
+    RENDERER_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The event loop ended in a failure (`Ending::Failure`). Slint's winit backend creates the window and
+/// its GL context from inside the loop, so that is where a context that cannot be made is reported
+/// (`show()` before the loop only registers the window). On the GPU tier, a failure before the
+/// notifier ever saw the GL setup is the renderer failing; one after it is a later crash and is not.
+pub fn note_loop_failure() {
+    use std::sync::atomic::Ordering::SeqCst;
+    if let Some(code) = session_decision().and_then(|d| yantrik_render_probe::exit_for_loop_failure(d.tier, GL_SET_UP.load(SeqCst))) {
+        tracing::error!(code, "the event loop failed before any GL context was set up on the GPU tier; the renderer failed");
+        RENDERER_FAILED.store(true, SeqCst);
+    }
 }
 
 /// `glGetString(GL_RENDERER)` through the `get_proc_address` Slint hands the rendering notifier.
@@ -139,6 +156,7 @@ fn gl_renderer_string(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std::
 /// when the caller must end the event loop; `main` then ends the process with the renderer-failed exit
 /// code after its normal shutdown. Always logs the renderer string, which says what the machine got.
 pub fn check_gl_context(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std::ffi::c_void) -> bool {
+    GL_SET_UP.store(true, std::sync::atomic::Ordering::SeqCst);
     let Some(name) = gl_renderer_string(get_proc_address) else {
         tracing::warn!("GL_RENDERER could not be read; the context is not judged");
         return false;
@@ -146,7 +164,7 @@ pub fn check_gl_context(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std
     let software = yantrik_render_probe::is_software_gl(&name);
     tracing::info!(gl_renderer = %name, software, "GL context");
     if software && on_gpu_tier() {
-        SOFTWARE_GL.store(true, std::sync::atomic::Ordering::SeqCst);
+        RENDERER_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
         return true;
     }
     false

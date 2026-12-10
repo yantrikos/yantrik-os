@@ -455,6 +455,8 @@ if [ -x "$RPB" ]; then
         'out="$(YANTRIK_RENDERER=gpu "$RPB" env --labwc-env "$T/stale-environment" 2>/dev/null)"; echo "$out" | grep -qx "export YANTRIK_RENDERER_TIER=cpu" && echo "$out" | grep -qx "export YANTRIK_RENDERER_REASON=legacy-environment-file" && echo "$out" | grep -qx "export WLR_RENDERER=pixman"'
     check "a clean one leaves the choice to the probe and the explicit key" \
         'out="$(YANTRIK_RENDERER=gpu "$RPB" env --labwc-env "$T/clean-environment" 2>/dev/null)"; echo "$out" | grep -qx "export YANTRIK_RENDERER_TIER=gpu" && echo "$out" | grep -qx "export WLR_RENDERER=gles2"'
+else
+    check "the stale-environment checks ran: the probe is built at $RPB" '[ -z "${CI:-}" ]'
 fi
 check "tty1 has no autologin: its drop-in is gone and getty@tty1 is masked" \
     '[ ! -e "$S/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && [ "$(readlink "$S/etc/systemd/system/getty@tty1.service")" = /dev/null ]'
@@ -644,6 +646,8 @@ FAKE
     check "a compositor on gles2 that stays up is not touched" \
         'FAKE_ALWAYS_UP=1 fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu" ] && [ ! -e "$FB/rec" ]'
 else
+    # A skipped renderer block is a failure on CI (it builds the probe first): green must mean checked.
+    check "the renderer fallback checks ran: the probe is built at $RP (cargo build -p yantrik-render-probe)" '[ -z "${CI:-}" ]'
     echo "skip the renderer fallback: no $RP (cargo build -p yantrik-render-probe)"
 fi
 # The live check on a real compositor, when there is one: SIGINT and SIGQUIT are not ignored (bits 1 and

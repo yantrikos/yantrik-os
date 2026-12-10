@@ -517,16 +517,24 @@ fn main() {
         render_backend::exit_if_gpu_renderer_failed("the window could not be shown", &error);
         tracing::error!(%error, "the window could not be shown");
     }
-    yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
+    // `run_until_ending`, not `run_until_closed`: the winit backend makes the window and its GL context
+    // from inside this loop, so a context that cannot be made ends the loop in a failure. On the GPU
+    // tier, one that comes before the GL setup was ever seen is the renderer failing (#1596).
+    if yantrik_app_runtime::event_loop::run_until_ending(&ui, "yantrik-ui")
+        == yantrik_app_runtime::event_loop::Ending::Failure
+    {
+        render_backend::note_loop_failure();
+    }
 
     // Clean shutdown
     tracing::info!("Yantrik OS shutting down");
     service_manager.stop_all();
     // Agents' commands belong to the shell and go with it: every process group, not one pid.
     control_agent_terminal::shutdown();
-    // The GL context was a software one on the GPU tier: after the shutdown above, end with the code
+    // The renderer failed on the GPU tier (a software GL context, or the loop failing before any GL
+    // context was set up): after the shutdown above, end with the code
     // that makes the supervisor start the shell on the CPU renderer and record why (#1596).
-    if render_backend::software_gl_seen() {
+    if render_backend::renderer_failed() {
         std::process::exit(yantrik_render_probe::RENDERER_FAILED_EXIT);
     }
 }

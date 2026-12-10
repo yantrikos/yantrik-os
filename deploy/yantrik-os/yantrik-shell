@@ -572,7 +572,12 @@ FAKE
       echo "  FAIL  cpu-tier renderer failure: $(paste -sd, "$root/tiers" 2>/dev/null)"; fails=$((fails + 1))
     fi
   else
-    echo "  skip  the shell's renderer fallback: no $RP (cargo build -p yantrik-render-probe)"
+    if [ -n "${CI:-}" ]; then
+      echo "  FAIL  the shell's renderer fallback did not run: no $RP, and CI builds it first (cargo build -p yantrik-render-probe)"
+      fails=$((fails + 1))
+    else
+      echo "  skip  the shell's renderer fallback: no $RP (cargo build -p yantrik-render-probe)"
+    fi
   fi
 
   if [ "$fails" -eq 0 ]; then

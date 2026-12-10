@@ -268,3 +268,11 @@ fn the_record_is_written_by_rename_and_never_through_a_link() {
     let left: Vec<_> = fs::read_dir(&t.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".tmp.")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn a_loop_failure_before_the_gl_context_is_a_renderer_failure_only_on_the_gpu_tier() {
+    assert_eq!(exit_for_loop_failure(Tier::Gpu, false), Some(RENDERER_FAILED_EXIT), "error before the first GL setup, on gpu");
+    assert_eq!(exit_for_loop_failure(Tier::Gpu, true), None, "a failure after the context was set up is a later crash");
+    assert_eq!(exit_for_loop_failure(Tier::Cpu, false), None, "on the cpu tier it is an ordinary failure");
+    assert_eq!(exit_for_loop_failure(Tier::Cpu, true), None);
+}

@@ -253,6 +253,15 @@ pub fn after_shell_exit(tier: Tier, exit_code: i32) -> AfterShellExit {
     }
 }
 
+/// What the shell does when its event loop ended in a failure (not a logout, not a close): on the GPU
+/// tier, a failure before the GL context was ever set up is the renderer failing, because Slint's winit
+/// backend makes the window and its GL context from inside the loop (`resumed`), so `run()` is what
+/// returns the error, not `show()`. Returns the exit code to end with, or `None` to end as before. A
+/// failure after the context was set up (a later crash) is not a renderer failure and writes nothing.
+pub fn exit_for_loop_failure(tier: Tier, gl_set_up: bool) -> Option<i32> {
+    (tier == Tier::Gpu && !gl_set_up).then_some(RENDERER_FAILED_EXIT)
+}
+
 /// Whether an OpenGL `GL_RENDERER` string names a software rasteriser: Mesa's `llvmpipe`,
 /// `softpipe` or `swrast` (also as `Software Rasterizer`). Such a context is the 576 % CPU case
 /// `render_backend.rs` measured; on the GPU tier the shell treats it as a renderer failure.
