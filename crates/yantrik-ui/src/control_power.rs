@@ -82,8 +82,7 @@ pub fn run(verb: Verb) -> Result<(), String> {
     // Every sleep locks first, so it does not depend on the logind inhibitor's timing (#1606).
     // If the lock cannot be confirmed the machine does not sleep: it would wake unlocked.
     if verb.locks_first() {
-        let budget = yantrik_os::sleep_lock::budget_from_limit(yantrik_os::sleep_lock::delay_limit_usec());
-        let confirmed = crate::session_lock::lock_and_confirm(budget);
+        let confirmed = crate::session_lock::lock_and_confirm(yantrik_os::sleep_lock::MENU_WAIT);
         if let Err(why) = yantrik_os::sleep_lock::menu_may_sleep(confirmed) {
             tracing::error!(?verb, "{why}");
             return Err(why);

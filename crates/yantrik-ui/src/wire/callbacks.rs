@@ -113,6 +113,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
             };
             let secret = lock::secret_for_this_account();
             asking.set(secret);
+            crate::session_lock::note_secret(secret);
             ui.set_lock_prompt(secret.prompt().into());
             tracing::info!(secret = secret.arg(), "Screen locked — the vault's key was zeroed with it");
             // And at the compositor (#313): the shell's screen alone left every app window

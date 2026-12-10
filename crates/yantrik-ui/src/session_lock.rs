@@ -52,6 +52,43 @@ static COMPOSITOR_LOCKED: AtomicBool = AtomicBool::new(false);
 /// client binary): the shell's own screen is the only lock there is.
 static NO_SESSION_LOCK: AtomicBool = AtomicBool::new(false);
 
+/// Which lock a queued request belongs to. Bumped by every unlock. A `lock-screen` request
+/// queued on the UI thread records the generation it was asked in; if it runs in a later one,
+/// the person has unlocked since (for instance a headless lock, then the unlock, while the UI
+/// thread was stuck) and the request must do nothing, or it would start a second client behind
+/// the shell's back and leave the compositor locked with the shell showing the desktop.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A lock has been asked for (by either path) and no unlock has followed: read by the screen-read
+/// refusal, so a mind's read is refused from the moment the lock is asked for, not when the UI
+/// thread gets to raise its screen.
+static LOCK_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a queued lock request asked in generation `asked` is still wanted in `now`.
+pub fn request_is_current(asked: u64, now: u64) -> bool {
+    asked == now
+}
+
+/// Every unlock ends the lock that was asked for: later generation, nothing pending.
+fn end_lock() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    LOCK_ASKED.store(false, Ordering::SeqCst);
+}
+
+/// Whether a lock is up or has been asked for and not yet undone.
+pub fn lock_asked_or_up() -> bool {
+    LOCK_ASKED.load(Ordering::SeqCst) || SCREEN_UP.load(Ordering::SeqCst)
+}
+
+/// The secret kind this account's lock asks for, read ahead of time so no `passwd` subprocess
+/// runs between a sleep signal and the lock client's start.
+static SECRET_KNOWN: std::sync::Mutex<Option<crate::lock::Secret>> = std::sync::Mutex::new(None);
+
+/// Remember the secret kind (read at startup, and again by every lock the UI thread takes).
+pub fn note_secret(secret: crate::lock::Secret) {
+    *SECRET_KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(secret);
+}
+
 /// The confirmation a sleep waits for, pure: the compositor's `locked`, or, only on a machine
 /// whose compositor has no session lock, the shell's own screen being up.
 pub fn confirmed(compositor_locked: bool, no_session_lock: bool, screen_up: bool) -> bool {
@@ -76,6 +113,7 @@ pub fn screen_up() {
 /// The screen unlocked: the shell's lock screen is gone.
 pub fn screen_down() {
     SCREEN_UP.store(false, Ordering::SeqCst);
+    LOCK_ASKED.store(false, Ordering::SeqCst);
     NO_SESSION_LOCK.store(false, Ordering::SeqCst);
 }
 
@@ -102,7 +140,13 @@ pub fn install_lock_hook(ui: &App) {
     *HEADLESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(weak.clone());
     *LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
         let weak = weak.clone();
+        let asked = GENERATION.load(Ordering::SeqCst);
+        LOCK_ASKED.store(true, Ordering::SeqCst);
         let _ = slint::invoke_from_event_loop(move || {
+            if !request_is_current(asked, GENERATION.load(Ordering::SeqCst)) {
+                tracing::info!("A queued lock request is stale: the person unlocked since it was asked for");
+                return;
+            }
             if let Some(ui) = weak.upgrade() {
                 ui.invoke_lock_screen();
             }
@@ -132,7 +176,10 @@ pub fn lock_headless() -> bool {
     let ui = HEADLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let handler = UNLOCK_HANDLER.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let (Some(ui), Some(handler)) = (ui, handler) else { return false };
-    let secret = crate::lock::secret_for_this_account();
+    // Asked for before anything else: a mind's screen read is refused from here on.
+    LOCK_ASKED.store(true, Ordering::SeqCst);
+    // Read ahead of time (`note_secret`); never `passwd -S` between the signal and the client.
+    let secret = SECRET_KNOWN.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(crate::lock::Secret::Password);
     let look = Look {
         name: std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default(),
         no_restart: crate::lock::start_open_marker_present(),
@@ -140,6 +187,9 @@ pub fn lock_headless() -> bool {
     };
     start_client(ui, String::new(), look, secret, move |ui, given, kind| (handler.lock().unwrap_or_else(|e| e.into_inner()))(ui, given, kind));
     crate::vault_unlock::on_screen_lock();
+    // A recording is finished with the lock, as on the UI path (thread-safe; the bar is hidden
+    // by the UI thread when it catches up).
+    crate::capture::recorder::stop_soon(crate::capture::recorder::Why::Locked);
     true
 }
 
@@ -171,6 +221,7 @@ pub fn lock_and_confirm(budget: std::time::Duration) -> bool {
 pub fn start_sleep_watch(ui: &App) {
     install_lock_hook(ui);
     let spawned = std::thread::Builder::new().name("sleep-lock".into()).spawn(|| {
+        note_secret(crate::lock::secret_for_this_account());
         yantrik_os::sleep_lock::supervise(yantrik_os::sleep_lock::Hooks {
             request_lock: Box::new(|| {
                 request_lock();
@@ -416,6 +467,7 @@ fn hold(
                 // Released here as well as by the unlock itself: that runs later, on the UI thread,
                 // and the caller must not read "still wanted" in between.
                 released();
+                end_lock();
                 let (ui, on_unlock) = (ui.clone(), on_unlock.clone());
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui.upgrade() {
@@ -509,6 +561,11 @@ fn run_once(bin: &std::path::Path, greeting: &str, look: &Look, secret: crate::l
             continue;
         }
         if let Some((reply, pin)) = answer(&line, secret, crate::lock::check_unlock) {
+            if pin.is_some() {
+                // The client unlocks as soon as it reads `ok`: from here on the compositor's lock
+                // is not one a sleep may rely on, so the flag goes before the answer does.
+                COMPOSITOR_LOCKED.store(false, Ordering::SeqCst);
+            }
             if writeln!(to, "{reply}").and_then(|_| to.flush()).is_err() {
                 lost = true;
                 break;
@@ -608,6 +665,46 @@ mod tests {
     }
 
     /// `locked` sets the flag and every end of the client clears it.
+    /// Headless lock, then the person unlocks, then the UI thread recovers and runs the request
+    /// that was queued beside it: the request is stale and starts nothing, so no client is left
+    /// running, nothing wants one, and the screen the unlock reports stays down.
+    #[test]
+    fn a_request_queued_before_an_unlock_does_nothing_after_it() {
+        let generation = std::sync::atomic::AtomicU64::new(0);
+        let asked = generation.load(Ordering::SeqCst); // request_lock, then lock_headless
+        generation.fetch_add(1, Ordering::SeqCst); // end_lock: the person unlocked in the client
+        assert!(!request_is_current(asked, generation.load(Ordering::SeqCst)), "stale: no engage");
+        // A request asked after the unlock is current.
+        assert!(request_is_current(generation.load(Ordering::SeqCst), generation.load(Ordering::SeqCst)));
+        // And the wiring: the queued closure checks it, and every unlock bumps it before queuing `unlocked`.
+        const SRC: &str = include_str!("session_lock.rs");
+        let hook = &SRC[SRC.find("pub fn install_lock_hook").unwrap()..SRC.find("pub fn request_lock").unwrap()];
+        assert!(hook.find("request_is_current(").unwrap() < hook.find("invoke_lock_screen()").unwrap());
+        let hold = &SRC[SRC.find("fn hold(").unwrap()..SRC.find("enum Outcome").unwrap()];
+        assert!(hold.find("end_lock();").unwrap() < hold.find("invoke_from_event_loop").unwrap());
+    }
+
+    /// `ok` clears the compositor flag before it is written to the client.
+    #[test]
+    fn ok_clears_the_flag_before_it_is_written() {
+        const SRC: &str = include_str!("session_lock.rs");
+        let run = &SRC[SRC.find("fn run_once(").unwrap()..SRC.find("#[cfg(test)]").unwrap()];
+        let clear = run.find("COMPOSITOR_LOCKED.store(false").unwrap();
+        let write = run.find("writeln!(to, \"{reply}\")").unwrap();
+        assert!(clear < write);
+    }
+
+    /// The headless lock is a whole lock: it finishes a recording, and the refusal reads the flag
+    /// it sets; the secret kind is not read between the signal and the client.
+    #[test]
+    fn the_headless_lock_is_a_whole_lock() {
+        const SRC: &str = include_str!("session_lock.rs");
+        let f = &SRC[SRC.find("pub fn lock_headless").unwrap()..SRC.find("pub fn lock_and_confirm").unwrap()];
+        assert!(f.contains("Why::Locked") && f.contains("LOCK_ASKED.store(true"));
+        assert!(!f.contains("secret_for_this_account"), "no passwd subprocess on the hot path");
+        assert!(f.find("LOCK_ASKED.store(true").unwrap() < f.find("start_client(").unwrap());
+    }
+
     #[test]
     fn the_client_clears_the_flag_when_it_ends() {
         const SRC: &str = include_str!("session_lock.rs");

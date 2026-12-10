@@ -36,6 +36,12 @@ const MARGIN: Duration = Duration::from_millis(750);
 const FLOOR: Duration = Duration::from_millis(500);
 /// How often a missing inhibitor is asked for again.
 pub const RETRY_EVERY: Duration = Duration::from_secs(3);
+/// How long `Asleep` waits for the wake signal before the watcher re-arms anyway (a lost signal
+/// must not leave the inhibitor missing for good).
+pub const ASLEEP_REARM: Duration = Duration::from_secs(120);
+/// How long the power menu waits for its own lock. Fixed: logind's delay limit does not apply to
+/// the menu, whose lock happens before `systemctl` runs.
+pub const MENU_WAIT: Duration = CONFIRM_BUDGET;
 
 /// The wait for the lock, from logind's delay limit (`InhibitDelayMaxUSec`, microseconds): a
 /// little under it, capped at [`CONFIRM_BUDGET`]. Unknown limit: the cap, which is under
@@ -74,6 +80,8 @@ pub enum Event {
     LockTimedOut,
     /// A timer tick: time to ask for a missing inhibitor again.
     RetryTick,
+    /// `Asleep` saw no wake signal for [`ASLEEP_REARM`]; `locked` is the compositor's state now.
+    AsleepTimedOut { locked: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +115,11 @@ pub fn decide(state: State, event: Event) -> (State, Vec<Step>) {
         (Asleep { .. } | Locking | LockingDirect | Bare, Woke { locked: false }) => {
             (Holding, vec![StartLockDirect, RequestLock, TakeInhibitor])
         }
+        // A wake seen while already awake (the re-arm below came first): still lock if not locked.
+        (Holding, Woke { locked: false }) => (Holding, vec![StartLockDirect, RequestLock]),
+        // `Asleep` has a way out besides the wake signal: after a long silence, re-arm.
+        (Asleep { .. }, AsleepTimedOut { locked: true }) => (Holding, vec![TakeInhibitor]),
+        (Asleep { .. }, AsleepTimedOut { locked: false }) => (Holding, vec![StartLockDirect, RequestLock, TakeInhibitor]),
         // A missing inhibitor is asked for again; one that is held is left alone.
         (Bare, RetryTick) => (Bare, vec![TakeInhibitor]),
         (s, _) => (s, vec![]),
@@ -223,6 +236,17 @@ mod bus {
             .build();
         let (tx, rx) = mpsc::channel::<bool>();
         let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, None)?;
+        // Ends the signal thread and its bus connection when this run ends, however it ends:
+        // closing the connection ends the iterator, so a restart leaks neither.
+        struct Shutdown(Option<zbus::blocking::Connection>);
+        impl Drop for Shutdown {
+            fn drop(&mut self) {
+                if let Some(c) = self.0.take() {
+                    c.graceful_shutdown();
+                }
+            }
+        }
+        let _shutdown = Shutdown(Some(conn.clone()));
         std::thread::spawn(move || {
             for msg in signals.flatten() {
                 if let Ok(going_down) = msg.body().deserialize::<bool>() {
@@ -247,16 +271,23 @@ mod bus {
         };
         let mut held = None;
         let mut state = if take(&mut held) { State::Holding } else { State::Bare };
+        // Read once here and again after each wake, never on the path from a signal to the lock.
+        let mut budget = budget_from_limit(delay_limit_usec());
         loop {
-            let first = match rx.recv_timeout(RETRY_EVERY) {
+            let idle = if matches!(state, State::Asleep { .. }) { ASLEEP_REARM } else { RETRY_EVERY };
+            let received = rx.recv_timeout(idle);
+            // The clock starts when the signal arrives, before anything else is done.
+            let started = std::time::Instant::now();
+            let first = match received {
                 Ok(true) => Event::PrepareForSleep,
                 Ok(false) => Event::Woke { locked: (hooks.is_locked)() },
+                Err(mpsc::RecvTimeoutError::Timeout) if matches!(state, State::Asleep { .. }) => {
+                    Event::AsleepTimedOut { locked: (hooks.is_locked)() }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => Event::RetryTick,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             };
-            // The wait for this sleep, read when it starts.
-            let budget = budget_from_limit(delay_limit_usec());
-            let started = std::time::Instant::now();
+            let woke = matches!(first, Event::Woke { .. });
             let mut queue = vec![first];
             while let Some(event) = queue.pop() {
                 let (next, steps) = decide(state, event);
@@ -294,6 +325,10 @@ mod bus {
                         ),
                     }
                 }
+            }
+            if woke {
+                // After the lock and the re-arm, off the hot path.
+                budget = budget_from_limit(delay_limit_usec());
             }
         }
     }
@@ -394,6 +429,38 @@ mod tests {
         assert_eq!(decide(Bare, RetryTick), (Bare, vec![TakeInhibitor]));
         assert_eq!(decide(Holding, RetryTick), (Holding, vec![]));
         assert_eq!(decide(Bare, Woke { locked: true }), (Holding, vec![TakeInhibitor]));
+    }
+
+    #[test]
+    fn asleep_leaves_by_a_timeout_when_the_wake_signal_is_lost() {
+        assert_eq!(decide(Asleep { lock_confirmed: true }, AsleepTimedOut { locked: true }), (Holding, vec![TakeInhibitor]));
+        let (s, steps) = decide(Asleep { lock_confirmed: false }, AsleepTimedOut { locked: false });
+        assert_eq!((s, steps), (Holding, vec![StartLockDirect, RequestLock, TakeInhibitor]));
+        assert_eq!(decide(Holding, AsleepTimedOut { locked: false }), (Holding, vec![]), "only `Asleep` times out");
+    }
+
+    #[test]
+    fn a_wake_that_finds_the_watcher_already_rearmed_still_locks() {
+        assert_eq!(decide(Holding, Woke { locked: false }), (Holding, vec![StartLockDirect, RequestLock]));
+        assert_eq!(decide(Holding, Woke { locked: true }), (Holding, vec![]));
+    }
+
+    #[test]
+    fn the_menu_waits_its_own_fixed_time_and_a_retry_tick_while_held_does_nothing() {
+        assert_eq!(MENU_WAIT, CONFIRM_BUDGET);
+        assert_eq!(decide(Holding, RetryTick), (Holding, vec![]), "no bus work while the inhibitor is held");
+    }
+
+    /// The lock is asked for before any bus call: the first step of a sleep is `RequestLock`, and
+    /// the loop reads logind's limit only at start and after a wake.
+    #[test]
+    fn the_lock_is_the_first_step_of_a_sleep_and_the_limit_is_not_read_per_event() {
+        assert_eq!(decide(Holding, PrepareForSleep).1[0], RequestLock);
+        assert_eq!(decide(Bare, PrepareForSleep).1[0], RequestLock);
+        let src = include_str!("sleep_lock.rs");
+        let watch = &src[src.find("fn watch(").unwrap()..src.find("pub fn supervise").unwrap()];
+        assert_eq!(watch.matches("delay_limit_usec()").count(), 2, "once at start, once after a wake");
+        assert!(watch.find("let started").unwrap() < watch.find("hooks.request_lock").unwrap());
     }
 
     #[test]
