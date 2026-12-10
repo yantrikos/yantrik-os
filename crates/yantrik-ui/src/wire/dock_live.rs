@@ -98,6 +98,7 @@ pub fn refresh(ui: &App, event: bool) {
         ui.set_window_list(model);
     }
     super::dock_bar::publish(ui, &installed);
+    super::dock_bar::publish_rects(ui);
     if event {
         ui.set_dock_window_event(ui.get_dock_window_event().wrapping_add(1));
     }

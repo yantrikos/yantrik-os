@@ -306,6 +306,27 @@ jobs:
           negative "an image copies into the directory and then handles the error" \
             "echo 'sudo cp -r src/* \"\$ROOTFS/usr/lib/yantrik\" 2>/dev/null || true' >> build-debian-iso.sh"
 
+      # labwc throws away the whole of an rc.xml that is not well-formed: every key binding, the
+      # Y's locator and the private list go with it, and the session starts on labwc's defaults.
+      # Two hyphens inside a comment did that on the test VM (10 Dec, #1605); nothing here read
+      # the file as XML.
+      - name: Every XML file the compositor reads is well-formed
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys, xml.dom.minidom
+          files = subprocess.check_output(["git", "ls-files", "config/*.xml", "packaging/*.xml"], text=True).split()
+          assert files, "no XML files found: the check looks in the wrong place"
+          bad = 0
+          for f in files:
+              try:
+                  xml.dom.minidom.parse(f)
+              except Exception as e:
+                  print(f"::error file={f}::{f}: {e}")
+                  bad = 1
+          print(f"{len(files)} XML files read")
+          sys.exit(bad)
+          PY
+
       - name: cloud-init parses
         run: python3 -c "import yaml,sys; yaml.safe_load(open('deploy/yantrik-os/cloud-init/user-data.yaml')); print('user-data.yaml OK')"
 
