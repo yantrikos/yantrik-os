@@ -233,18 +233,13 @@ impl WallModel {
                     continue;
                 }
                 // A decoder that panics on a bad file answers "no picture"; the worker lives on.
-                let made = std::panic::catch_unwind(|| yantrik_photos::thumbs::wall(&cache, &w.path));
-                let pixels = match made {
-                    Ok(Ok(t)) => Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&t.rgba, t.width, t.height)),
-                    Ok(Err(e)) => {
+                let pixels = guarded(&w.path, || match yantrik_photos::thumbs::wall(&cache, &w.path) {
+                    Ok(t) => Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&t.rgba, t.width, t.height)),
+                    Err(e) => {
                         tracing::debug!(file = %w.path.display(), error = %e, "No thumbnail for this picture");
                         None
                     }
-                    Err(_) => {
-                        tracing::warn!(file = %w.path.display(), "A decoder panicked on this picture: it has no thumbnail");
-                        None
-                    }
-                };
+                });
                 let (id, generation) = (w.id, w.generation);
                 let _ = ui.upgrade_in_event_loop(move |ui| {
                     with(&ui, |wall| wall.arrived(id, generation, pixels));
@@ -253,6 +248,17 @@ impl WallModel {
         });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "The thumbnail worker could not start; tiles stay as their ground");
+        }
+    }
+}
+
+/// Run a decode; one that panics on a bad file answers "no picture" and the worker lives on.
+fn guarded<T>(file: &std::path::Path, decode: impl FnOnce() -> Option<T>) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)) {
+        Ok(made) => made,
+        Err(_) => {
+            tracing::warn!(file = %file.display(), "A decoder panicked on this picture: it has no thumbnail");
+            None
         }
     }
 }
@@ -317,5 +323,52 @@ impl Model for WallModel {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn want(id: u64, top: f32) -> Want {
+        Want { generation: 0, id, path: PathBuf::from(format!("/p/{id}.png")), top, height: 150.0 }
+    }
+
+    #[test]
+    fn the_newest_request_is_made_first() {
+        let q = Queue::default();
+        q.wants.lock().unwrap().extend([want(1, 0.0), want(2, 150.0), want(3, 300.0)]);
+        assert_eq!(q.next().unwrap().id, 3);
+        assert_eq!(q.next().unwrap().id, 2);
+        q.closed.store(true, Ordering::SeqCst);
+        assert!(q.next().is_none(), "a closed wall ends the worker");
+    }
+
+    #[test]
+    fn a_request_for_a_row_that_has_scrolled_away_is_dropped_and_asked_again_later() {
+        let wall = WallModel {
+            data: RefCell::new(Data::default()),
+            notify: ModelNotify::default(),
+            cache: PathBuf::new(),
+            ui: slint::Weak::default(),
+            generation: Arc::new(AtomicU64::new(0)),
+            queue: Arc::new(Queue::default()),
+            started: Cell::new(true),
+            limit: Cell::new(CACHE_BYTES),
+        };
+        wall.data.borrow_mut().asked.extend([1, 2]);
+        wall.queue.wants.lock().unwrap().extend([want(1, 0.0), want(2, 90_000.0)]);
+        wall.scrolled(90_000.0);
+        let left: Vec<u64> = wall.queue.wants.lock().unwrap().iter().map(|w| w.id).collect();
+        assert_eq!(left, [2]);
+        assert!(!wall.data.borrow().asked.contains(&1), "forgotten, so the row asks again when it comes back");
+        assert!(wall.data.borrow().asked.contains(&2));
+    }
+
+    #[test]
+    fn a_decoder_that_panics_is_no_picture_and_the_next_one_still_runs() {
+        let file = std::path::Path::new("/p/bad.gif");
+        assert_eq!(guarded::<u8>(file, || panic!("the decoder broke")), None);
+        assert_eq!(guarded(file, || Some(7)), Some(7));
     }
 }

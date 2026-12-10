@@ -84,3 +84,39 @@ fn numbers_and_dates_are_said_plainly() {
     l.capped = true;
     assert!(l.status().contains("200,000"));
 }
+
+#[test]
+fn a_mind_matches_and_counts_only_pictures_it_may_be_shown() {
+    let mut l = lib();
+    // Only the Downloads picture and one in trip are shown to a mind.
+    let mut pics: Vec<Picture> = (*l.pics).clone();
+    pics[0].agent_ok = false;
+    pics[1].agent_ok = false;
+    pics[2].agent_ok = true;
+    pics[3].agent_ok = true;
+    l.set_pics(pics);
+    l.ask("pump", true);
+    assert_eq!(l.question.as_ref().unwrap().hits.len(), 1, "Pump-room.jpg is not shown to a mind");
+    assert_eq!(l.answer_for(true), "1 picture matches \u{201c}pump\u{201d}");
+    assert_eq!(l.count_for(true), 2);
+    assert_eq!(l.count_for(false), 4);
+    // The person's own question finds both, and a mind is not told its words.
+    l.ask("pump", false);
+    assert_eq!(l.question.as_ref().unwrap().hits.len(), 2);
+    assert_eq!(l.answer_for(true), "");
+    assert_eq!(l.answer_for(false), "2 pictures match \u{201c}pump\u{201d}");
+}
+
+#[test]
+fn laying_out_again_keeps_each_pictures_date_and_month_at_hands_back_a_borrowed_name() {
+    let mut l = lib();
+    let dates = l.dates.clone();
+    l.width = 640.0;
+    l.relayout();
+    l.width = 320.0;
+    l.relayout();
+    assert_eq!(l.dates, dates, "worked out once, with the list");
+    assert_eq!(l.rows.iter().flat_map(|r| &r.tiles).filter(|t| !t.day.is_empty()).count(), 3, "three days");
+    let here: &str = l.month_at(0.0);
+    assert_eq!(here, "2026-12");
+}

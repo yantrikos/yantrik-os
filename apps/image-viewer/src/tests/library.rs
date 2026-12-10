@@ -125,3 +125,39 @@ fn thumbnails_are_asked_for_only_rows_the_list_reads_and_come_from_a_worker() {
     }
     panic!("the thumbnails never arrived");
 }
+
+const AGENT: &str = "tok-library-test";
+
+#[test]
+fn a_mind_is_told_only_of_pictures_it_may_be_shown_and_never_of_the_persons_words() {
+    use yantrik_testing::Call;
+    let folder = Folder::new("mind");
+    let app = library_over(&folder);
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+    app.advance(std::time::Duration::ZERO);
+
+    // The test folder is outside the home, so an agent may be shown none of it: `search` finds and
+    // counts nothing, however it is asked, and says only the count of what it can see.
+    let r = app.act_as(Call::new("search", json!({ "text": "a.png" })).as_agent(AGENT)).unwrap().settle().unwrap();
+    assert_eq!(r["answer"], json!("No picture matches \u{201c}a.png\u{201d}"), "{r}");
+    assert_eq!(r["pictures"], json!(0), "{r}");
+
+    // `select` says one thing for a picture that is there and one that is not.
+    let there = app.act_as(Call::new("select", json!({ "path": folder.text("a.png") })).as_agent(AGENT)).unwrap_err();
+    let absent = app.act_as(Call::new("select", json!({ "path": folder.text("nothing-like-this.png") })).as_agent(AGENT)).unwrap_err();
+    assert_eq!(there, absent);
+    assert_eq!(app.model(|m| m.library.selected), None);
+
+    // The person's own window is unchanged: their search finds it, and they can choose it.
+    app.act("search", json!({ "text": "a.png" })).unwrap().settle().unwrap();
+    assert_eq!(tiles(&app), 1);
+    app.act("select", json!({ "path": folder.text("a.png") })).unwrap().settle().unwrap();
+
+    // What the person typed is not read back to a mind, nor how many it matched.
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_ask("secret-plans".into()));
+    let d = app.describe_as_agent(AGENT);
+    assert_eq!(d["state"]["library_answer"], json!(""), "{d}");
+    assert!(!d.to_string().contains("secret-plans"), "{d}");
+    let own = app.describe();
+    assert!(own["state"]["library_answer"].as_str().unwrap().contains("secret-plans"), "the person's own view keeps it");
+}
