@@ -3014,6 +3014,7 @@ export component App inherits Window {
             width: 100%;
             // The bare desktop, with the photograph behind the bar and nothing in front of it.
             airy: root.current-screen == 1 && !root.app-window-in-front;
+            clock-on-desk: root.desk == "bridge" && !root.agent-mode;
             clock-text: root.clock-text;
             date-text: root.date-text;
             today-open: root.today-open;

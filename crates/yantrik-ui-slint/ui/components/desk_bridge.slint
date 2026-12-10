@@ -27,7 +27,8 @@ export struct BridgeLine {
     text: string,
     // An id for Take back; empty when the thing cannot be taken back.
     undo: string,
-    // The app as a word ("Notes"), for a thing Y made; empty for what left the machine.
+    // The row's second line for a thing Y made: what was done ("Wrote this note"), or the app as a
+    // word when the thing has no name. Empty for what left the machine.
     app: string,
 }
 
@@ -276,7 +277,7 @@ export component DeskBridge inherits Rectangle {
 
     property <length> side: 264px;
     // The receipt row needs room for its sentence beside the Take back button.
-    property <length> made-width: 312px;
+    property <length> made-width: 340px;
     property <string> ask-words: "Ask " + (root.mind-name == "" ? "Yantrik" : root.mind-name) + "…";
 
     // The sentence: the same component the Lake desk uses, standing in the middle of the sky.
@@ -287,6 +288,9 @@ export component DeskBridge inherits Rectangle {
         clock: root.clock;
         date: root.date;
         scrim: false;
+        // The bar shows the clock on the Bridge (status_bar.slint, `clock-on-desk`), and the horizon
+        // is the time: the desk does not say it a third time.
+        show-clock: false;
     }
 
     // The ask field, on the planet under the top of the curve.

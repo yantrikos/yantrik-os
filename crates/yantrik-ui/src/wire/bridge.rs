@@ -129,17 +129,20 @@ fn left_text(f: &Facts) -> String {
     }
 }
 
-/// What Y made, in the past tense.
-fn made_text(f: &Facts) -> String {
-    let (verb, noun) = match (f.app.as_str(), f.action.as_str()) {
-        ("calendar", "add_event") => ("Added", "the event"),
-        ("notes", "new_note") => ("Wrote", "the note"),
-        ("email", "compose") => ("Drafted", "the mail"),
-        _ => ("Made", "this"),
+/// What Y made, as a receipt row's two lines: the thing by its own name, then what was done to it.
+/// The name comes first because it is what the person knows it by, and the row is narrow: "Wrote
+/// the note Pump questions" lost the name to an ellipsis on the test VM (10 Dec). With no name,
+/// the first line says what was done and the second names the app.
+fn made_words(f: &Facts) -> (String, String) {
+    let (done, plain) = match (f.app.as_str(), f.action.as_str()) {
+        ("calendar", "add_event") => ("Added this event", "Added an event"),
+        ("notes", "new_note") => ("Wrote this note", "Wrote a note"),
+        ("email", "compose") => ("Drafted this mail", "Drafted a mail"),
+        _ => ("Made this", "Made something"),
     };
     match &f.label {
-        Some(l) => format!("{verb} {noun} \u{201c}{l}\u{201d}"),
-        None => format!("{verb} {noun}"),
+        Some(l) => (l.clone(), done.to_string()),
+        None => (plain.to_string(), app_word(&f.app)),
     }
 }
 
@@ -171,7 +174,13 @@ fn app_word(app: &str) -> String {
 /// when it can be taken back and empty when it cannot.
 pub(crate) fn made_lines(all: &[Facts], clock: &dyn Fn(u64) -> String) -> Vec<Line> {
     let made = all.iter().filter(|f| f.state == State::Done).cloned().collect();
-    newest_first(made).iter().map(|f| (clock(f.unix), made_text(f), if f.can_take_back { f.id.clone() } else { String::new() }, app_word(&f.app))).collect()
+    newest_first(made)
+        .iter()
+        .map(|f| {
+            let (name, done) = made_words(f);
+            (clock(f.unix), name, if f.can_take_back { f.id.clone() } else { String::new() }, done)
+        })
+        .collect()
 }
 
 fn local_clock(unix: u64) -> String {
@@ -495,9 +504,14 @@ mod tests {
         let got = made_lines(&all, &clock);
         assert_eq!(got.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(), ["new", "", "old"]);
         assert_eq!(got.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["14:02", "11:00", "09:00"]);
-        assert_eq!(got[0].1, "Added the event \u{201c}Plan\u{201d}");
+        assert_eq!(got[0].1, "Plan", "the thing by its name");
         assert_eq!(got[1].2, "", "no take-back, no undo");
-        assert_eq!(got.iter().map(|l| l.3.as_str()).collect::<Vec<_>>(), ["Calendar", "Mail", "Notes"], "the app as a word");
+        assert_eq!(got.iter().map(|l| l.3.as_str()).collect::<Vec<_>>(), ["Added this event", "Drafted this mail", "Wrote this note"], "what was done to it");
+        // With no name, the first line says what was done and the second names the app.
+        let mut nameless = fact("n", 15 * 3600, "notes", "new_note", State::Done, true);
+        nameless.label = None;
+        let got = made_lines(&[nameless], &clock);
+        assert_eq!((got[0].1.as_str(), got[0].3.as_str()), ("Wrote a note", "Notes"));
     }
 
     #[test]

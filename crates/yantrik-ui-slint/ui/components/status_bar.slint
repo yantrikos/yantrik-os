@@ -101,6 +101,9 @@ export component StatusBar inherits Rectangle {
     // edge and darkens under the bar's words (the desktop draws that scrim, Theme.wallpaper-scrim).
     // With an app window in front, or on any other screen, it is the opaque strip it was.
     in property <bool> airy: false;
+    // A desk that draws no clock of its own (the Bridge: its horizon is the time) keeps the bar's
+    // clock on the bare desktop too.
+    in property <bool> clock-on-desk: false;
 
     height: Theme.status-bar-height;
     // Opaque, except on the bare desktop. The glass this bar once had was a translucent plate: it
@@ -232,7 +235,7 @@ export component StatusBar inherits Rectangle {
     // Hidden while the desk's own clock is in view (the bare desktop, `airy`): the date and the
     // time are not shown twice. Today still opens from Super+N.
     BarClock {
-        visible: !root.airy;
+        visible: !root.airy || root.clock-on-desk;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         text: root.date-text != "" ? root.date-text + " · " + root.clock-text : root.clock-text;
