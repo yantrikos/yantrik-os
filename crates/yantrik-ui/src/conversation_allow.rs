@@ -352,6 +352,15 @@ pub fn followed(harness: &str, key: &str, mark: Option<&str>, allowed: bool) -> 
 
 const BETWEEN_TURNS: &str = "No turn of this mind is open, so the desktop cannot say which conversation this call belongs to: a scheduled job, a background task or another chat. Whatever this bridge has read it keeps.";
 
+/// The one guard over the process-wide store, for every test in the crate that reads it or can write
+/// it (a test that sets the shell's mode ends the answers through `keep_if_bypass`, #1616). Two
+/// modules each holding a lock of their own did not exclude each other.
+#[cfg(test)]
+pub(crate) fn test_serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,9 +372,9 @@ mod tests {
     }
 
     /// The tests share one process-wide store; each uses keys of its own and holds this for its length.
+    /// The one guard for every test that reads or writes it, in any module: [`test_serial`].
     fn serial() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        test_serial()
     }
 
     #[test]

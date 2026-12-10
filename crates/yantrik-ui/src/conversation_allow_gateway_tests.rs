@@ -5,9 +5,9 @@ use crate::mind_mode::{Bypass, Declared, Decision, Modes};
 use std::time::{Duration, Instant, SystemTime};
 use yantrik_harness::{protocol::Origin, AgentEntry, AgentId, AgentState};
 
+/// The same guard as `conversation_allow::tests`: the two modules share one store.
 fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    test_serial()
 }
 
 fn row(harness: &str, state: AgentState, turns: u32, queued: usize, origin: Option<Origin>) -> AgentEntry {

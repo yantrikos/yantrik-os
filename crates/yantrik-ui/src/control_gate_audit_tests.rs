@@ -39,7 +39,8 @@ fn caller(uid: u32, the_mind: bool) -> yantrik_app_runtime::control::CallerScope
     yantrik_app_runtime::control::CallerScope::enter(Some(yantrik_app_runtime::control::Caller { pid: 1, uid, gid: 0, the_mind }))
 }
 
-fn full_bypass() -> (impl Drop, std::sync::MutexGuard<'static, ()>) {
+/// Setting the shell's mode ends the conversation answers (`keep_if_bypass`), so it holds their guard too (#1616).
+fn full_bypass() -> (impl Drop, std::sync::MutexGuard<'static, ()>, std::sync::MutexGuard<'static, ()>) {
     struct Back;
     impl Drop for Back {
         fn drop(&mut self) {
@@ -47,8 +48,9 @@ fn full_bypass() -> (impl Drop, std::sync::MutexGuard<'static, ()>) {
         }
     }
     let one = MODE.lock().unwrap_or_else(|e| e.into_inner());
+    let answers = crate::conversation_allow::test_serial();
     crate::mind_mode_set::shell_mode(crate::mind_mode::Mode::BypassAll);
-    (Back, one)
+    (Back, answers, one)
 }
 
 /// A Mind is refused through the handler, whether it comes as the mind account or with a token, and
@@ -108,6 +110,7 @@ fn the_handler_refuses_a_token_the_shell_did_not_believe() {
 #[test]
 fn the_handler_refuses_every_mode_that_is_not_a_bypass() {
     let _one = MODE.lock().unwrap_or_else(|e| e.into_inner());
+    let _answers = crate::conversation_allow::test_serial();
     for mode in [crate::mind_mode::Mode::Plan, crate::mind_mode::Mode::Ask, crate::mind_mode::Mode::Auto] {
         crate::mind_mode_set::shell_mode(mode);
         let err = call("gate-test-mode").unwrap_err();
