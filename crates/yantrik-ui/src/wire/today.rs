@@ -155,7 +155,7 @@ fn when(event: &CalendarEvent) -> String {
 }
 
 // ── The desk's next rows (S18) ─────────────────────────────────────────────────────────────────
-// Today's and tomorrow's events, read once a minute on a worker (the clock's tick starts it), kept
+// Today's events through a week on, read once a minute on a worker (the clock's tick starts it), kept
 // here, and drawn under the sentence by `repaint_desk`. `None` is no calendar: no rows at all.
 
 /// How many rows the desk shows.
@@ -208,7 +208,7 @@ pub(super) fn parse_start(iso: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S").or_else(|_| NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M")).ok()
 }
 
-/// Read today's and tomorrow's events off the UI thread, then draw. At most one read at a time.
+/// Read today's events through a week on, off the UI thread, then draw. At most one read at a time.
 pub(super) fn refresh_desk(ui: &App) {
     if DESK_READING.swap(true, Ordering::SeqCst) {
         return;
@@ -229,11 +229,12 @@ pub(super) fn refresh_desk(ui: &App) {
 }
 
 fn fetch_days(today: NaiveDate) -> Result<Vec<CalendarEvent>, String> {
-    let tomorrow = today.succ_opt().unwrap_or(today);
+    // Today through a week on: one call. `desk_rows` keeps its own one-day reach.
+    let last = today.checked_add_days(chrono::Days::new(7)).unwrap_or(today);
     let client = yantrik_app_runtime::service::client("calendar")?.with_timeout(CALENDAR_TIMEOUT);
     let params = EventsParams {
         start_date: format!("{}T00:00:00", today.format("%Y-%m-%d")),
-        end_date: format!("{}T23:59:59", tomorrow.format("%Y-%m-%d")),
+        end_date: format!("{}T23:59:59", last.format("%Y-%m-%d")),
     };
     let reply = client.call(method::EVENTS, serde_json::to_value(params).map_err(|e| e.to_string())?).map_err(|e| e.message)?;
     serde_json::from_value(reply).map_err(|e| e.to_string())
@@ -282,6 +283,7 @@ pub(crate) fn describe_desk() -> serde_json::Value {
     let calendar = DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     serde_json::json!({
         "calendar": calendar,
+        "ahead": super::bridge::drawn_ahead().iter().map(|(w, t)| serde_json::json!({ "when": w, "text": t })).collect::<Vec<_>>(),
         "next": drawn.iter().map(|r| serde_json::json!({ "title": r.title, "when": r.when, "tomorrow": r.tomorrow, "prepared": r.prepared })).collect::<Vec<_>>(),
     })
 }
@@ -405,6 +407,17 @@ mod tests {
         let prepared: HashSet<String> = ["Dentist".to_string()].into();
         let rows = desk_rows(&day_events(), at(9, 0), "", "", &prepared);
         assert_eq!(rows.iter().map(|r| r.prepared).collect::<Vec<_>>(), [false, false, true]);
+    }
+
+    /// A week in hand changes nothing the desk's rows say: an event three days out is no row.
+    #[test]
+    fn an_event_three_days_out_is_no_desk_row() {
+        let base = desk_rows(&day_events(), at(9, 0), "", "", &HashSet::new());
+        let mut more = day_events();
+        more.push(event("Far", "2026-10-05T09:00:00", "2026-10-05T10:00:00", false));
+        assert_eq!(desk_rows(&more, at(9, 0), "", "", &HashSet::new()), base);
+        let late = desk_rows(&day_events(), at(15, 0), "", "", &HashSet::new());
+        assert_eq!(desk_rows(&more, at(15, 0), "", "", &HashSet::new()), late);
     }
 
     /// No events: no rows.
