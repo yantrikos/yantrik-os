@@ -305,3 +305,68 @@ fn the_record_is_written_only_when_the_cpu_retry_proved_the_cause() {
     assert!(!should_record(false, true), "the GPU attempt survived: nothing to record");
     assert!(!should_record(false, false));
 }
+
+/// The layout the test VM has (`vga: virtio`, QEMU): the render node's device is the PCI device,
+/// driven by `virtio-pci`; the `virtio_gpu` driver and the feature bits belong to the `virtio0` child.
+fn virtio_pci_node(t: &Tree, n: u32, bus_driver: &str, child_driver: &str, features: &str) {
+    let dev = t.0.join(format!("renderD{n}/device"));
+    fs::create_dir_all(dev.join("virtio0")).unwrap();
+    let bus = t.0.join(format!("bus-{n}/drivers/{bus_driver}"));
+    fs::create_dir_all(&bus).unwrap();
+    symlink(&bus, dev.join("driver")).unwrap();
+    let vd = t.0.join(format!("virtio-bus-{n}/drivers/{child_driver}"));
+    fs::create_dir_all(&vd).unwrap();
+    symlink(&vd, dev.join("virtio0/driver")).unwrap();
+    fs::write(dev.join("virtio0/features"), features).unwrap();
+}
+
+#[test]
+fn a_virtio_display_behind_virtio_pci_is_read_through_its_virtio_child() {
+    let t = Tree::new("pci-no3d");
+    virtio_pci_node(&t, 128, "virtio-pci", "virtio_gpu", "0110000000000000");
+    let p = probe(&t.0);
+    assert_eq!((p.tier, p.driver.as_deref(), p.reason), (Tier::Cpu, Some("virtio_gpu"), "virtio-no-3d"), "the test VM");
+    let t = Tree::new("pci-3d");
+    virtio_pci_node(&t, 128, "virtio-pci", "virtio_gpu", "1110000000000000");
+    let p = probe(&t.0);
+    assert_eq!((p.tier, p.driver.as_deref(), p.reason), (Tier::Gpu, Some("virtio_gpu"), "virtio-3d"));
+    // The same shape on a memory-mapped bus (ARM).
+    let t = Tree::new("mmio-3d");
+    virtio_pci_node(&t, 128, "virtio-mmio", "virtio_gpu", "1");
+    assert_eq!(probe(&t.0).reason, "virtio-3d");
+    let t = Tree::new("mmio-no3d");
+    virtio_pci_node(&t, 128, "virtio-mmio", "virtio-gpu", "0");
+    assert_eq!(probe(&t.0).reason, "virtio-no-3d");
+}
+
+#[test]
+fn a_virtio_bus_with_no_virtio_gpu_under_it_is_unknown_and_cpu() {
+    let t = Tree::new("pci-other");
+    virtio_pci_node(&t, 128, "virtio-pci", "virtio_net", "1111");
+    let p = probe(&t.0);
+    assert_eq!((p.tier, p.driver.as_deref(), p.reason), (Tier::Cpu, Some("virtio-pci"), "unknown-driver"), "named so describe says what it was");
+    // Unreadable features under a virtio-gpu: no 3D.
+    let t = Tree::new("pci-nofeat");
+    virtio_pci_node(&t, 128, "virtio-pci", "virtio_gpu", "");
+    assert_eq!(probe(&t.0).reason, "virtio-no-3d");
+}
+
+#[test]
+fn a_device_with_a_driver_we_do_not_know_is_cpu_and_named() {
+    // A platform GPU on ARM that is not in the list, a firmware framebuffer, a BMC chip: CPU, named.
+    for d in ["panfrost", "simple-framebuffer", "mgag200", "ast"] {
+        let t = Tree::new(&format!("unk-{d}"));
+        t.node(128, d, None);
+        let p = probe(&t.0);
+        assert_eq!((p.tier, p.driver.as_deref(), p.reason), (Tier::Cpu, Some(d), "unknown-driver"), "{d}");
+    }
+}
+
+#[test]
+fn a_real_gpu_beside_a_virtio_display_is_a_gpu() {
+    let t = Tree::new("both");
+    virtio_pci_node(&t, 128, "virtio-pci", "virtio_gpu", "0");
+    t.node(129, "amdgpu", None);
+    let p = probe(&t.0);
+    assert_eq!((p.tier, p.driver.as_deref()), (Tier::Gpu, Some("amdgpu")));
+}

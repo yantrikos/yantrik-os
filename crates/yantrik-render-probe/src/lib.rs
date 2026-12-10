@@ -15,8 +15,10 @@
 //!
 //! * `i915`, `xe`, `amdgpu`, `radeon`, `nouveau`: a GPU.
 //! * `virtio_gpu`: a GPU only when 3D (virgl) is on. Detected from the virtio device's feature
-//!   bits, `device/virtio*/features` (a string of `0`/`1`, bit 0 first); bit 0 is
-//!   `VIRTIO_GPU_F_VIRGL`. Unreadable, missing or short: CPU.
+//!   bits, its `features` file (a string of `0`/`1`, bit 0 first); bit 0 is `VIRTIO_GPU_F_VIRGL`.
+//!   Unreadable, missing or short: CPU. On `vga: virtio` the render node's device is the PCI one,
+//!   driven by `virtio-pci` (or `virtio-mmio`); `virtio_gpu` is the driver of its `virtio*` child,
+//!   which also holds `features`. The probe looks one level down in that case (found on the test VM).
 //! * anything else, or no node: CPU. Two nodes, one a GPU: GPU.
 //!
 //! Precedence in [`decide`]: a compositor environment file that still sets a renderer (the tier is
@@ -90,15 +92,73 @@ fn driver_of(device: &Path) -> Option<String> {
         .map(|d| d.trim().to_string())
 }
 
-/// True only when the virtio-gpu behind `device` offers virgl (feature bit 0).
-fn virtio_3d(device: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(device) else { return false };
-    entries.flatten().any(|e| {
-        e.file_name().to_string_lossy().starts_with("virtio")
-            && fs::read_to_string(e.path().join("features"))
-                .map(|f| f.trim().starts_with('1'))
-                .unwrap_or(false)
-    })
+/// Bus drivers that only carry a virtio device: the render node's device is the PCI (or MMIO) device
+/// they drive, and the driver that matters (`virtio_gpu`) belongs to the virtio device under it.
+const VIRTIO_BUS_DRIVERS: &[&str] = &["virtio-pci", "virtio-mmio"];
+
+fn is_virtio_gpu(driver: &str) -> bool {
+    driver == "virtio_gpu" || driver == "virtio-gpu"
+}
+
+/// The `virtio*` children of a device, sorted: the virtio devices a bus driver carries.
+fn virtio_children(device: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(device)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("virtio"))
+        .map(|e| e.path())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Whether a virtio device offers virgl (feature bit 0, the first character of its `features`).
+/// Unreadable or empty: no.
+fn offers_virgl(virtio_device: &Path) -> bool {
+    fs::read_to_string(virtio_device.join("features")).map(|f| f.trim().starts_with('1')).unwrap_or(false)
+}
+
+fn virtio_gpu_found(driver: String, virgl: bool) -> Probe {
+    if virgl {
+        Probe { tier: Tier::Gpu, driver: Some(driver), reason: "virtio-3d" }
+    } else {
+        Probe { tier: Tier::Cpu, driver: Some(driver), reason: "virtio-no-3d" }
+    }
+}
+
+/// What one render node's device says. The kernel names the driver of the device behind the node;
+/// for a virtio display (`vga: virtio`, QEMU) that device is the PCI one, driven by `virtio-pci`, and
+/// `virtio_gpu` is the driver of the virtio device under it, which also holds the feature bits. A
+/// device whose driver is not one we know, and not a virtio bus driver with a virtio-gpu under it
+/// (a platform GPU on ARM that is not in the list, a bridge, a firmware framebuffer), is the CPU
+/// tier, reason `unknown-driver`, with the driver named so `describe shell` says what it was.
+fn classify(device: &Path) -> Probe {
+    match driver_of(device) {
+        None => Probe { tier: Tier::Cpu, driver: None, reason: "unknown-driver" },
+        Some(d) if GPU_DRIVERS.contains(&d.as_str()) => {
+            Probe { tier: Tier::Gpu, driver: Some(d), reason: "gpu-driver" }
+        }
+        // A virtio-gpu driving the node's device directly (the older layout this probe first handled):
+        // the feature bits are on a virtio child, or on the device itself.
+        Some(d) if is_virtio_gpu(&d) => {
+            let virgl = offers_virgl(device) || virtio_children(device).iter().any(|c| offers_virgl(c));
+            virtio_gpu_found(d, virgl)
+        }
+        Some(d) if VIRTIO_BUS_DRIVERS.contains(&d.as_str()) => {
+            match virtio_children(device)
+                .into_iter()
+                .find(|c| driver_of(c).is_some_and(|cd| is_virtio_gpu(&cd)))
+            {
+                Some(child) => {
+                    let gpu = driver_of(&child).unwrap_or_default();
+                    virtio_gpu_found(gpu, offers_virgl(&child))
+                }
+                None => Probe { tier: Tier::Cpu, driver: Some(d), reason: "unknown-driver" },
+            }
+        }
+        Some(d) => Probe { tier: Tier::Cpu, driver: Some(d), reason: "unknown-driver" },
+    }
 }
 
 /// Probe the render nodes under `drm_dir` (normally [`DRM_DIR`]; a fixture tree in tests).
@@ -113,21 +173,7 @@ pub fn probe(drm_dir: &Path) -> Probe {
     nodes.sort();
     let mut best: Option<Probe> = None;
     for node in nodes {
-        let device = node.join("device");
-        let found = match driver_of(&device) {
-            None => Probe { tier: Tier::Cpu, driver: None, reason: "unknown-driver" },
-            Some(d) if GPU_DRIVERS.contains(&d.as_str()) => {
-                Probe { tier: Tier::Gpu, driver: Some(d), reason: "gpu-driver" }
-            }
-            Some(d) if d == "virtio_gpu" || d == "virtio-gpu" => {
-                if virtio_3d(&device) {
-                    Probe { tier: Tier::Gpu, driver: Some(d), reason: "virtio-3d" }
-                } else {
-                    Probe { tier: Tier::Cpu, driver: Some(d), reason: "virtio-no-3d" }
-                }
-            }
-            Some(d) => Probe { tier: Tier::Cpu, driver: Some(d), reason: "unknown-driver" },
-        };
+        let found = classify(&node.join("device"));
         match &best {
             Some(b) if b.tier == Tier::Gpu => {}
             _ if found.tier == Tier::Gpu => best = Some(found),
