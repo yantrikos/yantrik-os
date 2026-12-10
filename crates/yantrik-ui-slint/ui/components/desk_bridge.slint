@@ -282,6 +282,57 @@ export component BridgeHorizon inherits Rectangle {
 
 }
 
+// The Bridge in small, for its card in Settings: the sky, the planet's edge lit to mid-afternoon,
+// one event standing on it. Drawn from the same tokens and the same circle as the desk, so the
+// card shows the place it chooses and not a photograph of another one.
+export component BridgeThumb inherits Rectangle {
+    property <length> apex: self.height * 0.56;
+    property <length> r: self.width * BridgeGeometry.radius;
+    property <length> cy: self.apex + self.r;
+    property <length> now-x: self.width * 0.6;
+    pure function ty(x: length) -> length {
+        self.cy - 1px * sqrt(max(0, pow(self.r / 1px, 2) - pow((x - self.width / 2) / 1px, 2)))
+    }
+    pure function arc-to(x: length) -> string {
+        " A " + (self.r / 1px) + " " + (self.r / 1px) + " 0 0 1 " + (x / 1px) + " " + (self.ty(x) / 1px)
+    }
+    clip: true;
+    background: @linear-gradient(180deg, BridgeTokens.space-high 0%, BridgeTokens.space-low 62%, BridgeTokens.space-floor 100%);
+    for i in 28 : Rectangle {
+        property <float> u: mod(i * 7919 + 131, 1000) / 1000;
+        property <float> v: mod(i * 6151 + 577, 1000) / 1000;
+        x: root.width * self.u;
+        y: root.apex * 0.9 * self.v;
+        width: 1px; height: 1px;
+        background: BridgeTokens.star;
+        opacity: (mod(i, 5) + 2) / 9;
+    }
+    Rectangle {
+        width: root.height * 1.7; height: self.width;
+        x: root.now-x - self.width / 2;
+        y: root.ty(root.now-x) - self.height / 2;
+        background: @radial-gradient(circle, BridgeTokens.line.with-alpha(0.42) 0%, BridgeTokens.line.with-alpha(0.12) 34%, BridgeTokens.line.with-alpha(0) 70%);
+    }
+    Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        fill: BridgeTokens.planet;
+        stroke: BridgeTokens.line.with-alpha(0.45);
+        stroke-width: 1px;
+        commands: "M -8 " + (root.ty(-8px) / 1px) + root.arc-to(root.width + 8px)
+            + " L " + (root.width / 1px + 8) + " " + (root.height / 1px + 8) + " L -8 " + (root.height / 1px + 8) + " Z";
+    }
+    Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        stroke: BridgeTokens.ink;
+        stroke-width: 1.5px;
+        commands: "M " + (root.width * 0.05 / 1px) + " " + (root.ty(root.width * 0.05) / 1px) + root.arc-to(root.now-x);
+    }
+    Rectangle { x: root.now-x - 0.5px; y: root.ty(root.now-x) - 5px; width: 1px; height: 10px; background: BridgeTokens.ink; }
+    Rectangle { x: root.width * 0.76; y: root.ty(root.width * 0.76) - 16px; width: 1px; height: 16px; background: BridgeTokens.ink.with-alpha(0.7); }
+}
+
 // The desk on the Bridge: the sentence in the sky, the ask field on the planet, the two panels at
 // the sides. It draws over a BridgeHorizon the desktop puts behind it (the horizon is the whole
 // screen's backdrop, this is the content area's), and takes the top of the curve from it.
