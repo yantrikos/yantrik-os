@@ -110,7 +110,7 @@ fn guarded(m: &mut Model, fx: &mut Effects<Notes>, action: WindowAction) {
     match action {
         WindowAction::New(title) => {
             // The window's own New has no use for the file name; a refusal is already the notice.
-            let _ = navigate::new_note(m, fx, title.as_deref().unwrap_or("Untitled"), "");
+            let _ = navigate::new_note(m, fx, title.as_deref().unwrap_or("Untitled"), "", false);
         }
         WindowAction::Open { id, trash } => navigate::open(m, fx, &id, trash),
         WindowAction::Save => saving::save(m, fx, saving::How::Asked),

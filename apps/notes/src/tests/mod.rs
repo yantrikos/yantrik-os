@@ -17,6 +17,7 @@ use crate::Notes;
 
 mod agent_files;
 mod asking;
+mod author;
 mod closing;
 mod drawn;
 mod failures;

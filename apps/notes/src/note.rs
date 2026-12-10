@@ -1,6 +1,12 @@
 //! A note as the vault holds it: Markdown text in `<id>.md`, and a `.meta` sidecar of `key:value`
 //! lines (`notebook`, `tags`, `pinned`).
 
+/// The sidecar keys that say who wrote a note and when.
+pub const AUTHOR: &str = "author";
+pub const WRITTEN: &str = "written";
+/// The `author` value of a note an agent wrote.
+pub const AUTHOR_Y: &str = "y";
+
 /// What one note says: the content of an open document, and of every library entry. Serialised
 /// in the document's draft (`documents::Envelope`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -44,6 +50,26 @@ impl NoteText {
             .collect();
         lines.push(format!("{key}:{}", value.replace(['\r', '\n'], " ")));
         self.meta = lines.join("\n") + "\n";
+    }
+
+    /// Records that an agent wrote this note, as `author:y` and `written:<seconds>`. The record
+    /// stays until another agent write replaces it; a person's edit does not rewrite it.
+    pub fn mark_written_by_y(&mut self, at: u64) {
+        self.set_field(AUTHOR, AUTHOR_Y);
+        self.set_field(WRITTEN, &at.to_string());
+    }
+
+    /// Whether the sidecar says an agent wrote this note.
+    pub fn written_by_y(&self) -> bool {
+        self.field(AUTHOR) == AUTHOR_Y
+    }
+
+    /// When Y wrote it (seconds since the epoch), if the sidecar says so and the time reads.
+    pub fn written_at(&self) -> Option<u64> {
+        if !self.written_by_y() {
+            return None;
+        }
+        self.field(WRITTEN).parse().ok()
     }
 
     pub fn pinned(&self) -> bool {
@@ -102,6 +128,13 @@ impl Kept {
 
 impl Note {
     /// A fresh page titled `title`, under a new file name.
+    /// A fresh page an agent made: blank, and marked as Y's at `at`.
+    pub fn blank_by_y(title: &str, at: u64) -> Note {
+        let mut note = Note::blank(title);
+        note.content.mark_written_by_y(at);
+        note
+    }
+
     pub fn blank(title: &str) -> Note {
         Note {
             id: format!("note-{}.md", uuid7::uuid7()),

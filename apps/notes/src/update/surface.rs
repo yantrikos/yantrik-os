@@ -30,7 +30,8 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
         Act::NewNote { title, body } => {
             if library_open(m, fx) {
                 ask(m, fx, Expect::Made);
-                save_then(m, fx, Step::NewNote { title, body });
+                let agent = by_agent(fx);
+                save_then(m, fx, Step::NewNote { title, body, agent });
             }
         }
         Act::OpenNote { wanted } => open_note(m, fx, &wanted),
@@ -277,14 +278,28 @@ fn commit(m: &mut Model, fx: &mut Effects<Notes>, text: String) {
         return refuse(m, fx, e);
     }
     editing::edit(m, fx, text);
+    stamp(m, fx);
     fx.changed(CONTENT);
     ask(m, fx, Expect::Written);
     saving::save(m, fx, saving::How::Asked);
 }
 
+/// An agent's write marks the open note as Y's in its sidecar; the person's own does not.
+fn stamp(m: &mut Model, fx: &Effects<Notes>) {
+    if !by_agent(fx) {
+        return;
+    }
+    if let Some((doc, file)) = m.current_mut() {
+        if !file.trash {
+            doc.edit(|c| c.mark_written_by_y(crate::note::now()));
+        }
+    }
+}
+
 /// The notebook or tags fields set as the window's own would be, then saved.
 fn fields(m: &mut Model, fx: &mut Effects<Notes>, notebook: String, tags: String) {
     editing::metadata(m, fx, notebook, tags);
+    stamp(m, fx);
     fx.changed(FIELDS);
     ask(m, fx, Expect::Written);
     saving::save(m, fx, saving::How::Asked);

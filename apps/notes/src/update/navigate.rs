@@ -92,7 +92,7 @@ pub fn open(m: &mut Model, fx: &mut Effects<Notes>, id: &str, trash: bool) {
 
 /// Starts a note titled `title`, with `body` under the heading, opens it and saves it. Returns
 /// its file name; a refusal is said in the notice too.
-pub fn new_note(m: &mut Model, fx: &mut Effects<Notes>, title: &str, body: &str) -> Result<String, String> {
+pub fn new_note(m: &mut Model, fx: &mut Effects<Notes>, title: &str, body: &str, agent: bool) -> Result<String, String> {
     if m.library.len() >= MAX_NOTES || m.library_text() + HEADING_ROOM + body.len() > VAULT_LIMIT {
         return Err(refuse(
             m,
@@ -100,7 +100,8 @@ pub fn new_note(m: &mut Model, fx: &mut Effects<Notes>, title: &str, body: &str)
             "The library supports up to 2,000 notes and 32 MiB of text. Nothing was created.".into(),
         ));
     }
-    let mut note = Note::blank(&title.chars().take(160).collect::<String>());
+    let title: String = title.chars().take(160).collect();
+    let mut note = if agent { Note::blank_by_y(&title, crate::note::now()) } else { Note::blank(&title) };
     if !body.is_empty() {
         note.content.text.push_str(body);
         if !note.content.text.ends_with('\n') {
