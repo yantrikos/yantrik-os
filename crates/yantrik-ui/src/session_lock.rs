@@ -41,6 +41,26 @@ static LOCKED_ONCE: AtomicBool = AtomicBool::new(false);
 /// compositor turns out to have no session lock, while the shell's own screen is still the lock.
 static SCREEN_UP: AtomicBool = AtomicBool::new(false);
 
+/// Whether the compositor holds the session locked right now: set when the lock client reads
+/// the compositor's `locked` line (ext-session-lock-v1 sends it once every output shows lock
+/// surfaces), cleared when that client ends for any reason (unlock, or death).
+static COMPOSITOR_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// The compositor has no session lock (the client exited `EXIT_UNSUPPORTED`, or there is no
+/// client binary): the shell's own screen is the only lock there is.
+static NO_SESSION_LOCK: AtomicBool = AtomicBool::new(false);
+
+/// The confirmation a sleep waits for, pure: the compositor's `locked`, or, only on a machine
+/// whose compositor has no session lock, the shell's own screen being up.
+pub fn confirmed(compositor_locked: bool, no_session_lock: bool, screen_up: bool) -> bool {
+    compositor_locked || (no_session_lock && screen_up)
+}
+
+/// Whether the session is locked in a way a sleep may rely on.
+pub fn lock_confirmed() -> bool {
+    confirmed(COMPOSITOR_LOCKED.load(Ordering::SeqCst), NO_SESSION_LOCK.load(Ordering::SeqCst), SCREEN_UP.load(Ordering::SeqCst))
+}
+
 /// Whether the shell's lock screen is up now, on a compositor with the session lock or without.
 pub fn is_locked() -> bool {
     SCREEN_UP.load(Ordering::SeqCst)
@@ -54,15 +74,30 @@ pub fn screen_up() {
 /// The screen unlocked: the shell's lock screen is gone.
 pub fn screen_down() {
     SCREEN_UP.store(false, Ordering::SeqCst);
+    NO_SESSION_LOCK.store(false, Ordering::SeqCst);
 }
 
 /// Asks the shell to lock, from any thread. Set once at startup by [`install_lock_hook`].
 static LOCK_HOOK: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
 
+/// Behind a `Mutex` so it is `Send` without the closure having to be `Sync`.
+pub type UnlockHandler = std::sync::Arc<std::sync::Mutex<Box<dyn Fn(&App, &str, crate::lock::Secret) + Send>>>;
+
+/// What a lock started without the UI thread needs: the shell to hand an unlock to, and the one
+/// unlock path (`wire::callbacks::unlocked`) both kinds of lock share.
+static HEADLESS: std::sync::Mutex<Option<slint::Weak<App>>> = std::sync::Mutex::new(None);
+static UNLOCK_HANDLER: std::sync::Mutex<Option<UnlockHandler>> = std::sync::Mutex::new(None);
+
+/// Register the one unlock path (`wire::callbacks::unlocked`), at wiring time.
+pub fn set_unlock_handler(handler: UnlockHandler) {
+    *UNLOCK_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handler);
+}
+
 /// Register how a worker thread asks the UI thread to lock (the same `lock-screen` callback
-/// the Lock action and the idle timer use).
+/// the Lock action and the idle timer use), and the unlock path a headless lock hands to.
 pub fn install_lock_hook(ui: &App) {
     let weak = ui.as_weak();
+    *HEADLESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(weak.clone());
     *LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
         let weak = weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -73,7 +108,7 @@ pub fn install_lock_hook(ui: &App) {
     }));
 }
 
-/// Ask for the lock, from any thread. False when no hook is installed (nothing can lock).
+/// Ask for the lock through the UI thread, from any thread. False when no hook is installed.
 pub fn request_lock() -> bool {
     match LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(hook) => {
@@ -84,28 +119,65 @@ pub fn request_lock() -> bool {
     }
 }
 
-/// Lock and wait until the lock screen is up (the confirmation [`is_locked`] gives, the same one
-/// the Lock action produces), or `budget` runs out. Blocks: not for the UI thread.
-pub fn lock_and_confirm(budget: std::time::Duration) -> bool {
-    if !is_locked() && !request_lock() {
-        return false;
-    }
-    let deadline = std::time::Instant::now() + budget;
-    while !is_locked() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    is_locked()
+/// Start the lock client from this thread, with nothing on Slint's queue: the compositor then
+/// holds the session even while the UI thread is stuck. The shell's own state catches up when
+/// the UI thread recovers: the `lock-screen` request queued beside this runs `engage`, which
+/// finds `RUNNING` set and starts no second client, then raises the shell's own screen and sets
+/// `SCREEN_UP`. If the person unlocks before that, the unlock is queued behind it and runs in
+/// order. The vault's key is zeroed here too (it is guarded by its own lock), after the client
+/// is started, so a stuck UI thread cannot keep it in memory through a hibernate.
+pub fn lock_headless() -> bool {
+    let ui = HEADLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let handler = UNLOCK_HANDLER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (Some(ui), Some(handler)) = (ui, handler) else { return false };
+    let secret = crate::lock::secret_for_this_account();
+    let look = Look {
+        name: std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).unwrap_or_default(),
+        no_restart: crate::lock::start_open_marker_present(),
+        ..Look::default()
+    };
+    start_client(ui, String::new(), look, secret, move |ui, given, kind| (handler.lock().unwrap_or_else(|e| e.into_inner()))(ui, given, kind));
+    crate::vault_unlock::on_screen_lock();
+    true
 }
 
-/// Every sleep locks first (#1606): hold a logind sleep inhibitor and lock on `PrepareForSleep`.
-/// See `yantrik_os::sleep_lock`.
+/// Lock and wait until the compositor says `locked`, or `budget` runs out. Blocks: not for the UI
+/// thread. If the UI path has not confirmed in half the budget, the client is started directly.
+pub fn lock_and_confirm(budget: std::time::Duration) -> bool {
+    if lock_confirmed() {
+        return true;
+    }
+    if !request_lock() {
+        return false;
+    }
+    let start = std::time::Instant::now();
+    let wait_until = |deadline: std::time::Instant| {
+        while !lock_confirmed() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        lock_confirmed()
+    };
+    if wait_until(start + budget / 2) {
+        return true;
+    }
+    lock_headless();
+    wait_until(start + budget)
+}
+
+/// Every sleep locks first (#1606): hold a logind sleep inhibitor and lock on `PrepareForSleep`,
+/// supervised so the watcher is restarted if it ends or panics. See `yantrik_os::sleep_lock`.
 pub fn start_sleep_watch(ui: &App) {
     install_lock_hook(ui);
     let spawned = std::thread::Builder::new().name("sleep-lock".into()).spawn(|| {
-        match yantrik_os::sleep_lock::watch(|| { request_lock(); }, is_locked) {
-            Ok(()) => tracing::error!("The sleep-lock watcher ended: sleeps no longer wait for the lock"),
-            Err(e) => tracing::error!(%e, "No sleep-lock watcher (no logind on the system bus?): a sleep will not lock first except from the power menu"),
-        }
+        yantrik_os::sleep_lock::supervise(yantrik_os::sleep_lock::Hooks {
+            request_lock: Box::new(|| {
+                request_lock();
+            }),
+            start_lock_direct: Box::new(|| {
+                lock_headless();
+            }),
+            is_locked: Box::new(lock_confirmed),
+        });
     });
     if let Err(e) = spawned {
         tracing::error!(%e, "Could not start the sleep-lock watcher");
@@ -288,16 +360,28 @@ pub fn engage(
     secret: crate::lock::Secret,
     on_unlock: impl Fn(&App, &str, crate::lock::Secret) + Send + Clone + 'static,
 ) {
-    WANTED.store(true, Ordering::SeqCst);
     // Nothing is read while locked, and nothing that was read is kept across a lock: the text
     // reader goes, and what it remembers of the screen with it.
     crate::capture::reader::forget();
+    start_client(ui, greeting, look, secret, on_unlock);
+}
+
+/// The part of [`engage`] that needs no UI thread: start the lock client unless one runs.
+fn start_client(
+    ui: slint::Weak<App>,
+    greeting: String,
+    look: Look,
+    secret: crate::lock::Secret,
+    on_unlock: impl Fn(&App, &str, crate::lock::Secret) + Send + Clone + 'static,
+) {
+    WANTED.store(true, Ordering::SeqCst);
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     let bin = lock_bin();
     if !bin.exists() {
         tracing::warn!(path = %bin.display(), "No session-lock client; the shell's own screen is the lock");
+        NO_SESSION_LOCK.store(true, Ordering::SeqCst);
         RUNNING.store(false, Ordering::SeqCst);
         return;
     }
@@ -348,6 +432,7 @@ fn hold(
             Outcome::Unsupported => {
                 // The shell's own screen is the lock; its unlock releases it.
                 tracing::warn!("This compositor has no session lock; the shell's own screen is the lock (#313)");
+                NO_SESSION_LOCK.store(true, Ordering::SeqCst);
                 released();
                 return;
             }
@@ -416,6 +501,7 @@ fn run_once(bin: &std::path::Path, greeting: &str, look: &Look, secret: crate::l
         };
         if line == "locked" {
             LOCKED_ONCE.store(true, Ordering::SeqCst);
+            COMPOSITOR_LOCKED.store(true, Ordering::SeqCst);
             tracing::info!("The compositor locked the session");
             continue;
         }
@@ -429,6 +515,9 @@ fn run_once(bin: &std::path::Path, greeting: &str, look: &Look, secret: crate::l
             }
         }
     }
+    // The client is done with the session, however it ended: the compositor's lock is not ours to
+    // vouch for any more (an unlock, or a death with a restart pause before the next client).
+    COMPOSITOR_LOCKED.store(false, Ordering::SeqCst);
     // Ours closed before waiting: a client still reading sees the end, not a shell that hangs.
     drop(to);
     if lost {
@@ -503,6 +592,27 @@ mod tests {
         assert!(is_locked(), "the compositor had no session lock; the shell's screen is still the lock");
         screen_down();
         assert!(!is_locked());
+    }
+
+    /// A sleep waits for the compositor's `locked`; the shell's screen flag counts only where the
+    /// compositor has no session lock.
+    #[test]
+    fn confirmed_is_the_compositors_locked_and_the_screen_only_without_one() {
+        assert!(confirmed(true, false, false));
+        assert!(!confirmed(false, false, true), "the screen flag alone is the false confirmation of the first round");
+        assert!(confirmed(false, true, true), "no session lock on this compositor: the shell's screen is the lock");
+        assert!(!confirmed(false, true, false));
+    }
+
+    /// `locked` sets the flag and every end of the client clears it.
+    #[test]
+    fn the_client_clears_the_flag_when_it_ends() {
+        const SRC: &str = include_str!("session_lock.rs");
+        let run = &SRC[SRC.find("fn run_once(").unwrap()..SRC.find("#[cfg(test)]").unwrap()];
+        let set = run.find("COMPOSITOR_LOCKED.store(true").expect("set on `locked`");
+        let clear = run.find("COMPOSITOR_LOCKED.store(false").expect("cleared when the client ends");
+        let exit = run.find("child.wait()").expect("the exit is read after");
+        assert!(set < clear && clear < exit);
     }
 
     #[test]

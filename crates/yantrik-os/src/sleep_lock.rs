@@ -11,19 +11,41 @@
 //! an event, so the order (prepare, lock, release) and the failure cases are tested without a
 //! bus. [`watch`] is the thin loop that feeds it from logind and carries out its steps.
 //!
-//! If the lock is not confirmed within [`CONFIRM_BUDGET`] the inhibitor is released anyway: a
-//! delay inhibitor cannot hold a sleep past logind's own limit, so the choice is between
-//! releasing a moment before logind forces it and being forced. The lock has been *requested*
-//! by then, so the machine sleeps with a lock in flight, never silently unlocked: the reason is
-//! logged at `error`, and on wake, if the screen is still not locked, it is locked again before
-//! anything else. The menu's Suspend and Hibernate do not rely on this: they refuse to sleep at
-//! all when the lock is not confirmed (`yantrik-ui/src/control_power.rs`).
+//! "Confirmed" is the compositor's `locked` event (ext-session-lock-v1: every output shows lock
+//! surfaces), not the shell's own screen flag; the caller supplies it as `is_locked`.
+//!
+//! The wait has two halves. First the shell is asked to lock through its UI thread. If that does
+//! not confirm in half the budget (a wedged UI thread), the watcher starts the lock client
+//! itself, with nothing on Slint's queue, and waits the rest. Only if that fails too is the
+//! inhibitor released anyway: a delay inhibitor cannot hold a sleep past logind's own limit, so
+//! the choice is between releasing a moment before logind forces it and being forced. That is
+//! logged at `error`, and on wake, if the session is not locked, the watcher locks it again
+//! before re-arming. The menu's Suspend and Hibernate do not rely on this: they refuse to sleep
+//! at all when the lock is not confirmed (`yantrik-ui/src/control_power.rs`).
+//!
+//! The watcher is supervised (`supervise`): it restarts with backoff, survives a panic, and
+//! retries a missing inhibitor every few seconds. [`status_json`] says whether it holds one.
 
 use std::time::Duration;
 
-/// How long to wait for the lock to be on screen before giving up the inhibitor. Under logind's
-/// default 5 s delay limit, so the release is ours, not a forced one.
+/// The longest wait for the lock before giving up the inhibitor, whatever logind allows.
 pub const CONFIRM_BUDGET: Duration = Duration::from_millis(4000);
+/// Left under logind's `InhibitDelayMaxUSec` so the release is ours, not a forced one.
+const MARGIN: Duration = Duration::from_millis(750);
+/// The least budget worth having.
+const FLOOR: Duration = Duration::from_millis(500);
+/// How often a missing inhibitor is asked for again.
+pub const RETRY_EVERY: Duration = Duration::from_secs(3);
+
+/// The wait for the lock, from logind's delay limit (`InhibitDelayMaxUSec`, microseconds): a
+/// little under it, capped at [`CONFIRM_BUDGET`]. Unknown limit: the cap, which is under
+/// logind's 5 s default.
+pub fn budget_from_limit(limit_usec: Option<u64>) -> Duration {
+    match limit_usec {
+        Some(us) => Duration::from_micros(us).saturating_sub(MARGIN).clamp(FLOOR, CONFIRM_BUDGET),
+        None => CONFIRM_BUDGET,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -31,25 +53,35 @@ pub enum State {
     Holding,
     /// Awake with no inhibitor (taking one failed, or not yet taken).
     Bare,
-    /// A sleep was announced; the lock was asked for and is not confirmed yet.
+    /// A sleep was announced; the shell was asked to lock through its UI thread.
     Locking,
+    /// The UI path did not confirm (or there was no inhibitor to wait with); the watcher started
+    /// the lock client itself.
+    LockingDirect,
     /// The inhibitor is released and the machine is going (or has gone) to sleep.
     Asleep { lock_confirmed: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// logind's `PrepareForSleep(true)` (going down) or `(false)` (woke).
-    PrepareForSleep(bool),
-    /// The lock is on screen.
+    /// logind's `PrepareForSleep(true)`.
+    PrepareForSleep,
+    /// logind's `PrepareForSleep(false)`; `locked` is whether the compositor holds the lock now.
+    Woke { locked: bool },
+    /// The compositor said `locked`.
     LockConfirmed,
-    /// [`CONFIRM_BUDGET`] ran out first.
+    /// The wait for the current step ran out.
     LockTimedOut,
+    /// A timer tick: time to ask for a missing inhibitor again.
+    RetryTick,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    /// Ask the shell to lock, through its UI thread.
     RequestLock,
+    /// Start the lock client from the watcher, with no UI thread involved.
+    StartLockDirect,
     TakeInhibitor,
     ReleaseInhibitor,
     /// Log, at error level, that the machine is sleeping with the lock unconfirmed.
@@ -62,18 +94,76 @@ pub fn decide(state: State, event: Event) -> (State, Vec<Step>) {
     use State::*;
     use Step::*;
     match (state, event) {
-        // Going down: lock first, whether or not an inhibitor is held (if taking one failed,
-        // the lock is still asked for, and logind will not wait for it).
-        (Holding | Bare, PrepareForSleep(true)) => (Locking, vec![RequestLock]),
-        (Locking, LockConfirmed) => (Asleep { lock_confirmed: true }, vec![ReleaseInhibitor]),
-        (Locking, LockTimedOut) => (Asleep { lock_confirmed: false }, vec![WarnUnconfirmed, ReleaseInhibitor]),
-        // Woke: a new inhibitor for the next sleep; and if the lock was never confirmed, lock now.
-        (Asleep { lock_confirmed: true }, PrepareForSleep(false)) => (Holding, vec![TakeInhibitor]),
-        (Asleep { lock_confirmed: false }, PrepareForSleep(false)) => (Holding, vec![RequestLock, TakeInhibitor]),
-        // A wake with no sleep seen (we started mid-suspend, or missed it): just re-arm.
-        (Bare | Locking, PrepareForSleep(false)) => (Holding, vec![TakeInhibitor]),
+        // Going down with an inhibitor: ask the shell, and wait half the budget for `locked`.
+        (Holding, PrepareForSleep) => (Locking, vec![RequestLock]),
+        // No inhibitor: logind does not wait, so there is no time to spare on the UI thread.
+        (Bare, PrepareForSleep) => (LockingDirect, vec![RequestLock, StartLockDirect]),
+        (Locking | LockingDirect, LockConfirmed) => (Asleep { lock_confirmed: true }, vec![ReleaseInhibitor]),
+        // The UI path did not confirm: start the client ourselves and wait what is left.
+        (Locking, LockTimedOut) => (LockingDirect, vec![StartLockDirect]),
+        (LockingDirect, LockTimedOut) => (Asleep { lock_confirmed: false }, vec![WarnUnconfirmed, ReleaseInhibitor]),
+        // Woke: lock before anything else if the session is not locked, then re-arm.
+        (Asleep { .. } | Locking | LockingDirect | Bare, Woke { locked: true }) => (Holding, vec![TakeInhibitor]),
+        (Asleep { .. } | Locking | LockingDirect | Bare, Woke { locked: false }) => {
+            (Holding, vec![StartLockDirect, RequestLock, TakeInhibitor])
+        }
+        // A missing inhibitor is asked for again; one that is held is left alone.
+        (Bare, RetryTick) => (Bare, vec![TakeInhibitor]),
         (s, _) => (s, vec![]),
     }
+}
+
+/// Whether the inhibitor is held, since when, and the last error: `describe shell`'s
+/// `sleep_lock`.
+#[derive(Clone, Debug, Default)]
+struct Status {
+    held: bool,
+    since: u64,
+    last_error: Option<String>,
+}
+
+static STATUS: std::sync::Mutex<Status> = std::sync::Mutex::new(Status { held: false, since: 0, last_error: None });
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn note(held: bool, error: Option<String>) {
+    let mut s = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    if s.held != held || s.since == 0 {
+        s.since = now_secs();
+    }
+    s.held = held;
+    if error.is_some() {
+        s.last_error = error;
+    }
+}
+
+/// `{ inhibitor: "held"|"missing", since: <unix secs>, last_error: <text>|null }`.
+pub fn status_json() -> serde_json::Value {
+    let s = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    serde_json::json!({
+        "inhibitor": if s.held { "held" } else { "missing" },
+        "since": s.since,
+        "last_error": s.last_error,
+    })
+}
+
+/// The power menu's rule, pure so it can be tested: Suspend and Hibernate lock first and only
+/// run their command when the lock is confirmed. The refusal says why, and the machine stays awake.
+pub fn menu_may_sleep(lock_confirmed: bool) -> Result<(), String> {
+    if lock_confirmed {
+        Ok(())
+    } else {
+        Err("the screen could not be locked in time, so the machine was not put to sleep (it would wake unlocked)".to_string())
+    }
+}
+
+/// How the watcher reaches the shell. `is_locked` is the compositor's `locked`, not a UI flag.
+pub struct Hooks {
+    pub request_lock: Box<dyn Fn() + Send>,
+    pub start_lock_direct: Box<dyn Fn() + Send>,
+    pub is_locked: Box<dyn Fn() -> bool + Send>,
 }
 
 #[cfg(target_os = "linux")]
@@ -95,11 +185,35 @@ mod bus {
         Ok(msg.body().deserialize::<OwnedFd>()?)
     }
 
-    /// Run until the bus goes away. `request_lock` asks the shell to lock (it must not block);
-    /// `is_locked` says whether the lock is on screen, the same confirmation the Lock action's
-    /// screen gives. Blocks: run it on its own thread.
-    pub fn watch(request_lock: impl Fn() + Send + 'static, is_locked: impl Fn() -> bool + Send + 'static) -> zbus::Result<()> {
-        // No timeout on this connection: it waits for signals.
+    /// logind's `InhibitDelayMaxUSec`, if it answers.
+    pub fn delay_limit_usec() -> Option<u64> {
+        let conn = crate::power_profile::system_bus().ok()?;
+        let msg = conn
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.login1.Manager", "InhibitDelayMaxUSec"),
+            )
+            .ok()?;
+        let value: zbus::zvariant::OwnedValue = msg.body().deserialize().ok()?;
+        u64::try_from(value).ok()
+    }
+
+    fn wait(deadline: std::time::Instant, is_locked: &dyn Fn() -> bool) -> Event {
+        while !is_locked() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if is_locked() {
+            Event::LockConfirmed
+        } else {
+            Event::LockTimedOut
+        }
+    }
+
+    /// One run of the watcher: until the bus goes away. Blocks.
+    fn watch(hooks: &Hooks) -> zbus::Result<()> {
         let conn = zbus::blocking::Connection::system()?;
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
@@ -118,59 +232,94 @@ mod bus {
                 }
             }
         });
-        let mut held = take_inhibitor().ok();
-        let mut state = if held.is_some() { State::Holding } else { State::Bare };
-        if held.is_none() {
-            tracing::error!("Could not take a sleep inhibitor: a sleep will not wait for the lock (it is still asked for)");
-        }
-        while let Ok(going_down) = rx.recv() {
-            let mut queue = vec![Event::PrepareForSleep(going_down)];
+        let take = |held: &mut Option<OwnedFd>| match take_inhibitor() {
+            Ok(fd) => {
+                *held = Some(fd);
+                note(true, None);
+                true
+            }
+            Err(e) => {
+                *held = None;
+                note(false, Some(e.to_string()));
+                tracing::error!(%e, "Could not take a sleep inhibitor");
+                false
+            }
+        };
+        let mut held = None;
+        let mut state = if take(&mut held) { State::Holding } else { State::Bare };
+        loop {
+            let first = match rx.recv_timeout(RETRY_EVERY) {
+                Ok(true) => Event::PrepareForSleep,
+                Ok(false) => Event::Woke { locked: (hooks.is_locked)() },
+                Err(mpsc::RecvTimeoutError::Timeout) => Event::RetryTick,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            // The wait for this sleep, read when it starts.
+            let budget = budget_from_limit(delay_limit_usec());
+            let started = std::time::Instant::now();
+            let mut queue = vec![first];
             while let Some(event) = queue.pop() {
                 let (next, steps) = decide(state, event);
                 state = next;
                 for step in steps {
                     match step {
                         Step::RequestLock => {
-                            request_lock();
+                            (hooks.request_lock)();
                             if state == State::Locking {
-                                let deadline = std::time::Instant::now() + CONFIRM_BUDGET;
-                                while !is_locked() && std::time::Instant::now() < deadline {
-                                    std::thread::sleep(Duration::from_millis(25));
-                                }
-                                queue.push(if is_locked() { Event::LockConfirmed } else { Event::LockTimedOut });
+                                queue.push(wait(started + budget / 2, &*hooks.is_locked));
+                            }
+                        }
+                        Step::StartLockDirect => {
+                            (hooks.start_lock_direct)();
+                            if state == State::LockingDirect {
+                                queue.push(wait(started + budget, &*hooks.is_locked));
                             }
                         }
                         Step::TakeInhibitor => {
-                            held = take_inhibitor().map_err(|e| tracing::error!(%e, "Could not take a sleep inhibitor")).ok();
-                            if held.is_none() {
+                            if take(&mut held) {
+                                if state == State::Bare {
+                                    state = State::Holding;
+                                }
+                            } else {
                                 state = State::Bare;
                             }
                         }
-                        Step::ReleaseInhibitor => drop(held.take()),
+                        Step::ReleaseInhibitor => {
+                            held = None;
+                            note(false, None);
+                        }
                         Step::WarnUnconfirmed => tracing::error!(
-                            budget_ms = CONFIRM_BUDGET.as_millis() as u64,
-                            "Sleeping with the lock requested but not confirmed in time; it is locked again on wake if it is still not up"
+                            budget_ms = budget.as_millis() as u64,
+                            "Sleeping without the compositor's `locked`: the lock was asked for through the shell and started directly; it is locked again on wake if still not up"
                         ),
                     }
                 }
             }
         }
-        Ok(())
     }
-}
 
-/// The power menu's rule, pure so it can be tested: Suspend and Hibernate lock first and only
-/// run their command when the lock is confirmed. The refusal says why, and the machine stays awake.
-pub fn menu_may_sleep(lock_confirmed: bool) -> Result<(), String> {
-    if lock_confirmed {
-        Ok(())
-    } else {
-        Err("the screen could not be locked in time, so the machine was not put to sleep (it would wake unlocked)".to_string())
+    /// Keep the watcher alive: restart it with backoff when it ends or panics. Never returns.
+    pub fn supervise(hooks: Hooks) {
+        let mut pause = Duration::from_secs(1);
+        loop {
+            let started = std::time::Instant::now();
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch(&hooks)));
+            let why = match ended {
+                Ok(Ok(())) => "the system bus connection closed".to_string(),
+                Ok(Err(e)) => e.to_string(),
+                Err(_) => "the watcher panicked".to_string(),
+            };
+            note(false, Some(why.clone()));
+            tracing::error!(%why, retry_in_s = pause.as_secs(), "The sleep-lock watcher ended; restarting it");
+            std::thread::sleep(pause);
+            // A run that lasted a while was healthy: start the backoff over.
+            pause = if started.elapsed() > Duration::from_secs(60) { Duration::from_secs(1) } else { (pause * 2).min(Duration::from_secs(30)) };
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
-pub use bus::{take_inhibitor, watch};
+pub use bus::{delay_limit_usec, supervise, take_inhibitor};
 
 #[cfg(test)]
 mod tests {
@@ -179,54 +328,95 @@ mod tests {
     use State::*;
     use Step::*;
 
+    fn run(mut state: State, events: &[Event]) -> (State, Vec<Step>) {
+        let mut all = vec![];
+        for e in events {
+            let (s, steps) = decide(state, *e);
+            state = s;
+            all.extend(steps);
+        }
+        (state, all)
+    }
+
     #[test]
     fn prepare_then_lock_then_release_in_that_order() {
-        let (s, steps) = decide(Holding, PrepareForSleep(true));
-        assert_eq!((s, steps), (Locking, vec![RequestLock]), "the inhibitor is still held while locking");
-        let (s, steps) = decide(s, LockConfirmed);
+        let (s, steps) = run(Holding, &[PrepareForSleep, LockConfirmed]);
+        assert_eq!(s, Asleep { lock_confirmed: true });
+        assert_eq!(steps, vec![RequestLock, ReleaseInhibitor], "the inhibitor is held until `locked`");
+    }
+
+    #[test]
+    fn only_the_compositors_locked_releases_it() {
+        // A timeout is not a confirmation, and nothing else releases the inhibitor.
+        let (_, steps) = run(Holding, &[PrepareForSleep, RetryTick]);
+        assert_eq!(steps, vec![RequestLock]);
+        assert_eq!(decide(Holding, LockConfirmed), (Holding, vec![]), "a stray `locked` while awake releases nothing");
+    }
+
+    #[test]
+    fn a_ui_path_that_times_out_starts_the_client_directly() {
+        let (s, steps) = run(Holding, &[PrepareForSleep, LockTimedOut]);
+        assert_eq!((s, steps), (LockingDirect, vec![RequestLock, StartLockDirect]));
+        let (s, steps) = run(LockingDirect, &[LockConfirmed]);
         assert_eq!((s, steps), (Asleep { lock_confirmed: true }, vec![ReleaseInhibitor]));
     }
 
     #[test]
-    fn an_unconfirmed_lock_is_logged_and_released_and_relocked_on_wake() {
-        let (s, _) = decide(Holding, PrepareForSleep(true));
-        let (s, steps) = decide(s, LockTimedOut);
-        assert_eq!(steps, vec![WarnUnconfirmed, ReleaseInhibitor], "never silent");
+    fn a_lock_that_never_confirms_is_logged_then_released() {
+        let (s, steps) = run(Holding, &[PrepareForSleep, LockTimedOut, LockTimedOut]);
         assert_eq!(s, Asleep { lock_confirmed: false });
-        let (s, steps) = decide(s, PrepareForSleep(false));
-        assert_eq!((s, steps), (Holding, vec![RequestLock, TakeInhibitor]));
+        assert_eq!(steps, vec![RequestLock, StartLockDirect, WarnUnconfirmed, ReleaseInhibitor], "never silent");
     }
 
     #[test]
-    fn wake_rearms_with_a_new_inhibitor() {
-        let (s, steps) = decide(Asleep { lock_confirmed: true }, PrepareForSleep(false));
+    fn without_an_inhibitor_the_client_starts_at_once() {
+        assert_eq!(decide(Bare, PrepareForSleep), (LockingDirect, vec![RequestLock, StartLockDirect]));
+    }
+
+    #[test]
+    fn a_wake_while_unlocked_locks_before_rearming() {
+        let (s, steps) = decide(Asleep { lock_confirmed: false }, Woke { locked: false });
+        assert_eq!((s, steps), (Holding, vec![StartLockDirect, RequestLock, TakeInhibitor]));
+        // The client dying during sleep is the same: `locked` is read at the wake, not remembered.
+        let (_, steps) = decide(Asleep { lock_confirmed: true }, Woke { locked: false });
+        assert_eq!(steps[0], StartLockDirect);
+    }
+
+    #[test]
+    fn a_wake_while_locked_only_rearms_and_the_cycle_repeats() {
+        let (s, steps) = decide(Asleep { lock_confirmed: true }, Woke { locked: true });
         assert_eq!((s, steps), (Holding, vec![TakeInhibitor]));
-        // and the cycle runs again
-        assert_eq!(decide(s, PrepareForSleep(true)).0, Locking);
+        assert_eq!(decide(s, PrepareForSleep).0, Locking);
     }
 
     #[test]
-    fn without_an_inhibitor_the_lock_is_still_asked_for() {
-        assert_eq!(decide(Bare, PrepareForSleep(true)), (Locking, vec![RequestLock]));
-        assert_eq!(decide(Bare, PrepareForSleep(false)), (Holding, vec![TakeInhibitor]));
+    fn a_missing_inhibitor_is_retried_and_a_held_one_is_left_alone() {
+        assert_eq!(decide(Bare, RetryTick), (Bare, vec![TakeInhibitor]));
+        assert_eq!(decide(Holding, RetryTick), (Holding, vec![]));
+        assert_eq!(decide(Bare, Woke { locked: true }), (Holding, vec![TakeInhibitor]));
     }
 
     #[test]
-    fn stray_events_change_nothing() {
-        assert_eq!(decide(Holding, LockConfirmed), (Holding, vec![]));
-        assert_eq!(decide(Holding, LockTimedOut), (Holding, vec![]));
-        assert_eq!(decide(Holding, PrepareForSleep(false)), (Holding, vec![]));
-        assert_eq!(decide(Asleep { lock_confirmed: true }, PrepareForSleep(true)), (Asleep { lock_confirmed: true }, vec![]));
+    fn the_budget_follows_loginds_limit_under_a_cap() {
+        assert_eq!(budget_from_limit(None), CONFIRM_BUDGET);
+        assert_eq!(budget_from_limit(Some(5_000_000)), CONFIRM_BUDGET, "5 s less a margin is over the 4 s cap");
+        assert_eq!(budget_from_limit(Some(2_000_000)), Duration::from_millis(1250));
+        assert_eq!(budget_from_limit(Some(100_000)), FLOOR);
+        assert!(budget_from_limit(Some(30_000_000)) <= CONFIRM_BUDGET);
+    }
+
+    #[test]
+    fn the_status_says_held_or_missing() {
+        note(true, None);
+        assert_eq!(status_json()["inhibitor"], "held");
+        note(false, Some("boom".into()));
+        let s = status_json();
+        assert_eq!((s["inhibitor"].as_str(), s["last_error"].as_str()), (Some("missing"), Some("boom")));
     }
 
     #[test]
     fn the_menu_sleeps_only_with_a_confirmed_lock() {
         assert!(menu_may_sleep(true).is_ok());
         assert!(menu_may_sleep(false).unwrap_err().contains("not put to sleep"));
-    }
-
-    #[test]
-    fn the_budget_is_inside_loginds_default_delay() {
-        assert!(CONFIRM_BUDGET < Duration::from_secs(5));
     }
 }
