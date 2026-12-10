@@ -222,8 +222,8 @@ impl WindowAction {
 #[derive(Debug, Clone)]
 pub enum Step {
     Window(WindowAction),
-    /// The surface's `new_note`: a title and a body.
-    NewNote { title: String, body: String },
+    /// The surface's `new_note`: a title and a body. `agent`: an agent asked.
+    NewNote { title: String, body: String, agent: bool },
     /// `agent`: an agent asked, so the file is held to the rule for agents' files when the job
     /// runs, however long the save before it took.
     Import { path: String, agent: bool },

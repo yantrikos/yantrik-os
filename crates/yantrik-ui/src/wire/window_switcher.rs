@@ -30,6 +30,25 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     // same switch as above.
     let shell = ui.as_weak();
     ui.on_taskbar_window_clicked(move |title| {
+        // A screen of the shell (Files, Settings …): in front, the click puts it away; otherwise it
+        // shows it (#1591). Not a toplevel, so the compositor knows nothing of it.
+        if let Some(ui) = shell.upgrade() {
+            if let Some(screen) = screen_of_entry(&ui, &title) {
+                match super::open_screens::click(&super::open_screens::current(), screen) {
+                    Some(super::open_screens::Click::Minimise) => {
+                        // Put away: the shell goes to the desktop and the screen stays open.
+                        ui.set_current_screen(1);
+                        ui.invoke_navigate(1);
+                        super::dock_live::refresh(&ui, true);
+                    }
+                    Some(super::open_screens::Click::Show) => {
+                        super::open_screens::show(screen);
+                    }
+                    None => {}
+                }
+                return;
+            }
+        }
         if crate::toplevel_watch::was_in_front(&title) {
             tracing::info!(title = %title, "Putting away the window in front");
             if let Err(why) = crate::windows::minimise(&title) {
@@ -87,6 +106,25 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // against what is open now exactly like anything a caller types — and `close` keeps
             // `window_to_close`'s refusals: no coin toss on an ambiguous name, never the shell.
             let result = match id.as_str() {
+                // A screen of the shell closed from the dock's menu leaves the open list (#1591);
+                // it is no toplevel, so there is nothing for the compositor to close.
+                "close_window" if app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX) => {
+                    let name = app_id.trim_start_matches(crate::control::SCREEN_ENTRY_PREFIX);
+                    match crate::control::screen_id_of(name) {
+                        Some(screen) => {
+                            super::open_screens::close(screen);
+                            if ui.get_current_screen() == screen {
+                                // Leave the closed screen's frame: the screen first, then the
+                                // handler, as the × does.
+                                ui.set_current_screen(1);
+                                ui.invoke_navigate(1);
+                            }
+                            super::dock_live::refresh(&ui, true);
+                            Ok(())
+                        }
+                        None => Err(format!("`{name}` is not a screen of the shell")),
+                    }
+                }
                 "close_window" => crate::windows::window_to_close(&title, &crate::windows::addressable_titles())
                     .and_then(|t| crate::windows::close(&t)),
                 "minimise_window" => crate::windows::window_named(&title, &crate::windows::addressable_titles())
@@ -126,9 +164,10 @@ fn switch_to(shell: &slint::Weak<App>, title: &str) {
 
     // The entry for one of the shell's own screens (Files, Settings …) is the shell itself:
     // there is no toplevel by that title to focus, so bring the shell forward instead.
-    if shell.upgrade().is_some_and(|ui| is_screen_entry(&ui, title)) {
-        if let Err(why) = crate::windows::raise_shell() {
-            tracing::warn!(title = %title, %why, "could not bring the shell forward for its screen's entry");
+    // One path for showing a screen: `open_screens::show`, which switches to it and raises the shell.
+    if let Some(screen) = shell.upgrade().and_then(|ui| screen_of_entry(&ui, title)) {
+        if !super::open_screens::show(screen) {
+            tracing::warn!(title = %title, "could not show the screen for its dock entry");
         }
         return;
     }
@@ -143,12 +182,14 @@ fn switch_to(shell: &slint::Weak<App>, title: &str) {
     }
 }
 
-/// Whether the taskbar entry titled `title` is one of the shell's own screens (`control::screen_entry`).
-fn is_screen_entry(ui: &App, title: &str) -> bool {
+/// The screen id of the taskbar entry titled `title`, when it is one of the shell's own screens.
+fn screen_of_entry(ui: &App, title: &str) -> Option<i32> {
     use slint::Model;
-    ui.get_window_list()
+    let entry = ui
+        .get_window_list()
         .iter()
-        .any(|w| w.title == title && w.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX))
+        .find(|w| w.title == title && w.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX))?;
+    crate::control::screen_id_of(entry.app_id.trim_start_matches(crate::control::SCREEN_ENTRY_PREFIX))
 }
 
 fn menu_rows(pinned: Option<bool>) -> Vec<YMenuAction> {

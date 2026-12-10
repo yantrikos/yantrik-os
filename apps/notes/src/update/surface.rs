@@ -30,7 +30,8 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
         Act::NewNote { title, body } => {
             if library_open(m, fx) {
                 ask(m, fx, Expect::Made);
-                save_then(m, fx, Step::NewNote { title, body });
+                let agent = by_agent(fx);
+                save_then(m, fx, Step::NewNote { title, body, agent });
             }
         }
         Act::OpenNote { wanted } => open_note(m, fx, &wanted),

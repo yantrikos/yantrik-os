@@ -245,6 +245,10 @@ fn library(ui: &NotesApp, pane: &Pane, for_mind: bool) {
             marker: r.marker.into(),
             pinned: r.pinned,
             selected: r.selected,
+            by_y: r.by_y,
+            y_says: r.y_says.into(),
+            y_when: r.y_when.clone().into(),
+            y_today: r.y_today,
         })
         .collect();
     ui.set_notes(ModelRc::new(VecModel::from(rows)));

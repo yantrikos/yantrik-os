@@ -36,6 +36,12 @@ impl Cell {
         self.title == crate::windows::SHELL_WINDOW_TITLE
     }
 
+    /// Whether this is one of the shell's own open screens (Files, Settings …), which has no
+    /// toplevel: it is switched to by showing the screen (#1591).
+    pub fn is_screen(&self) -> bool {
+        self.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX)
+    }
+
     /// Whether the id is the compositor's, so the window can be asked for by it.
     pub fn is_live(&self) -> bool {
         self.id < LISTED_ID_BASE
