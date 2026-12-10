@@ -28,7 +28,7 @@ export struct DayRow {
     where: string,      // the event's location, when it has one
     note: string,       // the first line of its notes
     overlap: string,    // "Overlaps Standup by 30 min"; empty when it stands alone
-    by-y: string,       // "Yantrik Mind added this on Tue 8 Dec"; empty when the person made it
+    by-y: string,       // "Hermes added this"; empty when the person made it
     past: bool,         // it has ended (today only)
 }
 
@@ -66,7 +66,7 @@ component TimeCell inherits Rectangle {
 export component DayLedger inherits Rectangle {
     // "Thursday 10 December"
     in property <string> day-title: "";
-    // "Today", "Tomorrow", "In 3 days", "Last week": where the day stands from today.
+    // "TODAY", "TOMORROW", "IN 3 DAYS", "6 DAYS AGO": where the day stands from today.
     in property <string> day-from-now: "";
     // "3 events · 5 h 30 booked · free from 15:00". Empty on a clear day.
     in property <string> day-sum: "";
@@ -245,13 +245,13 @@ export component DayLedger inherits Rectangle {
                             }
                             if row.overlap != "" : HorizontalLayout {
                                 spacing: 5px;
-                                alignment: start;
-                                Icon { commands: Icons.warning; size: 12px; tint: Theme.color-warning; y: (parent.height - self.height) / 2; }
+                                Icon { commands: Icons.warning; size: 12px; tint: Theme.color-warning; y: 2px; }
                                 Text {
+                                    horizontal-stretch: 1;
                                     text: row.overlap;
                                     color: Theme.color-warning;
                                     font-size: Theme.fs-caption;
-                                    vertical-alignment: center;
+                                    wrap: word-wrap;
                                 }
                             }
                         }
@@ -343,7 +343,7 @@ export component DayLedger inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { root.ask(a.id); }
                     accessible-role: button;
-                    accessible-label: a.label;
+                    accessible-label: a.running ? "Working" : a.label;
                     accessible-action-default => { root.ask(a.id); }
                 }
                 HorizontalLayout {
@@ -352,7 +352,9 @@ export component DayLedger inherits Rectangle {
                     Icon { commands: Icons.spark; size: 13px; tint: Theme.text-dim; y: (parent.height - self.height) / 2; }
                     Text {
                         horizontal-stretch: 1;
-                        text: a.label;
+                        // A question that is being answered says so: the line is the only place
+                        // it shows (the rail's row said "Working…").
+                        text: a.running ? "Working…" : a.label;
                         color: Theme.text-secondary;
                         font-size: Theme.fs-caption;
                         vertical-alignment: center;

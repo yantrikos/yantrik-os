@@ -425,8 +425,12 @@ export component CalendarScreen inherits Rectangle {
                     Flickable {
                         viewport-height: 1440px; // 24 hours * 60px
                         // Open on the day, not on midnight: nine empty hours were the first thing
-                        // both hour grids showed.
-                        init => { self.viewport-y = -root.open-hour * 60px; }
+                        // both hour grids showed. And follow the hour when it changes: this
+                        // Flickable lives as long as the view does, so stepping to a day with a
+                        // 06:00 event has to bring 05:00 to the top, not leave the event above it.
+                        property <int> opens-at: root.open-hour;
+                        init => { self.viewport-y = -self.opens-at * 60px; }
+                        changed opens-at => { self.viewport-y = -self.opens-at * 60px; }
 
                         Rectangle {
                             width: 100%;
@@ -548,8 +552,12 @@ export component CalendarScreen inherits Rectangle {
                     Flickable {
                         viewport-height: 1440px; // 24 hours * 60px
                         // Open on the day, not on midnight: nine empty hours were the first thing
-                        // both hour grids showed.
-                        init => { self.viewport-y = -root.open-hour * 60px; }
+                        // both hour grids showed. And follow the hour when it changes: this
+                        // Flickable lives as long as the view does, so stepping to a day with a
+                        // 06:00 event has to bring 05:00 to the top, not leave the event above it.
+                        property <int> opens-at: root.open-hour;
+                        init => { self.viewport-y = -self.opens-at * 60px; }
+                        changed opens-at => { self.viewport-y = -self.opens-at * 60px; }
 
                         Rectangle {
                             width: 100%;
