@@ -535,12 +535,12 @@ fn main() {
         render_backend::exit_if_gpu_renderer_failed("the window could not be shown", &error);
         tracing::error!(%error, "the window could not be shown");
     }
-    // `run_until_ending`, not `run_until_closed`: the winit backend makes the window and its GL context
-    // from inside this loop, so a context that cannot be made ends the loop in a failure. On the GPU
-    // tier, one that comes before the GL setup was ever seen is the renderer failing (#1596).
-    if yantrik_app_runtime::event_loop::run_until_ending(&ui, "yantrik-ui")
-        == yantrik_app_runtime::event_loop::Ending::Failure
-    {
+    // The winit backend makes the window and its GL context from inside this loop, so a context that
+    // cannot be made ends the loop in a failure. `run_until_closed` says only closed or not, so how it
+    // ended is read from `last_ending`: on the GPU tier, a failure before the GL setup was ever seen is
+    // the renderer failing (#1596); a logout (`DisplayGone`) is not.
+    yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
+    if yantrik_app_runtime::event_loop::last_ending() == Some(yantrik_app_runtime::event_loop::Ending::Failure) {
         render_backend::note_loop_failure();
     }
 

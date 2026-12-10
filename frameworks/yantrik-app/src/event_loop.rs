@@ -80,8 +80,20 @@ pub fn run_until_ending<C: slint::ComponentHandle + 'static>(ui: &C, program: &s
         Ok(())
     });
     // One window, so Slint's own rule holds: the loop ends when it closes.
-    ended(ui.run(), program)
+    let ending = ended(ui.run(), program);
+    *LAST_ENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(ending);
+    ending
 }
+
+/// How the last loop run through [`run_until_ending`] (and so through [`run_until_closed`]) ended;
+/// `None` before any has. For a main that goes through `run_until_closed`, which says only closed or
+/// not, and then needs to tell a logout (`DisplayGone`) from a failure: the shell, which ends with the
+/// renderer-failed code when its loop failed before any GL context existed (#1596).
+pub fn last_ending() -> Option<Ending> {
+    *LAST_ENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+static LAST_ENDING: std::sync::Mutex<Option<Ending>> = std::sync::Mutex::new(None);
 
 /// What the framework's runner does once the app has started and its launch is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
