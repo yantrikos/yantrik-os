@@ -204,7 +204,7 @@ pub(crate) fn desk_rows(events: &[CalendarEvent], now: NaiveDateTime, subject_ev
         .collect()
 }
 
-fn parse_start(iso: &str) -> Option<NaiveDateTime> {
+pub(super) fn parse_start(iso: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S").or_else(|_| NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M")).ok()
 }
 
@@ -256,6 +256,9 @@ pub(super) fn repaint_desk(ui: &App) {
             .collect()
     })
     .unwrap_or_default();
+    // The Bridge's horizon reads the same events: all of today's, nothing hidden (a no-op on Lake).
+    // No calendar answer paints an empty horizon, never the last one drawn.
+    super::bridge::paint_events(ui, DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).as_deref(), Local::now().naive_local(), &prepared);
     let rows = match DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some(events) => desk_rows(events, Local::now().naive_local(), &subject_event, &subject_thing, &prepared),
         None => Vec::new(),

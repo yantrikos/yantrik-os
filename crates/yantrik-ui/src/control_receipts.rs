@@ -95,10 +95,17 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             }
             // A helper may not press its own, or another's, take-back: the press is the person's.
             may_press(yantrik_app_runtime::control::agent_is_calling(), &crate::mind_view::requester_now())?;
-            let work = move || receipts::take_back(&id, &|t| crate::wire::app_act::press_blocking(t), &|remote| yantrik_companion::calendar::left::remove_from_google(remote)).map(|said| json!({ "taken_back": true, "said": said }));
+            let work = move || take_back_now(&id).map(|said| json!({ "taken_back": true, "said": said }));
             answer_later(work).map(|()| json!({ "answering": "off the UI thread" })).or_else(|work| work())
         },
     )
+}
+
+/// The one way a receipt is taken back: press its recorded take-back in the app that made it, and
+/// remove a copy it sent. The `take_back` action and the Bridge desk's Take back both call this;
+/// blocking, so never on the UI thread.
+pub fn take_back_now(id: &str) -> Result<String, String> {
+    receipts::take_back(id, &|t| crate::wire::app_act::press_blocking(t), &|remote| yantrik_companion::calendar::left::remove_from_google(remote))
 }
 
 /// Why this call may not have the shell write a receipt, or `None`: pure, so each way in is a test. The

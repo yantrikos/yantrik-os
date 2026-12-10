@@ -35,10 +35,12 @@ export component YReceiptRow inherits Rectangle {
     callback take-back();
 
     property <bool> back: root.state == "taken_back";
-    property <string> second: root.back ? root.app + " · taken back at " + root.taken-back-at
-        : root.state == "sent" ? root.app + " · left this machine"
-        : !root.can-take-back ? root.app + " · cannot be taken back"
-        : root.app;
+    // What follows the app: the row's state in words, when it has one to say.
+    property <string> tail: root.back ? "taken back at " + root.taken-back-at
+        : root.state == "sent" ? "left this machine"
+        : !root.can-take-back ? "cannot be taken back"
+        : "";
+    property <string> second: root.app != "" && root.tail != "" ? root.app + " · " + root.tail : root.app + root.tail;
 
     min-height: 52px;
     preferred-height: 52px;
@@ -85,6 +87,10 @@ export component YReceiptRow inherits Rectangle {
         if root.state == "done" && root.can-take-back : YButton {
             label: "Take back";
             size: 0;
+            // Only the person takes something back: nothing sent over the accessibility bus
+            // presses this (a mind's `window_action` would reach the take-back without the check
+            // the `take_back` action makes; review of #1613).
+            pointer-only: true;
             horizontal-stretch: 0;
             clicked => { root.take-back(); }
         }

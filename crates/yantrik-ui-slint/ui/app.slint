@@ -71,6 +71,7 @@ import { WhisperCardItem } from "components/whisper_card.slint";
 // The Lens's For you inbox and Settings → Minds → Initiative read globals the shell fills.
 export { InboxState, OneLineState, NoticeCardData, MeetingBriefState, MeetingBriefData, BriefLineData } from "components/for_you.slint";
 export { DeskNextState, DeskNextRow } from "components/desk_next.slint";
+export { BridgeState, BridgeEvent, BridgeLine, BridgeGauge } from "components/desk_bridge.slint";
 export { InitiativeState, FamilyRowData, BindingRowData } from "components/initiative_settings.slint";
 import { BriefSection } from "components/morning_brief.slint";
 import { ClipboardEntryData } from "components/clipboard_panel.slint";
@@ -736,6 +737,8 @@ export component App inherits Window {
     in-out property <string> settings-accent-color: "cyan";
     // The theme in use (an id from crates/yantrik-design-tokens/themes), and the cards to show.
     in-out property <string> settings-theme: "lake";
+    // The desk the theme in use names (themes/*.toml, `desk`): "lake" or "bridge".
+    in property <string> desk: "lake";
     in property <[ThemeCardData]> theme-cards;
     callback choose-theme(string);
 
@@ -1747,6 +1750,7 @@ export component App inherits Window {
             settings-incognito-mode: root.settings-incognito-mode;
             dnd-mode: root.dnd-mode;
             // Wallpaper
+            desk: root.desk;
             wallpaper-path: root.wallpaper-path;
             wallpaper-image: root.wallpaper-image;
             // V61 — AI privacy mode
@@ -3010,6 +3014,7 @@ export component App inherits Window {
             width: 100%;
             // The bare desktop, with the photograph behind the bar and nothing in front of it.
             airy: root.current-screen == 1 && !root.app-window-in-front;
+            clock-on-desk: root.desk == "bridge" && !root.agent-mode;
             clock-text: root.clock-text;
             date-text: root.date-text;
             today-open: root.today-open;

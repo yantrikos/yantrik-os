@@ -1,0 +1,23 @@
+// The Bridge desk's own colours (crates/yantrik-ui-slint/ui/components/desk_bridge.slint). A desk
+// that draws its own sky needs a few grounds the shell's surfaces do not have; they are written
+// here, once, and the desk names them. Roles stay the shell's: the accent is the system, gold
+// (`Theme.presence`, through the kit's ink) is Y, amber is "needs you".
+import { Theme } from "theme.slint";
+
+export global BridgeTokens {
+    // The sky, top to bottom, and the planet under the edge.
+    out property <color> space-high: #03050a;
+    out property <color> space-low: #0a1322;
+    out property <color> space-floor: #0d1a2e;
+    out property <color> planet: #04070d;
+    out property <color> star: #ffffff;
+    // The edge of the planet, the hours and every hairline: the system's colour.
+    out property <color> line: Theme.accent;
+    // Words on the sky. Brighter than the theme's text on purpose: they stand on near-black.
+    out property <color> ink: #e9f1ff;
+    out property <color> ink-dim: #9fb3cf;
+    // A panel's plate and the ask field's ground: dark and a little see-through, so the sky
+    // carries on behind them.
+    out property <color> plate: #060b14b8;
+    out property <color> field: #0a1220e6;
+}

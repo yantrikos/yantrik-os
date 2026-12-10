@@ -102,8 +102,20 @@ class StopTests(AdapterCase):
         poller = asyncio.create_task(self.adapter._run())
         try:
             await asyncio.wait_for(self.hermes.interrupted.wait(), WITHIN_SECONDS)
+            # `/stop` is answered before the adapter closes the turn on the desktop (`FAIL`). The
+            # poll loop must not be cancelled between the two, or the close is lost to the test.
+            await self.until(lambda: self.fake.of(base.desktop_mod.FAIL))
         finally:
             poller.cancel()
+
+    @staticmethod
+    async def until(condition, seconds=WITHIN_SECONDS):
+        """Wait for what is asserted next to have happened, up to a deadline; not a fixed sleep."""
+        deadline = asyncio.get_running_loop().time() + seconds
+        while not condition():
+            if asyncio.get_running_loop().time() > deadline:
+                raise AssertionError("what the test waits for did not happen within %s s" % seconds)
+            await asyncio.sleep(0.005)
 
     async def test_stop_mid_run_ends_the_tool_calls_within_seconds(self):
         self.open_turn()

@@ -71,7 +71,24 @@ pub const DEFAULT: &str = "lake";
 const FILES: &[&str] = &[
     include_str!("../../../yantrik-design-tokens/themes/lake.toml"),
     include_str!("../../../yantrik-design-tokens/themes/nightfall.toml"),
+    include_str!("../../../yantrik-design-tokens/themes/bridge.toml"),
 ];
+
+/// The desks a theme may name. Lake is the default when the key is absent.
+pub const DESKS: &[&str] = &["lake", "bridge"];
+
+fn lake_desk() -> String {
+    "lake".to_string()
+}
+
+/// Parse one theme file and refuse a desk that does not exist.
+pub(crate) fn parse(text: &str) -> Result<Theme, String> {
+    let theme: Theme = toml::from_str(text).map_err(|e| e.to_string())?;
+    if !DESKS.contains(&theme.desk.as_str()) {
+        return Err(format!("theme \"{}\" names the desk \"{}\"; the desks are: {}", theme.id, theme.desk, DESKS.join(", ")));
+    }
+    Ok(theme)
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Theme {
@@ -85,6 +102,9 @@ pub struct Theme {
     pub wallpaper: String,
     /// Whether the palette replaces the tokens' own. Lake's palette IS the tokens' own.
     pub overrides: bool,
+    /// Which desk draws the facts: `lake` (the default when absent) or `bridge`.
+    #[serde(default = "lake_desk")]
+    pub desk: String,
     pub palette: Palette,
 }
 
@@ -109,7 +129,7 @@ pub fn all() -> &'static [Theme] {
     THEMES.get_or_init(|| {
         FILES
             .iter()
-            .filter_map(|text| match toml::from_str::<Theme>(text) {
+            .filter_map(|text| match parse(text) {
                 Ok(theme) => Some(theme),
                 Err(e) => {
                     tracing::error!(error = %e, "A shipped theme does not parse; it is left out");
@@ -211,8 +231,21 @@ pub fn apply_to_ui(ui: &App, t: &Theme) {
     ui.set_settings_accent_color(t.accent.clone().into());
     ui.global::<AccentPreset>().set_index(crate::wire::settings::accent_name_to_index(&t.accent));
     ui.set_settings_theme(t.id.clone().into());
+    set_desk(ui, &t.desk);
     apply_palette(ui, t);
     ui.set_wallpaper_path(t.wallpaper.clone().into());
+}
+
+/// Name the desk, and when it is the Bridge, fill what it shows (cheap: cached readings, one worker).
+fn set_desk(ui: &App, desk: &str) {
+    if ui.get_desk().as_str() == desk {
+        return;
+    }
+    ui.set_desk(desk.into());
+    super::bridge::forget_drawn();
+    if desk == "bridge" {
+        super::bridge::shown(ui);
+    }
 }
 
 /// The person switched between the dark and light appearance: a theme's own palette goes with the
@@ -247,6 +280,7 @@ pub fn restore(ui: &App) {
     let id = crate::wire::settings::theme_id();
     let Some(theme) = find_or_default(&id) else { return };
     ui.set_settings_theme(theme.id.clone().into());
+    set_desk(ui, &theme.desk);
     apply_palette(ui, theme);
     // The machine's files only for a theme somebody chose: a machine that has never been told
     // keeps its window frames and its terminal's colours exactly as they are.
@@ -278,6 +312,7 @@ fn cards() -> Vec<ThemeCardData> {
 
 /// Settings' theme cards and what choosing one does.
 pub fn wire(ui: &App) {
+    super::bridge::wire(ui);
     ui.set_theme_cards(slint::ModelRc::new(slint::VecModel::from(cards())));
     ui.set_settings_theme(find_or_default(&crate::wire::settings::theme_id()).map_or_else(String::new, |t| t.id.clone()).into());
     let weak = ui.as_weak();
@@ -293,8 +328,9 @@ pub fn wire(ui: &App) {
 pub fn for_describe(current: &str) -> serde_json::Value {
     serde_json::json!({
         "current": current,
+        "desk": find(current).map_or("lake", |t| t.desk.as_str()),
         "themes": all().iter().map(|t| serde_json::json!({
-            "id": t.id, "name": t.name, "dark": t.dark, "accent": t.accent, "wallpaper": t.wallpaper,
+            "id": t.id, "name": t.name, "dark": t.dark, "accent": t.accent, "wallpaper": t.wallpaper, "desk": t.desk,
         })).collect::<Vec<_>>(),
     })
 }
@@ -317,6 +353,36 @@ mod tests {
         }
     }
 
+    const MINIMAL: &str = r##"id = "x"
+name = "X"
+description = "d"
+dark = true
+accent = "cyan"
+wallpaper = "nightfall"
+overrides = false
+[palette]
+bg_deep = "#000000"
+bg_surface = "#000000"
+bg_card = "#000000"
+bg_elevated = "#000000"
+amber = "#000000"
+cyan = "#000000"
+text_primary = "#000000"
+text_secondary = "#000000"
+text_dim = "#000000"
+accent = "#000000"
+"##;
+
+    #[test]
+    fn a_theme_names_its_desk_lake_when_it_does_not_and_only_a_desk_that_exists() {
+        assert_eq!(parse(MINIMAL).unwrap().desk, "lake", "absent: the default");
+        assert_eq!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"bridge\"")).unwrap().desk, "bridge");
+        assert_eq!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"lake\"")).unwrap().desk, "lake");
+        assert!(parse(&MINIMAL.replace("overrides = false", "overrides = false\ndesk = \"orbit\"")).is_err(), "a third desk is refused");
+        assert_eq!(find("bridge").map(|t| t.desk.as_str()), Some("bridge"));
+        assert_eq!(lake().desk, "lake");
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("yantrik-theme-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -326,7 +392,7 @@ mod tests {
     #[test]
     fn every_shipped_theme_parses_and_names_things_that_exist() {
         assert_eq!(FILES.len(), all().len(), "a theme file that does not parse is left out at run time; here it fails");
-        assert!(all().len() >= 2, "Lake and Nightfall");
+        assert!(all().len() >= 3, "Lake, Nightfall and Bridge");
         assert_eq!(all()[0].id, DEFAULT, "the default theme leads the cards");
         for t in all() {
             assert!(crate::wire::settings::WALLPAPER_PRESETS.contains(&t.wallpaper.as_str()), "{} names wallpaper {}", t.id, t.wallpaper);

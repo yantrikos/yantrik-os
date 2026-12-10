@@ -48,11 +48,20 @@ export component OneTrueLine inherits Rectangle {
     // Height of what the desk puts straight under this block (the next rows): the one scrim covers
     // it too, so those rows read as well as the sentence does. 0 when there are none.
     in property <length> below: 0px;
+    // The dark fade behind the words, for a photograph. A desk with a dark sky of its own (the
+    // Bridge) turns it off: over that sky it only dims what stands behind the sentence.
+    in property <bool> scrim: true;
+    // The desk's own clock and date above the sentence. Off where the bar shows them (the Bridge):
+    // the sentence then starts at the top of the block.
+    in property <bool> show-clock: true;
 
     // Where the home puts its first row: it reads this, so the ask field starts under the block.
     out property <length> block-height: buttons.y + 40px;
 
-    property <length> clause-max: 640px;
+    // The sentence wraps at 640 px or at the width its owner gives it, whichever is less. It was a
+    // fixed 640 px, so a narrower place (the Bridge's centre column) had its last words run under
+    // the panel beside it (review of #1613, round 5).
+    property <length> clause-max: min(640px, root.width);
     property <length> leading: OneLineTokens.leading;
     property <length> sentence-x: 26px;
     property <bool> two-rows: OneLineState.second != "" && clause-1.preferred-width <= root.clause-max && clause-2.preferred-width <= root.clause-max;
@@ -63,7 +72,7 @@ export component OneTrueLine inherits Rectangle {
     // The scrim: about 55% of the wallpaper's darkest tone behind the words, fading to nothing in
     // every direction. A round fade centred on the block, clear well before the square's sides, so
     // no edge of it is ever drawn (a rectangle's linear fade left a hard bottom and right edge).
-    Rectangle {
+    if root.scrim : Rectangle {
         width: 1400px;
         height: 1400px;
         x: root.sentence-x + 220px - self.width / 2;
@@ -74,6 +83,7 @@ export component OneTrueLine inherits Rectangle {
     clock-text := Text {
         x: 0;
         y: 12px;
+        visible: root.show-clock;
         text: root.clock;
         font-family: Theme.font-display;
         font-size: Theme.fs-greeting;
@@ -84,6 +94,7 @@ export component OneTrueLine inherits Rectangle {
         x: clock-text.preferred-width + 16px;
         // Same baseline: the 44 px line box is taller than the 16 px one by about 22 px.
         y: clock-text.y + 28px;
+        visible: root.show-clock;
         text: root.date;
         font-family: Theme.font-ui;
         font-size: OneLineTokens.fs-line-sub;
@@ -102,7 +113,7 @@ export component OneTrueLine inherits Rectangle {
 
     sentence := Rectangle {
         x: 0;
-        y: clock-text.y + 52px + 48px;
+        y: root.show-clock ? clock-text.y + 52px + 48px : 12px;
         height: root.sentence-h;
         // Y's words: the gold edge, 24 px left of the sentence.
         Rectangle { x: -24px - InkTokens.edge; width: InkTokens.edge; height: parent.height; background: Theme.presence; }
