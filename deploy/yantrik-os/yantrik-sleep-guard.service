@@ -19,6 +19,9 @@ StopWhenUnneeded=yes
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/yantrik/yantrik-sleep-guard
+# If the guard is stopped at its time limit or fails, this leaves the person the record that the
+# machine slept without its lock (the shell shows it after wake). $SERVICE_RESULT is set here.
+ExecStopPost=/usr/lib/yantrik/yantrik-sleep-guard --after
 # Short: a guard that cannot finish must not hold up a lid close. The client's own start is
 # bounded at 4 s inside the script.
 TimeoutStartSec=8

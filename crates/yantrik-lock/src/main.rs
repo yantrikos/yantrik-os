@@ -435,14 +435,16 @@ impl App {
     }
 
     fn unlock(&mut self) {
-        // The note first: a shell that wakes between the unlock and the note must not lock again
-        // on the strength of a note that says the lock is still held.
-        if standalone() {
-            standalone::mark(yantrik_ui_kit::lock_shared::GuardMark::Unlocked);
-        }
         if let Some(lock) = self.lock.take() {
             lock.unlock();
             let _ = self.conn.roundtrip();
+        }
+        // The note after the unlock has gone through, not before: a client that dies in between
+        // leaves the compositor locked, and a shell that then read "unlocked" would skip its own
+        // lock and sit on an unlocked desktop over a locked screen. Written late, the worst case
+        // is the safe one: the shell sees "held", replaces this client and locks a second time.
+        if standalone() {
+            standalone::mark(yantrik_ui_kit::lock_shared::GuardMark::Unlocked);
         }
         self.exit = Some(0);
     }

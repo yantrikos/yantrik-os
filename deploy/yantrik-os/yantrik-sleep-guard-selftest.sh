@@ -47,4 +47,33 @@ eq "$(display_from_table /run/user/1000 '400' <<<"$TABLE" || echo none)" none  #
 eq "$(display_from_table /run/user/1000 '101' <<<"$TABLE" || echo none)" none  # connected, not listening
 eq "$(prop User $'Type=wayland\nUser=1000\nName=fresh')" 1000
 
+# A process that ends during the scan (a status symlink that points nowhere: the glob matches it,
+# the read fails) must not put text in the answer, and must not make the scan fail.
+T="$(mktemp -d)"
+PROC_ROOT="$T/proc"; RUN_DIR="$T/run"
+mkdir -p "$PROC_ROOT"/{100,101,102,103}
+printf 'Name:\tlabwc\nPPid:\t50\nUid:\t1000\t1000\t1000\t1000\n' >"$PROC_ROOT/100/status"
+printf 'Name:\tlabwc\nPPid:\t77\nUid:\t1000\t1000\t1000\t1000\n' >"$PROC_ROOT/101/status"
+printf 'Name:\tbash\nPPid:\t50\nUid:\t1000\t1000\t1000\t1000\n' >"$PROC_ROOT/102/status"
+ln -s /nonexistent/status "$PROC_ROOT/103/status"
+eq "$(compositor_pid 50 1000 2>/dev/null)" 100
+eq "$(compositor_pid 50 1000 2>&1 >/dev/null)" ""
+eq "$(compositor_pid 50 1001 2>/dev/null || echo none)" none
+eq "$(compositor_pid '1;x' 1000 2>/dev/null || echo none)" none
+printf 'Name:\tlabwc\nPPid:\t50\nUid:\t1000\t1000\t1000\t1000\n' >"$PROC_ROOT/101/status"
+eq "$(compositor_pid 50 1000 2>/dev/null || echo none)" none   # two: ambiguous, no guess
+
+# A failure writes the record the shell shows: <epoch><TAB><why>, per uid, and only for a number.
+record_failure 1000 "no compositor was found for the session"
+rec="$(cat "$RUN_DIR/sleep-guard-1000.failed")"
+eq "${rec#*$'\t'}" "no compositor was found for the session"
+case "${rec%%$'\t'*}" in *[!0-9]* | '') echo "FAIL: epoch is not a number: $rec"; fails=$((fails + 1)) ;; esac
+record_failure '1000/../x' "no"
+[ "$(ls "$RUN_DIR" | wc -l)" = 1 ] || { echo "FAIL: a bad uid wrote a file"; fails=$((fails + 1)); }
+# fail_session logs and records in one step; the unit's ExecStopPost on success records nothing.
+rm -f "$RUN_DIR"/*; fail_session 3 1001 "the lock screen program is missing" >/dev/null
+[ -f "$RUN_DIR/sleep-guard-1001.failed" ] || { echo "FAIL: fail_session left no record"; fails=$((fails + 1)); }
+rm -f "$RUN_DIR"/*; after success; [ -z "$(ls "$RUN_DIR" 2>/dev/null)" ] || { echo "FAIL: success recorded a failure"; fails=$((fails + 1)); }
+rm -rf "$T"
+
 [ "$fails" = 0 ] && echo "yantrik-sleep-guard selftest: ok" || { echo "$fails failed"; exit 1; }

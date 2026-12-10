@@ -241,6 +241,31 @@ pub fn catch_up(mark: Option<GuardMark>, stale: bool) -> CatchUp {
     }
 }
 
+// ── The guard's failure record (#1609) ──
+
+/// Where the guard (root) leaves the record that this user's machine went to sleep without its
+/// lock: `/run/yantrik/sleep-guard-<uid>.failed`, root's, 0644, in a root-owned directory the
+/// user cannot write or remove from. One line: `<epoch seconds><TAB><why>`.
+pub fn failure_path(uid: u32) -> String {
+    format!("/run/yantrik/sleep-guard-{uid}.failed")
+}
+
+/// A record read back: when (epoch seconds) and why, the reason cut to printable characters and
+/// a sane length (the file is root's, but what a screen shows is held to the same rule anyway).
+pub fn parse_failure(text: &str) -> Option<(u64, String)> {
+    let line = text.lines().next()?;
+    let (when, why) = line.split_once('\t')?;
+    let when: u64 = when.trim().parse().ok()?;
+    let why: String = why.chars().filter(|c| !c.is_control()).take(200).collect();
+    let why = why.trim();
+    (!why.is_empty()).then(|| (when, why.to_string()))
+}
+
+/// What the person is told after wake. `hhmm` is the local time of the sleep.
+pub fn failure_message(hhmm: &str, why: &str) -> String {
+    format!("This machine went to sleep unlocked at {hhmm}: {why}")
+}
+
 #[cfg(test)]
 mod guard_tests {
     use super::*;
@@ -288,6 +313,21 @@ mod guard_tests {
     fn an_impossible_password_is_refused_before_the_helper_is_asked() {
         assert_eq!(check_with_chkpwd("nobody-at-all", ""), Chkpwd::Refused);
         assert_eq!(check_with_chkpwd("nobody-at-all", "right\0junk"), Chkpwd::Refused);
+    }
+
+    #[test]
+    fn a_failure_record_reads_back_and_says_when_and_why() {
+        assert_eq!(failure_path(1000), "/run/yantrik/sleep-guard-1000.failed");
+        let (when, why) = parse_failure("1765354376\tno compositor was found for the session\n").unwrap();
+        assert_eq!(when, 1765354376);
+        assert_eq!(
+            failure_message("08:32", &why),
+            "This machine went to sleep unlocked at 08:32: no compositor was found for the session"
+        );
+        assert_eq!(parse_failure("soon\twhy"), None);
+        assert_eq!(parse_failure("1765354376\t  \n"), None);
+        assert_eq!(parse_failure("1765354376 no tab"), None);
+        assert_eq!(parse_failure("5\tbad\u{1b}[31m text").unwrap().1, "bad[31m text", "no control characters reach a screen");
     }
 
     #[test]

@@ -151,6 +151,17 @@ pub fn route(going_down: bool, preparing: Option<bool>, stale_wake_pending: bool
     }
 }
 
+/// Whether a `StaleWake` is still owed after this signal. Cleared by any real `Prepare`: a stale
+/// `(true)` whose `(false)` never came must not swallow the wake of the next real sleep.
+/// `skipped` is whether the stale `(true)` was answered "nothing to lock".
+pub fn wake_pending_after(route: Route, skipped: bool, pending: bool) -> bool {
+    match route {
+        Route::StalePrepare => skipped,
+        Route::Prepare | Route::StaleWake => false,
+        Route::Wake => pending,
+    }
+}
+
 /// Whether the inhibitor is held, since when, and the last error: `describe shell`'s
 /// `sleep_lock`.
 #[derive(Clone, Debug, Default)]
@@ -206,6 +217,10 @@ pub struct Hooks {
     /// in by another lock client, nothing is to be locked; the matching wake is ignored too.
     /// False: lock as for any sleep.
     pub stale_prepare: Box<dyn Fn() -> bool + Send>,
+    /// Whether the guard left a note. Only then is logind asked whether a sleep is real: with no
+    /// note the answer changes nothing, and the path from the signal to the lock stays as short
+    /// as #1607 measured it.
+    pub guard_note: Box<dyn Fn() -> bool + Send>,
 }
 
 #[cfg(target_os = "linux")]
@@ -332,18 +347,16 @@ mod bus {
             let started = std::time::Instant::now();
             let first = match received {
                 Ok(going_down) => {
-                    // Read only for a `true`: the answer to "is this sleep real" costs one call.
-                    let preparing = if going_down { preparing_for_sleep() } else { None };
-                    match route(going_down, preparing, stale_wake_pending) {
-                        Route::StalePrepare if (hooks.stale_prepare)() => {
+                    let preparing = if going_down && (hooks.guard_note)() { preparing_for_sleep() } else { None };
+                    let routed = route(going_down, preparing, stale_wake_pending);
+                    let skipped = routed == Route::StalePrepare && (hooks.stale_prepare)();
+                    stale_wake_pending = wake_pending_after(routed, skipped, stale_wake_pending);
+                    match routed {
+                        Route::StalePrepare if skipped => {
                             tracing::warn!("A sleep announcement from before this process could run: the session is already unlocked by another lock client, so nothing is locked");
-                            stale_wake_pending = true;
                             continue;
                         }
-                        Route::StaleWake => {
-                            stale_wake_pending = false;
-                            continue;
-                        }
+                        Route::StaleWake => continue,
                         Route::Prepare | Route::StalePrepare => Event::PrepareForSleep,
                         Route::Wake => Event::Woke { locked: (hooks.is_locked)() },
                     }
@@ -568,6 +581,12 @@ mod tests {
         assert_eq!(route(false, None, false), Route::Wake);
         assert_eq!(route(false, Some(false), true), Route::StaleWake, "the wake of a stale pair");
         assert_eq!(route(false, None, false), Route::Wake, "any other wake still locks if need be");
+        // The pending wake is owed only after a skipped stale prepare, and a real sleep clears it.
+        assert!(wake_pending_after(Route::StalePrepare, true, false));
+        assert!(!wake_pending_after(Route::StalePrepare, false, false));
+        assert!(!wake_pending_after(Route::Prepare, false, true), "a real sleep clears a wake that never came");
+        assert!(!wake_pending_after(Route::StaleWake, false, true));
+        assert!(wake_pending_after(Route::Wake, false, true), "an ordinary wake leaves it as it was");
     }
 
     #[test]

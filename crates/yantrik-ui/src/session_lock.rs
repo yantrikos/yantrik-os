@@ -288,6 +288,7 @@ pub fn start_sleep_watch(ui: &App) {
                 lock_headless();
             }),
             stale_prepare: Box::new(|| guard_catch_up(true)),
+            guard_note: Box::new(|| guard_marker_path().is_some_and(|p| p.exists())),
             is_locked: Box::new(lock_confirmed),
         });
     });
@@ -541,9 +542,10 @@ fn hold(
                 });
                 return;
             }
-            Outcome::Unsupported if !LOCKED_ONCE.load(Ordering::SeqCst) && !standalone_clients().is_empty() => {
+            Outcome::Unsupported if !standalone_clients().is_empty() => {
                 // The compositor refused because a standalone client (the sleep guard's, #1609)
-                // holds the lock: that is not "no session lock". Close what it left open, end it,
+                // holds the lock: that is not "no session lock", whether or not this shell has
+                // locked before. Close what it left open, end it,
                 // and take the session from here. Never `NO_SESSION_LOCK`.
                 guard_catch_up(false);
                 close_vault_and_readers();

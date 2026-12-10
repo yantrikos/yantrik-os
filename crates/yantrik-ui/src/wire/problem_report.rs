@@ -72,8 +72,16 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     // disk either way; the toast is only so the person knows there is something to look at.
     let w = weak.clone();
     let mut seen: Option<PathBuf> = newest().map(|(p, _)| p);
+    // What the sleep guard (root, #1609) left before this shell started says nothing about now.
+    let mut guard_seen: Option<u64> = sleep_guard_record().map(|(when, _)| when);
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL, move || {
+        if let Some((when, why)) = sleep_guard_record() {
+            if guard_seen.map_or(true, |s| when > s) {
+                guard_seen = Some(when);
+                tell_slept_unlocked(&w, when, &why);
+            }
+        }
         let Some((path, problem)) = newest() else { return };
         if seen.as_ref() == Some(&path) {
             return;
@@ -94,6 +102,37 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     });
     // The timer lives as long as the shell; leaking it is the idiom the other wire modules use.
     std::mem::forget(timer);
+}
+
+/// The record the sleep guard left, root's, when it could not lock this session before a sleep
+/// (`lock_shared::failure_path`). Read only if root owns the file and no one else can write it:
+/// a file this user could write would be no evidence.
+fn sleep_guard_record() -> Option<(u64, String)> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: getuid takes no arguments and touches no memory.
+    let path = yantrik_ui_kit::lock_shared::failure_path(unsafe { libc::getuid() });
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return None;
+    }
+    yantrik_ui_kit::lock_shared::parse_failure(&std::fs::read_to_string(&path).ok()?)
+}
+
+/// Say it, once, through the toast and the problem records this module already shows: the
+/// machine went to sleep unlocked, and why.
+fn tell_slept_unlocked(ui: &slint::Weak<App>, when: u64, why: &str) {
+    use chrono::TimeZone as _;
+    let hhmm = chrono::Local
+        .timestamp_opt(when as i64, 0)
+        .single()
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_default();
+    let message = yantrik_ui_kit::lock_shared::failure_message(&hhmm, why);
+    tracing::error!(%message, "The sleep guard could not lock this session");
+    let record = problems::problem("sleep-unlocked", "yantrik-sleep-guard", &message, None, None);
+    let _ = problems::write(&record);
+    super::toast::local(ui, "Yantrik", "This machine went to sleep unlocked", &message, 2);
+    refresh(ui);
 }
 
 /// Every record on disk, newest first — the order a person wants.

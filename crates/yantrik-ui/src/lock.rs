@@ -222,7 +222,9 @@ impl Tries {
         match (result, checked) {
             (Attempt::Open, Some(secret)) => Verdict::Open(secret),
             (Attempt::Wait(wait), _) => Verdict::Wait(wait),
-            (Attempt::Wrong(wait), _) | (Attempt::Open, None) => Verdict::Wrong(wait),
+            (Attempt::Wrong(wait), _) => Verdict::Wrong(wait),
+            // Cannot happen: `Open` means the check returned `Some`. Refused, with no wait.
+            (Attempt::Open, None) => Verdict::Wrong(Duration::ZERO),
         }
     }
 }
