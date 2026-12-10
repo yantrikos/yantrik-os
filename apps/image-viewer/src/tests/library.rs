@@ -1,0 +1,124 @@
+//! Library mode, headless: a folder of real pictures as the library's own, the wall as the
+//! window draws it, and the three actions.
+
+use serde_json::json;
+use slint::{ComponentHandle as _, Model as _};
+use yantrik_app::mind::fake::FakeMind;
+use yantrik_app::{Paths, Services};
+use yantrik_testing::TestApp;
+
+use super::fixture::{start_with, Folder};
+use crate::{ImageViewer, PhotoLibrary};
+
+/// The app started with no file, over `folder` as the pictures it reads.
+fn library_over(folder: &Folder) -> TestApp<ImageViewer> {
+    let paths = Paths::temporary("image-viewer");
+    std::fs::create_dir_all(paths.data_dir()).unwrap();
+    std::fs::write(paths.data_dir().join("test-pictures"), folder.0.display().to_string()).unwrap();
+    let app = TestApp::<ImageViewer>::start_at_with(paths, Vec::new(), std::sync::Arc::new(FakeMind::new()), Services::fakes());
+    // The index is read first, and the folders are listed when that has landed.
+    app.run_jobs();
+    app.run_jobs();
+    app
+}
+
+fn tiles(app: &TestApp<ImageViewer>) -> usize {
+    app.ui(|ui| ui.global::<PhotoLibrary>().get_rows().iter().map(|r| r.tiles.row_count()).sum())
+}
+
+#[test]
+fn started_with_no_file_it_is_the_wall_of_the_folder() {
+    let folder = Folder::new("wall");
+    let app = library_over(&folder);
+    assert!(app.ui(|ui| ui.get_library()), "no file: the wall");
+    assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_ready()));
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_count()), 3, "a.png, b.png and notes.png (named like a picture)");
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_status().to_string()), "3 pictures");
+    // The window is laid out for its width by the wall itself, and every picture is on a row.
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+    assert_eq!(tiles(&app), 3);
+    let d = app.describe();
+    assert_eq!(d["state"]["mode"], json!("library"));
+    assert_eq!(d["state"]["library_pictures"], json!(3));
+    assert!(d["summary"].as_str().unwrap().starts_with("Photos"));
+}
+
+#[test]
+fn started_with_a_file_it_is_the_viewer_as_before() {
+    let folder = Folder::new("viewer");
+    let (app, _) = start_with(FakeMind::new(), vec![folder.path("a.png").into()]);
+    app.run_jobs();
+    assert!(!app.ui(|ui| ui.get_library()));
+    assert_eq!(app.describe()["state"]["mode"], json!("viewer"));
+    assert_eq!(app.describe()["state"]["file"], json!("a.png"));
+}
+
+#[test]
+fn search_select_open_and_the_way_back() {
+    let folder = Folder::new("ask");
+    let app = library_over(&folder);
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+
+    let r = app.act("search", json!({ "text": "a.png" })).unwrap().settle().unwrap();
+    assert_eq!(r["answer"], json!("1 picture matches \u{201c}a.png\u{201d}"));
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_answer().to_string()), "1 picture matches \u{201c}a.png\u{201d}");
+    assert_eq!(tiles(&app), 1);
+    let why = app.ui(|ui| ui.global::<PhotoLibrary>().get_rows().row_data(0).unwrap().tiles.row_data(0).unwrap().why.to_string());
+    assert_eq!(why, "its name");
+
+    let r = app.act("select", json!({ "path": folder.text("a.png") })).unwrap().settle().unwrap();
+    assert_eq!(r["chosen"], json!("a.png"));
+    app.run_jobs();
+    assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_has_back()));
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_back().name.to_string()), "a.png");
+    assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_back().picture.size().width) > 0, "the preview has come");
+    assert_eq!(app.describe()["state"]["library_chosen"], json!("a.png"));
+    let e = app.act("select", json!({ "path": folder.text("readme.txt") })).unwrap_err();
+    assert!(e.contains("not in the library"), "{e}");
+
+    // The wall's own clear brings every picture back.
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_clear_ask());
+    assert_eq!(tiles(&app), 3);
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_answer().to_string()), "");
+
+    // A tile opened is the picture in the viewer, with its folder.
+    let id = app.ui(|ui| ui.global::<PhotoLibrary>().get_back().id.to_string());
+    app.ui(move |ui| ui.global::<PhotoLibrary>().invoke_open(id.into()));
+    app.run_jobs();
+    assert!(!app.ui(|ui| ui.get_library()));
+    assert_eq!(app.describe()["state"]["file"], json!("a.png"));
+    // And "Library" goes back.
+    app.ui(|ui| ui.invoke_viewer_library());
+    app.run_jobs();
+    assert!(app.ui(|ui| ui.get_library()));
+    let r = app.act("library", json!({})).unwrap().settle().unwrap();
+    assert_eq!(r["mode"], json!("library"));
+}
+
+#[test]
+fn thumbnails_are_asked_for_only_rows_the_list_reads_and_come_from_a_worker() {
+    let folder = Folder::new("thumbs");
+    let app = library_over(&folder);
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+    // Reading the rows (as the list does) asks for their thumbnails and returns at once, with the ground.
+    let first = app.ui(|ui| {
+        let row = ui.global::<PhotoLibrary>().get_rows().row_data(0).unwrap();
+        row.tiles.row_data(0).unwrap().thumb.size().width
+    });
+    assert_eq!(first, 0, "never decoded on the UI thread: the ground until the worker's picture arrives");
+    let asked = app.ui(|ui| crate::library::wall::with(ui, |w| w.asked_count()).unwrap());
+    assert!(asked >= 1);
+    // The worker answers through the event loop; the notes.png that is not a picture stays ground.
+    for _ in 0..150 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.tick();
+        let got = app.ui(|ui| {
+            let rows = ui.global::<PhotoLibrary>().get_rows();
+            rows.iter().flat_map(|r| r.tiles.iter().collect::<Vec<_>>()).filter(|t| t.thumb.size().width > 0).count()
+        });
+        if got == 2 {
+            return;
+        }
+    }
+    panic!("the thumbnails never arrived");
+}

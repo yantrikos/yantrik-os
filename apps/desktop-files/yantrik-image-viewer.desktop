@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Images
-Comment=Image viewer with zoom and rotate
+Name=Photos
+Comment=Your pictures, and a viewer with zoom and rotate
 Exec=/opt/yantrik/bin/yantrik-image-viewer
 # One mark for now: brand/yantrik-icon.svg, installed as hicolor `yantrik`.
 Icon=yantrik
@@ -11,4 +11,4 @@ Keywords=image;photo;picture;viewer;
 # `image` is the id the shell registers its window under; `images` is the older spelling.
 X-Yantrik-Surface=image-viewer
 X-Yantrik-Purpose=view pictures
-X-Yantrik-Aliases=images;image
+X-Yantrik-Aliases=images;image;photos

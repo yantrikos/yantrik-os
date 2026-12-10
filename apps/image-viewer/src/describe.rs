@@ -9,7 +9,38 @@ use crate::model::{Model, NO_PICTURE};
 /// How many of the folder's names `describe` lists.
 const FOLDER_NAMES: usize = 200;
 
+/// The name of the library's chosen picture, as the caller may be told it: an agent is told it
+/// only once the rule has said it may be shown that file.
+pub fn chosen_name(m: &Model) -> Option<String> {
+    let id = m.library.selected?;
+    let p = m.library.pic(id)?;
+    if agent_is_calling() && !matches!(&m.library.selected_ok, Some((i, Ok(()))) if *i == id) {
+        return None;
+    }
+    p.path.file_name().map(|n| n.to_string_lossy().to_string())
+}
+
 pub fn view(m: &Model) -> View {
+    let mut view = viewer_view(m);
+    // The library, beside what the viewer says: the keys the app has always answered are unchanged.
+    let l = &m.library;
+    view = view
+        .with("mode", if l.on { "library" } else { "viewer" })
+        .with("library_pictures", l.pics.len() as i64)
+        .with("library_answer", l.answer())
+        .with("library_chosen", chosen_name(m));
+    if l.on {
+        let status = l.status();
+        let said = if status.is_empty() { "Photos".to_string() } else { format!("Photos \u{2014} {status}") };
+        view.summary = match l.answer() {
+            a if a.is_empty() => said,
+            a => format!("{said}. {a}"),
+        };
+    }
+    view
+}
+
+fn viewer_view(m: &Model) -> View {
     // A picture the person opened where an agent may not look: neither it nor the names of the
     // pictures beside it are read back. Who is reading is the dispatch's to say (the caller and
     // the token it installed), and `describe` is read inside it.

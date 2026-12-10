@@ -11566,6 +11566,7 @@ dependencies = [
 name = "yantrik-image-viewer"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "serde_json",
  "slint",
  "tracing",
@@ -11575,6 +11576,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-image-core",
  "yantrik-ipc-contracts",
+ "yantrik-photos",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]

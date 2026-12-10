@@ -108,6 +108,44 @@ pub fn table(table: &mut Intents<ImageViewer>) {
         )
         .reply(|m: &Model| json!({ "info_panel": m.view.info_open })),
     );
+    // ── The library ──
+    table.add(
+        Intent::new(Action::new("library", "Show the library: every picture on the wall"), |_| Ok(Command::LibraryOn))
+            .reply(library_json),
+    );
+    table.add(
+        Intent::new(
+            Action::new("search", "Ask the library: a word in a picture's name or folder, or a day (\"december\", \"9 dec\", \"2026-12-09\")")
+                .arg(Param::text("text").describe("What to look for")),
+            |a| Ok(Command::Ask(a.raw()["text"].as_str().unwrap_or_default().to_string())),
+        )
+        .reply(library_json),
+    );
+    table.add(
+        Intent::new(
+            Action::new("select", "Choose a picture of the library, to see the back of it")
+                .arg(Param::text("path").describe("Path to a picture in the library")),
+            |a| {
+                let raw = a.raw()["path"].as_str().unwrap_or_default().trim();
+                if raw.is_empty() {
+                    return Err(Refused::new("empty_path", "`path` is empty"));
+                }
+                Ok(Command::SelectPath(yantrik_foundation::home::expand(raw)))
+            },
+        )
+        .reply(library_json),
+    );
+}
+
+/// What the library actions answer: the mode, how many pictures, the answer shown and the one chosen.
+fn library_json(m: &Model) -> serde_json::Value {
+    let l = &m.library;
+    json!({
+        "mode": if l.on { "library" } else { "viewer" },
+        "pictures": l.pics.len(),
+        "answer": l.answer(),
+        "chosen": crate::describe::chosen_name(m),
+    })
 }
 
 #[cfg(test)]
@@ -123,7 +161,7 @@ mod grade_tests {
         table(&mut t);
         let specs = t.specs();
         let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["open", "show", "next", "previous", "rotate", "flip", "fit", "toggle_info"]);
+        assert_eq!(names, ["open", "show", "next", "previous", "rotate", "flip", "fit", "toggle_info", "library", "search", "select"]);
         for spec in &specs {
             assert_eq!(spec.permission, "standard", "`image-viewer.{}`", spec.name);
         }

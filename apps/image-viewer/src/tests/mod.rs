@@ -3,6 +3,7 @@
 
 mod agents;
 mod fixture;
+mod library;
 mod opening;
 mod rest;
 mod screen;

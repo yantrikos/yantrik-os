@@ -7,6 +7,7 @@ use yantrik_app::mind::{AskError, Mind};
 use yantrik_app::rail::{Rail, RailCommand};
 use yantrik_image_core::{Gallery, ImageInfo};
 
+use crate::library::{Library, Places};
 use crate::orient::Orientation;
 use crate::open::Loaded;
 use crate::picture::{Picture, Pixels};
@@ -32,6 +33,18 @@ pub const PART_FIT: &str = "fit";
 pub const PART_AI: &str = "ai";
 /// The window brought forward.
 pub const PART_RAISE: &str = "raise";
+/// Which of the wall and the viewer the window shows.
+pub const PART_MODE: &str = "mode";
+/// The wall's count, status and what the library is doing.
+pub const PART_LIBRARY: &str = "library";
+/// The wall's rows, and what an answer says about them.
+pub const PART_ROWS: &str = "rows";
+/// The back of the chosen picture.
+pub const PART_BACK: &str = "back";
+/// Where the wall should scroll to.
+pub const PART_SCROLL: &str = "scroll";
+/// The month in view, on the river.
+pub const PART_HERE: &str = "here";
 
 /// Why a view control is off: nothing is on screen to zoom, turn, describe or read the facts of.
 /// The window's buttons say it on hover (`no-picture` in image_viewer.slint) and the control
@@ -156,6 +169,10 @@ pub struct Model {
     pub launched: bool,
     pub rail: Rail,
     pub mind: Arc<dyn Mind>,
+    /// The library: the wall of every picture (library.rs).
+    pub library: Library,
+    /// When the river's month in view was last set, so it is set at most ten times a second.
+    pub here_set: Option<std::time::Instant>,
 }
 
 impl Model {
@@ -173,7 +190,15 @@ impl Model {
             launched: false,
             rail: Rail::new(mind.clone()),
             mind,
+            library: Library::default(),
+            here_set: None,
         }
+    }
+
+    /// With the library's files and folders (the app's own, at its start).
+    pub fn with_library(mut self, places: Option<Places>) -> Model {
+        self.library.places = places;
+        self
     }
 }
 
@@ -260,4 +285,36 @@ pub enum Command {
     /// The `show` action: the window forward.
     Show,
     Rail(RailCommand),
+    // ── The library ──
+    /// The wall: the `library` action and the viewer's "Library" button.
+    LibraryOn,
+    /// The index as it was left, or the folders as just listed.
+    Listed {
+        run: u64,
+        /// `Ok((pictures, listing was cut at the cap, this is the folders' listing))`.
+        outcome: Result<(Vec<yantrik_photos::Picture>, bool), String>,
+        fresh: bool,
+    },
+    /// The wall's width or the density changed (the last value asked is the one laid out).
+    Layout { width: f32, density: i32 },
+    /// A tile was pressed, or `select`: the back of that picture.
+    Select(u64),
+    /// `select` by path.
+    SelectPath(PathBuf),
+    /// The chosen picture's preview and whether an agent may be shown it.
+    Previewed {
+        id: u64,
+        pixels: Option<Pixels>,
+        verdict: Result<(), String>,
+    },
+    /// A tile was opened: that picture in the viewer, with its folder as the gallery.
+    OpenTile(u64),
+    /// A question typed, or `search`.
+    Ask(String),
+    ClearAsk,
+    /// A month on the river was pressed ("2026-12").
+    Jump(String),
+    /// The wall scrolled to this many pixels from its top.
+    Scrolled(f32),
+    ShowInFolder(u64),
 }
