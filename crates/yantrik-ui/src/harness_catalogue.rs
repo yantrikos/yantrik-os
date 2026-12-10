@@ -823,7 +823,6 @@ impl ManifestTable {
     /// The manifests as they are on disk now: the stat sweep runs, and a changed manifest is read.
     /// For a caller that decides something once. Not for a timer, and not for the UI thread.
     pub fn fresh(&self, now: std::time::Instant) -> std::sync::Arc<HashMap<String, Manifest>> {
-        let _clear = ReloadGuard(&self.reloading);
         // Taken before the sweep: of two sweeps, the one that started later holds the newer disk.
         let ticket = self.tickets.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
         let stamp = stamp_of(&self.roots);
@@ -885,10 +884,18 @@ pub fn manifests() -> std::sync::Arc<HashMap<String, Manifest>> {
     let t = table();
     let now = std::time::Instant::now();
     match t.peek(now) {
-        (None, _) => t.fresh(now),
+        (None, claim) => {
+            // The first load of the run, here and now. If this call also claimed a reload, it is
+            // this call's to release.
+            let _clear = claim.then(|| ReloadGuard(&t.reloading));
+            t.fresh(now)
+        }
         (Some(kept), claim) => {
             if claim {
+                // The claimer releases the claim, however its reload ends; `fresh()` called by a
+                // decision or by `invalidate()` has claimed nothing and so releases nothing.
                 let spawned = std::thread::Builder::new().name("manifest-table".into()).spawn(move || {
+                    let _clear = ReloadGuard(&table().reloading);
                     table().fresh(std::time::Instant::now());
                 });
                 if spawned.is_err() {
@@ -1724,8 +1731,12 @@ setup:
     /// here, on a worker in `manifests()`) only when one is due.
     fn cached(table: &ManifestTable, now: std::time::Instant) -> std::sync::Arc<HashMap<String, Manifest>> {
         match table.peek(now) {
-            (None, _) => table.fresh(now),
+            (None, claim) => {
+                let _clear = claim.then(|| ReloadGuard(&table.reloading));
+                table.fresh(now)
+            }
             (Some(kept), true) => {
+                let _clear = ReloadGuard(&table.reloading);
                 table.fresh(now);
                 kept
             }
@@ -1777,6 +1788,21 @@ setup:
         // A sweep that finds nothing changed parses nothing.
         table.fresh(t0 + std::time::Duration::from_secs(2));
         assert_eq!(table.loads(), 2);
+    }
+
+    #[test]
+    fn a_manifest_rewritten_after_the_table_was_read_is_the_one_a_job_gets() {
+        let fixture = Fixture::new("table-job");
+        let dir = fixture.harness("pi", "id: pi\nunit: yantrik-pi.service\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(table.fresh(t0)["pi"].unit, "yantrik-pi.service");
+        // `yos` upgrades it a moment later (a new length, so the sweep sees it on any clock).
+        std::fs::write(dir.join(MANIFEST), "id: pi\nunit: yantrik-pi-next.service\n").unwrap();
+        let soon = t0 + std::time::Duration::from_secs(1);
+        assert_eq!(cached(&table, soon)["pi"].unit, "yantrik-pi.service", "the Settings list may be a window behind");
+        // The Install or Start button reads `manifests_fresh` = `fresh`: the job runs the new one.
+        assert_eq!(table.fresh(soon)["pi"].unit, "yantrik-pi-next.service");
     }
 
     #[test]

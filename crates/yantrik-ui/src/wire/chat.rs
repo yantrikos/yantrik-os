@@ -438,7 +438,7 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
     let streams = streaming::Streams::new();
     let timer = Timer::default();
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
-        crate::timer_census::tick("wire/chat:440");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let Some(ui) = ui_weak.upgrade() else { return };
         if let Some((text, typed)) = super::lens_queue::due(&ui) {
             dispatch(&ui_weak, &bridge, &text, &streams, true, typed);

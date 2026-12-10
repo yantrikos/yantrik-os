@@ -724,7 +724,7 @@ pub fn wire(ui: &crate::App, ctx: &crate::app_context::AppContext) {
             TimerMode::Repeated,
             std::time::Duration::from_secs(30),
             move || {
-                crate::timer_census::tick("wire/permission_dashboard:refresh");
+                crate::timer_census::tick(concat!(file!(), ":", line!()));
                 // Sync to UI on timer tick
                 if let Some(ui) = ui_weak.upgrade() {
                     if ui.get_current_screen() != 28 {
@@ -753,7 +753,7 @@ pub fn wire(ui: &crate::App, ctx: &crate::app_context::AppContext) {
             TimerMode::Repeated,
             std::time::Duration::from_millis(200),
             move || {
-                crate::timer_census::tick("wire/permission_dashboard:init");
+                crate::timer_census::tick(concat!(file!(), ":", line!()));
                 if let Some(ui) = ui_weak.upgrade() {
                     if ui.get_current_screen() != 28 {
                         was_visible.set(false);

@@ -319,7 +319,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let weak = ui.as_weak();
         let host = host.clone();
         timer.start(TimerMode::Repeated, REFRESH, move || {
-            crate::timer_census::tick("wire/harness:321");
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             let Some(ui) = weak.upgrade() else { return };
             restore_choice(&host);
             publish(&ui, &host);
@@ -394,7 +394,9 @@ pub fn catalogue_within(max_age: std::time::Duration) -> serde_json::Value {
 
 /// The manifest for an id, or a sentence saying there is none.
 fn manifest(id: &str) -> Result<Manifest, String> {
-    harness_catalogue::manifests()
+    // A decision that starts a job: the manifests as they are on disk now, so a harness upgraded or
+    // removed a moment ago by `yos`, a package or a hand edit is not run from its old manifest.
+    harness_catalogue::manifests_fresh()
         .get(id)
         .cloned()
         .ok_or_else(|| format!("nothing on this machine describes a harness called `{id}`"))
@@ -603,7 +605,9 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
     /// A pass has been started once: the first pass populates the page before anyone navigates to
     /// it, and "no rows yet" must not keep it the first pass for ever (an empty list is an answer).
     static STARTED: AtomicBool = AtomicBool::new(false);
-    static RUNNING: AtomicBool = AtomicBool::new(false);
+    /// One pass at a time. A press that arrives while one runs (the Install button's own publish)
+    /// makes it go round once more, so it is not dropped; a panic in a pass releases the claim.
+    static PASS: crate::one_pass::OnePass = crate::one_pass::OnePass::new();
 
     let busy = crate::harness_install::busy();
     let looking = ui.get_current_screen() == SETTINGS_SCREEN
@@ -612,17 +616,23 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
     if !looking && !busy && !first {
         return;
     }
-    // One pass at a time: a tick that finds the last still running skips.
-    if RUNNING.swap(true, Ordering::AcqRel) {
+    if !PASS.claim() {
         return;
     }
     STARTED.store(true, Ordering::Relaxed);
 
     // The rows are built on a worker: `machine()` runs `systemctl show` and reads `PATH`, and the
     // UI thread must not wait on a child process. Only what changed is put on screen.
-    let entries = entries.to_vec();
+    let first_entries = entries.to_vec();
     let weak = ui.as_weak();
     let spawned = std::thread::Builder::new().name("harness-rows".into()).spawn(move || {
+        let mut first_entries = Some(first_entries);
+        PASS.run(|| {
+        // The pass that goes round again for a press made mid-pass lists the minds as they are then.
+        let entries = first_entries.take().unwrap_or_else(|| match host() {
+            Some(host) => crate::capture::reader_minds::noted(host.list()),
+            None => Vec::new(),
+        });
         // A job's outcome stops being news once the harness it was for is answering questions. The
         // row is about the present, and "install finished" on a mind that is now attached is the
         // page still talking about five minutes ago.
@@ -648,7 +658,6 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
                 (row, details)
             })
             .collect();
-        RUNNING.store(false, Ordering::Release);
         let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             let rows: Vec<HarnessRowData> = rows
                 .into_iter()
@@ -684,9 +693,10 @@ fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
             // Drives the one animation on the page, and only while something is really running.
             ui.set_harness_busy(crate::harness_install::busy());
         });
+        });
     });
     if spawned.is_err() {
-        RUNNING.store(false, Ordering::Release);
+        PASS.release();
     }
 }
 

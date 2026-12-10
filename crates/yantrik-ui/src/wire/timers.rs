@@ -66,7 +66,7 @@ fn wire_think(ctx: &AppContext) {
     let snapshot = ctx.system_snapshot.clone();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
-        crate::timer_census::tick("wire/timers:67");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let interruptibility = scorer.borrow().interruptibility();
 
         // Gather focus data from system snapshot + foreground window
@@ -92,7 +92,7 @@ fn wire_frecency_persist(ctx: &AppContext) {
     let frecency = ctx.frecency.clone();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(30), move || {
-        crate::timer_census::tick("wire/timers:92");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         frecency.borrow_mut().persist();
     });
     std::mem::forget(timer);
@@ -104,7 +104,7 @@ fn wire_card_tick(ui: &App, ctx: &AppContext) {
     let ui_weak = ui.as_weak();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
-        crate::timer_census::tick("wire/timers:103");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let mut mgr = card_mgr.borrow_mut();
         if mgr.tick() {
             cards::sync_whisper_ui(&mgr, &ui_weak);
@@ -119,7 +119,7 @@ fn wire_hourly_snapshot(ctx: &AppContext) {
     let accumulator = ctx.accumulator.clone();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(3600), move || {
-        crate::timer_census::tick("wire/timers:117");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let digest = accumulator.borrow_mut().flush();
         if !digest.is_empty() {
             tracing::info!(len = digest.len(), "Storing hourly system snapshot");

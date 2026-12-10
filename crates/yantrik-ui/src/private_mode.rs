@@ -136,7 +136,7 @@ pub fn watch() {
     static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(2), || {
-        crate::timer_census::tick("private_mode:138");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let on = is_on();
         // While private, the door is kept closed: an old app restarted, or a socket bound by a
         // build that does not know Private mode, would otherwise be a way in. Never opened from

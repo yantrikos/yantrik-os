@@ -32,7 +32,6 @@ mod tests_gone;
 mod tests_small;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -302,7 +301,7 @@ fn files_rows() -> Vec<PickerFile> {
 
 /// The minds as the last pass of the one gatherer saw them, and when.
 static SEEN: Mutex<Option<(Instant, Vec<MindSeen>)>> = Mutex::new(None);
-static GATHERING: AtomicBool = AtomicBool::new(false);
+static GATHERING: crate::one_pass::OnePass = crate::one_pass::OnePass::new();
 /// What to draw again when a pass finds the minds changed: the window and the bridge `render` takes.
 static REDRAW: Mutex<Option<(slint::Weak<App>, Arc<CompanionBridge>)>> = Mutex::new(None);
 /// A snapshot younger than this is not gathered again for a draw, so a burst of draws is one pass.
@@ -333,22 +332,25 @@ fn minds_snapshot(max_age: Duration, first_inline: bool) -> Vec<MindSeen> {
         *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds.clone()));
         return minds;
     }
-    if age.map_or(true, |a| a >= max_age) && !GATHERING.swap(true, Ordering::AcqRel) {
+    // A periodic request: one that arrives while a pass runs does not ask for another.
+    if age.map_or(true, |a| a >= max_age) && GATHERING.claim_quietly() {
         let before = kept.clone();
         let spawned = std::thread::Builder::new().name("picker-minds".into()).spawn(move || {
-            let minds = minds_seen_within(UNITS_AT_REST);
-            let changed = minds != before;
-            *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds));
-            GATHERING.store(false, Ordering::Release);
-            if changed {
-                let hook = REDRAW.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Some((weak, bridge)) = hook {
-                    let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| render(&ui, &bridge));
+            // A pass that panics releases the claim, so the next pass still runs.
+            GATHERING.run(|| {
+                let minds = minds_seen_within(UNITS_AT_REST);
+                let changed = minds != before;
+                *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds));
+                if changed {
+                    let hook = REDRAW.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some((weak, bridge)) = hook {
+                        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| render(&ui, &bridge));
+                    }
                 }
-            }
+            });
         });
         if spawned.is_err() {
-            GATHERING.store(false, Ordering::Release);
+            GATHERING.release();
         }
     }
     kept
@@ -609,7 +611,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
-        crate::timer_census::tick("picker/mod:583");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(ui) = w.upgrade() {
             render(&ui, &b);
         }

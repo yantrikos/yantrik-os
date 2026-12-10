@@ -282,6 +282,7 @@ mod render_backend;
 mod recipes;
 mod running;
 mod streaming;
+mod one_pass;
 mod timer_census;
 mod surfaces;
 mod system_context;

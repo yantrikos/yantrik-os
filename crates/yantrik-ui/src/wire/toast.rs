@@ -160,7 +160,7 @@ fn ensure_sweeper(ui_weak: slint::Weak<App>) {
         let timer = Timer::default();
         let weak = ui_weak.clone();
         timer.start(TimerMode::Repeated, SWEEP, move || {
-            crate::timer_census::tick("wire/toast:162");
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             let Some(ui) = weak.upgrade() else { return };
             let now = Instant::now();
             let (changed, empty) = LIVE.with(|live| {

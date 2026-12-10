@@ -106,7 +106,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(500),
         move || {
-            crate::timer_census::tick("wire/voice_mode:ctx");
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             let mode = state_ctx.mode();
             // Only capture context when voice is active (not idle)
             if mode == VoiceMode::Idle {

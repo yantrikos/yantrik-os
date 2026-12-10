@@ -832,7 +832,7 @@ pub fn wire(ui: &App) {
     {
         let weak = ui.as_weak();
         timer.start(TimerMode::Repeated, TICK, move || {
-            crate::timer_census::tick("mind_panel:834");
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui);
             }
@@ -850,14 +850,17 @@ pub fn wire(ui: &App) {
 /// from what it said last (#1615). One pass at a time: a tick that finds the last one still
 /// running skips.
 fn refresh(ui: &App) {
-    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static PASS: crate::one_pass::OnePass = crate::one_pass::OnePass::new();
+    /// What the panel last said, kept on the worker: a pass that finds the same panel posts nothing,
+    /// so at rest nothing wakes the UI thread for this panel.
     static LAST: Mutex<Option<Panel>> = Mutex::new(None);
 
     let in_front = crate::mind_panel_room::app_window_in_front(crate::windows::shell_in_front());
     if ui.get_app_window_in_front() != in_front {
         ui.set_app_window_in_front(in_front);
     }
-    if RUNNING.swap(true, Ordering::AcqRel) {
+    // A tick that finds the last pass still running skips.
+    if !PASS.claim_quietly() {
         return;
     }
     let services: Vec<(String, String)> = {
@@ -878,31 +881,37 @@ fn refresh(ui: &App) {
     };
     let weak = ui.as_weak();
     let spawned = std::thread::Builder::new().name("mind-panel".into()).spawn(move || {
-        let now = agents::model::now();
-        let input = Inputs {
-            minds: minds_seen(),
-            status: Some(crate::picker::panel_status()),
-            working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
-            recipes: recipes(),
-            // Read past the rows shown: failures older than a day are dropped from what is read,
-            // and the panel should still fill its rows with what is current.
-            acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
-            ..from_ui
-        };
-        let panel = build(&input);
-        // The next tick may start as soon as this one is built: the closure below only publishes.
-        RUNNING.store(false, Ordering::Release);
-        // Compared and kept where it is published, so `LAST` is only ever a panel that was shown.
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            if last.as_ref() != Some(&panel) {
-                publish(&ui, &panel);
-                *last = Some(panel);
+        // A pass that panics releases the claim, so the panel does not stop for the rest of the run.
+        PASS.run(|| {
+            let now = agents::model::now();
+            let input = Inputs {
+                minds: minds_seen(),
+                status: Some(crate::picker::panel_status()),
+                working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
+                recipes: recipes(),
+                // Read past the rows shown: failures older than a day are dropped from what is read,
+                // and the panel should still fill its rows with what is current.
+                acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
+                ..from_ui.clone()
+            };
+            let panel = build(&input);
+            // Compared here, on the worker: the UI thread is woken only for a panel that differs.
+            {
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                if last.as_ref() == Some(&panel) {
+                    return;
+                }
+                *last = Some(panel.clone());
+            }
+            let sent = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| publish(&ui, &panel));
+            if sent.is_err() {
+                // Never shown: the next pass must post it again.
+                *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
         });
     });
     if spawned.is_err() {
-        RUNNING.store(false, Ordering::Release);
+        PASS.release();
     }
 }
 

@@ -46,7 +46,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let handle = timer_inner.clone();
                 let timer = Timer::default();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-                    crate::timer_census::tick("wire/navigate:48");
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
                     if let Ok(urges) = reply_rx.try_recv() {
                         if let Some(ui) = weak.upgrade() {
                             let now = std::time::SystemTime::now()
@@ -82,7 +82,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let handle = timer_inner.clone();
                 let timer = Timer::default();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-                    crate::timer_census::tick("wire/navigate:83");
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
                     if let Ok(bond) = reply_rx.try_recv() {
                         if let Some(ui) = weak.upgrade() {
                             ui.set_bond_data(bond.to_ui());
@@ -99,7 +99,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let handle = timer_inner.clone();
                 let timer = Timer::default();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-                    crate::timer_census::tick("wire/navigate:99");
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
                     if let Ok(evo) = reply_rx.try_recv() {
                         if let Some(ui) = weak.upgrade() {
                             ui.set_formality(evo.formality as f32);

@@ -48,7 +48,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(3), move || {
-        crate::timer_census::tick("wire/system_poll:50");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         // 0. Sync interruptibility with focus mode state
         if let Some(ui) = ui_weak.upgrade() {
             let target = if ui.get_focus_mode() { 0.1 } else { 1.0 };
@@ -350,7 +350,7 @@ fn wire_chart_history(ui: &App, ctx: &AppContext) {
 
     let chart_timer = Timer::default();
     chart_timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
-        crate::timer_census::tick("wire/system_poll:348");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let snap = snapshot.borrow();
         let cpu_normalized = (snap.cpu_usage_percent / 100.0).clamp(0.0, 1.0);
         let mem_normalized = (snap.memory_usage_percent() / 100.0).clamp(0.0, 1.0);

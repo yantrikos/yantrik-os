@@ -1607,7 +1607,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     let tick_ui = ui.as_weak();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, REFRESH, move || {
-        crate::timer_census::tick("control_approvals:1609");
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(ui) = tick_ui.upgrade() {
             sync_if_changed(&ui);
             // The countdown on the chip has to move every second while a bypass is running, and

@@ -461,7 +461,7 @@ fn wire_memory_search(ui: &App, ctx: &AppContext) {
         let handle = timer_inner.clone();
         let timer = Timer::default();
         timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-            crate::timer_census::tick("wire/callbacks:463");
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             // An end to every wait (VM 520, 4 October): an answer, or after a few seconds the
             // screen's "busy" state with Retry. It sat on "searching" over a blank page before.
             let results = match super::memory_wait::poll(started, std::time::Instant::now(), reply_rx.try_recv().ok()) {
@@ -527,7 +527,7 @@ fn wire_file_assistant(ui: &App, ctx: &AppContext) {
         let started = std::time::Instant::now();
         let timer = Timer::default();
         timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
-            crate::timer_census::tick("wire/callbacks:528");
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             let Some(ui) = weak.upgrade() else { *slot.borrow_mut() = None; return; };
             if ui.get_file_detail_data().name.as_str() != name {
                 ui.set_file_is_summarizing(false);

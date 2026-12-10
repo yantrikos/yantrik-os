@@ -131,7 +131,7 @@ fn wire_query(ui: &App, ctx: &AppContext) {
                 let t_poll = memory_timer_poll.clone();
 
                 timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
-                    crate::timer_census::tick("wire/lens:133");
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
                     let rx_ref = rx_poll.borrow();
                     if let Some(ref rx) = *rx_ref {
                         if let Ok(hits) = rx.try_recv() {

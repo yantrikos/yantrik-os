@@ -122,7 +122,7 @@ pub fn wire(ui: &App) {
     let weak = ui.as_weak();
     HEAL_TIMER.with(|timer| {
         timer.start(slint::TimerMode::Repeated, HEAL_EVERY, move || {
-            crate::timer_census::tick("wire/wifi_reconnect:124");
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             let Some(snapshot) = yantrik_os::network::latest() else { return };
             let left = LEFT_ON_PURPOSE.load(Ordering::Relaxed);
             let Some(attempt) = HEAL.with(|heal| heal.borrow_mut().observe(Instant::now(), &snapshot, left)) else {
