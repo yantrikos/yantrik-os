@@ -21,6 +21,17 @@
 # could not lock at all. A guard that fails does not stop a sleep: every failure here is logged
 # and the exit is 0 (the shell's watcher is the lock; this is the second guard).
 #
+# The display comes from the compositor itself: the labwc that is a direct child of the session
+# leader, and the wayland-N it listens on (its listening unix socket's inode, matched in
+# /proc/net/unix). Never "the only socket": Mind View's nested labwc keeps a second one in the
+# same directory. When the compositor or its socket cannot be found, an ERROR line goes to the
+# journal and the session is not locked here (the sleep still goes ahead).
+#
+# Not covered: a frozen cgroup. The shell and labwc share yantrik-session.service's cgroup, so
+# freezing it freezes the compositor too; nothing can draw, the client gets no answer, and the
+# machine sleeps showing its last frame with input dead. Covered: kill -STOP, a ptrace stop, every
+# thread of the shell blocked.
+#
 # What it cannot do: close the vault. Its key is in the frozen shell's memory; the shell zeroes
 # it when it runs again.
 #
@@ -28,6 +39,9 @@
 # it is started as that user, never as root. This script is root's, in /usr/lib/yantrik.
 
 set -u
+# Root runs this: nothing from a PATH the unit or a user could have shaped.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 LOCK_BIN="${YANTRIK_LOCK_BIN:-/opt/yantrik/bin/yantrik-lock}"
 TIMEOUT="${YANTRIK_GUARD_CLIENT_TIMEOUT:-4}"
@@ -44,38 +58,57 @@ session_wanted() {
 # A Wayland socket name that is safe to hand on: wayland-<digits>.
 display_ok() { case "$1" in wayland-[0-9] | wayland-[0-9][0-9]) true ;; *) false ;; esac }
 
-# Which display the session's compositor listens on. Args: the leader's WAYLAND_DISPLAY (may be
-# empty), then the socket names found in the runtime directory (one per argument).
-# The leader's own word wins if it names a socket that exists; otherwise the one socket there is;
-# with several and no word, none (a guess could lock the wrong seat and leave the right one open,
-# which is logged, not hidden).
-pick_display() {
-  local want="$1"; shift
-  local s
-  if [ -n "$want" ] && display_ok "$want"; then
-    for s in "$@"; do [ "$s" = "$want" ] && { echo "$want"; return 0; }; done
-  fi
-  local only=""
-  for s in "$@"; do
-    display_ok "$s" || continue
-    [ -z "$only" ] || return 1
-    only="$s"
-  done
-  [ -n "$only" ] && echo "$only"
-}
-
 # `loginctl show-session -p ...` output (Key=Value lines) → the value of one key.
 prop() { sed -n "s/^$1=//p" <<<"$2" | head -n1; }
 
-# The leader's WAYLAND_DISPLAY, from /proc/<pid>/environ (root can read it).
-leader_display() {
-  local pid="$1"
-  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
-  tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^WAYLAND_DISPLAY=//p' | head -n1
+# The session's compositor: the process named labwc that is a *direct child of the session
+# leader*, owned by the session's user. A nested labwc (Mind View) is a child of the shell, so it
+# is never this one. Args: Name PPid Uid leader-pid session-uid.
+is_compositor() { [ "$1" = labwc ] && [ "$2" = "$4" ] && [ "$3" = "$5" ]; }
+
+# The compositor's pid, from /proc, or nothing (and a reason on stderr) when there is not exactly
+# one. Args: leader-pid session-uid.
+compositor_pid() {
+  local leader="$1" uid="$2" st pid name ppid puid found=""
+  case "$leader" in '' | *[!0-9]*) echo "no usable session leader" >&2; return 1 ;; esac
+  for st in /proc/[0-9]*/status; do
+    pid="${st#/proc/}"; pid="${pid%/status}"
+    name=""; ppid=""; puid=""
+    while read -r key val _; do
+      case "$key" in Name:) name="$val" ;; PPid:) ppid="$val" ;; Uid:) puid="$val" ;; esac
+    done <"$st" 2>/dev/null
+    if is_compositor "$name" "$ppid" "$puid" "$leader" "$uid"; then
+      [ -z "$found" ] || { echo "more than one labwc is a child of the session leader" >&2; return 1; }
+      found="$pid"
+    fi
+  done
+  [ -n "$found" ] || { echo "no labwc is a child of the session leader $leader" >&2; return 1; }
+  echo "$found"
+}
+
+# The socket inodes a process holds, one per line.
+socket_inodes() {
+  local l
+  for l in /proc/"$1"/fd/*; do
+    l="$(readlink "$l" 2>/dev/null)" || continue
+    case "$l" in socket:\[*\]) l="${l#socket:[}"; echo "${l%]}" ;; esac
+  done
+}
+
+# Which wayland-N under DIR the compositor listens on: reads /proc/net/unix on stdin, takes the
+# listening sockets (flags 00010000) whose inode is in INODES (space-separated) and whose path is
+# exactly DIR/wayland-N. Exactly one, or nothing. A socket a user plants in DIR changes nothing:
+# only one the compositor itself holds counts. Args: DIR INODES.
+display_from_table() {
+  local dir="$1" inodes=" $2 " out
+  out="$(awk -v dir="$dir" -v inodes="$inodes" '
+    NF >= 8 && $4 == "00010000" && index(inodes, " " $7 " ") && substr($8, 1, length(dir) + 1) == dir "/" {
+      print substr($8, length(dir) + 2) }' | sort -u)"
+  [ -n "$out" ] && [ "$(wc -l <<<"$out")" = 1 ] && display_ok "$out" && echo "$out"
 }
 
 lock_session() {
-  local id="$1" info type class active remote uid name leader dir want socks display
+  local id="$1" info type class active remote uid name leader dir comp display
   info="$(loginctl show-session "$id" -p Type -p Class -p Active -p Remote -p User -p Name -p Leader 2>/dev/null)" \
     || { log "session $id: loginctl cannot describe it"; return 0; }
   type="$(prop Type "$info")"; class="$(prop Class "$info")"; active="$(prop Active "$info")"
@@ -85,12 +118,11 @@ lock_session() {
   case "$name" in '' | *[!A-Za-z0-9._-]*) log "session $id: unusable account name"; return 0 ;; esac
   dir="/run/user/$uid"
   [ -d "$dir" ] || { log "session $id: no $dir"; return 0; }
-  want="$(leader_display "$leader")"
-  # shellcheck disable=SC2207
-  socks=($(cd "$dir" 2>/dev/null && for f in wayland-*; do [ -S "$f" ] && echo "$f"; done))
-  display="$(pick_display "$want" "${socks[@]}")" \
-    || { log "session $id: cannot tell which of ${socks[*]:-no sockets} is its display; not locked here"; return 0; }
-  [ -n "$display" ] || { log "session $id: no Wayland socket in $dir"; return 0; }
+  comp="$(compositor_pid "$leader" "$uid" 2>&1)" \
+    || { log "ERROR session $id: not locked here: $comp"; return 0; }
+  # shellcheck disable=SC2046
+  display="$(display_from_table "$dir" "$(socket_inodes "$comp" | tr '\n' ' ')" </proc/net/unix)" \
+    || { log "ERROR session $id: not locked here: the compositor (pid $comp) listens on no single wayland-N in $dir"; return 0; }
   [ -x "$LOCK_BIN" ] || { log "session $id: no $LOCK_BIN"; return 0; }
   log "session $id ($name): taking the lock if the shell has not"
   # --collect: the unit goes when the client does. A unit of this name that still exists is a

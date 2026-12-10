@@ -130,9 +130,11 @@ impl Ledger {
     }
 }
 
-/// Whether `input` is the PIN `stored` holds (both trimmed, as the file is written by hand).
+/// Whether `input` is the PIN `stored` holds (both trimmed, as the file is written by hand). An
+/// empty stored PIN is no PIN: an empty or blank file must not be opened by typing a space.
 pub fn pin_matches(stored: &str, input: &str) -> bool {
-    stored.trim() == input.trim()
+    let stored = stored.trim();
+    !stored.is_empty() && stored == input.trim()
 }
 
 /// What `unix_chkpwd` is asked, and what goes down its stdin: the password check (`nonull`), and
@@ -214,37 +216,29 @@ impl GuardMark {
     }
 }
 
-/// What a shell that finds a standalone lock behind it does about a lock request.
+/// What a shell that finds the guard's note does about a sleep event (#1609).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CatchUp {
-    /// The guard did nothing: lock as asked.
+    /// No note: lock as asked.
     Normal,
-    /// The standalone client still holds the lock: close the vault, end the readers, replace the
-    /// client with the shell's own, and lock as asked.
+    /// There is a note: close the vault, end the readers and any standalone client, lock as asked.
     ReplaceClient,
-    /// The person already unlocked in the standalone client: close the vault, end the readers,
-    /// and do not lock a second time.
+    /// The event is stale (logind says no sleep is being prepared: it was queued while the shell
+    /// could not run) and the person already unlocked in the standalone client: close the vault,
+    /// end the readers, and do not lock a second time.
     VaultOnly,
 }
 
-/// `mark` is what the marker says (`None`: no marker, or one that does not parse; a marker the
-/// shell cannot read as its own is no reason to skip a lock).
-pub fn catch_up(mark: Option<GuardMark>) -> CatchUp {
-    match mark {
-        None => CatchUp::Normal,
-        Some(GuardMark::Held) => CatchUp::ReplaceClient,
-        Some(GuardMark::Unlocked) => CatchUp::VaultOnly,
+/// `mark` is what the note says (`None`: no note, or one that does not parse). `stale` is logind's
+/// answer, never the note's: `PreparingForSleep` false while a `PrepareForSleep(true)` is being
+/// handled. A note alone never skips a lock: a real sleep (`stale` false) locks whatever it says,
+/// so a note a same-user process wrote gains nothing.
+pub fn catch_up(mark: Option<GuardMark>, stale: bool) -> CatchUp {
+    match (mark, stale) {
+        (None, _) => CatchUp::Normal,
+        (Some(GuardMark::Unlocked), true) => CatchUp::VaultOnly,
+        (Some(_), _) => CatchUp::ReplaceClient,
     }
-}
-
-/// How long after the shell finds that the person already unlocked in the standalone client it
-/// treats lock requests as done. The `PrepareForSleep` events queued while it was frozen are
-/// handled within moments of it running again; a sleep a person starts after this lock is real.
-pub const SKIP_WINDOW: Duration = Duration::from_secs(5);
-
-/// Whether a lock request at `now` is still one of the stale ones: the window opened at `since`.
-pub fn skip_active(since: Option<Instant>, now: Instant) -> bool {
-    since.is_some_and(|t| now >= t && now - t < SKIP_WINDOW)
 }
 
 #[cfg(test)]
@@ -297,19 +291,12 @@ mod guard_tests {
     }
 
     #[test]
-    fn the_skip_window_covers_the_stale_events_and_not_a_later_sleep() {
-        let t = Instant::now();
-        assert!(!skip_active(None, t));
-        assert!(skip_active(Some(t), t));
-        assert!(skip_active(Some(t), t + Duration::from_secs(4)));
-        assert!(!skip_active(Some(t), t + SKIP_WINDOW), "a sleep five seconds on is a real one");
-    }
-
-    #[test]
     fn a_pin_is_compared_trimmed() {
         assert!(pin_matches("1234\n", " 1234"));
         assert!(!pin_matches("1234", "1235"));
         assert!(!pin_matches("", "1"));
+        assert!(!pin_matches("", " "), "an empty file is no PIN");
+        assert!(!pin_matches("  \n", ""), "nor a blank one, nor an empty entry");
     }
 
     #[test]
@@ -319,10 +306,19 @@ mod guard_tests {
         }
         assert_eq!(GuardMark::parse("held\n"), Some(GuardMark::Held));
         assert_eq!(GuardMark::parse("garbage"), None);
-        assert_eq!(catch_up(None), CatchUp::Normal);
-        assert_eq!(catch_up(GuardMark::parse("")), CatchUp::Normal);
-        assert_eq!(catch_up(Some(GuardMark::Held)), CatchUp::ReplaceClient);
-        assert_eq!(catch_up(Some(GuardMark::Unlocked)), CatchUp::VaultOnly);
+        for stale in [false, true] {
+            assert_eq!(catch_up(None, stale), CatchUp::Normal);
+            assert_eq!(catch_up(GuardMark::parse(""), stale), CatchUp::Normal);
+            assert_eq!(catch_up(Some(GuardMark::Held), stale), CatchUp::ReplaceClient);
+        }
+        assert_eq!(catch_up(Some(GuardMark::Unlocked), true), CatchUp::VaultOnly);
+    }
+
+    #[test]
+    fn a_note_never_skips_a_real_sleeps_lock() {
+        // Not stale: a real sleep. Whatever the note says (or a forger wrote), the shell locks.
+        assert_ne!(catch_up(Some(GuardMark::Unlocked), false), CatchUp::VaultOnly);
+        assert_ne!(catch_up(None, true), CatchUp::VaultOnly);
     }
 }
 

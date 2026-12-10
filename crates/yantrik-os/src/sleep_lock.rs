@@ -126,6 +126,31 @@ pub fn decide(state: State, event: Event) -> (State, Vec<Step>) {
     }
 }
 
+/// How a signal from logind is treated (#1609). A shell that could not run (stopped, held by a
+/// debugger) gets `PrepareForSleep(true)` and `(false)` only when it runs again, after the
+/// machine has slept and woken: logind's `PreparingForSleep` is then false. Such a pair is
+/// **stale**. A real sleep has it true, whatever any file says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Prepare,
+    StalePrepare,
+    Wake,
+    /// The `(false)` that belongs to a stale `(true)` whose lock was not needed.
+    StaleWake,
+}
+
+/// `going_down` is the signal's argument, `preparing` logind's property read just after it
+/// (`None`: unreadable, treated as a real sleep), `stale_wake_pending` whether a stale `(true)`
+/// was just answered with "no lock needed".
+pub fn route(going_down: bool, preparing: Option<bool>, stale_wake_pending: bool) -> Route {
+    match (going_down, preparing, stale_wake_pending) {
+        (true, Some(false), _) => Route::StalePrepare,
+        (true, _, _) => Route::Prepare,
+        (false, _, true) => Route::StaleWake,
+        (false, _, false) => Route::Wake,
+    }
+}
+
 /// Whether the inhibitor is held, since when, and the last error: `describe shell`'s
 /// `sleep_lock`.
 #[derive(Clone, Debug, Default)]
@@ -177,6 +202,10 @@ pub struct Hooks {
     pub request_lock: Box<dyn Fn() + Send>,
     pub start_lock_direct: Box<dyn Fn() + Send>,
     pub is_locked: Box<dyn Fn() -> bool + Send>,
+    /// A stale `PrepareForSleep(true)` arrived (see [`Route`]). True: the person is already back
+    /// in by another lock client, nothing is to be locked; the matching wake is ignored too.
+    /// False: lock as for any sleep.
+    pub stale_prepare: Box<dyn Fn() -> bool + Send>,
 }
 
 #[cfg(target_os = "linux")]
@@ -212,6 +241,22 @@ mod bus {
             .ok()?;
         let value: zbus::zvariant::OwnedValue = msg.body().deserialize().ok()?;
         u64::try_from(value).ok()
+    }
+
+    /// logind's `PreparingForSleep`: true from the announcement until the machine has woken.
+    pub fn preparing_for_sleep() -> Option<bool> {
+        let conn = crate::power_profile::system_bus().ok()?;
+        let msg = conn
+            .call_method(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1",
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &("org.freedesktop.login1.Manager", "PreparingForSleep"),
+            )
+            .ok()?;
+        let value: zbus::zvariant::OwnedValue = msg.body().deserialize().ok()?;
+        bool::try_from(value).ok()
     }
 
     fn wait(deadline: std::time::Instant, is_locked: &dyn Fn() -> bool) -> Event {
@@ -279,14 +324,30 @@ mod bus {
         let mut state = if take(&mut held) { State::Holding } else { State::Bare };
         // Read once here and again after each wake, never on the path from a signal to the lock.
         let mut budget = budget_from_limit(delay_limit_usec());
+        let mut stale_wake_pending = false;
         loop {
             let idle = if matches!(state, State::Asleep { .. }) { ASLEEP_REARM } else { RETRY_EVERY };
             let received = rx.recv_timeout(idle);
             // The clock starts when the signal arrives, before anything else is done.
             let started = std::time::Instant::now();
             let first = match received {
-                Ok(true) => Event::PrepareForSleep,
-                Ok(false) => Event::Woke { locked: (hooks.is_locked)() },
+                Ok(going_down) => {
+                    // Read only for a `true`: the answer to "is this sleep real" costs one call.
+                    let preparing = if going_down { preparing_for_sleep() } else { None };
+                    match route(going_down, preparing, stale_wake_pending) {
+                        Route::StalePrepare if (hooks.stale_prepare)() => {
+                            tracing::warn!("A sleep announcement from before this process could run: the session is already unlocked by another lock client, so nothing is locked");
+                            stale_wake_pending = true;
+                            continue;
+                        }
+                        Route::StaleWake => {
+                            stale_wake_pending = false;
+                            continue;
+                        }
+                        Route::Prepare | Route::StalePrepare => Event::PrepareForSleep,
+                        Route::Wake => Event::Woke { locked: (hooks.is_locked)() },
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) if matches!(state, State::Asleep { .. }) => {
                     Event::AsleepTimedOut { locked: (hooks.is_locked)() }
                 }
@@ -360,7 +421,7 @@ mod bus {
 }
 
 #[cfg(target_os = "linux")]
-pub use bus::{delay_limit_usec, supervise, take_inhibitor};
+pub use bus::{delay_limit_usec, preparing_for_sleep, supervise, take_inhibitor};
 
 #[cfg(test)]
 mod tests {
@@ -497,6 +558,16 @@ mod tests {
         assert!(guard.contains("c.close()"), "the guard closes the connection");
         assert!(!guard.contains(concat!(".graceful", "_shutdown()")), "it must not wait for the other references");
         assert!(guard.contains("note(false"), "the status stops saying the inhibitor is held");
+    }
+
+    #[test]
+    fn only_logind_saying_no_sleep_is_being_prepared_makes_an_announcement_stale() {
+        assert_eq!(route(true, Some(false), false), Route::StalePrepare);
+        assert_eq!(route(true, Some(true), false), Route::Prepare, "a real sleep");
+        assert_eq!(route(true, None, false), Route::Prepare, "unreadable: lock");
+        assert_eq!(route(false, None, false), Route::Wake);
+        assert_eq!(route(false, Some(false), true), Route::StaleWake, "the wake of a stale pair");
+        assert_eq!(route(false, None, false), Route::Wake, "any other wake still locks if need be");
     }
 
     #[test]

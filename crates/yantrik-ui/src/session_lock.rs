@@ -97,10 +97,7 @@ pub fn confirmed(compositor_locked: bool, no_session_lock: bool, screen_up: bool
 
 /// Whether the session is locked in a way a sleep may rely on.
 pub fn lock_confirmed() -> bool {
-    // Inside the window after a standalone unlock the person is back in on their own say: the
-    // queued sleep events find nothing to wait for.
-    guard_skip_active()
-        || confirmed(COMPOSITOR_LOCKED.load(Ordering::SeqCst), NO_SESSION_LOCK.load(Ordering::SeqCst), SCREEN_UP.load(Ordering::SeqCst))
+    confirmed(COMPOSITOR_LOCKED.load(Ordering::SeqCst), NO_SESSION_LOCK.load(Ordering::SeqCst), SCREEN_UP.load(Ordering::SeqCst))
 }
 
 /// Whether the shell's lock screen is up now, on a compositor with the session lock or without.
@@ -200,14 +197,6 @@ fn close_vault_and_readers() {
     crate::capture::recorder::stop_soon(crate::capture::recorder::Why::Locked);
 }
 
-/// When the shell found the person already unlocked in the standalone client (#1609): lock
-/// requests until then are the sleep events queued while the shell could not run.
-static GUARD_SKIP_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-
-fn guard_skip_active() -> bool {
-    yantrik_ui_kit::lock_shared::skip_active(*GUARD_SKIP_SINCE.lock().unwrap_or_else(|e| e.into_inner()), std::time::Instant::now())
-}
-
 fn guard_marker_path() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join(yantrik_ui_kit::lock_shared::GUARD_MARKER))
 }
@@ -231,37 +220,31 @@ fn standalone_clients() -> Vec<u32> {
 }
 
 /// The shell runs again after `yantrik-sleep-guard` locked the session for it (#1609). Called
-/// before the sleep watcher's lock requests. True: lock as asked. False: the person already unlocked in the
-/// standalone client; do not lock a second time.
+/// before the sleep watcher's lock requests, and (`stale`) when logind says the announcement is
+/// from before this process could run. True only for "the person already unlocked in the
+/// standalone client and the event is stale: do not lock a second time"; the note alone never
+/// skips a lock (see `lock_shared::catch_up`).
 ///
-/// Either way the vault's key is zeroed here (it sat in this process's memory the whole time the
-/// guard held the screen) and a recording ends. If the standalone client still holds the lock it
-/// is ended and the shell's own client takes the session, as `take_over_orphans` does at start.
-fn guard_catch_up() -> bool {
+/// With any note, the vault's key is zeroed here (it sat in this process's memory the whole time
+/// the guard held the screen) and a recording ends. If the standalone client still holds the lock
+/// it is ended and the shell's own client takes the session, as `take_over_orphans` does at start.
+fn guard_catch_up(stale: bool) -> bool {
     use yantrik_ui_kit::lock_shared::{catch_up, CatchUp, GuardMark};
-    if guard_skip_active() {
+    let Some(path) = guard_marker_path() else { return false };
+    let mark = std::fs::read_to_string(&path).ok().and_then(|t| GuardMark::parse(&t));
+    let step = catch_up(mark, stale);
+    if step == CatchUp::Normal {
         return false;
     }
-    let Some(path) = guard_marker_path() else { return true };
-    let mark = std::fs::read_to_string(&path).ok().and_then(|t| GuardMark::parse(&t));
-    let step = catch_up(mark);
-    if step == CatchUp::Normal {
-        return true;
-    }
     let _ = std::fs::remove_file(&path);
-    tracing::warn!(?step, "The sleep guard locked this session while the shell could not run");
+    tracing::warn!(?step, stale, "The sleep guard locked this session while the shell could not run");
     close_vault_and_readers();
     crate::capture::reader::forget();
-    match step {
-        CatchUp::VaultOnly => {
-            *GUARD_SKIP_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-            false
-        }
-        _ => {
-            end_processes(&standalone_clients());
-            true
-        }
+    if step == CatchUp::VaultOnly {
+        return true;
     }
+    end_processes(&standalone_clients());
+    false
 }
 
 /// Lock and wait until the compositor says `locked`, or `budget` runs out. Blocks: not for the UI
@@ -294,18 +277,17 @@ pub fn start_sleep_watch(ui: &App) {
     let spawned = std::thread::Builder::new().name("sleep-lock".into()).spawn(|| {
         note_secret(crate::lock::secret_for_this_account());
         yantrik_os::sleep_lock::supervise(yantrik_os::sleep_lock::Hooks {
-            // Only the sleep watcher looks for the guard's note (#1609): a lock the person asks
-            // for by hand is never skipped on the strength of one.
+            // Only the sleep watcher looks for the guard's note (#1609), and only to close the
+            // vault and replace the standalone client; a note never skips a lock.
             request_lock: Box::new(|| {
-                if guard_catch_up() {
-                    request_lock();
-                }
+                guard_catch_up(false);
+                request_lock();
             }),
             start_lock_direct: Box::new(|| {
-                if guard_catch_up() {
-                    lock_headless();
-                }
+                guard_catch_up(false);
+                lock_headless();
             }),
+            stale_prepare: Box::new(|| guard_catch_up(true)),
             is_locked: Box::new(lock_confirmed),
         });
     });
@@ -558,6 +540,17 @@ fn hold(
                     }
                 });
                 return;
+            }
+            Outcome::Unsupported if !LOCKED_ONCE.load(Ordering::SeqCst) && !standalone_clients().is_empty() => {
+                // The compositor refused because a standalone client (the sleep guard's, #1609)
+                // holds the lock: that is not "no session lock". Close what it left open, end it,
+                // and take the session from here. Never `NO_SESSION_LOCK`.
+                guard_catch_up(false);
+                close_vault_and_readers();
+                end_processes(&standalone_clients());
+                if !WANTED.load(Ordering::SeqCst) {
+                    return;
+                }
             }
             Outcome::Unsupported if LOCKED_ONCE.load(Ordering::SeqCst) => {
                 // This compositor does have the protocol; it refused because a lock was still

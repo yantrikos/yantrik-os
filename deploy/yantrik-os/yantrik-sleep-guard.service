@@ -4,6 +4,11 @@
 # systemd-suspend, -hibernate, -hybrid-sleep and -suspend-then-hibernate are each
 # `Requires=sleep.target After=sleep.target`, so ordering this Before=sleep.target holds every
 # one of them until it has finished. It is started by being wanted by sleep.target.
+#
+# If it times out, or cannot find the compositor, the machine sleeps anyway (a laptop must not
+# stay awake in a bag); an ERROR line is in the journal. It does not cover a frozen cgroup: the
+# shell and labwc share yantrik-session.service's cgroup, so the compositor is frozen with the
+# shell and nothing can draw.
 [Unit]
 Description=Lock the graphical session before the machine sleeps
 Documentation=https://github.com/yantrikos/yantrik-os/issues/1609

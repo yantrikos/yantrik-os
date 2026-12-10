@@ -88,6 +88,8 @@ fn quit(code: i32) -> ! {
     std::process::exit(code)
 }
 
+/// How long after `locked` the lock is announced even if a surface has no size yet.
+const LATE: Duration = Duration::from_millis(1500);
 /// Longer than any password a person types; stop taking keys rather than grow without bound.
 const MOST_CHARS: usize = 256;
 
@@ -242,6 +244,9 @@ struct App {
     entry: String,
     error: String,
     locked: bool,
+    /// `settle` has said the lock is up.
+    announced: bool,
+    locked_at: Option<std::time::Instant>,
     exit: Option<i32>,
     /// Standalone only: the secret check and its slow-down.
     checker: standalone::Checker,
@@ -319,6 +324,8 @@ fn main() {
         entry: String::new(),
         error: String::new(),
         locked: false,
+        announced: false,
+        locked_at: None,
         exit: None,
         checker: standalone::Checker::new(),
     };
@@ -352,6 +359,9 @@ fn main() {
         if event_loop.dispatch(Duration::from_millis(250), &mut app).is_err() {
             quit(EXIT_FAILED);
         }
+        if app.locked_at.is_some_and(|t| t.elapsed() > LATE) {
+            app.settle(true);
+        }
         if let Some(code) = app.exit {
             quit(code);
         }
@@ -361,6 +371,27 @@ fn main() {
 impl App {
     /// Say something to the shell. A shell that is gone cannot answer, and a lock that cannot ask
     /// never opens: nothing here treats silence as yes.
+    /// Say that the lock is up: to the shell as `locked`, or to the guard as `READY=1`. When every
+    /// lock surface has a size and has been drawn and committed by `draw`, after a roundtrip that
+    /// has the compositor holding the buffers; `force` (a surface that never got a size) says it
+    /// anyway after [`LATE`], so nothing waits for ever on a compositor that does not configure.
+    fn settle(&mut self, force: bool) {
+        if !self.locked || self.announced {
+            return;
+        }
+        let sized = !self.surfaces.is_empty() && self.surfaces.iter().all(|(_, (w, h))| *w > 0 && *h > 0);
+        if !sized && !force {
+            return;
+        }
+        let _ = self.conn.roundtrip();
+        self.announced = true;
+        if standalone() {
+            standalone::ready();
+        } else {
+            self.tell("locked");
+        }
+    }
+
     fn tell(&self, line: &str) -> bool {
         if standalone() {
             return true;
@@ -541,12 +572,16 @@ impl App {
 impl SessionLockHandler for App {
     fn locked(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _lock: SessionLock) {
         self.locked = true;
+        self.locked_at = Some(std::time::Instant::now());
         if standalone() {
             standalone::mark(yantrik_ui_kit::lock_shared::GuardMark::Held);
-            standalone::ready();
         }
-        self.tell("locked");
         self.draw();
+        // Said only once every lock surface is drawn and committed (or, failing that, after a
+        // moment): the compositor sends `locked` before it blanks anything (labwc 0.8.3 sends it from
+        // the new-lock handler and blanks after a timer), so a sleep that started on the word alone
+        // could hold the desktop's last frame.
+        self.settle(false);
         // Now, with the lock held and the charcoal on screen, the picture: pre-blurred by the
         // shell, checked and capped by `wallpaper::load`. One that will not load leaves the
         // charcoal, which is still a lock screen.
@@ -587,6 +622,7 @@ impl SessionLockHandler for App {
             }
         }
         self.draw();
+        self.settle(false);
     }
 }
 
