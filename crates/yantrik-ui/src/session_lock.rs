@@ -20,6 +20,8 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use slint::ComponentHandle;
+
 use crate::App;
 
 /// One lock client at a time, however many ways the desktop was asked to lock.
