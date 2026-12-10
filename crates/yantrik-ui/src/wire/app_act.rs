@@ -90,12 +90,16 @@ pub fn press_message(ui: &App, message: &BriefMessage, key: &str, say: Say) {
 /// How long a take-back waits for the app it started to answer on its socket.
 const TAKE_BACK_START: Duration = Duration::from_secs(10);
 
-/// What the take-back path asks of the desktop: whether an app's service answers, and how to start
-/// one. Real in production ([`Desk::real`]); a fake in the tests.
+/// What the take-back path asks of the desktop: whether an app's service answers, whether it has
+/// read what a press names, and how to start one. Real in [`press_blocking`]; fakes in the tests.
 pub(crate) struct Desk<'a> {
     pub is_up: &'a dyn Fn(&str) -> bool,
-    /// Start the app the dock way (`name` is the launcher's name for it).
-    pub launch: &'a dyn Fn(&str),
+    /// Whether the app at this surface is ready to be pressed (its first read has landed); asked
+    /// only once it is up.
+    pub ready: &'a dyn Fn(&str) -> bool,
+    /// Start the app the dock way (`name` is the launcher's name for it). False when nothing
+    /// could be asked to start it.
+    pub launch: &'a dyn Fn(&str) -> bool,
     pub wait: Duration,
     pub poll: Duration,
 }
@@ -112,10 +116,23 @@ pub fn attach(ui: &App) {
     }));
 }
 
-fn launch_on_ui_thread(name: &str) {
-    if let Some(launch) = LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        launch(name.to_string());
+fn launch_on_ui_thread(name: &str) -> bool {
+    match LAUNCHER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(launch) => {
+            launch(name.to_string());
+            true
+        }
+        None => false,
     }
+}
+
+/// Whether `surface` has read what a press names: asks `app.describe` for an app with a
+/// [`ready_key`], and counts any other app as ready.
+fn ready_now(surface: &str) -> bool {
+    let Some(key) = ready_key(surface) else { return true };
+    let address = format!("app-{surface}");
+    SyncRpcClient::clear_breaker(&yantrik_ipc_transport::RpcServer::default_address(&address));
+    SyncRpcClient::for_service(&address).call("app.describe", serde_json::json!({})).is_ok_and(|d| is_ready(&d, key))
 }
 
 /// "notes" -> "Notes".
@@ -129,20 +146,25 @@ fn did_not_open(app: &str) -> String {
     format!("{}{} did not open in time. Open it and press Take back again.", crate::receipts::NOT_PRESSED, titled(app))
 }
 
-/// Start `app` (through `desk.launch`, with `opens_as` as the launcher's name) unless its service
-/// is up, and wait for it, at most `desk.wait`. Whether it is up at the end. The app stays open.
-fn bring_up(desk: &Desk, address: &str, opens_as: &str) -> bool {
-    if (desk.is_up)(address) {
-        return true;
-    }
-    (desk.launch)(opens_as);
+/// Why [`bring_up`] did not get the app ready to be pressed.
+enum NotUp {
+    CannotStart,
+    TooSlow,
+}
+
+/// Start the app (through `desk.launch`, with `opens_as` as the launcher's name) unless its service
+/// is up, and wait until it is up and ready, all within `desk.wait`. The app stays open.
+fn bring_up(desk: &Desk, address: &str, surface: &str, opens_as: &str) -> Result<(), NotUp> {
     let deadline = Instant::now() + desk.wait;
+    if !(desk.is_up)(address) && !(desk.launch)(opens_as) {
+        return Err(NotUp::CannotStart);
+    }
     loop {
-        if (desk.is_up)(address) {
-            return true;
+        if (desk.is_up)(address) && (desk.ready)(surface) {
+            return Ok(());
         }
         if Instant::now() >= deadline {
-            return false;
+            return Err(NotUp::TooSlow);
         }
         std::thread::sleep(desk.poll);
     }
@@ -155,6 +177,7 @@ fn bring_up(desk: &Desk, address: &str, opens_as: &str) -> bool {
 pub fn press_blocking(press: &crate::receipts::TakeBack) -> Result<serde_json::Value, String> {
     let desk = Desk {
         is_up: &yantrik_app_runtime::service::is_up,
+        ready: &ready_now,
         launch: &launch_on_ui_thread,
         wait: TAKE_BACK_START,
         poll: Duration::from_millis(150),
@@ -180,8 +203,10 @@ fn press_with(
     let (surface, opens_as) = route.ok_or_else(|| not_pressed("this desktop does not open that app.".into()))?;
     let address = format!("app-{surface}");
     let opens_as = opens_as.ok_or_else(|| not_pressed(format!("{app} is closed and cannot be started.")))?;
-    if !bring_up(desk, &address, &opens_as) {
-        return Err(did_not_open(app));
+    match bring_up(desk, &address, &surface, &opens_as) {
+        Ok(()) => {}
+        Err(NotUp::CannotStart) => return Err(not_pressed(format!("{app} is closed and cannot be started."))),
+        Err(NotUp::TooSlow) => return Err(did_not_open(app)),
     }
     // Only the installed program of that app may answer: the press carries the app's own key, and a confirmation
     // from another program of this account would be taken for the app's (the same check `record_made` makes).
@@ -324,8 +349,12 @@ mod tests {
             polls.set(polls.get() + 1);
             up_after_polls.is_some_and(|n| polls.get() >= n)
         };
-        let launch = |name: &str| launched.borrow_mut().push(name.to_string());
-        let desk = Desk { is_up: &is_up, launch: &launch, wait, poll: Duration::from_millis(5) };
+        let launch = |name: &str| {
+            launched.borrow_mut().push(name.to_string());
+            true
+        };
+        let ready = |_: &str| true;
+        let desk = Desk { is_up: &is_up, ready: &ready, launch: &launch, wait, poll: Duration::from_millis(5) };
         run(&desk, &launched)
     }
 
@@ -370,8 +399,8 @@ mod tests {
     fn an_open_app_is_not_started_again_and_the_apps_own_refusal_comes_through() {
         let take = crate::receipts::TakeBack::for_test("notes", "trash_note", serde_json::json!({}));
         let launched = RefCell::new(0);
-        let (is_up, launch) = (|_: &str| true, |_: &str| *launched.borrow_mut() += 1);
-        let desk = Desk { is_up: &is_up, launch: &launch, wait: Duration::from_millis(10), poll: Duration::from_millis(5) };
+        let (is_up, ready, launch) = (|_: &str| true, |_: &str| true, |_: &str| { *launched.borrow_mut() += 1; true });
+        let desk = Desk { is_up: &is_up, ready: &ready, launch: &launch, wait: Duration::from_millis(10), poll: Duration::from_millis(5) };
         let call = |_: &str, _: &'static str, _: &str, _: &serde_json::Value| Err("not as it was made".to_string());
         assert_eq!(press_with(&take, notes_route(), &desk, &call).unwrap_err(), "not as it was made");
         assert_eq!(*launched.borrow(), 0);
@@ -387,5 +416,48 @@ mod tests {
         assert_eq!(code.matches("(desk.launch)(").count(), 1);
         let msg = code.split("pub fn press_message").nth(1).unwrap().split("\n}\n").next().unwrap();
         assert!(!msg.contains("launch") && msg.contains("send(ui, \"email\", PRESS,"), "press_message goes through send, unchanged");
+    }
+
+    fn never_pressed(_: &str, _: &'static str, _: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+        panic!("nothing is pressed")
+    }
+
+    #[test]
+    fn an_app_that_is_up_but_not_ready_is_waited_for_then_pressed_once() {
+        let take = crate::receipts::TakeBack::for_test("notes", "trash_note", serde_json::json!({}));
+        let (asked, pressed) = (Cell::new(0u32), Cell::new(0u32));
+        let ready = |_: &str| {
+            asked.set(asked.get() + 1);
+            asked.get() >= 4
+        };
+        let (is_up, launch) = (|_: &str| true, |_: &str| true);
+        let desk = Desk { is_up: &is_up, ready: &ready, launch: &launch, wait: Duration::from_secs(5), poll: Duration::from_millis(2) };
+        let call = |_: &str, _: &'static str, _: &str, _: &serde_json::Value| {
+            assert!(asked.get() >= 4, "pressed before it was ready");
+            pressed.set(pressed.get() + 1);
+            Ok(serde_json::json!({ "taken_back": true }))
+        };
+        assert!(press_with(&take, notes_route(), &desk, &call).is_ok());
+        assert_eq!(pressed.get(), 1);
+    }
+
+    #[test]
+    fn an_app_that_is_never_ready_did_not_open_in_time_and_is_not_pressed() {
+        let take = crate::receipts::TakeBack::for_test("notes", "trash_note", serde_json::json!({}));
+        let (is_up, ready, launch) = (|_: &str| true, |_: &str| false, |_: &str| true);
+        let desk = Desk { is_up: &is_up, ready: &ready, launch: &launch, wait: Duration::from_millis(40), poll: Duration::from_millis(5) };
+        let said = press_with(&take, notes_route(), &desk, &never_pressed).unwrap_err();
+        assert_eq!(said, "Nothing was pressed: Notes did not open in time. Open it and press Take back again.");
+    }
+
+    #[test]
+    fn with_no_launcher_the_answer_is_cannot_be_started_at_once() {
+        let take = crate::receipts::TakeBack::for_test("notes", "trash_note", serde_json::json!({}));
+        let (is_up, ready, launch) = (|_: &str| false, |_: &str| true, |_: &str| false);
+        let desk = Desk { is_up: &is_up, ready: &ready, launch: &launch, wait: Duration::from_secs(60), poll: Duration::from_millis(5) };
+        let began = Instant::now();
+        let said = press_with(&take, notes_route(), &desk, &never_pressed).unwrap_err();
+        assert_eq!(said, "Nothing was pressed: notes is closed and cannot be started.");
+        assert!(began.elapsed() < Duration::from_secs(5), "no waiting for something that was never asked");
     }
 }
