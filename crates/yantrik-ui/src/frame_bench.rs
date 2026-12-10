@@ -7,6 +7,10 @@
 //!
 //! `frame-bench: count=N median_ms=M p95_ms=P worst_ms=W`
 //!
+//! WHAT IT COVERS: the CPU side of a frame, Slint's BeforeRendering..AfterRendering. It leaves
+//! out the buffer swap and the GPU's own work, so on the GPU tier it reads lower than what a
+//! person sees, and Skia vs FemtoVG is not compared on the work the GPU does.
+//!
 //! LIMITATION: Slint's software renderer (`winit-software`) does not support rendering
 //! notifiers, so there this logs "unavailable" and prints no numbers. `skia-software` is not
 //! known to support them either. Those rows need `SLINT_DEBUG_PERFORMANCE=console` read by hand
