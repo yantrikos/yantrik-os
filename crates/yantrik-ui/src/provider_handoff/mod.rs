@@ -528,15 +528,23 @@ pub(crate) fn marker_path(home: &Path, harness: &str) -> PathBuf {
     home.join(".config/yantrik/handoff").join(format!("{harness}.json"))
 }
 
+/// The marker, read from the file now. What decides, writes or sends reads it this way.
 pub(crate) fn marker(home: &Path, harness: &str) -> Option<Marker> {
-    // Kept, and read again only when the file changes: this is drawn on every refresh of a row (#1615).
+    let text = std::fs::read_to_string(marker_path(home, harness)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The marker as last kept: read again only when the file's modification time or length changes
+/// (#1615). For drawing a row only. Nothing that decides, writes or sends may call it: a rewrite
+/// of the same length within one timestamp tick is not seen.
+pub(crate) fn marker_shown(home: &Path, harness: &str) -> Option<Marker> {
     let text = crate::file_cache::read(&marker_path(home, harness))?;
     serde_json::from_str(&text).ok()
 }
 
 /// The row's line: "Provider: NVIDIA NIM · nvidia/nemotron-…" once assigned, else its own.
 pub(crate) fn row_line(home: &Path, harness: &str) -> String {
-    match (adapter_for(harness), marker(home, harness)) {
+    match (adapter_for(harness), marker_shown(home, harness)) {
         // A mind on the gateway asks for "picked": whatever the person picks in the ask bar.
         (_, Some(m)) if m.provider_id == GATEWAY_ID && m.model.trim() == "picked" => {
             format!("Provider: {}, the model you pick in the ask bar", m.provider_name)

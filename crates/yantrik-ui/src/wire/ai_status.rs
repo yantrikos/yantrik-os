@@ -160,7 +160,7 @@ pub(crate) fn companion_has_provider() -> bool {
     has_provider(Provision {
         stopped: companion::is_stopped(),
         armed: companion::is_armed(),
-        gateway: companion::companion_on_gateway(&home),
+        gateway: companion::companion_on_gateway_shown(&home),
         saved_primary: ProviderStore::load().primary().is_some(),
         backend: CONFIG_LLM.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| c.backend),
         url: &url,

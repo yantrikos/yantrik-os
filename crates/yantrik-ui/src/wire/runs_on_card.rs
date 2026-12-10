@@ -34,7 +34,7 @@ pub(crate) fn current() -> Vec<RunsOn> {
 /// `None` for a mind with its own provider, or whose config was pointed elsewhere after the marker.
 fn gateway_fact(harness: &str, detail: Option<&str>) -> Option<GatewayFact> {
     let home = super::harness_provider::home_dir();
-    let marker = crate::provider_handoff::marker(&home, harness)?;
+    let marker = crate::provider_handoff::marker_shown(&home, harness)?;
     if marker.provider_id != crate::provider_handoff::GATEWAY_ID || !crate::provider_handoff::still_on_gateway(harness, detail) {
         return None;
     }

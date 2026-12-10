@@ -31,9 +31,23 @@ pub(crate) fn file(home: &Path) -> PathBuf {
 
 /// What the file says: (base_url, model, token). `None` when the companion keeps its own.
 pub(crate) fn read(home: &Path) -> Option<(String, String, String)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(file(home)).ok()?).ok()?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    Some((s("base_url")?, s("model")?, s("api_key")?))
+}
+
+/// [`read`] as last kept: read again only when the file's modification time or length changes
+/// (#1615). For drawing only. Nothing that decides, writes or sends (a reload carries the token)
+/// may call it: a rewrite of the same length within one timestamp tick is not seen.
+pub(crate) fn read_shown(home: &Path) -> Option<(String, String, String)> {
     let v: Value = serde_json::from_str(&crate::file_cache::read(&file(home))?).ok()?;
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     Some((s("base_url")?, s("model")?, s("api_key")?))
+}
+
+/// [`companion_on_gateway`] for drawing: from [`read_shown`].
+pub(crate) fn companion_on_gateway_shown(home: &Path) -> bool {
+    read_shown(home).is_some()
 }
 
 /// Whether the built-in companion is on Yantrik models (its file says so). When it is not, it

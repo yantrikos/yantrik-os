@@ -418,7 +418,7 @@ pub fn rows(machine: &Machine, minds: &[Entry]) -> Vec<Row> {
             provider_line: crate::provider_handoff::row_line(&machine.home, &entry.id),
             can_assign_provider: crate::provider_handoff::adapter_for(&entry.id).is_some(),
             can_use_saved: false,
-            can_revert_provider: crate::provider_handoff::marker(&machine.home, &entry.id).is_some(),
+            can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &entry.id).is_some(),
             unit: String::new(),
             docs: String::new(),
             default: entry.id == crate::wire::settings::DEFAULT_MIND,
@@ -464,7 +464,7 @@ pub fn rows(machine: &Machine, minds: &[Entry]) -> Vec<Row> {
             provider_line: crate::provider_handoff::row_line(&machine.home, &entry.id),
             can_assign_provider: crate::provider_handoff::adapter_for(&entry.id).is_some(),
             can_use_saved: false,
-            can_revert_provider: crate::provider_handoff::marker(&machine.home, &entry.id).is_some(),
+            can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &entry.id).is_some(),
             unit: String::new(),
             docs: String::new(),
             default: entry.id == crate::wire::settings::DEFAULT_MIND,
@@ -595,7 +595,7 @@ fn from_manifest(machine: &Machine, manifest: &Manifest, attached: Option<&Entry
             && crate::provider_handoff::adapter_for(&manifest.id).is_some()
             && !matches!(state, State::NotInstalled | State::Installing),
         can_use_saved: crate::provider_handoff::adapter_for(&manifest.id).is_some_and(|a| a.takes_saved_provider()),
-        can_revert_provider: crate::provider_handoff::marker(&machine.home, &manifest.id).is_some(),
+        can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &manifest.id).is_some(),
         configure: match &manifest.configure {
             Some(c) if !busy && !matches!(state, State::NotInstalled | State::Installing) => c.label.clone(),
             _ => String::new(),

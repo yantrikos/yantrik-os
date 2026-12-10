@@ -52,7 +52,7 @@ fn lane_place(accounts: &[Account], lane_id: &str) -> &'static str {
 /// sharing choice.
 pub fn companion_direct_account(accounts: &[Account]) -> Option<String> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("/root"));
-    if crate::provider_handoff::companion::companion_on_gateway(&home) {
+    if crate::provider_handoff::companion::companion_on_gateway_shown(&home) {
         return None;
     }
     let store = crate::wire::settings::ProviderStore::load();

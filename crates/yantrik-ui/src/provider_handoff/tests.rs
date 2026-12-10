@@ -598,3 +598,49 @@ fn revert_after_hermes_moved_skips_the_config_it_had_in_the_persons_home_but_not
     m.files.pop();
     assert_eq!(apply::files_to_restore(&m, adapter, &home.0, false).unwrap().len(), 1);
 }
+
+// ── What is drawn may be kept; what decides reads the file (#1615) ──
+
+fn marker_text(provider: &str) -> String {
+    format!(r#"{{"provider_id":"{provider}","provider_name":"N","model":"m","at":"t","files":[]}}"#)
+}
+
+#[test]
+fn a_marker_rewritten_with_the_same_length_and_time_is_seen_by_a_decision_and_not_by_a_draw() {
+    let home = Home::new("marker-same-length");
+    let path = marker_path(&home.0, "pi");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, marker_text("p-aaaa")).unwrap();
+    let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(marker_shown(&home.0, "pi").unwrap().provider_id, "p-aaaa");
+    std::fs::write(&path, marker_text("p-bbbb")).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(first).unwrap();
+    assert_eq!(marker(&home.0, "pi").unwrap().provider_id, "p-bbbb", "a decision reads the file");
+    assert_eq!(marker_shown(&home.0, "pi").unwrap().provider_id, "p-aaaa", "a draw may be a tick late");
+}
+
+#[test]
+fn nothing_that_decides_reads_through_the_kept_copy() {
+    let reload = {
+        let src = include_str!("companion.rs");
+        let from = src.find("pub(crate) fn reload_with").unwrap();
+        &src[from..]
+    };
+    let reload = &reload[..reload.find("\n}\n").unwrap()];
+    for (name, src) in [("apply.rs", include_str!("apply.rs")), ("pi_room.rs", include_str!("pi_room.rs")), ("reload_with", reload)] {
+        assert!(!src.contains("_shown") && !src.contains("file_cache::read"), "{name} decides or writes, so it reads the file");
+    }
+}
+
+#[test]
+fn a_write_by_the_shell_is_seen_by_the_next_draw_even_with_the_same_length() {
+    let home = Home::new("forget-after-write");
+    let path = marker_path(&home.0, "pi");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::private_file::write(&path, marker_text("p-aaaa").as_bytes(), Publish::Replace, || Ok(())).unwrap();
+    assert_eq!(marker_shown(&home.0, "pi").unwrap().provider_id, "p-aaaa");
+    let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+    crate::private_file::write(&path, marker_text("p-bbbb").as_bytes(), Publish::Replace, || Ok(())).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(first).unwrap();
+    assert_eq!(marker_shown(&home.0, "pi").unwrap().provider_id, "p-bbbb");
+}
