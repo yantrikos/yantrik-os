@@ -970,6 +970,10 @@ mod consent_buttons_are_pointer_only {
         let label = row.find("label: \"Take back\";").expect("the row's Take back button");
         let button = &row[label..row[label..].find("clicked =>").map(|n| label + n).expect("its click")];
         assert!(button.contains("pointer-only: true;"), "the receipt row's Take back must be pointer-only:\n{button}");
+        // The button is the row's only way to take something back: no accessibility action on the
+        // row itself, and one call (review of #1613, round 3).
+        assert!(!row.contains("accessible-action"), "the receipt row offers no accessibility action of its own");
+        assert_eq!(row.matches("root.take-back()").count(), 1, "the receipt row calls take-back from one place, its button");
         // ...and a pointer-only button's accessibility action does nothing.
         let kit = read("crates/yantrik-ui-kit/slint/y_button.slint");
         let action = kit.lines().find(|l| l.contains("accessible-action-default")).expect("the button's default action");
