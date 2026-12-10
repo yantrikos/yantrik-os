@@ -1,0 +1,5 @@
+[    0.000000] vm kernel: Linux version 6.1
+[    4.100000] vm yantrik-shell[812]: starting
+[    9.250000] vm labwc[700]: output ready
+[   11.730000] vm yantrik-shell[812]: first frame presented
+[   12.000000] vm yantrik-shell[812]: first frame again
