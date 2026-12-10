@@ -205,18 +205,22 @@ fn is_bridge(ui: &App) -> bool {
 }
 
 /// What the person is told after a Take back, as a toast's `(summary, body)`. The toast keeps
-/// ~96 characters, and the part that matters ("the copy in Google Calendar is still there") comes
-/// last, so a long answer is cut at its first sentence rather than at its end.
+/// ~96 characters, so a long answer keeps the sentence that matters and drops the other:
+/// - taken back: the LAST part ("the copy in Google Calendar is still there; remove it there");
+/// - not taken back: the FIRST sentence, which is the reason ("That note is not as it was made:
+///   it was changed since"). On the test VM a refusal showed only "Check whether it is still
+///   there; the receipt stays as it was", with the reason cut off (10 Dec).
 pub(crate) fn take_back_words(outcome: &Result<String, String>) -> (String, String) {
-    let (summary, text) = match outcome {
-        Ok(t) => ("Taken back", t.trim()),
-        Err(t) => ("Not taken back", t.trim()),
+    let (summary, text, taken) = match outcome {
+        Ok(t) => ("Taken back", t.trim(), true),
+        Err(t) => ("Not taken back", t.trim(), false),
     };
     let body = match text.split_once(". ") {
-        Some((_, rest)) if text.chars().count() > 96 => rest,
-        _ => text,
+        Some((_, rest)) if taken && text.chars().count() > 96 => rest.to_string(),
+        Some((reason, _)) if !taken && text.chars().count() > 96 => format!("{reason}."),
+        _ => text.to_string(),
     };
-    (summary.to_string(), body.to_string())
+    (summary.to_string(), body)
 }
 
 fn lines_model(lines: &[Line]) -> ModelRc<BridgeLine> {
@@ -446,6 +450,11 @@ mod tests {
         assert_eq!(take_back_words(&Ok("Removed here: A note.".into())).1, "Removed here: A note.");
         let (s, b) = take_back_words(&Err("That is being taken back now".into()));
         assert_eq!((s.as_str(), b.as_str()), ("Not taken back", "That is being taken back now"));
+        // A long refusal keeps its reason, the first sentence.
+        let refused = "That note is not as it was made: it was changed since, or this is not a take-back this app made, so it was left where it is. Check whether it is still there; the receipt stays as it was.";
+        let (s, b) = take_back_words(&Err(refused.into()));
+        assert_eq!(s, "Not taken back");
+        assert!(b.starts_with("That note is not as it was made") && b.ends_with("left where it is."), "{b}");
     }
 
     #[test]
