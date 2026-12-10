@@ -37,7 +37,7 @@ export component MotionGallery inherits Window {
     property <int> tier-index: 1;
     property <int> seg: 0;
     property <string> tab: "a";
-    property <int> row: 0;
+    property <int> picked: 0;
     property <bool> sw: false;
     property <bool> tile: false;
     property <int> level: 40;
@@ -99,10 +99,10 @@ export component MotionGallery inherits Window {
             VerticalLayout {
                 width: 260px;
                 spacing: Theme.sp-1;
-                YListItem { title: "List item A"; subtitle: "hover, then select"; selected: root.row == 0; clicked => { root.row = 0; } }
-                YListItem { title: "List item B"; subtitle: "hover, then select"; selected: root.row == 1; clicked => { root.row = 1; } }
-                YNavRow { label: "Nav row A"; active: root.row == 0; clicked => { root.row = 0; } }
-                YNavRow { label: "Nav row B"; active: root.row == 1; clicked => { root.row = 1; } }
+                YListItem { title: "List item A"; subtitle: "hover, then select"; selected: root.picked == 0; clicked => { root.picked = 0; } }
+                YListItem { title: "List item B"; subtitle: "hover, then select"; selected: root.picked == 1; clicked => { root.picked = 1; } }
+                YNavRow { label: "Nav row A"; active: root.picked == 0; clicked => { root.picked = 0; } }
+                YNavRow { label: "Nav row B"; active: root.picked == 1; clicked => { root.picked = 1; } }
             }
             VerticalLayout {
                 spacing: Theme.sp-2;

@@ -51,8 +51,7 @@ export component YTabs inherits Rectangle {
             property <bool> is-active: tab.id == root.active-id;
             property <bool> hovered: tab-ta.has-hover;
 
-            min-width: 56px;
-            width: tab-layout.preferred-width + Theme.sp-5;
+            width: max(56px, tab-layout.preferred-width + Theme.sp-5);
             height: 100%;
 
             function follow() {
@@ -99,8 +98,7 @@ export component YTabs inherits Rectangle {
                 }
 
                 if tab.badge-count > 0 : Rectangle {
-                    width: cnt.preferred-width + 10px;
-                    min-width: 18px;
+                    width: max(18px, cnt.preferred-width + 10px);
                     height: 18px;
                     y: (parent.height - 18px) / 2;
                     border-radius: Theme.r-xs;
