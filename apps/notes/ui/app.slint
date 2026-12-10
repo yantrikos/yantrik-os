@@ -171,7 +171,7 @@ export component NotesApp inherits AppWindow {
         // Rows dim one at a time while Y is held: a row stays lit when Y wrote it today.
         row-box:=Rectangle {border-radius:9px;clip:true;background:note.selected?Theme.hover-fill-strong:parent.has-hover?Theme.hover-fill:transparent;
          opacity:(Reveal.on && !note.y-today) ? InkTokens.dim : 1.0;
-         if note.selected && !note.by-y : Rectangle{x:0px;y:16px;width:3px;height:parent.height - 32px;background:Theme.amber;border-radius:2px;}
+         if note.selected && !note.by-y : Rectangle{x:0px;y:16px;width:3px;height:parent.height - 32px;background:Theme.accent;border-radius:2px;}
          VerticalLayout {padding:12px;spacing:5px;
           HorizontalLayout{spacing:5px;
            if note.pinned : Icon{commands:Icons.star;size:12px;tint:Theme.amber;y:(parent.height - self.height)/2;}
