@@ -52,6 +52,9 @@ impl Ticker {
         let weak = Rc::downgrade(&self.0);
         Timer::single_shot(Duration::ZERO, move || {
             if let Some(inner) = weak.upgrade() {
+                if inner.timer.running() {
+                    crate::timer_census::tick(inner.name);
+                }
                 if inner.timer.running() && !(inner.work)() {
                     inner.timer.stop();
                 }

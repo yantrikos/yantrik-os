@@ -3713,8 +3713,10 @@ export component App inherits Window {
     /// A `changed` handler rather than a line in each close path, because the Lens is closed from
     /// five places, one of which is Rust setting the property directly.
     changed lens-open => {
-        if (!root.lens-open) { global-keys.focus(); }
+        if (root.lens-open) { root.lens-opened(); } else { global-keys.focus(); }
     }
+    /// The Lens just opened: the Agents tick goes back to its quarter-second (#1615).
+    callback lens-opened();
 
     /// Same for the switcher: its own scope held the keys and goes away with it.
     changed alt-tab-open => {

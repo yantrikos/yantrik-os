@@ -129,12 +129,21 @@ pub(crate) fn minds_on_gateway() -> Vec<(String, String)> {
 /// `UNITS_AT_REST` old, so they never cost a `systemctl show` more often than the design says (#1615).
 /// A press that decides something asks `minds_seen_fresh`.
 fn minds_seen() -> Vec<MindSeen> {
-    minds_seen_within(UNITS_AT_REST)
+    minds_seen_within(units_age(false))
 }
 
 /// [`minds_seen`] with the two-second unit state Settings uses, for a press.
 fn minds_seen_fresh() -> Vec<MindSeen> {
-    minds_seen_within(crate::harness_catalogue::CACHE)
+    minds_seen_within(units_age(true))
+}
+
+/// How old a unit's state may be: Settings' two seconds for a press, the rest age otherwise.
+fn units_age(press: bool) -> Duration {
+    if press {
+        crate::harness_catalogue::CACHE
+    } else {
+        UNITS_AT_REST
+    }
 }
 
 /// [`minds_seen`] with unit state up to `units_age` old.
@@ -647,11 +656,10 @@ mod at_rest_tests {
     /// Unit state at rest is asked for at most once in 15 s (the design's rule, #1615), and a
     /// passing caller (`minds_seen`) takes that age, not Settings' two seconds.
     #[test]
-    fn a_passing_caller_takes_the_rest_age_for_units() {
+    fn a_passing_caller_takes_the_rest_age_for_units_and_a_press_takes_settings_two_seconds() {
         assert!(UNITS_AT_REST >= Duration::from_secs(15));
-        assert!(UNITS_AT_REST > crate::harness_catalogue::CACHE);
-        let src = include_str!("mod.rs");
-        let f = &src[src.find("fn minds_seen() ->").unwrap()..src.find("fn minds_seen_fresh()").unwrap()];
-        assert!(f.contains("UNITS_AT_REST") && !f.contains("harness_catalogue::CACHE)"));
+        assert_eq!(units_age(false), UNITS_AT_REST);
+        assert_eq!(units_age(true), crate::harness_catalogue::CACHE);
+        assert!(units_age(false) > units_age(true));
     }
 }

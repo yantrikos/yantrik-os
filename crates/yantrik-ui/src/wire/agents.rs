@@ -280,6 +280,11 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         }
     });
 
+    // The tick runs at a second at rest; what it draws appearing puts it back to a quarter-second
+    // (#1615): the workroom opening, the Lens opening, an answer starting (`streaming`).
+    crate::at_rest::on_screen(ui, SCREEN, speed_up);
+    ui.on_lens_opened(speed_up);
+
     let watch = RefCell::new(Watch::default());
     // The Lens's pumps for answers picked back up after a restart (#246), kept alive here.
     let resumed_streams = crate::streaming::Streams::new();
@@ -288,7 +293,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         let (weak, state) = (weak.clone(), state.clone());
         let beat = std::cell::Cell::new(0u32);
         let this_timer = Rc::downgrade(&timer);
-        let every = Cell::new(TICK);
+        TIMER.with(|t| *t.borrow_mut() = Some(this_timer.clone()));
+        EVERY.with(|e| e.set(TICK));
         timer.start(TimerMode::Repeated, TICK, move || {
             crate::timer_census::tick(concat!(file!(), ":", line!()));
             agents::store().save_if_due();
@@ -319,7 +325,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             }
             if plan.workroom {
                 refresh(&ui, &state, false);
-            } else if beat.replace(beat.get().wrapping_add(1)) % 4 == 3 || every.get() > TICK {
+            } else if beat.replace(beat.get().wrapping_add(1)) % 4 == 3 || EVERY.with(Cell::get) > TICK {
                 // The bar's Minds chip is on every screen and counts the same requests the
                 // workroom does, so they are read here when the workroom is not drawing them:
                 // once a second, not every tick, because a request is not urgent to the
@@ -332,8 +338,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             // Quarter-second only while something is on screen or at work; once a second at rest (#1615).
             let at_work = agents::store().read(|s| s.working() > 0);
             let next = tick_every(plan.workroom, ui.get_lens_open(), ui.get_is_generating(), at_work);
-            if next != every.get() {
-                every.set(next);
+            if next != EVERY.with(Cell::get) {
+                EVERY.with(|e| e.set(next));
                 if let Some(t) = this_timer.upgrade() {
                     t.set_interval(next);
                 }
@@ -352,6 +358,28 @@ fn tick_every(workroom: bool, lens_open: bool, answering: bool, agent_at_work: b
         TICK
     } else {
         Duration::from_secs(1)
+    }
+}
+
+thread_local! {
+    /// The Agents tick's timer and the interval it runs at, kept where the things that give it work can reach them.
+    static TIMER: RefCell<Option<std::rc::Weak<Timer>>> = const { RefCell::new(None) };
+    static EVERY: Cell<Duration> = const { Cell::new(TICK) };
+}
+
+/// The interval to set when something needs the tick now, given the one it runs at: `TICK` if it
+/// is slower, nothing if it is already there.
+fn wake_interval(current: Duration) -> Option<Duration> {
+    (current > TICK).then_some(TICK)
+}
+
+/// Something that the tick draws has just begun (the workroom or the Lens opened, an answer
+/// started): go back to the quarter-second now, not on the next one-second tick (#1615).
+pub(crate) fn speed_up() {
+    let Some(next) = wake_interval(EVERY.with(Cell::get)) else { return };
+    if let Some(t) = TIMER.with(|t| t.borrow().as_ref().and_then(std::rc::Weak::upgrade)) {
+        EVERY.with(|e| e.set(next));
+        t.set_interval(next);
     }
 }
 
@@ -3197,6 +3225,12 @@ mod lens_tick_tests {
 #[cfg(test)]
 mod at_rest_tests {
     use super::*;
+
+    #[test]
+    fn something_that_needs_the_tick_sets_the_quarter_second_only_when_it_is_slower() {
+        assert_eq!(wake_interval(Duration::from_secs(1)), Some(TICK));
+        assert_eq!(wake_interval(TICK), None);
+    }
 
     #[test]
     fn at_rest_the_agents_tick_is_once_a_second_and_busy_it_is_the_quarter_second() {
