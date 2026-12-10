@@ -242,7 +242,7 @@ pub(crate) fn send_from_ui(ui: &App, path: PathBuf, problem: Problem, note: Stri
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let outcome = send(&problem, &note);
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_problem_sending(false);
             match outcome {

@@ -742,12 +742,16 @@ pub fn read_manifests(roots: &[PathBuf]) -> HashMap<String, Manifest> {
 /// `git pull` or a package upgrade, which no code in the shell sees.
 pub const RELOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
-type Stamp = Vec<(PathBuf, Option<std::time::SystemTime>)>;
+/// A file or directory as the sweep saw it: its modification time and its length. The length too,
+/// because a manifest rewritten in the same timestamp tick (1 s on some mounts, 2 s on FAT, WSL
+/// drvfs) keeps its mtime and usually not its size.
+type Seen = Option<(std::time::SystemTime, u64)>;
+type Stamp = Vec<(PathBuf, Seen)>;
 
 /// The modification time of each root, each harness directory and each manifest: what changes
 /// when a manifest is added, removed or edited.
 fn stamp_of(roots: &[PathBuf]) -> Stamp {
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mtime = |p: &Path| std::fs::metadata(p).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
     let mut out = Stamp::new();
     for root in roots {
         out.push((root.clone(), mtime(root)));
@@ -769,6 +773,18 @@ struct TableState {
     /// `None` until the first load, and again after [`ManifestTable::invalidate`].
     stamp: Option<Stamp>,
     checked: Option<std::time::Instant>,
+    /// The ticket of the sweep whose table is stored: an older one never replaces a newer one.
+    ticket: u64,
+}
+
+/// Clears the "a reload is running" flag when the reload ends, however it ends: a parse that
+/// panics on a worker must not leave the table unable to reload for the rest of the run.
+struct ReloadGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for ReloadGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// The parsed manifests, kept, and read again only when one has changed.
@@ -787,11 +803,12 @@ pub struct ManifestTable {
     state: std::sync::Mutex<TableState>,
     reloading: std::sync::atomic::AtomicBool,
     loads: std::sync::atomic::AtomicUsize,
+    tickets: std::sync::atomic::AtomicU64,
 }
 
 impl ManifestTable {
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots, state: Default::default(), reloading: Default::default(), loads: Default::default() }
+        Self { roots, state: Default::default(), reloading: Default::default(), loads: Default::default(), tickets: Default::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, TableState> {
@@ -806,23 +823,27 @@ impl ManifestTable {
     /// The manifests as they are on disk now: the stat sweep runs, and a changed manifest is read.
     /// For a caller that decides something once. Not for a timer, and not for the UI thread.
     pub fn fresh(&self, now: std::time::Instant) -> std::sync::Arc<HashMap<String, Manifest>> {
+        let _clear = ReloadGuard(&self.reloading);
+        // Taken before the sweep: of two sweeps, the one that started later holds the newer disk.
+        let ticket = self.tickets.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
         let stamp = stamp_of(&self.roots);
         {
             let mut state = self.lock();
             if state.stamp.as_ref() == Some(&stamp) {
                 state.checked = Some(now);
-                self.reloading.store(false, std::sync::atomic::Ordering::Release);
                 return state.table.clone();
             }
         }
         let table = std::sync::Arc::new(read_manifests(&self.roots));
         self.loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut state = self.lock();
-        state.table = table.clone();
-        state.stamp = Some(stamp);
+        if ticket > state.ticket {
+            state.table = table;
+            state.stamp = Some(stamp);
+            state.ticket = ticket;
+        }
         state.checked = Some(now);
-        self.reloading.store(false, std::sync::atomic::Ordering::Release);
-        table
+        state.table.clone()
     }
 
     /// Mark the table out of date, so the next read of either kind loads again. Called when an
@@ -1006,11 +1027,19 @@ fn journal(unit: &str) -> String {
 /// reason to run `systemctl` twice in the same second, and nothing being described here changes
 /// faster than a person can see. Jobs are not cached — they are passed in on every call, because
 /// streamed output is the one thing on the row that has to be current.
-const CACHE: std::time::Duration = std::time::Duration::from_secs(2);
+pub const CACHE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Gather everything, now — or reuse what was gathered a moment ago. `jobs` comes from whatever
 /// this shell has running; see `crate::harness_install`.
 pub fn machine(jobs: HashMap<String, JobView>) -> Machine {
+    machine_within(jobs, CACHE)
+}
+
+/// [`machine`], reusing what was gathered up to `max_age` ago. The Settings page, which a person
+/// is looking at, takes the two seconds of [`CACHE`]; the gatherer that feeds the picker and the
+/// panel at rest takes longer, because a unit's state is the one thing here with no cheap change
+/// check: the question is a `systemctl show`, so at rest it is asked rarely.
+pub fn machine_within(jobs: HashMap<String, JobView>, max_age: std::time::Duration) -> Machine {
     static LAST: std::sync::Mutex<Option<(std::time::Instant, Machine)>> =
         std::sync::Mutex::new(None);
     // The lock is held to read or to store, never across `gather` (a `systemctl` and a directory
@@ -1018,7 +1047,7 @@ pub fn machine(jobs: HashMap<String, JobView>) -> Machine {
     {
         let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, cached)) = last.as_ref() {
-            if at.elapsed() < CACHE {
+            if at.elapsed() < max_age {
                 let mut machine = cached.clone();
                 machine.jobs = jobs;
                 return machine;
@@ -1775,6 +1804,50 @@ setup:
         assert!(table.peek(later).1, "the first to ask claims it");
         assert!(!table.peek(later).1, "the second takes the kept table and does not reload");
     }
+    #[test]
+    fn a_manifest_rewritten_in_the_same_timestamp_is_seen_by_its_length() {
+        let fixture = Fixture::new("table-len");
+        let dir = fixture.harness("hermes", "id: hermes\nrequest_tokens: 9\n");
+        let file = dir.join(MANIFEST);
+        let same = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        let stamp_it = |file: &Path| std::fs::File::options().write(true).open(file).unwrap().set_modified(same).unwrap();
+        stamp_it(&file);
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(table.fresh(t0)["hermes"].request_tokens, 9);
+        // Another length, the very same modification time (a coarse clock, a drvfs mount).
+        std::fs::write(&file, "id: hermes\nrequest_tokens: 12000\n").unwrap();
+        stamp_it(&file);
+        assert_eq!(table.fresh(t0)["hermes"].request_tokens, 12_000);
+        assert_eq!(table.loads(), 2);
+    }
+
+    #[test]
+    fn the_reload_flag_clears_when_a_reload_panics() {
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _clear = ReloadGuard(&flag);
+            panic!("a manifest parse that panicked");
+        }));
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire), "the table can reload again");
+    }
+
+    #[test]
+    fn an_older_sweep_never_replaces_a_newer_table() {
+        let fixture = Fixture::new("table-ticket");
+        fixture.harness("pi", "id: pi\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        // The slow reload took its ticket before the fast one, and stores after it.
+        let slow = table.tickets.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        fixture.harness("mind", "id: mind\n");
+        assert_eq!(table.fresh(t0).len(), 2, "the later sweep stores");
+        let state = table.lock();
+        assert!(slow < state.ticket, "the earlier ticket is older than the stored one");
+        drop(state);
+        assert_eq!(table.fresh(t0).len(), 2);
+    }
+
     #[test]
     fn a_manifest_added_after_the_first_load_is_found_after_the_window() {
         let fixture = Fixture::new("table-added");

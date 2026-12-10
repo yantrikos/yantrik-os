@@ -66,7 +66,7 @@ impl WifiClient for ShellClient {
 
     fn open_manager(&self) {
         let weak = self.weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_quick_settings_open(false);
                 ui.set_network_open(false);

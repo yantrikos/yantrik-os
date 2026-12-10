@@ -343,7 +343,7 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                     Err(e) => tracing::error!(error = %e, "Failed to copy to clipboard"),
                     Ok(()) => {
                         tracing::info!("Calculator result copied to clipboard");
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                             if let Some(ui) = ui_weak.upgrade() {
                                 ui.set_lens_open(false);
                             }

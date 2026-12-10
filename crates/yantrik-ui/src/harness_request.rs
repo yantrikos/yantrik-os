@@ -113,6 +113,20 @@ mod tests {
     }
 
     #[test]
+    fn asking_a_request_need_twice_reads_the_manifests_once() {
+        let root = std::env::temp_dir().join(format!("harness-request-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("hermes")).unwrap();
+        std::fs::write(root.join("hermes").join(crate::harness_catalogue::MANIFEST), "id: hermes\nrequest_tokens: 12000\n").unwrap();
+        let table = crate::harness_catalogue::ManifestTable::new(vec![root]);
+        let now = std::time::Instant::now();
+        assert_eq!(need_in(&table.fresh(now), "hermes"), 12_000);
+        // A person's action asks again (`request_need_fresh` is this): a stat sweep, no parse.
+        assert_eq!(need_in(&table.fresh(now), "hermes"), 12_000);
+        assert_eq!(table.loads(), 1, "the second ask read no manifest");
+    }
+
+    #[test]
     fn a_published_cap_below_the_need_rules_a_model_out() {
         let groq = room(Some(8_000), Some(131_072));
         assert!(too_small(12_000, &groq), "Groq free: 8,000 a request is below Hermes's 12,000");

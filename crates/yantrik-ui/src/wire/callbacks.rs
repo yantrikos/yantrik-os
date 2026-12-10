@@ -48,7 +48,7 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
         // Off the UI thread: the check runs `unix_chkpwd`.
         std::thread::spawn(move || {
             let verdict = lock::check_unlock(&given);
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 if let lock::Verdict::Open(checked) = verdict {
                     unlocked(&ui, &bridge, &given, checked);

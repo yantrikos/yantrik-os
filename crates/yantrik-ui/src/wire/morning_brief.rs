@@ -219,7 +219,7 @@ fn populate_brief_card(ui_weak: &slint::Weak<App>, snapshot: &MorningBriefSnapsh
         .collect();
 
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_morning_brief_greeting(SharedString::from(&greeting));
             ui.set_morning_brief_sections(ModelRc::new(VecModel::from(sections)));

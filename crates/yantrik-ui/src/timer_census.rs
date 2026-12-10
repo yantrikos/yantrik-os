@@ -6,6 +6,13 @@
 //! relaxed atomic load. With it set (to anything), each name's count is logged at `info`, once
 //! every [`EVERY`], as `timer census` with a per-second rate, busiest first — the line that names
 //! the 20 a second on the test VM.
+//!
+//! Also counted, by the same names-and-rates line: every `slint::invoke_from_event_loop` post
+//! ([`post`], the call site's `file:line`), which is how a worker wakes the UI thread without a
+//! timer. A channel polled with a timeout on the UI thread can only be inside a `Timer` callback
+//! (counted there) or a blocking `recv_timeout` on the UI thread itself; none of the `recv_timeout`
+//! calls was wrapped: they sit in bridge, capture, voice and worker modules and I did not trace each to
+//! its thread, so a UI-thread `recv_timeout` is the one wake-up this census cannot see.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -53,6 +60,24 @@ pub fn tick(name: &'static str) {
     if let Some(line) = report {
         tracing::info!(target: "timer_census", "timer census: {line}");
     }
+}
+
+/// `slint::invoke_from_event_loop`, counted: one post to the UI thread from any thread. A post
+/// wakes the UI thread as surely as a timer does, and a worker that posts several times a second
+/// at rest is a wake-up no `Timer` count would show. `name` is the call site (`file!():line!()`).
+pub fn post<F: FnOnce() + Send + 'static>(name: &'static str, f: F) -> Result<(), slint::EventLoopError> {
+    tick(name);
+    slint::invoke_from_event_loop(f)
+}
+
+/// `Weak::upgrade_in_event_loop`, counted the same way.
+pub fn upgrade<T: slint::ComponentHandle + 'static, F: FnOnce(T) + Send + 'static>(
+    weak: &slint::Weak<T>,
+    name: &'static str,
+    f: F,
+) -> Result<(), slint::EventLoopError> {
+    tick(name);
+    weak.upgrade_in_event_loop(f)
 }
 
 /// `name 10.0/s, other 4.0/s`, busiest first.

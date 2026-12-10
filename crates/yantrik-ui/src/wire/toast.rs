@@ -177,7 +177,7 @@ fn ensure_sweeper(ui_weak: slint::Weak<App>) {
                 // session. Dropped on a *later* turn of the event loop, never from inside the
                 // timer's own callback — and re-checked there, because a toast may have arrived
                 // in between.
-                let _ = slint::invoke_from_event_loop(|| {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), || {
                     let still_empty = LIVE.with(|live| live.borrow().is_empty());
                     if still_empty {
                         SWEEPER.with(|slot| slot.borrow_mut().take());

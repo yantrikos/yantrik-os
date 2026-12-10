@@ -1213,7 +1213,7 @@ fn worker_loop(
             // #30: say so on screen, not only in the log. This path has no companion to
             // push_state from, so it sets the status-bar notice itself.
             let weak = ui_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_companion_online(false);
                     ui.set_assistant_offline_notice(
@@ -1907,7 +1907,7 @@ fn worker_loop(
                     // notification, which is where news belongs when the conversation is
                     // somebody else's. See `wire::notifications::route_result`.
                     crate::wire::notifications::deliver_result(notif, move |_lens_was_closed| {
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                             if let Some(ui) = weak.upgrade() {
                                 let messages = ui.get_messages();
                                 let model = messages
@@ -2710,7 +2710,7 @@ fn worker_loop(
                         let route = crate::wire::notifications::deliver_proactive(
                             &msg.text,
                             move |_lens_was_closed| {
-                                let _ = slint::invoke_from_event_loop(move || {
+                                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                                     if let Some(ui) = weak.upgrade() {
                                         let messages = ui.get_messages();
                                         let model = messages
@@ -3063,7 +3063,7 @@ pub fn assistant_offline_notice(companion_online: bool) -> Option<&'static str> 
 fn push_state(companion: &CompanionService, ui_weak: &slint::Weak<App>, companion_online: bool) {
     let snapshot = build_snapshot(companion);
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_memory_count(snapshot.memory_count as i32);
             ui.set_has_urges(snapshot.has_pending_urges);
@@ -3103,7 +3103,7 @@ fn bond_snapshot(companion: &CompanionService) -> BondSnapshot {
 fn push_bond(companion: &CompanionService, ui_weak: &slint::Weak<App>) {
     let bond = bond_snapshot(companion);
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             // `to_ui` is the one place `loaded` becomes true: the store has been read, on the
             // thread that owns it. Until then the property is the Slint default, and the rail and
@@ -3135,7 +3135,7 @@ fn push_urges(companion: &CompanionService, ui_weak: &slint::Weak<App>) {
         .collect();
 
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_urges(ModelRc::new(VecModel::from(cards)));
         }

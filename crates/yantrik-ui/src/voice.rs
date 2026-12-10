@@ -395,7 +395,7 @@ fn voice_runtime_loop(
                                 // Show brief error toast via UI
                                 let weak = ui_weak.clone();
                                 let err_msg = format!("Voice unavailable: {e}");
-                                let _ = slint::invoke_from_event_loop(move || {
+                                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                                     if let Some(ui) = weak.upgrade() {
                                         ui.set_voice_active(false);
                                         ui.set_voice_response(err_msg.into());
@@ -773,7 +773,7 @@ fn set_voice_ui(
     let transcribed = transcribed.to_string();
     let response = response.to_string();
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_voice_active(state >= 0);
             ui.set_voice_state(state.max(0));
@@ -785,7 +785,7 @@ fn set_voice_ui(
 
 fn set_voice_ui_hidden(ui_weak: &slint::Weak<App>) {
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_voice_active(false);
             ui.set_voice_state(0);

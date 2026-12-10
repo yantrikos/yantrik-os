@@ -347,11 +347,16 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 /// while a person has the page open would answer "not installed" about a harness installed ten
 /// minutes ago.
 pub fn catalogue_for_describe() -> serde_json::Value {
+    catalogue_within(harness_catalogue::CACHE)
+}
+
+/// [`catalogue_for_describe`] from a `Machine` gathered up to `max_age` ago.
+pub fn catalogue_within(max_age: std::time::Duration) -> serde_json::Value {
     let entries = match host() {
         Some(host) => host.list(),
         None => Vec::new(),
     };
-    let machine = harness_catalogue::machine(crate::harness_install::views());
+    let machine = harness_catalogue::machine_within(crate::harness_install::views(), max_age);
     serde_json::Value::Array(
         harness_catalogue::rows(&machine, &entries)
             .iter()
@@ -594,69 +599,95 @@ fn publish(ui: &App, host: &Host) {
 /// handed a turn; this one is what a person opens *because* a mind is missing, and its whole
 /// point is the rows that are not attached.
 fn publish_catalogue(ui: &App, entries: &[yantrik_harness::Entry]) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    /// A pass has been started once: the first pass populates the page before anyone navigates to
+    /// it, and "no rows yet" must not keep it the first pass for ever (an empty list is an answer).
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+
     let busy = crate::harness_install::busy();
     let looking = ui.get_current_screen() == SETTINGS_SCREEN
         && ui.get_settings_category() == HARNESSES_SECTION;
-    // The first pass always runs, so the page is populated before anyone can navigate to it.
-    let first = ui.get_harness_rows().row_count() == 0;
+    let first = !STARTED.load(Ordering::Relaxed);
     if !looking && !busy && !first {
         return;
     }
-
-    // A job's outcome stops being news once the harness it was for is answering questions. The
-    // row is about the present, and "install finished" on a mind that is now attached is the
-    // page still talking about five minutes ago.
-    let attached: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
-    crate::harness_install::clear_settled(&attached);
-
-    let machine = harness_catalogue::machine(crate::harness_install::views());
-    let runs_on = super::runs_on_card::current();
-    let rows: Vec<HarnessRowData> = harness_catalogue::rows(&machine, entries)
-        .into_iter()
-        .map(|mut row| {
-            // What it runs on, from the one resolver, in the map's own words. A provider handed
-            // to it from Settings keeps saying so; otherwise its own report, or nothing when it
-            // is not attached and so has said nothing.
-            if !row.provider_line.starts_with("Provider: ") || row.provider_line == "Provider: its own settings" {
-                let line = super::runs_on_card::row_line(&runs_on, &row.id);
-                if !line.is_empty() {
-                    row.provider_line = line;
-                }
-            }
-            crate::harness_request::warned(row)
-        })
-        .map(|row| HarnessRowData {
-            details: harness_details(&row.id, &row.detail, &row.docs, &super::runs_on_card::row_details(&runs_on, &row.id)).into(),
-            id: row.id.into(),
-            name: row.name.into(),
-            detail: row.detail.into(),
-            state: row.state.label().into(),
-            need: row.need.into(),
-            log: row.log.into(),
-            builtin: row.builtin,
-            active: row.active,
-            attached: row.attached,
-            busy: row.busy,
-            tools: row.tools,
-            memory: row.memory,
-            can_install: row.can_install,
-            can_start: row.can_start,
-            configure_label: row.configure.into(),
-            provider_line: row.provider_line.into(),
-            can_assign_provider: row.can_assign_provider,
-            can_use_saved: row.can_use_saved,
-            can_revert_provider: row.can_revert_provider,
-            docs: row.docs.into(),
-            is_default: row.default,
-            install_label: row.install_label.into(),
-        })
-        .collect();
-
-    if let Some(model) = crate::models::changed(ui.get_harness_rows(), rows) {
-        ui.set_harness_rows(model);
+    // One pass at a time: a tick that finds the last still running skips.
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
     }
-    // Drives the one animation on the page, and only while something is really running.
-    ui.set_harness_busy(busy);
+    STARTED.store(true, Ordering::Relaxed);
+
+    // The rows are built on a worker: `machine()` runs `systemctl show` and reads `PATH`, and the
+    // UI thread must not wait on a child process. Only what changed is put on screen.
+    let entries = entries.to_vec();
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("harness-rows".into()).spawn(move || {
+        // A job's outcome stops being news once the harness it was for is answering questions. The
+        // row is about the present, and "install finished" on a mind that is now attached is the
+        // page still talking about five minutes ago.
+        let attached: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
+        crate::harness_install::clear_settled(&attached);
+
+        let machine = harness_catalogue::machine(crate::harness_install::views());
+        let runs_on = super::runs_on_card::current();
+        let rows: Vec<(harness_catalogue::Row, String)> = harness_catalogue::rows(&machine, &entries)
+            .into_iter()
+            .map(|mut row| {
+                // What it runs on, from the one resolver, in the map's own words. A provider handed
+                // to it from Settings keeps saying so; otherwise its own report, or nothing when it
+                // is not attached and so has said nothing.
+                if !row.provider_line.starts_with("Provider: ") || row.provider_line == "Provider: its own settings" {
+                    let line = super::runs_on_card::row_line(&runs_on, &row.id);
+                    if !line.is_empty() {
+                        row.provider_line = line;
+                    }
+                }
+                let row = crate::harness_request::warned(row);
+                let details = harness_details(&row.id, &row.detail, &row.docs, &super::runs_on_card::row_details(&runs_on, &row.id));
+                (row, details)
+            })
+            .collect();
+        RUNNING.store(false, Ordering::Release);
+        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
+            let rows: Vec<HarnessRowData> = rows
+                .into_iter()
+                .map(|(row, details)| HarnessRowData {
+                    details: details.into(),
+                    id: row.id.into(),
+                    name: row.name.into(),
+                    detail: row.detail.into(),
+                    state: row.state.label().into(),
+                    need: row.need.into(),
+                    log: row.log.into(),
+                    builtin: row.builtin,
+                    active: row.active,
+                    attached: row.attached,
+                    busy: row.busy,
+                    tools: row.tools,
+                    memory: row.memory,
+                    can_install: row.can_install,
+                    can_start: row.can_start,
+                    configure_label: row.configure.into(),
+                    provider_line: row.provider_line.into(),
+                    can_assign_provider: row.can_assign_provider,
+                    can_use_saved: row.can_use_saved,
+                    can_revert_provider: row.can_revert_provider,
+                    docs: row.docs.into(),
+                    is_default: row.default,
+                    install_label: row.install_label.into(),
+                })
+                .collect();
+            if let Some(model) = crate::models::changed(ui.get_harness_rows(), rows) {
+                ui.set_harness_rows(model);
+            }
+            // Drives the one animation on the page, and only while something is really running.
+            ui.set_harness_busy(crate::harness_install::busy());
+        });
+    });
+    if spawned.is_err() {
+        RUNNING.store(false, Ordering::Release);
+    }
 }
 
 /// How often a shell whose harness socket another process holds looks again (#367).

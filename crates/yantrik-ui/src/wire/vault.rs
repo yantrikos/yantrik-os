@@ -110,7 +110,7 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
                 Some(text) => vault_unlock::set_prompt_error(text),
             }
 
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     render(&ui);
                 }

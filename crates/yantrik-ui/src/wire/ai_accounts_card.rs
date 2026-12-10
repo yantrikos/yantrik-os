@@ -198,7 +198,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let weak = ui.as_weak();
     ai_accounts::on_change(move || {
         let weak = weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.global::<AiAccountsState>().set_refreshing(false);
                 // The catalogue is what `picked` resolves against: an account added, removed or
