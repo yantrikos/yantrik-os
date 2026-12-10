@@ -385,7 +385,32 @@ fn main() {
     let renderer = render_backend::select();
 
     // Create Slint UI
-    let ui = App::new().unwrap();
+    let ui = match App::new() {
+        Ok(ui) => ui,
+        Err(error) => {
+            // On the GPU tier a window system that cannot be created is the renderer failing: end with
+            // the code the supervisor answers by starting this on the CPU renderer (#1596).
+            render_backend::exit_if_gpu_renderer_failed("the window system could not be created", &error);
+            panic!("the window system could not be created: {error}");
+        }
+    };
+    // On the GPU tier the GL context must be a hardware one: a software context (llvmpipe) is the
+    // renderer failing silently, at several cores of CPU. Read once, when the context is set up.
+    if renderer == render_backend::Renderer::Gpu {
+        // Kept: only a notifier that was really installed can tell a GL failure from any other (the
+        // probe crate's `may_exit_renderer_failed`); a backend with none returns an error here.
+        let installed = ui.window().set_rendering_notifier(|state, api| {
+            if let (slint::RenderingState::RenderingSetup, slint::GraphicsAPI::NativeOpenGL { get_proc_address }) = (state, api) {
+                if render_backend::check_gl_context(get_proc_address) {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+        });
+        match installed {
+            Ok(()) => render_backend::note_notifier_installed(),
+            Err(error) => tracing::warn!(%error, "no rendering notifier on this backend; a GL failure cannot be told from another"),
+        }
+    }
 
     // Ambient decoration is drawn at the renderer's budget: 60fps on a GPU where frames are
     // nearly free, ~10fps on the software rasteriser where each one is main-thread time. The
@@ -504,13 +529,32 @@ fn main() {
     // A logout ends this loop by taking the compositor away, which winit returns as an error. That
     // is an ending, not a crash: the helper logs it and returns, so the shutdown below runs on
     // every ending. Unwrapped, every logout filed a crash record and orphaned agents' commands (#196).
+    // The window and its GL context are made here, so that a failure to make them is told from the
+    // loop's own endings: on the GPU tier it ends the shell with the renderer-failed code (#1596).
+    if let Err(error) = ui.show() {
+        render_backend::exit_if_gpu_renderer_failed("the window could not be shown", &error);
+        tracing::error!(%error, "the window could not be shown");
+    }
+    // The winit backend makes the window and its GL context from inside this loop, so a context that
+    // cannot be made ends the loop in a failure. `run_until_closed` says only closed or not, so how it
+    // ended is read from `last_ending`: on the GPU tier, a failure before the GL setup was ever seen is
+    // the renderer failing (#1596); a logout (`DisplayGone`) is not.
     yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
+    if yantrik_app_runtime::event_loop::last_ending() == Some(yantrik_app_runtime::event_loop::Ending::Failure) {
+        render_backend::note_loop_failure();
+    }
 
     // Clean shutdown
     tracing::info!("Yantrik OS shutting down");
     service_manager.stop_all();
     // Agents' commands belong to the shell and go with it: every process group, not one pid.
     control_agent_terminal::shutdown();
+    // The renderer failed on the GPU tier (a software GL context, or the loop failing before any GL
+    // context was set up): after the shutdown above, end with the code
+    // that makes the supervisor start the shell on the CPU renderer and record why (#1596).
+    if render_backend::renderer_failed() {
+        std::process::exit(yantrik_render_probe::RENDERER_FAILED_EXIT);
+    }
 }
 
 /// What the shell answers a request to close its window: no. Logged, so a close that was refused

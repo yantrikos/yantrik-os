@@ -30,7 +30,7 @@
 set -eu
 
 ALLOWED="XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS XKB_DEFAULT_MODEL
- WLR_RENDERER WLR_RENDERER_ALLOW_SOFTWARE LIBGL_ALWAYS_SOFTWARE SLINT_BACKEND
+ WLR_RENDERER WLR_RENDERER_ALLOW_SOFTWARE LIBGL_ALWAYS_SOFTWARE SLINT_BACKEND YANTRIK_RENDERER
  XDG_SESSION_TYPE QT_QPA_PLATFORM MOZ_ENABLE_WAYLAND"
 
 die() { printf 'yantrik-session-install: %s\n' "$*" >&2; exit 1; }
@@ -125,7 +125,10 @@ fi
 # Rewrites the labwc `environment` from session.env: one file, so the two cannot disagree.
 sync_labwc_env() {
   [ -d "$R/etc/yantrik/labwc" ] || return 0
-  put_stdin "$R/etc/yantrik/labwc/environment" 0644 < "$ENV_FILE"
+  # Not the renderer lines of an older session.env: labwc sets what this file holds over the
+  # environment, which would put a stale pixman over the renderer the session chose at this start
+  # (#1596). yantrik-session exports WLR_RENDERER and the rest itself.
+  { grep -vE '^(WLR_RENDERER|WLR_RENDERER_ALLOW_SOFTWARE|LIBGL_ALWAYS_SOFTWARE)=' "$ENV_FILE" || true; } | put_stdin "$R/etc/yantrik/labwc/environment" 0644
 }
 
 if [ -n "$LAYOUT" ]; then

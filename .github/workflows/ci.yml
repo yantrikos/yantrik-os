@@ -463,6 +463,14 @@ jobs:
       # signs the person in. Stubs first (keyscript, marker, the root helper's one-shot answer,
       # enrolment), then a real initramfs built with the hook, in graphical, text-fallback and
       # untouched shapes. The live system's shutdown leaves an internal installer partition alone.
+      # The renderer fallback checks (#1596) run against the real yantrik-render-probe: the session
+      # tail against a fake labwc (boot-unlock/selftest) and the shell supervisor (yantrik-shell
+      # selftest). Without the probe built those blocks skip, and a skip is a green job that checked
+      # nothing, so they build it here, and the selftests fail a skip when CI is set.
+      - name: Rust toolchain for the renderer probe
+        run: rustup toolchain install && rustc --version
+      - name: Build the renderer probe the session selftests run against
+        run: cargo build -p yantrik-render-probe --locked
       - name: The pre-boot unlock asks, falls back to text, and marks only a typed unlock
         run: sh deploy/yantrik-os/boot-unlock/selftest
       - name: The pre-boot unlock builds into a real initramfs with its theme and keymap

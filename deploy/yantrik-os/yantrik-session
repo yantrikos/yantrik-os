@@ -118,6 +118,46 @@ LOG="$LOG_DIR/yantrik-os.log"
 # -T: onto the name itself, never into a directory a link there points at.
 [ -f "$LOG" ] && mv -fT -- "$LOG" "$LOG.1" 2>/dev/null
 
+# ── Which renderer: from the machine, at every start (#1596) ──────────────────────────
+# The installer used to write WLR_RENDERER=pixman, WLR_RENDERER_ALLOW_SOFTWARE=1 and
+# LIBGL_ALWAYS_SOFTWARE=1 into session.env once, on every machine, so a machine with an Intel or
+# AMD chip drew everything on the CPU for life. yantrik-render-probe reads the kernel driver behind
+# the render node and says gpu or cpu (a render node alone is not evidence: a virtio display with
+# no 3D has one and no GPU behind it). An explicit YANTRIK_RENDERER=cpu|gpu in session.env wins; the
+# three renderer lines an older session.env still carries are not a choice and are overridden here.
+# The answer is exported as YANTRIK_RENDERER_TIER/_DRIVER/_REASON, which the shell reads back for
+# `describe shell` and which every app it starts inherits. A probe that is missing or fails gives
+# the CPU values: a machine that draws slowly beats one that does not draw.
+PROBE=/opt/yantrik/bin/yantrik-render-probe
+RENDER_RECORD="$LOG_DIR/renderer-fallback"
+# The compositor's own environment file is applied by labwc over everything exported here. One that
+# still sets WLR_RENDERER or LIBGL_ALWAYS_SOFTWARE (every machine installed before #1596, until
+# yantrik-session-install next rewrites it: yantrik-update's reconcile does, at each update) puts
+# labwc on pixman whatever the probe says, so the probe is told of it and reports the CPU tier
+# (`legacy-environment-file`) rather than a tier the compositor is not on.
+# The file labwc applies over this environment is /etc/yantrik/labwc/environment. Where that directory
+# does not exist (a machine the update has not reached) labwc reads the home's instead, and this script
+# does NOT read the home before the lock (#548, held by boot-unlock/selftest). Decided in the review of
+# #1604: that gap is accepted, because it is bounded. A stale home `environment` that sets only
+# WLR_RENDERER=pixman is reported `gpu` for one boot; if it also sets LIBGL_ALWAYS_SOFTWARE=1 the shell's
+# GL context is llvmpipe, which the shell catches (`is_software_gl`), and it falls back and records; with
+# WLR_RENDERER alone the shell may get real GL on a pixman compositor, which works or is caught the same
+# way. The cost is one restart and one wrong `describe shell` line, on a machine whose next update creates
+# /etc/yantrik/labwc and ends the gap.
+LABWC_ENV=/etc/yantrik/labwc/environment
+# The supervisor of the shell (yantrik-shell) reads these: where the record is, and the probe.
+export YANTRIK_RENDERER_RECORD="$RENDER_RECORD" YANTRIK_RENDER_PROBE="$PROBE"
+renderer_cpu() {
+  export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
+  export YANTRIK_RENDERER_TIER=cpu YANTRIK_RENDERER_DRIVER=none "YANTRIK_RENDERER_REASON=$1"
+}
+if [ -x "$PROBE" ] && renderer_lines="$("$PROBE" env --record "$RENDER_RECORD" --labwc-env "$LABWC_ENV" 2>>"$LOG")" && [ -n "$renderer_lines" ]; then
+  eval "$renderer_lines"
+else
+  renderer_cpu probe-unavailable
+fi
+echo "yantrik-session: renderer tier=$YANTRIK_RENDERER_TIER driver=$YANTRIK_RENDERER_DRIVER reason=$YANTRIK_RENDERER_REASON" >&2
+
 # The compositor's own directory is root's: rc.xml, menu.xml, autostart and the environment
 # come from /etc/yantrik/labwc, not from ~/.config/labwc, which anything running as the person
 # can rewrite (#548). A machine the update has not reached yet (no such directory) keeps the home's.
@@ -165,13 +205,16 @@ trap end_session TERM INT HUP
 # the two signals to their defaults.
 exec 3<&0
 # shellcheck disable=SC2086  # CONF is a flag and its value, or nothing; CAPS is a command and flags, or nothing
+start_compositor() {
 if [ "$stopping" != 1 ]; then
   $CAPS env --default-signal=INT,QUIT labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml' <&3 3<&- >&4 2>&1 4>&- &
   LABWC=$!
   # A TERM that came between the check and the start.
   [ "$stopping" = 1 ] && kill -TERM "$LABWC" 2>/dev/null || true
 fi
+}
 status=0
+wait_compositor() {
 if [ -n "$LABWC" ]; then
   # `wait` returns early (143) when a trapped signal arrives, and is a bare failing command under
   # set -e; take its status instead of dying on it, and wait again until the compositor is gone.
@@ -179,6 +222,42 @@ if [ -n "$LABWC" ]; then
     wait "$LABWC" || status=$?
     kill -0 "$LABWC" 2>/dev/null || break
   done
+fi
+}
+start_compositor
+started=$(date +%s)
+wait_compositor
+# A compositor on the GPU renderer that ends with a failure within 10 s (a clean end, status 0, is a
+# log-out) is started once more on pixman, at once, and nothing is written (#1596). The record, which
+# holds the machine on the CPU renderer until the OS version changes, is written only if that pixman
+# run is still up when the same 10 s have passed: a pixman run that also dies in the window shows the
+# cause was not the renderer (a broken rc.xml, a bad autostart), and then nothing is recorded and what
+# happens next is as it always was. Both decisions are yantrik-render-probe's (`after-exit`,
+# `record-decision`); YANTRIK_RENDERER_WINDOW_SECS shortens the window for the selftest only.
+PROBE="${PROBE:-/opt/yantrik/bin/yantrik-render-probe}"
+WATCH=""
+if [ "$stopping" != 1 ] && [ "${YANTRIK_RENDERER_TIER:-}" = gpu ] && [ -x "$PROBE" ]; then
+  ran=$(( $(date +%s) - started ))
+  if [ "$("$PROBE" after-exit gpu "$ran" 0 "$status" 2>/dev/null || true)" = retry-cpu ]; then
+    echo "yantrik-session: labwc on gles2 ended after ${ran}s (status $status); starting it again on pixman; the CPU renderer is recorded only if that run stays up" >&4
+    export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
+    export YANTRIK_RENDERER_TIER=cpu YANTRIK_RENDERER_REASON=fallback-after-gles2-failure
+    why="labwc-gles2-ended-after-${ran}s-status-$status"
+    status=0
+    start_compositor
+    if [ -n "$LABWC" ]; then
+      (
+        sleep "${YANTRIK_RENDERER_WINDOW_SECS:-$("$PROBE" window-secs 2>/dev/null || echo 10)}"
+        if kill -0 "$LABWC" 2>/dev/null; then survived=1; else survived=0; fi
+        if [ "$("$PROBE" record-decision 1 "$survived" 2>/dev/null || true)" = record ]; then
+          "$PROBE" record --record "${RENDER_RECORD:-$(dirname "$LOG")/renderer-fallback}" "$why" >&4 2>&1 || true
+        fi
+      ) &
+      WATCH=$!
+    fi
+    wait_compositor
+    [ -z "$WATCH" ] || kill "$WATCH" 2>/dev/null || true
+  fi
 fi
 # The unit is KillMode=mixed: after this script exits, systemd sends SIGKILL to what is left, with no
 # SIGTERM first. So on every way out (a stop, or the compositor ending by itself) the rest of the

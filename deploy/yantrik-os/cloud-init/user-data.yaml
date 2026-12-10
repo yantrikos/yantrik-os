@@ -406,7 +406,7 @@ runcmd:
   - [ systemctl, enable, --now, qemu-guest-agent ]
   - [ systemctl, enable, seatd ]
   - [ /usr/local/sbin/yantrik-firstboot ]
-  - [ /opt/yantrik/bin/yantrik-session-install, --user, yantrik, --set, WLR_RENDERER_ALLOW_SOFTWARE=1, --set, XDG_SESSION_TYPE=wayland ]
+  - [ /opt/yantrik/bin/yantrik-session-install, --user, yantrik, --set, XDG_SESSION_TYPE=wayland ]
   # Boot into the desktop rather than a text console. Setting the target is not enough:
   # getty@tty1 keeps its own claim on /dev/tty1, and the session unit takes that tty
   # (TTYVHangup), so the two fight and the session is killed with SIGHUP a second after every

@@ -1208,8 +1208,9 @@ pub(super) fn launch(
     match command
         // The shell is often started with SLINT_FULLSCREEN=1 (dev runs, kiosk sessions). A child
         // inherits the environment, and an app that inherits that variable opens fullscreen too.
-        // The renderer choice (SLINT_BACKEND, GALLIUM_DRIVER) is deliberately left inherited so
-        // apps draw with the same backend the shell settled on.
+        // The renderer choice (SLINT_BACKEND, GALLIUM_DRIVER, and the session's WLR_RENDERER,
+        // LIBGL_ALWAYS_SOFTWARE and YANTRIK_RENDERER_TIER/_DRIVER/_REASON from yantrik-render-probe,
+        // #1596) is deliberately left inherited so apps draw with the same answer the shell settled on.
         .env_remove("SLINT_FULLSCREEN")
         .stdin(std::process::Stdio::null())
         .spawn()

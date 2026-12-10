@@ -8,5 +8,8 @@ tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
 sysinfo = "0.33"
 crossbeam-channel = "0.5"
+serde_json = "1"
+yantrik-render-probe = { path = "../../crates/yantrik-render-probe" }
+yantrik-version = { path = "../../crates/yantrik-version" }
 [lib]
 path = "lib.rs"

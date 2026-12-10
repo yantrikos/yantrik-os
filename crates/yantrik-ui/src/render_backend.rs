@@ -50,14 +50,28 @@ struct Verdict {
 /// still needs a renderer decision, so a launch script or a
 /// developer debugging a rendering problem can still force either renderer.
 pub fn select() -> Renderer {
+    let r = select_inner();
+    RENDERER_GPU.store(r == Renderer::Gpu, std::sync::atomic::Ordering::SeqCst);
+    r
+}
+
+fn select_inner() -> Renderer {
     if let Ok(existing) = std::env::var("SLINT_BACKEND") {
         if has_explicit_renderer(&existing) {
             tracing::info!(backend = %existing, "Renderer set explicitly; leaving it alone");
-            return Renderer::from_backend(&existing);
+            let r = Renderer::from_backend(&existing);
+            let _ = REPORT.set(report_of(r, None, "explicit-slint-backend"));
+            return r;
         }
     }
 
     let v = decide();
+    let decision = session_decision();
+    let _ = REPORT.set(report_of(
+        Renderer::from_backend(v.backend),
+        decision.as_ref().and_then(|d| d.driver.as_deref()),
+        decision.as_ref().map(|d| d.reason.as_str()).filter(|r| !r.is_empty()).unwrap_or(v.reason),
+    ));
 
     if let Some(driver) = v.gallium {
         // Only fill this in if the operator has not expressed an opinion.
@@ -68,8 +82,136 @@ pub fn select() -> Renderer {
     }
 
     std::env::set_var("SLINT_BACKEND", v.backend);
-    tracing::info!(backend = v.backend, reason = v.reason, "Renderer selected");
+    tracing::info!(
+        backend = v.backend,
+        reason = v.reason,
+        session_tier = ?decision.as_ref().map(|d| d.tier.as_str()),
+        driver = ?decision.as_ref().and_then(|d| d.driver.clone()),
+        session_reason = ?decision.as_ref().map(|d| d.reason.clone()),
+        "Renderer selected"
+    );
     Renderer::from_backend(v.backend)
+}
+
+/// Whether the shell is on the GPU tier by the session's answer. Off the GPU tier (CPU, or no session
+/// answer: a dev run) a renderer failure is an ordinary failure and the supervisor does nothing special.
+fn on_gpu_tier() -> bool {
+    session_decision().is_some_and(|d| d.tier == yantrik_render_probe::Tier::Gpu)
+}
+
+/// The renderer `select` chose is the GPU one. An explicit software `SLINT_BACKEND` on a `gpu`
+/// session makes this false, and then nothing here can end the shell with the renderer-failed code.
+static RENDERER_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The rendering notifier was installed: `set_rendering_notifier` returned `Ok`.
+static NOTIFIER_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set once the rendering notifier has reached its setup state: the GL context exists.
+static GL_SET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when the renderer failed on the GPU tier and the shell must end with the renderer-failed code.
+static RENDERER_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `main` installed the rendering notifier and it returned `Ok` (a backend with none returns an error,
+/// which `main` does not report here).
+pub fn note_notifier_installed() {
+    NOTIFIER_INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// What the shell knows of the attempt it made, for `yantrik_render_probe::may_exit_renderer_failed`.
+fn attempt() -> yantrik_render_probe::Attempt {
+    use std::sync::atomic::Ordering::SeqCst;
+    yantrik_render_probe::Attempt {
+        session_gpu: on_gpu_tier(),
+        renderer_gpu: RENDERER_GPU.load(SeqCst),
+        notifier_installed: NOTIFIER_INSTALLED.load(SeqCst),
+        gl_set_up: GL_SET_UP.load(SeqCst),
+    }
+}
+
+/// The shell could not create its window system or window: on the GPU tier with the GPU renderer
+/// chosen, end with the one exit code that says "a GPU attempt was really made and failed"
+/// (`yantrik_render_probe::RENDERER_FAILED_EXIT`), which the supervisor (`yantrik-shell`) answers by
+/// retrying on the CPU and recording only if that holds. Anywhere else this returns and the caller
+/// fails as it did before. Nothing else in the shell uses this code.
+pub fn exit_if_gpu_renderer_failed(what: &str, error: &dyn std::fmt::Display) {
+    if yantrik_render_probe::may_exit_renderer_failed(yantrik_render_probe::Stage::WindowSystem, attempt()) {
+        tracing::error!(%error, "{what}; the GPU attempt failed, ending so the session retries on the CPU");
+        std::process::exit(yantrik_render_probe::RENDERER_FAILED_EXIT);
+    }
+}
+
+/// True once the shell found its renderer failed on the GPU tier (a software GL context, or an event
+/// loop that failed before any GL context existed). `main` ends with the renderer-failed exit code
+/// after its normal shutdown.
+pub fn renderer_failed() -> bool {
+    RENDERER_FAILED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The event loop ended in a failure (`Ending::Failure`). Slint's winit backend creates the window and
+/// its GL context from inside the loop, so that is where a context that cannot be made is reported
+/// (`show()` before the loop only registers the window). A renderer failure only if the GPU renderer
+/// was chosen, the notifier was installed and it never saw the GL setup; anything else is a later
+/// crash, or a failure of something else, and ends as before (the probe crate's rule).
+pub fn note_loop_failure() {
+    if yantrik_render_probe::may_exit_renderer_failed(yantrik_render_probe::Stage::LoopFailure, attempt()) {
+        tracing::error!("the event loop failed before any GL context was set up on the GPU tier; the GPU attempt failed");
+        RENDERER_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// `glGetString(GL_RENDERER)` through the `get_proc_address` Slint hands the rendering notifier.
+fn gl_renderer_string(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std::ffi::c_void) -> Option<String> {
+    const GL_RENDERER: u32 = 0x1F01;
+    let name = std::ffi::CStr::from_bytes_with_nul(b"glGetString\0").ok()?;
+    let f = get_proc_address(name);
+    if f.is_null() {
+        return None;
+    }
+    type GlGetString = unsafe extern "system" fn(u32) -> *const std::os::raw::c_char;
+    // SAFETY: `glGetString` has this signature in every OpenGL and OpenGL ES; the pointer came from the
+    // context's own loader, and the context is current in the rendering notifier's setup state.
+    let text = unsafe {
+        let get: GlGetString = std::mem::transmute::<*const std::ffi::c_void, GlGetString>(f);
+        let p = get(GL_RENDERER);
+        if p.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(p).to_str().ok()?.to_owned()
+    };
+    Some(text)
+}
+
+/// Called from the rendering notifier's setup state: the GL context turns out to be a software one
+/// (`llvmpipe`, `softpipe`, `swrast`: the 576 % CPU case) while the session said GPU. Returns true
+/// when the caller must end the event loop; `main` then ends the process with the renderer-failed exit
+/// code after its normal shutdown. Always logs the renderer string, which says what the machine got.
+pub fn check_gl_context(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std::ffi::c_void) -> bool {
+    GL_SET_UP.store(true, std::sync::atomic::Ordering::SeqCst);
+    let Some(name) = gl_renderer_string(get_proc_address) else {
+        tracing::warn!("GL_RENDERER could not be read; the context is not judged");
+        return false;
+    };
+    let software = yantrik_render_probe::is_software_gl(&name);
+    tracing::info!(gl_renderer = %name, software, "GL context");
+    if software && yantrik_render_probe::may_exit_renderer_failed(yantrik_render_probe::Stage::SoftwareGl, attempt()) {
+        RENDERER_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
+static REPORT: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+
+fn report_of(r: Renderer, driver: Option<&str>, reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "tier": if r == Renderer::Gpu { "gpu" } else { "cpu" },
+        "driver": driver,
+        "reason": reason,
+    })
+}
+
+/// `describe shell`'s `renderer: { tier, driver, reason }` (#1596): the tier the shell drew with, the
+/// kernel driver the probe found (`null` when none), and why — the session's answer when it made one.
+pub fn report() -> serde_json::Value {
+    REPORT.get().cloned().unwrap_or(serde_json::Value::Null)
 }
 
 // `winit` selects a window backend, not a renderer. Leaving it alone lets Slint
@@ -138,8 +280,12 @@ impl Renderer {
     }
 }
 
-/// The decision itself, kept free of side effects so it can be reasoned about and tested.
+/// The decision itself. The session's answer comes first (it ran the probe at start, and its
+/// apps inherit it); a shell started some other way asks the same probe itself.
 fn decide() -> Verdict {
+    if let Some(d) = session_decision() {
+        return verdict_for(&d);
+    }
     if std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1") {
         return Verdict {
             backend: "winit-software",
@@ -156,32 +302,28 @@ fn decide() -> Verdict {
             reason: "WSL /dev/dxg present with the d3d12 Mesa driver",
         };
     }
+    // Native Linux: the probe (#1596). A render node is necessary but NOT sufficient — virtio-gpu
+    // makes one and then falls back to llvmpipe when the host has nothing to pass through (measured
+    // on a Proxmox VM: 272 % CPU). The probe reads the driver, and virtio-gpu only with 3D.
+    verdict_for(&yantrik_render_probe::decide_here(yantrik_version::version(), None, None))
+}
 
-    // Native Linux: a render node is necessary but NOT sufficient. The original rule here was
-    // "a render node means a DRM driver that can accept command buffers, and llvmpipe does not
-    // create one" — both true, and the conclusion still wrong, because virtio-gpu creates a
-    // render node and then falls back to llvmpipe when the host has nothing to pass through.
-    // Measured on a Proxmox VM: driver virtio-pci, EGL "failed to create dri2 screen ... falling
-    // back to kms_swrast", and the shell sat at 272% CPU animating a gradient through software
-    // OpenGL — the configuration this file already calls the worst of the three.
-    if let Some(driver) = render_node_driver() {
-        if accelerates(&driver) {
-            return Verdict {
-                backend: "winit-femtovg",
-                gallium: None,
-                reason: "DRM render node with an accelerating driver",
-            };
-        }
-        tracing::info!(
-            driver = %driver,
-            "Render node present but its driver does not accelerate; using the software rasteriser"
-        );
-    }
+/// What the session start decided, from `YANTRIK_RENDERER_TIER` and friends, if it did.
+pub fn session_decision() -> Option<yantrik_render_probe::Decision> {
+    yantrik_render_probe::from_session_env(&|k| std::env::var(k).ok())
+}
 
-    Verdict {
-        backend: "winit-software",
-        gallium: None,
-        reason: "no GPU found — the software rasteriser is far cheaper than software OpenGL",
+/// The Slint backend that follows a tier. A GPU verdict still needs a GL path Slint can use, which
+/// the probe's tier says exists; a CPU verdict is the software rasteriser.
+fn verdict_for(d: &yantrik_render_probe::Decision) -> Verdict {
+    use yantrik_render_probe::Tier;
+    match d.tier {
+        Tier::Gpu => Verdict { backend: "winit-femtovg", gallium: None, reason: "GPU render node (see the renderer tier, #1596)" },
+        Tier::Cpu => Verdict {
+            backend: "winit-software",
+            gallium: None,
+            reason: "no GPU found — the software rasteriser is far cheaper than software OpenGL",
+        },
     }
 }
 
@@ -197,48 +339,6 @@ fn has_gallium_driver(name: &str) -> bool {
     ];
     let file = format!("{name}_dri.so");
     DRI_DIRS.iter().any(|d| Path::new(d).join(&file).exists())
-}
-
-/// Which kernel driver is behind the first DRM render node, if there is one.
-///
-/// This is the question that matters. The node's existence is not evidence of acceleration:
-/// virtio-pci, vmwgfx, qxl, bochs-drm, simpledrm and the mgag200/ast BMC chips all publish one.
-fn render_node_driver() -> Option<String> {
-    for entry in std::fs::read_dir("/sys/class/drm")
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        if !entry.file_name().to_string_lossy().starts_with("renderD") {
-            continue;
-        }
-        let uevent = std::fs::read_to_string(entry.path().join("device/uevent")).ok()?;
-        if let Some(d) = uevent.lines().find_map(|l| l.strip_prefix("DRIVER=")) {
-            return Some(d.trim().to_string());
-        }
-    }
-    None
-}
-
-/// Whether that driver actually draws on hardware.
-///
-/// Named as an allowlist rather than a blocklist: an unknown driver on a machine we have never
-/// seen should land on the software rasteriser, which is merely slow, instead of software OpenGL,
-/// which is slow AND makes the shell believe frames are free.
-fn accelerates(driver: &str) -> bool {
-    matches!(
-        driver,
-        "amdgpu"
-            | "radeon"
-            | "i915"
-            | "xe"
-            | "nouveau"
-            | "nvidia"
-            | "nvidia-drm"
-            | "msm"
-            | "panfrost"
-            | "v3d"
-    )
 }
 
 /// True if any DRM render node exists (`/dev/dri/renderD*`).

@@ -13,6 +13,8 @@ members = [
     "crates/yantrik-email-text",
     "crates/yantrik-manifest",
     "crates/yantrik-version",
+    # Does this machine have a GPU: the one probe for the session start and the shell (#1596).
+    "crates/yantrik-render-probe",
     "crates/yantrik-shell-core",
     "crates/yantrik-ui-kit",
     "crates/yantrik-ui-slint",
@@ -231,6 +233,7 @@ yantrik-bench = { path = "crates/yantrik-bench" }
 yantrik-install-target = { path = "crates/yantrik-install-target" }
 yantrik-manifest = { path = "crates/yantrik-manifest" }
 yantrik-version = { path = "crates/yantrik-version" }
+yantrik-render-probe = { path = "crates/yantrik-render-probe" }
 yantrik-chat = { path = "crates/yantrik-chat" }
 yantrik-companion = { path = "crates/yantrik-companion" }
 yantrik-os = { path = "crates/yantrik-os" }

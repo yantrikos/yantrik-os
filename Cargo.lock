@@ -11810,8 +11810,11 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "serde",
+ "serde_json",
  "sysinfo",
  "tracing",
+ "yantrik-render-probe",
+ "yantrik-version",
 ]
 
 [[package]]
@@ -11832,6 +11835,10 @@ dependencies = [
  "yantrik-testing",
  "yantrik-ui-kit",
 ]
+
+[[package]]
+name = "yantrik-render-probe"
+version = "0.1.0"
 
 [[package]]
 name = "yantrik-sandbox"
@@ -12116,6 +12123,7 @@ dependencies = [
  "yantrik-ml",
  "yantrik-nested-labwc",
  "yantrik-os",
+ "yantrik-render-probe",
  "yantrik-service-sdk",
  "yantrik-shell-core",
  "yantrik-surface",

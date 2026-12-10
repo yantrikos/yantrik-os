@@ -11,6 +11,7 @@ L0  crates/yantrik-ipc-transport
 L0  crates/yantrik-sandbox
 L0  crates/yantrik-nested-labwc
 L0  crates/yantrik-version
+L0  crates/yantrik-render-probe
 L0  crates/yantrik-manifest
 L0  crates/yantrik-shown-address
 L0  crates/yantrik-browser-ports
