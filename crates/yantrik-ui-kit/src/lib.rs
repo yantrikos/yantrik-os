@@ -991,7 +991,7 @@ mod consent_buttons_are_pointer_only {
             assert!(!src.contains(pressed), "the Bridge presses `{pressed}` itself");
         }
         // Each station's one act, from its click and from its accessibility action, and no other.
-        assert_eq!(src.matches("InboxState.open-centre()").count(), 2, "the waiting station opens the notification centre");
+        assert_eq!(src.matches("InboxState.open-centre()").count(), 2, "the For you station opens the notification centre");
         assert_eq!(src.matches("MindPanelState.peek = true").count(), 2, "the minds station opens the Minds panel");
         assert_eq!(src.matches("InboxState.").count(), src.matches("InboxState.cards").count() + src.matches("InboxState.more").count() + 2,
             "the Bridge reads the cards and their count, and opens the centre: nothing else of the inbox");

@@ -579,7 +579,7 @@ export component DeskBridge inherits Rectangle {
         }
     }
 
-    // Right: Y's side. What waits on the person (only when something does) and what Y made
+    // Right: Y's side. What a mind noticed for the person (only when there is something) and what Y made
     // today, each with its way back. A column: each station is as tall as what it holds.
     Rectangle {
         x: root.right-x;
@@ -594,10 +594,13 @@ export component DeskBridge inherits Rectangle {
             // each card has its own buttons: nothing is pressed from here.
             if root.waiting-rows > 0 : BridgePanel {
                 height: root.waiting-height;
-                title: "WAITING ON YOU";
+                // "For you", the inbox's own name, and a plain count. It was "WAITING ON YOU" with an
+                // amber count, and on the real desk that stood beside the sentence "Nothing needs you
+                // right now." with a 7 (seen on the test VM, 10 Dec): these are things a mind noticed,
+                // not things that wait on the person. What needs the person is the sentence's to say.
+                title: "FOR YOU";
                 title-size: root.fs-stamp;
                 count: "" + (InboxState.cards.length + InboxState.more);
-                count-warns: true;
                 for c[i] in InboxState.cards : Rectangle {
                     visible: i < root.waiting-rows;
                     x: 16px; y: 48px + 40px * root.k * i; width: parent.width - 32px; height: 36px * root.k;
@@ -608,7 +611,7 @@ export component DeskBridge inherits Rectangle {
                 TouchArea {
                     mouse-cursor: pointer;
                     accessible-role: button;
-                    accessible-label: "Waiting on you: open the notification centre";
+                    accessible-label: "For you: open the notification centre";
                     accessible-action-default => { InboxState.open-centre(); }
                     clicked => { InboxState.open-centre(); }
                 }
