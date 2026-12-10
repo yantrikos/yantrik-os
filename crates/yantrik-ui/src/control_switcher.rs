@@ -115,17 +115,20 @@ fn gather() -> Vec<Cell> {
     with_screens(cells, &names, shown)
 }
 
-/// `cells` (the toplevels, most recent first) with a cell for each open screen after them. While a
-/// screen is shown the desktop's own cell is dropped — the screen is what the person sees — and the
-/// shown screen goes first, where the desktop's cell would have been.
+/// `cells` (the toplevels, most recent first) with a cell for each open screen after them. The
+/// screen the shell is on stands in for the shell's own cell, in that cell's place: first while the
+/// shell is in front, and behind the app that covers it otherwise, so a quick tap still goes to the
+/// window before this one and never to the one already in front.
 fn with_screens(mut cells: Vec<Cell>, names: &[String], shown: Option<&str>) -> Vec<Cell> {
     let mut screens = screen_cells(names, cells.len());
     if let Some(shown) = shown {
         let app_id = format!("{}{shown}", crate::control::SCREEN_ENTRY_PREFIX);
         if let Some(at) = screens.iter().position(|c| c.app_id == app_id) {
-            cells.retain(|c| !c.title_is_shell());
             let lead = screens.remove(at);
-            cells.insert(0, lead);
+            match cells.iter().position(|c| c.title_is_shell()) {
+                Some(shell) => cells[shell] = lead,
+                None => cells.insert(0, lead),
+            }
         }
     }
     cells.extend(screens);
@@ -805,7 +808,15 @@ mod open_screen_cells_tests {
         let got = with_screens(open(), &names, Some("settings"));
         assert_eq!(titles(&got), ["Settings", "Weather", "Files", "Memory"]);
         assert!(!got.iter().any(|c| c.title_is_shell()), "the desktop's cell is gone");
-        // No screen shown (the desktop, or an app in front): the desktop's cell stays, screens follow.
+        // An app covers the shell while it is on Settings: the app stays first, and Settings takes
+        // the shell's place behind it.
+        let covered = vec![
+            toplevel("Weather", "weather", 2),
+            toplevel(crate::windows::SHELL_WINDOW_TITLE, "desktop", 1),
+        ];
+        let got = with_screens(covered, &names, Some("settings"));
+        assert_eq!(titles(&got), ["Weather", "Settings", "Files", "Memory"]);
+        // No screen shown (the shell is on the desktop): the desktop's cell stays, screens follow.
         let got = with_screens(open(), &names, None);
         assert_eq!(titles(&got), [crate::windows::SHELL_WINDOW_TITLE, "Weather", "Files", "Settings", "Memory"]);
     }
