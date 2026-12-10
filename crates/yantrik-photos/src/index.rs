@@ -106,6 +106,7 @@ impl Index {
     }
 
     fn open_or_rebuild_waiting(path: &Path, busy: std::time::Duration) -> rusqlite::Result<Index> {
+        sweep_set_aside(path);
         match Self::open(path, busy) {
             Ok(i) => Ok(i),
             Err(OpenError::Other(e)) => Err(e),
@@ -330,7 +331,7 @@ impl Index {
     /// For each of `terms` (lower case, as typed), the pictures that have a word it begins:
     /// "pum" finds "pump". One set per term, in the order given; the caller decides what a picture
     /// needs of them. Only pictures whose words are current are in a set.
-    pub fn word_hits(&self, terms: &[String]) -> rusqlite::Result<Vec<std::collections::HashSet<u64>>> {
+    pub fn word_hits(&self, terms: &[String], cancelled: &dyn Fn() -> bool) -> rusqlite::Result<Vec<std::collections::HashSet<u64>>> {
         let mut q = self.db.prepare(
             "SELECT f.rowid FROM texts_fts f JOIN texts t ON t.picture_id = f.rowid JOIN pictures p ON p.id = t.picture_id
              WHERE texts_fts MATCH ?1 AND t.mtime = p.mtime AND t.size = p.size",
@@ -338,6 +339,11 @@ impl Index {
         let mut out = Vec::with_capacity(terms.len());
         for term in terms {
             let mut ids = std::collections::HashSet::new();
+            // A lookup that is no longer wanted stops between words.
+            if cancelled() {
+                out.push(ids);
+                continue;
+            }
             if let Some(m) = fts_prefix(term) {
                 for id in q.query_map(params![m], |r| r.get::<_, i64>(0))? {
                     ids.insert(id? as u64);
@@ -350,6 +356,23 @@ impl Index {
 
     pub fn count(&self) -> rusqlite::Result<usize> {
         self.db.query_row("SELECT COUNT(*) FROM pictures", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+    }
+}
+
+/// Remove the indexes an earlier open moved aside (`library.db.corrupt-<time>`): each holds what
+/// was read from the person's pictures, and nothing else would ever delete it. One moved aside by
+/// this open is swept by the next.
+fn sweep_set_aside(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().map(|n| n.to_string_lossy().to_string())) else { return };
+    let prefix = format!("{name}.corrupt-");
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let removed = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count();
+    if removed > 0 {
+        tracing::info!(removed, "Old photo indexes that had been moved aside were removed: they held words read from pictures");
     }
 }
 

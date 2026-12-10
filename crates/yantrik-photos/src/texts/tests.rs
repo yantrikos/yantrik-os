@@ -59,7 +59,7 @@ fn a_picture_is_read_once_and_one_with_no_words_is_not_read_twice() {
     let scratch = t.path().join("scratch");
     let mut steps = Vec::new();
     loop {
-        let step = step(&mut ix, &read, &scratch, 1_000).unwrap();
+        let step = step(&mut ix, &read, &scratch, 1_000, &Tries::default(), &|| false).unwrap();
         if step == Step::Done {
             break;
         }
@@ -91,7 +91,7 @@ fn the_newest_picture_is_read_first() {
         order.borrow_mut().push(p.file_name().unwrap().to_string_lossy().to_string());
         Ok(vec![])
     };
-    while step(&mut ix, &read, t.path(), 0).unwrap() != Step::Done {}
+    while step(&mut ix, &read, t.path(), 0, &Tries::default(), &|| false).unwrap() != Step::Done {}
     assert_eq!(*order.borrow(), ["new.png", "old.png"]);
 }
 
@@ -106,15 +106,15 @@ fn a_picture_whose_file_changed_is_read_again_and_its_old_words_are_not_found() 
         n.set(n.get() + 1);
         Ok(if n.get() == 1 { s(&["old words"]) } else { s(&["new words"]) })
     };
-    assert_eq!(step(&mut ix, &read, t.path(), 5).unwrap(), Step::Read { id, body: "old words".into() });
-    assert_eq!(step(&mut ix, &read, t.path(), 5).unwrap(), Step::Done);
+    assert_eq!(step(&mut ix, &read, t.path(), 5, &Tries::default(), &|| false).unwrap(), Step::Read { id, body: "old words".into() });
+    assert_eq!(step(&mut ix, &read, t.path(), 5, &Tries::default(), &|| false).unwrap(), Step::Done);
     // The file is replaced by another of another size.
     png(t.path(), "a.png", 50, 30, 99);
     ix.sync(&[found(&a)], &Places::default(), |p| read_file(p), || false).unwrap();
     assert_eq!(ix.words_of(id).unwrap(), None, "its old words are gone with the old file");
-    assert!(ix.word_hits(&["old".into()]).unwrap()[0].is_empty());
+    assert!(ix.word_hits(&["old".into()], &|| false).unwrap()[0].is_empty());
     assert_eq!(ix.unread_count().unwrap(), 1);
-    assert_eq!(step(&mut ix, &read, t.path(), 6).unwrap(), Step::Read { id, body: "new words".into() });
+    assert_eq!(step(&mut ix, &read, t.path(), 6, &Tries::default(), &|| false).unwrap(), Step::Read { id, body: "new words".into() });
     assert_eq!(ix.words_of(id).unwrap().as_deref(), Some("new words"));
     assert_eq!(n.get(), 2);
 }
@@ -138,20 +138,131 @@ fn a_picture_that_is_gone_takes_its_words_with_it() {
     let a = png(t.path(), "a.png", 40, 30, 10);
     let mut ix = library(t.path(), &[&a]);
     let read = |_: &Path| Ok(s(&["pump"]));
-    step(&mut ix, &read, t.path(), 1).unwrap();
-    assert_eq!(ix.word_hits(&["pump".into()]).unwrap()[0].len(), 1);
+    step(&mut ix, &read, t.path(), 1, &Tries::default(), &|| false).unwrap();
+    assert_eq!(ix.word_hits(&["pump".into()], &|| false).unwrap()[0].len(), 1);
     ix.sync(&[], &Places::default(), |p| read_file(p), || false).unwrap();
-    assert!(ix.word_hits(&["pump".into()]).unwrap()[0].is_empty());
+    assert!(ix.word_hits(&["pump".into()], &|| false).unwrap()[0].is_empty());
 }
 
 #[test]
-fn a_reader_that_fails_keeps_nothing_and_the_picture_waits() {
+fn a_reader_that_cannot_start_keeps_nothing_and_the_picture_waits() {
     let t = tempfile::tempdir().unwrap();
     let a = png(t.path(), "a.png", 40, 30, 10);
     let mut ix = library(t.path(), &[&a]);
-    let step1 = step(&mut ix, &|_| Err("the text reader stopped".into()), t.path(), 1).unwrap();
-    assert_eq!(step1, Step::Failed("the text reader stopped".into()));
+    let tries = Tries::default();
+    for _ in 0..5 {
+        let got = step(&mut ix, &|_| Err(ReadFailure::Unavailable("no reader".into())), t.path(), 1, &tries, &|| false).unwrap();
+        assert_eq!(got, Step::Failed("no reader".into()));
+    }
+    assert_eq!(ix.unread_count().unwrap(), 1, "however often: it is not the picture's doing");
+}
+
+#[test]
+fn a_picture_the_reader_says_it_cannot_read_is_kept_as_read_and_reading_goes_on() {
+    let t = tempfile::tempdir().unwrap();
+    let bad = png(t.path(), "bad.png", 40, 30, 1);
+    let good = png(t.path(), "good.png", 40, 30, 2);
+    let mut ix = Index::open_or_rebuild(&t.path().join("library.db")).unwrap();
+    let f = |p: &Path, secs: i64| Found { path: p.to_path_buf(), mtime_ns: (1_700_000_000 + secs) * 1_000_000_000, size: 5 };
+    // bad is the newest: it is asked for first.
+    ix.sync(&[f(&bad, 9), f(&good, 0)], &Places::default(), |_| crate::index::Read { width: 40, height: 30, ..Default::default() }, || false).unwrap();
+    let read = |p: &Path| {
+        if p.ends_with("bad.png") {
+            Err(ReadFailure::Unreadable("cannot decode".into()))
+        } else {
+            Ok(s(&["fine"]))
+        }
+    };
+    let tries = Tries::default();
+    let id = ix.by_path(&bad).unwrap().unwrap().id;
+    assert_eq!(step(&mut ix, &read, t.path(), 1, &tries, &|| false).unwrap(), Step::Unreadable { id });
+    assert!(matches!(step(&mut ix, &read, t.path(), 1, &tries, &|| false).unwrap(), Step::Read { .. }), "the next picture is read");
+    assert_eq!(step(&mut ix, &read, t.path(), 1, &tries, &|| false).unwrap(), Step::Done);
+    assert_eq!(ix.words_of(id).unwrap().as_deref(), Some(""));
+}
+
+#[test]
+fn a_picture_that_crashes_the_reader_twice_is_kept_as_unreadable() {
+    let t = tempfile::tempdir().unwrap();
+    let a = png(t.path(), "a.png", 40, 30, 10);
+    let mut ix = library(t.path(), &[&a]);
+    let id = ix.by_path(&a).unwrap().unwrap().id;
+    let tries = Tries::default();
+    let crash = |_: &Path| Err(ReadFailure::Crashed("the text reader stopped before it answered".into()));
+    assert_eq!(step(&mut ix, &crash, t.path(), 1, &tries, &|| false).unwrap(), Step::Crashed { id });
+    assert_eq!(ix.unread_count().unwrap(), 1, "once is not enough");
+    assert_eq!(step(&mut ix, &crash, t.path(), 1, &tries, &|| false).unwrap(), Step::Unreadable { id });
+    assert_eq!(ix.unread_count().unwrap(), 0);
+}
+
+#[test]
+fn a_job_that_was_stopped_after_the_read_keeps_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let a = png(t.path(), "a.png", 40, 30, 10);
+    let mut ix = library(t.path(), &[&a]);
+    let stopped = Cell::new(false);
+    let read = |_: &Path| {
+        // A newer listing replaces this job while the reader has the picture.
+        stopped.set(true);
+        Ok(s(&["words of the wrong job"]))
+    };
+    assert_eq!(step(&mut ix, &read, t.path(), 1, &Tries::default(), &|| stopped.get()).unwrap(), Step::Stopped);
     assert_eq!(ix.unread_count().unwrap(), 1);
+    assert!(ix.word_hits(&["wrong".into()], &|| false).unwrap()[0].is_empty());
+}
+
+#[test]
+fn every_copy_has_a_name_of_its_own_mode_0600_and_is_removed_and_old_ones_are_swept() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let big = png(t.path(), "big.png", 2500, 100, 5);
+    let scratch = t.path().join("scratch");
+    let one = prepare(&big, 2500, 100, &scratch).unwrap();
+    let two = prepare(&big, 2500, 100, &scratch).unwrap();
+    assert_ne!(one.file(), two.file(), "two readings never share a copy");
+    assert_eq!(std::fs::metadata(one.file()).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(&scratch).unwrap().permissions().mode() & 0o777, 0o700);
+    let (a, b) = (one.file().to_path_buf(), two.file().to_path_buf());
+    drop(one);
+    assert!(!a.exists() && b.exists(), "each is removed with its own read");
+    // A process that was killed leaves its copy; opening the library sweeps it.
+    std::mem::forget(two);
+    std::fs::write(scratch.join("keep.txt"), "not ours").unwrap();
+    sweep(&scratch);
+    assert!(!b.exists());
+    assert!(scratch.join("keep.txt").exists(), "only reading-* is removed");
+}
+
+#[test]
+fn control_characters_and_bidi_overrides_are_not_kept() {
+    let said = gather(&s(&["pa\u{202E}ss\u{0}word\u{7}", "line\u{2066}two\u{2069}\tend", "\u{1b}[31mred"]));
+    assert_eq!(said, "password\nlinetwo\tend\n[31mred");
+}
+
+#[test]
+fn indexes_moved_aside_by_an_earlier_open_are_removed_when_the_index_opens() {
+    let t = tempfile::tempdir().unwrap();
+    let db = t.path().join("library.db");
+    std::fs::write(t.path().join("library.db.corrupt-123"), b"words read from receipts").unwrap();
+    std::fs::write(t.path().join("other.db.corrupt-1"), b"not ours").unwrap();
+    let _ = Index::open_or_rebuild(&db).unwrap();
+    assert!(!t.path().join("library.db.corrupt-123").exists());
+    assert!(t.path().join("other.db.corrupt-1").exists(), "only this index's own");
+}
+
+#[test]
+fn a_cancelled_lookup_stops_between_words() {
+    let t = tempfile::tempdir().unwrap();
+    let ix = Index::open_or_rebuild(&t.path().join("library.db")).unwrap();
+    let asked = Cell::new(0);
+    let cancelled = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 2
+    };
+    let words: Vec<String> = (0..8).map(|i| format!("w{i}")).collect();
+    let sets = ix.word_hits(&words, &cancelled).unwrap();
+    assert_eq!(sets.len(), 8);
+    assert_eq!(asked.get(), 8, "asked once per word, and no query after it said stop");
 }
 
 #[test]
@@ -167,7 +278,7 @@ fn a_file_that_is_not_a_picture_is_kept_as_read_with_no_words() {
     };
     let id = ix.by_path(&a).unwrap().unwrap().id;
     // Its size is not known (no header): it is scaled down, which fails.
-    assert_eq!(step(&mut ix, &read, t.path(), 1).unwrap(), Step::Unreadable { id });
+    assert_eq!(step(&mut ix, &read, t.path(), 1, &Tries::default(), &|| false).unwrap(), Step::Unreadable { id });
     assert_eq!(ix.unread_count().unwrap(), 0);
     assert_eq!(reads.get(), 0, "the reader was never asked about it");
 }
@@ -185,7 +296,7 @@ fn a_picture_larger_than_the_limit_is_scaled_down_first_and_the_copy_is_removed(
         seen.borrow_mut().push((p.to_path_buf(), w, h));
         Ok(vec![])
     };
-    while step(&mut ix, &read, &scratch, 0).unwrap() != Step::Done {}
+    while step(&mut ix, &read, &scratch, 0, &Tries::default(), &|| false).unwrap() != Step::Done {}
     let seen = seen.borrow();
     let of = |name: &str| seen.iter().find(|(p, ..)| p.to_string_lossy().contains(name) || (name == "big" && p.starts_with(&scratch))).cloned();
     let (copy, w, h) = of("big").expect("big was read");
@@ -207,7 +318,7 @@ fn full_text_search_by_prefix_and_every_word_is_asked_of_the_index() {
         let p = ix.by_id(*id).unwrap().unwrap();
         ix.store_words(*id, p.mtime_ns, p.size, &gather(lines), 1).unwrap();
     }
-    let hits = ix.word_hits(&["pump".into(), "inv".into(), "DIESEL".into(), "dies".into(), "ump".into(), "".into(), "\"pump".into(), "pump OR hello".into()]).unwrap();
+    let hits = ix.word_hits(&["pump".into(), "inv".into(), "DIESEL".into(), "dies".into(), "ump".into(), "".into(), "\"pump".into(), "pump OR hello".into()], &|| false).unwrap();
     let set = |i: &[usize]| i.iter().map(|k| ids[*k]).collect::<std::collections::HashSet<_>>();
     assert_eq!(hits[0], set(&[0, 1]), "a prefix finds pump and pumpkin");
     assert_eq!(hits[1], set(&[1]));
@@ -237,6 +348,6 @@ fn an_index_of_the_first_version_gains_the_words_and_keeps_its_pictures() {
     assert_eq!(ix.count().unwrap(), 1, "the pictures are kept");
     assert_eq!(ix.unread_count().unwrap(), 1);
     assert!(ix.store_words(1, 5, 6, "pump", 1).unwrap());
-    assert_eq!(ix.word_hits(&["pump".into()]).unwrap()[0].len(), 1);
+    assert_eq!(ix.word_hits(&["pump".into()], &|| false).unwrap()[0].len(), 1);
     assert!(!std::fs::read_dir(t.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("corrupt")), "not moved aside");
 }

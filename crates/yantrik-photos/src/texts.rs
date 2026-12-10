@@ -19,7 +19,8 @@ pub const LONG_EDGE: u32 = 2000;
 pub fn gather(lines: &[String]) -> String {
     let mut out = String::new();
     let mut chars = 0;
-    for line in lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+    let clean: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+    for line in clean.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
         let sep = usize::from(!out.is_empty());
         if chars + sep >= MOST_CHARS {
             break;
@@ -33,6 +34,13 @@ pub fn gather(lines: &[String]) -> String {
         out.push_str(&take);
     }
     out
+}
+
+/// Read text with what is not text taken out: control characters other than newline and tab, and
+/// the bidirectional overrides and isolates (U+202A to U+202E, U+2066 to U+2069), which would
+/// make the back's selectable field show something other than what is stored.
+pub fn plain(text: &str) -> String {
+    text.chars().filter(|c| !(c.is_control() && !matches!(c, '\n' | '\t')) && !matches!(*c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')).collect()
 }
 
 /// A picture ready for the reader: the file itself, or a scaled-down copy that is deleted when
@@ -86,10 +94,63 @@ pub fn prepare(path: &Path, width: u32, height: u32, scratch: &Path) -> Result<R
     let img = reader.decode().map_err(|e| e.to_string())?;
     let img = if img.width().max(img.height()) > LONG_EDGE { img.resize(LONG_EDGE, LONG_EDGE, image::imageops::FilterType::Triangle) } else { img };
     crate::private::dir(scratch);
-    let copy = scratch.join(format!("reading-{}.png", std::process::id()));
-    img.to_rgb8().save_with_format(&copy, image::ImageFormat::Png).map_err(|e| e.to_string())?;
-    crate::private::file(&copy);
-    Ok(Ready { file: copy, temp: true })
+    // A name of its own for each read (this process and a counter), made new with mode 0600
+    // before anything is written: two readings never share a copy, and no one can plant one.
+    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let copy = scratch.join(format!("reading-{}-{}.png", std::process::id(), COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let made = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&copy).map_err(|e| e.to_string())?
+    };
+    // From here the copy is removed when `ready` is dropped, whatever happens next.
+    let ready = Ready { file: copy, temp: true };
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.to_rgb8().write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut std::io::BufWriter::new(made), png.get_ref()).map_err(|e| e.to_string())?;
+    Ok(ready)
+}
+
+/// Remove scaled-down copies a process that was killed left behind. Called when the library
+/// opens, before anything is read.
+pub fn sweep(scratch: &Path) {
+    let Ok(dir) = std::fs::read_dir(scratch) else { return };
+    for entry in dir.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("reading-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// How a reader failed on a picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadFailure {
+    /// The reader says it cannot read this picture: read, no words, not asked again.
+    Unreadable(String),
+    /// The reader stopped or did not answer while it had this picture: a picture that does this
+    /// twice is kept as unreadable.
+    Crashed(String),
+    /// No reader could be started: nothing to do with any picture.
+    Unavailable(String),
+}
+
+/// How many times the reader failed on each picture, in memory.
+#[derive(Debug, Default)]
+pub struct Tries(std::sync::Mutex<std::collections::HashMap<u64, u8>>);
+
+/// A picture whose reading crashed or timed out this many times is kept as unreadable.
+pub const MOST_TRIES: u8 = 2;
+
+impl Tries {
+    fn failed(&self, id: u64) -> u8 {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = map.entry(id).or_insert(0);
+        *n += 1;
+        *n
+    }
+
+    fn forget(&self, id: u64) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
 }
 
 /// What one step did.
@@ -99,20 +160,36 @@ pub enum Step {
     Done,
     /// This picture was read, and these are its words (empty: none, and it is not read again).
     Read { id: u64, body: String },
-    /// This picture cannot be read at all (not a picture the library can open): kept as read with
-    /// no words, so it is not tried again until the file changes.
+    /// This picture cannot be read (not one the reader can open, or it crashed the reader twice):
+    /// kept as read with no words, so it is not tried again until the file changes.
     Unreadable { id: u64 },
     /// The picture changed while it was being read: it is read again from the start.
     Changed { id: u64 },
-    /// The reader failed (not started, did not answer): nothing is kept, and the same picture is
+    /// The reader stopped on this picture, once: it is asked again, and the second time it is
+    /// `Unreadable`.
+    Crashed { id: u64 },
+    /// The job was asked to stop after the read: nothing was kept.
+    Stopped,
+    /// No reader could be started (or the index failed): nothing is kept, and the same picture is
     /// asked for again when the caller tries again.
     Failed(String),
 }
 
 /// Read the newest picture whose words are not read, and keep what was read. `read` reads a picture
 /// file and says its lines; `scratch` is where a scaled-down copy is made; `now` is the time kept
-/// as when it was read.
-pub fn step(index: &mut Index, read: &dyn Fn(&Path) -> Result<Vec<String>, String>, scratch: &Path, now: i64) -> rusqlite::Result<Step> {
+/// as when it was read; `cancelled` is asked after the read and before anything is kept, so a job
+/// that was replaced keeps nothing.
+///
+/// The scaling runs on the caller's thread at its own priority: only the reader's process is
+/// made nice (`Client::at_low_priority`). It is bounded by the thumbnail maker's limits.
+pub fn step(
+    index: &mut Index,
+    read: &dyn Fn(&Path) -> Result<Vec<String>, ReadFailure>,
+    scratch: &Path,
+    now: i64,
+    tries: &Tries,
+    cancelled: &dyn Fn() -> bool,
+) -> rusqlite::Result<Step> {
     let Some(p) = index.unread(1)?.into_iter().next() else { return Ok(Step::Done) };
     let ready = match prepare(&p.path, p.width, p.height, scratch) {
         Ok(ready) => ready,
@@ -124,10 +201,28 @@ pub fn step(index: &mut Index, read: &dyn Fn(&Path) -> Result<Vec<String>, Strin
     };
     let lines = read(ready.file());
     drop(ready);
+    if cancelled() {
+        return Ok(Step::Stopped);
+    }
     let lines = match lines {
         Ok(lines) => lines,
-        Err(why) => return Ok(Step::Failed(why)),
+        Err(ReadFailure::Unreadable(why)) => {
+            tracing::debug!(file = %p.path.display(), error = %why, "The reader cannot read a picture");
+            index.store_words(p.id, p.mtime_ns, p.size, "", now)?;
+            return Ok(Step::Unreadable { id: p.id });
+        }
+        Err(ReadFailure::Crashed(why)) => {
+            if tries.failed(p.id) >= MOST_TRIES {
+                tracing::warn!(file = %p.path.display(), error = %why, "The reader failed twice on a picture: kept as unreadable");
+                index.store_words(p.id, p.mtime_ns, p.size, "", now)?;
+                tries.forget(p.id);
+                return Ok(Step::Unreadable { id: p.id });
+            }
+            return Ok(Step::Crashed { id: p.id });
+        }
+        Err(ReadFailure::Unavailable(why)) => return Ok(Step::Failed(why)),
     };
+    tries.forget(p.id);
     let body = gather(&lines);
     Ok(if index.store_words(p.id, p.mtime_ns, p.size, &body, now)? {
         Step::Read { id: p.id, body }

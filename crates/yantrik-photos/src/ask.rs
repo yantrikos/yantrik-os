@@ -53,6 +53,12 @@ pub enum Why {
     Day,
 }
 
+/// The most words of a question that are looked for, and the most characters of each. The rest
+/// are dropped, so a long question costs no more than a short one (and a mind's `search` takes
+/// any text).
+pub const MOST_WORDS: usize = 8;
+pub const MOST_WORD_CHARS: usize = 64;
+
 /// "its name", "its folder", "the word “pump”", "the day": the reasons as the tile says them. Of
 /// the words found in the picture's own words only the first is said.
 pub fn why_text(why: &[Why], asked: &Asked) -> String {
@@ -119,8 +125,11 @@ pub fn parse(text: &str) -> Asked {
         } else if let Some(y) = year_of(t) {
             take(Day::Year(y), 1, &mut asked)
         } else {
-            asked.words.push(t.to_string());
-            asked.typed.push(typed_tokens[i].to_string());
+            let word: String = t.chars().take(MOST_WORD_CHARS).collect();
+            if asked.words.len() < MOST_WORDS && !asked.words.contains(&word) {
+                asked.words.push(word);
+                asked.typed.push(typed_tokens[i].chars().take(MOST_WORD_CHARS).collect());
+            }
             1
         };
         i += used;
@@ -311,6 +320,22 @@ mod tests {
         // No picture found by its words: the sentence it always was.
         assert_eq!(answer_by("pump", &asked, &[by_name.clone(), by_name]), "2 pictures match \u{201c}pump\u{201d}");
         assert_eq!(answer_by("pump", &asked, &[]), "No picture matches \u{201c}pump\u{201d}");
+    }
+
+    #[test]
+    fn a_long_question_is_at_most_eight_distinct_words_of_at_most_sixty_four_characters() {
+        let long = (0..10_000).map(|i| format!("w{}", i % 500)).collect::<Vec<_>>().join(" ");
+        let asked = parse(&long);
+        assert_eq!(asked.words.len(), MOST_WORDS);
+        assert_eq!(asked.typed.len(), MOST_WORDS);
+        assert_eq!(asked.words, ["w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7"]);
+        let wide = parse(&"x".repeat(10_000));
+        assert_eq!(wide.words[0].chars().count(), MOST_WORD_CHARS);
+        // The one-letter words of a 10,000-character question are one word.
+        assert_eq!(parse(&"a ".repeat(5_000)).words, ["a"]);
+        // What is dropped is not in the sentence.
+        let hits = vec![vec![Why::Word(0)]];
+        assert!(!answer_by(&long, &asked, &hits).contains("w9"));
     }
 
     #[test]
