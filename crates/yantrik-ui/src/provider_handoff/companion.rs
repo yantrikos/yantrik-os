@@ -31,7 +31,7 @@ pub(crate) fn file(home: &Path) -> PathBuf {
 
 /// What the file says: (base_url, model, token). `None` when the companion keeps its own.
 pub(crate) fn read(home: &Path) -> Option<(String, String, String)> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(file(home)).ok()?).ok()?;
+    let v: Value = serde_json::from_str(&crate::file_cache::read(&file(home))?).ok()?;
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     Some((s("base_url")?, s("model")?, s("api_key")?))
 }

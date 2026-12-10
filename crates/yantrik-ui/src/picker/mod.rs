@@ -125,7 +125,15 @@ pub(crate) fn minds_on_gateway() -> Vec<(String, String)> {
     minds_seen().into_iter().filter(|m| m.on_gateway).map(|m| (m.id, m.name)).collect()
 }
 
+/// For the callers that ask in passing (a card, a label, `mind_seen`): a unit's state up to
+/// `UNITS_AT_REST` old, so they never cost a `systemctl show` more often than the design says (#1615).
+/// A press that decides something asks `minds_seen_fresh`.
 fn minds_seen() -> Vec<MindSeen> {
+    minds_seen_within(UNITS_AT_REST)
+}
+
+/// [`minds_seen`] with the two-second unit state Settings uses, for a press.
+fn minds_seen_fresh() -> Vec<MindSeen> {
     minds_seen_within(crate::harness_catalogue::CACHE)
 }
 
@@ -379,7 +387,7 @@ fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     g.set_mind_label(mind.name.as_str().into());
     let catalogue = ai_accounts::catalogue();
     let accounts = ai_accounts::accounts();
-    let consent = ai_accounts::consent::load(&ai_accounts::consent::path());
+    let consent = ai_accounts::consent::load_shown(&ai_accounts::consent::path());
     let choice = lock(&CHOICES).of(&mind.id);
     let picked = catalogue.find(&choice.model).filter(|_| mind.on_gateway);
     g.set_model_label(match (mind.on_gateway, picked) {
@@ -559,7 +567,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     g.on_fix(move || {
         let Some(ui) = w.upgrade() else { return };
-        let s = status_now(&minds_seen());
+        let s = status_now(&minds_seen_fresh());
         match s.fix {
             Fix::SetUp => {
                 let mind = crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default();
@@ -630,4 +638,20 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     *REDRAW.lock().unwrap_or_else(|e| e.into_inner()) = Some((ui.as_weak(), ctx.bridge.clone()));
     browse(ui, "");
     render(ui, &ctx.bridge);
+}
+
+#[cfg(test)]
+mod at_rest_tests {
+    use super::*;
+
+    /// Unit state at rest is asked for at most once in 15 s (the design's rule, #1615), and a
+    /// passing caller (`minds_seen`) takes that age, not Settings' two seconds.
+    #[test]
+    fn a_passing_caller_takes_the_rest_age_for_units() {
+        assert!(UNITS_AT_REST >= Duration::from_secs(15));
+        assert!(UNITS_AT_REST > crate::harness_catalogue::CACHE);
+        let src = include_str!("mod.rs");
+        let f = &src[src.find("fn minds_seen() ->").unwrap()..src.find("fn minds_seen_fresh()").unwrap()];
+        assert!(f.contains("UNITS_AT_REST") && !f.contains("harness_catalogue::CACHE)"));
+    }
 }

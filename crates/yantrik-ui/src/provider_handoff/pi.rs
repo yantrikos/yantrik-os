@@ -47,7 +47,7 @@ impl Handoff for Pi {
 
     /// `model` in pi.json while `provider` is ours: what `--model` asks the gateway for.
     fn asks_gateway_for(&self, home: &Path) -> Option<String> {
-        let config = super::read_json_object(&pi_json(home)).ok()?;
+        let config = super::read_json_object_cached(&pi_json(home)).ok()?;
         if super::text_of(&config, "provider")? != PROVIDER {
             return None;
         }

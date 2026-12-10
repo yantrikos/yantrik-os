@@ -70,6 +70,16 @@ pub fn load(path: &Path) -> Consent {
     c
 }
 
+/// [`load`] for what is shown: kept, and read again only when the file's modification time or
+/// length changes (#1615). A decision or a read-modify-write uses [`load`], which reads the file.
+pub fn load_shown(path: &Path) -> Consent {
+    let mut c: Consent = crate::file_cache::read(path).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    for id in &c.private_context {
+        c.sharing.entry(id.clone()).or_insert(Sharing::Share);
+    }
+    c
+}
+
 pub fn save(path: &Path, consent: &Consent) -> Result<(), String> {
     let text = serde_json::to_string_pretty(consent).map_err(|e| e.to_string())?;
     crate::private_file::write(path, format!("{text}\n").as_bytes(), crate::private_file::Publish::Replace, || Ok(()))

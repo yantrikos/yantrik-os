@@ -477,6 +477,18 @@ pub(crate) fn read_config(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// [`read_json_object`] for what is shown or answered, not rewritten: the text is kept and read
+/// again only when the file's modification time or length changes (`file_cache`, #1615).
+pub(crate) fn read_json_object_cached(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match crate::file_cache::read(path) {
+        Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(m)) => Ok(m),
+            _ => read_json_object(path),
+        },
+        None => Ok(serde_json::Map::new()),
+    }
+}
+
 /// A JSON file of the harness's own, read as an object (a missing file is an empty one). A file
 /// that is not plain JSON — comments, JSON5 — is left alone and said to be.
 pub(crate) fn read_json_object(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
@@ -517,7 +529,8 @@ pub(crate) fn marker_path(home: &Path, harness: &str) -> PathBuf {
 }
 
 pub(crate) fn marker(home: &Path, harness: &str) -> Option<Marker> {
-    let text = std::fs::read_to_string(marker_path(home, harness)).ok()?;
+    // Kept, and read again only when the file changes: this is drawn on every refresh of a row (#1615).
+    let text = crate::file_cache::read(&marker_path(home, harness))?;
     serde_json::from_str(&text).ok()
 }
 
