@@ -4,8 +4,9 @@
 //!       shell lines for `eval`; reads YANTRIK_RENDERER from the environment (session.env).
 //!       --labwc-env: the compositor's environment file; one that sets a renderer forces `cpu`.
 //!       On any failure it prints the CPU lines, never nothing.
-//!   yantrik-render-probe after-exit TIER RAN_SECS STOPPING(0|1)   -> `retry-cpu` | `leave`  (compositor)
-//!   yantrik-render-probe shell-exit TIER RAN_SECS EXIT_CODE       -> `retry-cpu` | `leave`  (shell)
+//!   yantrik-render-probe after-exit TIER RAN_SECS STOPPING(0|1) STATUS -> `retry-cpu` | `leave` (compositor)
+//!   yantrik-render-probe shell-exit TIER EXIT_CODE                     -> `retry-cpu` | `leave` (shell)
+//!   yantrik-render-probe exit-code                                     -> the shell's RENDERER_FAILED exit code
 //!   yantrik-render-probe record --record FILE WHY                 -> writes the fallback record
 use std::path::PathBuf;
 use yantrik_render_probe::*;
@@ -35,17 +36,17 @@ fn main() {
                 d.tier.as_str(), d.driver.as_deref().unwrap_or("none"), d.reason
             );
         }
-        Some("after-exit") if args.len() == 4 => {
+        Some("after-exit") if args.len() == 5 => {
             let tier = if args[1] == "gpu" { Tier::Gpu } else { Tier::Cpu };
             let ran = args[2].parse().unwrap_or(u64::MAX);
-            let r = after_compositor_exit(tier, ran, args[3] == "1");
+            let status = args[4].parse().unwrap_or(1);
+            let r = after_compositor_exit(tier, ran, args[3] == "1", status);
             println!("{}", if r == AfterExit::RetryOnCpu { "retry-cpu" } else { "leave" });
         }
-        Some("shell-exit") if args.len() == 4 => {
+        Some("exit-code") => println!("{RENDERER_FAILED_EXIT}"),
+        Some("shell-exit") if args.len() == 3 => {
             let tier = if args[1] == "gpu" { Tier::Gpu } else { Tier::Cpu };
-            let ran = args[2].parse().unwrap_or(u64::MAX);
-            let code = args[3].parse().unwrap_or(0);
-            let r = after_shell_exit(tier, ran, code);
+            let r = after_shell_exit(tier, args[2].parse().unwrap_or(0));
             println!("{}", if r == AfterShellExit::RetryOnCpu { "retry-cpu" } else { "leave" });
         }
         Some("record") => {

@@ -87,6 +87,71 @@ pub fn select() -> Renderer {
     Renderer::from_backend(v.backend)
 }
 
+/// Whether the shell is on the GPU tier by the session's answer. Off the GPU tier (CPU, or no session
+/// answer: a dev run) a renderer failure is an ordinary failure and the supervisor does nothing special.
+fn on_gpu_tier() -> bool {
+    session_decision().is_some_and(|d| d.tier == yantrik_render_probe::Tier::Gpu)
+}
+
+/// The shell could not create its window or GL context: on the GPU tier, end with the one exit code
+/// that says "the renderer failed" (`yantrik_render_probe::RENDERER_FAILED_EXIT`), which the
+/// supervisor (`yantrik-shell`) answers by recording why and starting the shell on the CPU tier.
+/// Off the GPU tier this returns and the caller fails as it did before. Nothing else in the shell
+/// uses this code.
+pub fn exit_if_gpu_renderer_failed(what: &str, error: &dyn std::fmt::Display) {
+    if on_gpu_tier() {
+        tracing::error!(%error, "{what}; the renderer failed on the GPU tier, ending so the session falls back to the CPU");
+        std::process::exit(yantrik_render_probe::RENDERER_FAILED_EXIT);
+    }
+}
+
+static SOFTWARE_GL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once [`check_gl_context`] found a software GL context on the GPU tier.
+pub fn software_gl_seen() -> bool {
+    SOFTWARE_GL.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// `glGetString(GL_RENDERER)` through the `get_proc_address` Slint hands the rendering notifier.
+fn gl_renderer_string(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std::ffi::c_void) -> Option<String> {
+    const GL_RENDERER: u32 = 0x1F01;
+    let name = std::ffi::CStr::from_bytes_with_nul(b"glGetString\0").ok()?;
+    let f = get_proc_address(name);
+    if f.is_null() {
+        return None;
+    }
+    type GlGetString = unsafe extern "system" fn(u32) -> *const std::os::raw::c_char;
+    // SAFETY: `glGetString` has this signature in every OpenGL and OpenGL ES; the pointer came from the
+    // context's own loader, and the context is current in the rendering notifier's setup state.
+    let text = unsafe {
+        let get: GlGetString = std::mem::transmute::<*const std::ffi::c_void, GlGetString>(f);
+        let p = get(GL_RENDERER);
+        if p.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(p).to_str().ok()?.to_owned()
+    };
+    Some(text)
+}
+
+/// Called from the rendering notifier's setup state: the GL context turns out to be a software one
+/// (`llvmpipe`, `softpipe`, `swrast`: the 576 % CPU case) while the session said GPU. Returns true
+/// when the caller must end the event loop; `main` then ends the process with the renderer-failed exit
+/// code after its normal shutdown. Always logs the renderer string, which says what the machine got.
+pub fn check_gl_context(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std::ffi::c_void) -> bool {
+    let Some(name) = gl_renderer_string(get_proc_address) else {
+        tracing::warn!("GL_RENDERER could not be read; the context is not judged");
+        return false;
+    };
+    let software = yantrik_render_probe::is_software_gl(&name);
+    tracing::info!(gl_renderer = %name, software, "GL context");
+    if software && on_gpu_tier() {
+        SOFTWARE_GL.store(true, std::sync::atomic::Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
 static REPORT: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
 
 fn report_of(r: Renderer, driver: Option<&str>, reason: &str) -> serde_json::Value {

@@ -375,7 +375,26 @@ fn main() {
     let renderer = render_backend::select();
 
     // Create Slint UI
-    let ui = App::new().unwrap();
+    let ui = match App::new() {
+        Ok(ui) => ui,
+        Err(error) => {
+            // On the GPU tier a window system that cannot be created is the renderer failing: end with
+            // the code the supervisor answers by starting this on the CPU renderer (#1596).
+            render_backend::exit_if_gpu_renderer_failed("the window system could not be created", &error);
+            panic!("the window system could not be created: {error}");
+        }
+    };
+    // On the GPU tier the GL context must be a hardware one: a software context (llvmpipe) is the
+    // renderer failing silently, at several cores of CPU. Read once, when the context is set up.
+    if renderer == render_backend::Renderer::Gpu {
+        let _ = ui.window().set_rendering_notifier(|state, api| {
+            if let (slint::RenderingState::RenderingSetup, slint::GraphicsAPI::NativeOpenGL { get_proc_address }) = (state, api) {
+                if render_backend::check_gl_context(get_proc_address) {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+        });
+    }
 
     // Ambient decoration is drawn at the renderer's budget: 60fps on a GPU where frames are
     // nearly free, ~10fps on the software rasteriser where each one is main-thread time. The
@@ -492,6 +511,12 @@ fn main() {
     // A logout ends this loop by taking the compositor away, which winit returns as an error. That
     // is an ending, not a crash: the helper logs it and returns, so the shutdown below runs on
     // every ending. Unwrapped, every logout filed a crash record and orphaned agents' commands (#196).
+    // The window and its GL context are made here, so that a failure to make them is told from the
+    // loop's own endings: on the GPU tier it ends the shell with the renderer-failed code (#1596).
+    if let Err(error) = ui.show() {
+        render_backend::exit_if_gpu_renderer_failed("the window could not be shown", &error);
+        tracing::error!(%error, "the window could not be shown");
+    }
     yantrik_app_runtime::run_until_closed(&ui, "yantrik-ui");
 
     // Clean shutdown
@@ -499,6 +524,11 @@ fn main() {
     service_manager.stop_all();
     // Agents' commands belong to the shell and go with it: every process group, not one pid.
     control_agent_terminal::shutdown();
+    // The GL context was a software one on the GPU tier: after the shutdown above, end with the code
+    // that makes the supervisor start the shell on the CPU renderer and record why (#1596).
+    if render_backend::software_gl_seen() {
+        std::process::exit(yantrik_render_probe::RENDERER_FAILED_EXIT);
+    }
 }
 
 /// What the shell answers a request to close its window: no. Logged, so a close that was refused

@@ -765,7 +765,9 @@ fi
 # so assert the shape of what landed rather than trusting the copy.
 INSTALLED=$(ls "$ROOTFS/opt/yantrik/bin" | wc -l)
 [ "$INSTALLED" -ge 20 ] || fail "only $INSTALLED binaries landed in the image — expected the full set"
-for required in yantrik-ui yantrik yantrik-notes weather-service yos; do
+# yantrik-render-probe (#1596): without it every machine starts on the CPU renderer (`probe-unavailable`)
+# and nothing anywhere says so, so an image that lacks it is not one to ship.
+for required in yantrik-ui yantrik yantrik-notes weather-service yos yantrik-render-probe; do
     [ -e "$ROOTFS/opt/yantrik/bin/$required" ] \
         || fail "$required missing from the image — the ISO would boot without it"
 done

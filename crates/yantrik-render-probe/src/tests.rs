@@ -137,13 +137,14 @@ fn a_recorded_failure_holds_until_the_os_version_changes() {
 }
 
 #[test]
-fn the_fallback_decision() {
+fn the_compositor_fallback_decision() {
     use AfterExit::*;
-    assert_eq!(after_compositor_exit(Tier::Gpu, 0, false), RetryOnCpu);
-    assert_eq!(after_compositor_exit(Tier::Gpu, 9, false), RetryOnCpu);
-    assert_eq!(after_compositor_exit(Tier::Gpu, 10, false), Leave);
-    assert_eq!(after_compositor_exit(Tier::Gpu, 2, true), Leave, "a stop is not a failure");
-    assert_eq!(after_compositor_exit(Tier::Cpu, 1, false), Leave, "pixman has nowhere to fall to");
+    assert_eq!(after_compositor_exit(Tier::Gpu, 0, false, 1), RetryOnCpu);
+    assert_eq!(after_compositor_exit(Tier::Gpu, 9, false, 3), RetryOnCpu);
+    assert_eq!(after_compositor_exit(Tier::Gpu, 10, false, 3), Leave);
+    assert_eq!(after_compositor_exit(Tier::Gpu, 2, true, 3), Leave, "a stop is not a failure");
+    assert_eq!(after_compositor_exit(Tier::Gpu, 2, false, 0), Leave, "status 0 within 10 s is a log-out");
+    assert_eq!(after_compositor_exit(Tier::Cpu, 1, false, 3), Leave, "pixman has nowhere to fall to");
 }
 
 #[test]
@@ -206,20 +207,32 @@ fn the_legacy_environment_file_is_read_by_key() {
     assert!(!legacy_environment_file(&f), "a missing file is not legacy");
     fs::write(&f, "WLR_RENDERER=pixman\n").unwrap();
     assert!(legacy_environment_file(&f));
+    fs::write(&f, "XKB_DEFAULT_LAYOUT=us\n").unwrap();
+    assert!(!legacy_environment_file(&f), "a clean file is not legacy");
+    let l = t.0.join("link");
+    symlink(&f, &l).unwrap();
+    assert!(legacy_environment_file(&l), "a link is not read; the answer errs toward cpu");
 }
 
 #[test]
-fn the_shell_fallback_decision() {
+fn only_a_renderer_failure_demotes_the_machine() {
     use AfterShellExit::*;
-    assert_eq!(after_shell_exit(Tier::Gpu, 1, 1), RetryOnCpu);
-    assert_eq!(after_shell_exit(Tier::Gpu, 9, 101), RetryOnCpu, "a panic");
-    assert_eq!(after_shell_exit(Tier::Gpu, 3, 139), RetryOnCpu, "a crash in the GL driver");
-    assert_eq!(after_shell_exit(Tier::Gpu, 10, 1), Leave, "after the window");
-    assert_eq!(after_shell_exit(Tier::Gpu, 2, 0), Leave, "a clean exit is not a failure");
-    for asked in [129, 130, 143] {
-        assert_eq!(after_shell_exit(Tier::Gpu, 2, asked), Leave, "a deploy's kill ({asked})");
+    assert_eq!(after_shell_exit(Tier::Gpu, RENDERER_FAILED_EXIT), RetryOnCpu);
+    // Everything else the shell can end with leaves the tier alone and writes nothing.
+    for code in [0, 1, 2, 101, 129, 130, 134, 137, 139, 143, 86, 88, -1] {
+        assert_eq!(after_shell_exit(Tier::Gpu, code), Leave, "exit {code}");
     }
-    assert_eq!(after_shell_exit(Tier::Cpu, 1, 1), Leave, "nothing below the CPU tier");
+    assert_eq!(after_shell_exit(Tier::Cpu, RENDERER_FAILED_EXIT), Leave, "nothing below the CPU tier");
+}
+
+#[test]
+fn software_gl_is_told_by_the_renderer_string() {
+    for s in ["llvmpipe (LLVM 17.0.6, 256 bits)", "softpipe", "SWRAST", "Software Rasterizer", "Mesa llvmpipe"] {
+        assert!(is_software_gl(s), "{s}");
+    }
+    for s in ["Mesa Intel(R) UHD Graphics 630 (CFL GT2)", "AMD Radeon RX 6600 (radeonsi, navi23, LLVM 17.0.6, DRM 3.54)", "NVIDIA GeForce RTX 3090 Ti/PCIe/SSE2", "virgl (Mesa Intel UHD)", ""] {
+        assert!(!is_software_gl(s), "{s}");
+    }
 }
 
 #[test]

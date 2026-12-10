@@ -187,9 +187,18 @@ pub fn legacy_environment(text: &str) -> bool {
     })
 }
 
-/// [`legacy_environment`] of a file; a missing or unreadable file is not legacy.
+/// [`legacy_environment`] of a file. A missing file is not legacy. A file that is there but cannot be
+/// trusted to be read (a link, not a regular file, over 64 KiB, unreadable) counts as legacy: the
+/// answer errs toward `cpu`, never toward claiming a tier the compositor may not be on.
 pub fn legacy_environment_file(path: &Path) -> bool {
-    fs::read_to_string(path).map(|t| legacy_environment(&t)).unwrap_or(false)
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    if !meta.is_file() || meta.len() > 65536 {
+        return true;
+    }
+    fs::read_to_string(path).map(|t| legacy_environment(&t)).unwrap_or(true)
 }
 
 /// What the session does when the compositor it started has exited.
@@ -197,45 +206,59 @@ pub fn legacy_environment_file(path: &Path) -> bool {
 pub enum AfterExit {
     /// Start it again with pixman, and record why.
     RetryOnCpu,
-    /// Not ours to retry: a stop was asked for, it was not the GPU renderer, or it ran long enough.
+    /// Not ours to retry: a stop was asked for, it was not the GPU renderer, it ended cleanly (a
+    /// log-out), or it ran long enough.
     Leave,
 }
 
-/// The fallback's decision (#1596, item 4). Pure.
-pub fn after_compositor_exit(tier: Tier, ran_secs: u64, stopping: bool) -> AfterExit {
-    if tier == Tier::Gpu && !stopping && ran_secs < FALLBACK_WINDOW_SECS {
+/// The fallback's decision for the compositor (#1596, item 4). Pure: on the GPU tier, a compositor
+/// that ends with a failure (`status != 0`) within [`FALLBACK_WINDOW_SECS`], with no stop asked for.
+/// Status 0 is a clean end (a quick log-out, `labwc --exit`): never a renderer failure.
+pub fn after_compositor_exit(tier: Tier, ran_secs: u64, stopping: bool, status: i32) -> AfterExit {
+    if tier == Tier::Gpu && !stopping && ran_secs < FALLBACK_WINDOW_SECS && status != 0 {
         AfterExit::RetryOnCpu
     } else {
         AfterExit::Leave
     }
 }
 
-/// What the supervisor does when the shell has exited (#1596, item 2: a shell that cannot get a GL
-/// context while the compositor is fine).
+/// What the supervisor does when the shell has exited (#1596, item 2: a shell that cannot draw on
+/// the GPU while the compositor is fine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterShellExit {
     /// Record why, and start the shell on the software rasteriser (tier `cpu` from here on).
     RetryOnCpu,
-    /// Start it as before, under the supervisor's own crash-loop limit.
+    /// Start it as before, on the same tier, with no record, under the supervisor's crash-loop limit.
     Leave,
 }
 
-/// Exit codes of a shell that was asked to end (a deploy's `kill`, a hangup, Ctrl-C): not a failure
-/// of the renderer, and not to move the whole session to the CPU.
-const ASKED_TO_END: &[i32] = &[129, 130, 143];
+/// The one exit code by which the shell says "the renderer failed", and only that. Chosen so that no
+/// signal (128 + n, n < 65) and none of the shell's other ends (0, 1, 2, 101 for a panic, 143 for a
+/// deploy's TERM) is it. The shell exits with it on the GPU tier in exactly two cases: the window or
+/// its GL context could not be created, or the context is a software one ([`is_software_gl`]). Both
+/// the shell (`yantrik-ui`) and the supervisor's decision ([`after_shell_exit`]) read this constant,
+/// so the number is written once.
+pub const RENDERER_FAILED_EXIT: i32 = 87;
+// Checked when this compiles: not a signal (128 + n), not 0, 1, 2 or a panic's 101.
+const _: () = assert!(RENDERER_FAILED_EXIT > 2 && RENDERER_FAILED_EXIT < 101);
 
-/// The shell's fallback decision. Pure: on the GPU tier a shell that exits with a failure within
-/// [`FALLBACK_WINDOW_SECS`] of its start is started again on the CPU renderer.
-pub fn after_shell_exit(tier: Tier, ran_secs: u64, exit_code: i32) -> AfterShellExit {
-    if tier == Tier::Gpu
-        && ran_secs < FALLBACK_WINDOW_SECS
-        && exit_code != 0
-        && !ASKED_TO_END.contains(&exit_code)
-    {
+/// The shell's fallback decision. Pure: only [`RENDERER_FAILED_EXIT`] on the GPU tier moves the
+/// machine to the CPU tier. A shell that panicked on a bad config, found a locked database or lacked
+/// a library is started again as before, on the same tier, and writes no record.
+pub fn after_shell_exit(tier: Tier, exit_code: i32) -> AfterShellExit {
+    if tier == Tier::Gpu && exit_code == RENDERER_FAILED_EXIT {
         AfterShellExit::RetryOnCpu
     } else {
         AfterShellExit::Leave
     }
+}
+
+/// Whether an OpenGL `GL_RENDERER` string names a software rasteriser: Mesa's `llvmpipe`,
+/// `softpipe` or `swrast` (also as `Software Rasterizer`). Such a context is the 576 % CPU case
+/// `render_backend.rs` measured; on the GPU tier the shell treats it as a renderer failure.
+pub fn is_software_gl(gl_renderer: &str) -> bool {
+    let r = gl_renderer.to_ascii_lowercase();
+    ["llvmpipe", "softpipe", "swrast", "software rasterizer"].iter().any(|n| r.contains(n))
 }
 
 /// What a version that cannot be read is called in the record, so it compares equal to itself.

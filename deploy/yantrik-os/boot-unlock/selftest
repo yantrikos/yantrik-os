@@ -617,7 +617,7 @@ if [ -x "$RP" ]; then
 #!/bin/sh
 d="$(dirname "$0")/.."
 echo "$WLR_RENDERER $YANTRIK_RENDERER_TIER" >> "$d/starts"
-if [ ! -e "$d/second" ] && [ -z "${FAKE_ALWAYS_UP:-}" ]; then : > "$d/second"; exit 3; fi
+if [ ! -e "$d/second" ] && [ -z "${FAKE_ALWAYS_UP:-}" ]; then : > "$d/second"; exit "${FAKE_FIRST_STATUS:-3}"; fi
 trap 'exit 0' TERM
 echo up > "$d/up"
 while :; do sleep 0.1; done
@@ -637,6 +637,8 @@ FAKE
         'fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu,pixman cpu" ] && [ -e "$FB/up" ]'
     check "the fallback is recorded for the next start, with why" \
         'grep -q "^why=labwc-gles2-ended-after-" "$FB/rec" && grep -q "starting it again on pixman" "$FB/log"'
+    check "a compositor on gles2 that ends cleanly (status 0) within 10 s is a log-out: not retried, nothing recorded" \
+        'FAKE_FIRST_STATUS=0 fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu" ] && [ ! -e "$FB/rec" ]'
     check "a compositor on pixman that ends is not started again" \
         'fb_run cpu; [ "$(paste -sd, "$FB/starts")" = "pixman cpu" ] && [ ! -e "$FB/rec" ]'
     check "a compositor on gles2 that stays up is not touched" \

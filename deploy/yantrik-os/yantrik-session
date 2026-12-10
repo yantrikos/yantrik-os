@@ -135,6 +135,9 @@ RENDER_RECORD="$LOG_DIR/renderer-fallback"
 # yantrik-session-install next rewrites it: yantrik-update's reconcile does, at each update) puts
 # labwc on pixman whatever the probe says, so the probe is told of it and reports the CPU tier
 # (`legacy-environment-file`) rather than a tier the compositor is not on.
+# The file labwc applies over this environment is /etc/yantrik/labwc/environment. Where that directory
+# does not exist labwc reads the home's instead; this script reads nothing from the home before the lock
+# (#548), so that case is not guarded here (see the PR, round 3, finding 3).
 LABWC_ENV=/etc/yantrik/labwc/environment
 # The supervisor of the shell (yantrik-shell) reads these: where the record is, and the probe.
 export YANTRIK_RENDERER_RECORD="$RENDER_RECORD" YANTRIK_RENDER_PROBE="$PROBE"
@@ -218,13 +221,14 @@ fi
 start_compositor
 started=$(date +%s)
 wait_compositor
-# A compositor on the GPU renderer that fails to start, or goes within 10 s, is started once more on
-# pixman, and why is recorded where the next start reads it (#1596). The record holds until the OS
-# version changes or YANTRIK_RENDERER is set; the decision is yantrik-render-probe's `after-exit`.
+# A compositor on the GPU renderer that fails to start, or ends with a failure within 10 s, is started
+# once more on pixman, and why is recorded where the next start reads it (#1596). A clean end (status 0:
+# a quick log-out) is not a failure. The record holds until the OS version changes or YANTRIK_RENDERER
+# is set; the decision is yantrik-render-probe's `after-exit`.
 PROBE="${PROBE:-/opt/yantrik/bin/yantrik-render-probe}"
 if [ "$stopping" != 1 ] && [ "${YANTRIK_RENDERER_TIER:-}" = gpu ] && [ -x "$PROBE" ]; then
   ran=$(( $(date +%s) - started ))
-  if [ "$("$PROBE" after-exit gpu "$ran" 0 2>/dev/null || true)" = retry-cpu ]; then
+  if [ "$("$PROBE" after-exit gpu "$ran" 0 "$status" 2>/dev/null || true)" = retry-cpu ]; then
     echo "yantrik-session: labwc on gles2 ended after ${ran}s (status $status); starting it again on pixman and staying on the CPU renderer until the next update" >&4
     "$PROBE" record --record "${RENDER_RECORD:-$(dirname "$LOG")/renderer-fallback}" "labwc-gles2-ended-after-${ran}s-status-$status" >&4 2>&1 || true
     export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
