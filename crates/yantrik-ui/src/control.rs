@@ -861,6 +861,9 @@ pub fn publish(
                 // interpret. Never carries the passphrase, or anything derived from one — see
                 // `secret_never_reaches_a_message` in vault_unlock.rs.
                 .with("vault", crate::vault_unlock::cached_status().to_json())
+                // Whether the sleep inhibitor is held (#1606): when it is missing, a lid close
+                // does not wait for the lock.
+                .with("sleep_lock", yantrik_os::sleep_lock::status_json())
                 // Which mind is answering, and what else could. An agent that can switch this
                 // has to be able to see it first, and without the list it would be guessing at
                 // ids for `use_harness`.
