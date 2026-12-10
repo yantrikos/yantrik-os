@@ -294,7 +294,10 @@ export component App inherits Window {
     /// whoever moved — a press, `show_screen`, a lock. `show_mind_audit` opens it from the socket,
     /// and it used to stay over every screen after, closable by nothing but a pointer (#184).
     /// `close_mind_menu` is the socket's way to put it away without moving.
+    /// Tells the shell which screen was just shown, so a timer serving one starts then and not before (#1615).
+    callback screen-shown(int);
     changed current-screen => {
+        root.screen-shown(root.current-screen);
         root.mind-menu-open = false;
         root.minds-panel-open = false;
         root.mind-menu-confirming = false;

@@ -283,6 +283,8 @@ mod recipes;
 mod running;
 mod streaming;
 mod one_pass;
+mod at_rest;
+mod file_cache;
 mod timer_census;
 mod surfaces;
 mod system_context;
