@@ -114,8 +114,26 @@ pub fn declared_open_at_boot() -> bool {
 /// machine comes back inside the boot window, so open: the lock screen offers no Restart there
 /// (security review of #601), or Restart would be a one-click unlock.
 pub fn start_open_marker_present() -> bool {
+    root_owned_marker_present(START_OPEN_MARKER)
+}
+
+/// Where a test machine's administrator allows the renderer bench (`scripts/renderer-bench.sh`)
+/// to start its scratch shell open (#1599). Without it the scratch shell starts locked, and its
+/// lock client takes the session lock on the real compositor, locking the person's session.
+pub const BENCH_OPEN_MARKER: &str = "/etc/yantrik/bench-open";
+
+/// Whether the bench's scratch shell may start open: `YANTRIK_FRAME_BENCH=1` AND a root-owned
+/// [`BENCH_OPEN_MARKER`]. Neither alone counts. The variable is anything's to set, so a mind or an
+/// accident could set it; the marker is the part they cannot make (same rule as the start-open
+/// marker, #415), and an installed machine has none. Unlike start-open there is no boot window:
+/// the bench runs whenever a test machine's administrator chose to.
+pub fn bench_may_start_open() -> bool {
+    std::env::var("YANTRIK_FRAME_BENCH").as_deref() == Ok("1") && root_owned_marker_present(BENCH_OPEN_MARKER)
+}
+
+fn root_owned_marker_present(path: &str) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let marker = std::path::Path::new(START_OPEN_MARKER);
+    let marker = std::path::Path::new(path);
     let (Ok(file), Some(Ok(dir))) = (marker.symlink_metadata(), marker.parent().map(|d| d.symlink_metadata())) else {
         return false;
     };
@@ -449,5 +467,24 @@ mod lock_tests {
     fn wrong_entries_slow_down_after_three_and_never_past_half_a_minute() {
         let secs: Vec<u64> = (1..=12).map(|n| delay_after(n).as_secs()).collect();
         assert_eq!(secs, [0, 0, 1, 2, 4, 8, 16, 30, 30, 30, 30, 30]);
+    }
+}
+
+#[cfg(test)]
+mod bench_marker_tests {
+    #[test]
+    fn a_missing_marker_never_counts() {
+        assert!(!super::root_owned_marker_present("/nonexistent-dir/bench-open"));
+    }
+
+    #[test]
+    fn a_marker_the_account_owns_never_counts() {
+        // A file in the temp dir belongs to whoever runs the test, and its directory is writable by
+        // others: neither is root-owned and closed, so it must not count.
+        let f = std::env::temp_dir().join("yantrik-bench-marker-test");
+        std::fs::write(&f, b"").unwrap();
+        let counted = super::root_owned_marker_present(f.to_str().unwrap());
+        std::fs::remove_file(&f).ok();
+        assert!(!counted);
     }
 }

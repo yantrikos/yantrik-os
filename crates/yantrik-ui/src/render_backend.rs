@@ -51,7 +51,14 @@ struct Verdict {
 /// developer debugging a rendering problem can still force either renderer.
 pub fn select() -> Renderer {
     if let Ok(existing) = std::env::var("SLINT_BACKEND") {
-        if has_explicit_renderer(&existing) {
+        if skia_without_feature(&existing, cfg!(feature = "skia")) {
+            tracing::error!(
+                backend = %existing,
+                "SLINT_BACKEND asks for a Skia renderer but this build was made without the \
+                 `skia` feature (cargo build -p yantrik-ui --features skia); ignoring it and \
+                 choosing a renderer automatically"
+            );
+        } else if has_explicit_renderer(&existing) {
             tracing::info!(backend = %existing, "Renderer set explicitly; leaving it alone");
             return Renderer::from_backend(&existing);
         }
@@ -78,6 +85,11 @@ fn has_explicit_renderer(backend: &str) -> bool {
     !matches!(backend.trim(), "" | "winit")
 }
 
+/// True when `backend` names a Skia renderer and the `skia` cargo feature is off.
+fn skia_without_feature(backend: &str, feature_on: bool) -> bool {
+    !feature_on && backend.contains("skia")
+}
+
 /// Which drawing path the shell ended up on — the thing callers actually want to branch on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Renderer {
@@ -89,7 +101,12 @@ pub enum Renderer {
 
 impl Renderer {
     fn from_backend(backend: &str) -> Self {
-        if backend.contains("femtovg") || backend.contains("skia") {
+        // `skia-software` is Skia drawing on the CPU: every frame is main-thread time, same as
+        // `software`. The other Skia backends (`skia`, `skia-opengl`, `skia-vulkan`, ...) draw on
+        // the GPU. Check it first, because "skia-software" also contains "skia".
+        if backend.contains("skia-software") {
+            Renderer::Cpu
+        } else if backend.contains("femtovg") || backend.contains("skia") {
             Renderer::Gpu
         } else {
             Renderer::Cpu
@@ -320,10 +337,21 @@ mod tests {
     fn only_gl_backends_count_as_gpu() {
         assert_eq!(Renderer::from_backend("winit-femtovg"), Renderer::Gpu);
         assert_eq!(Renderer::from_backend("winit-skia"), Renderer::Gpu);
+        assert_eq!(Renderer::from_backend("winit-skia-opengl"), Renderer::Gpu);
+        assert_eq!(Renderer::from_backend("winit-skia-software"), Renderer::Cpu);
         assert_eq!(Renderer::from_backend("winit-software"), Renderer::Cpu);
         // Anything unrecognised must be treated as the CPU path: guessing "GPU" for an unknown
         // backend is how a machine ends up drawing decoration at 60fps on a rasteriser.
         assert_eq!(Renderer::from_backend("something-new"), Renderer::Cpu);
+    }
+
+    #[test]
+    fn skia_names_need_the_feature() {
+        assert!(skia_without_feature("winit-skia", false));
+        assert!(skia_without_feature("winit-skia-software", false));
+        assert!(!skia_without_feature("winit-skia", true));
+        assert!(!skia_without_feature("winit-femtovg", false));
+        assert!(!skia_without_feature("winit-software", false));
     }
 
     #[test]

@@ -88,6 +88,7 @@ mailparse = { workspace = true }
 html2text = { workspace = true }
 rusqlite = { workspace = true }
 libc = { workspace = true }
+signal-hook = { workspace = true }
 
 [dev-dependencies]
 # The account-home seam (`account_home_for_tests`), so a test that starts a command names the home it expects instead of leaning on `$HOME`.
@@ -110,4 +111,12 @@ llamacpp-metal = ["llamacpp", "yantrik-ml/llamacpp-metal"]
 cuda = ["yantrik-ml/cuda"]
 metal = ["yantrik-ml/metal"]
 accelerate = ["yantrik-ml/accelerate"]
+# Skia renderer for the shell only (#1599). Off by default: a default, ISO or CI build must not
+# compile Skia. Slint 1.17.1 features each backend name needs:
+#   winit-skia          renderer-skia (GL on Linux; Vulkan too only with renderer-skia-vulkan)
+#   winit-skia-opengl   renderer-skia-opengl (`skia-opengl` is matched only when
+#                       renderer-skia-opengl or renderer-femtovg is on)
+#   winit-skia-software renderer-skia
+# renderer-skia-opengl implies renderer-skia, so it covers all three.
+skia = ["slint/renderer-skia-opengl"]
 
