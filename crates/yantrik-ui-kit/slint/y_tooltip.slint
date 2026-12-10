@@ -9,7 +9,7 @@
 //
 // It is drawn where it is. An owner that clips (YButton, a Flickable) cannot hold one that hangs
 // outside it, and one drawn over a later sibling needs its owner raised with `z`.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 
 export component YTooltip inherits Rectangle {
     in property <string> text;
@@ -30,7 +30,11 @@ export component YTooltip inherits Rectangle {
         triggered => { root.shown = true; }
     }
 
-    visible: root.shown && root.text != "";
+    // Arrives in `Motion.pop` with `Motion.arrive` and leaves by opacity alone in `Motion.leave`
+    // (#1618). The owner places the tooltip, so it has no free axis to drift on: opacity only.
+    opacity: root.shown && root.text != "" ? 1 : 0;
+    animate opacity { duration: root.shown ? Motion.pop : Motion.leave; easing: root.shown ? Motion.arrive : Motion.depart; }
+    visible: (root.shown && root.text != "") || self.opacity > 0;
     width: tip-text.preferred-width + 2 * Theme.sp-3;
     height: tip-text.preferred-height + 2 * Theme.sp-1 + Theme.sp-1;
     border-radius: Theme.r-sm;

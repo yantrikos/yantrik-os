@@ -344,8 +344,30 @@ pub(crate) fn start_companion(home: &Path, bridge: std::sync::Arc<crate::bridge:
 }
 
 /// Whether the harness was pointed at the gateway here (and not since reverted).
+///
+/// Asked about every mind on every pass of the gatherer, so it is a `stat` and a read only when the
+/// marker's modification time or length changed: at rest a pass costs one `stat` per mind.
 pub(crate) fn uses_gateway(home: &Path, harness: &str) -> bool {
-    marker(home, harness).is_some_and(|m| m.provider_id == GATEWAY_ID)
+    use std::sync::Mutex;
+    type Seen = Option<(std::time::SystemTime, u64)>;
+    static KNOWN: Mutex<Vec<(PathBuf, Seen, bool)>> = Mutex::new(Vec::new());
+    let path = marker_path(home, harness);
+    let seen: Seen = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    {
+        let known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, was, answer)) = known.iter().find(|(p, _, _)| *p == path) {
+            if *was == seen {
+                return *answer;
+            }
+        }
+    }
+    let answer = marker(home, harness).is_some_and(|m| m.provider_id == GATEWAY_ID);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    match known.iter_mut().find(|(p, _, _)| *p == path) {
+        Some(entry) => *entry = (path, seen, answer),
+        None => known.push((path, seen, answer)),
+    }
+    answer
 }
 
 /// What wiring a harness at install did ([`wire_at_install`]).

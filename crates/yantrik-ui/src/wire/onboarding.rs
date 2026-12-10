@@ -817,7 +817,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 return;
             }
             add_found(&state, here);
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     publish_cards(&ui, &state, lane.as_ref());
                 }
@@ -969,7 +969,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     add_found(&state, f.clone());
                 }
                 let (status, words) = nearby_words(&result);
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     let Some(ui) = weak.upgrade() else { return };
                     publish_cards(&ui, &state, lane.as_ref());
                     ui.set_fr_nearby_status(status.into());
@@ -1266,7 +1266,7 @@ fn connect(ui: &App, entry: ProviderStoreEntry) {
         if listed.is_ok() {
             *lock(&PENDING) = Some(entry);
         }
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             match listed {
                 Ok(models) => {
@@ -1310,7 +1310,7 @@ fn prove_and_pick(ui: &App) {
             tracing::warn!(error = %e, model = %entry.model, "first run: the model was not made the pick");
         }
         let model = entry.model.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             if result.is_ok() {
                 show_new_backend(&ui);
@@ -1368,7 +1368,7 @@ fn retry_pick(ui: &App) {
     std::thread::spawn(move || {
         let picked = make_the_pick(&entry);
         let model = entry.model.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             match picked {
                 Ok(()) => {
@@ -1422,7 +1422,7 @@ pub fn first_chat_asked(weak: &slint::Weak<App>, text: &str) {
 /// Try again. Any thread.
 pub fn first_chat_ended(weak: &slint::Weak<App>, outcome: Result<(), String>) {
     let weak = weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_fr_chat() == 0 {
             return;
@@ -1531,7 +1531,7 @@ fn set_row(weak: &slint::Weak<App>, state: &Arc<Mutex<State>>, mind: &str, kind:
     }
     let weak = weak.clone();
     let state = state.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             push_rows(&ui, &state);
         }

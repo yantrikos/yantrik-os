@@ -288,6 +288,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         let (weak, state) = (weak.clone(), state.clone());
         let beat = std::cell::Cell::new(0u32);
         timer.start(TimerMode::Repeated, TICK, move || {
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             agents::store().save_if_due();
             let seen = Seen::now();
             sync_with_host(&seen);

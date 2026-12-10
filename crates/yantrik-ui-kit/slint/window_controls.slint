@@ -28,7 +28,7 @@
 // override, so under its decorations close CANNOT be made red. Checked against the strings in
 // the binary, not assumed from the documentation.
 
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
 component ControlButton inherits Rectangle {
@@ -52,7 +52,7 @@ component ControlButton inherits Rectangle {
     background: ta.has-hover
         ? (root.danger ? Theme.color-close-hover : Theme.text-primary.transparentize(0.88))
         : transparent;
-    animate background { duration: 90ms; }
+    animate background { duration: Motion.press; }
 
     ta := TouchArea {
         mouse-cursor: pointer;

@@ -282,6 +282,8 @@ mod render_backend;
 mod recipes;
 mod running;
 mod streaming;
+mod one_pass;
+mod timer_census;
 mod surfaces;
 mod system_context;
 // The taint's scope: one per mind's conversation in the Lens, begun only by the person's +.
@@ -308,6 +310,7 @@ mod turn_now;
 mod turn_source;
 mod voice;
 mod dock_model;
+mod dock_rects;
 // NOTE: #[allow(dead_code)] required to avoid rustc 1.93.1 ICE in check_mod_deathness.
 // It guards `windows`, the next line, and only it: a `mod` added between this comment and
 // `mod windows;` would take the attribute and leave `windows` bare (#585 B1).
@@ -392,6 +395,12 @@ fn main() {
     // .slint files scale their phase increments by this, so the motion keeps its speed and only
     // loses smoothness. Measured: drawing this at 60fps on the CPU saturated a core by itself.
     ui.set_ambient_interval_ms(renderer.ambient_interval_ms());
+    // What the kit may animate: full on a GPU, small on the CPU renderer (#1618). Nothing sets
+    // "none" yet: the reduce-motion setting is #1623, and will set it through this property.
+    {
+        use slint::ComponentHandle as _;
+        ui.global::<MotionPrefs>().set_tier(renderer.motion_tier().into());
+    }
     tracing::info!(
         renderer = ?renderer,
         ambient_interval_ms = renderer.ambient_interval_ms(),
