@@ -84,20 +84,26 @@ fn ordered(mut events: Vec<TimeEvent>) -> Vec<TimeEvent> {
     events
 }
 
+/// The shortest a block is drawn, in minutes (the grid is 1 px per minute). Mirrors the minimum
+/// heights in `crates/yantrik-ui-slint/ui/calendar.slint`: the week block's
+/// `Math.max(ev.duration-min * 1px, 22px)` and the day block's `26px`. This is the larger of the
+/// two; a test reads both out of the Slint and fails if this falls below either.
+pub(super) const MIN_DRAWN: i32 = 26;
+
 /// Give each block its lane, so events that overlap stand side by side instead of on top of each
 /// other.
 ///
 /// Within one day's column, blocks that overlap -- transitively: A with B and B with C are one
 /// group even when A and C never meet -- share a group, and each takes the lowest lane no earlier
 /// block of the group is still in. `lanes` is the group's lane count, the same on every member,
-/// so they share the column's width equally. A block alone is lane 0 of 1. A moment (no length)
-/// is given a minute, so it does not hide under the block it is at the top of.
+/// so they share the column's width equally. A block alone is lane 0 of 1. A block shorter than
+/// [`MIN_DRAWN`] (a moment included) is measured at that, as it is drawn.
 ///
 /// `events` must be ordered by column and start, as [`ordered`] leaves them.
 fn set_lanes(events: &mut [TimeEvent]) {
     let span = |e: &TimeEvent| {
         let start = e.start_hour * 60 + e.start_min;
-        (start, start + e.duration_min.max(1))
+        (start, start + e.duration_min.max(MIN_DRAWN))
     };
     let mut from = 0;
     while from < events.len() {

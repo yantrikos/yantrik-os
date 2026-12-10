@@ -95,7 +95,17 @@ pub fn view(m: &Model) -> View {
     // grade and the purpose from. Every event in hand, not just the selected day's, and bounded:
     // only the loaded visible range, never the whole store, and at most `views::NAMING_CAP`
     // entries, oldest dropped (see `views::naming_index`).
-    let naming: serde_json::Map<String, Value> = views::naming_index(&events::event_refs(events))
+    // Cut to the range on screen: the 31-day tail held for "Ahead" must not push the selected
+    // month out of the cap.
+    let (shown_from, shown_to) = m.shown_range();
+    let shown: Vec<CalEvent> = events
+        .iter()
+        .filter(|e| {
+            views::parse_datetime(&e.start).is_some_and(|s| shown_from <= s.date() && s.date() <= shown_to)
+        })
+        .cloned()
+        .collect();
+    let naming: serde_json::Map<String, Value> = views::naming_index(&events::event_refs(&shown))
         .into_iter()
         .map(|(id, name)| (id, Value::String(name)))
         .collect();

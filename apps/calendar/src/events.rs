@@ -71,11 +71,23 @@ pub fn month_cells(
     week_start: WeekStart,
 ) -> Vec<DayCell> {
     let today = today_day.and_then(|d| NaiveDate::from_ymd_opt(year, month, d));
+    // Only what the grid can show: an event whose start does not parse is on no cell's lines
+    // (the stored offset form `...-05:00` is one), so it is not in a cell's count either.
     let counts = |d: u32| {
-        let prefix = format!("{:04}-{:02}-{:02}", year, month, d);
-        events.iter().filter(|e| e.start.starts_with(&prefix)).count() as i32
+        let on = NaiveDate::from_ymd_opt(year, month, d);
+        events.iter().filter_map(shown_start).filter(|s| Some(s.date()) == on).count() as i32
     };
     month_grid(year, month, &counts, today, week_start)
+}
+
+/// The day an event's start reads as, or `None` -- logged at debug without its title -- when it
+/// cannot be read and so is left off every view.
+fn shown_start(event: &CalEvent) -> Option<chrono::NaiveDateTime> {
+    let start = views::parse_datetime(&event.start);
+    if start.is_none() {
+        tracing::debug!(id = %event.id, "an event's start could not be read; it is left off the views");
+    }
+    start
 }
 
 /// What is on one day, in the order the store returned it.
@@ -135,8 +147,11 @@ pub fn event_refs(events: &[CalEvent]) -> Vec<EventRef> {
 /// Not `events.len()`: the week view widens what is fetched past the month's edges, and counting
 /// everything fetched would report events the month grid is not drawing.
 pub fn events_in_month(events: &[CalEvent], year: i32, month: u32) -> usize {
-    let prefix = format!("{:04}-{:02}", year, month);
-    events.iter().filter(|e| e.start.starts_with(&prefix)).count()
+    events
+        .iter()
+        .filter_map(shown_start)
+        .filter(|s| s.year() == year && s.month() == month)
+        .count()
 }
 
 /// The year, month and day a `YYYY-MM-DD…` string starts with (a date, or an event's start).

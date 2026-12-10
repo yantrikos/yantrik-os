@@ -148,3 +148,51 @@ fn ahead_lists_the_next_events_after_the_day_each_with_its_day_and_blanks_a_repe
     assert_eq!(ahead(&events, date(2026, 12, 10), date(2026, 12, 10), 2).len(), 2, "no more than asked for");
     let _ = all_day;
 }
+
+#[test]
+fn two_10_minute_events_back_to_back_stand_side_by_side_as_drawn() {
+    assert_eq!(
+        lanes_of(&[t("A", "10:00", "10:10"), t("B", "10:10", "10:20")]),
+        [("A".into(), 0, 2), ("B".into(), 1, 2)],
+        "each is drawn at least as tall as the minimum, so the first covers the second's top"
+    );
+}
+
+#[test]
+fn two_30_minute_events_back_to_back_do_not_share_a_group() {
+    assert_eq!(lanes_of(&[t("A", "10:00", "10:30"), t("B", "10:30", "11:00")]), [("A".into(), 0, 1), ("B".into(), 0, 1)]);
+}
+
+/// `MIN_DRAWN` must not fall below the shortest height either grid draws a block at.
+#[test]
+fn the_lane_minimum_is_at_least_both_slint_minimum_heights() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/yantrik-ui-slint/ui/calendar.slint");
+    let slint = std::fs::read_to_string(path).expect("calendar.slint is readable");
+    let heights: Vec<i32> = slint
+        .lines()
+        .filter(|l| l.contains("Math.max(ev.duration-min * 1px,"))
+        .map(|l| {
+            let tail = l.split("Math.max(ev.duration-min * 1px,").nth(1).unwrap();
+            tail.trim().split("px").next().unwrap().trim().parse().expect("a pixel height")
+        })
+        .collect();
+    assert!(heights.len() >= 2, "the week and the day block both set a minimum height: {heights:?}");
+    let larger = *heights.iter().max().unwrap();
+    assert!(super::super::grid::MIN_DRAWN >= larger, "MIN_DRAWN {} < Slint {larger}", super::super::grid::MIN_DRAWN);
+}
+
+#[test]
+fn an_event_whose_start_carries_an_offset_is_in_no_cell_count_as_in_no_line() {
+    let events = [
+        cal("a", "Plain", "2026-12-10T09:00:00", "2026-12-10T10:00:00", false),
+        cal("b", "Offset", "2026-12-10T09:30:00-05:00", "2026-12-10T10:30:00-05:00", false),
+        cal("c", "Zulu", "2026-12-10T11:00:00Z", "2026-12-10T12:00:00Z", false),
+    ];
+    let cell = crate::events::month_cells(2026, 12, &events, None, WeekStart::Monday)
+        .into_iter()
+        .find(|c| c.is_current_month && c.day == 10)
+        .unwrap();
+    assert_eq!(cell.event_count as usize, month_lines(&events, date(2026, 12, 10)).len());
+    assert_eq!(cell.event_count, 1);
+    assert_eq!(crate::events::events_in_month(&events, 2026, 12), 1);
+}

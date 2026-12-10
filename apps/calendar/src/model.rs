@@ -211,6 +211,11 @@ impl Model {
         views::visible_range(self.year, self.month, self.view, self.selected_day, self.week_start)
     }
 
+    /// The dates on screen proper, without the tail only "Ahead" reads.
+    pub fn shown_range(&self) -> Range {
+        views::shown_range(self.year, self.month, self.view, self.selected_day, self.week_start)
+    }
+
     /// The week the selected day is in, on this window's week start.
     pub fn week_bounds(&self) -> Range {
         views::week_bounds(self.selected_date(), self.week_start)

@@ -6,7 +6,7 @@
 //! order from here, so the screen and a Mind cannot be told two different things about one day.
 //! Nothing in it is a model's sentence: every word is built from the events in hand.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use super::{month_name, parse_datetime, weekday_long, weekday_short};
 use crate::events::CalEvent;
@@ -205,10 +205,13 @@ fn added_by(creator: Option<&str>, mind_name: &dyn Fn(&str) -> String) -> String
     }
 }
 
-/// The minutes two timed events share, `0` when they do not overlap.
-fn shared(a: &Placed<'_>, b: &Placed<'_>) -> i64 {
-    if a.start < b.end && b.start < a.end {
-        (a.end.min(b.end) - a.start.max(b.start)).num_minutes()
+/// The minutes two timed events share inside `day`, `0` when they do not overlap there: for an
+/// event cut at midnight, the part on the day shown.
+fn shared(a: &Placed<'_>, b: &Placed<'_>, day: NaiveDate) -> i64 {
+    let (from, to) = (midnight(day), midnight(day + Duration::days(1)));
+    let (start, end) = (a.start.max(b.start).max(from), a.end.min(b.end).min(to));
+    if a.start < b.end && b.start < a.end && start < end {
+        (end - start).num_minutes()
     } else {
         0
     }
@@ -216,14 +219,14 @@ fn shared(a: &Placed<'_>, b: &Placed<'_>) -> i64 {
 
 /// How the day's timed events overlap: for each, the others it overlaps with the minutes shared,
 /// longest first. Indexed as `items`.
-fn overlaps_of(items: &[Placed<'_>]) -> Vec<Vec<(usize, i64)>> {
+fn overlaps_of(items: &[Placed<'_>], day: NaiveDate) -> Vec<Vec<(usize, i64)>> {
     let mut all = vec![Vec::new(); items.len()];
     for (i, a) in items.iter().enumerate() {
         for (j, b) in items.iter().enumerate() {
             if i == j || !a.timed() || !b.timed() {
                 continue;
             }
-            let minutes = shared(a, b);
+            let minutes = shared(a, b, day);
             if minutes > 0 {
                 all[i].push((j, minutes));
             }
@@ -317,9 +320,12 @@ pub fn ledger(
     now: NaiveDateTime,
     mind_name: impl Fn(&str) -> String,
 ) -> Ledger {
+    // To the minute: the clock ticks just after a minute turns, so a `now` with seconds makes every
+    // length counted from it a minute short ("39 min" for 40, "0 min" at a gap's start).
+    let now = now.with_second(0).and_then(|n| n.with_nanosecond(0)).unwrap_or(now);
     let today = now.date();
     let items = on_day(events, day);
-    let overlaps = overlaps_of(&items);
+    let overlaps = overlaps_of(&items, day);
     let free = free_time(&items, day);
     let day_from = midnight(day);
     let ended = |at: NaiveDateTime| day < today || (day == today && at <= now);

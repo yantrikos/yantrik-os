@@ -41,6 +41,36 @@ fn the_describe_publishes_what_its_ids_stand_for() {
     assert!(!naming.contains_key("ev-december"), "only the range in hand is named");
 }
 
+/// The 31 days held for "Ahead" are not the month on screen: with 150 of 250 events in that tail,
+/// the cap must not drop the selected day's events or what `overlaps` points at.
+#[test]
+fn the_describe_names_the_range_on_screen_not_the_ahead_tail() {
+    let store = FakeCalendar::default()
+        .holding("ev-a", "Early", "2026-09-23T09:00:00", "2026-09-23T10:00:00")
+        .holding("ev-b", "Clash", "2026-09-23T09:30:00", "2026-09-23T10:30:00");
+    for i in 0..98 {
+        let (day, minute) = (1 + i / 60, i % 60);
+        store.put(&format!("in-{i:03}"), "In month", &format!("2026-09-{day:02}T07:{minute:02}:00"), &format!("2026-09-{day:02}T07:{minute:02}:30"), None);
+    }
+    for i in 0..150 {
+        let (day, minute) = (1 + i / 60, i % 60);
+        store.put(&format!("tail-{i:03}"), "Next month", &format!("2026-10-{day:02}T08:{minute:02}:00"), &format!("2026-10-{day:02}T08:{minute:02}:30"), None);
+    }
+    let f = open(store);
+    let state = f.state();
+    let naming = state["naming"].as_object().cloned().unwrap();
+    assert!(naming.keys().all(|k| !k.starts_with("tail-")), "the tail is not named");
+    assert_eq!(naming.len(), 100);
+    for e in state["events_on_selected_day"].as_array().unwrap() {
+        assert!(naming.contains_key(e["id"].as_str().unwrap()), "{e}");
+    }
+    let overlaps = state["overlaps"].as_array().unwrap();
+    assert_eq!(overlaps.len(), 1);
+    for o in overlaps {
+        assert!(naming.contains_key(o["a"].as_str().unwrap()) && naming.contains_key(o["b"].as_str().unwrap()));
+    }
+}
+
 /// Each event says whether this caller may take it off unasked, against the identity the machine
 /// established for the caller, which `you` reports.
 #[test]

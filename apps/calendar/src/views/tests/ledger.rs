@@ -339,3 +339,84 @@ fn the_free_time_a_mind_is_told_is_the_free_rows_unsplit_between_08_and_21() {
     let spans: Vec<(&str, &str, i64)> = l.free.iter().map(|g| (g.from.as_str(), g.to.as_str(), g.minutes)).collect();
     assert_eq!(spans, [("08:00", "09:30", 90), ("10:00", "15:00", 300), ("16:00", "21:00", 300)]);
 }
+
+
+/// `now` as the app's clock gives it: with seconds and a fraction ("2026-12-10 10:20:00.3").
+fn at_exact(text: &str) -> NaiveDateTime {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").unwrap()
+}
+
+fn on_exact(events: &[CalEvent], date: &str, now: &str) -> Ledger {
+    ledger(events, day(date), at_exact(now), |id| id.to_uppercase())
+}
+
+fn two_hours() -> [CalEvent; 2] {
+    [
+        ev("a", "One", "2026-12-10T09:00:00", "2026-12-10T10:00:00"),
+        ev("b", "Two", "2026-12-10T11:00:00", "2026-12-10T12:00:00"),
+    ]
+}
+
+#[test]
+fn a_now_with_seconds_at_a_gaps_start_reads_the_gaps_full_length() {
+    let l = on_exact(&two_hours(), "2026-12-10", "2026-12-10 10:00:00.3");
+    let all = lines(&l);
+    assert!(all.iter().any(|r| r == "free 10:00 Free · 1 h"), "the gap reads its full length: {all:?}");
+    assert!(!all.iter().any(|r| has_number(r, "0 min")), "no 0 min row: {all:?}");
+}
+
+#[test]
+fn a_now_with_seconds_one_minute_before_an_event_says_next_in_1_min() {
+    let l = on_exact(&two_hours(), "2026-12-10", "2026-12-10 10:59:00.3");
+    assert!(l.sum.contains("next in 1 min"), "{}", l.sum);
+    assert!(!lines(&l).iter().any(|r| has_number(r, "0 min")), "{:?}", lines(&l));
+}
+
+#[test]
+fn a_now_with_a_fraction_counts_whole_minutes_from_the_minute() {
+    let l = on_exact(&two_hours(), "2026-12-10", "2026-12-10 10:20:00.3");
+    assert!(l.sum.contains("next in 40 min"), "{}", l.sum);
+    assert!(lines(&l).iter().any(|r| r.contains("Free · 40 min")), "{:?}", lines(&l));
+    assert!(!lines(&l).iter().any(|r| r.contains("39 min")), "{:?}", lines(&l));
+}
+
+/// Whether `text` holds `needle` as a whole number ("0 min", not the end of "30 min").
+fn has_number(text: &str, needle: &str) -> bool {
+    text.match_indices(needle).any(|(at, _)| !text[..at].ends_with(|c: char| c.is_ascii_digit()))
+}
+
+#[test]
+fn no_minute_of_a_busy_day_reads_0_min_0_h_or_1_events() {
+    let events = [
+        ev("a", "One", "2026-12-10T09:00:00", "2026-12-10T10:00:00"),
+        ev("b", "Two", "2026-12-10T10:00:00", "2026-12-10T10:30:00"),
+        ev("c", "Three", "2026-12-10T11:00:00", "2026-12-10T12:00:00"),
+        ev("d", "Four", "2026-12-10T12:14:00", "2026-12-10T12:15:00"),
+        ev("e", "Five", "2026-12-10T15:00:00", "2026-12-10T15:00:00"),
+    ];
+    for minute in 0..24 * 60 {
+        let now = format!("2026-12-10 {:02}:{:02}:00.3", minute / 60, minute % 60);
+        let l = on_exact(&events, "2026-12-10", &now);
+        let mut text = lines(&l);
+        text.push(l.sum.clone());
+        text.extend(l.rows.iter().map(|r| r.length.clone()));
+        for t in &text {
+            assert!(
+                !has_number(t, "0 min") && !has_number(t, "0 h") && !t.contains("1 events"),
+                "at {now}: {t:?} in {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_event_cut_at_midnight_overlaps_by_the_minutes_inside_the_day_shown() {
+    let events = [
+        ev("a", "Night", "2026-12-10T22:00:00", "2026-12-11T02:00:00"),
+        ev("b", "Late", "2026-12-10T23:00:00", "2026-12-11T03:00:00"),
+    ];
+    let l = on(&events, "2026-12-10", "2026-12-10 12:00");
+    assert_eq!(l.overlaps.iter().map(|c| c.minutes).collect::<Vec<_>>(), [60], "23:00 to midnight");
+    let l = on(&events, "2026-12-11", "2026-12-10 12:00");
+    assert_eq!(l.overlaps.iter().map(|c| c.minutes).collect::<Vec<_>>(), [120], "midnight to 02:00");
+}
