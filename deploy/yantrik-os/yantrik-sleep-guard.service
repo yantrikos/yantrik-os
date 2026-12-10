@@ -25,6 +25,9 @@ ExecStopPost=/usr/lib/yantrik/yantrik-sleep-guard --after
 # Short: a guard that cannot finish must not hold up a lid close. The client's own start is
 # bounded at 4 s inside the script.
 TimeoutStartSec=8
+# The stop phase and ExecStopPost (a few loginctl calls) are bounded too, or a slow logind would
+# hold the sleep for the default 90 s.
+TimeoutStopSec=2
 
 [Install]
 WantedBy=sleep.target

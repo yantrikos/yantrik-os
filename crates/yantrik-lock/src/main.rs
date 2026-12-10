@@ -79,11 +79,12 @@ fn standalone() -> bool {
     STANDALONE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Leave. A standalone client says it is ready first, so a sleep never waits for a client that
-/// could not lock.
+/// Leave. A standalone client says `READY=1` (and waits for systemd to have read it) only on a
+/// clean exit, which there means the session is locked; a failing exit says nothing, so the guard
+/// sees the failure at once instead of a success it did not have (`standalone::exit_notice`).
 fn quit(code: i32) -> ! {
     if standalone() {
-        standalone::ready();
+        standalone::report_exit(code);
     }
     std::process::exit(code)
 }

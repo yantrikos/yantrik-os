@@ -101,24 +101,92 @@ pub fn asks_for_pin() -> bool {
     read_secrets().no_password
 }
 
-/// Tell the guard this client has finished starting. No `NOTIFY_SOCKET`: nothing to tell.
+/// Tell the guard this client holds the lock and has drawn it. No `NOTIFY_SOCKET`: nothing to tell.
 pub fn ready() {
-    notify("READY=1");
+    if let Some(path) = std::env::var_os("NOTIFY_SOCKET") {
+        let _ = notify_to(&path.to_string_lossy(), "READY=1", false);
+    }
 }
 
-fn notify(state: &str) {
-    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else { return };
-    let path = path.to_string_lossy().into_owned();
-    // An abstract socket is named with a leading `@`; this client sends only to a filesystem one
-    // and to an abstract one through the same call.
-    let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() else { return };
+/// What a standalone client says to the guard when it leaves with `code`: `READY=1` only for a
+/// clean exit, which in standalone mode means "the session is locked" (it held it, or found it
+/// already locked). Every failing exit says nothing: the unit's start then fails at once, with
+/// the client's exit status, and the guard records that the session was not locked. Sending
+/// `READY=1` first, as an earlier version did, made a failure look like success.
+pub fn exit_notice(code: i32) -> Option<&'static str> {
+    (code == 0).then_some("READY=1")
+}
+
+/// Leave for `code`: the notice for it, if any, then (for a notice) a barrier, so systemd has
+/// read `READY=1` before this process can end and its exit is not taken for one before ready.
+pub fn report_exit(code: i32) {
+    let path = std::env::var_os("NOTIFY_SOCKET").map(|p| p.to_string_lossy().into_owned());
+    report_exit_to(path.as_deref(), code, Duration::from_millis(500));
+}
+
+pub fn report_exit_to(path: Option<&str>, code: i32, barrier: Duration) {
+    let (Some(path), Some(notice)) = (path, exit_notice(code)) else { return };
+    if notify_to(path, notice, false).is_ok() {
+        let _ = notify_to(path, "BARRIER=1", true).map(|read_end| wait_closed(read_end, barrier));
+    }
+}
+
+/// Send `state` to the notify socket `path` (`@name` for an abstract one). With `barrier`, a pipe's
+/// write end goes along as ancillary data (what `sd_notify_barrier` does) and the read end is
+/// returned: it reports hang-up once the receiver has processed the message and closed its copy.
+fn notify_to(path: &str, state: &str, barrier: bool) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let sock = std::os::unix::net::UnixDatagram::unbound()?;
     if let Some(name) = path.strip_prefix('@') {
         use std::os::linux::net::SocketAddrExt;
-        if let Ok(addr) = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()) {
-            let _ = sock.send_to_addr(state.as_bytes(), &addr);
-        }
+        sock.connect_addr(&std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())?)?;
     } else {
-        let _ = sock.send_to(state.as_bytes(), path);
+        sock.connect(path)?;
+    }
+    // A pipe whose read end this process keeps. Without a barrier the fds are opened and closed
+    // unused, so the return type is the same for both.
+    let mut fds = [0i32; 2];
+    // SAFETY: pipe2 fills two descriptors on success.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors are fresh and owned here.
+    let (read_end, write_end) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    let mut iov = libc::iovec { iov_base: state.as_ptr() as *mut libc::c_void, iov_len: state.len() };
+    // SAFETY: msghdr is plain data; every pointer stored in it outlives the sendmsg call below.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    let fd = write_end.as_raw_fd();
+    // SAFETY: the buffer is CMSG_SPACE(4) bytes, aligned for cmsghdr by the u64 backing array.
+    let mut space = [0u64; 8];
+    if barrier {
+        unsafe {
+            let len = libc::CMSG_SPACE(std::mem::size_of::<i32>() as u32) as usize;
+            msg.msg_control = space.as_mut_ptr() as *mut libc::c_void;
+            msg.msg_controllen = len as _;
+            let cmsg = libc::CMSG_FIRSTHDR(&msg);
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<i32>() as u32) as _;
+            std::ptr::copy_nonoverlapping(&fd as *const i32 as *const u8, libc::CMSG_DATA(cmsg), std::mem::size_of::<i32>());
+        }
+    }
+    // SAFETY: sendmsg on a connected datagram socket with the message built above.
+    if unsafe { libc::sendmsg(sock.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    drop(write_end);
+    Ok(read_end)
+}
+
+/// Wait until the other end of the barrier pipe has closed, or `limit` has passed.
+fn wait_closed(read_end: std::os::fd::OwnedFd, limit: Duration) {
+    use std::os::fd::AsRawFd;
+    let mut pfd = libc::pollfd { fd: read_end.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd.
+    unsafe {
+        libc::poll(&mut pfd, 1, limit.as_millis() as i32);
     }
 }
 
@@ -151,6 +219,33 @@ mod tests {
         assert_eq!(answer(false, true), Answer::Hold);
         assert_eq!(answer(false, false), Answer::AlreadyLocked);
         assert_eq!(answer(true, false), Answer::Lost);
+    }
+
+    #[test]
+    fn only_a_clean_exit_says_ready_and_every_failure_stays_silent() {
+        use std::os::unix::net::UnixDatagram;
+        let dir = std::env::temp_dir().join(format!("yl-notify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("notify");
+        let _ = std::fs::remove_file(&sock);
+        let rx = UnixDatagram::bind(&sock).unwrap();
+        rx.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let path = sock.to_string_lossy().into_owned();
+        let said = |code: i32| {
+            report_exit_to(Some(&path), code, Duration::from_millis(20));
+            let mut got = Vec::new();
+            let mut buf = [0u8; 64];
+            while let Ok(n) = rx.recv(&mut buf) {
+                got.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            }
+            got
+        };
+        assert_eq!(said(0), ["READY=1", "BARRIER=1"], "locked or already locked: ready, then the barrier");
+        assert!(said(super::super::EXIT_UNSUPPORTED).is_empty(), "no session lock: no READY");
+        assert!(said(super::super::EXIT_FAILED).is_empty(), "could not lock or lost it: no READY");
+        assert!(said(1).is_empty());
+        report_exit_to(None, 0, Duration::from_millis(1)); // no NOTIFY_SOCKET: nothing, no panic
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

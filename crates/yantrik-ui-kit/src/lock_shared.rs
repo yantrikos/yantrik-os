@@ -231,39 +231,99 @@ pub enum CatchUp {
 
 /// `mark` is what the note says (`None`: no note, or one that does not parse). `stale` is logind's
 /// answer, never the note's: `PreparingForSleep` false while a `PrepareForSleep(true)` is being
-/// handled. A note alone never skips a lock: a real sleep (`stale` false) locks whatever it says,
-/// so a note a same-user process wrote gains nothing.
-pub fn catch_up(mark: Option<GuardMark>, stale: bool) -> CatchUp {
-    match (mark, stale) {
-        (None, _) => CatchUp::Normal,
-        (Some(GuardMark::Unlocked), true) => CatchUp::VaultOnly,
-        (Some(_), _) => CatchUp::ReplaceClient,
+/// handled. `guard_failed` is whether the guard's own root-owned record says it did not lock, and
+/// is not older than the note. A note alone never skips a lock: a real sleep (`stale` false)
+/// locks whatever it says, and so does a failed guard, which a note a same-user process wrote
+/// cannot outvote.
+pub fn catch_up(mark: Option<GuardMark>, stale: bool, guard_failed: bool) -> CatchUp {
+    match (mark, stale, guard_failed) {
+        (None, _, _) => CatchUp::Normal,
+        (Some(GuardMark::Unlocked), true, false) => CatchUp::VaultOnly,
+        (Some(_), _, _) => CatchUp::ReplaceClient,
     }
+}
+
+/// Whether the guard's record (`record_when`, epoch seconds) outranks a note written at
+/// `note_secs`: it does unless it is strictly older, since the guard's word is the later one.
+pub fn record_outranks_note(record_when: u64, note_secs: u64) -> bool {
+    record_when >= note_secs
 }
 
 // ── The guard's failure record (#1609) ──
 
 /// Where the guard (root) leaves the record that this user's machine went to sleep without its
 /// lock: `/run/yantrik/sleep-guard-<uid>.failed`, root's, 0644, in a root-owned directory the
-/// user cannot write or remove from. One line: `<epoch seconds><TAB><why>`.
+/// user cannot write or remove from. One line: `<epoch seconds><TAB><kind><TAB><why>`.
 pub fn failure_path(uid: u32) -> String {
     format!("/run/yantrik/sleep-guard-{uid}.failed")
 }
 
-/// A record read back: when (epoch seconds) and why, the reason cut to printable characters and
-/// a sane length (the file is root's, but what a screen shows is held to the same rule anyway).
-pub fn parse_failure(text: &str) -> Option<(u64, String)> {
-    let line = text.lines().next()?;
-    let (when, why) = line.split_once('\t')?;
-    let when: u64 = when.trim().parse().ok()?;
-    let why: String = why.chars().filter(|c| !c.is_control()).take(200).collect();
-    let why = why.trim();
-    (!why.is_empty()).then(|| (when, why.to_string()))
+/// What the guard knows, and no more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The guard knows the session was not locked (the client could not lock, or was never started).
+    Unlocked,
+    /// The guard or its client was cut off after asking for the lock, and no `held` note says it
+    /// got it: the session may or may not have been locked.
+    Unconfirmed,
 }
 
-/// What the person is told after wake. `hhmm` is the local time of the sleep.
-pub fn failure_message(hhmm: &str, why: &str) -> String {
-    format!("This machine went to sleep unlocked at {hhmm}: {why}")
+impl FailureKind {
+    pub fn text(self) -> &'static str {
+        match self {
+            FailureKind::Unlocked => "unlocked",
+            FailureKind::Unconfirmed => "unconfirmed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardFailure {
+    pub when: u64,
+    pub kind: FailureKind,
+    pub why: String,
+}
+
+/// A record read back, the reason cut to printable characters and a sane length (the file is
+/// root's, but what a screen shows is held to the same rule anyway).
+pub fn parse_failure(text: &str) -> Option<GuardFailure> {
+    let mut parts = text.lines().next()?.splitn(3, '\t');
+    let when: u64 = parts.next()?.trim().parse().ok()?;
+    let kind = match parts.next()?.trim() {
+        "unlocked" => FailureKind::Unlocked,
+        "unconfirmed" => FailureKind::Unconfirmed,
+        _ => return None,
+    };
+    let why: String = parts.next()?.chars().filter(|c| !c.is_control()).take(200).collect();
+    let why = why.trim();
+    (!why.is_empty()).then(|| GuardFailure { when, kind, why: why.to_string() })
+}
+
+/// What the person is told after wake. `hhmm` is the local time of the sleep. The words follow
+/// what the guard knew: it never says "unlocked" for a session it could not check.
+pub fn failure_message(hhmm: &str, kind: FailureKind, why: &str) -> String {
+    match kind {
+        FailureKind::Unlocked => format!("This machine went to sleep unlocked at {hhmm}: {why}"),
+        FailureKind::Unconfirmed => format!("The sleep guard could not confirm the lock at {hhmm}: {why}"),
+    }
+}
+
+/// Read the guard's record for `uid`, only if it is evidence: a regular file, owned by root, that
+/// no one else can write.
+pub fn read_failure(uid: u32) -> Option<GuardFailure> {
+    use std::os::unix::fs::MetadataExt;
+    let path = failure_path(uid);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return None;
+    }
+    parse_failure(&std::fs::read_to_string(&path).ok()?)
+}
+
+/// Whether a record has been shown already: `shown` is the newest `when` the person was told about
+/// (kept on disk, so a record written while the shell was down is shown once when it is back).
+pub fn should_show(shown: Option<u64>, when: u64) -> bool {
+    shown.is_none_or(|s| when > s)
 }
 
 #[cfg(test)]
@@ -316,18 +376,37 @@ mod guard_tests {
     }
 
     #[test]
-    fn a_failure_record_reads_back_and_says_when_and_why() {
+    fn a_failure_record_reads_back_and_the_words_follow_what_the_guard_knew() {
         assert_eq!(failure_path(1000), "/run/yantrik/sleep-guard-1000.failed");
-        let (when, why) = parse_failure("1765354376\tno compositor was found for the session\n").unwrap();
-        assert_eq!(when, 1765354376);
+        let f = parse_failure("1765354376\tunlocked\tno compositor was found for the session\n").unwrap();
+        assert_eq!((f.when, f.kind), (1765354376, FailureKind::Unlocked));
         assert_eq!(
-            failure_message("08:32", &why),
+            failure_message("08:32", f.kind, &f.why),
             "This machine went to sleep unlocked at 08:32: no compositor was found for the session"
         );
-        assert_eq!(parse_failure("soon\twhy"), None);
-        assert_eq!(parse_failure("1765354376\t  \n"), None);
-        assert_eq!(parse_failure("1765354376 no tab"), None);
-        assert_eq!(parse_failure("5\tbad\u{1b}[31m text").unwrap().1, "bad[31m text", "no control characters reach a screen");
+        let u = parse_failure("5\tunconfirmed\tthe lock screen did not answer in time").unwrap();
+        let said = failure_message("08:32", u.kind, &u.why);
+        assert!(said.starts_with("The sleep guard could not confirm the lock at 08:32"), "{said}");
+        assert!(!said.contains("unlocked"), "unconfirmed never says unlocked: {said}");
+        assert_eq!(parse_failure("soon\tunlocked\twhy"), None);
+        assert_eq!(parse_failure("1765354376\tlocked\twhy"), None, "only the two kinds");
+        assert_eq!(parse_failure("1765354376\tunlocked\t  \n"), None);
+        assert_eq!(parse_failure("1765354376\tno kind"), None);
+        assert_eq!(parse_failure("5\tunlocked\tbad\u{1b}[31m text").unwrap().why, "bad[31m text", "no control characters reach a screen");
+    }
+
+    #[test]
+    fn a_record_is_shown_once_even_if_it_was_written_while_the_shell_was_down() {
+        assert!(should_show(None, 100), "never shown: show it");
+        assert!(!should_show(Some(100), 100));
+        assert!(should_show(Some(100), 101));
+    }
+
+    #[test]
+    fn the_guards_own_record_outvotes_a_note() {
+        assert!(record_outranks_note(10, 10));
+        assert!(record_outranks_note(11, 10));
+        assert!(!record_outranks_note(9, 10), "a record older than the note is an earlier sleep's");
     }
 
     #[test]
@@ -347,18 +426,19 @@ mod guard_tests {
         assert_eq!(GuardMark::parse("held\n"), Some(GuardMark::Held));
         assert_eq!(GuardMark::parse("garbage"), None);
         for stale in [false, true] {
-            assert_eq!(catch_up(None, stale), CatchUp::Normal);
-            assert_eq!(catch_up(GuardMark::parse(""), stale), CatchUp::Normal);
-            assert_eq!(catch_up(Some(GuardMark::Held), stale), CatchUp::ReplaceClient);
+            assert_eq!(catch_up(None, stale, false), CatchUp::Normal);
+            assert_eq!(catch_up(GuardMark::parse(""), stale, false), CatchUp::Normal);
+            assert_eq!(catch_up(Some(GuardMark::Held), stale, false), CatchUp::ReplaceClient);
         }
-        assert_eq!(catch_up(Some(GuardMark::Unlocked), true), CatchUp::VaultOnly);
+        assert_eq!(catch_up(Some(GuardMark::Unlocked), true, false), CatchUp::VaultOnly);
+        assert_eq!(catch_up(Some(GuardMark::Unlocked), true, true), CatchUp::ReplaceClient, "a guard that did not lock outvotes the note");
     }
 
     #[test]
     fn a_note_never_skips_a_real_sleeps_lock() {
         // Not stale: a real sleep. Whatever the note says (or a forger wrote), the shell locks.
-        assert_ne!(catch_up(Some(GuardMark::Unlocked), false), CatchUp::VaultOnly);
-        assert_ne!(catch_up(None, true), CatchUp::VaultOnly);
+        assert_ne!(catch_up(Some(GuardMark::Unlocked), false, false), CatchUp::VaultOnly);
+        assert_ne!(catch_up(None, true, false), CatchUp::VaultOnly);
     }
 }
 

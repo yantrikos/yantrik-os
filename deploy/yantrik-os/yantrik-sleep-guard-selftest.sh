@@ -63,17 +63,38 @@ eq "$(compositor_pid '1;x' 1000 2>/dev/null || echo none)" none
 printf 'Name:\tlabwc\nPPid:\t50\nUid:\t1000\t1000\t1000\t1000\n' >"$PROC_ROOT/101/status"
 eq "$(compositor_pid 50 1000 2>/dev/null || echo none)" none   # two: ambiguous, no guess
 
-# A failure writes the record the shell shows: <epoch><TAB><why>, per uid, and only for a number.
-record_failure 1000 "no compositor was found for the session"
+# What a client that did not return 0 means.
+eq "$(classify_start 0 success 0 no)" locked
+eq "$(classify_start 1 exit-code 4 yes)" locked                                  # held note: locked, whatever else
+eq "$(classify_start 1 timeout 0 yes)" locked
+eq "$(classify_start 1 exit-code 3 no)" $'unlocked\tthe compositor has no session lock'
+eq "$(classify_start 1 exit-code 4 no)" $'unlocked\tthe lock screen could not take the lock'
+eq "$(classify_start 1 timeout 0 no | cut -f1)" unconfirmed                      # cut off: not known
+eq "$(classify_start 1 protocol 0 no | cut -f1)" unconfirmed
+eq "$(classify_start 1 signal 15 no | cut -f1)" unconfirmed
+eq "$(classify_start 1 '' '' no | cut -f1)" unconfirmed                          # unreadable: not known
+eq "$(classify_start 1 exit-code 1 no | cut -f1)" unconfirmed                    # an exit we do not know
+
+# The note, as root reads it: held, anything else, a link, no file.
+RUNTIME_ROOT="$T/user"; mkdir -p "$RUNTIME_ROOT/1000"
+printf 'held\n' >"$RUNTIME_ROOT/1000/$NOTE"
+is held_note 1000
+printf 'unlocked' >"$RUNTIME_ROOT/1000/$NOTE"; isnt held_note 1000
+rm -f -- "${RUNTIME_ROOT:?}/1000/$NOTE"; ln -s "$T/x" "$RUNTIME_ROOT/1000/$NOTE"; printf held >"$T/x"; isnt held_note 1000
+rm -f -- "${RUNTIME_ROOT:?}/1000/$NOTE"; isnt held_note 1000
+
+# A failure writes the record the shell shows: <epoch><TAB><kind><TAB><why>, per uid.
+record_failure 1000 unlocked "no compositor was found for the session"
 rec="$(cat "$RUN_DIR/sleep-guard-1000.failed")"
-eq "${rec#*$'\t'}" "no compositor was found for the session"
+eq "${rec#*$'\t'}" $'unlocked\tno compositor was found for the session'
 case "${rec%%$'\t'*}" in *[!0-9]* | '') echo "FAIL: epoch is not a number: $rec"; fails=$((fails + 1)) ;; esac
-record_failure '1000/../x' "no"
-[ "$(ls "$RUN_DIR" | wc -l)" = 1 ] || { echo "FAIL: a bad uid wrote a file"; fails=$((fails + 1)); }
-# fail_session logs and records in one step; the unit's ExecStopPost on success records nothing.
-rm -f "$RUN_DIR"/*; fail_session 3 1001 "the lock screen program is missing" >/dev/null
-[ -f "$RUN_DIR/sleep-guard-1001.failed" ] || { echo "FAIL: fail_session left no record"; fails=$((fails + 1)); }
-rm -f "$RUN_DIR"/*; after success; [ -z "$(ls "$RUN_DIR" 2>/dev/null)" ] || { echo "FAIL: success recorded a failure"; fails=$((fails + 1)); }
+record_failure '1000/../x' unlocked "no"
+record_failure 1000 locked "a kind that is not a failure"
+[ "$(ls "$RUN_DIR" | wc -l)" = 1 ] && grep -q "unlocked" "$RUN_DIR/sleep-guard-1000.failed" || { echo "FAIL: a bad uid or kind wrote or changed a file"; fails=$((fails + 1)); }
+# fail_session logs and records in one step; a successful --after records nothing.
+rm -f -- "${RUN_DIR:?}"/*; fail_session 3 1001 unlocked "the lock screen program is missing" >/dev/null
+grep -q $'\tunlocked\t' "$RUN_DIR/sleep-guard-1001.failed" || { echo "FAIL: fail_session left no record"; fails=$((fails + 1)); }
+rm -f -- "${RUN_DIR:?}"/*; after success; [ -z "$(ls "$RUN_DIR" 2>/dev/null)" ] || { echo "FAIL: success recorded a failure"; fails=$((fails + 1)); }
 rm -rf "$T"
 
 [ "$fails" = 0 ] && echo "yantrik-sleep-guard selftest: ok" || { echo "$fails failed"; exit 1; }

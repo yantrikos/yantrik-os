@@ -72,14 +72,11 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     // disk either way; the toast is only so the person knows there is something to look at.
     let w = weak.clone();
     let mut seen: Option<PathBuf> = newest().map(|(p, _)| p);
-    // What the sleep guard (root, #1609) left before this shell started says nothing about now.
-    let mut guard_seen: Option<u64> = sleep_guard_record().map(|(when, _)| when);
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL, move || {
-        if let Some((when, why)) = sleep_guard_record() {
-            if guard_seen.map_or(true, |s| when > s) {
-                guard_seen = Some(when);
-                tell_slept_unlocked(&w, when, &why);
+        if let Some(failure) = sleep_guard_record() {
+            if yantrik_ui_kit::lock_shared::should_show(shown(), failure.when) {
+                tell_slept_unlocked(&w, &failure);
             }
         }
         let Some((path, problem)) = newest() else { return };
@@ -104,34 +101,56 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     std::mem::forget(timer);
 }
 
-/// The record the sleep guard left, root's, when it could not lock this session before a sleep
-/// (`lock_shared::failure_path`). Read only if root owns the file and no one else can write it:
-/// a file this user could write would be no evidence.
-fn sleep_guard_record() -> Option<(u64, String)> {
-    use std::os::unix::fs::MetadataExt;
+/// The record the sleep guard left, root's, when it could not lock this session (or could not
+/// confirm it had) before a sleep (`lock_shared::read_failure`: read only if root owns the file
+/// and no one else can write it).
+fn sleep_guard_record() -> Option<yantrik_ui_kit::lock_shared::GuardFailure> {
     // SAFETY: getuid takes no arguments and touches no memory.
-    let path = yantrik_ui_kit::lock_shared::failure_path(unsafe { libc::getuid() });
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-        return None;
-    }
-    yantrik_ui_kit::lock_shared::parse_failure(&std::fs::read_to_string(&path).ok()?)
+    yantrik_ui_kit::lock_shared::read_failure(unsafe { libc::getuid() })
 }
 
-/// Say it, once, through the toast and the problem records this module already shows: the
-/// machine went to sleep unlocked, and why.
-fn tell_slept_unlocked(ui: &slint::Weak<App>, when: u64, why: &str) {
+/// The newest record the person has been told about, kept on disk: a record written while the
+/// shell was down (it crashed, the machine slept, the guard failed) is shown once when the shell
+/// is back. The file is the person's own and only says what was shown; it cannot make a record.
+fn shown_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("yantrik/sleep-guard-shown")
+}
+
+fn shown() -> Option<u64> {
+    std::fs::read_to_string(shown_path()).ok()?.trim().parse().ok()
+}
+
+fn mark_shown(when: u64) {
+    let path = shown_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, when.to_string());
+}
+
+/// Say it, once, through the toast and the problem records this module already shows, in the
+/// words of what the guard knew.
+fn tell_slept_unlocked(ui: &slint::Weak<App>, failure: &yantrik_ui_kit::lock_shared::GuardFailure) {
     use chrono::TimeZone as _;
     let hhmm = chrono::Local
-        .timestamp_opt(when as i64, 0)
+        .timestamp_opt(failure.when as i64, 0)
         .single()
         .map(|t| t.format("%H:%M").to_string())
         .unwrap_or_default();
-    let message = yantrik_ui_kit::lock_shared::failure_message(&hhmm, why);
-    tracing::error!(%message, "The sleep guard could not lock this session");
-    let record = problems::problem("sleep-unlocked", "yantrik-sleep-guard", &message, None, None);
+    let message = yantrik_ui_kit::lock_shared::failure_message(&hhmm, failure.kind, &failure.why);
+    tracing::error!(%message, "The sleep guard's report");
+    let record = problems::problem("sleep-guard", "yantrik-sleep-guard", &message, None, None);
     let _ = problems::write(&record);
-    super::toast::local(ui, "Yantrik", "This machine went to sleep unlocked", &message, 2);
+    let title = match failure.kind {
+        yantrik_ui_kit::lock_shared::FailureKind::Unlocked => "This machine went to sleep unlocked",
+        yantrik_ui_kit::lock_shared::FailureKind::Unconfirmed => "The sleep guard could not confirm the lock",
+    };
+    super::toast::local(ui, "Yantrik", title, &message, 2);
+    mark_shown(failure.when);
     refresh(ui);
 }
 

@@ -232,7 +232,17 @@ fn guard_catch_up(stale: bool) -> bool {
     use yantrik_ui_kit::lock_shared::{catch_up, CatchUp, GuardMark};
     let Some(path) = guard_marker_path() else { return false };
     let mark = std::fs::read_to_string(&path).ok().and_then(|t| GuardMark::parse(&t));
-    let step = catch_up(mark, stale);
+    // The guard's own root-owned record outvotes the note: if it says it did not lock, lock,
+    // whatever a same-user file says (a forged `unlocked` note gains nothing).
+    // SAFETY: getuid takes no arguments and touches no memory.
+    let record = yantrik_ui_kit::lock_shared::read_failure(unsafe { libc::getuid() });
+    let note_secs = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let guard_failed = record.is_some_and(|r| yantrik_ui_kit::lock_shared::record_outranks_note(r.when, note_secs));
+    let step = catch_up(mark, stale, guard_failed);
     if step == CatchUp::Normal {
         return false;
     }
@@ -547,12 +557,15 @@ fn hold(
                 // holds the lock: that is not "no session lock", whether or not this shell has
                 // locked before. Close what it left open, end it,
                 // and take the session from here. Never `NO_SESSION_LOCK`.
-                guard_catch_up(false);
-                close_vault_and_readers();
-                end_processes(&standalone_clients());
+                // Only while a lock is still wanted: ending the client of a desktop the person has
+                // already unlocked would leave the compositor holding an abandoned lock that
+                // nothing can open.
                 if !WANTED.load(Ordering::SeqCst) {
                     return;
                 }
+                guard_catch_up(false);
+                close_vault_and_readers();
+                end_processes(&standalone_clients());
             }
             Outcome::Unsupported if LOCKED_ONCE.load(Ordering::SeqCst) => {
                 // This compositor does have the protocol; it refused because a lock was still

@@ -50,6 +50,9 @@ TIMEOUT=4
 PROC_ROOT=/proc
 # Root's, 0755: the shell reads a failure record here and no one but root can write or remove it.
 RUN_DIR=/run/yantrik
+# The users' runtime directories: where the standalone client leaves its note.
+RUNTIME_ROOT=/run/user
+NOTE=yantrik-sleep-guard-lock
 
 log() { echo "yantrik-sleep-guard: $*"; }
 
@@ -115,61 +118,107 @@ display_from_table() {
   [ -n "$out" ] && [ "$(wc -l <<<"$out")" = 1 ] && display_ok "$out" && echo "$out"
 }
 
-# Leave the person a record, root's, that the machine went to sleep without this guard's lock.
-# The shell shows it after wake, through the place it already shows problems ("This machine went
-# to sleep unlocked at HH:MM: <why>"). One line per user: "<epoch seconds><TAB><why>". Written to
-# a temporary name and renamed, so a reader never sees half of it. Args: uid why.
+# The record says what the guard knows, and no more (the shell shows it after wake):
+#   unlocked     the guard knows the session was not locked: it could not start a client, or the
+#                client said it could not lock (a failing exit, and no READY).
+#   unconfirmed  the guard or its client was cut off after asking for the lock, and the client's
+#                note does not say it got it. The session may or may not have been locked.
+# A session that is locked, or was already locked, has no record. One line per user:
+# "<epoch seconds><TAB><kind><TAB><why>", written to a temporary name and renamed, so a reader
+# never sees half of it. Args: uid kind why.
 record_failure() {
-  local uid="$1" why="$2" tmp
+  local uid="$1" kind="$2" why="$3" tmp
   case "$uid" in '' | *[!0-9]*) return 0 ;; esac
+  case "$kind" in unlocked | unconfirmed) ;; *) return 0 ;; esac
   install -d -m 0755 "$RUN_DIR" 2>/dev/null || { log "ERROR cannot make $RUN_DIR; no record for uid $uid: $why"; return 0; }
   tmp="$(mktemp "$RUN_DIR/.sleep-guard.XXXXXX" 2>/dev/null)" || { log "ERROR cannot write a record for uid $uid: $why"; return 0; }
-  printf '%s\t%s\n' "$(date +%s)" "$why" >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$RUN_DIR/sleep-guard-$uid.failed" \
+  printf '%s\t%s\t%s\n' "$(date +%s)" "$kind" "$why" >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$RUN_DIR/sleep-guard-$uid.failed" \
     || { rm -f "$tmp"; log "ERROR cannot write a record for uid $uid: $why"; }
 }
 
-# Not locked here, and why: logged as an ERROR and left as a record. Args: id uid why.
+# Not locked / not confirmed, and why: logged as an ERROR and left as a record. Args: id uid kind why.
 fail_session() {
-  log "ERROR session $1: not locked here: $3"
-  record_failure "$2" "$3"
+  log "ERROR session $1: $3: $4"
+  record_failure "$2" "$3" "$4"
+}
+
+# The client's own note, as root reads it: "held" if it says it holds the lock. A user can write
+# it, so it can only ever turn "not known" into "locked" for that user's own session. Args: uid.
+held_note() {
+  local f="$RUNTIME_ROOT/$1/$NOTE"
+  [ -f "$f" ] && [ ! -L "$f" ] && [ "$(timeout 1 head -c 16 "$f" 2>/dev/null | tr -d '[:space:]')" = held ]
+}
+
+# What a client start that did not return 0 means. Args: rc Result ExecMainStatus held(yes|no).
+# Prints "locked", "unlocked<TAB>why" or "unconfirmed<TAB>why".
+#  - the client's note says it holds the lock: locked, whatever else happened (a timeout that cut
+#    it off after labwc had the lock leaves the lock in place);
+#  - the client exited 3 (the compositor has no session lock) or 4 (it could not lock), which it
+#    does without READY: the guard knows it is not locked;
+#  - anything else (a timeout, a signal, a protocol failure, a status that cannot be read): the
+#    guard does not know.
+classify_start() {
+  local rc="$1" result="$2" status="$3" held="$4"
+  [ "$rc" = 0 ] && { echo locked; return; }
+  [ "$held" = yes ] && { echo locked; return; }
+  if [ "$result" = exit-code ]; then
+    case "$status" in
+      3) printf 'unlocked\tthe compositor has no session lock\n'; return ;;
+      4) printf 'unlocked\tthe lock screen could not take the lock\n'; return ;;
+    esac
+  fi
+  printf 'unconfirmed\tthe lock screen did not answer in time (%s, status %s)\n' "${result:-unknown}" "${status:-unknown}"
 }
 
 lock_session() {
-  local id="$1" info type class active remote uid name leader dir comp display rc
+  local id="$1" info type class active remote uid name leader dir comp display rc unit result status held verdict kind why
   info="$(loginctl show-session "$id" -p Type -p Class -p Active -p Remote -p User -p Name -p Leader 2>/dev/null)" \
     || { log "ERROR session $id: loginctl cannot describe it; not locked here"; return 0; }
   type="$(prop Type "$info")"; class="$(prop Class "$info")"; active="$(prop Active "$info")"
   remote="$(prop Remote "$info")"; uid="$(prop User "$info")"; name="$(prop Name "$info")"
   leader="$(prop Leader "$info")"
   session_wanted "$type" "$class" "$active" "$remote" "$uid" || return 0
-  case "$name" in '' | *[!A-Za-z0-9._-]*) fail_session "$id" "$uid" "the account name is not usable"; return 0 ;; esac
-  dir="/run/user/$uid"
-  [ -d "$dir" ] || { fail_session "$id" "$uid" "the session has no runtime directory"; return 0; }
+  case "$name" in '' | *[!A-Za-z0-9._-]*) fail_session "$id" "$uid" unlocked "the account name is not usable"; return 0 ;; esac
+  dir="$RUNTIME_ROOT/$uid"
+  [ -d "$dir" ] || { fail_session "$id" "$uid" unlocked "the session has no runtime directory"; return 0; }
   comp="$(compositor_pid "$leader" "$uid")" \
-    || { fail_session "$id" "$uid" "no compositor was found for the session"; return 0; }
+    || { fail_session "$id" "$uid" unlocked "no compositor was found for the session"; return 0; }
   display="$(display_from_table "$dir" "$(socket_inodes "$comp" | tr '\n' ' ')" <"$PROC_ROOT/net/unix")" \
-    || { fail_session "$id" "$uid" "the compositor's display socket was not found"; return 0; }
-  [ -x "$LOCK_BIN" ] || { fail_session "$id" "$uid" "the lock screen program is missing"; return 0; }
+    || { fail_session "$id" "$uid" unlocked "the compositor's display socket was not found"; return 0; }
+  [ -x "$LOCK_BIN" ] || { fail_session "$id" "$uid" unlocked "the lock screen program is missing"; return 0; }
+  unit="yantrik-sleep-guard-lock-$id"
+  # An earlier client of this session still active holds the lock: nothing more to do.
+  if systemctl is-active --quiet "$unit" 2>/dev/null; then
+    log "session $id: an earlier lock client is still active and holds the lock"
+    return 0
+  fi
+  systemctl reset-failed "$unit" >/dev/null 2>&1
+  # An old note says nothing about this client.
+  rm -f -- "${dir:?}/${NOTE:?}"
   log "session $id ($name): taking the lock if the shell has not"
-  # --collect: the unit goes when the client does. A unit of this name that is still active is a
-  # standalone client from an earlier sleep, still holding the lock: nothing more to do.
-  systemd-run --quiet --collect --unit="yantrik-sleep-guard-lock-$id" \
+  # No --collect: a failed unit stays, so its Result and exit status can be read below (then reset).
+  systemd-run --quiet --unit="$unit" \
     --uid="$uid" --property=Type=notify --property=NotifyAccess=all \
     --property=TimeoutStartSec="$TIMEOUT" \
     --setenv=XDG_RUNTIME_DIR="$dir" --setenv=WAYLAND_DISPLAY="$display" \
     "$LOCK_BIN" --standalone --name "$name" 2>&1
   rc=$?
-  if [ "$rc" != 0 ]; then
-    if systemctl is-active --quiet "yantrik-sleep-guard-lock-$id" 2>/dev/null; then
-      log "session $id: an earlier lock client is still active and holds the lock"
-    else
-      fail_session "$id" "$uid" "the lock screen did not start in time (status $rc)"
-    fi
-  fi
+  [ "$rc" = 0 ] && return 0
+  result="$(systemctl show -p Result --value "$unit" 2>/dev/null)"
+  status="$(systemctl show -p ExecMainStatus --value "$unit" 2>/dev/null)"
+  systemctl reset-failed "$unit" >/dev/null 2>&1
+  if held_note "$uid"; then held=yes; else held=no; fi
+  verdict="$(classify_start "$rc" "$result" "$status" "$held")"
+  case "$verdict" in
+    locked) log "session $id: the client reported a lock (note: $held)" ;;
+    *) kind="${verdict%%$'\t'*}"; why="${verdict#*$'\t'}"; fail_session "$id" "$uid" "$kind" "$why" ;;
+  esac
 }
 
 # Run by the unit's ExecStopPost: if the guard itself was stopped or failed (its time limit, a
-# crash), say so for each session it should have locked. Args: the unit's $SERVICE_RESULT.
+# crash), it asked for locks and does not know the outcome. For each session it should have
+# locked: a client's note that says "held" means locked; a record this run already wrote (it
+# knew more) is kept; otherwise "unconfirmed". Args: the unit's $SERVICE_RESULT.
 after() {
   local result="${1:-success}" id _rest info uid
   [ "$result" = success ] && return 0
@@ -177,8 +226,10 @@ after() {
     [ -n "$id" ] || continue
     info="$(loginctl show-session "$id" -p Type -p Class -p Active -p Remote -p User 2>/dev/null)" || continue
     uid="$(prop User "$info")"
-    session_wanted "$(prop Type "$info")" "$(prop Class "$info")" "$(prop Active "$info")" "$(prop Remote "$info")" "$uid" \
-      && fail_session "$id" "$uid" "the sleep guard did not finish ($result)"
+    session_wanted "$(prop Type "$info")" "$(prop Class "$info")" "$(prop Active "$info")" "$(prop Remote "$info")" "$uid" || continue
+    held_note "$uid" && continue
+    [ -n "$(find "$RUN_DIR/sleep-guard-$uid.failed" -mmin -1 2>/dev/null)" ] && continue
+    fail_session "$id" "$uid" unconfirmed "the sleep guard did not finish ($result)"
   done < <(loginctl list-sessions --no-legend 2>/dev/null)
   return 0
 }
