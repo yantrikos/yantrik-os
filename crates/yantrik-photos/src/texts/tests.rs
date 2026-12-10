@@ -182,13 +182,111 @@ fn a_picture_the_reader_says_it_cannot_read_is_kept_as_read_and_reading_goes_on(
 }
 
 #[test]
+fn a_reader_that_cannot_read_anything_marks_no_picture_as_read() {
+    let t = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = (0..3).map(|i| png(t.path(), &format!("p{i}.png"), 10, 10, i as u8)).collect();
+    let mut ix = library(t.path(), &files.iter().map(|p| p.as_path()).collect::<Vec<_>>());
+    let tries = Tries::default();
+    let asked = Cell::new(0);
+    let dead = |_: &Path| {
+        asked.set(asked.get() + 1);
+        Err(ReadFailure::Crashed("the text reader stopped before it answered".into()))
+    };
+    for _ in 0..10 {
+        let got = step(&mut ix, &dead, t.path(), 1, &tries, &|| false).unwrap();
+        assert!(matches!(&got, Step::Failed(w) if w.contains("cannot read anything")), "{got:?}");
+    }
+    assert_eq!(ix.unread_count().unwrap(), 3, "nothing was stored, however often");
+    assert_eq!(asked.get(), 20, "each failed read was followed by the probe");
+    // The reader comes back: the pictures are read with their tries untouched.
+    let ok = |_: &Path| Ok(s(&["back"]));
+    assert!(matches!(step(&mut ix, &ok, t.path(), 1, &tries, &|| false).unwrap(), Step::Read { .. }));
+}
+
+#[test]
+fn a_probe_that_is_answered_leaves_the_failure_with_the_picture() {
+    let t = tempfile::tempdir().unwrap();
+    let a = png(t.path(), "a.png", 10, 10, 1);
+    let b = png(t.path(), "b.png", 10, 10, 2);
+    let mut ix = library(t.path(), &[&a, &b]);
+    let tries = Tries::default();
+    let read = |p: &Path| {
+        if p.ends_with("b.png") {
+            Err(ReadFailure::Crashed("stopped".into()))
+        } else {
+            Ok(s(&["fine"]))
+        }
+    };
+    let ida = ix.by_path(&a).unwrap().unwrap().id;
+    let idb = ix.by_path(&b).unwrap().unwrap().id;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        match step(&mut ix, &read, t.path(), 1, &tries, &|| false).unwrap() {
+            Step::Done => break,
+            other => seen.push(other),
+        }
+    }
+    assert!(seen.contains(&Step::Unreadable { id: idb }), "b, twice: {seen:?}");
+    assert!(seen.iter().any(|s| matches!(s, Step::Read { id, .. } if *id == ida)));
+    assert_eq!(ix.words_of(ida).unwrap().as_deref(), Some("fine"));
+    assert_eq!(ix.words_of(idb).unwrap().as_deref(), Some(""));
+}
+
+#[test]
+fn a_probe_is_not_asked_after_the_job_was_stopped_and_leaves_no_copy() {
+    let t = tempfile::tempdir().unwrap();
+    let a = png(t.path(), "a.png", 10, 10, 1);
+    let mut ix = library(t.path(), &[&a]);
+    let scratch = t.path().join("scratch");
+    let stopped = Cell::new(false);
+    let read = |_: &Path| {
+        stopped.set(true);
+        Err(ReadFailure::Crashed("stopped".into()))
+    };
+    // The first read ends the job: no probe is needed once it is cancelled.
+    assert_eq!(step(&mut ix, &read, &scratch, 1, &Tries::default(), &|| stopped.get()).unwrap(), Step::Stopped);
+    let left = std::fs::read_dir(&scratch).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(left, 0, "no copy is left behind");
+}
+
+#[test]
+fn an_error_that_is_not_the_pictures_is_a_failure_and_nothing_is_stored() {
+    let t = tempfile::tempdir().unwrap();
+    let big = png(t.path(), "big.png", 2500, 100, 5);
+    let mut ix = library(t.path(), &[&big]);
+    // The scratch path is a file: no copy can be made there.
+    let scratch = t.path().join("scratch-is-a-file");
+    std::fs::write(&scratch, b"x").unwrap();
+    let asked = Cell::new(false);
+    let read = |_: &Path| {
+        asked.set(true);
+        Ok(vec![])
+    };
+    let got = step(&mut ix, &read, &scratch, 1, &Tries::default(), &|| false).unwrap();
+    assert!(matches!(&got, Step::Failed(w) if w.contains("copy")), "{got:?}");
+    assert!(!asked.get());
+    assert_eq!(ix.unread_count().unwrap(), 1, "not stored as read");
+    // And a decode error is still the picture's.
+    let bad = t.path().join("bad.png");
+    std::fs::write(&bad, b"not a png").unwrap();
+    assert!(matches!(prepare(&bad, 0, 0, &t.path().join("ok")), Err(NotReady::Unreadable(_))));
+}
+
+#[test]
 fn a_picture_that_crashes_the_reader_twice_is_kept_as_unreadable() {
     let t = tempfile::tempdir().unwrap();
     let a = png(t.path(), "a.png", 40, 30, 10);
     let mut ix = library(t.path(), &[&a]);
     let id = ix.by_path(&a).unwrap().unwrap().id;
     let tries = Tries::default();
-    let crash = |_: &Path| Err(ReadFailure::Crashed("the text reader stopped before it answered".into()));
+    // The reader answers the probe (a file of the scratch folder) and stops only on the picture.
+    let crash = |p: &Path| {
+        if p.starts_with(t.path().join("probe-ok")) || p.to_string_lossy().contains("reading-") {
+            Ok(vec![])
+        } else {
+            Err(ReadFailure::Crashed("the text reader stopped before it answered".into()))
+        }
+    };
     assert_eq!(step(&mut ix, &crash, t.path(), 1, &tries, &|| false).unwrap(), Step::Crashed { id });
     assert_eq!(ix.unread_count().unwrap(), 1, "once is not enough");
     assert_eq!(step(&mut ix, &crash, t.path(), 1, &tries, &|| false).unwrap(), Step::Unreadable { id });
