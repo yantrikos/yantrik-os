@@ -324,8 +324,8 @@ fn run(m: &mut Model, fx: &mut Effects<Notes>, step: Step) {
         Step::Window(action) => window::act(m, fx, action),
         // Only the surface asks for a note with a body; a note that cannot be made refuses the
         // call with the reason (the notice says it too), never answers with another note.
-        Step::NewNote { title, body } => {
-            if let Err(sentence) = navigate::new_note(m, fx, &title, &body) {
+        Step::NewNote { title, body, agent } => {
+            if let Err(sentence) = navigate::new_note(m, fx, &title, &body, agent) {
                 if let Some(asked) = m.asked.as_mut() {
                     asked.refused = Some(sentence);
                 }

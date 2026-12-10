@@ -36,7 +36,11 @@ pub fn edit(m: &mut Model, fx: &mut Effects<Notes>, text: String) {
         return;
     }
     let mut previous = String::new();
-    doc.edit(|c| previous = std::mem::replace(&mut c.text, text));
+    let by_y = by_agent(fx);
+    doc.edit(|c| {
+        previous = std::mem::replace(&mut c.text, text);
+        c.wrote(by_y, crate::note::now());
+    });
     // This window's history, against the text as this edit left it.
     if let Some(d) = m.current_id().and_then(|id| m.documents.get(id)) {
         m.pane.history.edited(previous, &d.content.text);
@@ -54,9 +58,14 @@ pub fn metadata(m: &mut Model, fx: &mut Effects<Notes>, notebook: String, tags: 
     if file.trash {
         return;
     }
+    let by_y = by_agent(fx);
     doc.edit(|c| {
+        let changed = c.field("notebook") != notebook_kept.trim() || c.field("tags") != tags_kept.trim();
         c.set_field("notebook", &notebook_kept);
         c.set_field("tags", &tags_kept);
+        if changed && by_y {
+            c.mark_written_by_y(crate::note::now());
+        }
     });
     refreshed(m, fx);
 }
@@ -99,12 +108,21 @@ pub fn undo(m: &mut Model, fx: &mut Effects<Notes>, redo: bool) -> Undone {
         }
     };
     let caret = text.len() as i32;
+    let by_y = by_agent(fx);
     if let Some((doc, _)) = m.current_mut() {
-        doc.edit(|c| c.text = text);
+        doc.edit(|c| {
+            c.text = text;
+            c.wrote(by_y, crate::note::now());
+        });
     }
     m.pane.cues.push(Cue::CaretAt(caret));
     fx.changed(CONTENT);
     fx.changed(CUES);
     refreshed(m, fx);
     Undone::Stepped
+}
+
+/// Whether the command being run is an agent's, through the surface.
+fn by_agent(fx: &Effects<Notes>) -> bool {
+    matches!(fx.origin(), yantrik_app::intents::Origin::Surface { agent: true })
 }
