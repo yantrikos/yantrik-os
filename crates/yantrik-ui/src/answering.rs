@@ -90,9 +90,12 @@ pub fn answering(mind: &str) -> Result<Answer, Refusal> {
 
 /// [`answering`] with what the mind's config asks for read from the file now: for a decision.
 pub(crate) fn answering_fresh(mind: &str) -> Result<Answer, Refusal> {
-    let home = crate::wire::harness_provider::home_dir();
-    let asked = crate::provider_handoff::adapter_for(mind).and_then(|a| a.asks_gateway_for_fresh(&home)).unwrap_or_else(|| yantrik_gateway::PICKED.to_string());
-    answering_asked(mind, asked)
+    answering_asked(mind, asked_for_fresh(&crate::wire::harness_provider::home_dir(), mind))
+}
+
+/// [`asked_for`] read from the config file now: for a decision.
+pub(crate) fn asked_for_fresh(home: &std::path::Path, mind: &str) -> String {
+    crate::provider_handoff::adapter_for(mind).and_then(|a| a.asks_gateway_for_fresh(home)).unwrap_or_else(|| yantrik_gateway::PICKED.to_string())
 }
 
 fn answering_asked(mind: &str, asked: String) -> Result<Answer, Refusal> {

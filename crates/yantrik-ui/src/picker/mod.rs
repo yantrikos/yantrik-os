@@ -243,15 +243,34 @@ fn add_file(path: &std::path::Path) -> Result<(), String> {
 
 /// The status of the mind answering now.
 fn status_now(minds: &[MindSeen]) -> status::Status {
+    status_now_with(minds, false)
+}
+
+/// [`status_now`] for a press (`on_fix` chooses its action from `fix`): what the mind's config asks
+/// for is read from the file now, not from a kept copy.
+fn status_now_fresh(minds: &[MindSeen]) -> status::Status {
+    status_now_with(minds, true)
+}
+
+fn status_now_with(minds: &[MindSeen], fresh: bool) -> status::Status {
     let Some(mind) = active(minds) else {
         return status::Status { state: "not-set-up", words: "no mind is answering".into(), fix: Fix::None };
     };
-    status_for(mind, crate::gateway::state().err())
+    status_for_with(mind, crate::gateway::state().err(), fresh)
 }
 
 /// The status for `mind`, with the gateway's own listening (`gateway_down`) handed in.
 pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> status::Status {
-    let (answer, refusal) = match mind.on_gateway.then(|| crate::answering::answering(&mind.id)) {
+    status_for_with(mind, gateway_down, false)
+}
+
+/// Which way to read what the mind's config asks for: the kept copy to draw, the file to decide.
+fn answering_of(mind: &str, fresh: bool) -> Result<crate::answering::Answer, yantrik_gateway::Refusal> {
+    if fresh { crate::answering::answering_fresh(mind) } else { crate::answering::answering(mind) }
+}
+
+fn status_for_with(mind: &MindSeen, gateway_down: Option<String>, fresh: bool) -> status::Status {
+    let (answer, refusal) = match mind.on_gateway.then(|| answering_of(&mind.id, fresh)) {
         Some(Ok(a)) => (Some(a), None),
         Some(Err(r)) => (None, Some(r)),
         None => (None, None),
@@ -267,7 +286,7 @@ pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> statu
         on_gateway: mind.on_gateway,
         answer,
         refusal,
-        fallback: fallback_words(mind),
+        fallback: fallback_words_with(mind, fresh),
         last_call: crate::gateway::log().last_for(&mind.id),
         probe: probe::found(&account),
         withdrawn: ai_accounts::shared::refusal_for_id(&account).map(|r| r.code),
@@ -291,10 +310,16 @@ pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> statu
 
 /// The sentence for a pick that has gone, while the default pick answers in its place.
 fn fallback_words(mind: &MindSeen) -> Option<String> {
+    fallback_words_with(mind, false)
+}
+
+fn fallback_words_with(mind: &MindSeen, fresh: bool) -> Option<String> {
     use crate::wire::harness_provider::{starting_model, Start};
     // A pick that has gone is only the story of a mind that asks for `picked`: one whose config
     // names a model is answered by that model, whatever the pick is.
-    let asks_picked = crate::answering::asked_for(&crate::wire::harness_provider::home_dir(), &mind.id) == yantrik_gateway::PICKED;
+    let home = crate::wire::harness_provider::home_dir();
+    let asked = if fresh { crate::answering::asked_for_fresh(&home, &mind.id) } else { crate::answering::asked_for(&home, &mind.id) };
+    let asks_picked = asked == yantrik_gateway::PICKED;
     match (mind.on_gateway && asks_picked).then(|| starting_model(&mind.id)) {
         Some(Ok(Start::Fallback { asked, using })) => Some(crate::answering::gone_words(&mind.name, &asked, Some(&using))),
         Some(Ok(Start::TooSmall { using, why, .. })) => Some(format!("{why} {} is using {} instead.", mind.name, crate::answering::display_model(&using))),
@@ -576,7 +601,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     g.on_fix(move || {
         let Some(ui) = w.upgrade() else { return };
-        let s = status_now(&minds_seen_fresh());
+        let s = status_now_fresh(&minds_seen_fresh());
         match s.fix {
             Fix::SetUp => {
                 let mind = crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default();
@@ -661,5 +686,18 @@ mod at_rest_tests {
         assert_eq!(units_age(false), UNITS_AT_REST);
         assert_eq!(units_age(true), crate::harness_catalogue::CACHE);
         assert!(units_age(false) > units_age(true));
+    }
+
+    /// What a press does is chosen from the file, what is drawn may be a kept copy (#1615): the
+    /// press path takes the fresh status and the fresh units, and only the draw path takes the kept one.
+    #[test]
+    fn the_fix_press_reads_the_config_fresh_and_the_draw_does_not() {
+        let src = include_str!("mod.rs");
+        let src = src.split("#[cfg(test)]\nmod at_rest_tests").next().unwrap();
+        let press = &src[src.find("g.on_fix(").unwrap()..];
+        let press = &press[..press.find("Fix::SetUp").unwrap()];
+        assert!(press.contains("status_now_fresh(&minds_seen_fresh())"));
+        assert!(!press.contains("status_now(") && !press.contains("minds_seen()"));
+        assert!(src.contains("fn status_now(minds: &[MindSeen]) -> status::Status {\n    status_now_with(minds, false)"));
     }
 }
