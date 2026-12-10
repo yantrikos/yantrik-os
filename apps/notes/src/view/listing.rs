@@ -29,6 +29,8 @@ pub struct Row {
 
 /// What a note of Y's row says.
 pub const Y_WROTE: &str = "Y wrote this";
+/// What it says once a person has edited the text of a note of Y's.
+pub const Y_WROTE_EDITED: &str = "Y wrote this · you edited it";
 
 /// The row's Y fields for a note: whether it is Y's, the words, when, and whether that is today.
 /// `now` and `written` are seconds since the epoch; days are the person's local days.
@@ -36,16 +38,17 @@ pub fn ink(note: &Note, now: u64) -> (bool, &'static str, String, bool) {
     if !note.content.written_by_y() {
         return (false, "", String::new(), false);
     }
+    let says = if note.content.edited_at().is_some() { Y_WROTE_EDITED } else { Y_WROTE };
     let Some(at) = note.content.written_at() else {
-        return (true, Y_WROTE, String::new(), false);
+        return (true, says, String::new(), false);
     };
     let local = |s: u64| {
         chrono::DateTime::from_timestamp(s as i64, 0).map(|d| d.with_timezone(&chrono::Local))
     };
     match (local(at), local(now)) {
-        (Some(w), Some(n)) if w.date_naive() == n.date_naive() => (true, Y_WROTE, w.format("%H:%M").to_string(), true),
-        (Some(w), _) => (true, Y_WROTE, w.format("%b %-d").to_string(), false),
-        _ => (true, Y_WROTE, String::new(), false),
+        (Some(w), Some(n)) if w.date_naive() == n.date_naive() => (true, says, w.format("%H:%M").to_string(), true),
+        (Some(w), _) => (true, says, w.format("%b %-d").to_string(), false),
+        _ => (true, says, String::new(), false),
     }
 }
 

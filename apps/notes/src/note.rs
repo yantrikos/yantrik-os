@@ -4,6 +4,8 @@
 /// The sidecar keys that say who wrote a note and when.
 pub const AUTHOR: &str = "author";
 pub const WRITTEN: &str = "written";
+/// When a person last edited a note of Y's.
+pub const EDITED: &str = "edited";
 /// The `author` value of a note an agent wrote.
 pub const AUTHOR_Y: &str = "y";
 
@@ -52,14 +54,51 @@ impl NoteText {
         self.meta = lines.join("\n") + "\n";
     }
 
-    /// Records that an agent wrote this note, as `author:y` and `written:<seconds>`. The record
-    /// stays until another agent write replaces it; a person's edit does not rewrite it.
+    /// Records that an agent wrote this note, as `author:y` and `written:<seconds>`. A later agent
+    /// write replaces the time and clears `edited`: Y's is the latest hand on it.
     pub fn mark_written_by_y(&mut self, at: u64) {
+        self.remove_field(EDITED);
         self.set_field(AUTHOR, AUTHOR_Y);
         self.set_field(WRITTEN, &at.to_string());
     }
 
-    /// Whether the sidecar says an agent wrote this note.
+    /// A person changed the text of a note Y wrote: `author:y` stays, and `edited:<seconds>` says
+    /// when. A note nobody marked as Y's is left as it is. (Provisional product rule.)
+    pub fn mark_edited_by_person(&mut self, at: u64) {
+        if self.written_by_y() {
+            self.set_field(EDITED, &at.to_string());
+        }
+    }
+
+    /// A write by an agent (`by_y`) or by a person, as it changes the sidecar's record.
+    pub fn wrote(&mut self, by_y: bool, at: u64) {
+        if by_y {
+            self.mark_written_by_y(at);
+        } else {
+            self.mark_edited_by_person(at);
+        }
+    }
+
+    /// This content as the one who copied it owns it: a person's copy carries no author, `written`
+    /// or `edited`; an agent's copy of anything is Y's.
+    pub fn owned_by_copier(&mut self, by_y: bool, at: u64) {
+        for key in [AUTHOR, WRITTEN, EDITED] {
+            self.remove_field(key);
+        }
+        if by_y {
+            self.mark_written_by_y(at);
+        }
+    }
+
+    /// Drops one sidecar line, and the others keep their order.
+    pub fn remove_field(&mut self, key: &str) {
+        let prefix = format!("{key}:");
+        let kept: Vec<&str> = self.meta.lines().filter(|l| !l.starts_with(&prefix)).collect();
+        self.meta = if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" };
+    }
+
+    /// Whether the sidecar says an agent wrote this note. This is a hint for the list, read from a
+    /// plain file anyone can edit: it is not an attestation that an agent wrote it.
     pub fn written_by_y(&self) -> bool {
         self.field(AUTHOR) == AUTHOR_Y
     }
@@ -70,6 +109,14 @@ impl NoteText {
             return None;
         }
         self.field(WRITTEN).parse().ok()
+    }
+
+    /// When a person last edited the text of a note of Y's, if the sidecar says so and it reads.
+    pub fn edited_at(&self) -> Option<u64> {
+        if !self.written_by_y() {
+            return None;
+        }
+        self.field(EDITED).parse().ok()
     }
 
     pub fn pinned(&self) -> bool {

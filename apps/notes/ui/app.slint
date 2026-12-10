@@ -176,7 +176,7 @@ export component NotesApp inherits AppWindow {
           HorizontalLayout{spacing:5px;
            if note.pinned : Icon{commands:Icons.star;size:12px;tint:Theme.amber;y:(parent.height - self.height)/2;}
            if !note.by-y : Text{text:note.title;color:Theme.text-primary;font-size:14px;font-weight:600;wrap:word-wrap;horizontal-stretch:1;}
-           if note.by-y : YInk{words:note.title;source:note.y-says;when:note.y-when;horizontal-stretch:1;}
+           if note.by-y : YInk{words:note.title;words-size:14px;words-weight:600;source:note.y-says;when:note.y-when;horizontal-stretch:1;}
            // A copy or a recovered note has the title of the note it was kept from: its card says which it is.
            if note.marker!="" : YStatusPill{text:note.marker;}
           }

@@ -4,14 +4,32 @@
 use serde_json::json;
 use yantrik_testing::Call;
 
-use super::{act, settle, started, vault};
+use super::{act, autosave, settle, started, vault};
+use crate::command::{Command, WindowAction};
 use crate::note::{Note, NoteText};
 use crate::view::listing::{ink, list, Y_WROTE};
 
-fn as_agent(app: &yantrik_testing::TestApp<crate::Notes>, name: &str, args: serde_json::Value) {
+fn as_agent(app: &yantrik_testing::TestApp<crate::Notes>, name: &str, args: serde_json::Value) -> serde_json::Value {
     let pending = app.act_as(Call::new(name, args).as_agent("mind")).expect("the call starts");
     settle(app);
-    pending.settle().expect("the call lands");
+    pending.settle().expect("the call lands")
+}
+
+type App = yantrik_testing::TestApp<crate::Notes>;
+
+fn path_of(answer: &serde_json::Value) -> String {
+    answer["path"].as_str().expect("the answer names the file").to_string()
+}
+
+/// The one file in the vault whose name starts with `prefix`.
+fn the_file(app: &App, prefix: &str) -> String {
+    let mut found: Vec<_> = std::fs::read_dir(vault(app))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "md") && p.file_name().unwrap().to_string_lossy().starts_with(prefix))
+        .collect();
+    assert_eq!(found.len(), 1, "one {prefix} file: {found:?}");
+    found.pop().unwrap().display().to_string()
 }
 
 /// The sidecar beside a note's file, or empty when it has none.
@@ -76,7 +94,7 @@ fn the_row_of_a_note_of_ys_says_so_with_its_time() {
     assert!(o.by_y && !o.y_today, "an older note of Y's is not today's");
     assert!(!o.y_when.contains(':'), "a date, not a time: {}", o.y_when);
     // `ink` alone agrees with the row.
-    assert_eq!(ink(&ys, now).0, true);
+    assert!(ink(&ys, now).0);
     assert_eq!(ink(&mine, now), (false, "", String::new(), false));
 }
 
@@ -113,4 +131,130 @@ fn an_agents_write_marks_the_sidecar_and_the_persons_does_not() {
     as_agent(&app, "open_note", json!({ "title": "By me" }));
     as_agent(&app, "append", json!({ "text": "more" }));
     assert!(sidecar(&path_of("By me")).contains("author:y\n"), "an agent wrote to it");
+}
+
+#[test]
+fn the_sidecar_lines_come_and_go_in_order() {
+    let mut c = NoteText { text: String::new(), meta: "pinned:true\ntags:a\n".into() };
+    c.mark_written_by_y(10);
+    c.mark_edited_by_person(20);
+    assert_eq!(c.edited_at(), Some(20));
+    assert_eq!(c.written_at(), Some(10), "an edit does not move when Y wrote");
+    assert!(c.written_by_y());
+    // A new write of Y's is the latest hand: the edit is cleared.
+    c.mark_written_by_y(30);
+    assert_eq!((c.written_at(), c.edited_at()), (Some(30), None));
+    // A note nobody marked as Y's is not marked edited.
+    let mut plain = NoteText::default();
+    plain.mark_edited_by_person(5);
+    assert_eq!(plain.meta, "");
+    // A person's copy drops the lines and keeps the rest; an agent's copy is Y's.
+    let mut mine = c.clone();
+    mine.owned_by_copier(false, 40);
+    assert_eq!(mine.meta, "pinned:true\ntags:a\n");
+    let mut ys = plain.clone();
+    ys.owned_by_copier(true, 40);
+    assert_eq!(ys.written_at(), Some(40));
+}
+
+#[test]
+fn a_row_says_when_a_person_edited_a_note_of_ys() {
+    let now = crate::note::now();
+    let mut n = Note::blank_by_y("Pump", now);
+    assert_eq!(ink(&n, now).1, Y_WROTE);
+    n.content.mark_edited_by_person(now);
+    assert_eq!(ink(&n, now).1, crate::view::listing::Y_WROTE_EDITED);
+    assert_eq!(crate::view::listing::Y_WROTE_EDITED, "Y wrote this · you edited it");
+}
+
+#[test]
+fn an_agent_import_is_ys_and_a_person_import_is_not() {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let file = home.join(format!("notes-author-probe-{}.md", std::process::id()));
+    std::fs::write(&file, "# Probe\n\nfrom a file\n").unwrap();
+    let app = started();
+    let by_agent = path_of(&as_agent(&app, "import", json!({ "path": file.display().to_string() })));
+    assert!(sidecar(&by_agent).contains("author:y\n"), "{}", sidecar(&by_agent));
+    let by_person = path_of(&act(&app, "import", json!({ "path": file.display().to_string() })).unwrap());
+    assert_eq!(sidecar(&by_person), "");
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn an_agents_undo_and_redo_stamp_and_the_persons_do_not() {
+    let app = started();
+    let mine = path_of(&act(&app, "new_note", json!({ "title": "Undo", "text": "one" })).unwrap());
+    act(&app, "append", json!({ "text": "two" })).unwrap();
+    act(&app, "append", json!({ "text": "three" })).unwrap();
+    assert_eq!(sidecar(&mine), "");
+    // The person's own undo changes the text of their own note: still no author.
+    act(&app, "undo", json!({})).unwrap();
+    assert_eq!(sidecar(&mine), "");
+    as_agent(&app, "undo", json!({}));
+    assert!(sidecar(&mine).contains("author:y\n"), "an agent's undo, or the redo below, is Y's write");
+    let first = sidecar(&mine);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    as_agent(&app, "redo", json!({}));
+    assert!(sidecar(&mine).contains("author:y\n"));
+    assert_ne!(sidecar(&mine), first, "a redo stamped again");
+}
+
+#[test]
+fn an_edit_that_changes_nothing_or_is_refused_stamps_nothing() {
+    let app = started();
+    let mine = path_of(&act(&app, "new_note", json!({ "title": "Same", "text": "body" })).unwrap());
+    let text = super::file(std::path::Path::new(&mine));
+    // The same text, set by an agent: no change, no mark.
+    as_agent(&app, "set_content", json!({ "text": text }));
+    assert_eq!(sidecar(&mine), "", "nothing changed");
+    // Text no note may hold (a NUL) is refused and stamps nothing.
+    let pending = app.act_as(Call::new("set_content", json!({ "text": "bad\u{0}text" })).as_agent("mind"));
+    settle(&app);
+    let _ = pending.map(|p| p.settle());
+    assert_eq!(sidecar(&mine), "", "refused, so no mark");
+    // The same notebook, set by an agent: no change, no mark.
+    as_agent(&app, "notebook", json!({ "text": "" }));
+    assert!(!sidecar(&mine).contains("author:"), "no mark: {}", sidecar(&mine));
+}
+
+#[test]
+fn a_persons_edit_of_ys_note_keeps_the_author_and_records_the_edit() {
+    let app = started();
+    let ys = path_of(&as_agent(&app, "new_note", json!({ "title": "Y's note", "text": "first" })));
+    assert!(!sidecar(&ys).contains("edited:"));
+    app.run(Command::Edit("# Y's note\n\nfirst, and mine".into()));
+    autosave(&app);
+    let meta = sidecar(&ys);
+    assert!(meta.contains("author:y\n") && meta.contains("edited:"), "{meta}");
+    // Y writes again: its hand is the latest, and the edit line goes.
+    as_agent(&app, "append", json!({ "text": "again" }));
+    let meta = sidecar(&ys);
+    assert!(meta.contains("author:y\n") && !meta.contains("edited:"), "{meta}");
+    // A person's edit of their own note records nothing.
+    let mine = path_of(&act(&app, "new_note", json!({ "title": "Mine", "text": "x" })).unwrap());
+    app.run(Command::Edit("# Mine\n\nx and more".into()));
+    autosave(&app);
+    assert_eq!(sidecar(&mine), "");
+}
+
+#[test]
+fn the_copier_owns_the_copy() {
+    let app = started();
+    as_agent(&app, "new_note", json!({ "title": "Y's", "text": "text" }));
+    // The person copies Y's note: the copy is theirs.
+    app.run(Command::Window(WindowAction::Copy));
+    settle(&app);
+    autosave(&app);
+    let copy = the_file(&app, "copy-");
+    assert_eq!(sidecar(&copy), "", "a person's copy has no author");
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::remove_file(std::path::Path::new(&copy).with_extension("meta")).ok();
+
+    // An agent copies the person's note: the copy is Y's.
+    let app = started();
+    act(&app, "new_note", json!({ "title": "Mine", "text": "text" })).unwrap();
+    as_agent(&app, "copy", json!({}));
+    autosave(&app);
+    let copy = the_file(&app, "copy-");
+    assert!(sidecar(&copy).contains("author:y\n"), "{}", sidecar(&copy));
 }

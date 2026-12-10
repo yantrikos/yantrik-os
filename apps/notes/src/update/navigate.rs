@@ -136,6 +136,9 @@ pub fn copy(m: &mut Model, fx: &mut Effects<Notes>) {
         return;
     }
     note.id = Kept::Copy.new_id();
+    // The copier owns the copy: a person's copy of Y's note is the person's, an agent's is Y's.
+    let by_y = matches!(fx.origin(), yantrik_app::intents::Origin::Surface { agent: true });
+    note.content.owned_by_copier(by_y, crate::note::now());
     note.stored = false;
     note.trash = false;
     let from = m.current_id().and_then(|id| m.documents.get(id)).and_then(drafts::kept_name);
