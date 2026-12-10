@@ -40,7 +40,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let ui_weak_ctx = ui.as_weak();
         let idle_passes = std::cell::Cell::new(0u32);
         crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), std::time::Duration::from_millis(500), move || {
-            let idle = state_ctx.mode() == VoiceMode::Idle;
+            let idle = voice_is_off(state_ctx.mode(), state_ctx.is_shutdown());
             idle_passes.set(next_idle_passes(idle_passes.get(), idle, state_ctx.starting()));
             if !idle {
                 if let Some(ui) = ui_weak_ctx.upgrade() {
@@ -135,6 +135,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 /// a moment to leave Idle after the person asks for voice.
 const IDLE_PASSES_BEFORE_STOP: u32 = 4;
 
+/// Voice is off for the ticker's purpose when it is idle or its runtime has been shut down
+/// (Cancel leaves the mode wherever it was and the runtime never runs again).
+fn voice_is_off(mode: VoiceMode, shutdown: bool) -> bool {
+    mode == VoiceMode::Idle || shutdown
+}
+
 /// The count of quiet passes after one more: voice idle and not starting adds one; voice on, or
 /// still starting (the mode stays Idle while models and the mic load), starts the count again.
 fn next_idle_passes(passes: u32, idle: bool, starting: bool) -> u32 {
@@ -218,6 +224,19 @@ mod at_rest_tests {
         }
         assert_eq!(stopped_after, IDLE_PASSES_BEFORE_STOP);
         assert_eq!(next_idle_passes(3, false, false), 0, "voice on starts the count again");
+    }
+
+    #[test]
+    fn a_shut_down_voice_is_off_whatever_its_mode_and_stops_the_ticker_even_while_starting() {
+        assert!(voice_is_off(VoiceMode::Listening, true));
+        assert!(!voice_is_off(VoiceMode::Listening, false));
+        assert!(voice_is_off(VoiceMode::Idle, false));
+        let mut passes = 0;
+        for _ in 0..IDLE_PASSES_BEFORE_STOP {
+            // `starting()` is false once shut down, so the count runs.
+            passes = next_idle_passes(passes, voice_is_off(VoiceMode::Listening, true), false);
+        }
+        assert!(!voice_context_wanted(passes));
     }
 
     #[test]

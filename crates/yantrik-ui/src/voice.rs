@@ -115,8 +115,9 @@ impl VoiceState {
     }
 
     /// Whether an activation was asked for and has neither reached a mode nor failed.
+    /// A runtime that was shut down (Cancel) will never finish starting, so it is not starting.
     pub fn starting(&self) -> bool {
-        self.starting.load(Ordering::Relaxed)
+        self.starting.load(Ordering::Relaxed) && !self.is_shutdown()
     }
 
     /// The activation ended without reaching a mode (the audio could not start).
@@ -149,7 +150,7 @@ impl VoiceState {
         self.shutdown.store(true, Ordering::Relaxed);
     }
 
-    fn is_shutdown(&self) -> bool {
+    pub fn is_shutdown(&self) -> bool {
         self.shutdown.load(Ordering::Relaxed)
     }
 
@@ -195,6 +196,14 @@ impl VoiceRuntime {
         let handle = std::thread::Builder::new()
             .name("voice-runtime".into())
             .spawn(move || {
+                // However the runtime ends (a return or a panic), voice is off and nothing is starting.
+                struct Off(Arc<VoiceState>);
+                impl Drop for Off {
+                    fn drop(&mut self) {
+                        self.0.set_mode(VoiceMode::Idle);
+                    }
+                }
+                let _off = Off(state_clone.clone());
                 if let Err(e) = voice_runtime_loop(bridge, ui_weak, voice_config, state_clone) {
                     tracing::error!("Voice runtime error: {e}");
                 }
