@@ -102,11 +102,17 @@ component BridgePanel inherits Rectangle {
     @children
 }
 
+// Where the top of the curve stands, as a share of the screen's height: the horizon draws from
+// it and the desk places the ask field by it, so both read it here.
+export global BridgeGeometry {
+    out property <float> apex: 0.615;
+}
+
 // The sky, the planet and the day drawn along its edge.
 export component BridgeHorizon inherits Rectangle {
     in property <int> now-minute: BridgeState.now-minute;
     // The top of the curve, and the circle it is part of.
-    out property <length> apex: self.height * 0.615;
+    out property <length> apex: self.height * BridgeGeometry.apex;
     property <length> r: self.width * 0.98;
     property <length> cx: self.width / 2;
     property <length> cy: self.apex + self.r;
@@ -348,7 +354,6 @@ export component DeskBridge inherits Rectangle {
             Text { x: 0; y: 0; text: l.when; color: BridgeInk.line; font-family: Theme.font-mono; font-size: 11px; }
             Text { x: 0; y: 15px; width: parent.width; text: l.text; color: BridgeInk.ink; font-size: 12px; overflow: elide; }
         }
-        TouchArea { mouse-cursor: pointer; clicked => { BridgeState.open-left(); } }
     }
 
     // Right: what Y made today, each with its way back.
@@ -374,9 +379,11 @@ export component DeskBridge inherits Rectangle {
                 x: parent.width - 70px; y: 10px; width: 70px; height: 24px;
                 border-radius: 12px; border-width: 1px;
                 border-color: BridgeInk.ink-dim.with-alpha(back-touch.has-hover ? 0.9 : 0.4);
+                // Read out, never pressed for the person: no default action, so nothing a caller
+                // sends through the accessibility bus can take something back (the rule the
+                // approval card follows, intent_lens.slint). Only the pointer reaches the TouchArea.
                 accessible-role: button;
                 accessible-label: "Take back " + m.text;
-                accessible-action-default => { BridgeState.take-back(m.undo); }
                 Text { text: "Take back"; color: BridgeInk.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
                 back-touch := TouchArea { mouse-cursor: pointer; clicked => { BridgeState.take-back(m.undo); } }
             }
