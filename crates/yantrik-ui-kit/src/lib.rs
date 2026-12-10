@@ -980,6 +980,23 @@ mod consent_buttons_are_pointer_only {
         assert!(action.contains("!root.pointer-only"), "a pointer-only button must ignore its accessibility action: {action}");
     }
 
+    /// The Bridge's stations show and open; they press nothing. A card's own buttons (Open, the
+    /// prepared folder, Discard, the feedback) stay in the notification centre, where each is the
+    /// person's press: the desk names the cards and opens that centre. The same for the minds:
+    /// the station opens the Minds panel and starts, stops or answers nothing.
+    #[test]
+    fn the_bridges_stations_open_and_never_act() {
+        let src = read("crates/yantrik-ui-slint/ui/components/desk_bridge.slint");
+        for pressed in ["open-action(", "ask-action(", "more-action(", "feedback(", "open-agent("] {
+            assert!(!src.contains(pressed), "the Bridge presses `{pressed}` itself");
+        }
+        // Each station's one act, from its click and from its accessibility action, and no other.
+        assert_eq!(src.matches("InboxState.open-centre()").count(), 2, "the waiting station opens the notification centre");
+        assert_eq!(src.matches("MindPanelState.peek = true").count(), 2, "the minds station opens the Minds panel");
+        assert_eq!(src.matches("InboxState.").count(), src.matches("InboxState.cards").count() + src.matches("InboxState.more").count() + 2,
+            "the Bridge reads the cards and their count, and opens the centre: nothing else of the inbox");
+    }
+
     /// A change a mind proposes is a consent too (review item 9): Apply answers a click only.
     #[test]
     fn a_proposals_apply_button_is_pointer_only() {

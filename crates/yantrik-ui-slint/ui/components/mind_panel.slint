@@ -177,7 +177,8 @@ component MindMark inherits Rectangle {
     }
 }
 
-component StateDot inherits Rectangle {
+// Exported: the Bridge's Minds station draws the same dot (desk_bridge.slint).
+export component StateDot inherits Rectangle {
     in property <string> state;
     width: 7px;
     height: 7px;

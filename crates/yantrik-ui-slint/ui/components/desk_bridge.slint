@@ -7,6 +7,8 @@
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { YKeycap } from "y_keycap.slint";
+import { MindPanelState, StateDot } from "mind_panel.slint";
+import { InboxState } from "for_you.slint";
 import { OneTrueLine, DeskEdge } from "one_true_line.slint";
 import { YReceiptRow } from "y_receipt_row.slint";
 import { BridgeTokens } from "../../../yantrik-design-tokens/slint/bridge_tokens.slint";
@@ -45,6 +47,11 @@ export global BridgeState {
     in property <[BridgeEvent]> events: [];
     // "Tomorrow 11:00 Haircut": what is past the right end of today's horizon. Empty: nothing.
     in property <string> beyond: "";
+    // The next events that are not today's, soonest first: `when` is the day and the hour
+    // ("Fri 11 Dec · 11:00"), `text` the title. The AHEAD station says them when the right column
+    // has the room; while it does, the one line at the planet's
+    // edge stands down: it would say the first of them twice.
+    in property <[BridgeLine]> ahead: [];
     in property <[BridgeGauge]> machine: [];
     in property <[BridgeLine]> left: [];
     in property <[BridgeLine]> made: [];
@@ -57,6 +64,8 @@ export global BridgeState {
 component BridgePanel inherits Rectangle {
     in property <string> title;
     in property <string> count: "";
+    // The count is about something that needs the person: it is said in amber.
+    in property <bool> count-warns: false;
     background: BridgeTokens.plate;
     border-width: 1px;
     border-color: BridgeTokens.line.with-alpha(0.14);
@@ -86,7 +95,7 @@ component BridgePanel inherits Rectangle {
     if root.count != "" : Text {
         x: parent.width - self.width - 16px; y: 14px;
         text: root.count;
-        color: BridgeTokens.ink-dim;
+        color: root.count-warns ? Theme.amber : BridgeTokens.ink-dim;
         font-family: Theme.font-mono;
         font-size: Theme.fs-keycap;
     }
@@ -97,15 +106,30 @@ component BridgePanel inherits Rectangle {
 // Where the top of the curve stands, as a share of the screen's height: the horizon draws from
 // it and the desk places the ask field by it, so both read it here.
 export global BridgeGeometry {
-    out property <float> apex: 0.615;
+    // The top of the curve as a share of the screen's height. A short screen lifts it a little, so
+    // the deck under the ask field still holds a row of the person's icons above the dock.
+    public pure function share(h: length) -> float { h < 900px ? 0.585 : 0.615 }
+    // The ask field: how far under the top of the curve it starts, and how tall it is. The deck
+    // (the Bench on this desk, placed by desktop.slint) starts under it.
+    out property <length> ask-drop: 56px;
+    out property <length> ask-height: 52px;
+    // The planet's circle is this share of the screen's width in radius.
+    out property <float> radius: 0.98;
+    // The deck starts this far under the top of the curve, and stands in from each side by
+    // `deck-inset`: where the planet's edge has dropped that far, so every icon is on the planet
+    // and none straddles its edge.
+    out property <length> deck-drop: self.ask-drop + self.ask-height + 4px;
+    public pure function deck-inset(w: length) -> length {
+        max(0px, w / 2 - 1px * sqrt(max(0, 2 * (w * self.radius / 1px) * (self.deck-drop / 1px) - pow(self.deck-drop / 1px, 2))))
+    }
 }
 
 // The sky, the planet and the day drawn along its edge.
 export component BridgeHorizon inherits Rectangle {
     in property <int> now-minute: BridgeState.now-minute;
     // The top of the curve, and the circle it is part of.
-    out property <length> apex: self.height * BridgeGeometry.apex;
-    property <length> r: self.width * 0.98;
+    out property <length> apex: self.height * BridgeGeometry.share(self.height);
+    property <length> r: self.width * BridgeGeometry.radius;
     property <length> cx: self.width / 2;
     property <length> cy: self.apex + self.r;
     property <length> x0: self.width * 0.047;
@@ -255,12 +279,6 @@ export component BridgeHorizon inherits Rectangle {
         }
     }
 
-    if BridgeState.beyond != "" : Text {
-        x: root.width - self.width - 28px; y: root.ty(root.x0 + root.span) - 34px;
-        text: BridgeState.beyond + "  ›";
-        color: BridgeTokens.ink-dim;
-        font-size: Theme.fs-caption;
-    }
 }
 
 // The desk on the Bridge: the sentence in the sky, the ask field on the planet, the two panels at
@@ -273,18 +291,40 @@ export component DeskBridge inherits Rectangle {
     // The top of the horizon's curve, in this component's own coordinates.
     in property <length> apex;
     in property <length> top-inset: 0px;
+    // The room a pinned Minds panel takes at the right edge: the right column stands clear of it.
+    in property <length> right-inset: 0px;
     callback search();
 
     property <length> side: 264px;
     // The receipt row needs room for its sentence beside the Take back button.
     property <length> made-width: 340px;
+    // How far the planet's edge has dropped below the top of its curve at `x`.
+    pure function drop(x: length) -> length {
+        root.width * BridgeGeometry.radius - 1px * sqrt(max(0, pow(root.width * BridgeGeometry.radius / 1px, 2) - pow((x - root.width / 2) / 1px, 2)))
+    }
+    property <length> column-top: root.top-inset + 28px;
+    // The right column ends above the evening's events: a post and its words stand 126 px above
+    // the edge at most. The left column may run down to the edge itself (the small hours).
+    property <length> right-x: root.width - root.right-inset - root.made-width - 24px;
+    property <length> right-room: root.apex + root.drop(root.right-x) - 126px - root.column-top;
+    property <length> left-room: root.apex + root.drop(root.side) - 12px - root.column-top;
+    // A short screen shows fewer rows in each station; the counts in the headers stay whole.
+    property <bool> roomy: root.left-room >= 560px;
+    property <int> waiting-rows: min(InboxState.cards.length, root.roomy ? 3 : 2);
+    property <length> waiting-height: root.waiting-rows == 0 ? 0px : 52px + 40px * root.waiting-rows;
+    property <int> made-rows: max(1, min(5, floor((root.right-room - (root.waiting-rows == 0 ? 0px : root.waiting-height + 16px) - 48px) / 56px)));
+    property <length> made-height: BridgeState.made.length == 0 ? 84px : 48px + 56px * min(root.made-rows, BridgeState.made.length);
+    // The days ahead take what room the column has left, and stand down when there is none.
+    property <int> ahead-rows: max(0, min(BridgeState.ahead.length, floor((root.right-room - (root.waiting-rows == 0 ? 0px : root.waiting-height + 16px) - root.made-height - 16px - 52px) / 40px)));
+    property <int> left-rows: root.roomy ? 4 : 2;
+    property <int> agent-rows: min(MindPanelState.agents.length, root.roomy ? 3 : 2);
     property <string> ask-words: "Ask " + (root.mind-name == "" ? "Yantrik" : root.mind-name) + "…";
 
     // The sentence: the same component the Lake desk uses, standing in the middle of the sky.
     OneTrueLine {
         x: max(root.side + 40px, (root.width - 640px) / 2);
         y: root.top-inset + 28px;
-        width: min(640px, root.width - self.x - root.made-width - 48px);
+        width: min(640px, root.width - self.x - root.made-width - root.right-inset - 48px);
         clock: root.clock;
         date: root.date;
         scrim: false;
@@ -296,9 +336,9 @@ export component DeskBridge inherits Rectangle {
     // The ask field, on the planet under the top of the curve.
     Rectangle {
         width: min(520px, root.width - 2 * root.side - 80px);
-        height: 52px;
+        height: BridgeGeometry.ask-height;
         x: (root.width - self.width) / 2;
-        y: root.apex + 64px;
+        y: root.apex + BridgeGeometry.ask-drop;
         background: BridgeTokens.field;
         border-radius: 26px;
         border-width: 1px;
@@ -322,60 +362,184 @@ export component DeskBridge inherits Rectangle {
         }
     }
 
-    // Left: this machine, and what left it today.
-    BridgePanel {
-        x: 24px; y: root.top-inset + 28px;
-        width: root.side - 24px;
-        height: 52px + 30px * BridgeState.machine.length;
-        title: "THIS MACHINE";
-        for g[i] in BridgeState.machine : Rectangle {
-            x: 16px; y: 48px + 30px * i; width: parent.width - 32px; height: 26px;
-            Text { x: 0; y: 0; text: g.label; color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; }
-            Text { x: parent.width - self.width; y: 0; text: g.value; color: BridgeTokens.ink; font-family: Theme.font-mono; font-size: Theme.fs-caption; }
-            if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width; height: 2px; background: BridgeTokens.line.with-alpha(0.15); }
-            if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width * min(1, g.level); height: 2px; background: g.level > 0.9 ? Theme.amber : BridgeTokens.line; }
-        }
+    // What is past the right end of today, said at the planet's edge there, unless the AHEAD
+    // station is saying it.
+    if BridgeState.beyond != "" && root.ahead-rows == 0 : Text {
+        x: root.width - self.width - 28px;
+        y: root.apex + root.drop(root.width * 0.953) - 34px;
+        text: BridgeState.beyond + "  ›";
+        color: BridgeTokens.ink-dim;
+        font-size: Theme.fs-caption;
     }
-    BridgePanel {
-        x: 24px; y: root.top-inset + 28px + 52px + 30px * BridgeState.machine.length + 16px;
+
+    // Left: the machine's side. Its gauges, the minds on it, and what left it today.
+    Rectangle {
+        x: 24px;
+        y: root.column-top;
         width: root.side - 24px;
-        height: BridgeState.left.length == 0 ? 84px : 52px + 40px * min(4, BridgeState.left.length);
-        title: "LEFT THIS MACHINE";
-        count: BridgeState.left.length == 0 ? "" : "" + BridgeState.left.length;
-        if BridgeState.left.length == 0 : Text {
-            x: 16px; y: 50px; width: parent.width - 32px;
-            text: "Nothing has left this machine today.";
-            color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
-        }
-        for l[i] in BridgeState.left : Rectangle {
-            visible: i < 4;
-            x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
-            Text { x: 0; y: 0; text: l.when; color: BridgeTokens.line; font-family: Theme.font-mono; font-size: Theme.fs-keycap; }
-            Text { x: 0; y: 15px; width: parent.width; text: l.text; color: BridgeTokens.ink; font-size: Theme.fs-caption; overflow: elide; }
+        height: root.height - self.y;
+        VerticalLayout {
+            alignment: start;
+            spacing: 16px;
+
+            BridgePanel {
+                height: 52px + 30px * BridgeState.machine.length;
+                title: "THIS MACHINE";
+                for g[i] in BridgeState.machine : Rectangle {
+                    x: 16px; y: 48px + 30px * i; width: parent.width - 32px; height: 26px;
+                    Text { x: 0; y: 0; text: g.label; color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; }
+                    Text { x: parent.width - self.width; y: 0; text: g.value; color: BridgeTokens.ink; font-family: Theme.font-mono; font-size: Theme.fs-caption; }
+                    if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width; height: 2px; background: BridgeTokens.line.with-alpha(0.15); }
+                    if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width * min(1, g.level); height: 2px; background: g.level > 0.9 ? Theme.amber : BridgeTokens.line; }
+                }
+            }
+
+            // The minds: who answers on this machine, what it runs on, what it remembers, and the
+            // agents at work. The same facts the Minds panel holds (MindPanelState); the station
+            // opens that panel for a look. With agents at work on a short screen, the two standing
+            // lines give them their room.
+            BridgePanel {
+                property <bool> says-model: MindPanelState.now.known && MindPanelState.now.state != "own" && MindPanelState.now.state != "unknown" && MindPanelState.now.model != "";
+                property <bool> standing: root.roomy || root.agent-rows == 0;
+                height: 46px + minds-rows.preferred-height + 14px;
+                title: "MINDS";
+                count: MindPanelState.now.needs-you > 0 ? MindPanelState.now.needs-you + (MindPanelState.now.needs-you == 1 ? " needs you" : " need you")
+                    : MindPanelState.now.running > 0 ? MindPanelState.now.running + " at work" : "";
+                count-warns: MindPanelState.now.needs-you > 0;
+                minds-rows := VerticalLayout {
+                    x: 16px; y: 46px; width: parent.width - 32px;
+                    alignment: start;
+                    spacing: 5px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        StateDot { state: MindPanelState.now.known ? MindPanelState.now.state : ""; y: (parent.height - self.height) / 2; }
+                        Text {
+                            text: MindPanelState.now.known ? MindPanelState.now.mind : "Not known yet";
+                            color: BridgeTokens.ink; font-size: Theme.fs-body; font-weight: 600;
+                            horizontal-stretch: 1; overflow: elide;
+                        }
+                    }
+                    if parent.says-model : Text {
+                        text: MindPanelState.now.model;
+                        color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
+                    }
+                    if parent.standing && MindPanelState.now.minds != "" : Text {
+                        text: MindPanelState.now.minds;
+                        color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; overflow: elide;
+                    }
+                    if parent.standing && MindPanelState.now.memory-known : Text {
+                        text: MindPanelState.now.memory;
+                        color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; overflow: elide;
+                    }
+                    for a[i] in MindPanelState.agents : Rectangle {
+                        visible: i < root.agent-rows;
+                        height: i < root.agent-rows ? 34px : 0px;
+                        Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: BridgeTokens.line.with-alpha(0.12); visible: i == 0; }
+                        StateDot { x: 0; y: 11px; state: a.state; }
+                        Text { x: 16px; y: 5px; width: parent.width - 16px; text: a.mind + "  " + a.title; color: BridgeTokens.ink; font-size: Theme.fs-caption; overflow: elide; }
+                        Text {
+                            x: 16px; y: 20px; width: parent.width - 16px;
+                            text: a.since == "" ? a.label : a.label + " · " + a.since;
+                            color: a.state == "waiting_for_you" ? Theme.amber : BridgeTokens.ink-dim;
+                            font-size: Theme.fs-micro; overflow: elide;
+                        }
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: "Minds: open the Minds panel";
+                    accessible-action-default => { MindPanelState.peek = true; }
+                    clicked => { MindPanelState.peek = true; }
+                }
+            }
+
+            BridgePanel {
+                height: BridgeState.left.length == 0 ? 84px : 52px + 40px * min(root.left-rows, BridgeState.left.length);
+                title: "LEFT THIS MACHINE";
+                count: BridgeState.left.length == 0 ? "" : "" + BridgeState.left.length;
+                if BridgeState.left.length == 0 : Text {
+                    x: 16px; y: 50px; width: parent.width - 32px;
+                    text: "Nothing has left this machine today.";
+                    color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
+                }
+                for l[i] in BridgeState.left : Rectangle {
+                    visible: i < root.left-rows;
+                    x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
+                    Text { x: 0; y: 0; text: l.when; color: BridgeTokens.line; font-family: Theme.font-mono; font-size: Theme.fs-keycap; }
+                    Text { x: 0; y: 15px; width: parent.width; text: l.text; color: BridgeTokens.ink; font-size: Theme.fs-caption; overflow: elide; }
+                }
+            }
         }
     }
 
-    // Right: what Y made today, each with its way back. The rows are the kit's receipt row: the
-    // gold edge, the sentence, the app, and a Take back only the pointer can press.
-    BridgePanel {
-        x: root.width - root.made-width - 24px; y: root.top-inset + 28px;
+    // Right: Y's side. What waits on the person (only when something does) and what Y made
+    // today, each with its way back. A column: each station is as tall as what it holds.
+    Rectangle {
+        x: root.right-x;
+        y: root.column-top;
         width: root.made-width;
-        height: BridgeState.made.length == 0 ? 84px : 48px + 56px * min(5, BridgeState.made.length);
-        title: "MADE FOR YOU TODAY";
-        count: BridgeState.made.length == 0 ? "" : "" + BridgeState.made.length;
-        if BridgeState.made.length == 0 : Text {
-            x: 16px; y: 50px; width: parent.width - 32px;
-            text: "Nothing made for you yet today.";
-            color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
-        }
-        for m[i] in BridgeState.made : YReceiptRow {
-            visible: i < 5;
-            x: 12px; y: 44px + 56px * i; width: parent.width - 16px; height: 52px;
-            time: m.when;
-            sentence: m.text;
-            app: m.app;
-            can-take-back: m.undo != "";
-            take-back => { BridgeState.take-back(m.undo); }
+        height: root.height - self.y;
+        VerticalLayout {
+            alignment: start;
+            spacing: 16px;
+
+            // The live cards, by their titles. The station opens the notification centre, where
+            // each card has its own buttons: nothing is pressed from here.
+            if root.waiting-rows > 0 : BridgePanel {
+                height: root.waiting-height;
+                title: "WAITING ON YOU";
+                count: "" + (InboxState.cards.length + InboxState.more);
+                count-warns: true;
+                for c[i] in InboxState.cards : Rectangle {
+                    visible: i < root.waiting-rows;
+                    x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
+                    Rectangle { x: 0; y: 5px; width: 6px; height: 6px; border-radius: 3px; background: c.unread ? Theme.amber : BridgeTokens.ink-dim; }
+                    Text { x: 16px; y: 0; width: parent.width - 16px; text: c.title; color: BridgeTokens.ink; font-size: Theme.fs-caption; font-weight: 600; overflow: elide; }
+                    Text { x: 16px; y: 17px; width: parent.width - 16px; text: c.family == "" ? c.sender : c.family; color: BridgeTokens.ink-dim; font-size: Theme.fs-micro; overflow: elide; }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    accessible-role: button;
+                    accessible-label: "Waiting on you: open the notification centre";
+                    accessible-action-default => { InboxState.open-centre(); }
+                    clicked => { InboxState.open-centre(); }
+                }
+            }
+
+            // The kit's receipt row: the gold edge, the sentence, the app, and a Take back only
+            // the pointer can press.
+            BridgePanel {
+                height: root.made-height;
+                title: "MADE FOR YOU TODAY";
+                count: BridgeState.made.length == 0 ? "" : "" + BridgeState.made.length;
+                if BridgeState.made.length == 0 : Text {
+                    x: 16px; y: 50px; width: parent.width - 32px;
+                    text: "Nothing made for you yet today.";
+                    color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
+                }
+                for m[i] in BridgeState.made : YReceiptRow {
+                    visible: i < root.made-rows;
+                    x: 12px; y: 44px + 56px * i; width: parent.width - 16px; height: 52px;
+                    time: m.when;
+                    sentence: m.text;
+                    app: m.app;
+                    can-take-back: m.undo != "";
+                    take-back => { BridgeState.take-back(m.undo); }
+                }
+            }
+
+            // The days ahead: the next events that are not today's, one line each.
+            if root.ahead-rows > 0 : BridgePanel {
+                height: 52px + 40px * root.ahead-rows;
+                title: "AHEAD";
+                for d[i] in BridgeState.ahead : Rectangle {
+                    visible: i < root.ahead-rows;
+                    x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
+                    Text { x: 0; y: 0; text: d.when; color: BridgeTokens.line; font-family: Theme.font-mono; font-size: Theme.fs-keycap; }
+                    Text { x: 0; y: 15px; width: parent.width; text: d.text; color: BridgeTokens.ink; font-size: Theme.fs-caption; overflow: elide; }
+                }
+            }
         }
     }
 }
