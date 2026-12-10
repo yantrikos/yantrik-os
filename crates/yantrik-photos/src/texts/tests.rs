@@ -106,7 +106,7 @@ fn a_picture_whose_file_changed_is_read_again_and_its_old_words_are_not_found() 
         n.set(n.get() + 1);
         Ok(if n.get() == 1 { s(&["old words"]) } else { s(&["new words"]) })
     };
-    assert_eq!(step(&mut ix, &read, t.path(), 5).unwrap(), Step::Read { id, chars: 9 });
+    assert_eq!(step(&mut ix, &read, t.path(), 5).unwrap(), Step::Read { id, body: "old words".into() });
     assert_eq!(step(&mut ix, &read, t.path(), 5).unwrap(), Step::Done);
     // The file is replaced by another of another size.
     png(t.path(), "a.png", 50, 30, 99);
@@ -114,7 +114,7 @@ fn a_picture_whose_file_changed_is_read_again_and_its_old_words_are_not_found() 
     assert_eq!(ix.words_of(id).unwrap(), None, "its old words are gone with the old file");
     assert!(ix.word_hits(&["old".into()]).unwrap()[0].is_empty());
     assert_eq!(ix.unread_count().unwrap(), 1);
-    assert_eq!(step(&mut ix, &read, t.path(), 6).unwrap(), Step::Read { id, chars: 9 });
+    assert_eq!(step(&mut ix, &read, t.path(), 6).unwrap(), Step::Read { id, body: "new words".into() });
     assert_eq!(ix.words_of(id).unwrap().as_deref(), Some("new words"));
     assert_eq!(n.get(), 2);
 }

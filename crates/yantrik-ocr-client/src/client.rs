@@ -26,6 +26,14 @@ enum Start {
 pub struct Client {
     start: Start,
     keeper: Keeper,
+    /// The reader runs at low priority (nice 10): it is for work nobody is waiting on.
+    low: bool,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client").field("low_priority", &self.low).finish_non_exhaustive()
+    }
 }
 
 /// Where `yantrik-ocr` is: beside this program, where a release puts it; else the installed
@@ -44,16 +52,38 @@ impl Client {
 
     /// A client of the reader at `bin`, with its models in `models` when given.
     pub fn of(bin: PathBuf, models: Option<PathBuf>) -> Client {
-        Client { start: Start::Reader { bin, models }, keeper: Keeper::new() }
+        Client { start: Start::Reader { bin, models }, keeper: Keeper::new(), low: false }
     }
 
     /// A client of any program that answers the reader's protocol, one JSON line per request
     /// (a fake in a test).
     pub fn of_program(program: impl Into<PathBuf>, args: &[&str]) -> Client {
-        Client { start: Start::Program { program: program.into(), args: args.iter().map(|a| a.to_string()).collect() }, keeper: Keeper::new() }
+        Client { start: Start::Program { program: program.into(), args: args.iter().map(|a| a.to_string()).collect() }, keeper: Keeper::new(), low: false }
+    }
+
+    /// Start the reader at low priority: what is read here is not wanted this second.
+    pub fn at_low_priority(mut self) -> Client {
+        self.low = true;
+        self
     }
 
     fn command(&self) -> Command {
+        let mut cmd = self.command_plain();
+        if self.low {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: setpriority is async-signal-safe, and nothing else runs between fork and exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    // A reader that cannot lower itself still reads: it is only less polite.
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    Ok(())
+                });
+            }
+        }
+        cmd
+    }
+
+    fn command_plain(&self) -> Command {
         match &self.start {
             Start::Reader { bin, models } => serving(bin, models.as_deref()),
             Start::Program { program, args } => {
@@ -141,6 +171,14 @@ mod tests {
         assert!(missing.read(Path::new("/x.png"), Duration::from_secs(5)).unwrap_err().contains("could not start"));
         let silent = Client::of_program("/bin/sh", &["-c", "exec sleep 30"]);
         assert!(silent.read(Path::new("/x.png"), Duration::from_millis(200)).unwrap_err().contains("did not finish"));
+    }
+
+    #[test]
+    fn a_low_priority_reader_runs_nicer() {
+        let script = r#"while read line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; echo "{\"id\": $id, \"lines\": [{\"text\": \"nice $(ps -o ni= -p $$)\", \"box\": [0,0,0,0]}]}"; done"#;
+        let client = Client::of_program("/bin/sh", &["-c", script]).at_low_priority();
+        let got = client.read(Path::new("/x.png"), Duration::from_secs(5)).expect("lines");
+        assert_eq!(got[0].text.split_whitespace().collect::<Vec<_>>(), ["nice", "10"], "{got:?}");
     }
 
     #[test]

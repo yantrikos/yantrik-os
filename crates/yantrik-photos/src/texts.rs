@@ -97,8 +97,8 @@ pub fn prepare(path: &Path, width: u32, height: u32, scratch: &Path) -> Result<R
 pub enum Step {
     /// Nothing is waiting to be read.
     Done,
-    /// This picture was read, and had this many characters of words (0: none, and not read again).
-    Read { id: u64, chars: usize },
+    /// This picture was read, and these are its words (empty: none, and it is not read again).
+    Read { id: u64, body: String },
     /// This picture cannot be read at all (not a picture the library can open): kept as read with
     /// no words, so it is not tried again until the file changes.
     Unreadable { id: u64 },
@@ -130,7 +130,7 @@ pub fn step(index: &mut Index, read: &dyn Fn(&Path) -> Result<Vec<String>, Strin
     };
     let body = gather(&lines);
     Ok(if index.store_words(p.id, p.mtime_ns, p.size, &body, now)? {
-        Step::Read { id: p.id, chars: body.chars().count() }
+        Step::Read { id: p.id, body }
     } else {
         Step::Changed { id: p.id }
     })
