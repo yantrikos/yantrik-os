@@ -227,9 +227,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     // An answer that finishes after the person left its chat is told as a notification: the chat
     // is gone, and the text must not vanish without a word.
     let host = host.with_late_answer(|late| {
-        let catalogue = crate::harness_catalogue::read_manifests(&crate::harness_catalogue::roots())
-            .remove(&late.harness)
-            .map(|m| m.name);
+        let catalogue = crate::harness_catalogue::manifests().get(&late.harness).map(|m| m.name.clone());
         let test_run = crate::never_ask::refusal().is_some();
         if let Some(notice) = late_answer_notice_for(&late, crate::private_mode::is_on(), test_run, catalogue.as_deref()) {
             yantrik_app_runtime::notify::send(notice);
@@ -390,8 +388,9 @@ pub fn catalogue_for_describe() -> serde_json::Value {
 
 /// The manifest for an id, or a sentence saying there is none.
 fn manifest(id: &str) -> Result<Manifest, String> {
-    harness_catalogue::read_manifests(&harness_catalogue::roots())
-        .remove(id)
+    harness_catalogue::manifests()
+        .get(id)
+        .cloned()
         .ok_or_else(|| format!("nothing on this machine describes a harness called `{id}`"))
 }
 

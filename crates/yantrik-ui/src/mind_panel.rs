@@ -841,13 +841,24 @@ pub fn wire(ui: &App) {
     std::mem::forget(timer);
 }
 
-/// Read everything once and hand the panel what changed.
+/// Read everything and hand the panel what changed.
+///
+/// Only what lives in the window's own properties is read here, on the UI thread. The rest
+/// (the minds and their manifests, the picker's judgement, the agent store, the recipes, the
+/// audit tail) is gathered on a worker, and the panel is touched only when what it says differs
+/// from what it said last (#1615). One pass at a time: a tick that finds the last one still
+/// running skips.
 fn refresh(ui: &App) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static LAST: Mutex<Option<Panel>> = Mutex::new(None);
+
     let in_front = crate::mind_panel_room::app_window_in_front(crate::windows::shell_in_front());
     if ui.get_app_window_in_front() != in_front {
         ui.set_app_window_in_front(in_front);
     }
-    let now = agents::model::now();
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let services: Vec<(String, String)> = {
         let model = ui.get_services();
         (0..model.row_count())
@@ -855,22 +866,51 @@ fn refresh(ui: &App) {
             .map(|s| (s.id.to_string(), s.status.to_string()))
             .collect()
     };
-    let input = Inputs {
-        minds: minds_seen(),
-        status: Some(crate::picker::panel_status()),
+    let from_ui = Inputs {
         companion_online: ui.get_companion_online(),
         companion_status: ui.get_companion_status().to_string(),
         generating: ui.get_is_generating(),
         project: ui.get_active_project().to_string(),
         memory_count: WORKER_UP.load(Ordering::Relaxed).then(|| ui.get_memory_count() as i64),
-        working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
-        recipes: recipes(),
-        // Read past the rows shown: failures older than a day are dropped from what is read, and
-        // the panel should still fill its rows with what is current.
-        acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
         services,
+        ..Default::default()
     };
-    publish(ui, &build(&input));
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("mind-panel".into()).spawn(move || {
+        let now = agents::model::now();
+        let input = Inputs {
+            minds: minds_seen(),
+            status: Some(crate::picker::panel_status()),
+            working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
+            recipes: recipes(),
+            // Read past the rows shown: failures older than a day are dropped from what is read,
+            // and the panel should still fill its rows with what is current.
+            acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
+            ..from_ui
+        };
+        let panel = build(&input);
+        let changed = {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = last.as_ref() != Some(&panel);
+            if changed {
+                *last = Some(panel.clone());
+            }
+            changed
+        };
+        let sent = changed
+            && weak
+                .upgrade_in_event_loop(move |ui| {
+                    publish(&ui, &panel);
+                    RUNNING.store(false, Ordering::Release);
+                })
+                .is_ok();
+        if !sent {
+            RUNNING.store(false, Ordering::Release);
+        }
+    });
+    if spawned.is_err() {
+        RUNNING.store(false, Ordering::Release);
+    }
 }
 
 fn publish(ui: &App, panel: &Panel) {

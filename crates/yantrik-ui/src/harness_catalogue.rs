@@ -98,6 +98,10 @@ pub struct Manifest {
     /// harness keeps its own settings, and this is its own way of asking for them.
     #[serde(default)]
     pub configure: Option<Configure>,
+    /// How large a request this harness sends first (#1519); 0 when it declares none. Part of
+    /// the parsed manifest so reading it is a lookup, not a second read of the file (#1615).
+    #[serde(default)]
+    pub request_tokens: u64,
     /// The directory this was read from. Not in the file; filled in by [`read_manifest`] so
     /// `file:` needs and `{dir}` in an install command resolve without a second lookup.
     #[serde(skip)]
@@ -662,6 +666,13 @@ fn display_path(path: &Path, home: &Path) -> String {
 /// Where `<id>/harness.yaml` is looked for, in order. The first directory that has a manifest
 /// for an id wins, so a checkout can shadow the image without moving anything.
 pub fn roots() -> Vec<PathBuf> {
+    // Computed once: the environment and the binary's path do not change under a running shell,
+    // and `current_exe` is a `readlink` of `/proc/self/exe` each time (#1615).
+    static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(compute_roots).clone()
+}
+
+fn compute_roots() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if let Ok(dir) = std::env::var("YANTRIK_HARNESSES_DIR") {
         if !dir.trim().is_empty() {
@@ -723,6 +734,74 @@ pub fn read_manifests(roots: &[PathBuf]) -> HashMap<String, Manifest> {
         }
     }
     out
+}
+
+/// How often the table checks whether a manifest changed. An install or an edit shows up within
+/// this long; nothing between two checks touches the disk. Polling modification times, rather
+/// than invalidating from the install and remove paths, because a manifest also changes by
+/// `git pull` or a package upgrade, which no code in the shell sees.
+pub const RELOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+type Stamp = Vec<(PathBuf, Option<std::time::SystemTime>)>;
+
+/// The modification time of each root, each harness directory and each manifest: what changes
+/// when a manifest is added, removed or edited.
+fn stamp_of(roots: &[PathBuf]) -> Stamp {
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut out = Stamp::new();
+    for root in roots {
+        out.push((root.clone(), mtime(root)));
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let file = dir.join(MANIFEST);
+            out.push((dir.clone(), mtime(&dir)));
+            out.push((file.clone(), mtime(&file)));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The parsed manifests, kept, and read again only when one has changed.
+pub struct ManifestTable {
+    roots: Vec<PathBuf>,
+    table: std::sync::Arc<HashMap<String, Manifest>>,
+    stamp: Stamp,
+    checked: Option<std::time::Instant>,
+    /// How many times the manifests were read in full. Tests assert on it.
+    pub loads: usize,
+}
+
+impl ManifestTable {
+    pub fn new(roots: Vec<PathBuf>) -> Self {
+        Self { roots, table: Default::default(), stamp: Vec::new(), checked: None, loads: 0 }
+    }
+
+    /// The manifests as of `now`: the kept table, unless it was last checked a [`RELOAD_WINDOW`]
+    /// ago or more and something has changed since.
+    pub fn get(&mut self, now: std::time::Instant) -> std::sync::Arc<HashMap<String, Manifest>> {
+        let due = self.checked.map_or(true, |at| now.saturating_duration_since(at) >= RELOAD_WINDOW);
+        if due {
+            self.checked = Some(now);
+            let stamp = stamp_of(&self.roots);
+            if self.loads == 0 || stamp != self.stamp {
+                self.table = std::sync::Arc::new(read_manifests(&self.roots));
+                self.stamp = stamp;
+                self.loads += 1;
+            }
+        }
+        self.table.clone()
+    }
+}
+
+/// Every manifest this machine has: the one table every caller reads (the picker, the panel,
+/// the request sizes, the freeze, the Settings list). Reading a manifest is a lookup here; the
+/// files are read again only when one changed, checked at most every [`RELOAD_WINDOW`].
+pub fn manifests() -> std::sync::Arc<HashMap<String, Manifest>> {
+    static TABLE: std::sync::Mutex<Option<ManifestTable>> = std::sync::Mutex::new(None);
+    let mut guard = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(|| ManifestTable::new(roots())).get(std::time::Instant::now())
 }
 
 /// Read one directory's manifest, or `Ok(None)` when it has none.
@@ -860,7 +939,7 @@ pub fn machine(jobs: HashMap<String, JobView>) -> Machine {
 
 fn gather() -> Machine {
     let home = home();
-    let manifests = read_manifests(&roots());
+    let manifests = manifests();
     let units: Vec<String> = {
         let mut names: Vec<String> = manifests
             .values()
@@ -876,7 +955,7 @@ fn gather() -> Machine {
         home,
         path_dirs: path_dirs(),
         units: read_units(&units),
-        manifests,
+        manifests: (*manifests).clone(),
         jobs: HashMap::new(),
         mind_installed: Path::new(MIND_PROGRAM).exists(),
     }
@@ -1516,5 +1595,40 @@ setup:
         let named = crate::programs::search_dirs("/home/ada/.local/bin:/usr/bin", home);
         assert_eq!(named.iter().filter(|d| **d == user_bin_dir(home)).count(), 1);
         assert_eq!(crate::programs::search_dirs(":/usr/bin", Path::new("")), vec![PathBuf::from("/usr/bin")]);
+    }
+
+    #[test]
+    fn the_table_reads_the_manifests_once_until_one_changes() {
+        let fixture = Fixture::new("table");
+        let dir = fixture.harness("hermes", "id: hermes\nrequest_tokens: 12000\n");
+        let mut table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(table.get(t0)["hermes"].request_tokens, 12_000);
+        // A thousand asks inside the window, and past it with nothing changed: no second read.
+        for i in 0..1000 {
+            table.get(t0 + std::time::Duration::from_millis(i));
+        }
+        table.get(t0 + RELOAD_WINDOW * 3);
+        assert_eq!(table.loads, 1, "an unchanged manifest is not read again");
+
+        // An edit is invisible inside the window and seen after it.
+        let file = dir.join(MANIFEST);
+        std::fs::write(&file, "id: hermes\nrequest_tokens: 5000\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        assert_eq!(table.get(t0 + RELOAD_WINDOW * 3 + std::time::Duration::from_secs(1))["hermes"].request_tokens, 12_000, "still inside the window");
+        assert_eq!(table.get(t0 + RELOAD_WINDOW * 4)["hermes"].request_tokens, 5_000, "the changed manifest is read after the window");
+        assert_eq!(table.loads, 2);
+    }
+
+    #[test]
+    fn a_manifest_added_after_the_first_load_is_found_after_the_window() {
+        let fixture = Fixture::new("table-added");
+        fixture.harness("pi", "id: pi\n");
+        let mut table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(table.get(t0).len(), 1);
+        fixture.harness("mind", "id: mind\n");
+        assert_eq!(table.get(t0 + RELOAD_WINDOW).len(), 2);
     }
 }
