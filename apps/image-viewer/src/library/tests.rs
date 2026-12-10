@@ -148,3 +148,11 @@ fn words_read_in_a_picture_answer_the_person_and_a_mind_only_where_it_may_be_sho
     l.ask("invoice", false);
     assert_eq!(l.question.as_ref().unwrap().hits.len(), 0);
 }
+
+#[test]
+fn a_mind_is_not_told_how_far_the_listing_was_cut() {
+    let mut l = lib();
+    l.capped = true;
+    assert!(l.status_of(4).contains("the first"), "the person is told");
+    assert_eq!(l.status_for(4, false), "4 pictures");
+}

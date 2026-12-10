@@ -6,7 +6,7 @@ use super::builtin_apps;
 /// and must not depend on it. The list is small and changes rarely; the test failing with
 /// a clear message is worth more than the coupling would be.
 const SHIPPED_APP_NAMES: &[&str] = &[
-    "Calendar", "Containers", "yDoc", "Downloads", "Email", "Images", "Music", "Network",
+    "Calendar", "Containers", "yDoc", "Downloads", "Email", "Photos", "Music", "Network",
     "Notes", "yPresent", "Snippets", "ySheets", "System Monitor", "Terminal", "Editor",
     "Weather",
 ];

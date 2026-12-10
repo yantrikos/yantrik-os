@@ -34,7 +34,7 @@ pub fn view(m: &Model) -> View {
         .with("library_answer", answer.clone())
         .with("library_chosen", chosen_name(m));
     if l.on {
-        let status = if agent { l.status_of(l.count_for(true)) } else { l.status() };
+        let status = if agent { l.status_for(l.count_for(true), false) } else { l.status() };
         let said = if status.is_empty() { "Photos".to_string() } else { format!("Photos \u{2014} {status}") };
         view.summary = match answer {
             a if a.is_empty() => said,

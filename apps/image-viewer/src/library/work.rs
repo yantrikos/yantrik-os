@@ -50,6 +50,10 @@ pub fn sync(places: &Places, cancel: &Cancel) -> Result<(Vec<Picture>, bool), St
         return Err("the listing was stopped".into());
     }
     let stats = index.sync(&found.files, &words_places(places), |p| read_file(p), || cancel.is_set()).map_err(|e| e.to_string())?;
+    // Stopped part way: the result is dropped, so the whole index is not read for it.
+    if cancel.is_set() {
+        return Err("the listing was stopped".into());
+    }
     tracing::info!(added = stats.added, changed = stats.changed, removed = stats.removed, capped = found.capped, "The photo library was brought up to date");
     let mut pics = index.pictures().map_err(|e| e.to_string())?;
     mark_agent_ok(&mut pics, cancel);

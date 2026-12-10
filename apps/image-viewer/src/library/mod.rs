@@ -170,12 +170,18 @@ impl Library {
 
     /// As [`Library::status`], for `n` pictures.
     pub fn status_of(&self, n: usize) -> String {
+        self.status_for(n, true)
+    }
+
+    /// As [`Library::status_of`]; `say_cap` is false for a mind, which is not told how far the
+    /// listing was cut (that number is about folders it may not be shown).
+    pub fn status_for(&self, n: usize, say_cap: bool) -> String {
         let mut s = match n {
             0 => String::new(),
             1 => "1 picture".to_string(),
             n => format!("{} pictures", group(n)),
         };
-        if self.capped {
+        if self.capped && say_cap {
             s.push_str(&format!(" (the first {} found)", group(yantrik_photos::scan::MAX_FILES)));
         }
         s
