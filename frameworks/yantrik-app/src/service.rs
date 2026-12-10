@@ -39,7 +39,7 @@ pub fn split_flag(mut args: Vec<OsString>) -> (bool, Vec<OsString>) {
 
 /// What a launch drawn for a Mind is told, by an app that will not become its window or its
 /// instance: the one next step, as the shell's own refusal says it, with the name the person
-/// calls the app by ('Notes', 'Images'), from the one list of the framework's apps.
+/// calls the app by ('Notes', 'Photos'), from the one list of the framework's apps.
 pub fn refuse_minds_launch(app_id: &str) -> String {
     yantrik_ipc_contracts::mind_view::refused_for_minds(
         yantrik_ipc_contracts::framework_apps::name_of(app_id),
@@ -112,7 +112,7 @@ mod tests {
         );
         assert_eq!(
             refuse_minds_launch("image-viewer"),
-            "Images cannot open in your view; use its actions and os_describe image-viewer instead."
+            "Photos cannot open in your view; use its actions and os_describe image-viewer instead."
         );
         assert_eq!(
             refuse_minds_launch("calendar"),
