@@ -66,6 +66,7 @@ component BridgePanel inherits Rectangle {
     in property <string> count: "";
     // The count is about something that needs the person: it is said in amber.
     in property <bool> count-warns: false;
+    in property <length> title-size: Theme.fs-keycap;
     background: BridgeTokens.plate;
     border-width: 1px;
     border-color: BridgeTokens.line.with-alpha(0.14);
@@ -88,7 +89,7 @@ component BridgePanel inherits Rectangle {
         text: root.title;
         color: BridgeTokens.line;
         font-family: Theme.font-mono;
-        font-size: Theme.fs-keycap;
+        font-size: root.title-size;
         font-weight: 600;
         letter-spacing: 2px;
     }
@@ -295,9 +296,16 @@ export component DeskBridge inherits Rectangle {
     in property <length> right-inset: 0px;
     callback search();
 
-    property <length> side: 264px;
+    // A wide screen gets wider stations and one step larger words: at 1920 px the 1280 px desk
+    // shrank into its corners and the sky between was empty again.
+    property <bool> wide: root.width >= 1600px;
+    property <float> k: root.wide ? 1.25 : 1;
+    property <length> fs-row: root.wide ? Theme.fs-body : Theme.fs-caption;
+    property <length> fs-fine: root.wide ? Theme.fs-caption : Theme.fs-micro;
+    property <length> fs-stamp: root.wide ? Theme.fs-caption : Theme.fs-keycap;
+    property <length> side: max(264px, min(400px, root.width * 0.206));
     // The receipt row needs room for its sentence beside the Take back button.
-    property <length> made-width: 340px;
+    property <length> made-width: max(340px, min(460px, root.width * 0.24));
     // How far the planet's edge has dropped below the top of its curve at `x`.
     pure function drop(x: length) -> length {
         root.width * BridgeGeometry.radius - 1px * sqrt(max(0, pow(root.width * BridgeGeometry.radius / 1px, 2) - pow((x - root.width / 2) / 1px, 2)))
@@ -311,11 +319,11 @@ export component DeskBridge inherits Rectangle {
     // A short screen shows fewer rows in each station; the counts in the headers stay whole.
     property <bool> roomy: root.left-room >= 560px;
     property <int> waiting-rows: min(InboxState.cards.length, root.roomy ? 3 : 2);
-    property <length> waiting-height: root.waiting-rows == 0 ? 0px : 52px + 40px * root.waiting-rows;
+    property <length> waiting-height: root.waiting-rows == 0 ? 0px : 52px + 40px * root.k * root.waiting-rows;
     property <int> made-rows: max(1, min(5, floor((root.right-room - (root.waiting-rows == 0 ? 0px : root.waiting-height + 16px) - 48px) / 56px)));
     property <length> made-height: BridgeState.made.length == 0 ? 84px : 48px + 56px * min(root.made-rows, BridgeState.made.length);
     // The days ahead take what room the column has left, and stand down when there is none.
-    property <int> ahead-rows: max(0, min(BridgeState.ahead.length, floor((root.right-room - (root.waiting-rows == 0 ? 0px : root.waiting-height + 16px) - root.made-height - 16px - 52px) / 40px)));
+    property <int> ahead-rows: max(0, min(BridgeState.ahead.length, floor((root.right-room - (root.waiting-rows == 0 ? 0px : root.waiting-height + 16px) - root.made-height - 16px - 52px) / (40px * root.k))));
     property <int> left-rows: root.roomy ? 4 : 2;
     property <int> agent-rows: min(MindPanelState.agents.length, root.roomy ? 3 : 2);
     property <string> ask-words: "Ask " + (root.mind-name == "" ? "Yantrik" : root.mind-name) + "…";
@@ -383,14 +391,15 @@ export component DeskBridge inherits Rectangle {
             spacing: 16px;
 
             BridgePanel {
-                height: 52px + 30px * BridgeState.machine.length;
+                height: 52px + 30px * root.k * BridgeState.machine.length;
                 title: "THIS MACHINE";
+                title-size: root.fs-stamp;
                 for g[i] in BridgeState.machine : Rectangle {
-                    x: 16px; y: 48px + 30px * i; width: parent.width - 32px; height: 26px;
-                    Text { x: 0; y: 0; text: g.label; color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; }
-                    Text { x: parent.width - self.width; y: 0; text: g.value; color: BridgeTokens.ink; font-family: Theme.font-mono; font-size: Theme.fs-caption; }
-                    if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width; height: 2px; background: BridgeTokens.line.with-alpha(0.15); }
-                    if g.level >= 0 : Rectangle { x: 0; y: 19px; width: parent.width * min(1, g.level); height: 2px; background: g.level > 0.9 ? Theme.amber : BridgeTokens.line; }
+                    x: 16px; y: 48px + 30px * root.k * i; width: parent.width - 32px; height: 26px * root.k;
+                    Text { x: 0; y: 0; text: g.label; color: BridgeTokens.ink-dim; font-size: root.fs-row; }
+                    Text { x: parent.width - self.width; y: 0; text: g.value; color: BridgeTokens.ink; font-family: Theme.font-mono; font-size: root.fs-row; }
+                    if g.level >= 0 : Rectangle { x: 0; y: 19px * root.k; width: parent.width; height: 2px; background: BridgeTokens.line.with-alpha(0.15); }
+                    if g.level >= 0 : Rectangle { x: 0; y: 19px * root.k; width: parent.width * min(1, g.level); height: 2px; background: g.level > 0.9 ? Theme.amber : BridgeTokens.line; }
                 }
             }
 
@@ -403,6 +412,7 @@ export component DeskBridge inherits Rectangle {
                 property <bool> standing: root.roomy || root.agent-rows == 0;
                 height: 46px + minds-rows.preferred-height + 14px;
                 title: "MINDS";
+                title-size: root.fs-stamp;
                 count: MindPanelState.now.needs-you > 0 ? MindPanelState.now.needs-you + (MindPanelState.now.needs-you == 1 ? " needs you" : " need you")
                     : MindPanelState.now.running > 0 ? MindPanelState.now.running + " at work" : "";
                 count-warns: MindPanelState.now.needs-you > 0;
@@ -415,33 +425,33 @@ export component DeskBridge inherits Rectangle {
                         StateDot { state: MindPanelState.now.known ? MindPanelState.now.state : ""; y: (parent.height - self.height) / 2; }
                         Text {
                             text: MindPanelState.now.known ? MindPanelState.now.mind : "Not known yet";
-                            color: BridgeTokens.ink; font-size: Theme.fs-body; font-weight: 600;
+                            color: BridgeTokens.ink; font-size: root.wide ? Theme.fs-reading : Theme.fs-body; font-weight: 600;
                             horizontal-stretch: 1; overflow: elide;
                         }
                     }
                     if parent.says-model : Text {
                         text: MindPanelState.now.model;
-                        color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
+                        color: BridgeTokens.ink-dim; font-size: root.fs-row; wrap: word-wrap;
                     }
                     if parent.standing && MindPanelState.now.minds != "" : Text {
                         text: MindPanelState.now.minds;
-                        color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; overflow: elide;
+                        color: BridgeTokens.ink-dim; font-size: root.fs-row; overflow: elide;
                     }
                     if parent.standing && MindPanelState.now.memory-known : Text {
                         text: MindPanelState.now.memory;
-                        color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; overflow: elide;
+                        color: BridgeTokens.ink-dim; font-size: root.fs-row; overflow: elide;
                     }
                     for a[i] in MindPanelState.agents : Rectangle {
                         visible: i < root.agent-rows;
-                        height: i < root.agent-rows ? 34px : 0px;
+                        height: i < root.agent-rows ? 34px * root.k : 0px;
                         Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: BridgeTokens.line.with-alpha(0.12); visible: i == 0; }
-                        StateDot { x: 0; y: 11px; state: a.state; }
-                        Text { x: 16px; y: 5px; width: parent.width - 16px; text: a.mind + "  " + a.title; color: BridgeTokens.ink; font-size: Theme.fs-caption; overflow: elide; }
+                        StateDot { x: 0; y: 11px * root.k; state: a.state; }
+                        Text { x: 16px; y: 5px * root.k; width: parent.width - 16px; text: a.mind + "  " + a.title; color: BridgeTokens.ink; font-size: root.fs-row; overflow: elide; }
                         Text {
-                            x: 16px; y: 20px; width: parent.width - 16px;
+                            x: 16px; y: 20px * root.k; width: parent.width - 16px;
                             text: a.since == "" ? a.label : a.label + " · " + a.since;
                             color: a.state == "waiting_for_you" ? Theme.amber : BridgeTokens.ink-dim;
-                            font-size: Theme.fs-micro; overflow: elide;
+                            font-size: root.fs-fine; overflow: elide;
                         }
                     }
                 }
@@ -455,19 +465,20 @@ export component DeskBridge inherits Rectangle {
             }
 
             BridgePanel {
-                height: BridgeState.left.length == 0 ? 84px : 52px + 40px * min(root.left-rows, BridgeState.left.length);
+                height: BridgeState.left.length == 0 ? 84px : 52px + 40px * root.k * min(root.left-rows, BridgeState.left.length);
                 title: "LEFT THIS MACHINE";
+                title-size: root.fs-stamp;
                 count: BridgeState.left.length == 0 ? "" : "" + BridgeState.left.length;
                 if BridgeState.left.length == 0 : Text {
                     x: 16px; y: 50px; width: parent.width - 32px;
                     text: "Nothing has left this machine today.";
-                    color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
+                    color: BridgeTokens.ink-dim; font-size: root.fs-row; wrap: word-wrap;
                 }
                 for l[i] in BridgeState.left : Rectangle {
                     visible: i < root.left-rows;
-                    x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
-                    Text { x: 0; y: 0; text: l.when; color: BridgeTokens.line; font-family: Theme.font-mono; font-size: Theme.fs-keycap; }
-                    Text { x: 0; y: 15px; width: parent.width; text: l.text; color: BridgeTokens.ink; font-size: Theme.fs-caption; overflow: elide; }
+                    x: 16px; y: 48px + 40px * root.k * i; width: parent.width - 32px; height: 36px * root.k;
+                    Text { x: 0; y: 0; text: l.when; color: BridgeTokens.line; font-family: Theme.font-mono; font-size: root.fs-stamp; }
+                    Text { x: 0; y: 15px * root.k; width: parent.width; text: l.text; color: BridgeTokens.ink; font-size: root.fs-row; overflow: elide; }
                 }
             }
         }
@@ -489,14 +500,15 @@ export component DeskBridge inherits Rectangle {
             if root.waiting-rows > 0 : BridgePanel {
                 height: root.waiting-height;
                 title: "WAITING ON YOU";
+                title-size: root.fs-stamp;
                 count: "" + (InboxState.cards.length + InboxState.more);
                 count-warns: true;
                 for c[i] in InboxState.cards : Rectangle {
                     visible: i < root.waiting-rows;
-                    x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
-                    Rectangle { x: 0; y: 5px; width: 6px; height: 6px; border-radius: 3px; background: c.unread ? Theme.amber : BridgeTokens.ink-dim; }
-                    Text { x: 16px; y: 0; width: parent.width - 16px; text: c.title; color: BridgeTokens.ink; font-size: Theme.fs-caption; font-weight: 600; overflow: elide; }
-                    Text { x: 16px; y: 17px; width: parent.width - 16px; text: c.family == "" ? c.sender : c.family; color: BridgeTokens.ink-dim; font-size: Theme.fs-micro; overflow: elide; }
+                    x: 16px; y: 48px + 40px * root.k * i; width: parent.width - 32px; height: 36px * root.k;
+                    Rectangle { x: 0; y: 5px * root.k; width: 6px; height: 6px; border-radius: 3px; background: c.unread ? Theme.amber : BridgeTokens.ink-dim; }
+                    Text { x: 16px; y: 0; width: parent.width - 16px; text: c.title; color: BridgeTokens.ink; font-size: root.fs-row; font-weight: 600; overflow: elide; }
+                    Text { x: 16px; y: 17px * root.k; width: parent.width - 16px; text: c.family == "" ? c.sender : c.family; color: BridgeTokens.ink-dim; font-size: root.fs-fine; overflow: elide; }
                 }
                 TouchArea {
                     mouse-cursor: pointer;
@@ -512,11 +524,12 @@ export component DeskBridge inherits Rectangle {
             BridgePanel {
                 height: root.made-height;
                 title: "MADE FOR YOU TODAY";
+                title-size: root.fs-stamp;
                 count: BridgeState.made.length == 0 ? "" : "" + BridgeState.made.length;
                 if BridgeState.made.length == 0 : Text {
                     x: 16px; y: 50px; width: parent.width - 32px;
                     text: "Nothing made for you yet today.";
-                    color: BridgeTokens.ink-dim; font-size: Theme.fs-caption; wrap: word-wrap;
+                    color: BridgeTokens.ink-dim; font-size: root.fs-row; wrap: word-wrap;
                 }
                 for m[i] in BridgeState.made : YReceiptRow {
                     visible: i < root.made-rows;
@@ -531,13 +544,14 @@ export component DeskBridge inherits Rectangle {
 
             // The days ahead: the next events that are not today's, one line each.
             if root.ahead-rows > 0 : BridgePanel {
-                height: 52px + 40px * root.ahead-rows;
+                height: 52px + 40px * root.k * root.ahead-rows;
                 title: "AHEAD";
+                title-size: root.fs-stamp;
                 for d[i] in BridgeState.ahead : Rectangle {
                     visible: i < root.ahead-rows;
-                    x: 16px; y: 48px + 40px * i; width: parent.width - 32px; height: 36px;
-                    Text { x: 0; y: 0; text: d.when; color: BridgeTokens.line; font-family: Theme.font-mono; font-size: Theme.fs-keycap; }
-                    Text { x: 0; y: 15px; width: parent.width; text: d.text; color: BridgeTokens.ink; font-size: Theme.fs-caption; overflow: elide; }
+                    x: 16px; y: 48px + 40px * root.k * i; width: parent.width - 32px; height: 36px * root.k;
+                    Text { x: 0; y: 0; text: d.when; color: BridgeTokens.line; font-family: Theme.font-mono; font-size: root.fs-stamp; }
+                    Text { x: 0; y: 15px * root.k; width: parent.width; text: d.text; color: BridgeTokens.ink; font-size: root.fs-row; overflow: elide; }
                 }
             }
         }
