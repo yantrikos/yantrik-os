@@ -298,7 +298,17 @@ pub fn start_sleep_watch(ui: &App) {
                 lock_headless();
             }),
             stale_prepare: Box::new(|| guard_catch_up(true)),
-            guard_note: Box::new(|| guard_marker_path().is_some_and(|p| p.exists())),
+            guard_note: Box::new(|| {
+                std::fs::metadata(guard_marker_path()?)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+            }),
+            close_for_note: Box::new(|| {
+                close_vault_and_readers();
+                crate::capture::reader::forget();
+            }),
             is_locked: Box::new(lock_confirmed),
         });
     });

@@ -29,5 +29,8 @@ TimeoutStartSec=8
 # hold the sleep for the default 90 s.
 TimeoutStopSec=2
 
+# No NoNewPrivileges=: the client this starts (as the user) needs the setgid unix_chkpwd, and
+# the flag would make every password check fail.
+
 [Install]
 WantedBy=sleep.target

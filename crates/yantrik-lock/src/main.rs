@@ -72,7 +72,8 @@ mod wallpaper;
 const EXIT_UNSUPPORTED: i32 = 3;
 /// Anything else that stopped it before it could lock.
 const EXIT_FAILED: i32 = 4;
-/// Set by `--standalone`: the guard waits for `READY=1`, which every way out sends.
+/// Set by `--standalone`: the guard waits for `READY=1`, which only a clean exit (and the moment
+/// the lock is drawn) sends; a failing exit sends none, so the guard sees the failure at once.
 static STANDALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn standalone() -> bool {

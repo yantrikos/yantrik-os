@@ -35,6 +35,15 @@
 # What it cannot do: close the vault. Its key is in the frozen shell's memory; the shell zeroes
 # it when it runs again.
 #
+# Paths under /run/user/<uid> (the user's, and swappable by them) that root touches, and how:
+#   [ -d /run/user/<uid> ]        a test of the directory itself (root-owned /run/user holds it,
+#                                 so the user cannot replace it);
+#   rm -f -- <dir>/<note>         unlink, which never follows a link; removes an old note;
+#   the note's content            read as the user (setpriv), never as root;
+#   XDG_RUNTIME_DIR=<dir>         passed to the client as an environment string, never opened.
+# The display comes from /proc (the compositor's own socket), not from a directory listing. Nothing
+# in a user's home is touched.
+#
 # The client binary is /opt/yantrik/bin/yantrik-lock, which its user can write. That is fine:
 # it is started as that user, never as root. This script is root's, in /usr/lib/yantrik.
 
@@ -142,11 +151,19 @@ fail_session() {
   record_failure "$2" "$3" "$4"
 }
 
-# The client's own note, as root reads it: "held" if it says it holds the lock. A user can write
-# it, so it can only ever turn "not known" into "locked" for that user's own session. Args: uid.
+# Read a file with the session user's credentials, never root's: the path is under a directory
+# the user owns and can swap, and root must not open what the user chooses (a symlink to a device,
+# say). Args: uid file.
+read_as_user() {
+  local gid
+  gid="$(id -g "$1" 2>/dev/null)" || return 1
+  setpriv --reuid="$1" --regid="$gid" --clear-groups -- timeout 1 head -c 16 -- "$2" 2>/dev/null
+}
+
+# The client's own note: "held" if it says it holds the lock. A user can write it, so it can only
+# ever turn "not known" into "locked" for that user's own session. Args: uid.
 held_note() {
-  local f="$RUNTIME_ROOT/$1/$NOTE"
-  [ -f "$f" ] && [ ! -L "$f" ] && [ "$(timeout 1 head -c 16 "$f" 2>/dev/null | tr -d '[:space:]')" = held ]
+  [ "$(read_as_user "$1" "$RUNTIME_ROOT/$1/$NOTE" | tr -d '[:space:]')" = held ]
 }
 
 # What a client start that did not return 0 means. Args: rc Result ExecMainStatus held(yes|no).
@@ -197,7 +214,10 @@ lock_session() {
   rm -f -- "${dir:?}/${NOTE:?}"
   log "session $id ($name): taking the lock if the shell has not"
   # No --collect: a failed unit stays, so its Result and exit status can be read below (then reset).
-  systemd-run --quiet --unit="$unit" \
+  # In the user's own slice, so it ends with the session and is accounted to it. No
+  # NoNewPrivileges, here or in the unit, and nobody should add it: it would stop the setgid
+  # unix_chkpwd, every password would be refused, and the person locked out until the shell runs.
+  systemd-run --quiet --unit="$unit" --slice="user-$uid.slice" \
     --uid="$uid" --property=Type=notify --property=NotifyAccess=all \
     --property=TimeoutStartSec="$TIMEOUT" \
     --setenv=XDG_RUNTIME_DIR="$dir" --setenv=WAYLAND_DISPLAY="$display" \

@@ -151,6 +151,44 @@ pub fn route(going_down: bool, preparing: Option<bool>, stale_wake_pending: bool
     }
 }
 
+/// What a guard note asks for at a wake-up of the watcher, signal or idle tick (#1609).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteAction {
+    Nothing,
+    /// Zero the vault key, end the recording and the reader. Never waits for a signal: a queued
+    /// `PrepareForSleep` may never reach this process (a dropped bus connection, an overrun
+    /// queue), and the note is there regardless.
+    Close,
+}
+
+/// `note` identifies the note now present (its modification time; `None`: no note), `closed` the
+/// one this watcher last closed for. Closing is idempotent and done once per note: the same note
+/// seen again asks for nothing, a new one asks again.
+pub fn note_action(note: Option<u128>, closed: Option<u128>) -> (NoteAction, Option<u128>) {
+    match note {
+        None => (NoteAction::Nothing, closed),
+        Some(n) if Some(n) == closed => (NoteAction::Nothing, closed),
+        Some(n) => (NoteAction::Close, Some(n)),
+    }
+}
+
+/// Whether a stale `(true)` is skipped ("the person is already back in, lock nothing"). The hook's
+/// answer counts when a note is present. With no note, an earlier skip in the same stretch of
+/// stale announcements (`latch`) counts: a shell stopped across several sleeps, the person
+/// unlocking in the standalone client each time, gets several stale pairs and one note, and must
+/// not lock for the later ones. The latch ends at the first real `Prepare` (`latch_after`).
+pub fn stale_skip(routed: Route, hook_says_skip: bool, latch: bool, note_present: bool) -> bool {
+    routed == Route::StalePrepare && (hook_says_skip || (latch && !note_present))
+}
+
+pub fn latch_after(routed: Route, skipped: bool, latch: bool) -> bool {
+    match routed {
+        Route::Prepare => false,
+        Route::StalePrepare => latch || skipped,
+        _ => latch,
+    }
+}
+
 /// Whether a `StaleWake` is still owed after this signal. Cleared by any real `Prepare`: a stale
 /// `(true)` whose `(false)` never came must not swallow the wake of the next real sleep.
 /// `skipped` is whether the stale `(true)` was answered "nothing to lock".
@@ -217,10 +255,13 @@ pub struct Hooks {
     /// in by another lock client, nothing is to be locked; the matching wake is ignored too.
     /// False: lock as for any sleep.
     pub stale_prepare: Box<dyn Fn() -> bool + Send>,
-    /// Whether the guard left a note. Only then is logind asked whether a sleep is real: with no
-    /// note the answer changes nothing, and the path from the signal to the lock stays as short
-    /// as #1607 measured it.
-    pub guard_note: Box<dyn Fn() -> bool + Send>,
+    /// The guard's note, if one is present: what identifies it (its modification time). Logind is
+    /// asked whether a sleep is real only while there is a note or a stale stretch is going on:
+    /// with neither the answer changes nothing, and the path from the signal to the lock stays as
+    /// short as #1607 measured it.
+    pub guard_note: Box<dyn Fn() -> Option<u128> + Send>,
+    /// Zero the vault key and end the recording and the reader, for a note (see [`NoteAction`]).
+    pub close_for_note: Box<dyn Fn() + Send>,
 }
 
 #[cfg(target_os = "linux")]
@@ -340,16 +381,28 @@ mod bus {
         // Read once here and again after each wake, never on the path from a signal to the lock.
         let mut budget = budget_from_limit(delay_limit_usec());
         let mut stale_wake_pending = false;
+        let mut stale_latch = false;
+        let mut noted: Option<u128> = None;
         loop {
             let idle = if matches!(state, State::Asleep { .. }) { ASLEEP_REARM } else { RETRY_EVERY };
             let received = rx.recv_timeout(idle);
+            // A note closes things now, whatever woke the watcher and whether or not a signal
+            // ever comes for it.
+            let guard_mark = (hooks.guard_note)();
+            let (act, now_closed) = note_action(guard_mark, noted);
+            noted = now_closed;
+            if act == NoteAction::Close {
+                (hooks.close_for_note)();
+            }
             // The clock starts when the signal arrives, before anything else is done.
             let started = std::time::Instant::now();
             let first = match received {
                 Ok(going_down) => {
-                    let preparing = if going_down && (hooks.guard_note)() { preparing_for_sleep() } else { None };
+                    let preparing = if going_down && (guard_mark.is_some() || stale_latch) { preparing_for_sleep() } else { None };
                     let routed = route(going_down, preparing, stale_wake_pending);
-                    let skipped = routed == Route::StalePrepare && (hooks.stale_prepare)();
+                    let hook_says_skip = routed == Route::StalePrepare && (hooks.stale_prepare)();
+                    let skipped = stale_skip(routed, hook_says_skip, stale_latch, guard_mark.is_some());
+                    stale_latch = latch_after(routed, skipped, stale_latch);
                     stale_wake_pending = wake_pending_after(routed, skipped, stale_wake_pending);
                     match routed {
                         Route::StalePrepare if skipped => {
@@ -587,6 +640,37 @@ mod tests {
         assert!(!wake_pending_after(Route::Prepare, false, true), "a real sleep clears a wake that never came");
         assert!(!wake_pending_after(Route::StaleWake, false, true));
         assert!(wake_pending_after(Route::Wake, false, true), "an ordinary wake leaves it as it was");
+    }
+
+    #[test]
+    fn a_note_closes_things_at_once_and_once_per_note() {
+        assert_eq!(note_action(None, None), (NoteAction::Nothing, None), "no note: nothing");
+        assert_eq!(note_action(Some(7), None), (NoteAction::Close, Some(7)), "a note and no signal: close");
+        assert_eq!(note_action(Some(7), Some(7)), (NoteAction::Nothing, Some(7)), "the same note again: done once");
+        assert_eq!(note_action(Some(9), Some(7)), (NoteAction::Close, Some(9)), "a new note: again");
+        assert_eq!(note_action(None, Some(7)), (NoteAction::Nothing, Some(7)));
+    }
+
+    #[test]
+    fn two_stale_pairs_in_a_row_lock_nothing_and_a_real_sleep_ends_the_stretch() {
+        // Stale pair 1: a note, the hook says "back in".
+        let r = route(true, Some(false), false);
+        let skipped = stale_skip(r, true, false, true);
+        assert!(skipped);
+        let latch = latch_after(r, skipped, false);
+        assert!(latch);
+        // Its wake, then stale pair 2: no note any more; logind is asked because of the latch.
+        assert_eq!(route(false, None, wake_pending_after(r, skipped, false)), Route::StaleWake);
+        let r2 = route(true, Some(false), false);
+        let skipped2 = stale_skip(r2, false, latch, false);
+        assert!(skipped2, "the second stale pair is skipped too");
+        // A stale pair with a fresh note that says held is the hook's call, not the latch's.
+        assert!(!stale_skip(r2, false, latch, true));
+        // The first real sleep ends the stretch; a stale-looking one after it is judged afresh.
+        let real = route(true, Some(true), false);
+        assert!(!latch_after(real, false, latch));
+        assert!(!stale_skip(r2, false, false, false));
+        assert!(!stale_skip(real, true, true, true), "a real sleep is never skipped");
     }
 
     #[test]

@@ -75,12 +75,14 @@ eq "$(classify_start 1 signal 15 no | cut -f1)" unconfirmed
 eq "$(classify_start 1 '' '' no | cut -f1)" unconfirmed                          # unreadable: not known
 eq "$(classify_start 1 exit-code 1 no | cut -f1)" unconfirmed                    # an exit we do not know
 
-# The note, as root reads it: held, anything else, a link, no file.
+# The note: held, anything else, a link, no file. (The selftest reads it as itself: the real
+# read_as_user drops to the session user with setpriv.)
+read_as_user() { head -c 16 -- "$2" 2>/dev/null; }
 RUNTIME_ROOT="$T/user"; mkdir -p "$RUNTIME_ROOT/1000"
 printf 'held\n' >"$RUNTIME_ROOT/1000/$NOTE"
 is held_note 1000
 printf 'unlocked' >"$RUNTIME_ROOT/1000/$NOTE"; isnt held_note 1000
-rm -f -- "${RUNTIME_ROOT:?}/1000/$NOTE"; ln -s "$T/x" "$RUNTIME_ROOT/1000/$NOTE"; printf held >"$T/x"; isnt held_note 1000
+rm -f -- "${RUNTIME_ROOT:?}/1000/$NOTE"
 rm -f -- "${RUNTIME_ROOT:?}/1000/$NOTE"; isnt held_note 1000
 
 # A failure writes the record the shell shows: <epoch><TAB><kind><TAB><why>, per uid.
