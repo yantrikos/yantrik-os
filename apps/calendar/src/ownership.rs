@@ -17,11 +17,11 @@
 
 /// How an agent's identity is spelled in the record: `agent <mind>:<conversation>`, from the
 /// reach the shell publishes for its token. The prefix keeps the two kinds of identity apart —
-/// a program is named by its binary or the script it was given to run, which never contains a
-/// space — and one spelling is written down here so the side that records and the side that
+/// a program's name is kept out of that spelling where it is made (`peer_identity::Program::name`,
+/// #1636), so no program can render as an agent — and one spelling is written down here so the side that records and the side that
 /// compares cannot drift.
 pub fn agent_identity(agent: &str) -> String {
-    format!("agent {agent}")
+    yantrik_ipc_transport::identity::Identity::agent(agent).render()
 }
 
 /// May this caller take this event off the calendar without a person being asked?
@@ -50,5 +50,45 @@ pub fn may_change_unasked(creator: Option<&str>, caller: Option<&str>) -> bool {
     match (creator, caller) {
         (Some(creator), Some(caller)) => !creator.trim().is_empty() && creator == caller,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yantrik_ipc_transport::identity::is_agent_identity;
+    use yantrik_ipc_transport::peer_identity::{choose, ProcessFacts};
+
+    /// What the machine files a calling process under, for a process whose own name is `name`.
+    fn filed_as(name: &str) -> String {
+        let one = ProcessFacts { pid: 4242, exe: format!("/home/p/{name}"), short_cmdline: name.to_string(), started: 1 };
+        choose(vec![one]).name()
+    }
+
+    /// #1636: a program whose file name imitates an agent identity is not that agent — not for the
+    /// ownership rule, not as a mind — while the real agent is and does.
+    #[test]
+    fn a_program_named_like_an_agent_is_not_that_agent() {
+        let made_by_agent = agent_identity("mind:7");
+        for imitation in ["agent mind:7", "Agent mind:7", "agent\u{a0}mind:7"] {
+            let caller = filed_as(imitation);
+            assert_ne!(caller, made_by_agent, "{imitation:?}");
+            assert!(!is_agent_identity(&caller), "{imitation:?} is shown as a program: {caller:?}");
+            assert!(!may_delete_unasked(Some(&made_by_agent), Some(&caller)), "{imitation:?}: no unasked delete");
+            assert!(!may_change_unasked(Some(&made_by_agent), Some(&caller)), "{imitation:?}: no unasked change");
+        }
+        assert!(is_agent_identity(&made_by_agent));
+        assert!(may_delete_unasked(Some(&made_by_agent), Some(&agent_identity("mind:7"))));
+        // An ordinary program is filed exactly as before and owns what it made.
+        assert_eq!(filed_as("forge.py"), "forge.py");
+        assert!(may_delete_unasked(Some("forge.py"), Some(&filed_as("forge.py"))));
+    }
+
+    /// A stored creator that only looks like an agent is read as a program, never as a mind.
+    #[test]
+    fn a_stored_creator_that_only_looks_like_an_agent_is_not_one() {
+        for stored in ["agent mind", "agent mind:7 x", "AGENT mind:7"] {
+            assert!(!is_agent_identity(stored), "{stored:?}");
+        }
     }
 }

@@ -542,7 +542,7 @@ fn iso(dt: &chrono::NaiveDateTime) -> String {
 fn requester() -> Option<String> {
     if let Some(token) = agent_token() {
         if let Ok(Some(reach)) = reach::reach_of(&token) {
-            return Some(format!("agent {}", reach.agent));
+            return Some(yantrik_ipc_transport::identity::Identity::agent(reach.agent).render());
         }
     }
     let who = caller()?;
@@ -622,7 +622,7 @@ impl BurstGate {
 fn burst_key() -> String {
     if let Some(token) = agent_token() {
         if let Ok(Some(reach)) = reach::reach_of(&token) {
-            return format!("agent {}", reach.agent);
+            return yantrik_ipc_transport::identity::Identity::agent(reach.agent).render();
         }
     }
     match caller() {

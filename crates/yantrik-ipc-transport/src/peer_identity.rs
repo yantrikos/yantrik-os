@@ -162,6 +162,12 @@ impl Program {
     /// session a call arrived through, never which program made it, so a peer that has a name
     /// of its own wins over it (issue #151).
     pub fn name(&self) -> String {
+        // Whatever the process wrote about itself, kept out of the agent spelling (#1636).
+        crate::identity::safe_program_name(&self.raw_name())
+    }
+
+    /// [`name`](Program::name) before it is made safe to file under.
+    fn raw_name(&self) -> String {
         let Some(found) = self.found() else {
             return String::new();
         };
