@@ -223,8 +223,9 @@ fn no_sentence_claims_something_for_every_mind_that_only_the_gateway_does() {
         2,
         "prove_and_pick and retry_pick say it the same way"
     );
-    // One check says whether the companion is on Yantrik models, for first run and the card.
-    assert!(onboarding.contains("companion_on_gateway(&home)") && ACCOUNTS_RS.contains("companion_on_gateway(&home)"));
+    // One check says whether the companion is on Yantrik models, for first run and the card. The
+    // card draws, so it asks the kept copy of the same file (#1615); first run decides and reads it.
+    assert!(onboarding.contains("companion_on_gateway(&home)") && ACCOUNTS_RS.contains("companion_on_gateway_shown(&home)"));
     assert!(!onboarding.contains("companion-models.json\").exists()"));
 }
 
