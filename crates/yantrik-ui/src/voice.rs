@@ -78,6 +78,10 @@ pub struct VoiceState {
     mode: AtomicU8,
     /// Signal to activate listening (set by hotkey handler, cleared by runtime).
     activate: AtomicBool,
+    /// Voice was asked for and has neither reached a mode nor failed: the runtime is loading
+    /// models and the mic, and the mode stays Idle meanwhile. Set by `activate`; cleared by any
+    /// `set_mode` and by `finish_starting` (#1615).
+    starting: AtomicBool,
     /// Signal to stop TTS immediately (barge-in).
     stop_tts: AtomicBool,
     /// Signal to shut down the runtime.
@@ -93,6 +97,7 @@ impl VoiceState {
         Self {
             mode: AtomicU8::new(VoiceMode::Idle as u8),
             activate: AtomicBool::new(false),
+            starting: AtomicBool::new(false),
             stop_tts: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             turn_count: AtomicI32::new(0),
@@ -106,10 +111,22 @@ impl VoiceState {
 
     fn set_mode(&self, mode: VoiceMode) {
         self.mode.store(mode as u8, Ordering::Relaxed);
+        self.starting.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether an activation was asked for and has neither reached a mode nor failed.
+    pub fn starting(&self) -> bool {
+        self.starting.load(Ordering::Relaxed)
+    }
+
+    /// The activation ended without reaching a mode (the audio could not start).
+    fn finish_starting(&self) {
+        self.starting.store(false, Ordering::Relaxed);
     }
 
     /// Called by the hotkey handler (Super+Space) to start listening.
     pub fn activate(&self) {
+        self.starting.store(true, Ordering::Relaxed);
         self.activate.store(true, Ordering::Relaxed);
     }
 
@@ -401,11 +418,16 @@ fn voice_runtime_loop(
                                         ui.set_voice_response(err_msg.into());
                                     }
                                 });
+                                state.finish_starting();
                                 continue;
                             }
                         }
                     }
 
+                    if pipeline.is_none() {
+                        // Audio already failed once this session: nothing is starting.
+                        state.finish_starting();
+                    }
                     if pipeline.is_some() {
                         state.set_mode(VoiceMode::Listening);
                         set_voice_ui(&ui_weak, VoiceMode::Listening, "", "");

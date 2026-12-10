@@ -41,7 +41,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let idle_passes = std::cell::Cell::new(0u32);
         crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), std::time::Duration::from_millis(500), move || {
             let idle = state_ctx.mode() == VoiceMode::Idle;
-            idle_passes.set(if idle { idle_passes.get() + 1 } else { 0 });
+            idle_passes.set(next_idle_passes(idle_passes.get(), idle, state_ctx.starting()));
             if !idle {
                 if let Some(ui) = ui_weak_ctx.upgrade() {
                     state_ctx.set_context(capture_os_context(&ui));
@@ -60,6 +60,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         match current {
             VoiceMode::Idle => {
                 state_mic.activate();
+                if let Some(ui) = ui_weak_mic.upgrade() {
+                    state_mic.set_context(capture_os_context(&ui));
+                }
                 ticker_mic.wake();
                 if let Some(ui) = ui_weak_mic.upgrade() {
                     ui.set_companion_status("listening".into());
@@ -105,6 +108,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         match current {
             VoiceMode::Idle => {
                 state_hotkey.activate();
+                if let Some(ui) = ui_weak_hotkey.upgrade() {
+                    state_hotkey.set_context(capture_os_context(&ui));
+                }
                 ticker_hotkey.wake();
                 if let Some(ui) = ui_weak_hotkey.upgrade() {
                     ui.set_companion_status("listening".into());
@@ -128,6 +134,16 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 /// How many quiet passes (voice idle) the context ticker waits before stopping: the runtime takes
 /// a moment to leave Idle after the person asks for voice.
 const IDLE_PASSES_BEFORE_STOP: u32 = 4;
+
+/// The count of quiet passes after one more: voice idle and not starting adds one; voice on, or
+/// still starting (the mode stays Idle while models and the mic load), starts the count again.
+fn next_idle_passes(passes: u32, idle: bool, starting: bool) -> u32 {
+    if idle && !starting {
+        passes + 1
+    } else {
+        0
+    }
+}
 
 /// Whether the context ticker has anything left to do, given how many passes in a row found voice idle.
 fn voice_context_wanted(idle_passes: u32) -> bool {
@@ -184,6 +200,25 @@ fn screen_id_to_name(id: i32) -> &'static str {
 #[cfg(test)]
 mod at_rest_tests {
     use super::*;
+
+    #[test]
+    fn a_voice_that_is_starting_keeps_the_ticker_and_one_that_is_idle_and_not_starting_stops_it() {
+        let mut passes = 0;
+        for _ in 0..10 {
+            passes = next_idle_passes(passes, true, true);
+            assert!(voice_context_wanted(passes));
+        }
+        let mut stopped_after = 0;
+        for n in 1..=10 {
+            passes = next_idle_passes(passes, true, false);
+            if !voice_context_wanted(passes) {
+                stopped_after = n;
+                break;
+            }
+        }
+        assert_eq!(stopped_after, IDLE_PASSES_BEFORE_STOP);
+        assert_eq!(next_idle_passes(3, false, false), 0, "voice on starts the count again");
+    }
 
     #[test]
     fn voice_off_stops_the_context_ticker_and_voice_on_keeps_it() {
