@@ -32,7 +32,7 @@ use slint::{ComponentHandle, Model, Timer, TimerMode};
 use crate::agents::model::State;
 use crate::mind_panel_words as words;
 use crate::agents::{self, Store, Tab};
-use crate::{App, MindPanelAct, MindPanelAgent, MindPanelNow, MindPanelRecipe, MindPanelState};
+use crate::{App, MindPanelAct, MindPanelAgent, MindPanelAgentAtWork, MindPanelNow, MindPanelRecipe, MindPanelState};
 
 /// How many agents the panel lists; the rest are counted and one click away in Agents.
 pub const AGENT_ROWS: usize = 4;
@@ -873,6 +873,25 @@ fn refresh(ui: &App) {
     publish(ui, &build(&input));
 }
 
+/// The model the desk binds to, or `None` when the one it has is still right. `since` is not in it,
+/// so a clock ticking from "5s" to "6s" never replaces it.
+fn at_work_changed(
+    current: slint::ModelRc<MindPanelAgentAtWork>,
+    agents: &[AgentLine],
+) -> Option<slint::ModelRc<MindPanelAgentAtWork>> {
+    let rows: Vec<MindPanelAgentAtWork> = agents
+        .iter()
+        .map(|a| MindPanelAgentAtWork {
+            id: a.id.as_str().into(),
+            mind: a.mind.as_str().into(),
+            title: a.title.as_str().into(),
+            state: a.state.as_str().into(),
+            label: a.label.as_str().into(),
+        })
+        .collect();
+    crate::models::changed(current, rows)
+}
+
 fn publish(ui: &App, panel: &Panel) {
     let g = ui.global::<MindPanelState>();
     let n = &panel.now;
@@ -913,6 +932,11 @@ fn publish(ui: &App, panel: &Panel) {
     if let Some(model) = crate::models::changed(g.get_agents(), agents) {
         g.set_agents(model);
     }
+    // The desk reads this one: the same agents, in the same order, without `since`, so it is
+    // replaced only when an agent starts, stops, or changes state, title or label.
+    if let Some(model) = at_work_changed(g.get_agents_at_work(), &panel.agents) {
+        g.set_agents_at_work(model);
+    }
     let recipes: Vec<MindPanelRecipe> = panel
         .recipes
         .iter()
@@ -947,6 +971,33 @@ mod tests {
     use crate::agents::{AgentId, AgentMeta};
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
+
+    fn line(id: &str, state: &str, since: &str) -> AgentLine {
+        AgentLine {
+            id: id.into(),
+            mind: "Yantrik Companion".into(),
+            title: "Tidy the notes".into(),
+            state: state.into(),
+            label: "working".into(),
+            since: since.into(),
+        }
+    }
+
+    #[test]
+    fn the_desks_model_is_not_replaced_when_only_since_moves() {
+        use slint::Model;
+        let first = vec![line("a", "working", "5s"), line("b", "waiting", "9s")];
+        let model = at_work_changed(slint::ModelRc::default(), &first).expect("first publish sets it");
+        assert_eq!(model.row_count(), 2);
+        // One second later: only `since` differs.
+        let later = vec![line("a", "working", "6s"), line("b", "waiting", "10s")];
+        assert!(at_work_changed(model.clone(), &later).is_none(), "a clock must not replace the desk's model");
+        // An agent changing state does replace it.
+        let moved = vec![line("a", "waiting", "6s"), line("b", "waiting", "10s")];
+        assert!(at_work_changed(model.clone(), &moved).is_some());
+        // An agent stopping does too.
+        assert!(at_work_changed(model, &later[..1]).is_some());
+    }
 
     /// A store whose clock the test moves.
     fn store_at(clock: &Arc<AtomicU64>) -> Store {

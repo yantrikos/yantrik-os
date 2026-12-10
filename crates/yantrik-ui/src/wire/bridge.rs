@@ -247,6 +247,18 @@ fn is_bridge(ui: &App) -> bool {
     ui.get_desk().as_str() == "bridge" && !ui.get_agent_mode()
 }
 
+/// Whether the Bridge's desk is on the screen: the Bridge is the desk, and neither focus mode nor
+/// agent mode has taken its place.
+pub(crate) fn desk_drawn(desk: &str, focus_mode: bool, agent_mode: bool) -> bool {
+    desk == "bridge" && !focus_mode && !agent_mode
+}
+
+/// How many AHEAD rows `describe shell` may list: the ones drawn, and 0 when the desk is not.
+/// `ahead-drawn` keeps its last value once the desk is destroyed.
+pub(crate) fn ahead_described(drawn: bool, ahead_drawn: i32) -> usize {
+    if drawn { ahead_drawn.max(0) as usize } else { 0 }
+}
+
 /// What the person is told after a Take back, as a toast's `(summary, body)`. The toast keeps
 /// ~96 characters, so a long answer keeps the sentence that matters and drops the other:
 /// - taken back: the LAST part ("the copy in Google Calendar is still there; remove it there");
@@ -423,6 +435,17 @@ pub(crate) fn wire(ui: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describe_lists_ahead_only_while_the_desk_is_drawn() {
+        assert!(desk_drawn("bridge", false, false));
+        assert!(!desk_drawn("bridge", true, false));
+        assert!(!desk_drawn("bridge", false, true));
+        assert!(!desk_drawn("lake", false, false));
+        assert_eq!(ahead_described(true, 3), 3);
+        assert_eq!(ahead_described(true, -1), 0);
+        assert_eq!(ahead_described(false, 3), 0);
+    }
 
     fn ev(id: &str, title: &str, start: &str, all_day: bool) -> CalendarEvent {
         CalendarEvent {
