@@ -28,6 +28,9 @@ pub struct Picture {
     /// When it was taken (Unix seconds): EXIF, else the file's mtime.
     pub taken: i64,
     pub source: String,
+    /// Whether a mind or an agent may be told this picture exists (`home_paths::may_read_file`).
+    /// Not stored: the listing job works it out and keeps it here. False until it has.
+    pub agent_ok: bool,
 }
 
 impl Picture {
@@ -258,6 +261,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Picture> {
         height: r.get::<_, i64>(5)? as u32,
         taken: r.get(6)?,
         source: r.get(7)?,
+        agent_ok: false,
     })
 }
 
