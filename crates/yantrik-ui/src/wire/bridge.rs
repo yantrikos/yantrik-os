@@ -222,11 +222,15 @@ fn is_bridge(ui: &App) -> bool {
 pub(crate) fn take_back_words(outcome: &Result<String, String>) -> (String, String) {
     let (summary, text, taken) = match outcome {
         Ok(t) => ("Taken back", t.trim(), true),
+        // The thing itself is gone and only the receipt could not be marked: not "Not taken back".
+        Err(t) if t.trim_start().starts_with("It was taken back") => ("Taken back, with a problem", t.trim(), false),
         Err(t) => ("Not taken back", t.trim(), false),
     };
-    let body = match text.split_once(". ") {
-        Some((_, rest)) if taken && text.chars().count() > 96 => rest.to_string(),
-        Some((reason, _)) if !taken && text.chars().count() > 96 => format!("{reason}."),
+    let long = text.chars().count() > 96;
+    let body = match (taken, long) {
+        // The last sentence, split from the end: a label inside the first one may hold ". " itself.
+        (true, true) => text.rsplit_once(". ").map_or(text, |(_, rest)| rest).to_string(),
+        (false, true) => text.split_once(". ").map_or_else(|| text.to_string(), |(reason, _)| format!("{reason}.")),
         _ => text.to_string(),
     };
     (summary.to_string(), body)
@@ -464,6 +468,13 @@ mod tests {
         let (s, b) = take_back_words(&Err(refused.into()));
         assert_eq!(s, "Not taken back");
         assert!(b.starts_with("That note is not as it was made") && b.ends_with("left where it is."), "{b}");
+        // A label with ". " inside it does not cut a long success in the wrong place.
+        let dotted = "Removed here: the event \u{201c}Dr. Rao, 3 p.m. check\u{201d} from the calendar on this machine and from its list. The copy in Google Calendar is still there; remove it there.";
+        let (_, b) = take_back_words(&Ok(dotted.into()));
+        assert_eq!(b, "The copy in Google Calendar is still there; remove it there.");
+        // Taken back, but the receipt could not be marked: the heading does not say "Not taken back".
+        let (s, _) = take_back_words(&Err("It was taken back, but the receipt could not be marked.".into()));
+        assert_eq!(s, "Taken back, with a problem");
     }
 
     #[test]

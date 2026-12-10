@@ -58,7 +58,10 @@ export component OneTrueLine inherits Rectangle {
     // Where the home puts its first row: it reads this, so the ask field starts under the block.
     out property <length> block-height: buttons.y + 40px;
 
-    property <length> clause-max: 640px;
+    // The sentence wraps at 640 px or at the width its owner gives it, whichever is less. It was a
+    // fixed 640 px, so a narrower place (the Bridge's centre column) had its last words run under
+    // the panel beside it (review of #1613, round 5).
+    property <length> clause-max: min(640px, root.width);
     property <length> leading: OneLineTokens.leading;
     property <length> sentence-x: 26px;
     property <bool> two-rows: OneLineState.second != "" && clause-1.preferred-width <= root.clause-max && clause-2.preferred-width <= root.clause-max;
