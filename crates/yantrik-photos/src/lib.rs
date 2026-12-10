@@ -6,6 +6,7 @@
 //! - [`thumbs`]: the pictures on the wall, made by the OS's one thumbnail maker;
 //! - [`rows`]: the wall's rows, justified to its width, and the day on a day's first picture;
 //! - [`river`]: one bar a month;
+//! - [`texts`]: the words in pictures, read by a reader the caller gives, kept in the index;
 //! - [`ask`]: what a typed question matches, and why.
 //!
 //! Nothing here draws, and nothing here changes or removes a picture: the library only reads the
@@ -17,6 +18,7 @@ pub mod private;
 pub mod river;
 pub mod rows;
 pub mod scan;
+pub mod texts;
 pub mod thumbs;
 pub mod words;
 
