@@ -41,22 +41,63 @@ pub fn install(ui: &yantrik_ui_slint::App) {
             return;
         };
         if sigs.forever().next().is_some() {
-            let mut v = samples.lock().unwrap().clone();
-            v.sort();
-            if v.is_empty() {
-                eprintln!("frame-bench: count=0");
-            } else {
-                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
-                let p95 = v[((v.len() * 95) / 100).min(v.len() - 1)];
-                eprintln!(
-                    "frame-bench: count={} median_ms={:.2} p95_ms={:.2} worst_ms={:.2}",
-                    v.len(),
-                    ms(v[v.len() / 2]),
-                    ms(p95),
-                    ms(*v.last().unwrap())
-                );
+            let v = samples.lock().unwrap().clone();
+            match summarize(&v) {
+                None => eprintln!("frame-bench: count=0"),
+                Some((median, p95, worst)) => {
+                    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+                    eprintln!(
+                        "frame-bench: count={} median_ms={:.2} p95_ms={:.2} worst_ms={:.2}",
+                        v.len(),
+                        ms(median),
+                        ms(p95),
+                        ms(worst)
+                    );
+                }
             }
+            // Skips Drop and session cleanup: acceptable for a bench, do not copy into the shell.
             std::process::exit(0);
         }
     });
+}
+
+/// (median, 95th percentile by nearest rank, worst); `None` for no samples.
+pub fn summarize(samples: &[Duration]) -> Option<(Duration, Duration, Duration)> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut v = samples.to_vec();
+    v.sort();
+    let p95 = v[((v.len() * 95) / 100).min(v.len() - 1)];
+    Some((v[v.len() / 2], p95, *v.last().unwrap()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn no_samples_is_none() {
+        assert_eq!(summarize(&[]), None);
+    }
+
+    #[test]
+    fn one_sample_is_all_three() {
+        assert_eq!(summarize(&[ms(7)]), Some((ms(7), ms(7), ms(7))));
+    }
+
+    #[test]
+    fn two_samples() {
+        assert_eq!(summarize(&[ms(9), ms(3)]), Some((ms(9), ms(9), ms(9))));
+    }
+
+    #[test]
+    fn hundred_samples() {
+        let v: Vec<Duration> = (1..=100).rev().map(ms).collect();
+        // sorted 1..=100: index 50 -> 51, index 95 -> 96, last -> 100
+        assert_eq!(summarize(&v), Some((ms(51), ms(96), ms(100))));
+    }
 }

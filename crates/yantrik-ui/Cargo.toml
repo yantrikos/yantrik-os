@@ -111,4 +111,7 @@ llamacpp-metal = ["llamacpp", "yantrik-ml/llamacpp-metal"]
 cuda = ["yantrik-ml/cuda"]
 metal = ["yantrik-ml/metal"]
 accelerate = ["yantrik-ml/accelerate"]
+# Skia renderer for the shell only (#1599). Off by default: a default, ISO or CI build must not
+# compile Skia. Enables SLINT_BACKEND=winit-skia, winit-skia-opengl, winit-skia-software.
+skia = ["slint/renderer-skia"]
 

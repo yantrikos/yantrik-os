@@ -51,7 +51,14 @@ struct Verdict {
 /// developer debugging a rendering problem can still force either renderer.
 pub fn select() -> Renderer {
     if let Ok(existing) = std::env::var("SLINT_BACKEND") {
-        if has_explicit_renderer(&existing) {
+        if skia_without_feature(&existing, cfg!(feature = "skia")) {
+            tracing::error!(
+                backend = %existing,
+                "SLINT_BACKEND asks for a Skia renderer but this build was made without the \
+                 `skia` feature (cargo build -p yantrik-ui --features skia); ignoring it and \
+                 choosing a renderer automatically"
+            );
+        } else if has_explicit_renderer(&existing) {
             tracing::info!(backend = %existing, "Renderer set explicitly; leaving it alone");
             return Renderer::from_backend(&existing);
         }
@@ -76,6 +83,11 @@ pub fn select() -> Renderer {
 // choose OpenGL even on a VM, while our animation policy incorrectly assumes CPU.
 fn has_explicit_renderer(backend: &str) -> bool {
     !matches!(backend.trim(), "" | "winit")
+}
+
+/// True when `backend` names a Skia renderer and the `skia` cargo feature is off.
+fn skia_without_feature(backend: &str, feature_on: bool) -> bool {
+    !feature_on && backend.contains("skia")
 }
 
 /// Which drawing path the shell ended up on — the thing callers actually want to branch on.
@@ -331,6 +343,15 @@ mod tests {
         // Anything unrecognised must be treated as the CPU path: guessing "GPU" for an unknown
         // backend is how a machine ends up drawing decoration at 60fps on a rasteriser.
         assert_eq!(Renderer::from_backend("something-new"), Renderer::Cpu);
+    }
+
+    #[test]
+    fn skia_names_need_the_feature() {
+        assert!(skia_without_feature("winit-skia", false));
+        assert!(skia_without_feature("winit-skia-software", false));
+        assert!(!skia_without_feature("winit-skia", true));
+        assert!(!skia_without_feature("winit-femtovg", false));
+        assert!(!skia_without_feature("winit-software", false));
     }
 
     #[test]
