@@ -11807,8 +11807,11 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "serde",
+ "serde_json",
  "sysinfo",
  "tracing",
+ "yantrik-render-probe",
+ "yantrik-version",
 ]
 
 [[package]]
