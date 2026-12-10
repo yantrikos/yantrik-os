@@ -1,6 +1,6 @@
 // YDialog — modal dialog with backdrop, title/body/footer.
 // Supports standard and destructive confirmation variants.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { YButton } from "y_button.slint";
 
 export component YDialog inherits Rectangle {
@@ -17,27 +17,44 @@ export component YDialog inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    visible: root.open;
+    // Motion (#1618). With `Motion.large` the scrim fades in `pop` and the dialog rises 12px and
+    // fades in `settle`. Without it there is no scrim fade (it is the whole window) and the
+    // dialog fades in `pop`. Leaving is a short fade of the dialog in `leave`.
+    property <float> t: root.open ? 1 : 0;
+    animate t {
+        duration: root.open ? (Motion.large ? Motion.settle : Motion.pop) : Motion.leave;
+        easing: root.open ? Motion.arrive : Motion.depart;
+    }
+    // Scrim fade progress: stays 0 without `Motion.large`, so a CPU machine animates nothing here.
+    property <float> s: root.open && Motion.large ? 1 : 0;
+    animate s { duration: root.open ? Motion.pop : Motion.leave; }
+    visible: root.open || root.t > 0 || root.s > 0;
 
     // Backdrop
     Rectangle {
         width: 100%;
         height: 100%;
         background: Theme.overlay-backdrop;
-        opacity: root.open ? 1.0 : 0.0;
-        animate opacity { duration: Theme.dur-normal; }
+        // Only `Motion.large` fades the scrim; otherwise it cuts in and out with `open`.
+        opacity: Motion.large ? root.s : (root.open ? 1.0 : 0.0);
 
         TouchArea {
-            clicked => { root.cancelled(); }
+            enabled: root.open;
+            clicked => { if (root.open) { root.cancelled(); } }
         }
     }
 
     // Dialog card
     Rectangle {
         x: (parent.width - 420px) / 2;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - self.height) / 2 + (root.open && Motion.large ? (1 - root.t) * 12px : 0px);
+        opacity: root.t;
         width: 420px;
-        min-height: 160px;
+        // As tall as what it holds. With no height the card filled its parent, so every dialog was
+        // as tall as the window with its buttons at the very bottom (seen in the viewer, 10 Dec).
+        // Never taller than the window less a margin each side: a long body scrolls and the title and
+        // the buttons stay in view.
+        height: min(max(160px, card.preferred-height), parent.height - 2 * Theme.sp-6);
         border-radius: Theme.r-lg;
         background: Theme.bg-card;
         border-width: 1px;
@@ -45,7 +62,7 @@ export component YDialog inherits Rectangle {
         drop-shadow-blur: 30px;
         drop-shadow-color: Theme.overlay-shadow;
 
-        VerticalLayout {
+        card := VerticalLayout {
             padding: Theme.sp-6;
             spacing: Theme.sp-4;
 
@@ -59,11 +76,19 @@ export component YDialog inherits Rectangle {
             }
 
             // Body
-            if root.body != "" : Text {
-                text: root.body;
-                color: Theme.text-secondary;
-                font-size: Theme.fs-body;
-                wrap: word-wrap;
+            if root.body != "" : body-view := Flickable {
+                vertical-stretch: 1;
+                min-height: 0px;
+                preferred-height: body-text.preferred-height;
+                viewport-height: body-text.preferred-height;
+                interactive: true;
+                body-text := Text {
+                    width: parent.width;
+                    text: root.body;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
+                }
             }
 
             // Footer actions
@@ -74,13 +99,14 @@ export component YDialog inherits Rectangle {
                 if root.show-cancel : YButton {
                     label: root.cancel-label;
                     variant: 1;
-                    clicked => { root.cancelled(); }
+                    // Only while open: a second click during the leaving fade does nothing.
+                    clicked => { if (root.open) { root.cancelled(); } }
                 }
 
                 YButton {
                     label: root.confirm-label;
                     variant: root.variant == 1 ? 3 : 0;
-                    clicked => { root.confirmed(); }
+                    clicked => { if (root.open) { root.confirmed(); } }
                 }
             }
         }
