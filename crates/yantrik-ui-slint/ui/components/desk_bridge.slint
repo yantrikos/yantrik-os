@@ -388,10 +388,16 @@ export component DeskBridge inherits Rectangle {
     // estimates do too: the mind's name and a model line that wraps to two (53 px of words and
     // their gaps at the plain size), and 40 px for the two standing lines.
     property <float> words: root.k * TextScale.factor;
-    property <length> minds-least: 60px + 53px * root.words;
+    property <length> minds-least: 62px + 53px * root.words;
     // With no room even for one line of what left, that station keeps its heading and its count.
     property <length> left-head: 52px;
-    property <length> left-least: BridgeState.left.length == 0 ? 84px : root.left-head;
+    // The sentence of an empty day ("Nothing has left this machine today.") takes a plate of its
+    // own height: one line, or two at a larger text size in the narrow column. When even that does
+    // not fit (a 720 px screen), the station is its heading, and the count says "none".
+    property <length> left-empty-height: TextScale.factor > 1.05 && !root.wide ? 62px + 30px * TextScale.factor : 84px;
+    property <bool> left-empty-says: BridgeState.left.length == 0
+        && root.left-room - root.machine-height - 32px - root.minds-least - root.left-empty-height >= 0px;
+    property <length> left-least: root.left-empty-says ? root.left-empty-height : root.left-head;
     property <length> left-spare: root.left-room - root.machine-height - 32px - root.minds-least - root.left-least;
     property <length> left-row: 40px * root.k;
     property <length> agent-row: 34px * root.k + 5px;
@@ -551,11 +557,11 @@ export component DeskBridge inherits Rectangle {
             }
 
             BridgePanel {
-                height: BridgeState.left.length == 0 ? 84px : root.left-head + root.left-row * min(root.left-rows, BridgeState.left.length);
+                height: BridgeState.left.length == 0 ? root.left-least : root.left-head + root.left-row * min(root.left-rows, BridgeState.left.length);
                 title: "LEFT THIS MACHINE";
                 title-size: root.fs-stamp;
-                count: BridgeState.left.length == 0 ? "" : "" + BridgeState.left.length;
-                if BridgeState.left.length == 0 : Text {
+                count: BridgeState.left.length > 0 ? "" + BridgeState.left.length : root.left-empty-says ? "" : "none";
+                if root.left-empty-says : Text {
                     x: 16px; y: 50px; width: parent.width - 32px;
                     text: "Nothing has left this machine today.";
                     color: BridgeTokens.ink-dim; font-size: root.fs-row; wrap: word-wrap;
