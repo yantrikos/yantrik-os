@@ -16,6 +16,12 @@ pub fn request_need(id: &str) -> u64 {
     need_in(&crate::harness_catalogue::manifests(), id)
 }
 
+/// [`request_need`] for a decision on a person's action (a refusal of a model for a harness): the
+/// manifests as they are on disk now. Not for a timer or the UI thread.
+pub fn request_need_fresh(id: &str) -> u64 {
+    need_in(&crate::harness_catalogue::manifests_fresh(), id)
+}
+
 /// `id`'s declared request size in an already-read table: a lookup, no file.
 fn need_in(table: &std::collections::HashMap<String, crate::harness_catalogue::Manifest>, id: &str) -> u64 {
     table.get(id).map_or(0, |m| m.request_tokens)

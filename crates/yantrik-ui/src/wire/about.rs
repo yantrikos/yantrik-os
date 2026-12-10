@@ -18,6 +18,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     let weak = ui.as_weak();
     let uptime_timer = Timer::default();
     uptime_timer.start(TimerMode::Repeated, std::time::Duration::from_secs(30), move || {
+        crate::timer_census::tick("wire/about:20");
         if let Some(ui) = weak.upgrade() {
             ui.set_about_uptime(read_uptime().into());
         }

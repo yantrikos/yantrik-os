@@ -158,6 +158,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let timer = Box::leak(Box::new(Timer::default()));
     let weak = ui.as_weak();
     timer.start(TimerMode::Repeated, TICK, move || {
+        crate::timer_census::tick("wire/minds_panel:160");
         if weak.upgrade().is_some_and(|ui| ui.get_minds_panel_open() || accounts_page_open(&ui)) {
             refresh(&tx);
         }

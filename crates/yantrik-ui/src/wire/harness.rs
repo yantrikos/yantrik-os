@@ -319,6 +319,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let weak = ui.as_weak();
         let host = host.clone();
         timer.start(TimerMode::Repeated, REFRESH, move || {
+            crate::timer_census::tick("wire/harness:321");
             let Some(ui) = weak.upgrade() else { return };
             restore_choice(&host);
             publish(&ui, &host);
@@ -911,7 +912,7 @@ mod tests {
     /// could disagree with the registry — and the disagreement the row must not make (#67).
     fn pi_machine(unit: Option<Unit>) -> Machine {
         let mut machine = Machine::default();
-        machine.manifests.insert(
+        std::sync::Arc::make_mut(&mut machine.manifests).insert(
             "pi".into(),
             Manifest {
                 id: "pi".into(),

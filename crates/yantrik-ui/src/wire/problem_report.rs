@@ -74,6 +74,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     let mut seen: Option<PathBuf> = newest().map(|(p, _)| p);
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL, move || {
+        crate::timer_census::tick("wire/problem_report:76");
         if let Some(failure) = sleep_guard_record() {
             if yantrik_ui_kit::lock_shared::should_show(shown(), failure.when) {
                 tell_slept_unlocked(&w, &failure);

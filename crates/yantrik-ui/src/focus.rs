@@ -24,6 +24,7 @@ pub fn start(ui: &App, duration_secs: u32) {
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        crate::timer_census::tick("focus:26");
         let mut r = remaining_tick.borrow_mut();
         if *r == 0 {
             return;

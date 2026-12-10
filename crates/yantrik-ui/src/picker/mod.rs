@@ -32,8 +32,9 @@ mod tests_gone;
 mod tests_small;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use yantrik_harness::protocol::{Attachment, TurnOptions};
@@ -293,10 +294,47 @@ fn files_rows() -> Vec<PickerFile> {
         .collect()
 }
 
-/// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing.
+/// The minds as the last worker pass saw them, and when.
+static SEEN: Mutex<Option<(Instant, Vec<MindSeen>)>> = Mutex::new(None);
+static GATHERING: AtomicBool = AtomicBool::new(false);
+/// A snapshot younger than this is not gathered again, so a burst of renders is one pass.
+const SEEN_FRESH: Duration = Duration::from_millis(300);
+
+/// The minds for a draw on the UI thread: the last snapshot, at once. `minds_seen` reads the
+/// harness manifests, systemd unit state and `/proc`, and none of that belongs on the UI thread
+/// (#1615), so a pass runs on a worker and draws again only if what it found differs from what
+/// was drawn. Until the first pass has finished the picker draws "No mind" for an instant.
+fn minds_for_render(ui: &App, bridge: &Arc<CompanionBridge>) -> Vec<MindSeen> {
+    let (age, kept) = {
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.as_ref() {
+            Some((at, minds)) => (Some(at.elapsed()), minds.clone()),
+            None => (None, Vec::new()),
+        }
+    };
+    if age.map_or(true, |a| a >= SEEN_FRESH) && !GATHERING.swap(true, Ordering::AcqRel) {
+        let (weak, bridge, before) = (ui.as_weak(), bridge.clone(), kept.clone());
+        let spawned = std::thread::Builder::new().name("picker-minds".into()).spawn(move || {
+            let minds = minds_seen();
+            let changed = minds != before;
+            *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds));
+            GATHERING.store(false, Ordering::Release);
+            if changed {
+                let _ = weak.upgrade_in_event_loop(move |ui| render(&ui, &bridge));
+            }
+        });
+        if spawned.is_err() {
+            GATHERING.store(false, Ordering::Release);
+        }
+    }
+    kept
+}
+
+/// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing,
+/// and the minds come from a snapshot gathered on a worker ([`minds_for_render`]).
 fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     let g = ui.global::<PickerState>();
-    let minds = minds_seen();
+    let minds = minds_for_render(ui, bridge);
     let rows: Vec<PickerMind> = menu::mind_rows(&minds)
         .into_iter()
         .map(|r| PickerMind { id: r.id.into(), name: r.name.into(), words: r.words.into(), selectable: r.selectable, current: r.current })
@@ -543,6 +581,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
+        crate::timer_census::tick("picker/mod:583");
         if let Some(ui) = w.upgrade() {
             render(&ui, &b);
         }

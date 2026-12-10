@@ -373,6 +373,7 @@ fn pump(
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        crate::timer_census::tick("streaming:375");
         if finished.get() {
             return;
         }

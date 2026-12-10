@@ -176,6 +176,7 @@ fn wire_brief_card(ui: &App, ctx: &AppContext) {
         let poll_count: Rc<RefCell<u32>> = Rc::new(RefCell::new(0));
 
         poll_timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
+            crate::timer_census::tick("wire/morning_brief:178");
             *poll_count.borrow_mut() += 1;
 
             // Give up after 30 seconds (150 polls × 200ms)

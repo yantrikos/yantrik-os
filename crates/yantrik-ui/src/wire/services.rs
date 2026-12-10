@@ -21,6 +21,7 @@ pub fn wire(ui: &App, mgr: ServiceManager) {
     let ui_weak = ui.as_weak();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, REFRESH, move || {
+        crate::timer_census::tick("wire/services:23");
         if let Some(ui) = ui_weak.upgrade() {
             push(&ui, &mgr);
         }

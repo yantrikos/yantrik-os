@@ -37,7 +37,7 @@ fn plan(harness: &str, model: &str) -> Result<(String, String), String> {
         let lane_set = crate::ai_accounts::consent::lane(&consent, &crate::ai_accounts::accounts()).is_some();
         crate::picker::menu::why(&mind, a, &consent, crate::private_mode::is_on()).map(|w| w.words(&mind, a, lane_set))
     });
-    if let Some(why) = refusal(&name, held, found.is_some(), crate::harness_request::request_need(harness), &room, model) {
+    if let Some(why) = refusal(&name, held, found.is_some(), crate::harness_request::request_need_fresh(harness), &room, model) {
         return Err(why);
     }
     let a = account.ok_or_else(|| format!("No account offers `{model}`."))?;

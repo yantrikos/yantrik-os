@@ -832,6 +832,7 @@ pub fn wire(ui: &App) {
     {
         let weak = ui.as_weak();
         timer.start(TimerMode::Repeated, TICK, move || {
+            crate::timer_census::tick("mind_panel:834");
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui);
             }
@@ -889,24 +890,16 @@ fn refresh(ui: &App) {
             ..from_ui
         };
         let panel = build(&input);
-        let changed = {
+        // The next tick may start as soon as this one is built: the closure below only publishes.
+        RUNNING.store(false, Ordering::Release);
+        // Compared and kept where it is published, so `LAST` is only ever a panel that was shown.
+        let _ = weak.upgrade_in_event_loop(move |ui| {
             let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = last.as_ref() != Some(&panel);
-            if changed {
-                *last = Some(panel.clone());
+            if last.as_ref() != Some(&panel) {
+                publish(&ui, &panel);
+                *last = Some(panel);
             }
-            changed
-        };
-        let sent = changed
-            && weak
-                .upgrade_in_event_loop(move |ui| {
-                    publish(&ui, &panel);
-                    RUNNING.store(false, Ordering::Release);
-                })
-                .is_ok();
-        if !sent {
-            RUNNING.store(false, Ordering::Release);
-        }
+        });
     });
     if spawned.is_err() {
         RUNNING.store(false, Ordering::Release);

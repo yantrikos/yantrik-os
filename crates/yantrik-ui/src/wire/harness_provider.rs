@@ -90,6 +90,9 @@ pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
         ));
     }
     let name = crate::answering::mind_name(harness);
+    // The kept table: this is also reached from the picker on the UI thread and from the gateway per
+    // request, neither of which may stat the disk. Up to one reload window old, and a harness's request
+    // size changes only with its own upgrade; the refusal on a person's action reads fresh.
     let need = crate::harness_request::request_need(harness);
     let accounts = crate::ai_accounts::accounts();
     let room_of = |m: &str| catalogue.find(m).and_then(|cm| accounts.iter().find(|a| a.id == cm.account).map(|a| crate::gateway::accounts::room_for(a, &cm.model)));
