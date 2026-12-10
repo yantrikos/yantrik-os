@@ -50,6 +50,12 @@ struct Verdict {
 /// still needs a renderer decision, so a launch script or a
 /// developer debugging a rendering problem can still force either renderer.
 pub fn select() -> Renderer {
+    let r = select_inner();
+    RENDERER_GPU.store(r == Renderer::Gpu, std::sync::atomic::Ordering::SeqCst);
+    r
+}
+
+fn select_inner() -> Renderer {
     if let Ok(existing) = std::env::var("SLINT_BACKEND") {
         if has_explicit_renderer(&existing) {
             tracing::info!(backend = %existing, "Renderer set explicitly; leaving it alone");
@@ -93,22 +99,44 @@ fn on_gpu_tier() -> bool {
     session_decision().is_some_and(|d| d.tier == yantrik_render_probe::Tier::Gpu)
 }
 
-/// The shell could not create its window or GL context: on the GPU tier, end with the one exit code
-/// that says "the renderer failed" (`yantrik_render_probe::RENDERER_FAILED_EXIT`), which the
-/// supervisor (`yantrik-shell`) answers by recording why and starting the shell on the CPU tier.
-/// Off the GPU tier this returns and the caller fails as it did before. Nothing else in the shell
-/// uses this code.
-pub fn exit_if_gpu_renderer_failed(what: &str, error: &dyn std::fmt::Display) {
-    if on_gpu_tier() {
-        tracing::error!(%error, "{what}; the renderer failed on the GPU tier, ending so the session falls back to the CPU");
-        std::process::exit(yantrik_render_probe::RENDERER_FAILED_EXIT);
-    }
-}
-
+/// The renderer `select` chose is the GPU one. An explicit software `SLINT_BACKEND` on a `gpu`
+/// session makes this false, and then nothing here can end the shell with the renderer-failed code.
+static RENDERER_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The rendering notifier was installed: `set_rendering_notifier` returned `Ok`.
+static NOTIFIER_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set once the rendering notifier has reached its setup state: the GL context exists.
 static GL_SET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set when the renderer failed on the GPU tier and the shell must end with the renderer-failed code.
 static RENDERER_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `main` installed the rendering notifier and it returned `Ok` (a backend with none returns an error,
+/// which `main` does not report here).
+pub fn note_notifier_installed() {
+    NOTIFIER_INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// What the shell knows of the attempt it made, for `yantrik_render_probe::may_exit_renderer_failed`.
+fn attempt() -> yantrik_render_probe::Attempt {
+    use std::sync::atomic::Ordering::SeqCst;
+    yantrik_render_probe::Attempt {
+        session_gpu: on_gpu_tier(),
+        renderer_gpu: RENDERER_GPU.load(SeqCst),
+        notifier_installed: NOTIFIER_INSTALLED.load(SeqCst),
+        gl_set_up: GL_SET_UP.load(SeqCst),
+    }
+}
+
+/// The shell could not create its window system or window: on the GPU tier with the GPU renderer
+/// chosen, end with the one exit code that says "a GPU attempt was really made and failed"
+/// (`yantrik_render_probe::RENDERER_FAILED_EXIT`), which the supervisor (`yantrik-shell`) answers by
+/// retrying on the CPU and recording only if that holds. Anywhere else this returns and the caller
+/// fails as it did before. Nothing else in the shell uses this code.
+pub fn exit_if_gpu_renderer_failed(what: &str, error: &dyn std::fmt::Display) {
+    if yantrik_render_probe::may_exit_renderer_failed(yantrik_render_probe::Stage::WindowSystem, attempt()) {
+        tracing::error!(%error, "{what}; the GPU attempt failed, ending so the session retries on the CPU");
+        std::process::exit(yantrik_render_probe::RENDERER_FAILED_EXIT);
+    }
+}
 
 /// True once the shell found its renderer failed on the GPU tier (a software GL context, or an event
 /// loop that failed before any GL context existed). `main` ends with the renderer-failed exit code
@@ -119,13 +147,13 @@ pub fn renderer_failed() -> bool {
 
 /// The event loop ended in a failure (`Ending::Failure`). Slint's winit backend creates the window and
 /// its GL context from inside the loop, so that is where a context that cannot be made is reported
-/// (`show()` before the loop only registers the window). On the GPU tier, a failure before the
-/// notifier ever saw the GL setup is the renderer failing; one after it is a later crash and is not.
+/// (`show()` before the loop only registers the window). A renderer failure only if the GPU renderer
+/// was chosen, the notifier was installed and it never saw the GL setup; anything else is a later
+/// crash, or a failure of something else, and ends as before (the probe crate's rule).
 pub fn note_loop_failure() {
-    use std::sync::atomic::Ordering::SeqCst;
-    if let Some(code) = session_decision().and_then(|d| yantrik_render_probe::exit_for_loop_failure(d.tier, GL_SET_UP.load(SeqCst))) {
-        tracing::error!(code, "the event loop failed before any GL context was set up on the GPU tier; the renderer failed");
-        RENDERER_FAILED.store(true, SeqCst);
+    if yantrik_render_probe::may_exit_renderer_failed(yantrik_render_probe::Stage::LoopFailure, attempt()) {
+        tracing::error!("the event loop failed before any GL context was set up on the GPU tier; the GPU attempt failed");
+        RENDERER_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -163,7 +191,7 @@ pub fn check_gl_context(get_proc_address: &dyn Fn(&std::ffi::CStr) -> *const std
     };
     let software = yantrik_render_probe::is_software_gl(&name);
     tracing::info!(gl_renderer = %name, software, "GL context");
-    if software && on_gpu_tier() {
+    if software && yantrik_render_probe::may_exit_renderer_failed(yantrik_render_probe::Stage::SoftwareGl, attempt()) {
         RENDERER_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
         return true;
     }

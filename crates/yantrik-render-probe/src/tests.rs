@@ -269,10 +269,39 @@ fn the_record_is_written_by_rename_and_never_through_a_link() {
     assert!(left.is_empty(), "{left:?}");
 }
 
+fn attempt() -> Attempt {
+    Attempt { session_gpu: true, renderer_gpu: true, notifier_installed: true, gl_set_up: false }
+}
+
 #[test]
-fn a_loop_failure_before_the_gl_context_is_a_renderer_failure_only_on_the_gpu_tier() {
-    assert_eq!(exit_for_loop_failure(Tier::Gpu, false), Some(RENDERER_FAILED_EXIT), "error before the first GL setup, on gpu");
-    assert_eq!(exit_for_loop_failure(Tier::Gpu, true), None, "a failure after the context was set up is a later crash");
-    assert_eq!(exit_for_loop_failure(Tier::Cpu, false), None, "on the cpu tier it is an ordinary failure");
-    assert_eq!(exit_for_loop_failure(Tier::Cpu, true), None);
+fn exit_87_means_a_gpu_attempt_was_really_made_and_failed() {
+    use Stage::*;
+    // The loop failed before any GL setup, everything in place: yes.
+    assert!(may_exit_renderer_failed(LoopFailure, attempt()));
+    // ...but after the GL setup it is a later crash.
+    assert!(!may_exit_renderer_failed(LoopFailure, Attempt { gl_set_up: true, ..attempt() }));
+    // An explicit software SLINT_BACKEND on a gpu session: the chosen renderer is not the GPU one.
+    for st in [WindowSystem, LoopFailure, SoftwareGl] {
+        assert!(!may_exit_renderer_failed(st, Attempt { renderer_gpu: false, ..attempt() }), "{st:?} with a software backend");
+    }
+    // A backend with no notifier cannot tell a GL failure from any other.
+    assert!(!may_exit_renderer_failed(LoopFailure, Attempt { notifier_installed: false, ..attempt() }));
+    assert!(!may_exit_renderer_failed(SoftwareGl, Attempt { notifier_installed: false, ..attempt() }));
+    // On the cpu tier, never.
+    for st in [WindowSystem, LoopFailure, SoftwareGl] {
+        assert!(!may_exit_renderer_failed(st, Attempt { session_gpu: false, ..attempt() }), "{st:?} on cpu");
+    }
+    // A window system that cannot be created: no notifier can exist yet, so only the tier and the
+    // chosen renderer count.
+    assert!(may_exit_renderer_failed(WindowSystem, Attempt { notifier_installed: false, ..attempt() }));
+    // A software context is told by the notifier, set up or not.
+    assert!(may_exit_renderer_failed(SoftwareGl, Attempt { gl_set_up: true, ..attempt() }));
+}
+
+#[test]
+fn the_record_is_written_only_when_the_cpu_retry_proved_the_cause() {
+    assert!(should_record(true, true), "the GPU attempt failed and the CPU retry stayed up: the renderer was the cause");
+    assert!(!should_record(true, false), "the CPU retry also died inside the window: not the renderer");
+    assert!(!should_record(false, true), "the GPU attempt survived: nothing to record");
+    assert!(!should_record(false, false));
 }

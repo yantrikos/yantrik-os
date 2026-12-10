@@ -609,9 +609,11 @@ check "a second TERM while the session is stopping changes nothing" \
 # has nobody to stop, so the script must stop it itself right after.
 check "a TERM between the compositor's start and its pid being known still stops the compositor" \
     'rm -f "$TAIL/up" "$TAIL/order"; tail_script "$TAIL/mid.sh" "s/^  LABWC=\$!.*/  kill -TERM \$\$; LABWC=\$!/"; PATH="$TAIL/bin:$PATH" run_bounded 20 $SH "$TAIL/mid.sh" </dev/null; rc=$?; cleanup_tail; [ $rc = 0 ] && grep -q labwc-term "$TAIL/order"'
-# The GPU renderer's fallback (#1596): a compositor on gles2 that ends within 10 s is started again on
-# pixman, why is recorded, and the second one is left to run; a compositor on pixman is not retried. Run
-# against the real yantrik-render-probe when it has been built (cargo build -p yantrik-render-probe).
+# The GPU renderer's fallback (#1596): a compositor on gles2 that ends with a failure within 10 s is started
+# again on pixman at once, and nothing is written; the record is written only if that pixman run is still up
+# when the window has passed (shortened to 1 s here), because one that also dies shows the cause was not the
+# renderer. A compositor on pixman is not retried. Run against the real yantrik-render-probe when it has been
+# built (cargo build -p yantrik-render-probe).
 RP="$HERE/../../../target/debug/yantrik-render-probe"
 if [ -x "$RP" ]; then
     FB="$T/fallback"; mkdir -p "$FB/bin"
@@ -620,30 +622,34 @@ if [ -x "$RP" ]; then
 d="$(dirname "$0")/.."
 echo "$WLR_RENDERER $YANTRIK_RENDERER_TIER" >> "$d/starts"
 if [ ! -e "$d/second" ] && [ -z "${FAKE_ALWAYS_UP:-}" ]; then : > "$d/second"; exit "${FAKE_FIRST_STATUS:-3}"; fi
+[ -z "${FAKE_SECOND_STATUS:-}" ] || exit "$FAKE_SECOND_STATUS"
 trap 'exit 0' TERM
 echo up > "$d/up"
 while :; do sleep 0.1; done
 FAKE
     chmod +x "$FB/bin/labwc"
-    fb_run() {   # fb_run TIER: the tail, with the probe, in the given tier
+    fb_run() {   # fb_run TIER: the tail, with the probe, in the given tier; left up past the 1 s window
         rm -f "$FB/up" "$FB/second" "$FB/starts" "$FB/log" "$FB/rec"
-        { printf 'CAPS=""\nCONF=""\nLOG="%s/log"\nPROBE="%s"\nRENDER_RECORD="%s/rec"\nexport WLR_RENDERER=%s YANTRIK_RENDERER_TIER=%s\nset -eu\n' \
+        { printf 'CAPS=""\nCONF=""\nLOG="%s/log"\nPROBE="%s"\nRENDER_RECORD="%s/rec"\nexport WLR_RENDERER=%s YANTRIK_RENDERER_TIER=%s YANTRIK_RENDERER_WINDOW_SECS=1\nset -eu\n' \
             "$FB" "$RP" "$FB" "$([ "$1" = gpu ] && echo gles2 || echo pixman)" "$1"
           sed "s#/opt/yantrik/bin/yantrik-shell#$TAIL/bin/yantrik-shell#g" "$TAIL/tail.sh"; } > "$FB/run.sh"
         PATH="$FB/bin:$PATH" $SH "$FB/run.sh" < /dev/zero &
         fpid=$!
         n=0; while [ ! -e "$FB/up" ] && [ $n -lt 100 ] && kill -0 $fpid 2>/dev/null; do sleep 0.05; n=$((n+1)); done
+        sleep 2   # past the window: the watcher has decided
         kill -TERM $fpid 2>/dev/null; wait $fpid; return 0
     }
-    check "a compositor on gles2 that ends at once is started again on pixman, the CPU tier, and left running" \
-        'fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu,pixman cpu" ] && [ -e "$FB/up" ]'
-    check "the fallback is recorded for the next start, with why" \
-        'grep -q "^why=labwc-gles2-ended-after-" "$FB/rec" && grep -q "starting it again on pixman" "$FB/log"'
+    check "a compositor on gles2 that fails at once is started again on pixman, the CPU tier, and left running" \
+        'fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu,pixman cpu" ] && [ -e "$FB/up" ] && grep -q "starting it again on pixman" "$FB/log"'
+    check "GPU fails and the pixman run stays up past the window: the fallback is recorded, with why" \
+        'grep -q "^why=labwc-gles2-ended-after-" "$FB/rec"'
+    check "GPU fails and the pixman run also dies inside the window: nothing is recorded (the cause was not the renderer)" \
+        'FAKE_SECOND_STATUS=5 fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu,pixman cpu" ] && [ ! -e "$FB/rec" ]'
     check "a compositor on gles2 that ends cleanly (status 0) within 10 s is a log-out: not retried, nothing recorded" \
         'FAKE_FIRST_STATUS=0 fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu" ] && [ ! -e "$FB/rec" ]'
     check "a compositor on pixman that ends is not started again" \
         'fb_run cpu; [ "$(paste -sd, "$FB/starts")" = "pixman cpu" ] && [ ! -e "$FB/rec" ]'
-    check "a compositor on gles2 that stays up is not touched" \
+    check "a compositor on gles2 that stays up is not touched, and nothing is recorded" \
         'FAKE_ALWAYS_UP=1 fb_run gpu; [ "$(paste -sd, "$FB/starts")" = "gles2 gpu" ] && [ ! -e "$FB/rec" ]'
 else
     # A skipped renderer block is a failure on CI (it builds the probe first): green must mean checked.

@@ -387,13 +387,19 @@ fn main() {
     // On the GPU tier the GL context must be a hardware one: a software context (llvmpipe) is the
     // renderer failing silently, at several cores of CPU. Read once, when the context is set up.
     if renderer == render_backend::Renderer::Gpu {
-        let _ = ui.window().set_rendering_notifier(|state, api| {
+        // Kept: only a notifier that was really installed can tell a GL failure from any other (the
+        // probe crate's `may_exit_renderer_failed`); a backend with none returns an error here.
+        let installed = ui.window().set_rendering_notifier(|state, api| {
             if let (slint::RenderingState::RenderingSetup, slint::GraphicsAPI::NativeOpenGL { get_proc_address }) = (state, api) {
                 if render_backend::check_gl_context(get_proc_address) {
                     let _ = slint::quit_event_loop();
                 }
             }
         });
+        match installed {
+            Ok(()) => render_backend::note_notifier_installed(),
+            Err(error) => tracing::warn!(%error, "no rendering notifier on this backend; a GL failure cannot be told from another"),
+        }
     }
 
     // Ambient decoration is drawn at the renderer's budget: 60fps on a GPU where frames are

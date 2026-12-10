@@ -6,6 +6,8 @@
 //!       On any failure it prints the CPU lines, never nothing.
 //!   yantrik-render-probe after-exit TIER RAN_SECS STOPPING(0|1) STATUS -> `retry-cpu` | `leave` (compositor)
 //!   yantrik-render-probe shell-exit TIER EXIT_CODE                     -> `retry-cpu` | `leave` (shell)
+//!   yantrik-render-probe record-decision GPU_FAILED(0|1) CPU_SURVIVED(0|1) -> `record` | `skip`
+//!   yantrik-render-probe window-secs                                   -> the fallback window, seconds
 //!   yantrik-render-probe exit-code                                     -> the shell's RENDERER_FAILED exit code
 //!   yantrik-render-probe record --record FILE WHY                 -> writes the fallback record
 use std::path::PathBuf;
@@ -43,6 +45,10 @@ fn main() {
             let r = after_compositor_exit(tier, ran, args[3] == "1", status);
             println!("{}", if r == AfterExit::RetryOnCpu { "retry-cpu" } else { "leave" });
         }
+        Some("record-decision") if args.len() == 3 => {
+            println!("{}", if should_record(args[1] == "1", args[2] == "1") { "record" } else { "skip" });
+        }
+        Some("window-secs") => println!("{FALLBACK_WINDOW_SECS}"),
         Some("exit-code") => println!("{RENDERER_FAILED_EXIT}"),
         Some("shell-exit") if args.len() == 3 => {
             let tier = if args[1] == "gpu" { Tier::Gpu } else { Tier::Cpu };

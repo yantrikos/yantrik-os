@@ -227,21 +227,36 @@ fi
 start_compositor
 started=$(date +%s)
 wait_compositor
-# A compositor on the GPU renderer that fails to start, or ends with a failure within 10 s, is started
-# once more on pixman, and why is recorded where the next start reads it (#1596). A clean end (status 0:
-# a quick log-out) is not a failure. The record holds until the OS version changes or YANTRIK_RENDERER
-# is set; the decision is yantrik-render-probe's `after-exit`.
+# A compositor on the GPU renderer that ends with a failure within 10 s (a clean end, status 0, is a
+# log-out) is started once more on pixman, at once, and nothing is written (#1596). The record, which
+# holds the machine on the CPU renderer until the OS version changes, is written only if that pixman
+# run is still up when the same 10 s have passed: a pixman run that also dies in the window shows the
+# cause was not the renderer (a broken rc.xml, a bad autostart), and then nothing is recorded and what
+# happens next is as it always was. Both decisions are yantrik-render-probe's (`after-exit`,
+# `record-decision`); YANTRIK_RENDERER_WINDOW_SECS shortens the window for the selftest only.
 PROBE="${PROBE:-/opt/yantrik/bin/yantrik-render-probe}"
+WATCH=""
 if [ "$stopping" != 1 ] && [ "${YANTRIK_RENDERER_TIER:-}" = gpu ] && [ -x "$PROBE" ]; then
   ran=$(( $(date +%s) - started ))
   if [ "$("$PROBE" after-exit gpu "$ran" 0 "$status" 2>/dev/null || true)" = retry-cpu ]; then
-    echo "yantrik-session: labwc on gles2 ended after ${ran}s (status $status); starting it again on pixman and staying on the CPU renderer until the next update" >&4
-    "$PROBE" record --record "${RENDER_RECORD:-$(dirname "$LOG")/renderer-fallback}" "labwc-gles2-ended-after-${ran}s-status-$status" >&4 2>&1 || true
+    echo "yantrik-session: labwc on gles2 ended after ${ran}s (status $status); starting it again on pixman; the CPU renderer is recorded only if that run stays up" >&4
     export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
     export YANTRIK_RENDERER_TIER=cpu YANTRIK_RENDERER_REASON=fallback-after-gles2-failure
+    why="labwc-gles2-ended-after-${ran}s-status-$status"
     status=0
     start_compositor
+    if [ -n "$LABWC" ]; then
+      (
+        sleep "${YANTRIK_RENDERER_WINDOW_SECS:-$("$PROBE" window-secs 2>/dev/null || echo 10)}"
+        if kill -0 "$LABWC" 2>/dev/null; then survived=1; else survived=0; fi
+        if [ "$("$PROBE" record-decision 1 "$survived" 2>/dev/null || true)" = record ]; then
+          "$PROBE" record --record "${RENDER_RECORD:-$(dirname "$LOG")/renderer-fallback}" "$why" >&4 2>&1 || true
+        fi
+      ) &
+      WATCH=$!
+    fi
     wait_compositor
+    [ -z "$WATCH" ] || kill "$WATCH" 2>/dev/null || true
   fi
 fi
 # The unit is KillMode=mixed: after this script exits, systemd sends SIGKILL to what is left, with no

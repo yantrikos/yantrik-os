@@ -253,13 +253,58 @@ pub fn after_shell_exit(tier: Tier, exit_code: i32) -> AfterShellExit {
     }
 }
 
-/// What the shell does when its event loop ended in a failure (not a logout, not a close): on the GPU
-/// tier, a failure before the GL context was ever set up is the renderer failing, because Slint's winit
-/// backend makes the window and its GL context from inside the loop (`resumed`), so `run()` is what
-/// returns the error, not `show()`. Returns the exit code to end with, or `None` to end as before. A
-/// failure after the context was set up (a later crash) is not a renderer failure and writes nothing.
-pub fn exit_for_loop_failure(tier: Tier, gl_set_up: bool) -> Option<i32> {
-    (tier == Tier::Gpu && !gl_set_up).then_some(RENDERER_FAILED_EXIT)
+/// Where in its start the shell found its renderer failed (#1596, round 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The window system or the window could not be created, before any window or notifier exists.
+    WindowSystem,
+    /// The event loop ended in a failure. Slint's winit backend makes the window and its GL context
+    /// from inside the loop (`resumed`), so `run()` is what returns the error, not `show()`.
+    LoopFailure,
+    /// The GL context was made and its `GL_RENDERER` string names a software rasteriser.
+    SoftwareGl,
+}
+
+/// What the shell knows about the attempt it made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt {
+    /// The session's tier is `gpu`.
+    pub session_gpu: bool,
+    /// The renderer the shell chose (`render_backend::select`) is the GPU one. An explicit software
+    /// `SLINT_BACKEND` on a `gpu` session makes this false.
+    pub renderer_gpu: bool,
+    /// The rendering notifier was installed (`set_rendering_notifier` returned `Ok`). A backend with no
+    /// notifier cannot tell a GL failure from any other failure.
+    pub notifier_installed: bool,
+    /// The notifier has reached its setup state: the GL context exists. After that, a failure is a
+    /// later crash.
+    pub gl_set_up: bool,
+}
+
+/// The rule for exit 87 ([`RENDERER_FAILED_EXIT`]): "a GPU attempt was really made and failed". The
+/// shell may end with it only when the session is on the GPU tier and the chosen renderer is the GPU
+/// one, and then: before any window exists ([`Stage::WindowSystem`], where no notifier can exist yet);
+/// or, when the loop failed ([`Stage::LoopFailure`]), only with the notifier installed and no GL
+/// context set up yet; or, for a software context ([`Stage::SoftwareGl`]), which the notifier itself
+/// reported. Anything else is an ordinary failure and never produces 87.
+pub fn may_exit_renderer_failed(stage: Stage, a: Attempt) -> bool {
+    a.session_gpu
+        && a.renderer_gpu
+        && match stage {
+            Stage::WindowSystem => true,
+            Stage::LoopFailure => a.notifier_installed && !a.gl_set_up,
+            Stage::SoftwareGl => a.notifier_installed,
+        }
+}
+
+/// A fallback has two steps (#1596, round 5). Retrying on the CPU *now* is allowed on any quick
+/// failure of the GPU attempt and writes nothing. The *record*, which holds the machine on the CPU
+/// until the OS version changes, is written only when the GPU attempt failed AND the CPU retry then
+/// stayed up past [`FALLBACK_WINDOW_SECS`]: a CPU run that also dies inside the window shows the cause
+/// was not the renderer (a broken `rc.xml`, a bad config), so nothing is recorded. The compositor path
+/// and the shell path share this one decision.
+pub fn should_record(gpu_attempt_failed: bool, cpu_retry_survived: bool) -> bool {
+    gpu_attempt_failed && cpu_retry_survived
 }
 
 /// Whether an OpenGL `GL_RENDERER` string names a software rasteriser: Mesa's `llvmpipe`,
