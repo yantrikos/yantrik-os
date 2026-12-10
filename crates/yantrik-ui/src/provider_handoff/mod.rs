@@ -294,6 +294,11 @@ pub(crate) trait Handoff: Send + Sync {
     fn asks_gateway_for(&self, _home: &Path) -> Option<String> {
         Some(yantrik_gateway::PICKED.into())
     }
+    /// [`Handoff::asks_gateway_for`] read from the file now. Pi's `asks_gateway_for` keeps what it
+    /// read (it is drawn on every refresh); what decides asks this one. The others read fresh already.
+    fn asks_gateway_for_fresh(&self, home: &Path) -> Option<String> {
+        self.asks_gateway_for(home)
+    }
 }
 
 /// Whether a mind given Yantrik models is still on them, by what it reports. Only the Mind needs

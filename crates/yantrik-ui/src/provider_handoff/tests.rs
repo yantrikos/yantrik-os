@@ -627,8 +627,18 @@ fn nothing_that_decides_reads_through_the_kept_copy() {
         &src[from..]
     };
     let reload = &reload[..reload.find("\n}\n").unwrap()];
-    for (name, src) in [("apply.rs", include_str!("apply.rs")), ("pi_room.rs", include_str!("pi_room.rs")), ("reload_with", reload)] {
+    let gate = {
+        let src = include_str!("../wire/ai_status.rs");
+        let from = src.find("fn companion_has_provider").unwrap();
+        &src[from..src[from..].find("\n}\n").map_or(src.len(), |n| from + n)]
+    };
+    for (name, src) in [("apply.rs", include_str!("apply.rs")), ("pi_room.rs", include_str!("pi_room.rs")), ("reload_with", reload), ("companion_has_provider", gate)] {
         assert!(!src.contains("_shown") && !src.contains("file_cache::read"), "{name} decides or writes, so it reads the file");
+    }
+    // The question whether a window's text goes online without asking reads every file fresh.
+    for (name, src) in [("ask_window_card.rs", include_str!("../ask_window_card.rs")), ("ask_window_tree.rs", include_str!("../ask_window_tree.rs"))] {
+        let src = src.split("#[cfg(test)]").next().unwrap();
+        assert!(!src.contains("runs_on_card::current()") && !src.contains("_shown") && !src.contains("_cached") && !src.contains("file_cache::"), "{name} decides, so it reads fresh");
     }
 }
 

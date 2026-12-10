@@ -47,12 +47,11 @@ impl Handoff for Pi {
 
     /// `model` in pi.json while `provider` is ours: what `--model` asks the gateway for.
     fn asks_gateway_for(&self, home: &Path) -> Option<String> {
-        let config = super::read_json_object_cached(&pi_json(home)).ok()?;
-        if super::text_of(&config, "provider")? != PROVIDER {
-            return None;
-        }
-        let model = super::text_of(&config, "model")?;
-        Some(model.strip_prefix(&format!("{PROVIDER}/")).map(str::to_string).unwrap_or(model))
+        asked_in(super::read_json_object_cached(&pi_json(home)).ok()?)
+    }
+
+    fn asks_gateway_for_fresh(&self, home: &Path) -> Option<String> {
+        asked_in(super::read_json_object(&pi_json(home)).ok()?)
     }
 
     fn plan_gateway(&self, home: &Path, offer: &Offer) -> Result<Plan, String> {
@@ -112,4 +111,13 @@ impl Handoff for Pi {
         }
         Ok(super::gateway_plan(self, offer, writes))
     }
+}
+
+/// `model` in a read pi.json while `provider` is ours.
+fn asked_in(config: serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    if super::text_of(&config, "provider")? != PROVIDER {
+        return None;
+    }
+    let model = super::text_of(&config, "model")?;
+    Some(model.strip_prefix(&format!("{PROVIDER}/")).map(str::to_string).unwrap_or(model))
 }
