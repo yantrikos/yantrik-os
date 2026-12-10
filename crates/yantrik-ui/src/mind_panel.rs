@@ -832,6 +832,7 @@ pub fn wire(ui: &App) {
     {
         let weak = ui.as_weak();
         timer.start(TimerMode::Repeated, TICK, move || {
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui);
             }
@@ -841,13 +842,27 @@ pub fn wire(ui: &App) {
     std::mem::forget(timer);
 }
 
-/// Read everything once and hand the panel what changed.
+/// Read everything and hand the panel what changed.
+///
+/// Only what lives in the window's own properties is read here, on the UI thread. The rest
+/// (the minds and their manifests, the picker's judgement, the agent store, the recipes, the
+/// audit tail) is gathered on a worker, and the panel is touched only when what it says differs
+/// from what it said last (#1615). One pass at a time: a tick that finds the last one still
+/// running skips.
 fn refresh(ui: &App) {
+    static PASS: crate::one_pass::OnePass = crate::one_pass::OnePass::new();
+    /// What the panel last said, kept on the worker: a pass that finds the same panel posts nothing,
+    /// so at rest nothing wakes the UI thread for this panel.
+    static LAST: Mutex<Option<Panel>> = Mutex::new(None);
+
     let in_front = crate::mind_panel_room::app_window_in_front(crate::windows::shell_in_front());
     if ui.get_app_window_in_front() != in_front {
         ui.set_app_window_in_front(in_front);
     }
-    let now = agents::model::now();
+    // A tick that finds the last pass still running skips.
+    if !PASS.claim_quietly() {
+        return;
+    }
     let services: Vec<(String, String)> = {
         let model = ui.get_services();
         (0..model.row_count())
@@ -855,22 +870,49 @@ fn refresh(ui: &App) {
             .map(|s| (s.id.to_string(), s.status.to_string()))
             .collect()
     };
-    let input = Inputs {
-        minds: minds_seen(),
-        status: Some(crate::picker::panel_status()),
+    let from_ui = Inputs {
         companion_online: ui.get_companion_online(),
         companion_status: ui.get_companion_status().to_string(),
         generating: ui.get_is_generating(),
         project: ui.get_active_project().to_string(),
         memory_count: WORKER_UP.load(Ordering::Relaxed).then(|| ui.get_memory_count() as i64),
-        working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
-        recipes: recipes(),
-        // Read past the rows shown: failures older than a day are dropped from what is read, and
-        // the panel should still fill its rows with what is current.
-        acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
         services,
+        ..Default::default()
     };
-    publish(ui, &build(&input));
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("mind-panel".into()).spawn(move || {
+        // A pass that panics releases the claim, so the panel does not stop for the rest of the run.
+        PASS.run(|| {
+            let now = agents::model::now();
+            let input = Inputs {
+                minds: minds_seen(),
+                status: Some(crate::picker::panel_status()),
+                working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
+                recipes: recipes(),
+                // Read past the rows shown: failures older than a day are dropped from what is read,
+                // and the panel should still fill its rows with what is current.
+                acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
+                ..from_ui.clone()
+            };
+            let panel = build(&input);
+            // Compared here, on the worker: the UI thread is woken only for a panel that differs.
+            {
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                if last.as_ref() == Some(&panel) {
+                    return;
+                }
+                *last = Some(panel.clone());
+            }
+            let sent = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| publish(&ui, &panel));
+            if sent.is_err() {
+                // Never shown: the next pass must post it again.
+                *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        });
+    });
+    if spawned.is_err() {
+        PASS.release();
+    }
 }
 
 fn publish(ui: &App, panel: &Panel) {

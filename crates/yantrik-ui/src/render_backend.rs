@@ -96,6 +96,16 @@ impl Renderer {
         }
     }
 
+    /// How much the kit may move on this renderer: the value for `MotionPrefs.tier` (#1618). A GPU
+    /// renderer is `"full"`; the CPU renderer, where one full-window repaint costs about 96 ms,
+    /// is `"small"`. Reduce-motion (`"none"`) is the person's setting, not the renderer's.
+    pub fn motion_tier(self) -> &'static str {
+        match self {
+            Renderer::Gpu => "full",
+            Renderer::Cpu => "small",
+        }
+    }
+
     /// Milliseconds between ambient animation ticks. `0` disables ambient animation.
     ///
     /// ## Why the CPU answer is "off", not "slower"

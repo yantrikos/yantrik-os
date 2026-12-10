@@ -74,6 +74,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     let mut seen: Option<PathBuf> = newest().map(|(p, _)| p);
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL, move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(failure) = sleep_guard_record() {
             if yantrik_ui_kit::lock_shared::should_show(shown(), failure.when) {
                 tell_slept_unlocked(&w, &failure);
@@ -241,7 +242,7 @@ pub(crate) fn send_from_ui(ui: &App, path: PathBuf, problem: Problem, note: Stri
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let outcome = send(&problem, &note);
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_problem_sending(false);
             match outcome {

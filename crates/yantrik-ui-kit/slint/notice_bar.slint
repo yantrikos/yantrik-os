@@ -20,7 +20,7 @@
 // refused request that left everything as it was is information, and drawing it red said
 // something was destroyed. Nothing here waits on the person — something that does is an
 // approval, with its own card and its own answer, and must not be dressed as a notice.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { YButton } from "y_button.slint";
 import { Icons, Icon } from "icon.slint";
 
@@ -47,6 +47,12 @@ export component YNoticeBar inherits Rectangle {
     border-width: root.tone == 1 ? 0 : 1px;
     border-color: Theme.notice-line;
     height: row.preferred-height;
+    // Arrives by fading in `Motion.settle` with `Motion.arrive` (#1618). It takes its row in the
+    // owner's layout, so the 16px slide is not drawn (it would move its neighbours).
+    property <float> arrived: 0;
+    init => { root.arrived = 1; }
+    animate arrived { duration: Motion.settle; easing: Motion.arrive; }
+    opacity: root.arrived;
 
     probe := Text { visible: false; text: "X"; font-size: Theme.fs-caption; }
 

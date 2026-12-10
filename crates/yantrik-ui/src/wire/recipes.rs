@@ -238,6 +238,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, TICK, move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let Some(ui) = weak.upgrade() else { return };
         let mut st = state.borrow_mut();
         let up = ui.get_current_screen() == SCREEN;

@@ -25,7 +25,9 @@ use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::ObjectId;
+use wayland_client::protocol::wl_compositor::{self, WlCompositor};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::{
@@ -54,6 +56,11 @@ static SNAPSHOT: Mutex<Vec<TopWindow>> = Mutex::new(Vec::new());
 /// What [`activate`] needs: the handle of each window, the seat to name, and the connection to flush.
 static HANDLES: Mutex<Vec<(u64, ZwlrForeignToplevelHandleV1)>> = Mutex::new(Vec::new());
 static SEAT: Mutex<Option<WlSeat>> = Mutex::new(None);
+/// The surface `set_rectangle` names (a surface of this connection with no role: see [`send_rectangles`]).
+static RECT_SURFACE: Mutex<Option<WlSurface>> = Mutex::new(None);
+/// The dock's button rectangles by dock app id, and what the compositor has been told (#1597).
+static DOCK_RECTS: Mutex<Option<std::collections::HashMap<String, crate::dock_rects::Rect>>> = Mutex::new(None);
+static RECTS_SENT: Mutex<Option<crate::dock_rects::Sent>> = Mutex::new(None);
 static CONN: Mutex<Option<Connection>> = Mutex::new(None);
 
 /// Whether the stream is being followed. While it is not, nothing here claims to know anything.
@@ -82,6 +89,12 @@ pub fn start() {
             }
             if let Ok(mut c) = CONN.lock() {
                 *c = None;
+            }
+            if let Ok(mut s) = RECT_SURFACE.lock() {
+                *s = None;
+            }
+            if let Ok(mut s) = RECTS_SENT.lock() {
+                *s = None;
             }
         });
         if let Err(e) = spawned {
@@ -162,6 +175,56 @@ pub fn activate(id: u64) -> bool {
     };
     handle.activate(&seat);
     conn.flush().is_ok()
+}
+
+/// The dock's button rectangles, replacing the last set (`dock_rects::rects`). Sent to the
+/// compositor for every window whose app has one, and only where it changed.
+pub fn set_dock_rects(rects: std::collections::HashMap<String, crate::dock_rects::Rect>) {
+    if let Ok(mut r) = DOCK_RECTS.lock() {
+        *r = Some(rects);
+    }
+    send_rectangles();
+}
+
+/// `zwlr_foreign_toplevel_handle_v1.set_rectangle` for each window whose rectangle changed.
+///
+/// The request wants a surface the rectangle is relative to. This connection is not the shell
+/// window's (Slint owns that one), so it names a plain surface made here; labwc's patch reads the
+/// rectangle relative to the origin of the window's output when the surface is not a window of
+/// its own, which is where the shell's fullscreen window sits. Does nothing while the stream is
+/// not followed. `set_rectangle` has no `since` in wlr-foreign-toplevel-management-unstable-v1.xml, so it exists from version 1 of the handle: no version is checked.
+pub fn send_rectangles() {
+    if !LIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    let (Some(conn), Some(surface)) = (CONN.lock().ok().and_then(|c| c.clone()), RECT_SURFACE.lock().ok().and_then(|s| s.clone())) else {
+        return;
+    };
+    let Some(rects) = DOCK_RECTS.lock().ok().and_then(|r| r.clone()) else { return };
+    let Some(windows) = windows() else { return };
+    let windows: Vec<(u64, String)> = windows
+        .iter()
+        .filter(|w| !crate::windows::is_shell_surface(w.title.trim()))
+        .map(|w| {
+            let id = crate::windows::shell_app_id(w.app_id.trim(), w.title.trim());
+            (w.id, crate::dock_model::dock_id(&id).to_string())
+        })
+        .collect();
+    let changes = match RECTS_SENT.lock() {
+        Ok(mut sent) => sent.get_or_insert_with(Default::default).changes(&windows, &rects),
+        Err(_) => return,
+    };
+    if changes.is_empty() {
+        return;
+    }
+    let Ok(handles) = HANDLES.lock() else { return };
+    for (id, r) in changes {
+        if let Some((_, h)) = handles.iter().find(|(k, _)| *k == id) {
+            h.set_rectangle(&surface, r.x, r.y, r.w, r.h);
+        }
+    }
+    drop(handles);
+    let _ = conn.flush();
 }
 
 fn id_of(id: &ObjectId) -> u64 {
@@ -367,6 +430,12 @@ impl Dispatch<WlRegistry, ()> for Watch {
         qh: &QueueHandle<Self>,
     ) {
         if let wl_registry::Event::Global { name, interface, version } = event {
+            if interface == WlCompositor::interface().name {
+                let compositor = registry.bind::<WlCompositor, _, _>(name, version.min(1), qh, ());
+                if let Ok(mut s) = RECT_SURFACE.lock() {
+                    s.get_or_insert_with(|| compositor.create_surface(qh, ()));
+                }
+            }
             if interface == WlSeat::interface().name {
                 let seat = registry.bind::<WlSeat, _, _>(name, version.min(1), qh, ());
                 if let Ok(mut s) = SEAT.lock() {
@@ -379,6 +448,14 @@ impl Dispatch<WlRegistry, ()> for Watch {
             }
         }
     }
+}
+
+impl Dispatch<WlCompositor, ()> for Watch {
+    fn event(_: &mut Self, _: &WlCompositor, _: wl_compositor::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<WlSurface, ()> for Watch {
+    fn event(_: &mut Self, _: &WlSurface, _: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<WlSeat, ()> for Watch {
@@ -454,6 +531,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                         crate::card_watch::front_changed(&title);
                     }
                 }
+                send_rectangles();
                 crate::wire::dock_live::stream_changed();
             }
             handle::Event::Closed => {
