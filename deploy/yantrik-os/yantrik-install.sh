@@ -361,9 +361,8 @@ mkdir -p "$UHOME/.yantrik"
 # pinned PAM file. Nothing is written into the home to start the desktop, and nothing in the home is
 # read for it. The pointer is the compositor's own (--vm): these are virtual machines.
 sh "$M/opt/yantrik/bin/yantrik-session-install" --root "$M" --user "$USERNAME" --vm \
-    --set WLR_RENDERER_ALLOW_SOFTWARE=1 --set WLR_RENDERER=pixman --set XDG_SESSION_TYPE=wayland \
-    --set QT_QPA_PLATFORM=wayland --set MOZ_ENABLE_WAYLAND=1 --set SLINT_BACKEND=winit \
-    --set LIBGL_ALWAYS_SOFTWARE=1 || { echo "the session start was not put in place" >&2; exit 1; }
+    --set XDG_SESSION_TYPE=wayland \
+    --set QT_QPA_PLATFORM=wayland --set MOZ_ENABLE_WAYLAND=1 --set SLINT_BACKEND=winit || { echo "the session start was not put in place" >&2; exit 1; }
 
 # Mark onboarding complete (boot to desktop, not wizard)
 touch "$UHOME/.yantrik/.onboarding_complete"

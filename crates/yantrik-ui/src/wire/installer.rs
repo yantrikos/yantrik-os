@@ -775,8 +775,8 @@ fn create_user(mount_dir: &str, state: &InstallerState) -> Result<(), String> {
     // The desktop's start: root-owned files only (#548). `yantrik-session-install` writes the
     // session unit (it replaces tty1's autologin), /etc/yantrik/session.env, /etc/yantrik/labwc and
     // the pinned PAM file, and masks getty@tty1; no ~/.bash_profile and no ~/.config/labwc are
-    // written, and nothing in the home is read to start the desktop. The renderer defaults are for
-    // VBox and machines with no GPU. No YANTRIK_START_SCREEN: the shell starts an installed
+    // written, and nothing in the home is read to start the desktop. The renderers are chosen by the
+    // session at each start (#1596), not written here. No YANTRIK_START_SCREEN: the shell starts an installed
     // machine behind the session lock, asking for this password (#415). XKB_DEFAULT_LAYOUT is the
     // layout chosen on the Welcome screen, and decides the keys at that lock screen.
     let layout_arg = format!("XKB_DEFAULT_LAYOUT={}", installed_layout(state));
@@ -1516,12 +1516,15 @@ fn fallback_candidate(name: &str, dtype: &str, ro: &str, rm: &str, live: Option<
         && live != Some(name)
 }
 
-/// The renderer defaults of an installed machine, for VBox and machines with no GPU. They go into
-/// /etc/yantrik/session.env, the only place the session's environment comes from; the
+/// The session's fixed environment on an installed machine. The renderers are NOT here: the
+/// session chooses them from the machine at each start (`yantrik-render-probe`, #1596), and an
+/// explicit `YANTRIK_RENDERER=cpu|gpu` in session.env is the person's to add. They used to be
+/// `WLR_RENDERER=pixman`, `WLR_RENDERER_ALLOW_SOFTWARE=1` and `LIBGL_ALWAYS_SOFTWARE=1`, written on
+/// every machine, which kept a machine with a graphics chip on the CPU for life.
+/// They go into /etc/yantrik/session.env, the only place the session's environment comes from; the
 /// installer's layout is added to them.
-const SESSION_ENV_DEFAULTS: [&str; 7] = [
-    "WLR_RENDERER=pixman", "WLR_RENDERER_ALLOW_SOFTWARE=1", "XDG_SESSION_TYPE=wayland",
-    "QT_QPA_PLATFORM=wayland", "MOZ_ENABLE_WAYLAND=1", "SLINT_BACKEND=winit", "LIBGL_ALWAYS_SOFTWARE=1",
+const SESSION_ENV_DEFAULTS: [&str; 4] = [
+    "XDG_SESSION_TYPE=wayland", "QT_QPA_PLATFORM=wayland", "MOZ_ENABLE_WAYLAND=1", "SLINT_BACKEND=winit",
 ];
 
 /// Where the image keeps the boot menu's theme, and where the installed machine's GRUB reads it.
@@ -1591,6 +1594,20 @@ fn grub_defaults(encrypted: bool, themed: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// #1596: the renderers are the session's to choose at each start, not the installer's to
+    /// write once for every machine.
+    #[test]
+    fn the_installer_no_longer_writes_the_renderer_lines() {
+        for kv in super::SESSION_ENV_DEFAULTS {
+            let key = kv.split('=').next().unwrap();
+            assert!(
+                !matches!(key, "WLR_RENDERER" | "WLR_RENDERER_ALLOW_SOFTWARE" | "LIBGL_ALWAYS_SOFTWARE" | "YANTRIK_RENDERER"),
+                "{key} must be chosen by the session, not written at install"
+            );
+        }
+        assert!(super::SESSION_ENV_DEFAULTS.contains(&"SLINT_BACKEND=winit"), "the backend-only rule stays");
+    }
+
     use super::*;
 
     #[test]

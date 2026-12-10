@@ -158,7 +158,7 @@ say "Session"
 # shell without its supervisor and copied the compositor's keys into the person's home.
 virt-customize -a "$IMAGE" \
   --run-command 'useradd -m -s /bin/bash -G sudo,video,render,input,audio yantrik 2>/dev/null || true' \
-  --run-command 'sh /opt/yantrik/bin/yantrik-session-install --user yantrik --set WLR_RENDERER_ALLOW_SOFTWARE=1 --set XDG_SESSION_TYPE=wayland' \
+  --run-command 'sh /opt/yantrik/bin/yantrik-session-install --user yantrik --set XDG_SESSION_TYPE=wayland' \
   --run-command 'systemctl enable seatd qemu-guest-agent' \
   --run-command 'systemctl set-default graphical.target' \
   >/dev/null 2>&1 || fail "session setup failed"

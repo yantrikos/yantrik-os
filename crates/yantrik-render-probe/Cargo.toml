@@ -1,0 +1,14 @@
+[package]
+name = "yantrik-render-probe"
+version = "0.1.0"
+edition = "2021"
+description = "Does this machine have a GPU? One answer for the session start and the shell (#1596)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "yantrik-render-probe"
+path = "src/main.rs"
+
+[dependencies]

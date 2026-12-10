@@ -118,6 +118,29 @@ LOG="$LOG_DIR/yantrik-os.log"
 # -T: onto the name itself, never into a directory a link there points at.
 [ -f "$LOG" ] && mv -fT -- "$LOG" "$LOG.1" 2>/dev/null
 
+# ── Which renderer: from the machine, at every start (#1596) ──────────────────────────
+# The installer used to write WLR_RENDERER=pixman, WLR_RENDERER_ALLOW_SOFTWARE=1 and
+# LIBGL_ALWAYS_SOFTWARE=1 into session.env once, on every machine, so a machine with an Intel or
+# AMD chip drew everything on the CPU for life. yantrik-render-probe reads the kernel driver behind
+# the render node and says gpu or cpu (a render node alone is not evidence: a virtio display with
+# no 3D has one and no GPU behind it). An explicit YANTRIK_RENDERER=cpu|gpu in session.env wins; the
+# three renderer lines an older session.env still carries are not a choice and are overridden here.
+# The answer is exported as YANTRIK_RENDERER_TIER/_DRIVER/_REASON, which the shell reads back for
+# `describe shell` and which every app it starts inherits. A probe that is missing or fails gives
+# the CPU values: a machine that draws slowly beats one that does not draw.
+PROBE=/opt/yantrik/bin/yantrik-render-probe
+RENDER_RECORD="$LOG_DIR/renderer-fallback"
+renderer_cpu() {
+  export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
+  export YANTRIK_RENDERER_TIER=cpu YANTRIK_RENDERER_DRIVER=none "YANTRIK_RENDERER_REASON=$1"
+}
+if [ -x "$PROBE" ] && renderer_lines="$("$PROBE" env --record "$RENDER_RECORD" 2>>"$LOG")" && [ -n "$renderer_lines" ]; then
+  eval "$renderer_lines"
+else
+  renderer_cpu probe-unavailable
+fi
+echo "yantrik-session: renderer tier=$YANTRIK_RENDERER_TIER driver=$YANTRIK_RENDERER_DRIVER reason=$YANTRIK_RENDERER_REASON" >&2
+
 # The compositor's own directory is root's: rc.xml, menu.xml, autostart and the environment
 # come from /etc/yantrik/labwc, not from ~/.config/labwc, which anything running as the person
 # can rewrite (#548). A machine the update has not reached yet (no such directory) keeps the home's.
@@ -165,13 +188,16 @@ trap end_session TERM INT HUP
 # the two signals to their defaults.
 exec 3<&0
 # shellcheck disable=SC2086  # CONF is a flag and its value, or nothing; CAPS is a command and flags, or nothing
+start_compositor() {
 if [ "$stopping" != 1 ]; then
   $CAPS env --default-signal=INT,QUIT labwc $CONF -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml' <&3 3<&- >&4 2>&1 4>&- &
   LABWC=$!
   # A TERM that came between the check and the start.
   [ "$stopping" = 1 ] && kill -TERM "$LABWC" 2>/dev/null || true
 fi
+}
 status=0
+wait_compositor() {
 if [ -n "$LABWC" ]; then
   # `wait` returns early (143) when a trapped signal arrives, and is a bare failing command under
   # set -e; take its status instead of dying on it, and wait again until the compositor is gone.
@@ -179,6 +205,26 @@ if [ -n "$LABWC" ]; then
     wait "$LABWC" || status=$?
     kill -0 "$LABWC" 2>/dev/null || break
   done
+fi
+}
+start_compositor
+started=$(date +%s)
+wait_compositor
+# A compositor on the GPU renderer that fails to start, or goes within 10 s, is started once more on
+# pixman, and why is recorded where the next start reads it (#1596). The record holds until the OS
+# version changes or YANTRIK_RENDERER is set; the decision is yantrik-render-probe's `after-exit`.
+PROBE="${PROBE:-/opt/yantrik/bin/yantrik-render-probe}"
+if [ "$stopping" != 1 ] && [ "${YANTRIK_RENDERER_TIER:-}" = gpu ] && [ -x "$PROBE" ]; then
+  ran=$(( $(date +%s) - started ))
+  if [ "$("$PROBE" after-exit gpu "$ran" 0 2>/dev/null || true)" = retry-cpu ]; then
+    echo "yantrik-session: labwc on gles2 ended after ${ran}s (status $status); starting it again on pixman and staying on the CPU renderer until the next update" >&4
+    "$PROBE" record --record "${RENDER_RECORD:-$(dirname "$LOG")/renderer-fallback}" "labwc-gles2-ended-after-${ran}s-status-$status" >&4 2>&1 || true
+    export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
+    export YANTRIK_RENDERER_TIER=cpu YANTRIK_RENDERER_REASON=fallback-after-gles2-failure
+    status=0
+    start_compositor
+    wait_compositor
+  fi
 fi
 # The unit is KillMode=mixed: after this script exits, systemd sends SIGKILL to what is left, with no
 # SIGTERM first. So on every way out (a stop, or the compositor ending by itself) the rest of the

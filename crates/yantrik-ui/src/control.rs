@@ -890,6 +890,8 @@ pub fn publish(
                 // Beside `minds` rather than in it: `minds` is a list that release-check, yos-mcp,
                 // the arena and yantrik-term all read as one.
                 .with("mind_preference", mind_preference(&crate::wire::settings::chosen_mind()))
+                // Which renderer tier the shell draws with, the driver behind it and why (#1596).
+                .with("renderer", crate::render_backend::report())
                 // What this machine could have, whether or not it is running — `minds` above is
                 // only what has attached. Published because the question "why can I not talk to
                 // Pi" has an answer the machine knows and nothing could read: it is not

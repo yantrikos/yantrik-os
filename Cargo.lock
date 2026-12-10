@@ -11831,6 +11831,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-render-probe"
+version = "0.1.0"
+
+[[package]]
 name = "yantrik-sandbox"
 version = "0.1.0"
 dependencies = [
@@ -12113,6 +12117,7 @@ dependencies = [
  "yantrik-ml",
  "yantrik-nested-labwc",
  "yantrik-os",
+ "yantrik-render-probe",
  "yantrik-service-sdk",
  "yantrik-shell-core",
  "yantrik-surface",
