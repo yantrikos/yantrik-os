@@ -61,6 +61,34 @@ Effects on top of today's structure would be decoration on a slow base. Four cha
 
 **A scoreboard keeps it efficient (P1).** Each nightly records, on VM 541: boot to desktop, app launch to first frame, worst frame of each transition, idle CPU and memory. Each has a budget, and a regression past it fails the run.
 
+## Scenes: more than one desktop (Pranab, 10 Dec: "let's make these as modes, like we used to have themes")
+
+Pranab does not like the Lake desktop's layout and asked for a science-fiction one. The concept shown was "Yantrik Bridge". His decision: the desktop becomes a choice, like a theme. He calls these modes. This document calls them **scenes**, because "mode" already names how far Y may act (Ask first, Auto) and dark or light.
+
+A scene is a theme that also brings a layout. It grows out of today's `Theme` (`crates/yantrik-ui/src/wire/theme.rs`: a palette and a wallpaper, applied live to the shell and to labwc).
+
+**One desk, many scenes.** The facts on the desk are the same in every scene and come from one place: the time and the day's events, the one true line, Y's state, today's receipts with take back, promises, what left this machine, and the machine's own readings. A scene decides only how they are drawn.
+
+**What a scene brings:**
+- the desk's layout and its background;
+- a palette, type and corner style, through the design tokens, so the apps follow it without changing their own layout;
+- the window frame's style, and the style of the motion (a scan line in Bridge, a plain grow in Lake).
+
+**What no scene may change:**
+- the facts above are all present, or one key away;
+- gold is Y, ember is needs-you, and nothing else uses them;
+- the dock's behaviour, the keys, Hold Y, cards and take back work the same;
+- text contrast, reduce motion and the efficiency rules hold.
+
+**A scene is data, never code:** tokens, pictures and a layout chosen from the layouts the shell ships. That keeps a scene made by someone else safe to install later.
+
+**Which scenes.** Three at most until one is excellent, because every scene is checked on every screen:
+1. **Bridge**, the new default: the horizon is the day, Y is the ship's mind.
+2. **Lake**, today's desktop, kept as the quiet one.
+3. **Console**, text first and the lightest to draw, for people who live in a terminal.
+
+**Order.** The scene switch and Bridge's desk are built in today's shell first (the desk is one component, `desktop.slint`), so it can be seen on a test VM soon. The panels become their own surfaces with C1.
+
 ## What stays out
 
 - Motion that runs when nothing is happening: breathing, drifting, particles.
