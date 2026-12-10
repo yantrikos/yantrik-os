@@ -51,6 +51,11 @@ impl Verb {
         matches!(self, Verb::Logout | Verb::Restart | Verb::Shutdown)
     }
 
+    /// Whether the screen must be locked, and confirmed, before the command runs.
+    pub fn locks_first(self) -> bool {
+        matches!(self, Verb::Suspend | Verb::Hibernate)
+    }
+
     /// The program and arguments that do it. Restart and power off go through logind with
     /// systemctl (the account at the active seat may, without sudo, #397); log out ends this
     /// login session by id.
@@ -73,6 +78,15 @@ impl Verb {
 pub fn run(verb: Verb) -> Result<(), String> {
     if verb == Verb::Hibernate && !yantrik_os::login1::can_hibernate() {
         return Err("logind does not offer hibernate on this machine (no swap that can hold memory, or no resume device)".to_string());
+    }
+    // Every sleep locks first, so it does not depend on the logind inhibitor's timing (#1606).
+    // If the lock cannot be confirmed the machine does not sleep: it would wake unlocked.
+    if verb.locks_first() {
+        let confirmed = crate::session_lock::lock_and_confirm(yantrik_os::sleep_lock::CONFIRM_BUDGET);
+        if let Err(why) = yantrik_os::sleep_lock::menu_may_sleep(confirmed) {
+            tracing::error!(?verb, "{why}");
+            return Err(why);
+        }
     }
     // A recording is finished before the session that would kill it mid-file ends.
     if verb.ends_the_session() {
@@ -221,6 +235,20 @@ mod tests {
         assert_eq!((program, args), ("systemctl", vec!["reboot".to_string()]));
         let (_, args) = Verb::Shutdown.command().unwrap();
         assert_eq!(args, ["poweroff"], "systemd's name for power off is not \"shutdown\"");
+    }
+
+    /// Suspend and Hibernate lock before their command runs, and refuse to run it if the lock
+    /// is not confirmed (#1606).
+    #[test]
+    fn suspend_and_hibernate_lock_before_the_command_runs() {
+        assert!(Verb::Suspend.locks_first() && Verb::Hibernate.locks_first());
+        assert!(!Verb::Restart.locks_first() && !Verb::Shutdown.locks_first() && !Verb::Logout.locks_first());
+        let body = &SOURCE[SOURCE.find("pub fn run(").unwrap()..SOURCE.find("/// How many different minds").unwrap()];
+        let lock = body.find("lock_and_confirm(").expect("run locks");
+        let refuse = body.find("menu_may_sleep(confirmed)").expect("and refuses on an unconfirmed lock");
+        let command = body.find("verb.command()").expect("then builds the command");
+        let spawn = body.find("Command::new(program)").expect("and runs it");
+        assert!(lock < refuse && refuse < command && command < spawn, "lock, check, then command");
     }
 
     #[test]

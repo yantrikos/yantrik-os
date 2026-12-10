@@ -56,6 +56,62 @@ pub fn screen_down() {
     SCREEN_UP.store(false, Ordering::SeqCst);
 }
 
+/// Asks the shell to lock, from any thread. Set once at startup by [`install_lock_hook`].
+static LOCK_HOOK: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+
+/// Register how a worker thread asks the UI thread to lock (the same `lock-screen` callback
+/// the Lock action and the idle timer use).
+pub fn install_lock_hook(ui: &App) {
+    let weak = ui.as_weak();
+    *LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_lock_screen();
+            }
+        });
+    }));
+}
+
+/// Ask for the lock, from any thread. False when no hook is installed (nothing can lock).
+pub fn request_lock() -> bool {
+    match LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some(hook) => {
+            hook();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Lock and wait until the lock screen is up (the confirmation [`is_locked`] gives, the same one
+/// the Lock action produces), or `budget` runs out. Blocks: not for the UI thread.
+pub fn lock_and_confirm(budget: std::time::Duration) -> bool {
+    if !is_locked() && !request_lock() {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + budget;
+    while !is_locked() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    is_locked()
+}
+
+/// Every sleep locks first (#1606): hold a logind sleep inhibitor and lock on `PrepareForSleep`.
+/// See `yantrik_os::sleep_lock`.
+pub fn start_sleep_watch(ui: &App) {
+    install_lock_hook(ui);
+    let spawned = std::thread::Builder::new().name("sleep-lock".into()).spawn(|| {
+        match yantrik_os::sleep_lock::watch(|| { request_lock(); }, is_locked) {
+            Ok(()) => tracing::error!("The sleep-lock watcher ended: sleeps no longer wait for the lock"),
+            Err(e) => tracing::error!(%e, "No sleep-lock watcher (no logind on the system bus?): a sleep will not lock first except from the power menu"),
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::error!(%e, "Could not start the sleep-lock watcher");
+    }
+}
+
 /// The person is back in; stop starting lock clients.
 pub fn released() {
     WANTED.store(false, Ordering::SeqCst);
