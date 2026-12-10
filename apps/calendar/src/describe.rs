@@ -100,6 +100,17 @@ pub fn view(m: &Model) -> View {
         .map(|(id, name)| (id, Value::String(name)))
         .collect();
 
+    // The selected day's free time and overlaps, from the code that draws the ledger. Ids and
+    // times only: what `events_on_selected_day` and `naming` already name, and nothing more.
+    let ledger = m.ledger_of(events, m.machine.clock.now());
+    let free: Vec<Value> = ledger
+        .free
+        .iter()
+        .map(|g| json!({ "from": g.from, "to": g.to, "minutes": g.minutes }))
+        .collect();
+    let overlaps: Vec<Value> =
+        ledger.overlaps.iter().map(|c| json!({ "a": c.a, "b": c.b, "minutes": c.minutes })).collect();
+
     let out = View::new(summary)
         .with("month", month)
         .with("year", m.year)
@@ -116,6 +127,8 @@ pub fn view(m: &Model) -> View {
         // caring, use `events_between`.
         .with("week_starts_on", m.week_start.as_str())
         .with("events_on_selected_day", Value::Array(on_day))
+        .with("free", Value::Array(free))
+        .with("overlaps", Value::Array(overlaps))
         .with("naming", Value::Object(naming))
         .with("days_with_events", Value::Array(busy))
         .with("events_this_month", events::events_in_month(events, m.year, m.month) as i64)

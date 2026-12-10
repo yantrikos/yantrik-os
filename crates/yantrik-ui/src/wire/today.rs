@@ -125,6 +125,8 @@ fn days_model(today: NaiveDate, events: &[CalendarEvent], first: WeekStart) -> M
                 is_current_month: c.is_current_month,
                 has_events: c.event_count > 0,
                 event_count: c.event_count,
+                // The compact grid names no events: dots only.
+                lines: Default::default(),
             })
             .collect::<Vec<_>>(),
     ))

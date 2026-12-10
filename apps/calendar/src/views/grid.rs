@@ -53,7 +53,8 @@ fn segments(event: &SourceEvent, first: NaiveDate, last: NaiveDate) -> Vec<TimeE
                 start_min: from.minute() as i32,
                 duration_min: minutes.max(0),
                 day_index: (day - first).num_days() as i32,
-                color_index: event.color_index,
+                lane: 0,
+                lanes: 1,
             });
         }
         day += Duration::days(1);
@@ -79,7 +80,52 @@ fn all_day_columns(event: &SourceEvent, first: NaiveDate, last: NaiveDate) -> Ve
 
 fn ordered(mut events: Vec<TimeEvent>) -> Vec<TimeEvent> {
     events.sort_by_key(|e| (e.day_index, e.start_hour, e.start_min, e.title.clone()));
+    set_lanes(&mut events);
     events
+}
+
+/// Give each block its lane, so events that overlap stand side by side instead of on top of each
+/// other.
+///
+/// Within one day's column, blocks that overlap -- transitively: A with B and B with C are one
+/// group even when A and C never meet -- share a group, and each takes the lowest lane no earlier
+/// block of the group is still in. `lanes` is the group's lane count, the same on every member,
+/// so they share the column's width equally. A block alone is lane 0 of 1. A moment (no length)
+/// is given a minute, so it does not hide under the block it is at the top of.
+///
+/// `events` must be ordered by column and start, as [`ordered`] leaves them.
+fn set_lanes(events: &mut [TimeEvent]) {
+    let span = |e: &TimeEvent| {
+        let start = e.start_hour * 60 + e.start_min;
+        (start, start + e.duration_min.max(1))
+    };
+    let mut from = 0;
+    while from < events.len() {
+        // One group: from `from` while the next block starts before the group has ended.
+        let day = events[from].day_index;
+        let mut group_end = span(&events[from]).1;
+        let mut lane_ends: Vec<i32> = Vec::new();
+        let mut to = from;
+        while to < events.len() && events[to].day_index == day {
+            let (start, end) = span(&events[to]);
+            if to > from && start >= group_end {
+                break;
+            }
+            let lane = lane_ends.iter().position(|&ended| ended <= start).unwrap_or(lane_ends.len());
+            if lane == lane_ends.len() {
+                lane_ends.push(end);
+            } else {
+                lane_ends[lane] = end;
+            }
+            events[to].lane = lane as i32;
+            group_end = group_end.max(end);
+            to += 1;
+        }
+        for block in &mut events[from..to] {
+            block.lanes = lane_ends.len() as i32;
+        }
+        from = to;
+    }
 }
 
 /// The week containing `selected`, seven days from the first day of the week.

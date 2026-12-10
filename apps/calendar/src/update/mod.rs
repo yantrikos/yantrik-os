@@ -134,7 +134,7 @@ fn dispatch(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused>
             fx.changed(crate::model::PART_NOTICE);
             Ok(())
         }
-        Command::Explain | Command::DismissAi | Command::Explained(_) | Command::Rail(_) => {
+        Command::Explained(_) | Command::Rail(_) => {
             ai::update(m, command, fx)
         }
         Command::Attach(inbox) => {

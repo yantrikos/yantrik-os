@@ -18,22 +18,12 @@ export { CalendarDay, CalendarDayLine, DayRow, DayAhead }
 
 // ── Data Structures ──
 
-export struct CalendarEvent {
-    id: int,
-    title: string,
-    date-text: string,       // "Mar 5, 2026"
-    time-text: string,       // "2:00 PM - 3:00 PM" or "All day"
-    color: color,            // category color
-    is-all-day: bool,
-}
-
 export struct CalendarTimeEvent {
     title: string,
     start-hour: int,    // 0-23
     start-min: int,     // 0-59
     duration-min: int,  // in minutes
     day-index: int,     // 0-6 (column)
-    color: color,
     // Events that overlap stand side by side: this one's lane, and how many lanes its group has.
     // An event alone in its time is lane 0 of 1. (They were drawn on top of each other.)
     lane: int,
@@ -104,17 +94,17 @@ export component CalendarScreen inherits Rectangle {
     //
     // Same rule as everywhere: every row is something this app or the companion actually
     // holds, and says where it came from. See agent_rail.slint.
+    // The framework's rail fills this in every app that has one. Nothing here draws it: the
+    // rail's CONTEXT rows were the day's events a second time, and the ledger is those events.
     in property <[AgentContextItem]> agent-context: [];
     in property <[AgentSuggestion]> agent-suggestions: [];
     in property <string> agent-unavailable: "";
-    callback agent-context-activated(string);
     callback agent-suggestion-activated(string);
     in property <AgentProposal> proposal;
     in property <bool> proposal-working: false;
     callback proposal-dismissed();
 
     in property <[CalendarDay]> days: [];
-    in property <[CalendarEvent]> events-today: [];
     in property <int> selected-day: 0;
 
     // ── The day, laid out (the right-hand column) ──
@@ -191,12 +181,8 @@ export component CalendarScreen inherits Rectangle {
     callback cancel-event-form();
     callback today-pressed();
 
-    // AI Assist
-    in property <bool> ai-is-working: false;
-    in-out property <bool> ai-panel-open: false;
-    callback ai-explain-pressed();
-    callback ai-dismiss();
-
+    // AI Assist: the question about a day is the ledger's suggestion line, and its answer is the
+    // card (`proposal`). The header's button and its second panel are gone.
     // `ai-response` and the panel that drew it were here. The companion's answer arrives in
     // `proposal` and is drawn by AgentProposalCard over the grid, the way every app shows one;
     // this second panel was never given a line of text by anything, so `ai-panel-open` opened an

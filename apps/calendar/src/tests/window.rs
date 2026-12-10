@@ -16,10 +16,12 @@ fn the_window_opens_on_today_with_its_events() {
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "September 2026");
     assert_eq!(f.app.ui(|ui| ui.get_selected_day()), 23);
     assert_eq!(f.agenda(), ["Standup", "Design review"]);
-    let times: Vec<String> = f.app.ui(|ui| ui.get_events_today().iter().map(|e| e.time_text.to_string()).collect());
-    assert_eq!(times, ["09:30 – 09:45", "14:00 – 15:30"]);
-    let ids: Vec<i32> = f.app.ui(|ui| ui.get_events_today().iter().map(|e| e.id).collect());
-    assert_eq!(ids, [0, 1], "a row's id is its position in the day's list");
+    let times: Vec<(String, String)> = f.app.ui(|ui| {
+        ui.get_day_rows().iter().filter(|r| r.kind == 0).map(|r| (r.start.to_string(), r.end.to_string())).collect()
+    });
+    assert_eq!(times, [("09:30".into(), "09:45".into()), ("14:00".into(), "15:30".into())]);
+    let ids: Vec<i32> = f.app.ui(|ui| ui.get_day_rows().iter().filter(|r| r.kind == 0).map(|r| r.id).collect());
+    assert_eq!(ids, [0, 1], "an event row's id is its position among the day's events");
     let marked: Vec<i32> = f.app.ui(|ui| ui.get_days().iter().filter(|d| d.is_today).map(|d| d.day_number).collect());
     assert_eq!(marked, [23]);
     let busy: Vec<(i32, i32)> = f.app.ui(|ui| {
@@ -154,16 +156,11 @@ fn the_notice_opens_the_event_a_refusal_was_about() {
 }
 
 #[test]
-fn the_rail_lists_the_day_and_offers_the_way_back() {
+fn the_rail_offers_the_way_back_and_lists_no_event_twice() {
     let f = open(a_week());
     f.app.advance(Duration::from_secs(5));
-    let rows: Vec<(String, String, String)> = f.app.ui(|ui| {
-        ui.get_agent_context().iter().map(|c| (c.id.to_string(), c.label.to_string(), c.source.to_string())).collect()
-    });
-    assert_eq!(
-        rows,
-        [("event:0".into(), "Standup".into(), "calendar".into()), ("event:1".into(), "Design review".into(), "calendar".into())]
-    );
+    // The day's events are the ledger's rows; the rail lists none of them a second time.
+    assert_eq!(f.app.ui(|ui| ui.get_agent_context().iter().count()), 0);
     let offered: Vec<String> = f.app.ui(|ui| ui.get_agent_suggestions().iter().map(|s| s.id.to_string()).collect());
     assert_eq!(offered, ["today"], "no question offered while no Mind can answer");
     f.app.ui(|ui| ui.invoke_next_month());
@@ -178,17 +175,17 @@ fn the_rail_lists_the_day_and_offers_the_way_back() {
 #[test]
 fn the_ai_button_asks_about_the_day_and_the_card_shows_the_answer() {
     let f = open_with(a_week(), FakeMind::new().answers([Ok("A light morning.".into()), Ok("Still light.".into())]));
-    f.app.ui(|ui| ui.invoke_ai_explain_pressed());
-    assert!(f.app.ui(|ui| ui.get_ai_is_working()));
+    f.app.ui(|ui| ui.invoke_agent_suggestion_activated("explain".into()));
+    assert!(f.app.model(|m| m.ai.working));
     assert_eq!(f.app.ui(|ui| ui.get_proposal().title.to_string()), "Your day");
     f.quiet();
     let card = f.app.ui(|ui| ui.get_proposal());
     assert_eq!((card.body.to_string(), card.source.to_string(), card.verb.to_string()),
         ("A light morning.".into(), "from September 2026 23".into(), "Close".into()));
-    assert!(!f.app.ui(|ui| ui.get_ai_is_working()));
+    assert!(!f.app.model(|m| m.ai.working));
     let asked = f.mind.prompts();
     assert!(asked[0].starts_with("Here is my calendar for September 2026 23:\n- Standup (09:30 – 09:45)\n- Design review (14:00 – 15:30)"), "{asked:?}");
-    f.app.ui(|ui| ui.invoke_ai_dismiss());
+    f.app.ui(|ui| ui.invoke_proposal_dismissed());
     assert_eq!(f.app.ui(|ui| ui.get_proposal().title.to_string()), "");
 
     // With the Mind reachable, the rail asks, and offers the same question.
@@ -271,10 +268,69 @@ fn a_crash_reading_back_a_stored_event_still_says_it_was_saved() {
 #[test]
 fn dismissing_the_card_stops_the_spinner() {
     let f = open(a_week());
-    f.app.ui(|ui| ui.invoke_ai_explain_pressed());
-    assert!(f.app.ui(|ui| ui.get_ai_is_working()));
-    f.app.ui(|ui| ui.invoke_ai_dismiss());
-    assert!(!f.app.ui(|ui| ui.get_ai_is_working()));
+    f.app.ui(|ui| ui.invoke_agent_suggestion_activated("explain".into()));
+    assert!(f.app.model(|m| m.ai.working));
+    f.app.ui(|ui| ui.invoke_proposal_dismissed());
+    assert!(!f.app.model(|m| m.ai.working));
     f.quiet();
     assert_eq!(f.app.ui(|ui| ui.get_proposal().title.to_string()), "", "a late answer stays away");
+}
+
+/// The right-hand column is the day as a ledger: events, the free time between them and "now" at
+/// its place (10:00 here, after Standup ended at 09:45), and what comes after the day.
+#[test]
+fn the_window_draws_the_day_as_a_ledger_with_now_in_it_and_what_is_ahead() {
+    let f = open(a_week());
+    let rows: Vec<(i32, String, String)> =
+        f.app.ui(|ui| ui.get_day_rows().iter().map(|r| (r.kind, r.start.to_string(), r.title.to_string())).collect());
+    assert_eq!(
+        rows,
+        [
+            (1, "".into(), "Free until 09:30".into()),
+            (0, "09:30".into(), "Standup".into()),
+            (1, "09:45".into(), "Free · 15 min".into()),
+            (2, "10:00".into(), "".into()),
+            (1, "10:00".into(), "Free · 4 h".into()),
+            (0, "14:00".into(), "Design review".into()),
+            (1, "15:30".into(), "Free from 15:30".into()),
+        ]
+    );
+    let head = f.app.ui(|ui| (ui.get_day_title().to_string(), ui.get_day_from_now().to_string(), ui.get_day_sum().to_string()));
+    assert_eq!(head, ("Wednesday 23 September".into(), "TODAY".into(), "2 events · 1 still to come · next in 4 h".into()));
+    let ahead: Vec<(String, String, String)> =
+        f.app.ui(|ui| ui.get_day_ahead().iter().map(|a| (a.day.to_string(), a.time.to_string(), a.title.to_string())).collect());
+    assert_eq!(ahead, [("Fri 25 Sep".into(), "13:00".into(), "Dentist".into())]);
+}
+
+/// A roomy month cell names its day's events in time order; the trash icon on a ledger row
+/// removes the event on that row.
+#[test]
+fn a_month_cell_names_its_events_and_a_ledger_rows_trash_removes_that_event() {
+    let f = open(a_week());
+    let cell: Vec<(String, String)> = f.app.ui(|ui| {
+        ui.get_days()
+            .iter()
+            .find(|d| d.is_current_month && d.day_number == 23)
+            .map(|d| d.lines.iter().map(|l| (l.time.to_string(), l.title.to_string())).collect())
+            .unwrap_or_default()
+    });
+    assert_eq!(cell, [("09:30".into(), "Standup".into()), ("14:00".into(), "Design review".into())]);
+    // Ledger row 1 is "Design review" (the events number 0 and 1).
+    f.app.ui(|ui| ui.invoke_delete_event(1));
+    f.quiet();
+    assert_eq!(f.agenda(), ["Standup"]);
+}
+
+/// Events that overlap carry lanes to the grids, and the grids open an hour before the earliest
+/// thing in view, no later than 08:00.
+#[test]
+fn the_grids_get_lanes_and_an_opening_hour() {
+    let store = a_week().holding("ev-clash", "Clash", "2026-09-23T09:40:00", "2026-09-23T10:30:00");
+    let f = open(store);
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    let lanes: Vec<(String, i32, i32)> =
+        f.app.ui(|ui| ui.get_day_events().iter().map(|b| (b.title.to_string(), b.lane, b.lanes)).collect());
+    assert_eq!(lanes, [("Standup".into(), 0, 2), ("Clash".into(), 1, 2), ("Design review".into(), 0, 1)]);
+    assert_eq!(f.app.ui(|ui| ui.get_open_hour()), 8, "08:30 is the hour before 09:30");
 }

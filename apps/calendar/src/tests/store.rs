@@ -62,7 +62,7 @@ fn a_service_that_is_down_is_not_started_to_be_watched() {
 /// Two navigations, their reads landing in the other order: the window shows the month it is on.
 #[test]
 fn a_read_for_a_month_the_window_has_left_is_dropped() {
-    let f = open(a_week().holding("ev-oct", "October thing", "2026-10-07T09:00:00", "2026-10-07T10:00:00"));
+    let f = open(a_week().holding("ev-oct", "November thing", "2026-11-20T09:00:00", "2026-11-20T10:00:00"));
     f.app.ui(|ui| ui.invoke_next_month());
     f.app.ui(|ui| ui.invoke_prev_month());
     // October's read lands first, for a month the window has already left.
@@ -71,7 +71,7 @@ fn a_read_for_a_month_the_window_has_left_is_dropped() {
     f.app.tick();
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "September 2026");
     assert_eq!(f.app.model(|m| m.range.map(|r| r.0.to_string())), Some("2026-09-01".to_string()));
-    assert!(f.app.model(|m| m.events.iter().all(|e| e.id != "ev-oct")), "October's events are not September's");
+    assert!(f.app.model(|m| m.events.iter().all(|e| e.id != "ev-oct")), "a later month's events are not September's");
 }
 
 /// Of two reads for the range on screen, the one taken later is shown, whatever order they land.

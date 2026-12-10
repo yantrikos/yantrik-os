@@ -22,18 +22,15 @@ pub struct CalEvent {
     /// stored before the record existed and everything a window's own form made. Read by
     /// `describe` and by the own-creation rule in `ownership`; never written from this app.
     pub creator: Option<String>,
-    /// Position in the palette, not a colour: the same event has to be coloured the same in the
-    /// agenda list and on the week grid, and `views` -- which has no Slint in it -- carries this
-    /// through the derivation. `view.rs` holds the five colours.
-    pub color_index: usize,
+    /// Where it is, as the store sent it: trimmed, `None` when there is none to say.
+    pub place: Option<String>,
 }
 
-/// The store's events, in the order it returned them, each coloured by its position.
+/// The store's events, in the order it returned them.
 pub fn from_store(events: &[CalendarEvent]) -> Vec<CalEvent> {
     events
         .iter()
-        .enumerate()
-        .map(|(i, e)| CalEvent {
+        .map(|e| CalEvent {
             id: e.id.clone(),
             title: e.title.clone(),
             start: e.start.clone(),
@@ -41,7 +38,7 @@ pub fn from_store(events: &[CalendarEvent]) -> Vec<CalEvent> {
             notes: e.description.clone(),
             is_all_day: e.is_all_day,
             creator: e.creator.clone(),
-            color_index: i,
+            place: e.location.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string),
         })
         .collect()
 }
@@ -115,7 +112,6 @@ pub fn source_events(events: &[CalEvent]) -> Vec<SourceEvent> {
             start: e.start.clone(),
             end: e.end.clone(),
             is_all_day: e.is_all_day,
-            color_index: e.color_index,
         })
         .collect()
 }

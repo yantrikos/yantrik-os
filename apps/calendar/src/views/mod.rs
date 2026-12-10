@@ -25,14 +25,20 @@
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 pub use yantrik_ipc_contracts::calendar::WeekStart;
 
+mod ahead;
 mod grid;
+mod hours;
+mod ledger;
 mod naming;
 mod range;
 mod times;
 #[cfg(test)]
 mod tests;
 
+pub use ahead::{ahead, month_lines, Ahead, Line, CELL_LINES};
 pub use grid::{day_view, week_view};
+pub use hours::open_hour;
+pub use ledger::{ids_on, ledger, mind_called, Clash, Gap, Kind, Ledger, Row};
 pub use naming::{name_event, named_on, naming_index, NAMING_CAP};
 pub use range::{events_between, parse_range, MAX_RANGE_DAYS};
 pub use times::{added_clock, all_day_bounds, rescheduled, start_and_end};
@@ -75,9 +81,6 @@ impl ViewMode {
 
 /// A stored event, reduced to what placing it on a time grid needs.
 ///
-/// `color_index` rather than a colour: the palette is a Slint concern and this module has no
-/// Slint in it. `main.rs` holds the five colours and looks the index back up.
-///
 /// `id` is the store's own, carried through because `describe` is derived from these and a caller
 /// that is told an event's title and time and not its id has no way to name it back. Until today
 /// the only id anywhere near the screen was a row position, which is the whole of the trash-icon
@@ -90,7 +93,6 @@ pub struct SourceEvent {
     pub start: String,
     pub end: String,
     pub is_all_day: bool,
-    pub color_index: usize,
 }
 
 /// One block on a time grid, in the shape `CalendarTimeEvent` wants.
@@ -106,7 +108,10 @@ pub struct TimeEvent {
     pub duration_min: i32,
     /// Column, 0 = the first day of the range shown. In the day view there is one column.
     pub day_index: i32,
-    pub color_index: usize,
+    /// Events that overlap stand side by side: this one's lane, and how many lanes its group of
+    /// overlapping events has. Alone, an event is lane 0 of 1.
+    pub lane: i32,
+    pub lanes: i32,
 }
 
 /// A stored event as an action that names one has to see it.
@@ -236,6 +241,10 @@ pub fn selected_date(year: i32, month: u32, selected_day: i32) -> NaiveDate {
         .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).expect("1970-01-01 is a date"))
 }
 
+/// How many days past the month's end the events held reach, for the "Ahead" list: it lists the
+/// 31 days after the selected day, which is always in the month.
+pub const AHEAD_DAYS: i64 = 31;
+
 /// The dates the store has to be asked for, for the views that are on screen.
 ///
 /// The month is always in it: the month grid and `describe`'s `days_with_events` are kept current
@@ -254,16 +263,15 @@ pub fn visible_range(
         .unwrap_or_else(|| selected_date(year, month, 1));
     let last = NaiveDate::from_ymd_opt(year, month, last_day_of_month(year, month))
         .unwrap_or(first);
+    let selected = selected_date(year, month, selected_day);
+    // "Ahead" lists what comes after the selected day, so the events that far on are held too:
+    // one read for all of it, not one per day. Counted from the month's end, so that picking
+    // another day in the month does not change what is asked for and read again.
+    let reach = last + Duration::days(AHEAD_DAYS);
     match view {
-        ViewMode::Month => (first, last),
-        ViewMode::Week => {
-            let start = week_start(selected_date(year, month, selected_day), week);
-            (first.min(start), last.max(start + Duration::days(6)))
-        }
-        ViewMode::Day => {
-            let day = selected_date(year, month, selected_day);
-            (first.min(day), last.max(day))
-        }
+        ViewMode::Month => (first, reach),
+        ViewMode::Week => (first.min(week_start(selected, week)), reach),
+        ViewMode::Day => (first.min(selected), reach),
     }
 }
 

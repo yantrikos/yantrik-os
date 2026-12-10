@@ -216,6 +216,26 @@ impl Model {
         views::week_bounds(self.selected_date(), self.week_start)
     }
 
+    /// The day the ledger shows: the selected one, and with none selected, today when the month
+    /// shown holds it (otherwise the month's first day, as the week and day views fall back to).
+    pub fn ledger_day(&self) -> NaiveDate {
+        if self.selected_day < 1 && events::today_in(self.year, self.month, self.today.date()).is_some() {
+            self.today.date()
+        } else {
+            self.selected_date()
+        }
+    }
+
+    /// The selected day as a ledger, at the clock as last read.
+    pub fn ledger(&self) -> views::Ledger {
+        self.ledger_of(&self.events, self.now)
+    }
+
+    /// The same, of other events and another moment (`describe` reads the clock afresh).
+    pub fn ledger_of(&self, events: &[CalEvent], now: NaiveDateTime) -> views::Ledger {
+        views::ledger(events, self.ledger_day(), now, views::mind_called)
+    }
+
     pub fn month_title(&self) -> String {
         events::month_title(self.year, self.month)
     }

@@ -7,9 +7,9 @@ export { WindowChrome, Reveal } from "app_window.slint";
 import { AppIdentity } from "app_color.slint";
 import { AgentContextItem, AgentSuggestion } from "components/agent_rail.slint";
 import { AgentProposal } from "components/agent_proposal.slint";
-import { CalendarScreen, CalendarEvent, CalendarDay, CalendarTimeEvent } from "calendar.slint";
+import { CalendarScreen, CalendarDay, CalendarDayLine, CalendarTimeEvent, DayRow, DayAhead } from "calendar.slint";
 
-export { CalendarEvent, CalendarDay, CalendarTimeEvent, ThemeMode, AccentPreset }
+export { CalendarDay, CalendarDayLine, CalendarTimeEvent, DayRow, DayAhead, ThemeMode, AccentPreset }
 export { AgentContextItem, AgentSuggestion, AgentProposal }
 
 export component CalendarApp inherits AppWindow {
@@ -19,7 +19,6 @@ export component CalendarApp inherits AppWindow {
     in property <[AgentContextItem]> agent-context <=> cal.agent-context;
     in property <[AgentSuggestion]> agent-suggestions <=> cal.agent-suggestions;
     in property <string> agent-unavailable <=> cal.agent-unavailable;
-    callback agent-context-activated <=> cal.agent-context-activated;
     callback agent-suggestion-activated <=> cal.agent-suggestion-activated;
     in property <AgentProposal> proposal <=> cal.proposal;
     in property <bool> proposal-working <=> cal.proposal-working;
@@ -50,7 +49,6 @@ export component CalendarApp inherits AppWindow {
     // ── State ──
     in property <string> month-title <=> cal.month-title;
     in property <[CalendarDay]> days <=> cal.days;
-    in property <[CalendarEvent]> events-today <=> cal.events-today;
     in property <int> selected-day <=> cal.selected-day;
     in property <string> notice <=> cal.notice;
     in property <string> notice-event <=> cal.notice-event;
@@ -64,6 +62,14 @@ export component CalendarApp inherits AppWindow {
     in property <bool> week-starts-monday <=> cal.week-starts-monday;
     in property <int> current-hour <=> cal.current-hour;
     in property <int> current-minute <=> cal.current-minute;
+    in property <int> open-hour <=> cal.open-hour;
+
+    // ── The day, laid out ──
+    in property <string> day-title <=> cal.day-title;
+    in property <string> day-from-now <=> cal.day-from-now;
+    in property <string> day-sum <=> cal.day-sum;
+    in property <[DayRow]> day-rows <=> cal.day-rows;
+    in property <[DayAhead]> day-ahead <=> cal.day-ahead;
 
     // ── Day view ──
     in property <[CalendarTimeEvent]> day-events <=> cal.day-events;
@@ -75,10 +81,6 @@ export component CalendarApp inherits AppWindow {
     in-out property <string> event-date <=> cal.event-date;
     in-out property <string> event-time <=> cal.event-time;
     in-out property <string> event-notes <=> cal.event-notes;
-
-    // ── AI ──
-    in property <bool> ai-is-working <=> cal.ai-is-working;
-    in-out property <bool> ai-panel-open <=> cal.ai-panel-open;
 
     // ── Event templates ──
     //
@@ -101,8 +103,6 @@ export component CalendarApp inherits AppWindow {
     callback open-notice-event <=> cal.open-notice-event;
     callback cancel-event-form <=> cal.cancel-event-form;
     callback today-pressed <=> cal.today-pressed;
-    callback ai-explain-pressed <=> cal.ai-explain-pressed;
-    callback ai-dismiss <=> cal.ai-dismiss;
 
     callback cal-use-template <=> cal.cal-use-template;
 
