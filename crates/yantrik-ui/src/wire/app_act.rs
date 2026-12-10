@@ -159,23 +159,25 @@ pub fn press_blocking(press: &crate::receipts::TakeBack) -> Result<serde_json::V
         wait: TAKE_BACK_START,
         poll: Duration::from_millis(150),
     };
-    press_with(press, &desk, &|address, binary, action, args| {
+    let installed = crate::apps::Catalogue::shared().get();
+    let route = button_route(press.app(), &installed);
+    press_with(press, route, &desk, &|address, binary, action, args| {
         SyncRpcClient::clear_breaker(&yantrik_ipc_transport::RpcServer::default_address(address));
         let client = SyncRpcClient::for_service(address).with_timeout(ANSWER_WITHIN).expecting_installed_helper(binary);
         client.call(PRESS, serde_json::json!({ "action": action, "args": args })).map_err(|e| e.message)
     })
 }
 
-/// [`press_blocking`] with the desktop and the call to the app handed in.
+/// [`press_blocking`] with what it gathers handed in (the app's route, the desktop, the call to the app), so a test needs nothing installed.
 fn press_with(
     press: &crate::receipts::TakeBack,
+    route: Option<(String, Option<String>)>,
     desk: &Desk,
     call: &dyn Fn(&str, &'static str, &str, &serde_json::Value) -> Result<serde_json::Value, String>,
 ) -> Result<serde_json::Value, String> {
     let (app, action, args) = (press.app(), press.action(), press.args());
-    let installed = crate::apps::Catalogue::shared().get();
     let not_pressed = |why: String| format!("{}{why}", crate::receipts::NOT_PRESSED);
-    let (surface, opens_as) = button_route(app, &installed).ok_or_else(|| not_pressed("this desktop does not open that app.".into()))?;
+    let (surface, opens_as) = route.ok_or_else(|| not_pressed("this desktop does not open that app.".into()))?;
     let address = format!("app-{surface}");
     let opens_as = opens_as.ok_or_else(|| not_pressed(format!("{app} is closed and cannot be started.")))?;
     if !bring_up(desk, &address, &opens_as) {
@@ -298,6 +300,16 @@ mod tests {
 
     use std::cell::{Cell, RefCell};
 
+    fn notes_route() -> Option<(String, Option<String>)> {
+        Some(("notes".into(), Some("notes".into())))
+    }
+
+    #[test]
+    fn the_real_gathering_refuses_an_app_this_desktop_does_not_open() {
+        let take = crate::receipts::TakeBack::for_test("no-such-app-1625", "trash", serde_json::json!({}));
+        assert_eq!(press_blocking(&take).unwrap_err(), "Nothing was pressed: this desktop does not open that app.");
+    }
+
     fn desk_test<R>(
         up_after_polls: Option<u32>,
         wait: Duration,
@@ -326,7 +338,7 @@ mod tests {
             Ok(serde_json::json!({ "taken_back": true }))
         };
         let reply = desk_test(Some(3), Duration::from_secs(5), |desk, launched| {
-            let reply = press_with(&take, desk, &call);
+            let reply = press_with(&take, notes_route(), desk, &call);
             assert_eq!(launched.borrow().as_slice(), ["notes"], "started once, the dock's way");
             reply
         });
@@ -338,7 +350,7 @@ mod tests {
     fn an_app_that_never_comes_up_is_not_pressed_and_the_words_say_so() {
         let take = crate::receipts::TakeBack::for_test("notes", "trash_note", serde_json::json!({}));
         let call = |_: &str, _: &'static str, _: &str, _: &serde_json::Value| -> Result<serde_json::Value, String> { panic!("nothing is pressed") };
-        let reply = desk_test(None, Duration::from_millis(60), |desk, _| press_with(&take, desk, &call));
+        let reply = desk_test(None, Duration::from_millis(60), |desk, _| press_with(&take, notes_route(), desk, &call));
         assert_eq!(reply.unwrap_err(), "Nothing was pressed: Notes did not open in time. Open it and press Take back again.");
     }
 
@@ -347,7 +359,7 @@ mod tests {
         let take = crate::receipts::TakeBack::for_test("notes", "trash_note", serde_json::json!({}));
         let call = |_: &str, _: &'static str, _: &str, _: &serde_json::Value| -> Result<serde_json::Value, String> { panic!("nothing is pressed") };
         let reply = desk_test(Some(10_000), Duration::from_millis(40), |desk, launched| {
-            let r = press_with(&take, desk, &call);
+            let r = press_with(&take, notes_route(), desk, &call);
             assert_eq!(launched.borrow().len(), 1);
             r
         });
@@ -361,7 +373,7 @@ mod tests {
         let (is_up, launch) = (|_: &str| true, |_: &str| *launched.borrow_mut() += 1);
         let desk = Desk { is_up: &is_up, launch: &launch, wait: Duration::from_millis(10), poll: Duration::from_millis(5) };
         let call = |_: &str, _: &'static str, _: &str, _: &serde_json::Value| Err("not as it was made".to_string());
-        assert_eq!(press_with(&take, &desk, &call).unwrap_err(), "not as it was made");
+        assert_eq!(press_with(&take, notes_route(), &desk, &call).unwrap_err(), "not as it was made");
         assert_eq!(*launched.borrow(), 0);
     }
 
