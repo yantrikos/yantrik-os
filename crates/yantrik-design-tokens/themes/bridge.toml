@@ -23,5 +23,5 @@ amber = "#d4a574"   # needs-you: the same on every theme (colour system)
 cyan = "#38d8cd"    # the minds' teal: the same on every theme (colour system)
 text_primary = "#e9f1ff"
 text_secondary = "#a9bad3"
-text_dim = "#8496b1"
+text_dim = "#8fa1bb"
 accent = "#7cb8ff"
