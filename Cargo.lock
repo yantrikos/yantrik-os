@@ -11576,6 +11576,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-image-core",
  "yantrik-ipc-contracts",
+ "yantrik-ocr-client",
  "yantrik-photos",
  "yantrik-testing",
  "yantrik-ui-kit",

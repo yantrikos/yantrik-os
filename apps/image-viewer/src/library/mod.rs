@@ -4,7 +4,7 @@
 //! window. The window's side is `wall.rs` (the rows as a model that reads on demand); the work on
 //! disk is `work.rs` (jobs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -28,6 +28,10 @@ pub struct Places {
     /// Thumbnails: `<cache_dir>/thumbs`.
     pub thumbs: PathBuf,
     pub roots: Roots,
+    /// `<cache_dir>/reading`: where a scaled-down copy of a picture is made for the reader.
+    pub scratch: PathBuf,
+    /// A program to read the words with instead of `yantrik-ocr` (a test's stand-in).
+    pub reader: Option<PathBuf>,
 }
 
 /// The app's own folders and the person's: `<data>/library.db`, `<cache>/thumbs`, and the pictures'
@@ -43,7 +47,11 @@ pub fn places(paths: &yantrik_app::Paths) -> Option<Places> {
     // The folders list every picture the person has: theirs alone.
     yantrik_photos::private::dir(paths.data_dir());
     yantrik_photos::private::dir(paths.cache_dir());
-    Some(Places { db: paths.data_dir().join("library.db"), thumbs: paths.cache_dir().join("thumbs"), roots })
+    #[cfg(not(test))]
+    let reader = None;
+    #[cfg(test)]
+    let reader = std::fs::read_to_string(paths.data_dir().join("test-reader")).ok().map(|p| PathBuf::from(p.trim()));
+    Some(Places { db: paths.data_dir().join("library.db"), thumbs: paths.cache_dir().join("thumbs"), roots, scratch: paths.cache_dir().join("reading"), reader })
 }
 
 /// A test names the folder it wants read in `<data>/test-pictures`.
@@ -63,6 +71,8 @@ pub struct Question {
     pub asked: Asked,
     /// Positions in `Library::pics` that match, newest first, and why each does.
     pub hits: Vec<(usize, String)>,
+    /// Every reason each hit has, in the order of `hits` (the answer's sentence counts them).
+    pub reasons: Vec<Vec<ask::Why>>,
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +83,22 @@ pub struct Library {
     pub ready: bool,
     /// The folders are being listed.
     pub working: bool,
+    /// The words in pictures: pictures still waiting to be read, and whether a reading is going.
+    pub unread: usize,
+    pub reading: bool,
+    /// Which reading's results are still wanted, and how many in a row the reader failed.
+    pub read_run: u64,
+    pub read_failures: u8,
+    /// The reading job in flight, so closing can stop it.
+    pub read_job: Option<yantrik_app::jobs::JobId>,
+    /// The window is closing: nothing more is read.
+    pub closing: bool,
+    /// The text reader, started when the first picture is read and stopped with the window.
+    pub reader: Option<Arc<yantrik_ocr_client::Client>>,
+    /// For the words of the question on the wall: the pictures that have each, as the index said.
+    pub word_sets: Option<(Vec<String>, Vec<HashSet<u64>>)>,
+    /// The words read in the chosen picture, for its back: `None` while not asked or not read.
+    pub back_words: Option<(u64, Option<String>)>,
     pub capped: bool,
     pub places: Option<Places>,
     /// Every picture, newest first. Set with [`Library::set_pics`], which keeps the rest of the
@@ -117,6 +143,24 @@ impl Library {
 
     pub fn by_path(&self, path: &std::path::Path) -> Option<&Picture> {
         self.pics.iter().find(|p| p.path == path)
+    }
+
+    /// What the library is doing, said at the foot of the wall: the folders being listed, else the
+    /// words being read, else nothing.
+    pub fn working_text(&self) -> String {
+        if self.working {
+            "Looking at your folders".to_string()
+        } else if self.unread > 0 && self.reading {
+            let n = self.unread;
+            format!("Reading the words in {} more picture{}", group(n), if n == 1 { "" } else { "s" })
+        } else {
+            String::new()
+        }
+    }
+
+    /// Whether a question is on the wall that has words to look for in pictures.
+    pub fn question_words(&self) -> Option<Vec<String>> {
+        self.question.as_ref().map(|q| q.asked.words.clone()).filter(|w| !w.is_empty())
     }
 
     /// "2,341 pictures", and what is not said when it is all there is.
@@ -197,23 +241,26 @@ impl Library {
             self.question = None;
             return;
         }
-        let hits = self
-            .pics
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| !by_agent || p.agent_ok)
-            .filter_map(|(i, p)| {
-                let name = p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let folder = p.path.parent().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                ask::matches(&asked, &name, &folder, &p.source, self.dates[i]).map(|why| (i, ask::why_text(&why)))
-            })
-            .collect();
-        self.question = Some(Question { text: text.trim().to_string(), by_agent, asked, hits });
+        // The words the index said each word is in, if it was asked of this very question's words.
+        let sets = self.word_sets.as_ref().filter(|(terms, _)| *terms == asked.words).map(|(_, sets)| sets);
+        let (mut hits, mut reasons) = (Vec::new(), Vec::new());
+        // An agent's question looks only at the pictures an agent may be shown (the same rule as
+        // the count it is told), so what is read in any other picture cannot answer it.
+        for (i, p) in self.pics.iter().enumerate().filter(|(_, p)| !by_agent || p.agent_ok) {
+            let name = p.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let folder = p.path.parent().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let in_words: Vec<bool> = sets.map(|sets| sets.iter().map(|set| set.contains(&p.id)).collect()).unwrap_or_default();
+            if let Some(why) = ask::matches_with_words(&asked, &name, &folder, &p.source, self.dates[i], &in_words) {
+                hits.push((i, ask::why_text(&why, &asked)));
+                reasons.push(why);
+            }
+        }
+        self.question = Some(Question { text: text.trim().to_string(), by_agent, asked, hits, reasons });
     }
 
     /// One sentence with the count, while a question is shown (to the person).
     pub fn answer(&self) -> String {
-        self.question.as_ref().map(|q| ask::answer(q.hits.len(), &q.text)).unwrap_or_default()
+        self.question.as_ref().map(|q| ask::answer_by(&q.text, &q.asked, &q.reasons)).unwrap_or_default()
     }
 
     /// The answer as `agent` may be told it: only for a question an agent asked itself. The words

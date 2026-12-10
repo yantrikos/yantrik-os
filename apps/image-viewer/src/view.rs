@@ -198,7 +198,7 @@ fn render_library(ui: &ImageViewerApp, m: &Model, changed: &Changed) {
         lib.set_ready(l.ready);
         lib.set_count(l.pics.len() as i32);
         lib.set_status(l.status().into());
-        lib.set_working(if l.working { "Looking at your folders".into() } else { SharedString::new() });
+        lib.set_working(l.working_text().into());
     }
     if changed.has(PART_ROWS) {
         let paths = l.shown.iter().map(|&i| (l.pics[i].id, l.pics[i].path.clone())).collect();
@@ -252,8 +252,9 @@ fn render_library(ui: &ImageViewerApp, m: &Model, changed: &Changed) {
                     when: crate::library::when(p.taken).into(),
                     source: p.source.as_str().into(),
                     event: SharedString::new(),
-                    words: SharedString::new(),
-                    read: false,
+                    // Selectable text for the person's own eyes: never in `describe`.
+                    words: l.back_words.as_ref().filter(|(id, _)| *id == p.id).and_then(|(_, w)| w.clone()).unwrap_or_default().into(),
+                    read: l.back_words.as_ref().is_some_and(|(id, w)| *id == p.id && w.is_some()),
                     facts: ModelRc::new(VecModel::from(facts)),
                 });
             }

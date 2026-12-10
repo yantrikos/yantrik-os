@@ -308,7 +308,19 @@ pub enum Command {
         id: u64,
         pixels: Option<Pixels>,
         verdict: Result<(), String>,
+        /// The words read in it, as the index has them (`None`: not read yet).
+        words: Option<String>,
     },
+    /// How many pictures wait to have their words read; the reading starts from here.
+    Counted { run: u64, unread: usize },
+    /// The time came to read the next picture's words.
+    ReadNext { run: u64 },
+    /// One step of the reading: a picture's words kept, or why none were.
+    WordsRead { run: u64, step: crate::library::work::Reading },
+    /// The pictures that have each word of a question in their own words (one set per word).
+    WordHits { terms: Vec<String>, sets: Vec<std::collections::HashSet<u64>> },
+    /// The window is closing, or the app is ending: the text reader is stopped first.
+    Closing(Option<yantrik_app::app::WindowId>),
     /// A tile was opened: that picture in the viewer, with its folder as the gallery.
     OpenTile(u64),
     /// A question typed, or `search`.

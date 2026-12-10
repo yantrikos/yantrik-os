@@ -77,6 +77,10 @@ impl App for ImageViewer {
             // Every launch, the first one included, so the first is told from a hand-over. A
             // deep link's intent is not something this app has ever taken; it is left alone.
             Event::Launch(launch) => Some(Command::Launch(launch.files)),
+            // The text reader is a process of its own: it is stopped as the window goes, and not
+            // left to run its idle minutes out.
+            Event::CloseRequested(window) => Some(Command::Closing(Some(window))),
+            Event::ExitRequested(_) => Some(Command::Closing(None)),
             _ => None,
         }
     }

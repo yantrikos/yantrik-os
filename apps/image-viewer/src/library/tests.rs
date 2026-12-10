@@ -120,3 +120,31 @@ fn laying_out_again_keeps_each_pictures_date_and_month_at_hands_back_a_borrowed_
     let here: &str = l.month_at(0.0);
     assert_eq!(here, "2026-12");
 }
+
+#[test]
+fn words_read_in_a_picture_answer_the_person_and_a_mind_only_where_it_may_be_shown_the_file() {
+    let mut l = lib();
+    // Picture 1 (index 0) may be shown to a mind; picture 3 (index 2) may not.
+    let mut pics = l.pics.as_ref().clone();
+    pics[2].agent_ok = false;
+    l.set_pics(pics);
+    // "diesel" was read in pictures 2 and 3 (ids), and nowhere in a name.
+    l.word_sets = Some((vec!["diesel".into()], vec![[2u64, 3].into_iter().collect()]));
+    l.ask("diesel", false);
+    assert_eq!(l.question.as_ref().unwrap().hits.len(), 2, "the person's own pictures: both");
+    assert_eq!(l.answer(), "2 pictures: the word \u{201c}diesel\u{201d} is in all of them");
+    assert_eq!(l.whys(), ["the word \u{201c}diesel\u{201d}", "the word \u{201c}diesel\u{201d}"]);
+
+    l.ask("diesel", true);
+    let q = l.question.as_ref().unwrap();
+    assert_eq!(q.hits.iter().map(|(i, _)| l.pics[*i].id).collect::<Vec<_>>(), [2], "a mind: only the one it may be shown");
+    // What the mind is told is its own question and a count, never what was read.
+    let said = l.answer_for(true);
+    assert_eq!(said, "1 picture: the word \u{201c}diesel\u{201d} is in it");
+    // The person's question is not read back to a mind at all.
+    l.ask("diesel", false);
+    assert_eq!(l.answer_for(true), "");
+    // Words looked up for another question are not used for this one.
+    l.ask("invoice", false);
+    assert_eq!(l.question.as_ref().unwrap().hits.len(), 0);
+}
