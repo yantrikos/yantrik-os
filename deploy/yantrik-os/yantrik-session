@@ -123,6 +123,14 @@ LOG="$LOG_DIR/yantrik-os.log"
 # can rewrite (#548). A machine the update has not reached yet (no such directory) keeps the home's.
 CONF=""
 [ -d /etc/yantrik/labwc ] && CONF="-C /etc/yantrik/labwc"
+# How much labwc says in $LOG, for one test run: /etc/yantrik/labwc-log (root's) holding `debug` (-d,
+# everything, including the one `motion:` line per window transition, #1597) or `verbose` (-V, the
+# motion tier at start and when the governor steps it down). Absent: labwc's default, errors only.
+# Delete the file and restart the session to turn it off.
+case "$(head -c 16 /etc/yantrik/labwc-log 2>/dev/null)" in
+  debug*) CONF="$CONF -d" ;;
+  verbose*) CONF="$CONF -V" ;;
+esac
 # No capability is carried into the desktop (#548). Started from yantrik-session.service, the
 # compositor and everything under it held CAP_WAKE_ALARM (permitted, effective and ambient), which a
 # login of the same person does not. The kernel lets one process read another's /proc/<pid>/exe
