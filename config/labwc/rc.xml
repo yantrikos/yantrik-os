@@ -117,6 +117,18 @@
   <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager yantrik-email labwc lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter org.gnome.keyring.SystemPrompter org.gnome.keyring.PrivatePrompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 x11-ssh-askpass lxqt-openssh-askpass" />
 
   <!--
+    Window motion (packaging/labwc, yantrik-motion.patch; #1597): windows open from and close into
+    their dock button, minimise and restore, and change box in the compositor.
+    tier="auto" starts at "full" with a graphics chip and "plain" with the CPU renderer, and steps
+    down on its own when a machine cannot keep up (remembered in $XDG_STATE_HOME/yantrik/motion-tier,
+    never stepped back up by itself); "full", "plain", "fade" and "off" fix it. reduced="yes" is
+    reduce motion: a fade at most. The shell sets the same thing, without touching this root-owned
+    file, by writing "yes" to $XDG_STATE_HOME/yantrik/motion-reduced and running `labwc --reconfigure`.
+    A stock labwc ignores the element.
+  -->
+  <yantrikMotion tier="auto" reduced="no" />
+
+  <!--
     Keep the shell's own furniture visible.
 
     The status bar and the dock are drawn by yantrik-ui, which is one ordinary fullscreen window

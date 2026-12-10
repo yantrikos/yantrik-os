@@ -308,6 +308,7 @@ mod turn_now;
 mod turn_source;
 mod voice;
 mod dock_model;
+mod dock_rects;
 // NOTE: #[allow(dead_code)] required to avoid rustc 1.93.1 ICE in check_mod_deathness.
 // It guards `windows`, the next line, and only it: a `mod` added between this comment and
 // `mod windows;` would take the attribute and leave `windows` bare (#585 B1).

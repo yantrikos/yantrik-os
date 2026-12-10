@@ -1,0 +1,1771 @@
+diff --git a/include/config/rcxml.h b/include/config/rcxml.h
+index c905d13..79ba956 100644
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -14,6 +14,7 @@
+ #include "config/tablet.h"
+ #include "config/tablet-tool.h"
+ #include "config/libinput.h"
++#include "motion-core.h"
+ #include "resize-indicator.h"
+ #include "ssd.h"
+ #include "theme.h"
+@@ -183,6 +184,13 @@ struct rcxml {
+ 		bool config_not_roots;
+ 	} yantrik;
+ 
++	/* Yantrik OS: <yantrikMotion tier="auto|full|plain|fade|off" reduced="yes|no" /> (motion.c) */
++	struct {
++		enum motion_tier tier;   /* used when !automatic */
++		bool automatic;
++		bool reduced;            /* reduce motion: fade at most */
++	} yantrik_motion;
++
+ 	struct wl_list window_rules; /* struct window_rule.link */
+ 
+ 	/* Menu */
+diff --git a/include/foreign-toplevel-internal.h b/include/foreign-toplevel-internal.h
+index 7be87b3..6dc5bcc 100644
+--- a/include/foreign-toplevel-internal.h
++++ b/include/foreign-toplevel-internal.h
+@@ -20,6 +20,7 @@ struct foreign_toplevel {
+ 			struct wl_listener request_fullscreen;
+ 			struct wl_listener request_activate;
+ 			struct wl_listener request_close;
++			struct wl_listener set_rectangle; /* Yantrik OS: the dock button (motion.c) */
+ 			struct wl_listener handle_destroy;
+ 		} on;
+ 
+diff --git a/include/labwc.h b/include/labwc.h
+index a1d2716..706ad39 100644
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -10,6 +10,7 @@
+ #include <unistd.h>
+ #include <wayland-server-core.h>
+ #include <wlr/backend.h>
++#include "motion.h"
+ #include <wlr/render/allocator.h>
+ #include <wlr/render/wlr_renderer.h>
+ #include <wlr/types/wlr_compositor.h>
+@@ -235,6 +236,7 @@ enum lab_cycle_dir {
+ };
+ 
+ struct server {
++	struct motion_server motion; /* Yantrik OS (motion.c) */
+ 	struct wl_display *wl_display;
+ 	struct wl_event_loop *wl_event_loop;  /* Can be used for timer events */
+ 	struct wlr_renderer *renderer;
+diff --git a/include/motion-core.h b/include/motion-core.h
+new file mode 100644
+index 0000000..e98d4fe
+--- /dev/null
++++ b/include/motion-core.h
+@@ -0,0 +1,123 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_MOTION_CORE_H
++#define LABWC_MOTION_CORE_H
++
++/*
++ * Yantrik OS window motion (#1597, design/motion-and-light-2026-12-10.md rules 2 to 7): the parts
++ * that need no wlroots, so they are unit tested (t/motion.c): the curve, the timings, the box
++ * interpolation, the tiers and the governor that steps down from one.
++ */
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* One ease-out curve for every transition: cubic-bezier(0.2, 0, 0, 1). The only place it is stated. */
++#define MOTION_CURVE_X1 0.2
++#define MOTION_CURVE_Y1 0.0
++#define MOTION_CURVE_X2 0.0
++#define MOTION_CURVE_Y2 1.0
++
++/* Durations, ms. */
++#define MOTION_OPEN_CLOSE_MS 200
++#define MOTION_MINIMIZE_MS 260
++#define MOTION_BOX_MS 180
++
++/* A window that grows from nowhere in particular starts at this much of its size. */
++#define MOTION_FALLBACK_SCALE 0.92
++
++/* A transition frame's budget, µs: GPU renderer, pixman. */
++#define MOTION_BUDGET_GPU_US 8000
++#define MOTION_BUDGET_PIXMAN_US 16000
++/* This many transitions in a row over budget step the tier down by one. */
++#define MOTION_STEP_DOWN_AFTER 3
++
++/* Ordered: a lower value does less. */
++enum motion_tier {
++	MOTION_OFF = 0,   /* cuts */
++	MOTION_FADE,      /* opacity only */
++	MOTION_PLAIN,     /* position and opacity, never a scaled buffer */
++	MOTION_FULL,      /* everything */
++};
++
++enum motion_kind {
++	MOTION_OPEN = 0,
++	MOTION_CLOSE,
++	MOTION_MINIMIZE,
++	MOTION_RESTORE,
++	MOTION_BOX,
++};
++
++struct motion_box {
++	double x, y, w, h;
++};
++
++/* A picture's place and opacity. */
++struct motion_pose {
++	struct motion_box box;
++	double opacity;
++};
++
++/* The curve at t in [0,1] (clamped): 0 at 0, 1 at 1, never below 0 or above 1. */
++double motion_ease(double t);
++
++int motion_duration_ms(enum motion_kind kind);
++
++/* What the tier keeps of a transition: a scaled buffer needs FULL, a move PLAIN, a fade FADE. */
++bool motion_tier_scales(enum motion_tier tier);
++bool motion_tier_moves(enum motion_tier tier);
++bool motion_tier_fades(enum motion_tier tier);
++
++const char *motion_tier_name(enum motion_tier tier);
++const char *motion_kind_name(enum motion_kind kind);
++
++/*
++ * rc.xml's tier="auto|full|plain|fade|off", case-insensitive. `*automatic` is set for "auto"
++ * (and `*tier` left alone); false is returned for anything else, which leaves both alone.
++ */
++bool motion_tier_parse(const char *text, enum motion_tier *tier, bool *automatic);
++
++/* The next tier down (off stays off). */
++enum motion_tier motion_tier_down(enum motion_tier tier);
++
++/* The effective tier: reduce motion is a fade, never more; a tier that does less stays. */
++enum motion_tier motion_tier_effective(enum motion_tier tier, bool reduced);
++
++/* The pose at `t` in [0,1] of the way from `from` to `to`, on the curve. */
++struct motion_pose motion_pose_at(const struct motion_pose *from, const struct motion_pose *to,
++	double t);
++
++/* The pose with the box shrunk about its centre to `scale` of its size. */
++struct motion_box motion_box_scaled(struct motion_box box, double scale);
++
++/* One transition in flight. Times are ms on one monotonic clock. */
++struct motion_anim {
++	enum motion_kind kind;
++	struct motion_pose from, to;
++	int64_t start_ms;
++	int duration_ms;
++};
++
++/* `from` is where the picture is now (see motion_anim_sample), so a new transition on a window
++ * that is moving takes over from the current box and opacity. */
++void motion_anim_start(struct motion_anim *anim, enum motion_kind kind,
++	struct motion_pose from, struct motion_pose to, int64_t now_ms);
++
++/* The pose at `now_ms`; `*done` is set once the end is reached. */
++struct motion_pose motion_anim_sample(const struct motion_anim *anim, int64_t now_ms, bool *done);
++
++/* Whether a frame took longer than its budget. */
++int64_t motion_budget_us(bool gpu);
++
++/* The governor: counts transitions over budget in a row, and says when to step down. */
++struct motion_governor {
++	enum motion_tier tier;
++	int over_in_a_row;
++};
++
++/*
++ * A transition ended with this worst frame. Returns true when the tier stepped down (the caller
++ * persists it). Never steps up. A tier that is already off cannot step down.
++ */
++bool motion_governor_report(struct motion_governor *gov, int64_t worst_us, int64_t budget_us);
++
++#endif /* LABWC_MOTION_CORE_H */
+diff --git a/include/motion.h b/include/motion.h
+new file mode 100644
+index 0000000..6af04c0
+--- /dev/null
++++ b/include/motion.h
+@@ -0,0 +1,81 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_MOTION_H
++#define LABWC_MOTION_H
++
++/*
++ * Yantrik OS: windows come from the dock (#1597). See src/motion.c for how it works and
++ * include/motion-core.h for the numbers.
++ */
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <wayland-server-core.h>
++#include <wlr/util/box.h>
++#include "motion-core.h"
++
++struct server;
++struct view;
++struct output;
++struct wlr_buffer;
++
++#define MOTION_MAX_APP_ICONS 64
++
++/* Per view. */
++struct motion_view {
++	/* The dock button's rectangle from set_rectangle, in layout coordinates */
++	struct wlr_box icon;
++	bool has_icon;
++	/* The picture of this view in flight, if any; owned by server->motion.ghosts */
++	struct motion_ghost *ghost;
++	/* The view was mapped (or restored) and its picture is taken at the next frame */
++	bool enter_pending;
++	enum motion_kind enter_kind;
++	/* minimize/restore is going through impl->map/unmap */
++	bool restoring;
++	/* A box change (maximize, snap, restore size) was asked for: the picture it began from */
++	struct wlr_buffer *box_snap;
++	struct wlr_box box_snap_geo;
++	int64_t box_snap_ms;
++};
++
++struct motion_server {
++	struct motion_governor gov;   /* .tier is the tier auto mode runs at */
++	bool gpu;                      /* the renderer is not pixman */
++	struct wl_list ghosts;         /* struct motion_ghost.link */
++	char *state_file;              /* $XDG_STATE_HOME/yantrik/motion-tier */
++	bool reduced_file;             /* motion-reduced says yes (checked at most once a second) */
++	int64_t reduced_checked_ms;
++	struct {
++		char *app_id;
++		struct wlr_box box;
++	} icons[MOTION_MAX_APP_ICONS]; /* the last rectangle each app's dock button had */
++	int n_icons;
++	int64_t frames_with_motion;    /* counter: output frames that ticked a transition */
++	int64_t frames_scheduled;      /* counter: frames motion asked for (zero at rest) */
++};
++
++void motion_init(struct server *server);
++void motion_finish(struct server *server);
++
++/* The tier in force now: rc.xml's, or the governor's in auto mode; reduce motion folded in. */
++enum motion_tier motion_tier_now(struct server *server);
++
++/* set_rectangle: the rectangle in layout coordinates, for this view (and its app) */
++void motion_set_icon(struct view *view, struct wlr_box box);
++
++/* Hooks from the view code. */
++void motion_view_mapped(struct view *view);          /* view_impl_map */
++void motion_view_will_unmap(struct view *view, bool client_request); /* before its scene node is disabled */
++void motion_view_box_begin(struct view *view);       /* a box change is about to be asked of the client */
++void motion_view_moved(struct view *view);           /* view_moved */
++void motion_view_destroy(struct view *view);
++
++/*
++ * The output's frame event: `frame_begin` before the scene is committed (moves the pictures to
++ * where they are now), `frame_end` after (times the frame, and asks for the next one only while
++ * a transition runs on this output).
++ */
++int64_t motion_frame_begin(struct output *output);
++void motion_frame_end(struct output *output, int64_t begin_us);
++
++#endif /* LABWC_MOTION_H */
+diff --git a/include/view.h b/include/view.h
+index 492628e..f8adf00 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -11,6 +11,7 @@
+ #include <wlr/util/box.h>
+ #include <xkbcommon/xkbcommon.h>
+ #include "common/three-state.h"
++#include "motion.h"
+ 
+ #define LAB_MIN_VIEW_HEIGHT 60
+ 
+@@ -254,6 +255,7 @@ struct view {
+ 	struct wl_event_source *pending_configure_timeout;
+ 
+ 	struct ssd *ssd;
++	struct motion_view motion; /* Yantrik OS: windows come from the dock (motion.c) */
+ 	struct resize_indicator {
+ 		int width, height;
+ 		struct wlr_scene_tree *tree;
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index 8390881..229b5b7 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1172,6 +1172,15 @@ entry(xmlNode *node, char *nodename, char *content, struct parser_state *state)
+ 		set_bool(content, &rc.window_switcher.outlines);
+ 	} else if (!strcasecmp(nodename, "renderer.windowSwitcher")) {
+ 		xstrdup_replace(rc.window_switcher.renderer, content);
++	} else if (!strcasecmp(nodename, "tier.yantrikMotion")) {
++		/* <yantrikMotion tier="auto|full|plain|fade|off" />; a word it does not know is ignored */
++		if (!motion_tier_parse(content, &rc.yantrik_motion.tier,
++				&rc.yantrik_motion.automatic)) {
++			wlr_log(WLR_ERROR, "yantrikMotion tier=\"%s\" is not auto, full, plain, fade or off",
++				content);
++		}
++	} else if (!strcasecmp(nodename, "reduced.yantrikMotion")) {
++		set_bool(content, &rc.yantrik_motion.reduced);
+ 	} else if (!strcasecmp(nodename, "locator.yantrik")) {
+ 		xstrdup_replace(rc.yantrik.locator, content);
+ 	} else if (!strcasecmp(nodename, "private.yantrik")) {
+@@ -1500,6 +1509,9 @@ rcxml_init(void)
+ 	rc.snap_top_maximize = true;
+ 	rc.snap_tiling_events_mode = LAB_TILING_EVENTS_ALWAYS;
+ 
++	rc.yantrik_motion.automatic = true;
++	rc.yantrik_motion.tier = MOTION_FULL;
++	rc.yantrik_motion.reduced = false;
+ 	rc.window_switcher.show = true;
+ 	rc.window_switcher.preview = true;
+ 	rc.window_switcher.outlines = true;
+diff --git a/src/foreign-toplevel/wlr-foreign.c b/src/foreign-toplevel/wlr-foreign.c
+index 76eb01e..e911174 100644
+--- a/src/foreign-toplevel/wlr-foreign.c
++++ b/src/foreign-toplevel/wlr-foreign.c
+@@ -3,6 +3,7 @@
+ #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
+ #include "common/macros.h"
+ #include "labwc.h"
++#include "motion.h"
+ #include "view.h"
+ #include "foreign-toplevel-internal.h"
+ 
+@@ -58,6 +59,44 @@ handle_request_close(struct wl_listener *listener, void *data)
+ 	foreign_request_close(toplevel);
+ }
+ 
++/*
++ * zwlr_foreign_toplevel_handle_v1.set_rectangle: where this window's dock button is. The
++ * rectangle is relative to `surface`. When that is one of our windows it is relative to the
++ * window's own origin; when it is not (the dock's client names a surface it made on its own
++ * connection, because the dock is drawn inside another process's window), it is relative to the
++ * origin of the output the window is on, which is where a fullscreen shell window sits.
++ */
++static void
++handle_set_rectangle(struct wl_listener *listener, void *data)
++{
++	struct foreign_toplevel *toplevel = wl_container_of(
++		listener, toplevel, wlr_toplevel.on.set_rectangle);
++	struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event = data;
++	struct view *view = toplevel->view;
++
++	if (event->width <= 0 || event->height <= 0) {
++		/* the protocol's "no rectangle" */
++		motion_set_icon(view, (struct wlr_box){ 0 });
++		return;
++	}
++	int ox = 0, oy = 0;
++	struct view *host = event->surface ? view_from_wlr_surface(event->surface) : NULL;
++	if (host) {
++		ox = host->current.x;
++		oy = host->current.y;
++	} else if (view->output && view->output->wlr_output) {
++		struct wlr_box layout_box;
++		wlr_output_layout_get_box(view->server->output_layout,
++			view->output->wlr_output, &layout_box);
++		ox = layout_box.x;
++		oy = layout_box.y;
++	}
++	motion_set_icon(view, (struct wlr_box){
++		.x = ox + event->x, .y = oy + event->y,
++		.width = event->width, .height = event->height,
++	});
++}
++
+ static void
+ handle_handle_destroy(struct wl_listener *listener, void *data)
+ {
+@@ -70,6 +109,7 @@ handle_handle_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&wlr_toplevel->on.request_fullscreen.link);
+ 	wl_list_remove(&wlr_toplevel->on.request_activate.link);
+ 	wl_list_remove(&wlr_toplevel->on.request_close.link);
++	wl_list_remove(&wlr_toplevel->on.set_rectangle.link);
+ 	wl_list_remove(&wlr_toplevel->on.handle_destroy.link);
+ 	wlr_toplevel->handle = NULL;
+ }
+@@ -248,6 +288,7 @@ wlr_foreign_toplevel_init(struct foreign_toplevel *toplevel)
+ 	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, request_fullscreen);
+ 	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, request_activate);
+ 	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, request_close);
++	CONNECT_SIGNAL(wlr_toplevel->handle, &wlr_toplevel->on, set_rectangle);
+ 	wlr_toplevel->on.handle_destroy.notify = handle_handle_destroy;
+ 	wl_signal_add(&wlr_toplevel->handle->events.destroy, &wlr_toplevel->on.handle_destroy);
+ 
+diff --git a/src/meson.build b/src/meson.build
+index 39fa0e8..67200bc 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -3,6 +3,8 @@ labwc_sources = files(
+   'launch-client.c',
+   'scene-capture.c',
+   'window-locator.c',
++  'motion.c',
++  'motion-core.c',
+   'action.c',
+   'buffer.c',
+   'debug.c',
+diff --git a/src/motion-core.c b/src/motion-core.c
+new file mode 100644
+index 0000000..4c4b7d4
+--- /dev/null
++++ b/src/motion-core.c
+@@ -0,0 +1,200 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <math.h>
++#include <strings.h>
++#include "motion-core.h"
++
++/* x(s) or y(s) of the cubic bezier with end points (0,0), (1,1) and controls p1, p2. */
++static double
++bezier(double s, double p1, double p2)
++{
++	double u = 1.0 - s;
++	return 3.0 * u * u * s * p1 + 3.0 * u * s * s * p2 + s * s * s;
++}
++
++double
++motion_ease(double t)
++{
++	if (!(t > 0.0)) {
++		return 0.0;
++	}
++	if (t >= 1.0) {
++		return 1.0;
++	}
++	/* Solve x(s) = t by bisection (x is monotonic for these controls), then return y(s). */
++	double lo = 0.0, hi = 1.0, s = t;
++	for (int i = 0; i < 40; i++) {
++		s = (lo + hi) / 2.0;
++		if (bezier(s, MOTION_CURVE_X1, MOTION_CURVE_X2) < t) {
++			lo = s;
++		} else {
++			hi = s;
++		}
++	}
++	double y = bezier(s, MOTION_CURVE_Y1, MOTION_CURVE_Y2);
++	return y < 0.0 ? 0.0 : (y > 1.0 ? 1.0 : y);
++}
++
++int
++motion_duration_ms(enum motion_kind kind)
++{
++	switch (kind) {
++	case MOTION_OPEN:
++	case MOTION_CLOSE:
++		return MOTION_OPEN_CLOSE_MS;
++	case MOTION_MINIMIZE:
++	case MOTION_RESTORE:
++		return MOTION_MINIMIZE_MS;
++	case MOTION_BOX:
++		return MOTION_BOX_MS;
++	}
++	return MOTION_OPEN_CLOSE_MS;
++}
++
++bool
++motion_tier_scales(enum motion_tier tier)
++{
++	return tier >= MOTION_FULL;
++}
++
++bool
++motion_tier_moves(enum motion_tier tier)
++{
++	return tier >= MOTION_PLAIN;
++}
++
++bool
++motion_tier_fades(enum motion_tier tier)
++{
++	return tier >= MOTION_FADE;
++}
++
++const char *
++motion_tier_name(enum motion_tier tier)
++{
++	switch (tier) {
++	case MOTION_OFF: return "off";
++	case MOTION_FADE: return "fade";
++	case MOTION_PLAIN: return "plain";
++	case MOTION_FULL: return "full";
++	}
++	return "off";
++}
++
++const char *
++motion_kind_name(enum motion_kind kind)
++{
++	switch (kind) {
++	case MOTION_OPEN: return "open";
++	case MOTION_CLOSE: return "close";
++	case MOTION_MINIMIZE: return "minimize";
++	case MOTION_RESTORE: return "restore";
++	case MOTION_BOX: return "box";
++	}
++	return "?";
++}
++
++bool
++motion_tier_parse(const char *text, enum motion_tier *tier, bool *automatic)
++{
++	if (!text) {
++		return false;
++	}
++	static const struct { const char *name; enum motion_tier tier; } names[] = {
++		{ "full", MOTION_FULL }, { "plain", MOTION_PLAIN },
++		{ "fade", MOTION_FADE }, { "off", MOTION_OFF },
++	};
++	if (!strcasecmp(text, "auto")) {
++		*automatic = true;
++		return true;
++	}
++	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		if (!strcasecmp(text, names[i].name)) {
++			*automatic = false;
++			*tier = names[i].tier;
++			return true;
++		}
++	}
++	return false;
++}
++
++enum motion_tier
++motion_tier_down(enum motion_tier tier)
++{
++	return tier > MOTION_OFF ? tier - 1 : MOTION_OFF;
++}
++
++enum motion_tier
++motion_tier_effective(enum motion_tier tier, bool reduced)
++{
++	return reduced && tier > MOTION_FADE ? MOTION_FADE : tier;
++}
++
++static double
++lerp(double a, double b, double t)
++{
++	return a + (b - a) * t;
++}
++
++struct motion_pose
++motion_pose_at(const struct motion_pose *from, const struct motion_pose *to, double t)
++{
++	double e = motion_ease(t);
++	return (struct motion_pose){
++		.box = {
++			lerp(from->box.x, to->box.x, e), lerp(from->box.y, to->box.y, e),
++			lerp(from->box.w, to->box.w, e), lerp(from->box.h, to->box.h, e),
++		},
++		.opacity = lerp(from->opacity, to->opacity, e),
++	};
++}
++
++struct motion_box
++motion_box_scaled(struct motion_box box, double scale)
++{
++	double w = box.w * scale, h = box.h * scale;
++	return (struct motion_box){ box.x + (box.w - w) / 2.0, box.y + (box.h - h) / 2.0, w, h };
++}
++
++void
++motion_anim_start(struct motion_anim *anim, enum motion_kind kind, struct motion_pose from,
++		struct motion_pose to, int64_t now_ms)
++{
++	anim->kind = kind;
++	anim->from = from;
++	anim->to = to;
++	anim->start_ms = now_ms;
++	anim->duration_ms = motion_duration_ms(kind);
++}
++
++struct motion_pose
++motion_anim_sample(const struct motion_anim *anim, int64_t now_ms, bool *done)
++{
++	double t = anim->duration_ms > 0
++		? (double)(now_ms - anim->start_ms) / (double)anim->duration_ms : 1.0;
++	*done = t >= 1.0;
++	return motion_pose_at(&anim->from, &anim->to, t);
++}
++
++int64_t
++motion_budget_us(bool gpu)
++{
++	return gpu ? MOTION_BUDGET_GPU_US : MOTION_BUDGET_PIXMAN_US;
++}
++
++bool
++motion_governor_report(struct motion_governor *gov, int64_t worst_us, int64_t budget_us)
++{
++	if (worst_us <= budget_us) {
++		gov->over_in_a_row = 0;
++		return false;
++	}
++	if (++gov->over_in_a_row < MOTION_STEP_DOWN_AFTER) {
++		return false;
++	}
++	gov->over_in_a_row = 0;
++	if (gov->tier == MOTION_OFF) {
++		return false;
++	}
++	gov->tier = motion_tier_down(gov->tier);
++	return true;
++}
+diff --git a/src/motion.c b/src/motion.c
+new file mode 100644
+index 0000000..9c694c3
+--- /dev/null
++++ b/src/motion.c
+@@ -0,0 +1,778 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Yantrik OS: windows come from the dock (#1597; design/motion-and-light-2026-12-10.md rules 2-7).
++ *
++ * How it works. A transition never repaints a client. When a window opens, closes, minimizes,
++ * restores or changes its box, labwc takes ONE picture of the window (its scene subtree, borders
++ * and titlebar included, rendered at its own size into a buffer it owns) and moves that picture:
++ * a `wlr_scene_buffer` above the windows, whose place, size and opacity are set on every output
++ * frame while the transition runs. Because the picture is labwc's own copy, a close works after
++ * the client's surface is gone, and a box change stretches the old picture until the end.
++ *
++ *  - The real window is in its FINAL state from the first frame, and takes input there: the
++ *    picture accepts no input (`point_accepts_input`), the real window's buffers are only made
++ *    see-through (opacity 0) and its decorations hidden while the picture stands in for it.
++ *  - Frames are driven by the output's frame event (`motion_frame_begin/end`, called from
++ *    output_frame_notify). A frame is requested only while a picture is moving: no timer, no
++ *    scheduled frame at rest (the counters in motion_server show it).
++ *  - Tiers: full (scale, move, fade), plain (move and fade, the picture keeps its size), fade
++ *    (opacity only), off (cuts). The governor steps one tier down after 3 transitions in a row
++ *    whose worst frame was over budget, and remembers it in $XDG_STATE_HOME/yantrik/motion-tier.
++ *
++ * Not done here (see packaging/labwc/README.md): the picture is made at layout pixels, not at the
++ * output's scale, so on a scaled output it is a little soft while it moves.
++ */
++#include <assert.h>
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <time.h>
++#include <sys/stat.h>
++#include <drm_fourcc.h>
++#include <math.h>
++#include <wlr/render/allocator.h>
++#include <wlr/render/drm_format_set.h>
++#include <wlr/render/pixman.h>
++#include <wlr/render/swapchain.h>
++#include <wlr/render/wlr_renderer.h>
++#include <wlr/render/wlr_texture.h>
++#include <wlr/types/wlr_output_layout.h>
++#include <wlr/types/wlr_scene.h>
++#include <wlr/util/log.h>
++#include "common/mem.h"
++#include "config/rcxml.h"
++#include "labwc.h"
++#include "motion.h"
++#include "ssd.h"
++#include "ssd-internal.h"
++#include "view.h"
++
++/* A transition's picture. Lives in server->motion.ghosts until it is done. */
++struct motion_ghost {
++	struct wl_list link;
++	struct server *server;
++	struct view *view;               /* NULL once the view is gone */
++	struct wlr_output *output;
++	struct wlr_scene_buffer *scene_buffer;
++	struct motion_anim anim;
++	struct motion_pose pose;         /* where the picture is now */
++	enum motion_tier tier;
++	bool real_hidden;                /* the view's own buffers and decorations are hidden */
++	bool ticked;                     /* moved on this output frame */
++	int frames;
++	int64_t worst_us;
++};
++
++static int64_t
++now_us(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
++}
++
++static int64_t
++now_ms(void)
++{
++	return now_us() / 1000;
++}
++
++/* ---- tier, state file ---------------------------------------------------------------- */
++
++static char *
++state_file_path(void)
++{
++	const char *state = getenv("XDG_STATE_HOME");
++	const char *home = getenv("HOME");
++	char buf[1024];
++	if (state && state[0] == '/') {
++		snprintf(buf, sizeof(buf), "%s/yantrik/motion-tier", state);
++	} else if (home && home[0] == '/') {
++		snprintf(buf, sizeof(buf), "%s/.local/state/yantrik/motion-tier", home);
++	} else {
++		return NULL;
++	}
++	return xstrdup(buf);
++}
++
++static bool
++read_saved_tier(const char *path, enum motion_tier *tier)
++{
++	FILE *f = path ? fopen(path, "r") : NULL;
++	if (!f) {
++		return false;
++	}
++	char word[32] = { 0 };
++	bool automatic = false, ok = fscanf(f, "%31s", word) == 1
++		&& motion_tier_parse(word, tier, &automatic) && !automatic;
++	fclose(f);
++	return ok;
++}
++
++static void
++write_saved_tier(const char *path, enum motion_tier tier)
++{
++	if (!path) {
++		return;
++	}
++	char dir[1024];
++	snprintf(dir, sizeof(dir), "%s", path);
++	char *slash = strrchr(dir, '/');
++	if (slash) {
++		*slash = '\0';
++		/* $XDG_STATE_HOME/yantrik: one level, the state home itself exists or this fails quietly */
++		if (mkdir(dir, 0700) < 0 && errno != EEXIST) {
++			char parent[1024];
++			snprintf(parent, sizeof(parent), "%s", dir);
++			char *s2 = strrchr(parent, '/');
++			if (s2) {
++				*s2 = '\0';
++				(void)mkdir(parent, 0700);
++				(void)mkdir(dir, 0700);
++			}
++		}
++	}
++	FILE *f = fopen(path, "w");
++	if (!f) {
++		wlr_log(WLR_INFO, "motion: cannot save tier to %s: %s", path, strerror(errno));
++		return;
++	}
++	fprintf(f, "%s\n", motion_tier_name(tier));
++	fclose(f);
++}
++
++void
++motion_init(struct server *server)
++{
++	struct motion_server *m = &server->motion;
++	memset(m, 0, sizeof(*m));
++	wl_list_init(&m->ghosts);
++	m->gpu = !wlr_renderer_is_pixman(server->renderer);
++	m->gov.tier = m->gpu ? MOTION_FULL : MOTION_PLAIN;
++	m->state_file = state_file_path();
++	enum motion_tier saved;
++	/* Never steps up by itself: a saved tier only lowers the start */
++	if (read_saved_tier(m->state_file, &saved) && saved < m->gov.tier) {
++		m->gov.tier = saved;
++	}
++	wlr_log(WLR_INFO, "motion: start tier %s (%s renderer)",
++		motion_tier_name(m->gov.tier), m->gpu ? "gpu" : "pixman");
++}
++
++/*
++ * Reduce motion from the person's setting: rc.xml's reduced="yes" (a shipped line, root's) or
++ * the file $XDG_STATE_HOME/yantrik/motion-reduced holding "yes" (the shell writes it, then runs
++ * `labwc --reconfigure`). The file is looked at when a transition starts, at most once a second:
++ * no timer, nothing at rest.
++ */
++static bool
++reduced_now(struct server *server)
++{
++	struct motion_server *m = &server->motion;
++	int64_t t = now_ms();
++	if (t - m->reduced_checked_ms >= 1000 || m->reduced_checked_ms == 0) {
++		m->reduced_checked_ms = t;
++		m->reduced_file = false;
++		if (m->state_file) {
++			char path[1100];
++			snprintf(path, sizeof(path), "%s", m->state_file);
++			char *slash = strrchr(path, '/');
++			if (slash) {
++				snprintf(slash, sizeof(path) - (size_t)(slash - path), "/motion-reduced");
++				FILE *f = fopen(path, "r");
++				char word[8] = { 0 };
++				if (f) {
++					m->reduced_file = fscanf(f, "%7s", word) == 1 && !strcasecmp(word, "yes");
++					fclose(f);
++				}
++			}
++		}
++	}
++	return rc.yantrik_motion.reduced || m->reduced_file;
++}
++
++enum motion_tier
++motion_tier_now(struct server *server)
++{
++	enum motion_tier tier = server->motion.gov.tier;
++	if (!rc.yantrik_motion.automatic) {
++		tier = rc.yantrik_motion.tier;
++	}
++	return motion_tier_effective(tier, reduced_now(server));
++}
++
++/* ---- rendering the picture ----------------------------------------------------------- */
++
++/*
++ * The scene node and what is under it, into the pass at 1:1: surfaces, labwc's own buffers
++ * (titlebar text, icons) and rects (borders). Unlike scene-capture.c, decorations ARE drawn:
++ * the picture stands in for the whole window.
++ */
++static void
++render_node(struct wlr_render_pass *pass, struct wlr_scene_node *node, int x, int y,
++		struct server *server)
++{
++	if (!node->enabled) {
++		return;
++	}
++	x += node->x;
++	y += node->y;
++	switch (node->type) {
++	case WLR_SCENE_NODE_TREE: {
++		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
++		struct wlr_scene_node *child;
++		wl_list_for_each(child, &tree->children, link) {
++			render_node(pass, child, x, y, server);
++		}
++		break;
++	}
++	case WLR_SCENE_NODE_RECT: {
++		struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
++		wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++			.box = { .x = x, .y = y, .width = rect->width, .height = rect->height },
++			.color = { rect->color[0], rect->color[1], rect->color[2], rect->color[3] },
++		});
++		break;
++	}
++	case WLR_SCENE_NODE_BUFFER: {
++		struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(node);
++		if (!sb->buffer) {
++			break;
++		}
++		struct wlr_texture *texture = NULL;
++		bool own = false;
++		struct wlr_client_buffer *cb = wlr_client_buffer_get(sb->buffer);
++		if (cb) {
++			texture = cb->texture;
++		} else {
++			texture = wlr_texture_from_buffer(server->renderer, sb->buffer);
++			own = true;
++		}
++		if (!texture) {
++			break;
++		}
++		int w = sb->dst_width ? sb->dst_width : (int)texture->width;
++		int h = sb->dst_height ? sb->dst_height : (int)texture->height;
++		wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
++			.texture = texture,
++			.src_box = sb->src_box,
++			.dst_box = { .x = x, .y = y, .width = w, .height = h },
++			.transform = sb->transform,
++			.alpha = &(float){ sb->opacity },
++			.filter_mode = WLR_SCALE_FILTER_BILINEAR,
++		});
++		if (own) {
++			/* the pass holds what it needs until submit; destroy after */
++			wlr_texture_destroy(texture);
++		}
++		break;
++	}
++	}
++}
++
++/* The window with its decorations, in layout coordinates. */
++static struct wlr_box
++view_full_box(struct view *view)
++{
++	struct border b = ssd_thickness(view);
++	return (struct wlr_box){
++		.x = view->current.x - b.left,
++		.y = view->current.y - b.top,
++		.width = view->current.width + b.left + b.right,
++		.height = view->current.height + b.top + b.bottom,
++	};
++}
++
++/* One picture of the view as it looks now; NULL when it has no size or the render fails. */
++static struct wlr_buffer *
++snapshot(struct view *view, struct wlr_box *box_out)
++{
++	struct server *server = view->server;
++	struct wlr_box box = view_full_box(view);
++	if (box.width <= 0 || box.height <= 0 || !view->scene_tree) {
++		return NULL;
++	}
++	struct wlr_drm_format fallback = {
++		.format = DRM_FORMAT_ARGB8888,
++		.len = 1,
++		.capacity = 1,
++		.modifiers = (uint64_t[]){ DRM_FORMAT_MOD_INVALID },
++	};
++	const struct wlr_drm_format *format = &fallback;
++	if (view->output && view->output->wlr_output && view->output->wlr_output->swapchain) {
++		format = &view->output->wlr_output->swapchain->format;
++	}
++	struct wlr_buffer *buffer =
++		wlr_allocator_create_buffer(server->allocator, box.width, box.height, format);
++	if (!buffer) {
++		return NULL;
++	}
++	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(server->renderer, buffer, NULL);
++	if (!pass) {
++		wlr_buffer_drop(buffer);
++		return NULL;
++	}
++	wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
++		.box = { .width = box.width, .height = box.height },
++		.color = { 0, 0, 0, 0 },
++		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
++	});
++	/* The view's node sits at current.x/y; the picture starts at its decorations' corner */
++	struct wlr_scene_node *node = &view->scene_tree->node;
++	render_node(pass, node, view->current.x - box.x - node->x, view->current.y - box.y - node->y,
++		server);
++	if (!wlr_render_pass_submit(pass)) {
++		wlr_buffer_drop(buffer);
++		return NULL;
++	}
++	*box_out = box;
++	return buffer;
++}
++
++/* ---- the real window, kept out of sight while the picture stands in for it ----------- */
++
++static void
++set_buffer_opacity(struct wlr_scene_buffer *sb, int sx, int sy, void *data)
++{
++	wlr_scene_buffer_set_opacity(sb, *(float *)data);
++}
++
++static void
++set_real_visible(struct motion_ghost *g, bool visible)
++{
++	struct view *view = g->view;
++	/* Only acts on a change: showing what is hidden, or hiding what is shown */
++	if (!view || visible != g->real_hidden) {
++		return;
++	}
++	float opacity = visible ? 1.0f : 0.0f;
++	wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &opacity);
++	if (view->ssd && view->ssd->tree) {
++		wlr_scene_node_set_enabled(&view->ssd->tree->node, visible);
++	}
++	g->real_hidden = !visible;
++}
++
++/* ---- poses --------------------------------------------------------------------------- */
++
++static struct motion_box
++to_box(struct wlr_box b)
++{
++	return (struct motion_box){ b.x, b.y, b.width, b.height };
++}
++
++/* The dock button's rectangle for this view: its own, else its app's last. */
++static bool
++icon_of(struct view *view, struct wlr_box *out)
++{
++	if (view->motion.has_icon) {
++		*out = view->motion.icon;
++		return true;
++	}
++	const char *app_id = view->impl->get_string_prop(view, "app_id");
++	struct motion_server *m = &view->server->motion;
++	for (int i = 0; app_id && i < m->n_icons; i++) {
++		if (!strcmp(m->icons[i].app_id, app_id)) {
++			*out = m->icons[i].box;
++			return true;
++		}
++	}
++	return false;
++}
++
++/*
++ * Where an appearing window starts from (its disappearing end is the same pose): the dock icon
++ * if one is known, else its own centre at 92 % of its size. Plain keeps the window's own size;
++ * fade keeps its place.
++ */
++static struct motion_pose
++away_pose(struct view *view, struct wlr_box final, enum motion_tier tier)
++{
++	struct motion_pose p = { to_box(final), 0.0 };
++	struct wlr_box icon;
++	bool has_icon = icon_of(view, &icon);
++	if (tier >= MOTION_FULL) {
++		p.box = has_icon ? to_box(icon) : motion_box_scaled(p.box, MOTION_FALLBACK_SCALE);
++	} else if (tier >= MOTION_PLAIN && has_icon) {
++		p.box.x = icon.x + icon.width / 2.0 - final.width / 2.0;
++		p.box.y = icon.y + icon.height / 2.0 - final.height / 2.0;
++	}
++	return p;
++}
++
++/* ---- ghosts -------------------------------------------------------------------------- */
++
++static bool
++never_accepts_input(struct wlr_scene_buffer *sb, double *sx, double *sy)
++{
++	return false;
++}
++
++static void
++ghost_place(struct motion_ghost *g, const struct motion_pose *pose)
++{
++	g->pose = *pose;
++	int w = (int)lround(pose->box.w), h = (int)lround(pose->box.h);
++	wlr_scene_node_set_position(&g->scene_buffer->node,
++		(int)lround(pose->box.x), (int)lround(pose->box.y));
++	wlr_scene_buffer_set_dest_size(g->scene_buffer, w > 0 ? w : 1, h > 0 ? h : 1);
++	wlr_scene_buffer_set_opacity(g->scene_buffer, (float)pose->opacity);
++}
++
++static void
++ghost_free(struct motion_ghost *g)
++{
++	if (g->view) {
++		g->view->motion.ghost = NULL;
++	}
++	wl_list_remove(&g->link);
++	wlr_scene_node_destroy(&g->scene_buffer->node);
++	free(g);
++}
++
++static void
++ghost_finish(struct motion_ghost *g)
++{
++	struct server *server = g->server;
++	if (g->view) {
++		set_real_visible(g, true);
++	}
++	wlr_log(WLR_DEBUG, "motion: kind=%s tier=%s frames=%d worst_us=%lld",
++		motion_kind_name(g->anim.kind), motion_tier_name(g->tier), g->frames,
++		(long long)g->worst_us);
++	/* Only transitions that ran under the governor's own tier count towards it */
++	if (rc.yantrik_motion.automatic && g->frames > 0) {
++		enum motion_tier before = server->motion.gov.tier;
++		if (motion_governor_report(&server->motion.gov, g->worst_us,
++				motion_budget_us(server->motion.gpu))) {
++			wlr_log(WLR_INFO, "motion: 3 transitions over budget (%lld us): tier %s -> %s",
++				(long long)g->worst_us, motion_tier_name(before),
++				motion_tier_name(server->motion.gov.tier));
++			write_saved_tier(server->motion.state_file, server->motion.gov.tier);
++		}
++	}
++	ghost_free(g);
++}
++
++static void
++schedule(struct wlr_output *output)
++{
++	if (output) {
++		wlr_output_schedule_frame(output);
++	}
++}
++
++/*
++ * Start (or take over) a transition for `view`. `buffer` is the picture, or NULL to keep the one
++ * already standing; takes the caller's reference. `to` is the pose to end at; `from` the pose to
++ * start at, or NULL to start from where the picture is now (an interrupted transition).
++ */
++static void
++ghost_begin(struct view *view, enum motion_kind kind, enum motion_tier tier,
++		struct wlr_buffer *buffer, struct motion_pose from, struct motion_pose to)
++{
++	struct server *server = view->server;
++	if (!view->output || !view->output->wlr_output) {
++		/* nowhere to draw it: cut */
++		if (buffer) {
++			wlr_buffer_drop(buffer);
++		}
++		return;
++	}
++	struct motion_ghost *g = view->motion.ghost;
++	if (g) {
++		/* Interrupted: from the current pose, same picture */
++		from = g->pose;
++		if (buffer) {
++			wlr_buffer_drop(buffer);
++		}
++	} else {
++		if (!buffer) {
++			return;
++		}
++		g = znew(*g);
++		g->server = server;
++		g->view = view;
++		struct wlr_scene_tree *parent = server->xdg_popup_tree;
++		g->scene_buffer = wlr_scene_buffer_create(parent, buffer);
++		wlr_buffer_drop(buffer);
++		if (!g->scene_buffer) {
++			free(g);
++			return;
++		}
++		g->scene_buffer->point_accepts_input = never_accepts_input;
++		wlr_scene_buffer_set_filter_mode(g->scene_buffer, WLR_SCALE_FILTER_BILINEAR);
++		wl_list_insert(&server->motion.ghosts, &g->link);
++		view->motion.ghost = g;
++	}
++	g->output = view->output ? view->output->wlr_output : NULL;
++	g->tier = tier;
++	g->frames = 0;
++	g->worst_us = 0;
++	motion_anim_start(&g->anim, kind, from, to, now_ms());
++	wlr_scene_node_raise_to_top(&g->scene_buffer->node);
++	ghost_place(g, &from);
++	/* Open, restore and box changes: the real window waits behind the picture */
++	if (kind == MOTION_OPEN || kind == MOTION_RESTORE || kind == MOTION_BOX) {
++		set_real_visible(g, false);
++	}
++	schedule(g->output);
++	server->motion.frames_scheduled++;
++}
++
++/* The end pose of a transition that ends on the real window (open, restore, box). */
++static struct motion_pose
++final_pose(struct view *view)
++{
++	return (struct motion_pose){ to_box(view_full_box(view)), 1.0 };
++}
++
++/* ---- hooks from the view code -------------------------------------------------------- */
++
++void
++motion_set_icon(struct view *view, struct wlr_box box)
++{
++	view->motion.icon = box;
++	view->motion.has_icon = !wlr_box_empty(&box);
++	const char *app_id = view->impl->get_string_prop(view, "app_id");
++	struct motion_server *m = &view->server->motion;
++	if (!app_id || !app_id[0] || wlr_box_empty(&box)) {
++		return;
++	}
++	for (int i = 0; i < m->n_icons; i++) {
++		if (!strcmp(m->icons[i].app_id, app_id)) {
++			m->icons[i].box = box;
++			return;
++		}
++	}
++	if (m->n_icons < MOTION_MAX_APP_ICONS) {
++		m->icons[m->n_icons].app_id = xstrdup(app_id);
++		m->icons[m->n_icons].box = box;
++		m->n_icons++;
++	}
++}
++
++/* The view has appeared (first map, or restored from minimized): the picture is taken at the
++ * next output frame, once the client's first buffer is in the scene. */
++void
++motion_view_mapped(struct view *view)
++{
++	if (motion_tier_now(view->server) == MOTION_OFF) {
++		return;
++	}
++	view->motion.enter_pending = true;
++	view->motion.enter_kind = view->motion.restoring ? MOTION_RESTORE : MOTION_OPEN;
++	if (view->output) {
++		wlr_output_schedule_frame(view->output->wlr_output);
++		view->server->motion.frames_scheduled++;
++	}
++}
++
++/* Called before the view's scene node is disabled. */
++void
++motion_view_will_unmap(struct view *view, bool client_request)
++{
++	view->motion.enter_pending = false;
++	enum motion_tier tier = motion_tier_now(view->server);
++	if (tier == MOTION_OFF || !view->mapped) {
++		return;
++	}
++	/* An unmap the client did not ask for is a minimize; anything else that is not is a cut */
++	if (!client_request && !view->minimized) {
++		return;
++	}
++	enum motion_kind kind = client_request ? MOTION_CLOSE : MOTION_MINIMIZE;
++	struct wlr_box box;
++	struct wlr_buffer *picture = NULL;
++	struct motion_pose from;
++	if (view->motion.ghost) {
++		/* An open or box change in flight: reverse from where it is */
++		from = view->motion.ghost->pose;
++		box = (struct wlr_box){ from.box.x, from.box.y, from.box.w, from.box.h };
++	} else {
++		picture = snapshot(view, &box);
++		if (!picture) {
++			return;
++		}
++		from = (struct motion_pose){ to_box(box), 1.0 };
++	}
++	struct motion_pose to = away_pose(view, box, tier);
++	/*
++	 * The real window is about to be disabled and the picture outlives it. If an open or a
++	 * box change had hidden its buffers, show them again first: it comes back as it was.
++	 */
++	if (view->motion.ghost) {
++		set_real_visible(view->motion.ghost, true);
++	}
++	ghost_begin(view, kind, tier, picture, from, to);
++}
++
++/* A box change (maximize, restore size, snap) is about to be asked: keep how it looks now. */
++void
++motion_view_box_begin(struct view *view)
++{
++	struct motion_view *m = &view->motion;
++	if (m->box_snap) {
++		wlr_buffer_drop(m->box_snap);
++		m->box_snap = NULL;
++	}
++	if (motion_tier_now(view->server) < MOTION_PLAIN || !view->mapped || view->minimized
++			|| view->motion.ghost || view->server->grabbed_view == view) {
++		return;
++	}
++	m->box_snap = snapshot(view, &m->box_snap_geo);
++	m->box_snap_ms = now_ms();
++}
++
++/* The view's geometry was applied. */
++void
++motion_view_moved(struct view *view)
++{
++	struct motion_view *m = &view->motion;
++	struct motion_ghost *g = m->ghost;
++	if (g && g->anim.kind != MOTION_CLOSE && g->anim.kind != MOTION_MINIMIZE) {
++		/* retarget: the end is the window's final box, wherever it is now */
++		g->anim.to.box = to_box(view_full_box(view));
++		return;
++	}
++	if (!m->box_snap) {
++		return;
++	}
++	struct wlr_buffer *picture = m->box_snap;
++	m->box_snap = NULL;
++	struct wlr_box old = m->box_snap_geo;
++	struct wlr_box now = view_full_box(view);
++	enum motion_tier tier = motion_tier_now(view->server);
++	if (now_ms() - m->box_snap_ms > 500 || wlr_box_equal(&old, &now) || tier < MOTION_PLAIN
++			|| !view->mapped || view->minimized) {
++		wlr_buffer_drop(picture);
++		return;
++	}
++	struct motion_pose from = { to_box(old), 1.0 };
++	struct motion_pose to = { to_box(now), 1.0 };
++	if (tier < MOTION_FULL) {
++		/* plain: the picture keeps its size and only moves */
++		to.box.w = from.box.w;
++		to.box.h = from.box.h;
++	}
++	ghost_begin(view, MOTION_BOX, tier, picture, from, to);
++}
++
++void
++motion_view_destroy(struct view *view)
++{
++	if (view->motion.box_snap) {
++		wlr_buffer_drop(view->motion.box_snap);
++		view->motion.box_snap = NULL;
++	}
++	struct motion_ghost *g = view->motion.ghost;
++	if (g) {
++		/* A close in flight outlives its view; an open that never finished has nothing to land on */
++		g->view = NULL;
++		view->motion.ghost = NULL;
++		if (g->anim.kind != MOTION_CLOSE && g->anim.kind != MOTION_MINIMIZE) {
++			ghost_free(g);
++		}
++	}
++}
++
++/* ---- the frame ----------------------------------------------------------------------- */
++
++static void
++start_pending_enter(struct view *view)
++{
++	struct motion_view *m = &view->motion;
++	if (!m->enter_pending || !view->mapped || wlr_box_empty(&view->current)) {
++		return;
++	}
++	m->enter_pending = false;
++	enum motion_tier tier = motion_tier_now(view->server);
++	if (tier == MOTION_OFF) {
++		return;
++	}
++	struct wlr_box box;
++	struct wlr_buffer *picture = view->motion.ghost ? NULL : snapshot(view, &box);
++	if (!picture && !view->motion.ghost) {
++		return;
++	}
++	struct motion_pose to = final_pose(view);
++	struct motion_pose from = away_pose(view, view_full_box(view), tier);
++	ghost_begin(view, m->enter_kind, tier, picture, from, to);
++}
++
++int64_t
++motion_frame_begin(struct output *output)
++{
++	struct server *server = output->server;
++	int64_t begin = now_us();
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (view->motion.enter_pending && view->output == output) {
++			start_pending_enter(view);
++		}
++	}
++	int64_t t = now_ms();
++	struct motion_ghost *g, *tmp;
++	wl_list_for_each_safe(g, tmp, &server->motion.ghosts, link) {
++		if (g->output != output->wlr_output) {
++			continue;
++		}
++		bool done;
++		/* An open, restore or box change ends on the real window, wherever it has got to */
++		if (g->view && g->anim.kind != MOTION_CLOSE && g->anim.kind != MOTION_MINIMIZE) {
++			g->anim.to.box = to_box(view_full_box(g->view));
++		}
++		struct motion_pose pose = motion_anim_sample(&g->anim, t, &done);
++		g->ticked = true;
++		if (done) {
++			ghost_finish(g);
++			continue;
++		}
++		ghost_place(g, &pose);
++		/* A picture ghost_place just moved is timed with the rest of this frame */
++	}
++	return begin;
++}
++
++void
++motion_frame_end(struct output *output, int64_t begin_us)
++{
++	struct server *server = output->server;
++	int64_t took = now_us() - begin_us;
++	bool more = false;
++	struct motion_ghost *g;
++	wl_list_for_each(g, &server->motion.ghosts, link) {
++		if (g->output != output->wlr_output) {
++			continue;
++		}
++		if (g->ticked) {
++			g->ticked = false;
++			g->frames++;
++			if (took > g->worst_us) {
++				g->worst_us = took;
++			}
++			server->motion.frames_with_motion++;
++		}
++		more = true;
++	}
++	/* Only while something moves: the next frame, and nothing at rest */
++	if (more) {
++		server->motion.frames_scheduled++;
++		wlr_output_schedule_frame(output->wlr_output);
++	}
++}
++
++void
++motion_finish(struct server *server)
++{
++	struct motion_ghost *g, *tmp;
++	wl_list_for_each_safe(g, tmp, &server->motion.ghosts, link) {
++		ghost_free(g);
++	}
++	for (int i = 0; i < server->motion.n_icons; i++) {
++		free(server->motion.icons[i].app_id);
++	}
++	free(server->motion.state_file);
++}
+diff --git a/src/output.c b/src/output.c
+index cafc193..984a165 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -23,6 +23,7 @@
+ #include "common/mem.h"
+ #include "common/scene-helpers.h"
+ #include "labwc.h"
++#include "motion.h"
+ #include "layers.h"
+ #include "node.h"
+ #include "output-state.h"
+@@ -116,6 +117,8 @@ output_frame_notify(struct wl_listener *listener, void *data)
+ 	if (!output_is_usable(output)) {
+ 		return;
+ 	}
++	/* Yantrik OS: moves the pictures of running transitions (motion.c) */
++	int64_t motion_begin_us = motion_frame_begin(output);
+ 
+ 	/*
+ 	 * skip painting the session when it exists but is not active.
+@@ -153,6 +156,8 @@ output_frame_notify(struct wl_listener *listener, void *data)
+ 		lab_wlr_scene_output_commit(scene_output, pending);
+ 	}
+ 
++	motion_frame_end(output, motion_begin_us);
++
+ 	struct timespec now = { 0 };
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+ 	wlr_scene_output_send_frame_done(output->scene_output, &now);
+diff --git a/src/server.c b/src/server.c
+index 7e11733..a1a7ce1 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -39,6 +39,7 @@
+ #include "idle.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "motion.h"
+ #include "layers.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
+@@ -550,6 +551,8 @@ server_init(struct server *server)
+ 		exit(EXIT_FAILURE);
+ 	}
+ 
++	motion_init(server);
++
+ 	wl_list_init(&server->views);
+ 	wl_list_init(&server->unmanaged_surfaces);
+ 
+@@ -758,6 +761,7 @@ server_finish(struct server *server)
+ {
+ 	switcher_renderer_finish(server);
+ 	window_locator_finish(server);
++	motion_finish(server);
+ #if HAVE_XWAYLAND
+ 	xwayland_server_finish(server);
+ #endif
+diff --git a/src/view-impl-common.c b/src/view-impl-common.c
+index 0731122..3ce33d0 100644
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -5,6 +5,7 @@
+ #include "common/list.h"
+ #include "foreign-toplevel.h"
+ #include "labwc.h"
++#include "motion.h"
+ #include "view.h"
+ #include "view-impl-common.h"
+ #include "window-rules.h"
+@@ -28,6 +29,7 @@ view_impl_move_to_back(struct view *view)
+ void
+ view_impl_map(struct view *view)
+ {
++	motion_view_mapped(view);
+ 	desktop_focus_view(view, /*raise*/ true);
+ 	view_update_title(view);
+ 	view_update_app_id(view);
+diff --git a/src/view.c b/src/view.c
+index af02d2f..21cb905 100644
+--- a/src/view.c
++++ b/src/view.c
+@@ -13,6 +13,7 @@
+ #include "foreign-toplevel.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "motion.h"
+ #include "menu/menu.h"
+ #include "osd.h"
+ #include "output-state.h"
+@@ -592,6 +593,7 @@ view_moved(struct view *view)
+ 	assert(view);
+ 	wlr_scene_node_set_position(&view->scene_tree->node,
+ 		view->current.x, view->current.y);
++	motion_view_moved(view);
+ 	/*
+ 	 * Only floating views change output when moved. Non-floating
+ 	 * views (maximized/tiled/fullscreen) are tied to a particular
+@@ -775,11 +777,14 @@ _minimize(struct view *view, bool minimized)
+ 	view->minimized = minimized;
+ 	wl_signal_emit_mutable(&view->events.minimized, NULL);
+ 
++	/* Yantrik OS: tells the motion code this map/unmap is a restore/minimize (motion.c) */
++	view->motion.restoring = true;
+ 	if (minimized) {
+ 		view->impl->unmap(view, /* client_request */ false);
+ 	} else {
+ 		view->impl->map(view);
+ 	}
++	view->motion.restoring = false;
+ }
+ 
+ static void
+@@ -1460,6 +1465,7 @@ view_maximize(struct view *view, enum view_axis axis,
+ 		view_set_fallback_natural_geometry(view);
+ 	}
+ 
++	motion_view_box_begin(view);
+ 	set_maximized(view, axis);
+ 	if (view_is_floating(view)) {
+ 		view_apply_natural_geometry(view);
+@@ -2506,6 +2512,7 @@ view_destroy(struct view *view)
+ 	struct server *server = view->server;
+ 
+ 	snap_constraints_invalidate(view);
++	motion_view_destroy(view);
+ 
+ 	if (view->mappable.connected) {
+ 		mappable_disconnect(&view->mappable);
+diff --git a/src/xdg.c b/src/xdg.c
+index cd2200f..1ff8e14 100644
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -8,6 +8,7 @@
+ #include "decorations.h"
+ #include "foreign-toplevel.h"
+ #include "labwc.h"
++#include "motion.h"
+ #include "menu/menu.h"
+ #include "node.h"
+ #include "snap-constraints.h"
+@@ -757,6 +758,7 @@ static void
+ xdg_toplevel_view_unmap(struct view *view, bool client_request)
+ {
+ 	if (view->mapped) {
++		motion_view_will_unmap(view, client_request);
+ 		view->mapped = false;
+ 		wlr_scene_node_set_enabled(&view->scene_tree->node, false);
+ 		view_impl_unmap(view);
+diff --git a/src/xwayland.c b/src/xwayland.c
+index 1eb9c1a..c92d964 100644
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -10,6 +10,7 @@
+ #include "config/session.h"
+ #include "foreign-toplevel.h"
+ #include "labwc.h"
++#include "motion.h"
+ #include "node.h"
+ #include "ssd.h"
+ #include "view.h"
+@@ -783,6 +784,7 @@ xwayland_view_unmap(struct view *view, bool client_request)
+ 	if (!view->mapped) {
+ 		goto out;
+ 	}
++	motion_view_will_unmap(view, client_request);
+ 	view->mapped = false;
+ 	wl_list_remove(&view->commit.link);
+ 	wlr_scene_node_set_enabled(&view->scene_tree->node, false);
+diff --git a/t/meson.build b/t/meson.build
+index eb997fe..6bf40f5 100644
+--- a/t/meson.build
++++ b/t/meson.build
+@@ -14,6 +14,18 @@ tests = [
+   'str',
+ ]
+ 
++# Yantrik OS: the motion curve, tiers and governor (src/motion-core.c has no wlroots in it)
++test(
++  'test_motion',
++  executable(
++    'test_motion',
++    sources: ['motion.c', '../src/motion-core.c'],
++    include_directories: [labwc_inc],
++    dependencies: [dep_cmocka, cc.find_library('m')],
++  ),
++  is_parallel: false,
++)
++
+ foreach t : tests
+   test(
+     'test_@0@'.format(t),
+diff --git a/t/motion.c b/t/motion.c
+new file mode 100644
+index 0000000..49bf79d
+--- /dev/null
++++ b/t/motion.c
+@@ -0,0 +1,172 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <math.h>
++#include <setjmp.h>
++#include <stdarg.h>
++#include <stddef.h>
++#include <cmocka.h>
++#include "motion-core.h"
++
++static void
++test_curve_endpoints_and_range(void **state)
++{
++	assert_true(motion_ease(-1.0) == 0.0);
++	assert_true(motion_ease(0.0) == 0.0);
++	assert_true(motion_ease(1.0) == 1.0);
++	assert_true(motion_ease(2.0) == 1.0);
++	double prev = 0.0;
++	for (int i = 1; i <= 100; i++) {
++		double e = motion_ease(i / 100.0);
++		assert_true(e >= prev);          /* never goes back */
++		assert_true(e >= 0.0 && e <= 1.0);
++		prev = e;
++	}
++}
++
++static void
++test_curve_is_ease_out(void **state)
++{
++	/* cubic-bezier(0.2, 0, 0, 1) is far ahead at the start and slow at the end */
++	assert_true(motion_ease(0.25) > 0.5);
++	assert_true(motion_ease(0.5) > 0.85);
++	assert_true(motion_ease(0.9) > 0.99);
++}
++
++static void
++test_durations(void **state)
++{
++	assert_int_equal(motion_duration_ms(MOTION_OPEN), 200);
++	assert_int_equal(motion_duration_ms(MOTION_CLOSE), 200);
++	assert_int_equal(motion_duration_ms(MOTION_MINIMIZE), 260);
++	assert_int_equal(motion_duration_ms(MOTION_RESTORE), 260);
++	assert_int_equal(motion_duration_ms(MOTION_BOX), 180);
++}
++
++static void
++test_tier_parse(void **state)
++{
++	enum motion_tier t = MOTION_FULL;
++	bool automatic = false;
++	assert_true(motion_tier_parse("auto", &t, &automatic));
++	assert_true(automatic);
++	assert_true(motion_tier_parse("PLAIN", &t, &automatic));
++	assert_false(automatic);
++	assert_int_equal(t, MOTION_PLAIN);
++	assert_true(motion_tier_parse("fade", &t, &automatic));
++	assert_int_equal(t, MOTION_FADE);
++	assert_true(motion_tier_parse("off", &t, &automatic));
++	assert_int_equal(t, MOTION_OFF);
++	assert_true(motion_tier_parse("full", &t, &automatic));
++	assert_int_equal(t, MOTION_FULL);
++	/* a bad word changes nothing */
++	assert_false(motion_tier_parse("turbo", &t, &automatic));
++	assert_false(motion_tier_parse(NULL, &t, &automatic));
++	assert_int_equal(t, MOTION_FULL);
++	assert_false(automatic);
++}
++
++static void
++test_tier_capabilities_and_reduce_motion(void **state)
++{
++	assert_true(motion_tier_scales(MOTION_FULL));
++	assert_false(motion_tier_scales(MOTION_PLAIN));
++	assert_true(motion_tier_moves(MOTION_PLAIN));
++	assert_false(motion_tier_moves(MOTION_FADE));
++	assert_true(motion_tier_fades(MOTION_FADE));
++	assert_false(motion_tier_fades(MOTION_OFF));
++	assert_int_equal(motion_tier_effective(MOTION_FULL, true), MOTION_FADE);
++	assert_int_equal(motion_tier_effective(MOTION_PLAIN, true), MOTION_FADE);
++	assert_int_equal(motion_tier_effective(MOTION_OFF, true), MOTION_OFF);
++	assert_int_equal(motion_tier_effective(MOTION_FULL, false), MOTION_FULL);
++}
++
++static void
++test_box_interpolation(void **state)
++{
++	struct motion_pose a = { { 0, 0, 100, 100 }, 0.0 };
++	struct motion_pose b = { { 100, 50, 300, 200 }, 1.0 };
++	struct motion_pose p = motion_pose_at(&a, &b, 0.0);
++	assert_true(p.box.x == 0 && p.box.w == 100 && p.opacity == 0.0);
++	p = motion_pose_at(&a, &b, 1.0);
++	assert_true(p.box.x == 100 && p.box.y == 50 && p.box.w == 300 && p.box.h == 200);
++	assert_true(p.opacity == 1.0);
++	p = motion_pose_at(&a, &b, 0.5);
++	assert_true(p.box.x > 50 && p.box.x < 100);   /* eased, ahead of linear */
++	struct motion_box s = motion_box_scaled((struct motion_box){ 10, 20, 100, 200 }, 0.92);
++	assert_true(fabs(s.w - 92.0) < 1e-9 && fabs(s.h - 184.0) < 1e-9);
++	assert_true(fabs((s.x + s.w / 2) - 60.0) < 1e-9);   /* about its own centre */
++	assert_true(fabs((s.y + s.h / 2) - 120.0) < 1e-9);
++}
++
++static void
++test_interrupt_starts_from_current(void **state)
++{
++	struct motion_pose from = { { 0, 0, 100, 100 }, 0.0 }, to = { { 200, 0, 100, 100 }, 1.0 };
++	struct motion_anim a;
++	motion_anim_start(&a, MOTION_OPEN, from, to, 1000);
++	bool done;
++	struct motion_pose mid = motion_anim_sample(&a, 1100, &done);
++	assert_false(done);
++	/* a close takes over from where the open had got to, not from its end */
++	struct motion_anim b;
++	motion_anim_start(&b, MOTION_CLOSE, mid, from, 1100);
++	struct motion_pose first = motion_anim_sample(&b, 1100, &done);
++	assert_true(first.box.x == mid.box.x && first.opacity == mid.opacity);
++	assert_false(done);
++	motion_anim_sample(&b, 1100 + 200, &done);
++	assert_true(done);
++	struct motion_pose end = motion_anim_sample(&b, 5000, &done);
++	assert_true(end.box.x == 0 && end.opacity == 0.0);
++}
++
++static void
++test_governor_steps_down_after_three_over_budget(void **state)
++{
++	struct motion_governor g = { MOTION_FULL, 0 };
++	int64_t budget = motion_budget_us(false);
++	assert_int_equal(budget, 16000);
++	assert_int_equal(motion_budget_us(true), 8000);
++	assert_false(motion_governor_report(&g, budget + 1, budget));
++	assert_false(motion_governor_report(&g, budget + 1, budget));
++	assert_true(motion_governor_report(&g, budget + 1, budget));
++	assert_int_equal(g.tier, MOTION_PLAIN);
++	/* a good transition resets the run */
++	assert_false(motion_governor_report(&g, budget + 1, budget));
++	assert_false(motion_governor_report(&g, budget, budget));
++	assert_false(motion_governor_report(&g, budget + 1, budget));
++	assert_false(motion_governor_report(&g, budget + 1, budget));
++	assert_int_equal(g.tier, MOTION_PLAIN);
++	/* all the way down, then it stays */
++	for (int i = 0; i < 3; i++) motion_governor_report(&g, budget * 2, budget);
++	assert_int_equal(g.tier, MOTION_FADE);
++	for (int i = 0; i < 3; i++) motion_governor_report(&g, budget * 2, budget);
++	assert_int_equal(g.tier, MOTION_OFF);
++	for (int i = 0; i < 9; i++) assert_false(motion_governor_report(&g, budget * 2, budget));
++	assert_int_equal(g.tier, MOTION_OFF);
++}
++
++static void
++test_governor_never_steps_up(void **state)
++{
++	struct motion_governor g = { MOTION_FADE, 0 };
++	for (int i = 0; i < 100; i++) {
++		assert_false(motion_governor_report(&g, 1, 16000));
++	}
++	assert_int_equal(g.tier, MOTION_FADE);
++}
++
++int
++main(void)
++{
++	const struct CMUnitTest tests[] = {
++		cmocka_unit_test(test_curve_endpoints_and_range),
++		cmocka_unit_test(test_curve_is_ease_out),
++		cmocka_unit_test(test_durations),
++		cmocka_unit_test(test_tier_parse),
++		cmocka_unit_test(test_tier_capabilities_and_reduce_motion),
++		cmocka_unit_test(test_box_interpolation),
++		cmocka_unit_test(test_interrupt_starts_from_current),
++		cmocka_unit_test(test_governor_steps_down_after_three_over_budget),
++		cmocka_unit_test(test_governor_never_steps_up),
++	};
++	return cmocka_run_group_tests(tests, NULL, NULL);
++}

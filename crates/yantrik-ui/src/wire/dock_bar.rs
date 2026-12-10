@@ -144,6 +144,21 @@ pub fn publish(ui: &App, installed: &[DesktopEntry]) {
     super::launcher::refresh_running(ui);
 }
 
+/// Tell the compositor where each app's button is, so its windows open from and close into it
+/// (#1597, `dock_rects`). Read back from the models the screen is drawn from, like `describe`.
+pub fn publish_rects(ui: &App) {
+    let scale = ui.window().scale_factor();
+    let size = ui.window().size().to_logical(scale);
+    let dock = crate::dock_rects::Dock {
+        apps: ui.get_dock_buttons().iter().map(|b| b.app_id.to_string()).collect(),
+        first: ui.get_dock_first().max(0) as usize,
+        minimized_screen: ui.get_minimized_screen() != 0,
+        width: size.width as i32,
+        height: size.height as i32,
+    };
+    crate::toplevel_watch::set_dock_rects(crate::dock_rects::rects(&crate::dock_rects::THEME, &dock));
+}
+
 /// What `describe shell` says about the dock: its buttons in order, and the page being shown.
 ///
 /// Read back from the models the screen is drawn from, not from a second computation, so it is the

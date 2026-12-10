@@ -611,7 +611,7 @@ export component App inherits Window {
     //
     // One slot, not a list: only one shell screen is ever on screen at a time, so a second
     // minimise can only be of the screen that replaced the first.
-    property <int> minimized-screen: 0;
+    in-out property <int> minimized-screen: 0;
     property <string> minimized-title: "";
     property <string> minimized-app-id: "";
 

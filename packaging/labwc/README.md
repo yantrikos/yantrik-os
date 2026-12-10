@@ -1,9 +1,10 @@
 # Yantrik's labwc
 
-Debian's labwc 0.8.3-1 with two patches:
+Debian's labwc 0.8.3-1 with three patches:
 
 - **window switcher renderer**, so Alt+Tab can be drawn by `yantrik-switcher` while labwc keeps the keys (design: `design/alt-tab-deep-2026-10-18.md`, #867; compositor work: #849);
-- **window locator**, so the Y can tell which window the person pointed at and see it (design: `design/y-anywhere-2026-11-22.md`).
+- **window locator**, so the Y can tell which window the person pointed at and see it (design: `design/y-anywhere-2026-11-22.md`);
+- **window motion**, so windows open from and close into their dock icon, minimise, restore and change box in the compositor (design: `design/motion-and-light-2026-12-10.md`, #1597).
 
 | File | What it is |
 |---|---|
@@ -15,6 +16,19 @@ Debian's labwc 0.8.3-1 with two patches:
 | `build-deb.sh` | Builds `labwc_0.8.3-1yantrik10_amd64.deb` (`REVISION` in the script, now 10; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
+
+## What the motion patch does (#1597, M1)
+
+`debian-patches/yantrik-motion.patch`, on top of the other two (`src/motion.c`, `src/motion-core.c`, `include/motion*.h`, tests in `t/motion.c`).
+
+- **How.** A transition never repaints a client. labwc takes one picture of the window (its scene subtree with borders and titlebar, rendered at its own size into a buffer labwc owns) and moves that picture as a `wlr_scene_buffer` above the windows: place, size and opacity set on each output frame (`output_frame_notify` calls `motion_frame_begin/end`). The real window is in its final state from the first frame and takes the input; the picture has `point_accepts_input` returning false. While the picture stands in for it the real window's buffers are made see-through and its decorations hidden, then restored at the end. A close works after the client's surface is gone, because the picture is labwc's own copy.
+- **What moves.** Open (view_impl_map: first map; the picture is taken at the next output frame, once the first buffer is in), close (before the scene node is disabled in `xdg_toplevel_view_unmap`/`xwayland_view_unmap`), minimise and restore (`_minimize` sets `view->motion.restoring`), maximise, restore size and snap (`view_maximize` keeps the old look; the next `view_moved` starts the picture from the old box to the new). 200 ms open/close, 260 ms minimise/restore, 180 ms box change, `cubic-bezier(0.2, 0, 0, 1)`, all in `include/motion-core.h`. A new transition on a window takes over from the picture's current box and opacity.
+- **Icon rectangles.** `zwlr_foreign_toplevel_handle_v1.set_rectangle` (ignored before) is stored per view and per app id (the last 64 apps: a window opening for the first time in an app that has another window or an earlier one gets the button's place). The surface the request names is the dock's client's, on a connection that is not the shell window's, so a surface that is not one of our windows is read as relative to the origin of the output the window is on (where the fullscreen shell window sits). No rectangle known: the window grows from 92 % of its own size at its own centre.
+- **Tiers.** `full` scale, move, fade; `plain` move and fade, the picture keeps its size; `fade` opacity only; `off` cuts. `<yantrikMotion tier="auto|full|plain|fade|off" reduced="yes|no" />` in rc.xml. Auto starts `full` with a GPU renderer and `plain` with pixman. labwc times each frame while a picture moves (the output frame event's work, scene update to commit); when 3 transitions in a row have a worst frame over budget (8 ms GPU, 16 ms pixman) the tier steps down one and is written to `$XDG_STATE_HOME/yantrik/motion-tier` (read at start; it only lowers the start). A tier named in rc.xml is fixed and the governor does not run.
+- **Reduce motion** is `fade`. It reaches labwc by `reduced="yes"` in rc.xml, or, because rc.xml is root's, by the shell writing `yes` to `$XDG_STATE_HOME/yantrik/motion-reduced` and running `labwc --reconfigure` (the way theme changes reach it, wire/theme.rs). The file is looked at when a transition starts, at most once a second. The shell has no reduce-motion setting that writes it yet (nothing sets `MotionPrefs.reduced` today; K1), so the writer is not built.
+- **Log.** One debug line per transition: `motion: kind=open tier=full frames=12 worst_us=3400`. Counters `frames_with_motion` and `frames_scheduled` in `server->motion`.
+- **Zero at rest.** No timer. A frame is requested (`wlr_output_schedule_frame`) when a transition starts and, after each frame, only while a picture is still moving on that output.
+- **Known limits.** Pictures are at layout pixels, not the output's scale (soft on a scaled output while moving). New subsurface buffers that appear while a window is hidden behind its picture are visible at once. Decorations are hidden for the length of a transition, so a titlebar click in the first 200 ms of an open goes to nothing. Popups are not in the picture. A window on an output with no `wlr_output` is cut.
 
 ## Shared by both patches
 
