@@ -1050,3 +1050,39 @@ mod consent_buttons_are_pointer_only {
         assert!(src[at..at + 60].contains("variant: 3"));
     }
 }
+
+/// Two size rules the motion work (#1618) broke or found, both seen in the renderer on 10 Dec.
+/// They read the source, so they run where the Slint crate is too heavy to build.
+#[cfg(test)]
+mod kit_sizes_hold {
+    use std::path::{Path, PathBuf};
+
+    fn read(rel: &str) -> String {
+        let root: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// A button takes its width from its layout. Giving that layout a `y` (the press nudge was put
+    /// there first) cut the tie: in any row aligned to one side every button fell to its 64px
+    /// minimum and "Confirm" lost its last letter. The nudge belongs on the layout's children.
+    #[test]
+    fn the_buttons_layout_has_no_position_of_its_own() {
+        let src = read("crates/yantrik-ui-kit/slint/y_button.slint");
+        let at = src.find("    HorizontalLayout {\n        alignment: center;").expect("the button's layout");
+        let end = at + src[at..].find("if root.loading").expect("the layout's first child");
+        for line in src[at..end].lines() {
+            let l = line.trim_start();
+            assert!(!l.starts_with("y:") && !l.starts_with("x:"), "the button's layout is positioned: `{l}`");
+        }
+        assert!(src[end..].matches("+ root.nudge;").count() == 3 && src[end..].matches("y: root.nudge;").count() == 2,
+            "each of the layout's five children carries the press nudge");
+    }
+
+    /// A dialog is as tall as what it holds. With no height its card filled the window.
+    #[test]
+    fn the_dialogs_card_hugs_its_content() {
+        let src = read("crates/yantrik-ui-kit/slint/y_dialog.slint");
+        assert!(src.contains("height: max(160px, card.preferred-height);"));
+        assert!(src.contains("card := VerticalLayout {"));
+    }
+}

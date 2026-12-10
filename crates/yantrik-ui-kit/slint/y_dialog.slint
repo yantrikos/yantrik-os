@@ -50,7 +50,9 @@ export component YDialog inherits Rectangle {
         y: (parent.height - self.height) / 2 + (root.open && Motion.large ? (1 - root.t) * 12px : 0px);
         opacity: root.t;
         width: 420px;
-        min-height: 160px;
+        // As tall as what it holds. With no height the card filled its parent, so every dialog was
+        // as tall as the window with its buttons at the very bottom (seen in the viewer, 10 Dec).
+        height: max(160px, card.preferred-height);
         border-radius: Theme.r-lg;
         background: Theme.bg-card;
         border-width: 1px;
@@ -58,7 +60,7 @@ export component YDialog inherits Rectangle {
         drop-shadow-blur: 30px;
         drop-shadow-color: Theme.overlay-shadow;
 
-        VerticalLayout {
+        card := VerticalLayout {
             padding: Theme.sp-6;
             spacing: Theme.sp-4;
 
