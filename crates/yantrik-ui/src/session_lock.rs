@@ -362,9 +362,6 @@ pub fn engage(
     secret: crate::lock::Secret,
     on_unlock: impl Fn(&App, &str, crate::lock::Secret) + Send + Clone + 'static,
 ) {
-    // Nothing is read while locked, and nothing that was read is kept across a lock: the text
-    // reader goes, and what it remembers of the screen with it.
-    crate::capture::reader::forget();
     start_client(ui, greeting, look, secret, on_unlock);
 }
 
@@ -376,6 +373,10 @@ fn start_client(
     secret: crate::lock::Secret,
     on_unlock: impl Fn(&App, &str, crate::lock::Secret) + Send + Clone + 'static,
 ) {
+    // Nothing is read while locked, and nothing that was read is kept across a lock: the text
+    // reader goes, and what it remembers of the screen with it. Here, not in `engage`, so a lock
+    // the sleep watcher starts without the UI thread ends the reader too (#1606).
+    crate::capture::reader::forget();
     WANTED.store(true, Ordering::SeqCst);
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
@@ -613,7 +614,8 @@ mod tests {
         let run = &SRC[SRC.find("fn run_once(").unwrap()..SRC.find("#[cfg(test)]").unwrap()];
         let set = run.find("COMPOSITOR_LOCKED.store(true").expect("set on `locked`");
         let clear = run.find("COMPOSITOR_LOCKED.store(false").expect("cleared when the client ends");
-        let exit = run.find("child.wait()").expect("the exit is read after");
+        // The last wait: an earlier one belongs to a client that never reached `locked`.
+        let exit = run.rfind("child.wait()").expect("the exit is read after");
         assert!(set < clear && clear < exit);
     }
 
