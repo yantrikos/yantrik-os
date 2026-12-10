@@ -1,0 +1,22 @@
+# A second sleep guard outside the shell (#1609). Installed root's by the image and by the
+# updater, with /usr/lib/yantrik/yantrik-sleep-guard it runs. See that script.
+#
+# systemd-suspend, -hibernate, -hybrid-sleep and -suspend-then-hibernate are each
+# `Requires=sleep.target After=sleep.target`, so ordering this Before=sleep.target holds every
+# one of them until it has finished. It is started by being wanted by sleep.target.
+[Unit]
+Description=Lock the graphical session before the machine sleeps
+Documentation=https://github.com/yantrikos/yantrik-os/issues/1609
+DefaultDependencies=no
+Before=sleep.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/yantrik/yantrik-sleep-guard
+# Short: a guard that cannot finish must not hold up a lid close. The client's own start is
+# bounded at 4 s inside the script.
+TimeoutStartSec=8
+
+[Install]
+WantedBy=sleep.target

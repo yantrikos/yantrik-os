@@ -20,6 +20,9 @@
 //!   → `secret <text>`    the person pressed Enter
 //!   ← `ok` | `no`        the shell's answer; on `ok` this unlocks and exits 0
 //!
+//! `--standalone` (#1609) is the same client with no shell: it checks the secret itself and tells
+//! `yantrik-sleep-guard` when it has finished starting (see `standalone.rs`).
+//!
 //! Exit 3: this compositor has no session lock, so the shell keeps its own screen (and says so).
 //! If the shell goes away (stdin closes) this never unlocks on its own: the session stays locked
 //! until a shell asks a new lock client to take over.
@@ -62,12 +65,29 @@ use wayland_client::{
 
 slint::include_modules!();
 
+mod standalone;
 mod wallpaper;
 
 /// The compositor has no session lock.
 const EXIT_UNSUPPORTED: i32 = 3;
 /// Anything else that stopped it before it could lock.
 const EXIT_FAILED: i32 = 4;
+/// Set by `--standalone`: the guard waits for `READY=1`, which every way out sends.
+static STANDALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn standalone() -> bool {
+    STANDALONE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Leave. A standalone client says it is ready first, so a sleep never waits for a client that
+/// could not lock.
+fn quit(code: i32) -> ! {
+    if standalone() {
+        standalone::ready();
+    }
+    std::process::exit(code)
+}
+
 /// Longer than any password a person types; stop taking keys rather than grow without bound.
 const MOST_CHARS: usize = 256;
 
@@ -223,6 +243,8 @@ struct App {
     error: String,
     locked: bool,
     exit: Option<i32>,
+    /// Standalone only: the secret check and its slow-down.
+    checker: standalone::Checker,
 }
 
 fn main() {
@@ -234,7 +256,9 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().collect();
     let greeting = args.iter().skip_while(|a| *a != "--greeting").nth(1).cloned().unwrap_or_default();
-    let ask = Ask::from_args(&args);
+    let is_standalone = args.iter().any(|a| a == "--standalone");
+    STANDALONE.store(is_standalone, std::sync::atomic::Ordering::SeqCst);
+    let ask = if is_standalone && standalone::asks_for_pin() { Ask::Pin } else { Ask::from_args(&args) };
     let look = Look::from_args(&args);
 
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -265,10 +289,10 @@ fn main() {
 
     let Ok(conn) = Connection::connect_to_env() else {
         eprintln!("yantrik-lock: no Wayland display to lock");
-        std::process::exit(EXIT_FAILED);
+        quit(EXIT_FAILED);
     };
     let Ok((globals, queue)) = registry_queue_init::<App>(&conn) else {
-        std::process::exit(EXIT_FAILED);
+        quit(EXIT_FAILED);
     };
     let qh = queue.handle();
     let mut event_loop: EventLoop<App> = EventLoop::try_new().expect("an event loop");
@@ -296,6 +320,7 @@ fn main() {
         error: String::new(),
         locked: false,
         exit: None,
+        checker: standalone::Checker::new(),
     };
 
     // The outputs are announced on the first roundtrip; a lock surface is made for each.
@@ -303,7 +328,7 @@ fn main() {
     let _ = queue.roundtrip(&mut app);
     let Ok(lock) = lock_state.lock(&qh) else {
         eprintln!("yantrik-lock: this compositor has no ext-session-lock-v1");
-        std::process::exit(EXIT_UNSUPPORTED);
+        quit(EXIT_UNSUPPORTED);
     };
     for output in app.outputs.outputs() {
         let surface = app.compositor.create_surface(&qh);
@@ -325,10 +350,10 @@ fn main() {
 
     loop {
         if event_loop.dispatch(Duration::from_millis(250), &mut app).is_err() {
-            std::process::exit(EXIT_FAILED);
+            quit(EXIT_FAILED);
         }
         if let Some(code) = app.exit {
-            std::process::exit(code);
+            quit(code);
         }
     }
 }
@@ -337,6 +362,9 @@ impl App {
     /// Say something to the shell. A shell that is gone cannot answer, and a lock that cannot ask
     /// never opens: nothing here treats silence as yes.
     fn tell(&self, line: &str) -> bool {
+        if standalone() {
+            return true;
+        }
         let mut out = std::io::stdout().lock();
         writeln!(out, "{line}").and_then(|_| out.flush()).is_ok()
     }
@@ -350,6 +378,15 @@ impl App {
         // say so before waiting for it, with the field already empty.
         self.error = "Checking…".into();
         self.draw();
+        if standalone() {
+            let attempt = self.checker.attempt(&entry);
+            if attempt == yantrik_ui_kit::lock_shared::Attempt::Open {
+                self.unlock();
+            } else {
+                self.error = standalone::message(attempt, self.ask.wrong());
+            }
+            return;
+        }
         if !self.tell(&format!("secret {entry}")) {
             self.error = "The desktop is not answering".into();
             return;
@@ -367,6 +404,11 @@ impl App {
     }
 
     fn unlock(&mut self) {
+        // The note first: a shell that wakes between the unlock and the note must not lock again
+        // on the strength of a note that says the lock is still held.
+        if standalone() {
+            standalone::mark(yantrik_ui_kit::lock_shared::GuardMark::Unlocked);
+        }
         if let Some(lock) = self.lock.take() {
             lock.unlock();
             let _ = self.conn.roundtrip();
@@ -499,6 +541,10 @@ impl App {
 impl SessionLockHandler for App {
     fn locked(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _lock: SessionLock) {
         self.locked = true;
+        if standalone() {
+            standalone::mark(yantrik_ui_kit::lock_shared::GuardMark::Held);
+            standalone::ready();
+        }
         self.tell("locked");
         self.draw();
         // Now, with the lock held and the charcoal on screen, the picture: pre-blurred by the
@@ -514,6 +560,15 @@ impl SessionLockHandler for App {
     fn finished(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _lock: SessionLock) {
         // The compositor refused or ended the lock. Before it was ever locked, that is a
         // compositor that will not lock for us; after, the session is no longer ours to hold.
+        match standalone::answer(self.locked, false) {
+            // The session was already locked (the shell's client holds it): nothing to do. Exit 0.
+            standalone::Answer::AlreadyLocked if standalone() => {
+                eprintln!("yantrik-lock: already locked");
+                self.exit = Some(0);
+                return;
+            }
+            _ => {}
+        }
         eprintln!("yantrik-lock: the compositor ended the lock");
         self.exit = Some(if self.locked { EXIT_FAILED } else { EXIT_UNSUPPORTED });
     }

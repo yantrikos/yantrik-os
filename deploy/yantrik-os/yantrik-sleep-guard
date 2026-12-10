@@ -1,0 +1,116 @@
+#!/bin/bash
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# yantrik-sleep-guard — lock every graphical session before the machine sleeps (#1609)
+# ═══════════════════════════════════════════════════════════════════════════════════════
+#
+# Run by yantrik-sleep-guard.service as root, ordered before sleep.target, so before any sleep
+# service (systemd-suspend, -hibernate, -hybrid-sleep, -suspend-then-hibernate: each is
+# `Requires=sleep.target After=sleep.target`). A lid close, an idle sleep, the menu and
+# `systemctl suspend` all go through it.
+#
+# The normal path locks first: the shell holds a logind delay inhibitor and locks on
+# PrepareForSleep (#1606), and logind starts sleep.target only after the inhibitors are released
+# (or after InhibitDelayMaxSec, with "Delay lock is active ... but inhibitor timeout is
+# reached"). So this finds the session already locked, and `yantrik-lock --standalone` says so
+# and exits. When the shell process cannot run at all (kill -STOP, a debugger, a frozen cgroup)
+# nothing released the inhibitor and nothing locked: then this takes the lock itself.
+#
+# For each active local graphical session of a person (not root), it starts the lock client as
+# that person in a transient service, `Type=notify`: `systemd-run` returns when the client says
+# READY=1, which it does when it holds the lock, when the session was already locked, and when it
+# could not lock at all. A guard that fails does not stop a sleep: every failure here is logged
+# and the exit is 0 (the shell's watcher is the lock; this is the second guard).
+#
+# What it cannot do: close the vault. Its key is in the frozen shell's memory; the shell zeroes
+# it when it runs again.
+#
+# The client binary is /opt/yantrik/bin/yantrik-lock, which its user can write. That is fine:
+# it is started as that user, never as root. This script is root's, in /usr/lib/yantrik.
+
+set -u
+
+LOCK_BIN="${YANTRIK_LOCK_BIN:-/opt/yantrik/bin/yantrik-lock}"
+TIMEOUT="${YANTRIK_GUARD_CLIENT_TIMEOUT:-4}"
+
+log() { echo "yantrik-sleep-guard: $*"; }
+
+# A session this guard locks: a person's (class user), local, active, and on Wayland.
+# Args: Type Class Active Remote UID
+session_wanted() {
+  [ "$1" = wayland ] && [ "$2" = user ] && [ "$3" = yes ] && [ "$4" = no ] \
+    && case "$5" in '' | *[!0-9]*) false ;; *) [ "$5" -gt 0 ] ;; esac
+}
+
+# A Wayland socket name that is safe to hand on: wayland-<digits>.
+display_ok() { case "$1" in wayland-[0-9] | wayland-[0-9][0-9]) true ;; *) false ;; esac }
+
+# Which display the session's compositor listens on. Args: the leader's WAYLAND_DISPLAY (may be
+# empty), then the socket names found in the runtime directory (one per argument).
+# The leader's own word wins if it names a socket that exists; otherwise the one socket there is;
+# with several and no word, none (a guess could lock the wrong seat and leave the right one open,
+# which is logged, not hidden).
+pick_display() {
+  local want="$1"; shift
+  local s
+  if [ -n "$want" ] && display_ok "$want"; then
+    for s in "$@"; do [ "$s" = "$want" ] && { echo "$want"; return 0; }; done
+  fi
+  local only=""
+  for s in "$@"; do
+    display_ok "$s" || continue
+    [ -z "$only" ] || return 1
+    only="$s"
+  done
+  [ -n "$only" ] && echo "$only"
+}
+
+# `loginctl show-session -p ...` output (Key=Value lines) → the value of one key.
+prop() { sed -n "s/^$1=//p" <<<"$2" | head -n1; }
+
+# The leader's WAYLAND_DISPLAY, from /proc/<pid>/environ (root can read it).
+leader_display() {
+  local pid="$1"
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^WAYLAND_DISPLAY=//p' | head -n1
+}
+
+lock_session() {
+  local id="$1" info type class active remote uid name leader dir want socks display
+  info="$(loginctl show-session "$id" -p Type -p Class -p Active -p Remote -p User -p Name -p Leader 2>/dev/null)" \
+    || { log "session $id: loginctl cannot describe it"; return 0; }
+  type="$(prop Type "$info")"; class="$(prop Class "$info")"; active="$(prop Active "$info")"
+  remote="$(prop Remote "$info")"; uid="$(prop User "$info")"; name="$(prop Name "$info")"
+  leader="$(prop Leader "$info")"
+  session_wanted "$type" "$class" "$active" "$remote" "$uid" || return 0
+  case "$name" in '' | *[!A-Za-z0-9._-]*) log "session $id: unusable account name"; return 0 ;; esac
+  dir="/run/user/$uid"
+  [ -d "$dir" ] || { log "session $id: no $dir"; return 0; }
+  want="$(leader_display "$leader")"
+  # shellcheck disable=SC2207
+  socks=($(cd "$dir" 2>/dev/null && for f in wayland-*; do [ -S "$f" ] && echo "$f"; done))
+  display="$(pick_display "$want" "${socks[@]}")" \
+    || { log "session $id: cannot tell which of ${socks[*]:-no sockets} is its display; not locked here"; return 0; }
+  [ -n "$display" ] || { log "session $id: no Wayland socket in $dir"; return 0; }
+  [ -x "$LOCK_BIN" ] || { log "session $id: no $LOCK_BIN"; return 0; }
+  log "session $id ($name): taking the lock if the shell has not"
+  # --collect: the unit goes when the client does. A unit of this name that still exists is a
+  # standalone client from an earlier sleep, still holding the lock: nothing more to do.
+  systemd-run --quiet --collect --unit="yantrik-sleep-guard-lock-$id" \
+    --uid="$uid" --property=Type=notify --property=NotifyAccess=all \
+    --property=TimeoutStartSec="$TIMEOUT" \
+    --setenv=XDG_RUNTIME_DIR="$dir" --setenv=WAYLAND_DISPLAY="$display" \
+    "$LOCK_BIN" --standalone --name "$name" 2>&1 \
+    || log "session $id: the lock client did not start (an earlier one may still hold the lock)"
+}
+
+main() {
+  local id _rest
+  while read -r id _rest; do
+    [ -n "$id" ] || continue
+    lock_session "$id" &
+  done < <(loginctl list-sessions --no-legend 2>/dev/null)
+  wait
+  exit 0
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi

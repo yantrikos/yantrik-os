@@ -63,7 +63,7 @@ pub(crate) fn account_name() -> Option<String> {
 /// is a password (a same-uid process can make `passwd` fail to start, by exhausting the process
 /// limit, and a failure must not hand it the PIN it can write).
 fn says_no_password(status_line: &str) -> bool {
-    matches!(status_line.split_whitespace().nth(1), Some("NP" | "L" | "LK"))
+    yantrik_ui_kit::lock_shared::says_no_password(status_line)
 }
 
 /// Whether `passwd -S` says, in so many words, that this account has no password. Only that
@@ -171,10 +171,7 @@ pub fn secret_for_this_account() -> Secret {
 /// How long the next attempt waits after the `failures`-th wrong one in a row: nothing for the
 /// first three typos, then 1, 2, 4 … seconds, at most 30.
 pub fn delay_after(failures: u32) -> Duration {
-    if failures < 3 {
-        return Duration::ZERO;
-    }
-    Duration::from_secs((1u64 << (failures - 3).min(5)).min(30))
+    yantrik_ui_kit::lock_shared::delay_after(failures)
 }
 
 /// What an attempt to unlock came to.
@@ -205,36 +202,34 @@ fn secs(d: Duration) -> u64 {
     d.as_secs() + u64::from(d.subsec_nanos() > 0)
 }
 
-/// Wrong answers in a row across both lock screens, and when the next may be checked.
+/// Wrong answers in a row across both lock screens, and when the next may be checked (the
+/// ledger itself is shared with `yantrik-lock --standalone`, #1609).
 #[derive(Debug, Default)]
 pub struct Tries {
-    failures: u32,
-    not_before: Option<std::time::Instant>,
+    ledger: yantrik_ui_kit::lock_shared::Ledger,
 }
 
 impl Tries {
     /// One attempt at `now`. `check` runs only when an attempt is due, so a burst of guesses
     /// costs the guesser the wait, not the machine a check each.
     pub fn attempt(&mut self, now: std::time::Instant, check: impl FnOnce() -> Option<Secret>) -> Verdict {
-        if let Some(due) = self.not_before {
-            if now < due {
-                return Verdict::Wait(due - now);
-            }
+        use yantrik_ui_kit::lock_shared::Attempt;
+        let mut checked = None;
+        let result = self.ledger.attempt(now, || {
+            checked = check();
+            checked.is_some()
+        });
+        match (result, checked) {
+            (Attempt::Open, Some(secret)) => Verdict::Open(secret),
+            (Attempt::Wait(wait), _) => Verdict::Wait(wait),
+            (Attempt::Wrong(wait), _) | (Attempt::Open, None) => Verdict::Wrong(wait),
         }
-        if let Some(checked) = check() {
-            *self = Tries::default();
-            return Verdict::Open(checked);
-        }
-        self.failures += 1;
-        let wait = delay_after(self.failures);
-        self.not_before = (!wait.is_zero()).then(|| now + wait);
-        Verdict::Wrong(wait)
     }
 }
 
 /// One ledger for both lock screens, and one check at a time: the shell's own screen takes an
 /// attempt on a thread per Enter, and parallel checks would make the slow-down a queue.
-static TRIES: std::sync::Mutex<Tries> = std::sync::Mutex::new(Tries { failures: 0, not_before: None });
+static TRIES: std::sync::Mutex<Tries> = std::sync::Mutex::new(Tries { ledger: yantrik_ui_kit::lock_shared::Ledger::new() });
 
 /// Whether `input` unlocks the screen. Runs `unix_chkpwd`, so it is called off the UI thread, and
 /// it never sleeps: an attempt that comes too soon is refused unchecked, with how long to wait.
@@ -247,7 +242,7 @@ pub fn check_unlock(input: &str) -> Verdict {
         Secret::Pin => check_pin(input).then_some(Secret::Pin),
     });
     if !matches!(verdict, Verdict::Open(_)) {
-        tracing::info!(?verdict, failures = tries.failures, "Unlock refused");
+        tracing::info!(?verdict, failures = tries.ledger.failures(), "Unlock refused");
     }
     verdict
 }
@@ -297,12 +292,12 @@ pub fn ensure_pin_file() {
 pub fn check_pin(input: &str) -> bool {
     let path = pin_path();
     match std::fs::read_to_string(&path) {
-        Ok(stored) => stored.trim() == input.trim(),
+        Ok(stored) => yantrik_ui_kit::lock_shared::pin_matches(&stored, input),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             tracing::warn!("Lock PIN file is missing — restoring the default and checking against it");
             ensure_pin_file();
             std::fs::read_to_string(&path)
-                .map(|stored| stored.trim() == input.trim())
+                .map(|stored| yantrik_ui_kit::lock_shared::pin_matches(&stored, input))
                 .unwrap_or(false)
         }
         Err(e) => {

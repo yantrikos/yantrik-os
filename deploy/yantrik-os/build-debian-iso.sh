@@ -674,6 +674,13 @@ if [ -d "$UNPACK/share/root-helpers" ]; then
         sudo install -m 0755 -o root -g root "$helper" "$ROOTFS/usr/lib/yantrik/$(basename "$helper")"  # root-helpers:bundle-copy
     done
 fi
+# The sleep guard (#1609): the helper above, and its unit, wanted by sleep.target. A second lock
+# for a machine whose shell cannot run when it goes to sleep.
+[ -f "$UNPACK/share/systemd/yantrik-sleep-guard.service" ] || fail "release tarball carries no share/systemd/yantrik-sleep-guard.service"
+sudo install -d -m 0755 -o root -g root "$ROOTFS/etc/systemd/system/sleep.target.wants"
+sudo install -m 0644 -o root -g root "$UNPACK/share/systemd/yantrik-sleep-guard.service" "$ROOTFS/etc/systemd/system/yantrik-sleep-guard.service"
+sudo ln -sfn /etc/systemd/system/yantrik-sleep-guard.service "$ROOTFS/etc/systemd/system/sleep.target.wants/yantrik-sleep-guard.service"
+[ -x "$ROOTFS/usr/lib/yantrik/yantrik-sleep-guard" ] || fail "the image has no /usr/lib/yantrik/yantrik-sleep-guard — the second sleep guard would not run"
 # Kernel settings (#414): Yama ptrace_scope 1, so nothing a mind starts can attach to the shell.
 [ -d "$UNPACK/share/sysctl" ] || fail "release tarball carries no share/sysctl — the image would let any process attach to the shell"
 sudo install -d -m 0755 -o root -g root "$ROOTFS/etc/sysctl.d"
