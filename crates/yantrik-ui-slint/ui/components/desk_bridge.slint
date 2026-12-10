@@ -370,7 +370,9 @@ export component DeskBridge inherits Rectangle {
     // no further: past it are the deck and the person's icons.
     property <length> right-x: root.width - root.right-inset - root.made-width - 24px;
     property <length> right-room: root.apex + root.drop(root.right-x) - 126px - root.column-top;
-    property <length> left-room: root.apex + root.drop(root.side) - 12px - root.column-top;
+    // 10 px clear of the edge: at 12 the commonest small screen (1280x800) was a third of a pixel
+    // short of room for one agent's row beside four things that left.
+    property <length> left-room: root.apex + root.drop(root.side) - 10px - root.column-top;
     // A short screen shows fewer rows in each station; the counts in the headers stay whole.
     property <int> waiting-rows: min(InboxState.cards.length, root.right-room >= 420px ? 3 : 2);
     property <length> waiting-height: root.waiting-rows == 0 ? 0px : 52px + 40px * root.k * root.waiting-rows;
@@ -392,9 +394,10 @@ export component DeskBridge inherits Rectangle {
     // With no room even for one line of what left, that station keeps its heading and its count.
     property <length> left-head: 52px;
     // The sentence of an empty day ("Nothing has left this machine today.") takes a plate of its
-    // own height: one line, or two at a larger text size in the narrow column. When even that does
+    // own height: one line, or two at a larger text size (it wraps on a wide screen too, up to
+    // about 1780 px). When even that does
     // not fit (a 720 px screen), the station is its heading, and the count says "none".
-    property <length> left-empty-height: TextScale.factor > 1.05 && !root.wide ? 62px + 30px * TextScale.factor : 84px;
+    property <length> left-empty-height: TextScale.factor > 1.05 ? 62px + 30px * TextScale.factor : 84px;
     property <bool> left-empty-says: BridgeState.left.length == 0
         && root.left-room - root.machine-height - 32px - root.minds-least - root.left-empty-height >= 0px;
     property <length> left-least: root.left-empty-says ? root.left-empty-height : root.left-head;
