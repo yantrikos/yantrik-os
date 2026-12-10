@@ -123,7 +123,8 @@
     down on its own when a machine cannot keep up (remembered in $XDG_STATE_HOME/yantrik/motion-tier,
     never stepped back up by itself); "full", "plain", "fade" and "off" fix it. reduced="yes" is
     reduce motion: a fade at most. The shell sets the same thing, without touching this root-owned
-    file, by writing "yes" to $XDG_STATE_HOME/yantrik/motion-reduced and running `labwc --reconfigure`.
+    file, by writing "yes" to $XDG_STATE_HOME/yantrik/motion-reduced and asking labwc to read its
+    configuration again (its reconfigure option; two hyphens may not stand in an XML comment).
     A stock labwc ignores the element.
   -->
   <yantrikMotion tier="auto" reduced="no" />
