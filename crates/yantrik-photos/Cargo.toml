@@ -1,0 +1,21 @@
+[package]
+name = "yantrik-photos"
+version = "0.1.0"
+edition = "2021"
+description = "The Photos library: which pictures a person has, an index of them, the wall's rows, the river of months, and what a question matches"
+
+# No Slint, no UI types, and no network crate: this is the part of Photos that reads the
+# person's own folders, and nothing it holds can leave the machine (tests/no_network.rs says so).
+[dependencies]
+yantrik-image-core = { workspace = true }
+# The one thumbnail maker for the OS (kept in the Bench: see src/thumbs.rs).
+yantrik-bench = { workspace = true }
+rusqlite = { workspace = true }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+# Header only: the width and height of a picture. The same codec set as the thumbnails.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+
+[dev-dependencies]
+tempfile = "3"

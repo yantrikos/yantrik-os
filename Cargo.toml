@@ -10,6 +10,8 @@ members = [
     "crates/yantrik-design-tokens",
     "crates/yantrik-ipc-contracts",
     "crates/yantrik-image-core",
+    # The Photos library: scan, index, rows, river, ask (no UI, no network).
+    "crates/yantrik-photos",
     "crates/yantrik-email-text",
     "crates/yantrik-manifest",
     "crates/yantrik-version",
@@ -210,6 +212,7 @@ yantrik-companion-tools = { path = "crates/yantrik-companion-tools" }
 yantrik-design-tokens = { path = "crates/yantrik-design-tokens" }
 yantrik-ipc-contracts = { path = "crates/yantrik-ipc-contracts" }
 yantrik-image-core = { path = "crates/yantrik-image-core" }
+yantrik-photos = { path = "crates/yantrik-photos" }
 yantrik-email-text = { path = "crates/yantrik-email-text" }
 yantrik-shell-core = { path = "crates/yantrik-shell-core" }
 yantrik-ui-kit = { path = "crates/yantrik-ui-kit" }

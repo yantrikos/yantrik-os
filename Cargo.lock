@@ -11815,6 +11815,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "yantrik-photos"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "image",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "yantrik-bench",
+ "yantrik-image-core",
+]
+
+[[package]]
 name = "yantrik-presentation"
 version = "0.1.0"
 dependencies = [
