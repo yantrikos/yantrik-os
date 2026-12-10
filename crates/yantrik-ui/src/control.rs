@@ -783,6 +783,9 @@ pub fn publish(
                 // focused), which page of them is showing, and whether a mind is waiting on the
                 // person (the amber dot). What a pointer reads off the bar, a mind reads here.
                 .with("dock", crate::wire::dock_bar::for_describe(&ui))
+                // The shell's open screens (#1591), oldest first, and the one in front: the list
+                // the dock and Alt+Tab draw from.
+                .with("open_screens", crate::wire::open_screens::describe_value(&crate::wire::open_screens::rows()))
                 // Which of them the person is looking at. The list's order is not that answer —
                 // the registry's launches come first. `desktop_in_front` is true for the desktop
                 // itself (or one of its screens), false for an app window, null when the

@@ -14,8 +14,28 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Open {
     pub screen: i32,
-    /// This is the screen the shell is showing now (never true on the desktop).
+    /// The shell is on this screen. Not so for a screen put away: one opened earlier, or left for
+    /// the desktop. A screen the shell is on can still be covered by an app window.
+    pub shown: bool,
+    /// In front: shown, and not covered by an app window (never true on the desktop).
     pub front: bool,
+}
+
+impl Open {
+    /// Put away, which is what minimised means for a screen: open, and not the one on screen. The
+    /// dock draws it dimmed, like a minimised app (#1419).
+    pub fn minimized(&self) -> bool {
+        !self.shown
+    }
+}
+
+/// What a click on a screen's dock icon does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Click {
+    /// It is in front: put it away (the shell goes to the desktop; the screen stays open).
+    Minimise,
+    /// It is open but not in front: show it.
+    Show,
 }
 
 /// The open screens, oldest first.
@@ -41,11 +61,14 @@ impl OpenScreens {
         self.open.len() != before
     }
 
-    /// The open screens in the order they were opened, with the one in front marked when the shell
-    /// is on a screen and (`shell_front` is not `Some(false)`) it is not covered by an app window.
+    /// The open screens in the order they were opened. `showing` is the screen the shell is on;
+    /// `shell_front` is `Some(false)` when an app window covers the shell.
     pub fn entries(&self, showing: i32, shell_front: Option<bool>) -> Vec<Open> {
         let covered = shell_front == Some(false);
-        self.open.iter().map(|s| Open { screen: *s, front: *s == showing && !covered }).collect()
+        self.open
+            .iter()
+            .map(|s| Open { screen: *s, shown: *s == showing, front: *s == showing && !covered })
+            .collect()
     }
 
     pub fn is_open(&self, screen: i32) -> bool {
@@ -53,29 +76,93 @@ impl OpenScreens {
     }
 }
 
-static LIST: Mutex<OpenScreens> = Mutex::new(OpenScreens { open: Vec::new() });
+/// What pressing `screen`'s icon does, given the list as `entries` gave it. `None` when the screen
+/// is not open (there is no such icon).
+pub fn click(entries: &[Open], screen: i32) -> Option<Click> {
+    let e = entries.iter().find(|e| e.screen == screen)?;
+    Some(if e.front { Click::Minimise } else { Click::Show })
+}
 
-fn with<R>(f: impl FnOnce(&mut OpenScreens) -> R) -> R {
+/// The `open_screens` field of `describe shell`: names oldest first, and which is in front. From
+/// plain rows `(name, front, minimized)` so its shape is tested without a screen.
+pub fn describe_value(rows: &[(String, bool, bool)]) -> serde_json::Value {
+    serde_json::json!({
+        "names": rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+        "in_front": rows.iter().find(|r| r.1).map(|r| r.0.as_str()),
+        "screens": rows
+            .iter()
+            .map(|r| serde_json::json!({ "name": r.0, "front": r.1, "minimized": r.2 }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+#[derive(Default)]
+struct State {
+    list: OpenScreens,
+    showing: i32,
+    shell_front: Option<bool>,
+}
+
+static LIST: Mutex<State> =
+    Mutex::new(State { list: OpenScreens { open: Vec::new() }, showing: 0, shell_front: None });
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = LIST.lock().unwrap_or_else(|e| e.into_inner());
     f(&mut g)
 }
 
 /// The shell is showing `screen`: note it, and return the list for the dock.
 pub fn observe(screen: i32, shell_front: Option<bool>) -> Vec<Open> {
-    with(|l| {
-        l.shown(screen, |s| crate::control::screen_entry(s).is_some());
-        l.entries(screen, shell_front)
+    with(|st| {
+        st.list.shown(screen, |s| crate::control::screen_entry(s).is_some());
+        st.showing = screen;
+        st.shell_front = shell_front;
+        st.list.entries(screen, shell_front)
     })
+}
+
+/// The list as last observed.
+pub fn current() -> Vec<Open> {
+    with(|st| st.list.entries(st.showing, st.shell_front))
+}
+
+static SHOW: std::sync::OnceLock<Box<dyn Fn(i32) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// How the shell shows a screen on the UI thread (set once by `dock_live::wire`).
+pub fn set_show(hook: Box<dyn Fn(i32) + Send + Sync>) {
+    let _ = SHOW.set(hook);
+}
+
+/// Show an open screen and bring the shell forward over any app window. Callable off the UI
+/// thread: the screen switch is queued to it, and the raise is bounded by the compositor ask.
+pub fn show(screen: i32) -> bool {
+    let Some(hook) = SHOW.get() else { return false };
+    hook(screen);
+    crate::windows::raise_shell().is_ok()
 }
 
 /// A screen's × was pressed (or the dock closed it).
 pub fn close(screen: i32) -> bool {
-    with(|l| l.closed(screen))
+    with(|st| st.list.closed(screen))
 }
 
-/// `describe shell` and Alt+Tab read the same list: the names of the open screens, oldest first.
-pub fn names() -> Vec<&'static str> {
-    with(|l| l.open.iter().filter_map(|s| crate::control::screen_entry(*s).map(|(n, _)| n)).collect())
+/// The dock ids (`files`, `settings` …) of the open screens that are put away, for the dock to
+/// draw dimmed (`dock_model::apply_minimized`).
+pub fn put_away_ids() -> Vec<String> {
+    current()
+        .iter()
+        .filter(|o| o.minimized())
+        .filter_map(|o| crate::control::screen_entry(o.screen).map(|(n, _)| n.to_string()))
+        .collect()
+}
+
+/// `(name, front, minimized)` of every open screen, oldest first: the one list `describe shell`
+/// and Alt+Tab read.
+pub fn rows() -> Vec<(String, bool, bool)> {
+    current()
+        .iter()
+        .filter_map(|o| crate::control::screen_entry(o.screen).map(|(n, _)| (n.to_string(), o.front, o.minimized())))
+        .collect()
 }
 
 #[cfg(test)]
@@ -148,5 +235,40 @@ mod tests {
             l.shown(s, window);
         }
         assert!(l.entries(DESKTOP, None).is_empty());
+    }
+
+    #[test]
+    fn a_click_minimises_the_screen_in_front_and_shows_any_other() {
+        let l = three();
+        let e = l.entries(MEMORY, Some(true));
+        assert_eq!(click(&e, MEMORY), Some(Click::Minimise));
+        assert_eq!(click(&e, FILES), Some(Click::Show));
+        assert_eq!(click(&e, 99), None, "no such icon");
+        // Covered by an app window: not in front, so a click shows it.
+        assert_eq!(click(&l.entries(MEMORY, Some(false)), MEMORY), Some(Click::Show));
+        // On the desktop every screen is put away, so a click shows it.
+        assert_eq!(click(&l.entries(DESKTOP, Some(true)), SETTINGS), Some(Click::Show));
+    }
+
+    #[test]
+    fn a_screen_not_on_show_is_minimised_and_one_on_show_is_not() {
+        let l = three();
+        let m: Vec<bool> = l.entries(MEMORY, Some(true)).iter().map(Open::minimized).collect();
+        assert_eq!(m, [true, true, false]);
+        // Covered by an app: still the screen on show, so not minimised, but not in front either.
+        let e = l.entries(MEMORY, Some(false));
+        assert!(!e[2].minimized() && !e[2].front);
+        // Desktop: all put away.
+        assert!(l.entries(DESKTOP, None).iter().all(Open::minimized));
+    }
+
+    #[test]
+    fn describe_lists_names_oldest_first_and_which_is_in_front() {
+        let rows = vec![("files".to_string(), false, true), ("memory".to_string(), true, false)];
+        let v = describe_value(&rows);
+        assert_eq!(v["names"], serde_json::json!(["files", "memory"]));
+        assert_eq!(v["in_front"], "memory");
+        assert_eq!(v["screens"][0]["minimized"], true);
+        assert_eq!(describe_value(&[("files".into(), false, true)])["in_front"], serde_json::Value::Null);
     }
 }

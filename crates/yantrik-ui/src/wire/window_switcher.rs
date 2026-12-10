@@ -30,6 +30,25 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     // same switch as above.
     let shell = ui.as_weak();
     ui.on_taskbar_window_clicked(move |title| {
+        // A screen of the shell (Files, Settings …): in front, the click puts it away; otherwise it
+        // shows it (#1591). Not a toplevel, so the compositor knows nothing of it.
+        if let Some(ui) = shell.upgrade() {
+            if let Some(screen) = screen_of_entry(&ui, &title) {
+                match super::open_screens::click(&super::open_screens::current(), screen) {
+                    Some(super::open_screens::Click::Minimise) => {
+                        // Put away: the shell goes to the desktop and the screen stays open.
+                        ui.set_current_screen(1);
+                        ui.invoke_navigate(1);
+                        super::dock_live::refresh(&ui, true);
+                    }
+                    Some(super::open_screens::Click::Show) => {
+                        super::open_screens::show(screen);
+                    }
+                    None => {}
+                }
+                return;
+            }
+        }
         if crate::toplevel_watch::was_in_front(&title) {
             tracing::info!(title = %title, "Putting away the window in front");
             if let Err(why) = crate::windows::minimise(&title) {
@@ -157,6 +176,16 @@ fn switch_to(shell: &slint::Weak<App>, title: &str) {
             "no window matched that title; the taskbar and the compositor disagree"
         );
     }
+}
+
+/// The screen id of the taskbar entry titled `title`, when it is one of the shell's own screens.
+fn screen_of_entry(ui: &App, title: &str) -> Option<i32> {
+    use slint::Model;
+    let entry = ui
+        .get_window_list()
+        .iter()
+        .find(|w| w.title == title && w.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX))?;
+    crate::control::screen_id_of(entry.app_id.trim_start_matches(crate::control::SCREEN_ENTRY_PREFIX))
 }
 
 /// Whether the taskbar entry titled `title` is one of the shell's own screens (`control::screen_entry`).

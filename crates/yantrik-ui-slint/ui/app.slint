@@ -602,18 +602,6 @@ export component App inherits Window {
     // Panel readouts — load from the observer poll, date from the clock timer
     in property <int> bar-cpu-percent: 0;
     in property <string> bar-mem-text: "";
-    // ── The minimised shell screen ──
-    //
-    // Minimise has to leave a way back or it is a trapdoor, and these screens are not real
-    // toplevels so the compositor's taskbar cannot hold them -- wlrctl only knows about real
-    // windows. The shell holds this one itself and the taskbar draws it alongside the real
-    // ones, which is the whole difference between "minimise" and "close".
-    //
-    // One slot, not a list: only one shell screen is ever on screen at a time, so a second
-    // minimise can only be of the screen that replaced the first.
-    property <int> minimized-screen: 0;
-    property <string> minimized-title: "";
-    property <string> minimized-app-id: "";
 
     in property <string> date-text: "";
     in property <int> bar-mem-percent: 0;
@@ -1914,13 +1902,10 @@ export component App inherits Window {
             icon-color: Theme.color-emotional;
             title: Tr.title-bond;
             close => {
-                if (root.minimized-screen == 4) { root.minimized-screen = 0; } root.screen-closed(4);
+                root.screen-closed(4);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 4;
-                root.minimized-title = Tr.title-bond;
-                root.minimized-app-id = "bond";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -1929,14 +1914,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 4;
-                    root.minimized-title = Tr.title-bond;
-                    root.minimized-app-id = "bond";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 4) { root.minimized-screen = 0; } root.screen-closed(4);
+                    root.screen-closed(4);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -1964,13 +1946,10 @@ export component App inherits Window {
             icon-color: Theme.color-pattern;
             title: Tr.title-personality;
             close => {
-                if (root.minimized-screen == 5) { root.minimized-screen = 0; } root.screen-closed(5);
+                root.screen-closed(5);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 5;
-                root.minimized-title = Tr.title-personality;
-                root.minimized-app-id = "personality";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -1979,14 +1958,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 5;
-                    root.minimized-title = Tr.title-personality;
-                    root.minimized-app-id = "personality";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 5) { root.minimized-screen = 0; } root.screen-closed(5);
+                    root.screen-closed(5);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -2019,13 +1995,10 @@ export component App inherits Window {
             icon-color: Theme.amber;
             title: Tr.title-memory;
             close => {
-                if (root.minimized-screen == 6) { root.minimized-screen = 0; } root.screen-closed(6);
+                root.screen-closed(6);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 6;
-                root.minimized-title = Tr.title-memory;
-                root.minimized-app-id = "memory";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2034,14 +2007,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 6;
-                    root.minimized-title = Tr.title-memory;
-                    root.minimized-app-id = "memory";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 6) { root.minimized-screen = 0; } root.screen-closed(6);
+                    root.screen-closed(6);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -2074,13 +2044,10 @@ export component App inherits Window {
             icon-color: Theme.text-secondary;
             title: Tr.title-settings;
             close => {
-                if (root.minimized-screen == 7) { root.minimized-screen = 0; } root.screen-closed(7);
+                root.screen-closed(7);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 7;
-                root.minimized-title = Tr.title-settings;
-                root.minimized-app-id = "settings";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2089,14 +2056,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 7;
-                    root.minimized-title = Tr.title-settings;
-                    root.minimized-app-id = "settings";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 7) { root.minimized-screen = 0; } root.screen-closed(7);
+                    root.screen-closed(7);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -2282,13 +2246,10 @@ export component App inherits Window {
             icon-color: AppColor.for-app("files");
             title: Tr.title-files;
             close => {
-                if (root.minimized-screen == 8) { root.minimized-screen = 0; } root.screen-closed(8);
+                root.screen-closed(8);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 8;
-                root.minimized-title = Tr.title-files;
-                root.minimized-app-id = "files";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2297,14 +2258,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 8;
-                    root.minimized-title = Tr.title-files;
-                    root.minimized-app-id = "files";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 8) { root.minimized-screen = 0; } root.screen-closed(8);
+                    root.screen-closed(8);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -2413,13 +2371,10 @@ export component App inherits Window {
             icon-color: Theme.color-follow-up;
             title: Tr.title-notifications;
             close => {
-                if (root.minimized-screen == 9) { root.minimized-screen = 0; } root.screen-closed(9);
+                root.screen-closed(9);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 9;
-                root.minimized-title = Tr.title-notifications;
-                root.minimized-app-id = "notifications";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2428,14 +2383,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 9;
-                    root.minimized-title = Tr.title-notifications;
-                    root.minimized-app-id = "notifications";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 9) { root.minimized-screen = 0; } root.screen-closed(9);
+                    root.screen-closed(9);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -2473,13 +2425,10 @@ export component App inherits Window {
             icon-color: Theme.color-reminder;
             title: Tr.title-system;
             close => {
-                if (root.minimized-screen == 10) { root.minimized-screen = 0; } root.screen-closed(10);
+                root.screen-closed(10);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 10;
-                root.minimized-title = Tr.title-system;
-                root.minimized-app-id = "system";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2488,14 +2437,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 10;
-                    root.minimized-title = Tr.title-system;
-                    root.minimized-app-id = "system";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 10) { root.minimized-screen = 0; } root.screen-closed(10);
+                    root.screen-closed(10);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -2546,13 +2492,10 @@ export component App inherits Window {
             icon-color: AppColor.for-app("about");
             title: Tr.title-about;
             close => {
-                if (root.minimized-screen == 16) { root.minimized-screen = 0; } root.screen-closed(16);
+                root.screen-closed(16);
                 root.current-screen = 7; root.navigate(7);
             }
             minimize => {
-                root.minimized-screen = 16;
-                root.minimized-title = Tr.title-about;
-                root.minimized-app-id = "about";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2561,14 +2504,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 16;
-                    root.minimized-title = Tr.title-about;
-                    root.minimized-app-id = "about";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 16) { root.minimized-screen = 0; } root.screen-closed(16);
+                    root.screen-closed(16);
                     root.current-screen = 1; root.navigate(1);
                 }
                 width: 100%; height: 100%;
@@ -2624,13 +2564,10 @@ export component App inherits Window {
             icon-color: AppColor.for-app("packages");
             title: Tr.title-packages;
             close => {
-                if (root.minimized-screen == 21) { root.minimized-screen = 0; } root.screen-closed(21);
+                root.screen-closed(21);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 21;
-                root.minimized-title = Tr.title-packages;
-                root.minimized-app-id = "packages";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2640,14 +2577,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 21;
-                    root.minimized-title = Tr.title-packages;
-                    root.minimized-app-id = "packages";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 21) { root.minimized-screen = 0; } root.screen-closed(21);
+                    root.screen-closed(21);
                     root.current-screen = 1; root.navigate(1);
                 }
                 packages: root.pkg-packages;
@@ -2718,13 +2652,10 @@ export component App inherits Window {
             icon-color: AppColor.for-app("devices");
             title: Tr.title-devices;
             close => {
-                if (root.minimized-screen == 27) { root.minimized-screen = 0; } root.screen-closed(27);
+                root.screen-closed(27);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 27;
-                root.minimized-title = Tr.title-devices;
-                root.minimized-app-id = "devices";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2734,14 +2665,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 27;
-                    root.minimized-title = Tr.title-devices;
-                    root.minimized-app-id = "devices";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 27) { root.minimized-screen = 0; } root.screen-closed(27);
+                    root.screen-closed(27);
                     root.current-screen = 1; root.navigate(1);
                 }
                 active-tab <=> root.dev-active-tab;
@@ -2798,13 +2726,10 @@ export component App inherits Window {
             icon-color: Theme.color-emotional;
             title: Tr.title-permissions;
             close => {
-                if (root.minimized-screen == 28) { root.minimized-screen = 0; } root.screen-closed(28);
+                root.screen-closed(28);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 28;
-                root.minimized-title = Tr.title-permissions;
-                root.minimized-app-id = "permissions";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2814,14 +2739,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 28;
-                    root.minimized-title = Tr.title-permissions;
-                    root.minimized-app-id = "permissions";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 28) { root.minimized-screen = 0; } root.screen-closed(28);
+                    root.screen-closed(28);
                     root.current-screen = 1; root.navigate(1);
                 }
                 active-tab <=> root.perm-active-tab;
@@ -2881,13 +2803,10 @@ export component App inherits Window {
             icon-color: Theme.color-emotional;
             title: Tr.title-problems;
             close => {
-                if (root.minimized-screen == 33) { root.minimized-screen = 0; } root.screen-closed(33);
+                root.screen-closed(33);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 33;
-                root.minimized-title = Tr.title-problems;
-                root.minimized-app-id = "problems";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2923,13 +2842,10 @@ export component App inherits Window {
             icon-color: Theme.accent;
             title: Tr.title-agents;
             close => {
-                if (root.minimized-screen == 34) { root.minimized-screen = 0; } root.screen-closed(34);
+                root.screen-closed(34);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 34;
-                root.minimized-title = Tr.title-agents;
-                root.minimized-app-id = "agents";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2958,13 +2874,10 @@ export component App inherits Window {
             icon-color: Theme.accent;
             title: Tr.title-recipes;
             close => {
-                if (root.minimized-screen == 35) { root.minimized-screen = 0; } root.screen-closed(35);
+                root.screen-closed(35);
                 root.current-screen = 1; root.navigate(1);
             }
             minimize => {
-                root.minimized-screen = 35;
-                root.minimized-title = Tr.title-recipes;
-                root.minimized-app-id = "recipes";
                 root.current-screen = 1; root.navigate(1);
             }
             animate x, y, width, height { duration: 200ms; easing: ease-out; }
@@ -2974,14 +2887,11 @@ export component App inherits Window {
                 show-window-controls: true;
                 maximized: root.window-maximized;
                 minimize => {
-                    root.minimized-screen = 35;
-                    root.minimized-title = Tr.title-recipes;
-                    root.minimized-app-id = "recipes";
                     root.current-screen = 1; root.navigate(1);
                 }
                 toggle-maximize => { root.window-maximized = !root.window-maximized; }
                 close-window => {
-                    if (root.minimized-screen == 35) { root.minimized-screen = 0; } root.screen-closed(35);
+                    root.screen-closed(35);
                     root.current-screen = 1; root.navigate(1);
                 }
                 back-pressed => {
@@ -3228,14 +3138,6 @@ export component App inherits Window {
                 window-event: root.dock-window-event;
                 first <=> root.dock-first;
                 capacity-changed(n) => { root.dock-capacity = n; }
-                minimized-screen: root.minimized-screen;
-                minimized-title: root.minimized-title;
-                minimized-app-id: root.minimized-app-id;
-                restore-screen => {
-                    root.current-screen = root.minimized-screen;
-                    root.navigate(root.minimized-screen);
-                    root.minimized-screen = 0;
-                }
                 launcher-label: Tr.dock-apps;
                 companion-online: root.companion-online;
                 launch-app(app-id) => { root.launch-app(app-id); }

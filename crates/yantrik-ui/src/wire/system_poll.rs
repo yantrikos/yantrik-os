@@ -416,7 +416,16 @@ pub(super) fn window_items(open: &[super::open_screens::Open], wins: &[windows::
         let lead = screens.remove(at);
         screens.insert(0, lead);
     }
-    let at = if shell_front == Some(false) && !items.is_empty() { 1 } else { 0 };
+    // The list's first entry is the one lit as in front: a screen leads only when one is in front.
+    // On the desktop, or with an app window over the shell, the windows keep the lead and the
+    // screens follow them (put away: the dock draws them dimmed).
+    let at = if open.iter().any(|o| o.front) {
+        0
+    } else if shell_front == Some(false) && !items.is_empty() {
+        1
+    } else {
+        items.len()
+    };
     for (n, (_, entry)) in screens.into_iter().enumerate() {
         items.insert(at + n, entry);
     }
@@ -544,7 +553,7 @@ mod tests {
     }
 
     fn open(list: &[(i32, bool)]) -> Vec<super::super::open_screens::Open> {
-        list.iter().map(|(screen, front)| super::super::open_screens::Open { screen: *screen, front: *front }).collect()
+        list.iter().map(|(screen, front)| super::super::open_screens::Open { screen: *screen, shown: *front, front: *front }).collect()
     }
 
     /// Files is the shell's own screen, drawn as a window; it is on the taskbar while it is open.
@@ -563,9 +572,9 @@ mod tests {
         // Files, Settings, Memory: all three, Memory in front and so first.
         let three = open(&[(8, false), (7, false), (6, true)]);
         assert_eq!(titles(&window_items(&three, &[], Some(true))), ["Memory", "Files", "Settings"]);
-        // Back on the desktop: all three stay, in the order opened.
+        // Back on the desktop: all three stay, in the order opened, behind the windows.
         let desk = open(&[(8, false), (7, false), (6, false)]);
-        assert_eq!(titles(&window_items(&desk, &[weather()], Some(true))), ["Files", "Settings", "Memory", "Weather"]);
+        assert_eq!(titles(&window_items(&desk, &[weather()], Some(true))), ["Weather", "Files", "Settings", "Memory"]);
         // No screen open: just the windows.
         assert_eq!(titles(&window_items(&[], &[weather()], Some(true))), ["Weather"]);
     }

@@ -47,6 +47,18 @@ pub fn stream_changed() {
 
 pub fn wire(ui: &App, ctx: &AppContext) {
     let _ = CATALOGUE.set(ctx.installed_apps.clone());
+    {
+        let weak = ui.as_weak();
+        super::open_screens::set_show(Box::new(move |screen| {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ui.get_current_screen() != screen {
+                    ui.set_current_screen(screen);
+                    ui.invoke_navigate(screen);
+                }
+                refresh(&ui, true);
+            });
+        }));
+    }
     // A screen's × (#1591): the only thing, besides the dock's menu, that takes a screen off the list.
     {
         let weak = ui.as_weak();
