@@ -167,9 +167,26 @@ term_rest() {
   wait_gone "$pids" "$TERM_REST_SECS"
 }
 
+# On the GPU tier (yantrik-session's probe, #1596) a shell that cannot get a GL context ends within
+# seconds while the compositor, on its own renderer, stays up: an empty desktop. So a shell that ends
+# with a failure within 10 s of its start is started again on the software rasteriser, why is recorded
+# where the session's next start reads it (the whole session is on the CPU tier from then, until the OS
+# version changes or YANTRIK_RENDERER is set), and the apps it starts inherit the CPU values too. The
+# decision is `yantrik-render-probe shell-exit`; with no probe, or off the GPU tier, nothing changes.
+RENDER_PROBE="${YANTRIK_RENDER_PROBE:-/opt/yantrik/bin/yantrik-render-probe}"
+
+# Switch this supervisor, and so every shell and app it starts from here on, to the CPU values.
+# SLINT_BACKEND stays what it was: the shell's render_backend reads the tier and picks the software
+# rasteriser itself, and says why (`fallback-after-shell-failure`) in `describe shell`.
+shell_to_cpu() {
+  export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
+  export YANTRIK_RENDERER_TIER=cpu YANTRIK_RENDERER_REASON=fallback-after-shell-failure
+}
+
 supervise() {
   exits=""
   while :; do
+    started=$(date +%s)
     "$BIN" "$@"
     code=$?
     stop_recordings
@@ -178,6 +195,14 @@ supervise() {
       return 0
     fi
     now=$(date +%s)
+    if [ "${YANTRIK_RENDERER_TIER:-}" = gpu ] && [ -x "$RENDER_PROBE" ] \
+       && [ "$("$RENDER_PROBE" shell-exit gpu $((now - started)) "$code" 2>/dev/null || true)" = retry-cpu ]; then
+      echo "yantrik-shell: the shell ended ($code) $((now - started))s after it started on the GPU renderer; starting it on the software rasteriser, and the next start of the session stays on the CPU renderer" >&2
+      if [ -n "${YANTRIK_RENDERER_RECORD:-}" ]; then
+        "$RENDER_PROBE" record --record "$YANTRIK_RENDERER_RECORD" "shell-ended-after-$((now - started))s-status-$code" >&2 || true
+      fi
+      shell_to_cpu
+    fi
     recent=""
     for t in $exits; do
       [ $((now - t)) -lt "$WINDOW_SECS" ] && recent="$recent $t"
@@ -502,6 +527,46 @@ FAKE
     fails=$((fails + 1))
   fi
   kill -KILL "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+
+  # Renderer fallback of the shell (#1596), against the real yantrik-render-probe when it is built.
+  RP="$(dirname "$0")/../../target/debug/yantrik-render-probe"
+  if [ -x "$RP" ]; then
+    cat >"$root/fake-gl" <<'FAKE'
+#!/bin/sh
+dir="$(dirname "$0")"
+echo "$YANTRIK_RENDERER_TIER $WLR_RENDERER" >>"$dir/tiers"
+n=$(wc -l <"$dir/tiers")
+[ -z "${FAIL_FIRST:-}" ] || [ "$n" -gt 1 ] || exit "$FAIL_FIRST"
+rm -f "$dir/display"; exit 0
+FAKE
+    chmod +x "$root/fake-gl"
+    gl() { # tier first-exit-code
+      rm -f "$root/tiers" "$root/rec"; display
+      YANTRIK_RENDERER_TIER="$1" WLR_RENDERER=gles2 FAIL_FIRST="$2" YANTRIK_RENDERER_RECORD="$root/rec" \
+        YANTRIK_RENDER_PROBE="$RP" YANTRIK_SHELL_BIN="$root/fake-gl" YANTRIK_SHELL_SYSTEMCTL="$root/systemctl" \
+        WAYLAND_DISPLAY="$root/display" sh "$0" config >/dev/null 2>&1
+    }
+    gl gpu 1
+    if [ "$(paste -sd, "$root/tiers")" = "gpu gles2,cpu pixman" ] && grep -q "^why=shell-ended-after-" "$root/rec"; then
+      echo "  ok    a shell that fails at once on the GPU tier is started again on the CPU tier, and why is recorded"
+    else
+      echo "  FAIL  gpu-tier shell failure: $(paste -sd, "$root/tiers" 2>/dev/null) / $(cat "$root/rec" 2>/dev/null)"; fails=$((fails + 1))
+    fi
+    gl cpu 1
+    if [ "$(paste -sd, "$root/tiers")" = "cpu gles2,cpu gles2" ] && [ ! -e "$root/rec" ]; then
+      echo "  ok    on the CPU tier a failing shell is only restarted, with no record"
+    else
+      echo "  FAIL  cpu-tier shell failure: $(paste -sd, "$root/tiers" 2>/dev/null)"; fails=$((fails + 1))
+    fi
+    gl gpu 143
+    if [ ! -e "$root/rec" ] && [ "$(paste -sd, "$root/tiers")" = "gpu gles2,gpu gles2" ]; then
+      echo "  ok    a deploy's kill (143) on the GPU tier is not a renderer failure"
+    else
+      echo "  FAIL  gpu-tier kill: $(paste -sd, "$root/tiers" 2>/dev/null)"; fails=$((fails + 1))
+    fi
+  else
+    echo "  skip  the shell's renderer fallback: no $RP (cargo build -p yantrik-render-probe)"
+  fi
 
   if [ "$fails" -eq 0 ]; then
     echo "all selftest checks passed"

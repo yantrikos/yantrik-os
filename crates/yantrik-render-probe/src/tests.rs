@@ -106,12 +106,12 @@ fn cpu() -> Probe {
 
 #[test]
 fn the_explicit_key_wins_in_both_directions() {
-    assert_eq!(decide(&gpu(), Some(Tier::Cpu), None, "v1").tier, Tier::Cpu);
-    let d = decide(&cpu(), Some(Tier::Gpu), None, "v1");
+    assert_eq!(decide(&gpu(), Some(Tier::Cpu), None, "v1", false).tier, Tier::Cpu);
+    let d = decide(&cpu(), Some(Tier::Gpu), None, "v1", false);
     assert_eq!((d.tier, d.reason.as_str()), (Tier::Gpu, "explicit-gpu"));
     // and over a recorded failure
     let rec = FallbackRecord { os_version: "v1".into(), why: "x".into() };
-    assert_eq!(decide(&gpu(), Some(Tier::Gpu), Some(&rec), "v1").tier, Tier::Gpu);
+    assert_eq!(decide(&gpu(), Some(Tier::Gpu), Some(&rec), "v1", false).tier, Tier::Gpu);
 }
 
 #[test]
@@ -124,16 +124,16 @@ fn the_key_parses_cpu_and_gpu_only() {
 
 #[test]
 fn no_choice_follows_the_probe() {
-    assert_eq!(decide(&gpu(), None, None, "v1").tier, Tier::Gpu);
-    assert_eq!(decide(&cpu(), None, None, "v1").tier, Tier::Cpu);
+    assert_eq!(decide(&gpu(), None, None, "v1", false).tier, Tier::Gpu);
+    assert_eq!(decide(&cpu(), None, None, "v1", false).tier, Tier::Cpu);
 }
 
 #[test]
 fn a_recorded_failure_holds_until_the_os_version_changes() {
     let rec = FallbackRecord { os_version: "v1".into(), why: "labwc-gles2-exited".into() };
-    let held = decide(&gpu(), None, Some(&rec), "v1");
+    let held = decide(&gpu(), None, Some(&rec), "v1", false);
     assert_eq!((held.tier, held.reason.as_str()), (Tier::Cpu, "fallback-after-gles2-failure"));
-    assert_eq!(decide(&gpu(), None, Some(&rec), "v2").tier, Tier::Gpu, "an update tries again");
+    assert_eq!(decide(&gpu(), None, Some(&rec), "v2", false).tier, Tier::Gpu, "an update tries again");
 }
 
 #[test]
@@ -161,22 +161,97 @@ fn the_record_round_trips_and_a_link_is_refused() {
 
 #[test]
 fn the_lines_for_each_tier() {
-    let g = env_lines(&decide(&gpu(), None, None, "v"));
+    let g = env_lines(&decide(&gpu(), None, None, "v", false));
     assert!(g.contains("export WLR_RENDERER=gles2"));
     assert!(g.contains("unset LIBGL_ALWAYS_SOFTWARE") && g.contains("unset WLR_RENDERER_ALLOW_SOFTWARE"));
     assert!(g.contains("YANTRIK_RENDERER_TIER=gpu") && g.contains("YANTRIK_RENDERER_DRIVER=i915"));
-    let c = env_lines(&decide(&cpu(), None, None, "v"));
+    let c = env_lines(&decide(&cpu(), None, None, "v", false));
     assert!(c.contains("export WLR_RENDERER=pixman") && c.contains("export LIBGL_ALWAYS_SOFTWARE=1"));
     assert!(c.contains("WLR_RENDERER_ALLOW_SOFTWARE=1") && c.contains("YANTRIK_RENDERER_DRIVER=none"));
 }
 
 #[test]
 fn the_shell_reads_back_what_the_session_decided() {
-    let d = decide(&gpu(), None, None, "v");
+    let d = decide(&gpu(), None, None, "v", false);
     let lines = env_lines(&d);
     let get = |k: &str| {
         lines.lines().find_map(|l| l.strip_prefix(&format!("export {k}="))).map(String::from)
     };
     assert_eq!(from_session_env(&get), Some(d));
     assert_eq!(from_session_env(&|_| None), None);
+}
+
+#[test]
+fn a_compositor_environment_that_sets_a_renderer_forces_the_cpu_tier_whatever_else_says() {
+    let rec = None;
+    for explicit in [None, Some(Tier::Gpu)] {
+        let d = decide(&gpu(), explicit, rec, "v1", true);
+        assert_eq!((d.tier, d.reason.as_str()), (Tier::Cpu, "legacy-environment-file"));
+        assert_eq!(d.driver.as_deref(), Some("i915"), "the probe's driver is still said");
+    }
+    let c = env_lines(&decide(&gpu(), None, None, "v1", true));
+    assert!(c.contains("WLR_RENDERER=pixman") && c.contains("YANTRIK_RENDERER_TIER=cpu"), "the lines match the tier");
+}
+
+#[test]
+fn the_legacy_environment_file_is_read_by_key() {
+    assert!(legacy_environment("XKB_DEFAULT_LAYOUT=us\nWLR_RENDERER=pixman\n"));
+    assert!(legacy_environment("export LIBGL_ALWAYS_SOFTWARE=1\n"));
+    assert!(legacy_environment("  WLR_RENDERER = gles2\n"));
+    assert!(!legacy_environment("XKB_DEFAULT_LAYOUT=us\nWLR_RENDERER_ALLOW_SOFTWARE=1\nSLINT_BACKEND=winit\n"));
+    assert!(!legacy_environment("# WLR_RENDERER=pixman\n"));
+    assert!(!legacy_environment(""));
+    let t = Tree::new("legacyfile");
+    let f = t.0.join("environment");
+    assert!(!legacy_environment_file(&f), "a missing file is not legacy");
+    fs::write(&f, "WLR_RENDERER=pixman\n").unwrap();
+    assert!(legacy_environment_file(&f));
+}
+
+#[test]
+fn the_shell_fallback_decision() {
+    use AfterShellExit::*;
+    assert_eq!(after_shell_exit(Tier::Gpu, 1, 1), RetryOnCpu);
+    assert_eq!(after_shell_exit(Tier::Gpu, 9, 101), RetryOnCpu, "a panic");
+    assert_eq!(after_shell_exit(Tier::Gpu, 3, 139), RetryOnCpu, "a crash in the GL driver");
+    assert_eq!(after_shell_exit(Tier::Gpu, 10, 1), Leave, "after the window");
+    assert_eq!(after_shell_exit(Tier::Gpu, 2, 0), Leave, "a clean exit is not a failure");
+    for asked in [129, 130, 143] {
+        assert_eq!(after_shell_exit(Tier::Gpu, 2, asked), Leave, "a deploy's kill ({asked})");
+    }
+    assert_eq!(after_shell_exit(Tier::Cpu, 1, 1), Leave, "nothing below the CPU tier");
+}
+
+#[test]
+fn an_unreadable_os_version_is_unknown_and_matches_itself() {
+    assert_eq!(normalise_version(""), "unknown");
+    assert_eq!(normalise_version("  \n"), "unknown");
+    assert_eq!(normalise_version(" v1 "), "v1");
+    let r = FallbackRecord { os_version: String::new(), why: "w".into() };
+    let text = render_record(&r);
+    assert!(text.starts_with("os=unknown\n"));
+    let back = parse_record(&text).unwrap();
+    // The same machine, version still unreadable: the record holds.
+    let held = decide(&gpu(), None, Some(&back), normalise_version(""), false);
+    assert_eq!(held.tier, Tier::Cpu);
+    assert_eq!(parse_record("os=\nwhy=x\n").map(|r| r.os_version), Some("unknown".into()), "an old empty record reads as unknown");
+}
+
+#[test]
+fn the_record_is_written_by_rename_and_never_through_a_link() {
+    let t = Tree::new("write");
+    let target = t.0.join("elsewhere");
+    fs::write(&target, "untouched").unwrap();
+    let rec = t.0.join("renderer-fallback");
+    symlink(&target, &rec).unwrap();
+    let r = FallbackRecord { os_version: "v1".into(), why: "w".into() };
+    write_record(&rec, &r).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "untouched", "the link's target is not written");
+    assert!(fs::symlink_metadata(&rec).unwrap().is_file(), "the link was replaced by a file");
+    assert_eq!(read_record(&rec), Some(r.clone()));
+    // A second write replaces the first, and no temporary is left.
+    write_record(&rec, &FallbackRecord { why: "w2".into(), ..r }).unwrap();
+    assert_eq!(read_record(&rec).unwrap().why, "w2");
+    let left: Vec<_> = fs::read_dir(&t.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".tmp.")).collect();
+    assert!(left.is_empty(), "{left:?}");
 }

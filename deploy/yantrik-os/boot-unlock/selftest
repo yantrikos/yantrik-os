@@ -438,6 +438,24 @@ check "the unit refuses to start on a file that holds another key" \
 YANTRIK_SESSION_AS_ME=1 $SH "$HERE/../yantrik-session-install" --root "$S" --user ada --keep-env --set YANTRIK_RENDERER=gpu --set WLR_RENDERER=pixman --set LIBGL_ALWAYS_SOFTWARE=1 --src "$S/opt/yantrik/share/session" --labwc-src "$S/opt/yantrik/share/labwc"
 check "YANTRIK_RENDERER is kept in session.env, and the labwc environment carries none of the renderer lines" \
     'grep -qx "YANTRIK_RENDERER=gpu" "$S/etc/yantrik/session.env" && ! grep -qE "^(WLR_RENDERER|WLR_RENDERER_ALLOW_SOFTWARE|LIBGL_ALWAYS_SOFTWARE)=" "$S/etc/yantrik/labwc/environment" && grep -q "^XKB_DEFAULT_LAYOUT=" "$S/etc/yantrik/labwc/environment"'
+# #1604 review, finding 1: the update path. yantrik-update runs reconcile_session_start at every apply and
+# every reconcile, and yantrik-session-reconcile re-runs yantrik-session-install each time, marker or not
+# (the marker `session-reconciled` only stops the home's old keys being taken a second time). So a labwc
+# `environment` still carrying the old renderer lines is rewritten by the next update, with the marker there.
+printf 'XKB_DEFAULT_LAYOUT=fr\nWLR_RENDERER=pixman\nLIBGL_ALWAYS_SOFTWARE=1\n' > "$S/etc/yantrik/labwc/environment"
+YANTRIK_SESSION_AS_ME=1 $SH "$HERE/../yantrik-session-reconcile" --root "$S" --home "$SH_HOME" --notice "$S/notice2" >/dev/null 2>&1
+check "a reconcile after the first (the marker present) rewrites a stale labwc environment with no renderer lines, keeping the layout" \
+    '[ -f "$S/etc/yantrik/session-reconciled" ] && ! grep -qE "^(WLR_RENDERER|WLR_RENDERER_ALLOW_SOFTWARE|LIBGL_ALWAYS_SOFTWARE)=" "$S/etc/yantrik/labwc/environment" && grep -qx "XKB_DEFAULT_LAYOUT=fr" "$S/etc/yantrik/labwc/environment"'
+# And until it has: the session reports the CPU tier, with the reason, whatever the probe or an explicit gpu says.
+RPB="$HERE/../../../target/debug/yantrik-render-probe"
+if [ -x "$RPB" ]; then
+    printf 'XKB_DEFAULT_LAYOUT=fr\nWLR_RENDERER=pixman\n' > "$T/stale-environment"
+    printf 'XKB_DEFAULT_LAYOUT=fr\n' > "$T/clean-environment"
+    check "a labwc environment that sets WLR_RENDERER is reported as the CPU tier, reason legacy-environment-file, even with YANTRIK_RENDERER=gpu" \
+        'out="$(YANTRIK_RENDERER=gpu "$RPB" env --labwc-env "$T/stale-environment" 2>/dev/null)"; echo "$out" | grep -qx "export YANTRIK_RENDERER_TIER=cpu" && echo "$out" | grep -qx "export YANTRIK_RENDERER_REASON=legacy-environment-file" && echo "$out" | grep -qx "export WLR_RENDERER=pixman"'
+    check "a clean one leaves the choice to the probe and the explicit key" \
+        'out="$(YANTRIK_RENDERER=gpu "$RPB" env --labwc-env "$T/clean-environment" 2>/dev/null)"; echo "$out" | grep -qx "export YANTRIK_RENDERER_TIER=gpu" && echo "$out" | grep -qx "export WLR_RENDERER=gles2"'
+fi
 check "tty1 has no autologin: its drop-in is gone and getty@tty1 is masked" \
     '[ ! -e "$S/etc/systemd/system/getty@tty1.service.d/autologin.conf" ] && [ "$(readlink "$S/etc/systemd/system/getty@tty1.service")" = /dev/null ]'
 check "the session is started by the unit: no shell in it, the pinned PAM file, the environment file, a failure unit with no autologin" \

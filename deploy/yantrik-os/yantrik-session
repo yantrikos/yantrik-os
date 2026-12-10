@@ -130,11 +130,19 @@ LOG="$LOG_DIR/yantrik-os.log"
 # the CPU values: a machine that draws slowly beats one that does not draw.
 PROBE=/opt/yantrik/bin/yantrik-render-probe
 RENDER_RECORD="$LOG_DIR/renderer-fallback"
+# The compositor's own environment file is applied by labwc over everything exported here. One that
+# still sets WLR_RENDERER or LIBGL_ALWAYS_SOFTWARE (every machine installed before #1596, until
+# yantrik-session-install next rewrites it: yantrik-update's reconcile does, at each update) puts
+# labwc on pixman whatever the probe says, so the probe is told of it and reports the CPU tier
+# (`legacy-environment-file`) rather than a tier the compositor is not on.
+LABWC_ENV=/etc/yantrik/labwc/environment
+# The supervisor of the shell (yantrik-shell) reads these: where the record is, and the probe.
+export YANTRIK_RENDERER_RECORD="$RENDER_RECORD" YANTRIK_RENDER_PROBE="$PROBE"
 renderer_cpu() {
   export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1 LIBGL_ALWAYS_SOFTWARE=1
   export YANTRIK_RENDERER_TIER=cpu YANTRIK_RENDERER_DRIVER=none "YANTRIK_RENDERER_REASON=$1"
 }
-if [ -x "$PROBE" ] && renderer_lines="$("$PROBE" env --record "$RENDER_RECORD" 2>>"$LOG")" && [ -n "$renderer_lines" ]; then
+if [ -x "$PROBE" ] && renderer_lines="$("$PROBE" env --record "$RENDER_RECORD" --labwc-env "$LABWC_ENV" 2>>"$LOG")" && [ -n "$renderer_lines" ]; then
   eval "$renderer_lines"
 else
   renderer_cpu probe-unavailable

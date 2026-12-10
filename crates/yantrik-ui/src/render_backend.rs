@@ -194,7 +194,7 @@ fn decide() -> Verdict {
     // Native Linux: the probe (#1596). A render node is necessary but NOT sufficient — virtio-gpu
     // makes one and then falls back to llvmpipe when the host has nothing to pass through (measured
     // on a Proxmox VM: 272 % CPU). The probe reads the driver, and virtio-gpu only with 3D.
-    verdict_for(&yantrik_render_probe::decide_here(yantrik_version::version(), None))
+    verdict_for(&yantrik_render_probe::decide_here(yantrik_version::version(), None, None))
 }
 
 /// What the session start decided, from `YANTRIK_RENDERER_TIER` and friends, if it did.

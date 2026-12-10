@@ -19,7 +19,9 @@
 //!   `VIRTIO_GPU_F_VIRGL`. Unreadable, missing or short: CPU.
 //! * anything else, or no node: CPU. Two nodes, one a GPU: GPU.
 //!
-//! Precedence in [`decide`]: an explicit `YANTRIK_RENDERER=cpu|gpu` > the recorded fallback (same
+//! Precedence in [`decide`]: a compositor environment file that still sets a renderer (the tier is
+//! then `cpu`, reason `legacy-environment-file`, because that file beats what the session exports) >
+//! an explicit `YANTRIK_RENDERER=cpu|gpu` > the recorded fallback (same
 //! OS version only) > the probe. A value that is neither `cpu` nor `gpu` is ignored.
 
 use std::fs;
@@ -146,24 +148,48 @@ pub fn parse_explicit(value: Option<&str>) -> Option<Tier> {
 }
 
 /// The choice, from the probe, the person's explicit setting and the recorded fallback. Pure.
+///
+/// `legacy_environment` is true when the compositor's own environment file still sets a renderer
+/// (`WLR_RENDERER` or `LIBGL_ALWAYS_SOFTWARE`, see [`legacy_environment`]). labwc applies that file
+/// over what the session exports, so the compositor is on pixman whatever was chosen: the tier is
+/// then `cpu`, over an explicit `gpu` as well, because the tier reported is the one in use.
 pub fn decide(
     probe: &Probe,
     explicit: Option<Tier>,
     fallback: Option<&FallbackRecord>,
     os_version: &str,
+    legacy_environment: bool,
 ) -> Decision {
     let d = probe.driver.clone();
+    if legacy_environment {
+        return Decision { tier: Tier::Cpu, driver: d, reason: "legacy-environment-file".into() };
+    }
     match explicit {
         Some(Tier::Gpu) => return Decision { tier: Tier::Gpu, driver: d, reason: "explicit-gpu".into() },
         Some(Tier::Cpu) => return Decision { tier: Tier::Cpu, driver: d, reason: "explicit-cpu".into() },
         None => {}
     }
-    if probe.tier == Tier::Gpu {
-        if fallback.is_some_and(|f| f.os_version == os_version) {
-            return Decision { tier: Tier::Cpu, driver: d, reason: "fallback-after-gles2-failure".into() };
-        }
+    if probe.tier == Tier::Gpu && fallback.is_some_and(|f| f.os_version == os_version) {
+        return Decision { tier: Tier::Cpu, driver: d, reason: "fallback-after-gles2-failure".into() };
     }
     Decision { tier: probe.tier, driver: d, reason: probe.reason.into() }
+}
+
+/// True when the compositor's environment file (`/etc/yantrik/labwc/environment`) text sets
+/// `WLR_RENDERER` or `LIBGL_ALWAYS_SOFTWARE`: the copy of the old session.env that every machine
+/// installed before #1596 carries until `yantrik-session-install` rewrites it.
+pub fn legacy_environment(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        let l = l.strip_prefix("export ").unwrap_or(l).trim_start();
+        !l.starts_with('#')
+            && matches!(l.split_once('=').map(|(k, _)| k.trim()), Some("WLR_RENDERER" | "LIBGL_ALWAYS_SOFTWARE"))
+    })
+}
+
+/// [`legacy_environment`] of a file; a missing or unreadable file is not legacy.
+pub fn legacy_environment_file(path: &Path) -> bool {
+    fs::read_to_string(path).map(|t| legacy_environment(&t)).unwrap_or(false)
 }
 
 /// What the session does when the compositor it started has exited.
@@ -184,15 +210,73 @@ pub fn after_compositor_exit(tier: Tier, ran_secs: u64, stopping: bool) -> After
     }
 }
 
+/// What the supervisor does when the shell has exited (#1596, item 2: a shell that cannot get a GL
+/// context while the compositor is fine).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterShellExit {
+    /// Record why, and start the shell on the software rasteriser (tier `cpu` from here on).
+    RetryOnCpu,
+    /// Start it as before, under the supervisor's own crash-loop limit.
+    Leave,
+}
+
+/// Exit codes of a shell that was asked to end (a deploy's `kill`, a hangup, Ctrl-C): not a failure
+/// of the renderer, and not to move the whole session to the CPU.
+const ASKED_TO_END: &[i32] = &[129, 130, 143];
+
+/// The shell's fallback decision. Pure: on the GPU tier a shell that exits with a failure within
+/// [`FALLBACK_WINDOW_SECS`] of its start is started again on the CPU renderer.
+pub fn after_shell_exit(tier: Tier, ran_secs: u64, exit_code: i32) -> AfterShellExit {
+    if tier == Tier::Gpu
+        && ran_secs < FALLBACK_WINDOW_SECS
+        && exit_code != 0
+        && !ASKED_TO_END.contains(&exit_code)
+    {
+        AfterShellExit::RetryOnCpu
+    } else {
+        AfterShellExit::Leave
+    }
+}
+
+/// What a version that cannot be read is called in the record, so it compares equal to itself.
+pub const UNKNOWN_VERSION: &str = "unknown";
+
+/// The OS version as the record writes and compares it: empty is `unknown`.
+pub fn normalise_version(v: &str) -> &str {
+    let v = v.trim();
+    if v.is_empty() { UNKNOWN_VERSION } else { v }
+}
+
 /// Parse the record file: `os=VERSION` and `why=SLUG` lines.
 pub fn parse_record(text: &str) -> Option<FallbackRecord> {
     let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string());
-    let os_version = get("os=").filter(|v| !v.is_empty())?;
+    let os_version = get("os=").map(|v| normalise_version(&v).to_string())?;
     Some(FallbackRecord { os_version, why: get("why=").unwrap_or_default() })
 }
 
 pub fn render_record(r: &FallbackRecord) -> String {
-    format!("os={}\nwhy={}\n", r.os_version, r.why)
+    format!("os={}\nwhy={}\n", normalise_version(&r.os_version), r.why)
+}
+
+/// Write the record through a new temporary file beside it and a rename. The temporary is created
+/// exclusively, so a link planted at its name is never followed, and the rename replaces a link at
+/// the record's own name rather than writing through it (matching `read_record`, which refuses one).
+pub fn write_record(path: &Path, r: &FallbackRecord) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("no file name"))?;
+    let tmp = dir.join(format!(".{}.tmp.{}", name.to_string_lossy(), std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let done = f.write_all(render_record(r).as_bytes()).and_then(|_| f.sync_all());
+    drop(f);
+    match done.and_then(|_| fs::rename(&tmp, path)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// Read the record, refusing a link: the file is the account's, but nothing is followed.
@@ -239,11 +323,12 @@ pub fn from_session_env(get: &dyn Fn(&str) -> Option<String>) -> Option<Decision
 }
 
 /// The decision with the machine's own inputs, for a caller with no session answer to read.
-pub fn decide_here(os_version: &str, record_path: Option<&Path>) -> Decision {
+pub fn decide_here(os_version: &str, record_path: Option<&Path>, labwc_env: Option<&Path>) -> Decision {
     let p = probe(Path::new(DRM_DIR));
     let explicit = parse_explicit(std::env::var("YANTRIK_RENDERER").ok().as_deref());
     let rec = record_path.and_then(read_record);
-    decide(&p, explicit, rec.as_ref(), os_version)
+    let legacy = labwc_env.is_some_and(legacy_environment_file);
+    decide(&p, explicit, rec.as_ref(), normalise_version(os_version), legacy)
 }
 
 #[cfg(test)]
