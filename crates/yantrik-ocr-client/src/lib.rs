@@ -14,6 +14,6 @@ mod keeper;
 mod log;
 mod serving;
 
-pub use client::{find_binary, Client, Line};
+pub use client::{find_binary, Client, Line, ReadError};
 pub use keeper::{Keeper, IDLE_SECS, READER_MEMORY};
 pub use serving::serving;

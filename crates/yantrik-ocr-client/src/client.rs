@@ -14,6 +14,43 @@ pub struct Line {
     pub at: [i64; 4],
 }
 
+/// Why a picture was not read, by what a caller does about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadError {
+    /// The reader answered that it cannot read this picture (not a picture it can decode). Asking
+    /// again will say the same.
+    Unreadable(String),
+    /// The reader stopped, or did not answer in time, while it had this picture. It may be this
+    /// picture's doing; a caller counts tries per picture.
+    Failed(String),
+    /// No reader could be started: nothing to do with any one picture.
+    Unavailable(String),
+}
+
+impl ReadError {
+    fn of(why: String) -> ReadError {
+        if why.starts_with(crate::keeper::COULD_NOT_READ) {
+            ReadError::Unreadable(why[crate::keeper::COULD_NOT_READ.len()..].to_string())
+        } else if crate::keeper::COULD_NOT_START.iter().any(|start| why.starts_with(start)) {
+            ReadError::Unavailable(why)
+        } else {
+            ReadError::Failed(why)
+        }
+    }
+
+    pub fn why(&self) -> &str {
+        match self {
+            ReadError::Unreadable(w) | ReadError::Failed(w) | ReadError::Unavailable(w) => w,
+        }
+    }
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.why())
+    }
+}
+
 /// How the reader process is started: the real one, or (in tests) any program that speaks its
 /// protocol.
 enum Start {
@@ -97,9 +134,9 @@ impl Client {
     /// The lines of text in the picture at `image`, in reading order, reading nothing it has
     /// seen before into its memory (a picture is not a screen). An error says why it could not
     /// be read; a picture with no words is `Ok` and empty.
-    pub fn read(&self, image: &Path, limit: Duration) -> Result<Vec<Line>, String> {
+    pub fn read(&self, image: &Path, limit: Duration) -> Result<Vec<Line>, ReadError> {
         let request = serde_json::json!({ "image": image, "remember": false });
-        let answer = self.keeper.ask(|| self.command(), &request, limit, self.keeper.epoch())?;
+        let answer = self.keeper.ask(|| self.command(), &request, limit, self.keeper.epoch()).map_err(ReadError::of)?;
         Ok(lines(&answer))
     }
 
@@ -168,9 +205,11 @@ mod tests {
     #[test]
     fn a_reader_that_will_not_start_or_does_not_answer_is_an_error() {
         let missing = Client::of_program("/nonexistent/yantrik-ocr", &[]);
-        assert!(missing.read(Path::new("/x.png"), Duration::from_secs(5)).unwrap_err().contains("could not start"));
+        let err = missing.read(Path::new("/x.png"), Duration::from_secs(5)).unwrap_err();
+        assert!(matches!(&err, ReadError::Unavailable(w) if w.contains("could not start")), "{err:?}");
         let silent = Client::of_program("/bin/sh", &["-c", "exec sleep 30"]);
-        assert!(silent.read(Path::new("/x.png"), Duration::from_millis(200)).unwrap_err().contains("did not finish"));
+        let err = silent.read(Path::new("/x.png"), Duration::from_millis(200)).unwrap_err();
+        assert!(matches!(&err, ReadError::Failed(w) if w.contains("did not finish")), "{err:?}");
     }
 
     #[test]
@@ -185,6 +224,9 @@ mod tests {
     fn the_readers_own_error_is_the_error() {
         let script = r#"while read line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; echo "{\"id\": $id, \"error\": \"cannot open it\"}"; done"#;
         let client = Client::of_program("/bin/sh", &["-c", script]);
-        assert!(client.read(Path::new("/x.png"), Duration::from_secs(5)).unwrap_err().contains("cannot open it"));
+        let err = client.read(Path::new("/x.png"), Duration::from_secs(5)).unwrap_err();
+        assert_eq!(err, ReadError::Unreadable("cannot open it".into()), "the reader's own answer is its own kind of error");
+        // And the reader is still there for the next picture.
+        assert!(matches!(client.read(Path::new("/y.png"), Duration::from_secs(5)), Err(ReadError::Unreadable(_))));
     }
 }

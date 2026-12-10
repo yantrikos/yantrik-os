@@ -63,6 +63,12 @@ const LEFT_AS_ASKED: Duration = Duration::from_secs(1);
 const COLLECT_POLLS: u32 = 300;
 const COLLECT_PAUSE: Duration = Duration::from_millis(10);
 
+/// How an error begins when the reader itself answered that it could not read the picture (as
+/// against not answering at all).
+pub const COULD_NOT_READ: &str = "the text reader could not read it: ";
+/// How an error begins when no reader could be started.
+pub const COULD_NOT_START: [&str; 3] = ["could not start the text reader", "the text reader started with nothing", "could not listen to the text reader"];
+
 /// One running reader.
 struct Kept {
     child: Arc<Mutex<Child>>,
@@ -286,7 +292,7 @@ impl Keeper {
             return Err(why);
         }
         match answer["error"].as_str() {
-            Some(why) => Err(failed(format!("the text reader could not read it: {why}"))),
+            Some(why) => Err(failed(format!("{COULD_NOT_READ}{why}"))),
             None => Ok(answer),
         }
     }
