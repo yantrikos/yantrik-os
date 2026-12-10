@@ -378,14 +378,15 @@ fn wire_chart_history(ui: &App, ctx: &AppContext) {
     std::mem::forget(chart_timer);
 }
 
-/// The taskbar's entries: the screen the shell is on, when it is one a person reads as a window
-/// (`control::screen_entry` — Files, Settings, Agents …), among every window.
+/// The taskbar's entries: every open screen of the shell (`open_screens`, #1591 — Files, Settings,
+/// Agents …), among every window.
 ///
-/// The taskbar lights its first entry as the active one, so the screen goes first only when the
-/// shell is what the person is looking at (`shell_front`, from the compositor), or when that cannot
-/// be known. With an app window in front of it — Weather over Files — the app stays first and the
-/// screen comes second, behind it, where it is.
-pub(super) fn window_items(screen: i32, wins: &[windows::WindowEntry], shell_front: Option<bool>) -> Vec<WindowItem> {
+/// The screens come in the order they were opened. The taskbar lights its first entry as the
+/// active one, so the screen the shell is on moves to the front of them, and the screens go first
+/// only when the shell is what the person is looking at (`shell_front`, from the compositor), or
+/// when that cannot be known. With an app window in front — Weather over Files — the app stays
+/// first and the screens come after it, where they are.
+pub(super) fn window_items(open: &[super::open_screens::Open], wins: &[windows::WindowEntry], shell_front: Option<bool>) -> Vec<WindowItem> {
     let mut items: Vec<WindowItem> = wins
         .iter()
         .map(|w| WindowItem {
@@ -395,15 +396,29 @@ pub(super) fn window_items(screen: i32, wins: &[windows::WindowEntry], shell_fro
             subtitle: w.subtitle.clone().into(),
         })
         .collect();
-    if let Some((name, title)) = crate::control::screen_entry(screen) {
-        let entry = WindowItem {
-            title: title.into(),
-            app_id: format!("{}{name}", crate::control::SCREEN_ENTRY_PREFIX).into(),
-            icon_char: windows::icon_for_app(name).into(),
-            subtitle: "".into(),
-        };
-        let at = if shell_front == Some(false) && !items.is_empty() { 1 } else { 0 };
-        items.insert(at, entry);
+    let mut screens: Vec<(bool, WindowItem)> = open
+        .iter()
+        .filter_map(|o| {
+            let (name, title) = crate::control::screen_entry(o.screen)?;
+            Some((
+                o.front,
+                WindowItem {
+                    title: title.into(),
+                    app_id: format!("{}{name}", crate::control::SCREEN_ENTRY_PREFIX).into(),
+                    icon_char: windows::icon_for_app(name).into(),
+                    subtitle: "".into(),
+                },
+            ))
+        })
+        .collect();
+    // The screen in front leads the screens.
+    if let Some(at) = screens.iter().position(|(front, _)| *front) {
+        let lead = screens.remove(at);
+        screens.insert(0, lead);
+    }
+    let at = if shell_front == Some(false) && !items.is_empty() { 1 } else { 0 };
+    for (n, (_, entry)) in screens.into_iter().enumerate() {
+        items.insert(at + n, entry);
     }
     items
 }
@@ -528,26 +543,31 @@ mod tests {
         }
     }
 
-    /// Files is the shell's own screen, drawn as a window; it is on the taskbar while it is up,
-    /// first, and the desktop adds nothing.
+    fn open(list: &[(i32, bool)]) -> Vec<super::super::open_screens::Open> {
+        list.iter().map(|(screen, front)| super::super::open_screens::Open { screen: *screen, front: *front }).collect()
+    }
+
+    /// Files is the shell's own screen, drawn as a window; it is on the taskbar while it is open.
     #[test]
-    fn the_screen_the_shell_is_on_is_a_taskbar_entry() {
+    fn every_open_screen_is_a_taskbar_entry() {
         let titles = |items: &[WindowItem]| items.iter().map(|w| w.title.to_string()).collect::<Vec<_>>();
         // The shell in front: its screen is the active entry, first.
-        let items = window_items(8, &[weather()], Some(true));
+        let items = window_items(&open(&[(8, true)]), &[weather()], Some(true));
         assert_eq!(titles(&items), ["Files", "Weather"]);
         assert_eq!(items[0].app_id.as_str(), "shell:files");
         assert_eq!(items[1].app_id.as_str(), "weather");
         // Weather in front of Files: Weather stays first, and Files is behind it.
-        assert_eq!(titles(&window_items(8, &[weather()], Some(false))), ["Weather", "Files"]);
-        // Not knowable: first, as before.
-        assert_eq!(titles(&window_items(8, &[weather()], None)), ["Files", "Weather"]);
-        // Nothing else open: the screen is the only entry, whatever is said to be in front.
-        assert_eq!(titles(&window_items(8, &[], Some(false))), ["Files"]);
-
-        let on_desktop = window_items(1, &[weather()], Some(true));
-        assert_eq!(on_desktop.len(), 1);
-        assert_eq!(on_desktop[0].title.as_str(), "Weather");
+        assert_eq!(titles(&window_items(&open(&[(8, false)]), &[weather()], Some(false))), ["Weather", "Files"]);
+        // Nothing else open: the screen is the only entry.
+        assert_eq!(titles(&window_items(&open(&[(8, false)]), &[], Some(false))), ["Files"]);
+        // Files, Settings, Memory: all three, Memory in front and so first.
+        let three = open(&[(8, false), (7, false), (6, true)]);
+        assert_eq!(titles(&window_items(&three, &[], Some(true))), ["Memory", "Files", "Settings"]);
+        // Back on the desktop: all three stay, in the order opened.
+        let desk = open(&[(8, false), (7, false), (6, false)]);
+        assert_eq!(titles(&window_items(&desk, &[weather()], Some(true))), ["Files", "Settings", "Memory", "Weather"]);
+        // No screen open: just the windows.
+        assert_eq!(titles(&window_items(&[], &[weather()], Some(true))), ["Weather"]);
     }
 
     #[test]

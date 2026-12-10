@@ -87,6 +87,22 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // against what is open now exactly like anything a caller types — and `close` keeps
             // `window_to_close`'s refusals: no coin toss on an ambiguous name, never the shell.
             let result = match id.as_str() {
+                // A screen of the shell closed from the dock's menu leaves the open list (#1591);
+                // it is no toplevel, so there is nothing for the compositor to close.
+                "close_window" if app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX) => {
+                    let name = app_id.trim_start_matches(crate::control::SCREEN_ENTRY_PREFIX);
+                    match crate::control::screen_id_of(name) {
+                        Some(screen) => {
+                            super::open_screens::close(screen);
+                            if ui.get_current_screen() == screen {
+                                ui.invoke_navigate(1);
+                            }
+                            super::dock_live::refresh(&ui, true);
+                            Ok(())
+                        }
+                        None => Err(format!("`{name}` is not a screen of the shell")),
+                    }
+                }
                 "close_window" => crate::windows::window_to_close(&title, &crate::windows::addressable_titles())
                     .and_then(|t| crate::windows::close(&t)),
                 "minimise_window" => crate::windows::window_named(&title, &crate::windows::addressable_titles())

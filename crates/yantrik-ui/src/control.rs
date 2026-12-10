@@ -196,6 +196,11 @@ pub(crate) fn screen_entry(id: i32) -> Option<(&'static str, String)> {
     Some((name, title))
 }
 
+/// The screen id for a screen's name (`files` -> 8), the reverse of [`screen_name`].
+pub(crate) fn screen_id_of(name: &str) -> Option<i32> {
+    SCREENS.iter().find(|(n, _)| *n == name).map(|(_, id)| *id)
+}
+
 /// The app id a screen's taskbar entry carries: no program has it, so the entry can never be
 /// taken for a window of one.
 pub(crate) const SCREEN_ENTRY_PREFIX: &str = "shell:";

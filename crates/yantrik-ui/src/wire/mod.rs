@@ -65,6 +65,7 @@ pub(crate) mod browser_pipe;
 pub mod dock_bar;
 /// The dock kept as current as the compositor's window stream (#1423).
 pub mod dock_live;
+pub mod open_screens;
 pub mod harness;
 mod first_party_claim;
 pub mod i18n;
