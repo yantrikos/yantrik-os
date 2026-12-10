@@ -89,7 +89,12 @@ pub enum Renderer {
 
 impl Renderer {
     fn from_backend(backend: &str) -> Self {
-        if backend.contains("femtovg") || backend.contains("skia") {
+        // `skia-software` is Skia drawing on the CPU: every frame is main-thread time, same as
+        // `software`. The other Skia backends (`skia`, `skia-opengl`, `skia-vulkan`, ...) draw on
+        // the GPU. Check it first, because "skia-software" also contains "skia".
+        if backend.contains("skia-software") {
+            Renderer::Cpu
+        } else if backend.contains("femtovg") || backend.contains("skia") {
             Renderer::Gpu
         } else {
             Renderer::Cpu
@@ -320,6 +325,8 @@ mod tests {
     fn only_gl_backends_count_as_gpu() {
         assert_eq!(Renderer::from_backend("winit-femtovg"), Renderer::Gpu);
         assert_eq!(Renderer::from_backend("winit-skia"), Renderer::Gpu);
+        assert_eq!(Renderer::from_backend("winit-skia-opengl"), Renderer::Gpu);
+        assert_eq!(Renderer::from_backend("winit-skia-software"), Renderer::Cpu);
         assert_eq!(Renderer::from_backend("winit-software"), Renderer::Cpu);
         // Anything unrecognised must be treated as the CPU path: guessing "GPU" for an unknown
         // backend is how a machine ends up drawing decoration at 60fps on a rasteriser.

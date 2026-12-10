@@ -277,6 +277,7 @@ mod onboarding;
 mod perception;
 mod icons;
 mod render_backend;
+mod frame_bench;
 /// Every recipe the companion holds, as the worker last published them: the Recipes screen,
 /// `describe shell` and the mind panel read this and never wait on the worker.
 mod recipes;
@@ -386,6 +387,8 @@ fn main() {
 
     // Create Slint UI
     let ui = App::new().unwrap();
+    // Off unless YANTRIK_FRAME_BENCH=1. See frame_bench.rs.
+    frame_bench::install(&ui);
 
     // Ambient decoration is drawn at the renderer's budget: 60fps on a GPU where frames are
     // nearly free, ~10fps on the software rasteriser where each one is main-thread time. The

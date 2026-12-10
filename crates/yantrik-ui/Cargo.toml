@@ -88,6 +88,7 @@ mailparse = { workspace = true }
 html2text = { workspace = true }
 rusqlite = { workspace = true }
 libc = { workspace = true }
+signal-hook = { workspace = true }
 
 [dev-dependencies]
 # The account-home seam (`account_home_for_tests`), so a test that starts a command names the home it expects instead of leaning on `$HOME`.
