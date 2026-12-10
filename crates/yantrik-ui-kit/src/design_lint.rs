@@ -11,7 +11,10 @@
 //!   scale and the person's text size.
 //! - `private-control`: no screen draws its own button, chip, pill, badge or card. The kit has
 //!   those (`YButton`, …), and a screen that needs a new one adds it to the kit.
-//! - `std-widgets`: no screen imports Slint's stock widgets, which bring their own look.
+//! - `std-widgets`: no screen imports Slint's stock widgets, which bring their own look. `ListView`
+//!   alone is let through: it is the only element that makes just the rows in view, which a wall of
+//!   thousands of pictures needs, and it cannot be wrapped in the kit (a component that inherits
+//!   it loses that and lays every row on top of the others; seen in the renderer, 10 Dec 2026).
 //! - `ink`: one ink. White is yours, a gold edge is Y's, so `Theme.presence` may be named only by
 //!   the components in `INK_OWNERS`. Anything else of Y's is drawn with `YInk` or `YReceiptRow`.
 //!
@@ -136,10 +139,15 @@ fn ink_uses(code: &str) -> usize {
         .count()
 }
 
-/// An import from Slint's stock widget set. Read from the raw source: `strip` blanks the string.
+/// An import from Slint's stock widget set, other than `ListView` by itself (see the module
+/// notes). Read from the raw source: `strip` blanks the string.
 fn std_widgets(raw: &str) -> usize {
     raw.lines()
         .filter(|l| l.trim_start().starts_with("import ") && l.contains("\"std-widgets.slint\""))
+        .filter(|l| {
+            let names = l.split_once('{').and_then(|(_, rest)| rest.split_once('}')).map_or("", |(names, _)| names);
+            names.split(',').map(str::trim).filter(|n| !n.is_empty()).any(|n| n != "ListView")
+        })
         .count()
 }
 
@@ -316,7 +324,10 @@ fn the_rules_see_what_they_are_meant_to() {
         ink_uses("a: Theme.presence; b: Theme.presence.with-alpha(0.2); c: Theme.presence-dim; d: Theme.presences;"),
         2
     );
-    assert_eq!(std_widgets("import { ListView } from \"std-widgets.slint\";\nimport { Theme } from \"theme.slint\";"), 1);
+    // The list that makes only the rows in view is let through by itself, and with nothing else.
+    assert_eq!(std_widgets("import { ListView } from \"std-widgets.slint\";\nimport { Theme } from \"theme.slint\";"), 0);
+    assert_eq!(std_widgets("import { ListView, ScrollView } from \"std-widgets.slint\";"), 1);
+    assert_eq!(std_widgets("import { Button } from \"std-widgets.slint\";\nimport {ListView} from \"std-widgets.slint\";"), 1);
     // Comments and strings are not markup.
     assert_eq!(hex_colours(&strip("// #ffffff\ntext: \"#ffffff\";")), 0);
 }

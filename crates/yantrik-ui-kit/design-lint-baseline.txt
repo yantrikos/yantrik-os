@@ -76,12 +76,6 @@ std-widgets 1 apps/text-editor/ui/app.slint
 std-widgets 1 crates/yantrik-ui-slint/ui/calendar.slint
 std-widgets 1 crates/yantrik-ui-slint/ui/components/popovers/today_popover.slint
 std-widgets 1 crates/yantrik-ui-slint/ui/document_editor.slint
-std-widgets 1 crates/yantrik-ui-slint/ui/download_manager.slint
 std-widgets 1 crates/yantrik-ui-slint/ui/email.slint
-std-widgets 1 crates/yantrik-ui-slint/ui/file_browser.slint
-std-widgets 1 crates/yantrik-ui-slint/ui/music_player.slint
-std-widgets 1 crates/yantrik-ui-slint/ui/package_manager.slint
 std-widgets 1 crates/yantrik-ui-slint/ui/presentation.slint
-std-widgets 1 crates/yantrik-ui-slint/ui/settings.slint
 std-widgets 1 crates/yantrik-ui-slint/ui/snippet_manager.slint
-std-widgets 1 crates/yantrik-ui-slint/ui/spreadsheet.slint

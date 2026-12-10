@@ -19,6 +19,9 @@ import { YButton } from "@yantrik-kit/y_button.slint";
 import { YEmptyState } from "@yantrik-kit/y_empty_state.slint";
 import { YInk } from "@yantrik-kit/y_ink.slint";
 import { YInput } from "@yantrik-kit/y_input.slint";
+// The stock list is the one element that makes only the rows in view. It cannot be wrapped: a
+// kit component that inherits it lays every row on top of the others (tried, 10 Dec), so the
+// design lint lets a screen import `ListView`, and nothing else, from the stock set.
 import { ListView } from "std-widgets.slint";
 
 // One picture on the wall.
