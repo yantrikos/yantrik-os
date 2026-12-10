@@ -14,6 +14,15 @@
 # instance does to those files), and its window covers the session's shell on screen while it
 # runs. Run it on a spare VM, not on a machine someone is using. No separate home is built.
 #
+# SESSION LOCK: a new shell starts locked, and its lock client would take the session lock on the
+# REAL compositor (it is given the real Wayland socket), leaving the person's session locked. So
+# the script refuses to run unless /etc/yantrik/bench-open exists. It is a root-owned marker (same
+# rules as /etc/yantrik/start-open), and only honored together with YANTRIK_FRAME_BENCH=1, which
+# the script sets: an administrator of a test machine creates it deliberately
+# (`sudo install -m 644 /dev/null /etc/yantrik/bench-open`); an installed machine has none, and a
+# mind or an accident cannot make one. At the end the script checks that no new `yantrik-lock`
+# process appeared since the start and says so loudly (exit 3) if one did.
+#
 # Table: backend, idle_cpu%, rss_MB, cpu_s, frames, median_ms, p95_ms, worst_ms. Empty cells: n/a.
 #
 # Frame times (YANTRIK_FRAME_BENCH=1, frame_bench.rs) cover the CPU side of a frame only: Slint's
@@ -73,6 +82,13 @@ case "${WAYLAND_DISPLAY:-}" in
   *)  SOCK="$SESSION_RT/$WAYLAND_DISPLAY" ;;
 esac
 [ -n "$SOCK" ] && [ -S "$SOCK" ] || { echo "no Wayland socket (WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset}); run inside a session" >&2; exit 2; }
+
+if [ ! -e /etc/yantrik/bench-open ]; then
+  echo "refusing to run: /etc/yantrik/bench-open is missing, so the scratch shell would start locked and lock this session." >&2
+  echo "On a TEST machine: sudo install -m 644 /dev/null /etc/yantrik/bench-open  (root-owned; remove it afterwards)" >&2
+  exit 2
+fi
+locks_before=$(pgrep -cx yantrik-lock || true)
 
 RT=$(mktemp -d); chmod 700 "$RT"
 PID=""; ACT=""
@@ -163,8 +179,15 @@ for b in "${BACKENDS[@]}"; do
   get() { echo "$line" | grep -o "$1=[0-9.]*" | cut -d= -f2; }
   frames=$(echo "$line" | grep -o 'count=[0-9]*' | cut -d= -f2)
   [ -z "$frames" ] && frames=$(grep -oiE '[0-9]+ frames' "$log" | tail -1 | grep -oE '[0-9]+')
+  # The software renderers have no rendering notifier: a count of 0 there means "not measured".
+  case "$b" in *software) frames="" ;; esac
   m=$(get median_ms); p=$(get p95_ms); w=$(get worst_ms)
   printf '%-22s %9s %7s %7s %7s %9s %9s %9s\n' "$b$lock" "$idle" "$rss" "$cpus" "${frames:-n/a}" "${m:-n/a}" "${p:-n/a}" "${w:-n/a}"
   rm -f "$log"
 done
 [ "$LOCKED" = 1 ] && echo "* FRAME PASS RAN ON THE LOCK SCREEN: the scratch shell started locked, so the activity had no desktop to act on."
+locks_after=$(pgrep -cx yantrik-lock || true)
+if [ "${locks_after:-0}" -gt "${locks_before:-0}" ]; then
+  echo "!! SESSION LOCK CHANGED: yantrik-lock processes went from ${locks_before:-0} to ${locks_after:-0}; the session may be locked now." >&2
+  exit 3
+fi
