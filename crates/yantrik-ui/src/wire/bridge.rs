@@ -33,9 +33,7 @@ pub(crate) struct Post {
     pub prepared: bool,
 }
 
-fn parse_start(iso: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S").or_else(|_| NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M")).ok()
-}
+use super::today::parse_start;
 
 /// Every timed event that starts today, in order: not capped, past ones kept, and the event the
 /// sentence is about kept (on the horizon it is the gold post). All-day events are left out.
@@ -60,8 +58,8 @@ pub(crate) fn beyond(events: &[CalendarEvent], today: NaiveDate) -> String {
     match next {
         None => String::new(),
         Some((t, e)) => {
-            let day = if t.date() == today.succ_opt().unwrap_or(today) { "Tomorrow".to_string() } else { t.format("%a").to_string() };
-            format!("{day} {} {}", t.format("%H:%M"), e.title)
+            // The desk reads only today and tomorrow, so what is past today is tomorrow's.
+            format!("Tomorrow {} {}", t.format("%H:%M"), e.title)
         }
     }
 }
@@ -188,7 +186,23 @@ fn with_drawn<R>(f: impl FnOnce(&mut Drawn) -> R) -> R {
 }
 
 fn is_bridge(ui: &App) -> bool {
-    ui.get_desk().as_str() == "bridge"
+    // The Bridge is not drawn in agent mode (`desktop.slint`), so nothing is read for it there.
+    ui.get_desk().as_str() == "bridge" && !ui.get_agent_mode()
+}
+
+/// What the person is told after a Take back, as a toast's `(summary, body)`. The toast keeps
+/// ~96 characters, and the part that matters ("the copy in Google Calendar is still there") comes
+/// last, so a long answer is cut at its first sentence rather than at its end.
+pub(crate) fn take_back_words(outcome: &Result<String, String>) -> (String, String) {
+    let (summary, text) = match outcome {
+        Ok(t) => ("Taken back", t.trim()),
+        Err(t) => ("Not taken back", t.trim()),
+    };
+    let body = match text.split_once(". ") {
+        Some((_, rest)) if text.chars().count() > 96 => rest,
+        _ => text,
+    };
+    (summary.to_string(), body.to_string())
 }
 
 fn lines_model(lines: &[Line]) -> ModelRc<BridgeLine> {
@@ -199,23 +213,39 @@ fn lines_model(lines: &[Line]) -> ModelRc<BridgeLine> {
 
 /// (2) `now-minute`, where the clock text is set: once a minute, and only when it changes.
 pub(crate) fn paint_minute(ui: &App) {
+    // On Lake nothing runs: no set, no read.
+    if !is_bridge(ui) {
+        return;
+    }
     let now = Local::now();
     let m = minute_of_day(now.hour(), now.minute());
     if with_drawn(|d| d.minute.replace(m)) != Some(m) {
         ui.global::<BridgeState>().set_now_minute(m);
     }
     // The minute is also when the lines may have changed under the desk.
-    if is_bridge(ui) {
-        refresh_lines(ui);
+    refresh_lines(ui);
+}
+
+/// The desk changed: forget what was drawn, so the first paint of the new desk is not skipped.
+pub(crate) fn forget_drawn() {
+    with_drawn(|d| *d = Drawn::default());
+}
+
+/// The horizon for what the calendar answered; nothing at all when it did not.
+pub(crate) fn horizon(events: Option<&[CalendarEvent]>, today: NaiveDate, prepared: &HashSet<String>) -> (Vec<Post>, String) {
+    match events {
+        Some(e) => (posts(e, today, prepared), beyond(e, today)),
+        None => (Vec::new(), String::new()),
     }
 }
 
 /// (3) `events` and `beyond`, from the desk's calendar read. Called by `repaint_desk`.
-pub(crate) fn paint_events(ui: &App, events: &[CalendarEvent], now: NaiveDateTime, prepared: &HashSet<String>) {
+/// `None` is a calendar that did not answer: an empty horizon and an empty `beyond`.
+pub(crate) fn paint_events(ui: &App, events: Option<&[CalendarEvent]>, now: NaiveDateTime, prepared: &HashSet<String>) {
     if !is_bridge(ui) {
         return;
     }
-    let next = (posts(events, now.date(), prepared), beyond(events, now.date()));
+    let next = horizon(events, now.date(), prepared);
     if with_drawn(|d| d.events.as_ref() == Some(&next)) {
         return;
     }
@@ -229,11 +259,26 @@ pub(crate) fn paint_events(ui: &App, events: &[CalendarEvent], now: NaiveDateTim
 
 /// (4) `machine`, from the snapshot the system poll already took; set only when a shown text changes.
 pub(crate) fn paint_machine(ui: &App, snap: &yantrik_os::SystemSnapshot) {
+    // Five numbers kept so `shown` can paint before the next poll; no read, no allocation.
+    *LAST_READING.lock().unwrap_or_else(|e| e.into_inner()) = Some((snap.cpu_usage_percent, snap.memory_used_bytes, snap.memory_total_bytes, snap.disk_total_bytes, snap.disk_available_bytes));
+    paint_gauges(ui);
+}
+
+type Reading = (f32, u64, u64, u64, u64);
+static LAST_READING: Mutex<Option<Reading>> = Mutex::new(None);
+
+/// The desk was just shown: the last reading, not the next poll.
+fn repaint_machine(ui: &App) {
+    paint_gauges(ui);
+}
+
+fn paint_gauges(ui: &App) {
     if !is_bridge(ui) {
         return;
     }
+    let Some((cpu, used, total, disk_total, disk_free)) = *LAST_READING.lock().unwrap_or_else(|e| e.into_inner()) else { return };
     let net = if ui.get_network_online() { ui.get_network_label().to_string() } else { "Offline".to_string() };
-    let g = gauges(snap.cpu_usage_percent, snap.memory_used_bytes, snap.memory_total_bytes, snap.disk_total_bytes, snap.disk_available_bytes, &net);
+    let g = gauges(cpu, used, total, disk_total, disk_free, &net);
     if with_drawn(|d| d.machine.iter().map(|x| (x.label, &x.value)).eq(g.iter().map(|x| (x.label, &x.value)))) {
         return;
     }
@@ -271,6 +316,7 @@ pub(crate) fn shown(ui: &App) {
     paint_minute(ui);
     refresh_lines(ui);
     super::today::refresh_desk(ui);
+    repaint_machine(ui);
 }
 
 /// (6) and (7): the desk's callbacks.
@@ -284,10 +330,16 @@ pub(crate) fn wire(ui: &App) {
             return;
         }
         let _ = std::thread::Builder::new().name("yos-bridge-take-back".into()).spawn(move || {
-            if let Err(why) = crate::control_receipts::take_back_now(&id) {
+            let outcome = crate::control_receipts::take_back_now(&id);
+            if let Err(why) = &outcome {
                 tracing::warn!(%why, "Take back from the Bridge was refused");
             }
-            let _ = weak.upgrade_in_event_loop(|ui| refresh_lines(&ui));
+            let (summary, body) = take_back_words(&outcome);
+            // The words are the person's: "the copy in Google Calendar is still there" is one.
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                super::toast::local(&ui.as_weak(), "Desktop", &summary, &body, 1);
+                refresh_lines(&ui);
+            });
         });
     });
     // No Receipts screen and no "left this machine" screen exist in the shell yet: nothing to open.
@@ -358,6 +410,28 @@ mod tests {
         assert_eq!(beyond(&events, day()), "Tomorrow 11:00 Haircut");
         assert_eq!(beyond(&[ev("c", "Today", "2026-12-10T10:00:00", false)], day()), "");
         assert_eq!(beyond(&[], day()), "");
+    }
+
+    #[test]
+    fn no_calendar_answer_is_an_empty_horizon() {
+        let events = [ev("e1", "Stand-up", "2026-12-10T09:30:00", false), ev("e3", "Haircut", "2026-12-11T11:00:00", false)];
+        let none = HashSet::new();
+        assert_eq!(horizon(None, day(), &none), (Vec::new(), String::new()));
+        let some = horizon(Some(&events), day(), &none);
+        assert_eq!(some.0.len(), 1);
+        assert_eq!(some.1, "Tomorrow 11:00 Haircut");
+        assert_eq!(horizon(Some(&[]), day(), &none), (Vec::new(), String::new()));
+    }
+
+    #[test]
+    fn what_take_back_says_reaches_the_person_with_the_google_warning_last() {
+        let long = "Removed here: Wrote the note \u{201c}Quarterly planning for the whole team\u{201d}. The copy in Google Calendar is still there; remove it there.".to_string();
+        let (s, b) = take_back_words(&Ok(long));
+        assert_eq!(s, "Taken back");
+        assert!(b.starts_with("The copy in Google Calendar is still there"), "{b}");
+        assert_eq!(take_back_words(&Ok("Removed here: A note.".into())).1, "Removed here: A note.");
+        let (s, b) = take_back_words(&Err("That is being taken back now".into()));
+        assert_eq!((s.as_str(), b.as_str()), ("Not taken back", "That is being taken back now"));
     }
 
     #[test]

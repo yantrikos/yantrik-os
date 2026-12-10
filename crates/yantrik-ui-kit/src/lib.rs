@@ -950,6 +950,33 @@ mod consent_buttons_are_pointer_only {
         }
     }
 
+    /// The Bridge's Take back is the person's press, like the approval card's buttons: it is read
+    /// out, and no accessibility default action can press it (`a11y.act` presses any element that
+    /// offers one, and it would reach `take_back_now` without `may_press`).
+    #[test]
+    fn the_bridges_take_back_has_no_default_action() {
+        let src = read("crates/yantrik-ui-slint/ui/components/desk_bridge.slint");
+        let call = src
+            .find("BridgeState.take-back(")
+            .expect("the Bridge's Take back button calls take-back");
+        let open = src[..call]
+            .rfind("Rectangle {")
+            .expect("a Rectangle opens before the call");
+        let element = &src[open..call];
+        assert!(
+            !element.contains("accessible-action"),
+            "the element that calls take-back must offer no accessibility action:\n{element}"
+        );
+        assert!(
+            element.contains("accessible-role: button;") && element.contains("accessible-label:"),
+            "it is still read out as a button"
+        );
+        assert!(
+            !src.lines().any(|l| l.contains("accessible-action-default") && l.contains("take-back")),
+            "no default action calls take-back"
+        );
+    }
+
     /// A change a mind proposes is a consent too (review item 9): Apply answers a click only.
     #[test]
     fn a_proposals_apply_button_is_pointer_only() {

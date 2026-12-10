@@ -242,6 +242,7 @@ fn set_desk(ui: &App, desk: &str) {
         return;
     }
     ui.set_desk(desk.into());
+    super::bridge::forget_drawn();
     if desk == "bridge" {
         super::bridge::shown(ui);
     }
