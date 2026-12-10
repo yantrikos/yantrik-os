@@ -60,90 +60,151 @@ pub struct Index {
     db: Connection,
 }
 
+/// Why an index could not be opened: damaged (it is moved aside) or anything else (it is not).
+enum OpenError {
+    /// Not a database, corrupt, failed its check, or of another version.
+    Unusable(String),
+    /// Busy, an I/O error, no permission: the file may be fine and in use, so it is left alone.
+    Other(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(e: rusqlite::Error) -> OpenError {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match &e {
+            rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, NotADatabase | DatabaseCorrupt) => OpenError::Unusable(e.to_string()),
+            _ => OpenError::Other(e),
+        }
+    }
+}
+
+/// How long a second connection waits for a lock held by the first.
+const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Index {
-    /// Open the index at `path`; a file that cannot be used is moved aside (logged) and a fresh
-    /// one is made. Only fails when even a fresh one cannot be made.
+    /// Open the index at `path`. A file that is not a database, is corrupt, fails its check or is
+    /// of another version is moved aside (logged) and a fresh one is made. Any other error (busy,
+    /// an I/O error) is returned as it is: the file may be in use by another job and is not touched.
     pub fn open_or_rebuild(path: &Path) -> rusqlite::Result<Index> {
-        match Self::open(path) {
+        Self::open_or_rebuild_waiting(path, BUSY)
+    }
+
+    fn open_or_rebuild_waiting(path: &Path, busy: std::time::Duration) -> rusqlite::Result<Index> {
+        match Self::open(path, busy) {
             Ok(i) => Ok(i),
-            Err(e) => {
+            Err(OpenError::Other(e)) => Err(e),
+            Err(OpenError::Unusable(why)) => {
                 let aside = path.with_extension(format!(
                     "db.corrupt-{}",
                     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
                 ));
-                tracing::warn!(error = %e, from = %path.display(), to = %aside.display(), "The photo index could not be opened: moved aside, and rebuilt");
+                tracing::warn!(error = %why, from = %path.display(), to = %aside.display(), "The photo index could not be used: moved aside, and rebuilt");
                 let _ = std::fs::rename(path, &aside);
                 let _ = std::fs::remove_file(path.with_extension("db-wal"));
                 let _ = std::fs::remove_file(path.with_extension("db-shm"));
-                Self::open(path)
+                match Self::open(path, busy) {
+                    Ok(i) => Ok(i),
+                    Err(OpenError::Other(e)) => Err(e),
+                    Err(OpenError::Unusable(why)) => Err(rusqlite::Error::InvalidParameterName(why)),
+                }
             }
         }
     }
 
-    fn open(path: &Path) -> rusqlite::Result<Index> {
+    fn open(path: &Path, busy: std::time::Duration) -> Result<Index, OpenError> {
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            crate::private::dir(dir);
         }
+        crate::private::file(path);
         let db = Connection::open(path)?;
+        db.busy_timeout(busy)?;
         // A file that is not a database fails here, on the first read.
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > SCHEMA_VERSION || (version != 0 && version != SCHEMA_VERSION) {
-            return Err(rusqlite::Error::InvalidParameterName(format!("the index is version {version}, this is {SCHEMA_VERSION}")));
+        if version != 0 && version != SCHEMA_VERSION {
+            return Err(OpenError::Unusable(format!("the index is version {version}, this is {SCHEMA_VERSION}")));
         }
         let ok: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         if ok != "ok" {
-            return Err(rusqlite::Error::InvalidParameterName(format!("the index is damaged: {ok}")));
+            return Err(OpenError::Unusable(format!("the index is damaged: {ok}")));
         }
         db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS pictures (
-                id INTEGER PRIMARY KEY,
-                path TEXT NOT NULL UNIQUE,
-                mtime INTEGER NOT NULL,
-                size INTEGER NOT NULL,
-                width INTEGER NOT NULL,
-                height INTEGER NOT NULL,
-                taken INTEGER NOT NULL,
-                source TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS pictures_taken ON pictures (taken DESC, id DESC);",
-        )?;
-        db.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        if version == 0 {
+            // A new index: the table and its version are made together, or not at all.
+            db.execute_batch(&format!(
+                "BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS pictures (
+                    id INTEGER PRIMARY KEY,
+                    path TEXT NOT NULL UNIQUE,
+                    mtime INTEGER NOT NULL,
+                    size INTEGER NOT NULL,
+                    width INTEGER NOT NULL,
+                    height INTEGER NOT NULL,
+                    taken INTEGER NOT NULL,
+                    source TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS pictures_taken ON pictures (taken DESC, id DESC);
+                PRAGMA user_version = {SCHEMA_VERSION};
+                COMMIT;"
+            ))?;
+        }
         Ok(Index { db })
     }
 
     /// Bring the index to what `found` lists. `read` is called only for a file that is new or
-    /// whose mtime or size changed; a file that cannot be read is kept with no size, taken at its mtime.
-    pub fn sync(&mut self, found: &[Found], places: &Places, read: impl Fn(&Path) -> Read) -> rusqlite::Result<Synced> {
-        let mut known: HashMap<String, (i64, u64)> = HashMap::new();
+    /// whose mtime or size changed, and never while a transaction is open; a file that cannot be
+    /// read is kept with no size. `cancel` is asked once per batch: when it is true the sync
+    /// stops with what it has done (files not reached are not dropped from the index).
+    pub fn sync(
+        &mut self,
+        found: &[Found],
+        places: &Places,
+        read: impl Fn(&Path) -> Read,
+        cancel: impl Fn() -> bool,
+    ) -> rusqlite::Result<Synced> {
+        let now = chrono::Utc::now().timestamp();
+        let mut known: HashMap<String, (i64, u64, i64)> = HashMap::new();
         {
-            let mut q = self.db.prepare("SELECT path, mtime, size FROM pictures")?;
-            for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
-                let (p, m, s) = row?;
-                known.insert(p, (m, s as u64));
+            let mut q = self.db.prepare("SELECT path, mtime, size, taken FROM pictures")?;
+            for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))? {
+                let (p, m, s, t) = row?;
+                known.insert(p, (m, s as u64, t));
             }
         }
         let mut stats = Synced::default();
         let mut live = std::collections::HashSet::with_capacity(found.len());
         // Batches, so a long first read keeps what it has done if it is interrupted.
         for batch in found.chunks(500) {
-            let tx = self.db.transaction()?;
+            if cancel() {
+                return Ok(stats);
+            }
+            // The files are read first, with no lock held: a slow disk never keeps a writer waiting.
+            let mut todo = Vec::new();
             for f in batch {
                 let key = f.path.to_string_lossy().to_string();
-                let same = known.get(&key) == Some(&(f.mtime_ns, f.size));
                 live.insert(key.clone());
-                if same {
+                if known.get(&key).is_some_and(|k| (k.0, k.1) == (f.mtime_ns, f.size)) {
                     continue;
                 }
+                if cancel() {
+                    return Ok(stats);
+                }
                 let r = read(&f.path);
-                let taken = r.taken.unwrap_or(f.mtime_ns / 1_000_000_000);
+                let before = known.get(&key).map(|k| k.2);
+                let taken = choose_taken(r.taken, f.mtime_ns / 1_000_000_000, before, now);
                 let source = source_words(&f.path, &r.camera, places);
+                todo.push((key, f, r, taken, source));
+            }
+            if todo.is_empty() {
+                continue;
+            }
+            let tx = self.db.transaction()?;
+            for (key, f, r, taken, source) in &todo {
                 tx.execute(
                     "INSERT INTO pictures (path, mtime, size, width, height, taken, source) VALUES (?1,?2,?3,?4,?5,?6,?7)
                      ON CONFLICT(path) DO UPDATE SET mtime=?2, size=?3, width=?4, height=?5, taken=?6, source=?7",
                     params![key, f.mtime_ns, f.size as i64, r.width, r.height, taken, source],
                 )?;
-                if known.contains_key(&key) {
+                if known.contains_key(key) {
                     stats.changed += 1;
                 } else {
                     stats.added += 1;
@@ -200,14 +261,46 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Picture> {
     })
 }
 
+/// The earliest file time that is believed: a time before this (an archive's 0, a copy that lost
+/// its time) says nothing about when the picture was taken.
+const FIRST_BELIEVED: i64 = 631_152_000; // 1990-01-01
+/// How far past now an EXIF date may be before it is not believed.
+const FUTURE_SLACK: i64 = 86_400;
+
+/// When a picture was taken, as the wall sorts it: the EXIF date unless it is more than a day in
+/// the future; else the file's time unless it is before 1990; else when it was taken before (the
+/// time the library first saw it), else now. The wall's order and the river both use this one.
+pub fn choose_taken(exif: Option<i64>, file_time: i64, before: Option<i64>, now: i64) -> i64 {
+    if let Some(t) = exif.filter(|t| *t <= now + FUTURE_SLACK) {
+        return t;
+    }
+    if file_time >= FIRST_BELIEVED {
+        return file_time;
+    }
+    before.unwrap_or(now)
+}
+
 /// Read a picture's header (its size) and its EXIF once: the `read` for [`Index::sync`].
+///
+/// The file is opened the way the thumbnail maker opens one (a regular file, no blocking on a
+/// FIFO), and everything is read from that one descriptor. A file over the thumbnail maker's
+/// source cap is not read for EXIF (a TIFF-like file is read whole), and keeps its file time.
 pub fn read_file(path: &Path) -> Read {
-    let (width, height) = image::ImageReader::open(path)
+    let Ok(file) = yantrik_bench::thumbs::open_regular(path) else { return Read::default() };
+    let len = file.metadata().map_or(u64::MAX, |m| m.len());
+    let (width, height) = file
+        .try_clone()
         .ok()
-        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|f| image::ImageReader::new(std::io::BufReader::new(f)).with_guessed_format().ok())
         .and_then(|r| r.into_dimensions().ok())
         .unwrap_or((0, 0));
-    let info = yantrik_image_core::read_info(path);
+    if len > yantrik_bench::thumbs::MAX_SOURCE_BYTES {
+        return Read { width, height, taken: None, camera: String::new() };
+    }
+    use std::io::Seek as _;
+    let mut file = file;
+    let _ = file.rewind();
+    let info = yantrik_image_core::read_info_from(path, &file);
     Read { width, height, taken: exif_time(&info.date_taken), camera: info.camera }
 }
 
@@ -229,7 +322,7 @@ mod tests {
     use std::cell::Cell;
 
     fn found(p: &str, m: i64, s: u64) -> Found {
-        Found { path: PathBuf::from(p), mtime_ns: m * 1_000_000_000, size: s }
+        Found { path: PathBuf::from(p), mtime_ns: (m + 1_000_000_000) * 1_000_000_000, size: s }
     }
 
     fn rd(w: u32) -> impl Fn(&Path) -> Read {
@@ -249,25 +342,25 @@ mod tests {
                 Read { width: w, height: 100, taken: None, camera: String::new() }
             }
         };
-        let s = ix.sync(&[found("/p/a.png", 10, 1), found("/p/b.png", 20, 2)], &places, counting(200)).unwrap();
+        let s = ix.sync(&[found("/p/a.png", 10, 1), found("/p/b.png", 20, 2)], &places, counting(200), || false).unwrap();
         assert_eq!(s, Synced { added: 2, changed: 0, removed: 0 });
         assert_eq!(reads.get(), 2);
         // Nothing moved: nothing is read.
-        let s = ix.sync(&[found("/p/a.png", 10, 1), found("/p/b.png", 20, 2)], &places, counting(200)).unwrap();
+        let s = ix.sync(&[found("/p/a.png", 10, 1), found("/p/b.png", 20, 2)], &places, counting(200), || false).unwrap();
         assert_eq!(s, Synced::default());
         assert_eq!(reads.get(), 2);
         // b changed in mtime, a is gone, c is new.
-        let s = ix.sync(&[found("/p/b.png", 21, 2), found("/p/c.png", 5, 3)], &places, counting(300)).unwrap();
+        let s = ix.sync(&[found("/p/b.png", 21, 2), found("/p/c.png", 5, 3)], &places, counting(300), || false).unwrap();
         assert_eq!(s, Synced { added: 1, changed: 1, removed: 1 });
         assert_eq!(reads.get(), 4);
         let all = ix.pictures().unwrap();
         let names: Vec<_> = all.iter().map(|p| p.path.display().to_string()).collect();
         assert_eq!(names, ["/p/b.png", "/p/c.png"], "newest first (taken from the mtime)");
         assert_eq!(all[0].width, 300);
-        assert_eq!(all[0].taken, 21);
+        assert_eq!(all[0].taken, 1_000_000_021);
         assert_eq!(ix.count().unwrap(), 2);
         // A size change alone is a change too.
-        let s = ix.sync(&[found("/p/b.png", 21, 9), found("/p/c.png", 5, 3)], &places, rd(1)).unwrap();
+        let s = ix.sync(&[found("/p/b.png", 21, 9), found("/p/c.png", 5, 3)], &places, rd(1), || false).unwrap();
         assert_eq!(s.changed, 1);
         // The same file keeps its id.
         let id = ix.by_path(Path::new("/p/c.png")).unwrap().unwrap().id;
@@ -281,7 +374,7 @@ mod tests {
         let places = Places { downloads: vec![PathBuf::from("/h/Downloads")], studio: vec![] };
         {
             let mut ix = Index::open_or_rebuild(&db).unwrap();
-            ix.sync(&[found("/h/Downloads/x.png", 1, 1)], &places, rd(10)).unwrap();
+            ix.sync(&[found("/h/Downloads/x.png", 1, 1)], &places, rd(10), || false).unwrap();
         }
         let ix = Index::open_or_rebuild(&db).unwrap();
         let p = &ix.pictures().unwrap()[0];
@@ -296,7 +389,7 @@ mod tests {
         std::fs::write(&db, b"this is not sqlite at all, it is some other file's bytes ...........................").unwrap();
         let mut ix = Index::open_or_rebuild(&db).unwrap();
         assert_eq!(ix.count().unwrap(), 0);
-        ix.sync(&[found("/p/a.png", 1, 1)], &Places::default(), rd(1)).unwrap();
+        ix.sync(&[found("/p/a.png", 1, 1)], &Places::default(), rd(1), || false).unwrap();
         let aside: Vec<_> = std::fs::read_dir(t.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.contains("corrupt")).collect();
         assert_eq!(aside.len(), 1, "the old file is kept, not deleted: {aside:?}");
         assert_eq!(ix.count().unwrap(), 1);
@@ -333,5 +426,82 @@ mod tests {
         assert_eq!((r.width, r.height, r.taken), (30, 20, None));
         std::fs::write(t.path().join("b.png"), b"junk").unwrap();
         assert_eq!(read_file(&t.path().join("b.png")).width, 0);
+    }
+
+    #[test]
+    fn a_busy_index_is_not_moved_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let db = t.path().join("library.db");
+        {
+            // A database that is not set up yet, held by a writer: the second open is busy.
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch("CREATE TABLE other (x);").unwrap();
+        }
+        let holder = Connection::open(&db).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let err = Index::open_or_rebuild_waiting(&db, std::time::Duration::from_millis(50)).err().expect("busy is an error");
+        assert!(matches!(err, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DatabaseBusy), "{err:?}");
+        holder.execute_batch("ROLLBACK;").unwrap();
+        let names: Vec<_> = std::fs::read_dir(t.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert!(!names.iter().any(|n| n.contains("corrupt")), "{names:?}");
+        // And the table the holder knew is still there.
+        assert_eq!(holder.query_row("SELECT COUNT(*) FROM other", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_version_is_written_with_the_table_and_the_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let db = t.path().join("data/library.db");
+        drop(Index::open_or_rebuild(&db).unwrap());
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&db), 0o600);
+        assert_eq!(mode(db.parent().unwrap()), 0o700);
+        let c = Connection::open(&db).unwrap();
+        assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_fifo_is_not_waited_for_and_a_file_over_the_cap_gives_no_exif() {
+        let t = tempfile::tempdir().unwrap();
+        let fifo = t.path().join("pipe.png");
+        let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // Nothing writes to it: a plain open would block for ever.
+        assert_eq!(read_file(&fifo), Read::default());
+        // A real picture padded past the cap: its size is read, its EXIF is not, and it is quick.
+        let big = t.path().join("big.png");
+        image::RgbaImage::new(7, 5).save(&big).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+        f.set_len(yantrik_bench::thumbs::MAX_SOURCE_BYTES + 1).unwrap();
+        let r = read_file(&big);
+        assert_eq!((r.width, r.height, r.taken), (7, 5, None));
+    }
+
+    #[test]
+    fn when_a_picture_was_taken() {
+        let now = 1_800_000_000;
+        // The camera's date, unless it is in the future.
+        assert_eq!(choose_taken(Some(1_700_000_000), 1_650_000_000, None, now), 1_700_000_000);
+        assert_eq!(choose_taken(Some(now + 3 * 86_400), 1_650_000_000, None, now), 1_650_000_000);
+        assert_eq!(choose_taken(Some(now + 3600), 1_650_000_000, None, now), now + 3600, "within a day is believed");
+        // A file time before 1990 is not known: the time the library first saw the picture.
+        assert_eq!(choose_taken(None, 0, None, now), now);
+        assert_eq!(choose_taken(None, 0, Some(1_750_000_000), now), 1_750_000_000);
+        assert_eq!(choose_taken(None, 1_650_000_000, Some(5), now), 1_650_000_000);
+    }
+
+    #[test]
+    fn a_cancelled_sync_stops_and_keeps_what_it_has() {
+        let t = tempfile::tempdir().unwrap();
+        let mut ix = Index::open_or_rebuild(&t.path().join("library.db")).unwrap();
+        let files: Vec<Found> = (0..1200).map(|i| found(&format!("/p/{i}.png"), 10 + i, 1)).collect();
+        let batches = Cell::new(0);
+        let s = ix.sync(&files, &Places::default(), rd(1), || {
+            batches.set(batches.get() + 1);
+            batches.get() > 3 // let a little through, then cancel
+        });
+        assert!(s.unwrap().added < 1200);
+        assert!(ix.count().unwrap() < 1200);
     }
 }

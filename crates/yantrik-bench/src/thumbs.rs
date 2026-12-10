@@ -165,7 +165,7 @@ fn keep(file: &Path, thumb: &Thumb) -> std::io::Result<()> {
 /// Open a regular file for reading and check it is one on the descriptor itself, not on the name:
 /// a name that was a file a moment ago can be a FIFO now, and a read of that would stall the one
 /// worker every picture waits on. `O_NONBLOCK` makes the open itself return at once.
-fn open_regular(path: &Path) -> Result<std::fs::File, ThumbError> {
+pub fn open_regular(path: &Path) -> Result<std::fs::File, ThumbError> {
     let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(path)?;
     if !file.metadata()?.is_file() {
         return Err(ThumbError::NotAFile);

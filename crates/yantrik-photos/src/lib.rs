@@ -13,6 +13,7 @@
 
 pub mod ask;
 pub mod index;
+pub mod private;
 pub mod river;
 pub mod rows;
 pub mod scan;

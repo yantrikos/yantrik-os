@@ -11822,6 +11822,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "image",
+ "libc",
  "rusqlite",
  "serde_json",
  "tempfile",
