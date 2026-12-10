@@ -980,6 +980,31 @@ mod consent_buttons_are_pointer_only {
         assert!(action.contains("!root.pointer-only"), "a pointer-only button must ignore its accessibility action: {action}");
     }
 
+    /// The Bridge's stations show and open; they press nothing. A card's own buttons (Open, the
+    /// prepared folder, Discard, the feedback) stay in the notification centre, where each is the
+    /// person's press: the desk names the cards and opens that centre. The same for the minds:
+    /// the station opens the Minds panel and starts, stops or answers nothing.
+    #[test]
+    fn the_bridges_stations_open_and_never_act() {
+        let src = read("crates/yantrik-ui-slint/ui/components/desk_bridge.slint");
+        for pressed in ["open-action(", "ask-action(", "more-action(", "feedback(", "open-agent("] {
+            assert!(!src.contains(pressed), "the Bridge presses `{pressed}` itself");
+        }
+        // Each station's one act, from its click and from its accessibility action, and no other.
+        assert_eq!(src.matches("InboxState.open-centre()").count(), 2, "the For you station opens the notification centre");
+        assert_eq!(src.matches("MindPanelState.peek = true").count(), 2, "the minds station opens the Minds panel");
+        assert_eq!(src.matches("InboxState.").count(), src.matches("InboxState.cards").count() + src.matches("InboxState.more").count() + 2,
+            "the Bridge reads the cards and their count, and opens the centre: nothing else of the inbox");
+        // The same for the minds: what it is now, the agents at work, and the one open. A setter or a
+        // callback of the panel's (`set-shown`, `set-expanded`, one added later) is not on the desk.
+        assert_eq!(src.matches("MindPanelState.").count(), src.matches("MindPanelState.now.").count() + src.matches("MindPanelState.agents-at-work").count() + 2,
+            "the Bridge reads the mind and its agents, and opens the panel: nothing else of it");
+        // The list with `since` in it is a new model every second for an agent's first minute: the
+        // desk binds to the one without (review of #1622, round 2).
+        assert!(!src.contains("MindPanelState.agents ") && !src.contains("MindPanelState.agents.") && !src.contains("MindPanelState.agents:"),
+            "the Bridge reads `agents-at-work`, never the list that ticks");
+    }
+
     /// A change a mind proposes is a consent too (review item 9): Apply answers a click only.
     #[test]
     fn a_proposals_apply_button_is_pointer_only() {
