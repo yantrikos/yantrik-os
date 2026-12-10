@@ -865,7 +865,8 @@ mod tests {
         let block: Vec<&str> = app[at..].lines().take(40).collect();
         assert!(block.iter().any(|l| l.trim_start().starts_with("RecipesScreen {")), "screen {SCREEN} draws RecipesScreen");
         assert!(block.iter().any(|l| l.contains("title: Tr.title-recipes;")), "it is titled");
-        assert!(block.iter().any(|l| l.contains("root.minimized-app-id = \"recipes\";")), "it minimises as recipes");
+        // Its × takes it off the open-screens list (#1591); minimising leaves it open.
+        assert!(block.iter().any(|l| l.contains(&format!("root.screen-closed({SCREEN});"))), "its close reports the screen closed");
         let taskbar = app.lines().find(|l| l.contains(": Rectangle") && l.contains("current-screen == 1 ||")).expect("the taskbar's condition");
         assert!(taskbar.contains(&format!("current-screen == {SCREEN}")), "the taskbar shows on the Recipes screen: {taskbar}");
         assert!(app.contains("export { RecipesState"), "RecipesState is exported from app.slint");
