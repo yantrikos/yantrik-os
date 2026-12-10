@@ -19,4 +19,5 @@ ship   yantrik-pkg            yantrik-pkg
 ship   yantrik-mind-log       yantrik-mind-log
 ship   yantrik-broadcom-wifi  yantrik-broadcom-wifi
 ship   yantrik-mac-fans       yantrik-mac-fans
+ship   yantrik-sleep-guard    yantrik-sleep-guard
 dir    boot-unlock

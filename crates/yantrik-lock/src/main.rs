@@ -20,6 +20,9 @@
 //!   → `secret <text>`    the person pressed Enter
 //!   ← `ok` | `no`        the shell's answer; on `ok` this unlocks and exits 0
 //!
+//! `--standalone` (#1609) is the same client with no shell: it checks the secret itself and tells
+//! `yantrik-sleep-guard` when it has finished starting (see `standalone.rs`).
+//!
 //! Exit 3: this compositor has no session lock, so the shell keeps its own screen (and says so).
 //! If the shell goes away (stdin closes) this never unlocks on its own: the session stays locked
 //! until a shell asks a new lock client to take over.
@@ -62,12 +65,33 @@ use wayland_client::{
 
 slint::include_modules!();
 
+mod standalone;
 mod wallpaper;
 
 /// The compositor has no session lock.
 const EXIT_UNSUPPORTED: i32 = 3;
 /// Anything else that stopped it before it could lock.
 const EXIT_FAILED: i32 = 4;
+/// Set by `--standalone`: the guard waits for `READY=1`, which only a clean exit (and the moment
+/// the lock is drawn) sends; a failing exit sends none, so the guard sees the failure at once.
+static STANDALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn standalone() -> bool {
+    STANDALONE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Leave. A standalone client says `READY=1` (and waits for systemd to have read it) only on a
+/// clean exit, which there means the session is locked; a failing exit says nothing, so the guard
+/// sees the failure at once instead of a success it did not have (`standalone::exit_notice`).
+fn quit(code: i32) -> ! {
+    if standalone() {
+        standalone::report_exit(code);
+    }
+    std::process::exit(code)
+}
+
+/// How long after `locked` the lock is announced even if a surface has no size yet.
+const LATE: Duration = Duration::from_millis(1500);
 /// Longer than any password a person types; stop taking keys rather than grow without bound.
 const MOST_CHARS: usize = 256;
 
@@ -222,7 +246,12 @@ struct App {
     entry: String,
     error: String,
     locked: bool,
+    /// `settle` has said the lock is up.
+    announced: bool,
+    locked_at: Option<std::time::Instant>,
     exit: Option<i32>,
+    /// Standalone only: the secret check and its slow-down.
+    checker: standalone::Checker,
 }
 
 fn main() {
@@ -234,7 +263,9 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().collect();
     let greeting = args.iter().skip_while(|a| *a != "--greeting").nth(1).cloned().unwrap_or_default();
-    let ask = Ask::from_args(&args);
+    let is_standalone = args.iter().any(|a| a == "--standalone");
+    STANDALONE.store(is_standalone, std::sync::atomic::Ordering::SeqCst);
+    let ask = if is_standalone && standalone::asks_for_pin() { Ask::Pin } else { Ask::from_args(&args) };
     let look = Look::from_args(&args);
 
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -265,10 +296,10 @@ fn main() {
 
     let Ok(conn) = Connection::connect_to_env() else {
         eprintln!("yantrik-lock: no Wayland display to lock");
-        std::process::exit(EXIT_FAILED);
+        quit(EXIT_FAILED);
     };
     let Ok((globals, queue)) = registry_queue_init::<App>(&conn) else {
-        std::process::exit(EXIT_FAILED);
+        quit(EXIT_FAILED);
     };
     let qh = queue.handle();
     let mut event_loop: EventLoop<App> = EventLoop::try_new().expect("an event loop");
@@ -295,7 +326,10 @@ fn main() {
         entry: String::new(),
         error: String::new(),
         locked: false,
+        announced: false,
+        locked_at: None,
         exit: None,
+        checker: standalone::Checker::new(),
     };
 
     // The outputs are announced on the first roundtrip; a lock surface is made for each.
@@ -303,7 +337,7 @@ fn main() {
     let _ = queue.roundtrip(&mut app);
     let Ok(lock) = lock_state.lock(&qh) else {
         eprintln!("yantrik-lock: this compositor has no ext-session-lock-v1");
-        std::process::exit(EXIT_UNSUPPORTED);
+        quit(EXIT_UNSUPPORTED);
     };
     for output in app.outputs.outputs() {
         let surface = app.compositor.create_surface(&qh);
@@ -325,10 +359,13 @@ fn main() {
 
     loop {
         if event_loop.dispatch(Duration::from_millis(250), &mut app).is_err() {
-            std::process::exit(EXIT_FAILED);
+            quit(EXIT_FAILED);
+        }
+        if app.locked_at.is_some_and(|t| t.elapsed() > LATE) {
+            app.settle(true);
         }
         if let Some(code) = app.exit {
-            std::process::exit(code);
+            quit(code);
         }
     }
 }
@@ -336,7 +373,31 @@ fn main() {
 impl App {
     /// Say something to the shell. A shell that is gone cannot answer, and a lock that cannot ask
     /// never opens: nothing here treats silence as yes.
+    /// Say that the lock is up: to the shell as `locked`, or to the guard as `READY=1`. When every
+    /// lock surface has a size and has been drawn and committed by `draw`, after a roundtrip that
+    /// has the compositor holding the buffers; `force` (a surface that never got a size) says it
+    /// anyway after [`LATE`], so nothing waits for ever on a compositor that does not configure.
+    fn settle(&mut self, force: bool) {
+        if !self.locked || self.announced {
+            return;
+        }
+        let sized = !self.surfaces.is_empty() && self.surfaces.iter().all(|(_, (w, h))| *w > 0 && *h > 0);
+        if !sized && !force {
+            return;
+        }
+        let _ = self.conn.roundtrip();
+        self.announced = true;
+        if standalone() {
+            standalone::ready();
+        } else {
+            self.tell("locked");
+        }
+    }
+
     fn tell(&self, line: &str) -> bool {
+        if standalone() {
+            return true;
+        }
         let mut out = std::io::stdout().lock();
         writeln!(out, "{line}").and_then(|_| out.flush()).is_ok()
     }
@@ -350,6 +411,15 @@ impl App {
         // say so before waiting for it, with the field already empty.
         self.error = "Checking…".into();
         self.draw();
+        if standalone() {
+            let attempt = self.checker.attempt(&entry);
+            if attempt == yantrik_ui_kit::lock_shared::Attempt::Open {
+                self.unlock();
+            } else {
+                self.error = standalone::message(attempt, self.ask.wrong());
+            }
+            return;
+        }
         if !self.tell(&format!("secret {entry}")) {
             self.error = "The desktop is not answering".into();
             return;
@@ -370,6 +440,13 @@ impl App {
         if let Some(lock) = self.lock.take() {
             lock.unlock();
             let _ = self.conn.roundtrip();
+        }
+        // The note after the unlock has gone through, not before: a client that dies in between
+        // leaves the compositor locked, and a shell that then read "unlocked" would skip its own
+        // lock and sit on an unlocked desktop over a locked screen. Written late, the worst case
+        // is the safe one: the shell sees "held", replaces this client and locks a second time.
+        if standalone() {
+            standalone::mark(yantrik_ui_kit::lock_shared::GuardMark::Unlocked);
         }
         self.exit = Some(0);
     }
@@ -499,8 +576,16 @@ impl App {
 impl SessionLockHandler for App {
     fn locked(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _lock: SessionLock) {
         self.locked = true;
-        self.tell("locked");
+        self.locked_at = Some(std::time::Instant::now());
+        if standalone() {
+            standalone::mark(yantrik_ui_kit::lock_shared::GuardMark::Held);
+        }
         self.draw();
+        // Said only once every lock surface is drawn and committed (or, failing that, after a
+        // moment): the compositor sends `locked` before it blanks anything (labwc 0.8.3 sends it from
+        // the new-lock handler and blanks after a timer), so a sleep that started on the word alone
+        // could hold the desktop's last frame.
+        self.settle(false);
         // Now, with the lock held and the charcoal on screen, the picture: pre-blurred by the
         // shell, checked and capped by `wallpaper::load`. One that will not load leaves the
         // charcoal, which is still a lock screen.
@@ -514,6 +599,15 @@ impl SessionLockHandler for App {
     fn finished(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _lock: SessionLock) {
         // The compositor refused or ended the lock. Before it was ever locked, that is a
         // compositor that will not lock for us; after, the session is no longer ours to hold.
+        match standalone::answer(self.locked, false) {
+            // The session was already locked (the shell's client holds it): nothing to do. Exit 0.
+            standalone::Answer::AlreadyLocked if standalone() => {
+                eprintln!("yantrik-lock: already locked");
+                self.exit = Some(0);
+                return;
+            }
+            _ => {}
+        }
         eprintln!("yantrik-lock: the compositor ended the lock");
         self.exit = Some(if self.locked { EXIT_FAILED } else { EXIT_UNSUPPORTED });
     }
@@ -532,6 +626,7 @@ impl SessionLockHandler for App {
             }
         }
         self.draw();
+        self.settle(false);
     }
 }
 

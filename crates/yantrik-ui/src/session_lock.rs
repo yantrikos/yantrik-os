@@ -186,11 +186,75 @@ pub fn lock_headless() -> bool {
         ..Look::default()
     };
     start_client(ui, String::new(), look, secret, move |ui, given, kind| (handler.lock().unwrap_or_else(|e| e.into_inner()))(ui, given, kind));
-    crate::vault_unlock::on_screen_lock();
-    // A recording is finished with the lock, as on the UI path (thread-safe; the bar is hidden
-    // by the UI thread when it catches up).
-    crate::capture::recorder::stop_soon(crate::capture::recorder::Why::Locked);
+    close_vault_and_readers();
     true
+}
+
+/// What a lock zeroes and ends, from any thread: the vault's key, and a recording (finished with
+/// the lock, as on the UI path; the bar is hidden by the UI thread when it catches up).
+fn close_vault_and_readers() {
+    crate::vault_unlock::on_screen_lock();
+    crate::capture::recorder::stop_soon(crate::capture::recorder::Why::Locked);
+}
+
+fn guard_marker_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join(yantrik_ui_kit::lock_shared::GUARD_MARKER))
+}
+
+/// At start: a note from before this shell began says nothing about this run.
+pub fn clear_guard_marker() {
+    if let Some(path) = guard_marker_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// This user's `yantrik-lock --standalone` processes.
+fn standalone_clients() -> Vec<u32> {
+    orphaned_clients()
+        .into_iter()
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|raw| raw.split(|b| *b == 0).any(|arg| arg == b"--standalone"))
+        })
+        .collect()
+}
+
+/// The shell runs again after `yantrik-sleep-guard` locked the session for it (#1609). Called
+/// before the sleep watcher's lock requests, and (`stale`) when logind says the announcement is
+/// from before this process could run. True only for "the person already unlocked in the
+/// standalone client and the event is stale: do not lock a second time"; the note alone never
+/// skips a lock (see `lock_shared::catch_up`).
+///
+/// With any note, the vault's key is zeroed here (it sat in this process's memory the whole time
+/// the guard held the screen) and a recording ends. If the standalone client still holds the lock
+/// it is ended and the shell's own client takes the session, as `take_over_orphans` does at start.
+fn guard_catch_up(stale: bool) -> bool {
+    use yantrik_ui_kit::lock_shared::{catch_up, CatchUp, GuardMark};
+    let Some(path) = guard_marker_path() else { return false };
+    let mark = std::fs::read_to_string(&path).ok().and_then(|t| GuardMark::parse(&t));
+    // The guard's own root-owned record outvotes the note: if it says it did not lock, lock,
+    // whatever a same-user file says (a forged `unlocked` note gains nothing).
+    // SAFETY: getuid takes no arguments and touches no memory.
+    let record = yantrik_ui_kit::lock_shared::read_failure(unsafe { libc::getuid() });
+    let note_secs = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let guard_failed = record.is_some_and(|r| yantrik_ui_kit::lock_shared::record_outranks_note(r.when, note_secs));
+    let step = catch_up(mark, stale, guard_failed);
+    if step == CatchUp::Normal {
+        return false;
+    }
+    let _ = std::fs::remove_file(&path);
+    tracing::warn!(?step, stale, "The sleep guard locked this session while the shell could not run");
+    close_vault_and_readers();
+    crate::capture::reader::forget();
+    if step == CatchUp::VaultOnly {
+        return true;
+    }
+    end_processes(&standalone_clients());
+    false
 }
 
 /// Lock and wait until the compositor says `locked`, or `budget` runs out. Blocks: not for the UI
@@ -223,11 +287,27 @@ pub fn start_sleep_watch(ui: &App) {
     let spawned = std::thread::Builder::new().name("sleep-lock".into()).spawn(|| {
         note_secret(crate::lock::secret_for_this_account());
         yantrik_os::sleep_lock::supervise(yantrik_os::sleep_lock::Hooks {
+            // Only the sleep watcher looks for the guard's note (#1609), and only to close the
+            // vault and replace the standalone client; a note never skips a lock.
             request_lock: Box::new(|| {
+                guard_catch_up(false);
                 request_lock();
             }),
             start_lock_direct: Box::new(|| {
+                guard_catch_up(false);
                 lock_headless();
+            }),
+            stale_prepare: Box::new(|| guard_catch_up(true)),
+            guard_note: Box::new(|| {
+                std::fs::metadata(guard_marker_path()?)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+            }),
+            close_for_note: Box::new(|| {
+                close_vault_and_readers();
+                crate::capture::reader::forget();
             }),
             is_locked: Box::new(lock_confirmed),
         });
@@ -265,17 +345,10 @@ fn orphaned_clients() -> Vec<u32> {
         .collect()
 }
 
-/// At startup: a lock client from an earlier shell means the desktop was locked when that shell
-/// ended, and nothing can answer it now. It is replaced, not left: the old client is ended and
-/// this shell locks again at once, so the desktop stays locked and can be unlocked. Without this,
-/// an update applied while the screen was locked left the person locked out.
-pub fn take_over_orphans(ui: &App) {
-    let orphans = orphaned_clients();
-    if orphans.is_empty() {
-        return;
-    }
-    // Ended, and gone, before this shell asks for the lock: the compositor refuses a new lock
-    // while the old client still holds it, and a refused client looks like no protocol at all.
+/// End these processes (our own user's): SIGTERM, then SIGKILL, waiting for each to be gone.
+fn end_processes(orphans: &[u32]) {
+    // Gone before this shell asks for the lock: the compositor refuses a new lock while the old
+    // client still holds it, and a refused client looks like no protocol at all.
     for (signal, wait) in [(libc::SIGTERM, 2000u64), (libc::SIGKILL, 1000)] {
         for pid in orphans.iter().filter(|p| std::path::Path::new(&format!("/proc/{p}")).exists()) {
             // SAFETY: a plain signal to a process of our own user.
@@ -290,6 +363,19 @@ pub fn take_over_orphans(ui: &App) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
+}
+
+/// At startup: a lock client from an earlier shell means the desktop was locked when that shell
+/// ended, and nothing can answer it now. It is replaced, not left: the old client is ended and
+/// this shell locks again at once, so the desktop stays locked and can be unlocked. Without this,
+/// an update applied while the screen was locked left the person locked out.
+pub fn take_over_orphans(ui: &App) {
+    clear_guard_marker();
+    let orphans = orphaned_clients();
+    if orphans.is_empty() {
+        return;
+    }
+    end_processes(&orphans);
     tracing::warn!(?orphans, "A lock client from an earlier shell was holding the desktop; locking again from this one");
     ui.invoke_lock_screen();
 }
@@ -475,6 +561,21 @@ fn hold(
                     }
                 });
                 return;
+            }
+            Outcome::Unsupported if !standalone_clients().is_empty() => {
+                // The compositor refused because a standalone client (the sleep guard's, #1609)
+                // holds the lock: that is not "no session lock", whether or not this shell has
+                // locked before. Close what it left open, end it,
+                // and take the session from here. Never `NO_SESSION_LOCK`.
+                // Only while a lock is still wanted: ending the client of a desktop the person has
+                // already unlocked would leave the compositor holding an abandoned lock that
+                // nothing can open.
+                if !WANTED.load(Ordering::SeqCst) {
+                    return;
+                }
+                guard_catch_up(false);
+                close_vault_and_readers();
+                end_processes(&standalone_clients());
             }
             Outcome::Unsupported if LOCKED_ONCE.load(Ordering::SeqCst) => {
                 // This compositor does have the protocol; it refused because a lock was still
