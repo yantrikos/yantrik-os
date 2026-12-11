@@ -158,7 +158,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
         # What Hermes said with no conversation open (a background task's result, a scheduled job's):
         # the desktop's protocol has no way to say something unasked, so it is shown, labelled, at
         # the top of the next reply instead of being thrown away.
-        self._late: List[Tuple[datetime, str]] = []
+        self._late: Dict[str, List[Tuple[datetime, str]]] = {}  # kept per chat: one chat's is never shown in another
         self._init_stop()
         # The recent conversation, made up for after a session reset (reset_recall.py).
         # One per chat: the Lens's turns are never quoted into an agent's chat, nor the reverse.
@@ -285,7 +285,10 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                     # Before a new turn is taken, so a Stop is never queued behind the next work.
                     await self._stop_runs(got.get("cancelled") or [])
                     for ended in got.get("ended") or []:
-                        self._threads.forget(chat_id_for(ended))
+                        ended_chat = chat_id_for(ended)
+                        self._threads.forget(ended_chat)
+                        if ended_chat != CHAT_ID:
+                            self._late.pop(ended_chat, None)
                 if isinstance(got, dict) and got.get("turn_id") is not None:
                     asyncio.create_task(self._on_turn(got))
                     continue

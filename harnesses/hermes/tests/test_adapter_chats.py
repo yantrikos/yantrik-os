@@ -11,6 +11,19 @@ import test_adapter_behaviour as base
 from test_adapter_behaviour import CLARIFY, AdapterCase, setUpModule, tearDownModule  # noqa: F401
 
 
+class _Polls(base.FakeDesktop):
+    """A desktop that answers its first poll with `first` and then with nothing."""
+
+    def __init__(self, polls, real):
+        super().__init__()
+        self.polls, self.calls = list(polls), real.calls
+
+    def __call__(self, address, method, params, timeout=10.0):
+        if method == base.desktop_mod.POLL:
+            return self.polls.pop(0) if self.polls else {}
+        return super().__call__(address, method, params, timeout)
+
+
 class ChatsOnTheAdapter(AdapterCase):
     def setUp(self):
         super().setUp()
@@ -58,6 +71,10 @@ class ChatsOnTheAdapter(AdapterCase):
         await self.adapter.send_clarify("desktop", "Which?", ["x", "y"], "c1", "key:desktop")
         asked = self.fake.of(base.desktop_mod.EVENT)
         self.assertTrue(asked and all(p["turn_id"] == 1 for p in asked), asked)
+        self.fake.calls.clear()
+        await self.adapter.send_clarify("agent-c-a", "Which for a?", ["p", "q"], "c2", "key:agent-c-a")
+        asked = self.fake.of(base.desktop_mod.EVENT)
+        self.assertTrue(asked and all(p["turn_id"] == 2 for p in asked), "a question in c-a lands only in c-a: %s" % asked)
 
     async def test_stop_of_an_agent_goes_to_its_chat_and_the_lens_keeps_running(self):
         await self.take(1, "main", "hello")
@@ -80,12 +97,47 @@ class ChatsOnTheAdapter(AdapterCase):
         said = self.fake.said()
         self.assertNotIn("taxes", said)
 
-    async def test_an_ended_conversation_is_let_go(self):
+    async def test_an_ended_conversation_is_let_go_through_the_polls_ended_list(self):
         await self.take(2, "c-a", "task a")
         thread = self.adapter._threads.of("agent-c-a")
-        self.adapter._threads.forget(base.sys.modules["yantrik_fake_gateway_plugin.chats"].chat_id_for("c-a"))
+        lens = self.adapter._threads.of("desktop")
+        await self.adapter.send("agent-c-a", "late agent result")  # no turn open after the turn closes
+        self.adapter._ledger.close("2")
+        await self.adapter.send("agent-c-a", "late agent result")
+        self.assertIn("agent-c-a", self.adapter._late)
+        self.fake_polls = base.desktop_mod.call = _Polls([{"ended": ["c-a", "main"]}], self.fake)
+        poller = asyncio.create_task(self.adapter._run())
+        await asyncio.sleep(0.5)
+        poller.cancel()
         self.assertIsNot(self.adapter._threads.of("agent-c-a"), thread)
-        self.assertIs(self.adapter._threads.of("desktop"), self.adapter._threads.of("desktop"))
+        self.assertNotIn("agent-c-a", self.adapter._late, "its kept items go with it")
+        self.assertIs(self.adapter._threads.of("desktop"), lens, "the Lens is never let go")
+
+    async def test_what_is_kept_for_one_chat_is_never_shown_in_another(self):
+        await self.take(1, "main", "hello")
+        await self.take(2, "c-a", "task a")
+        self.adapter._ledger.mark_started("1")
+        self.adapter._ledger.mark_started("2")
+        # A late result in the agent's chat, with no turn open there after its turn closed...
+        self.adapter._ledger.close("2")
+        await self.adapter.send("agent-c-a", "AGENT-SECRET result")
+        # ...is not in the Lens's next reply.
+        await self.adapter.send("desktop", "the Lens answer")
+        self.assertNotIn("AGENT-SECRET", self.fake.said())
+        self.assertEqual([t for _, t in self.adapter._late["agent-c-a"]], ["AGENT-SECRET result"])
+        # The clarify variant: nobody to ask in the agent chat, kept for that chat only.
+        await self.adapter.send_clarify("agent-c-a", "AGENT-QUESTION?", ["x"], "c9", "key:agent-c-a")
+        await self.adapter.send("desktop", "second Lens answer")
+        self.assertNotIn("AGENT-QUESTION", self.fake.said())
+        # The reverse: the Lens's kept items never appear in an agent chat.
+        self.adapter._ledger.close("1")
+        await self.adapter.send("desktop", "LENS-SECRET result")
+        await self.take(3, "c-a", "task a again")
+        self.adapter._ledger.mark_started("3")
+        before = len(self.fake.said())
+        await self.adapter.send("agent-c-a", "agent answer")
+        self.assertNotIn("LENS-SECRET", self.fake.said()[before:])
+        self.assertIn("AGENT-SECRET", self.fake.said()[before:], "its own kept items are shown in its own chat")
 
     async def test_an_agents_chat_has_no_recall_of_the_persons_memory(self):
         self.assertIsNone(self.adapter._threads.of("agent-c-a")._recall)

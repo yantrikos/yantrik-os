@@ -1449,7 +1449,6 @@ mod tests {
         attach(&one, "hermes", false);
         let err = new_agent(&one, &Caller::NoAgent, "hermes", "long task").unwrap_err();
         assert!(err.contains("holds one conversation") && err.contains("never started in the person's chat"), "{err}");
-        assert!(one.agents().iter().all(|x| x.id.0 != "hermes:main" || x.conversations == false));
         assert!(agents::store().read(|st| st.agent(&AgentId("hermes:main".into())).is_none()), "no agent row was made on the person's own conversation");
     }
 

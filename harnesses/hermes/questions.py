@@ -136,21 +136,21 @@ class QuestionsMixin:
         if turn is not None and await self._ask_card(turn, question, choices, clarify_id, session_key):
             return SendResult(success=True)
         if turn is None:
-            return self._nobody_to_ask(question, choices, clarify_id, text)
+            return self._nobody_to_ask(question, choices, clarify_id, text, chat_id)
         origin = self._asked[session_key] = self._run_of(turn.turn_id)
         self._asked_ids[session_key] = clarify_id
         message_id, delta = self._ledger.sent(turn, text)
         if not await self._stream(turn, delta):
             self._asked.pop(session_key, None)
             self._asked_ids.pop(session_key, None)
-            return self._nobody_to_ask(question, choices, clarify_id, text)
+            return self._nobody_to_ask(question, choices, clarify_id, text, chat_id)
         await self._finish(turn.turn_id, why="Hermes asked the person a question")
         # The turn is over, but Hermes still waits (an hour, by itself) and the next message would be
         # taken as the answer: the same timer as a card's.
         self._start_text_timer(session_key, origin, clarify_id)
         return SendResult(success=True, message_id=message_id)
 
-    def _nobody_to_ask(self, question: str, choices: Optional[list], clarify_id: str, text: str) -> SendResult:
+    def _nobody_to_ask(self, question: str, choices: Optional[list], clarify_id: str, text: str, chat_id: str) -> SendResult:
         """Hermes asked with no turn open to ask it in, or the turn was gone as it went out.
 
         Answering "failed" would send Hermes to its plain-text fallback, which lands in `send`, is kept
@@ -159,7 +159,7 @@ class QuestionsMixin:
         question is kept to be shown on the next reply, and the run is told now that no one was there.
         """
         logger.info("[yantrik] Hermes asked with nothing open on the desktop: %s", " ".join(text.split())[:300])
-        self._keep("Hermes had a question and no one was here to ask:" + chr(10) + text)
+        self._keep("Hermes had a question and no one was here to ask:" + chr(10) + text, chat_id)
         try:
             from tools import clarify_gateway
 

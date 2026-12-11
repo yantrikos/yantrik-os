@@ -60,11 +60,13 @@ def _late_block(kept: List[Tuple[datetime, str]]) -> str:
 
 
 class OutputMixin:
-    def _keep(self, content: str) -> None:
-        """Remember something Hermes said with no conversation open (bounded, dated)."""
+    def _keep(self, content: str, chat_id: str) -> None:
+        """Remember something Hermes said with no conversation open in `chat_id` (bounded, dated).
+        Kept per chat: it is shown only at the top of that chat's next reply (#1684)."""
         if content.strip():
-            self._late.append((datetime.now(timezone.utc), _cut(content)))
-            del self._late[:-LATE_KEPT]
+            kept = self._late.setdefault(chat_id, [])
+            kept.append((datetime.now(timezone.utc), _cut(content)))
+            del kept[:-LATE_KEPT]
 
     async def _finish(self, turn_id: str, error: Optional[str] = None, why: str = "answered") -> None:
         """Close a turn on the desktop, exactly once.
@@ -144,18 +146,19 @@ class OutputMixin:
             # it is kept and shown at the top of the next reply, under a line that says when it
             # came (#1070). Not dropped, and not claimed to be on screen now.
             logger.info("[yantrik] nothing open on the desktop for a %d-character message; kept", len(content))
-            self._keep(content)
+            self._keep(content, chat_id)
             return SendResult(success=True)
-        if self._late and not turn.said_anything:
+        kept = self._late.get(turn.chat_id)
+        if kept and not turn.said_anything:
             # Its own message, ahead of the answer, so the answer's message id records only the
             # answer and Hermes's later edits to it diff against what was streamed. What was kept
             # when this began is what is dropped once it is shown: a result that arrives while it
             # streams stays for the next reply.
-            shown = len(self._late)
-            _, delta = self._ledger.sent(turn, _late_block(self._late[:shown]))
+            shown = len(kept)
+            _, delta = self._ledger.sent(turn, _late_block(kept[:shown]))
             if not await self._stream(turn, delta):
                 return SendResult(success=False, error="the desktop closed this turn")
-            del self._late[:shown]
+            del kept[:shown]
         if "requires approval" in content or "/approve" in content:
             # Hermes is blocked until the person answers. Said in the log too, so a command waiting
             # on someone is visible to whoever is looking at the machine rather than only the chat.
