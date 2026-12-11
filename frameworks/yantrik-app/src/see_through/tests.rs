@@ -125,12 +125,12 @@ fn a_setting_is_held_to_the_range_and_a_same_setting_changes_nothing() {
     assert!(s.set(10), "held to the app's lowest");
     assert_eq!(s.percent(), UNBACKED_LOWEST);
     assert!(!s.set(UNBACKED_LOWEST), "the same again is no change");
-    assert_eq!((step_of(UNBACKED_LOWEST, s.min), step_of(100, s.min)), (0, 20));
+    assert_eq!((step_of(UNBACKED_LOWEST, s.min), step_of(100, s.min)), (20, 0), "right is more see-through");
     for p in UNBACKED_LOWEST..=FULL {
         assert_eq!(percent_of(step_of(p, s.min), s.min), p);
     }
-    assert_eq!((percent_of(-3, 30), percent_of(900, 30)), (30, 100));
-    assert_eq!(readout(5, 30), "30%");
+    assert_eq!((percent_of(-3, 30), percent_of(900, 30)), (100, 30));
+    assert_eq!(readout(5, 30), "70%", "held to the floor first");
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn files_are_never_trusted_past_their_shape() {
 fn the_view_says_what_the_window_draws_and_when_it_costs() {
     let mut s = state(Some(90), None, None);
     let v = s.view();
-    assert_eq!((v.alpha, v.step, v.max_step, v.readout.as_str(), v.note.as_str()), (0.9, 10, 20, "90%", ""));
+    assert_eq!((v.alpha, v.step, v.max_step, v.readout.as_str(), v.note.as_str()), (0.9, 10, 20, "10%", ""));
     s.alpha_now = false;
     assert_eq!(s.view().note, "Takes effect the next time Notes opens", "a window on the software renderer says so");
     s.alpha_now = true;
@@ -217,7 +217,7 @@ fn a_drag_is_a_preview_and_a_let_go_is_one_write() {
     let mut s = state(None, None, Some(file.clone()));
     for step in 0..=20 {
         s.preview = Some(percent_of(step, s.min));
-        assert_eq!(s.shown(), UNBACKED_LOWEST + i64::from(step), "the window follows the hand");
+        assert_eq!(s.shown(), FULL - i64::from(step), "the window follows the hand: right lowers the kept level");
         assert_eq!(s.percent(), 100, "and nothing is kept");
     }
     assert_eq!(writes_to(&file), 0, "no write for any step of the drag");
@@ -273,4 +273,30 @@ fn a_level_below_the_apps_floor_can_never_be_applied() {
         assert!(s.set(asked));
         assert_eq!(s.percent(), min);
     }
+}
+
+#[test]
+fn the_row_reads_how_see_through_the_window_is_and_right_is_more() {
+    // The kept levels 100, 69 and 30, read as the words say.
+    assert_eq!(readout(100, LOWEST), "Solid");
+    assert_eq!(readout(69, LOWEST), "31%");
+    assert_eq!(readout(30, LOWEST), "70%");
+    // The spoken value is the same text: the view's readout is what the header gives the reader.
+    let mut s = state(Some(69), None, None);
+    s.min = LOWEST;
+    assert_eq!(s.view().readout, "31%");
+    // Dragging right lowers the kept level; the left end is solid.
+    assert_eq!(percent_of(0, LOWEST), 100);
+    let mut last = 100;
+    for step in 1..=70 {
+        let p = percent_of(step, LOWEST);
+        assert!(p < last, "step {step}");
+        last = p;
+    }
+    assert_eq!(percent_of(70, LOWEST), 30, "the right end is the app's limit");
+    assert_eq!(step_of(100, LOWEST), 0);
+    assert_eq!(step_of(30, LOWEST), 70);
+    // The Terminal's limit is 70% see-through, the others' 20%.
+    assert_eq!(FULL - LOWEST, 70);
+    assert_eq!(FULL - UNBACKED_LOWEST, 20);
 }

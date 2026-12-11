@@ -47,15 +47,16 @@ fn the_bounds_are_thirty_and_a_hundred_and_a_refusal_says_so() {
 
 #[test]
 fn the_slider_maps_to_the_range_and_a_move_of_it_is_the_same_command() {
-    assert_eq!((percent_of(0, MIN), percent_of(70, MIN)), (30, 100));
+    assert_eq!((percent_of(0, MIN), percent_of(70, MIN)), (100, 30), "left is solid, right is the limit");
     for p in MIN..=FULL {
         assert_eq!(percent_of(step_of(p, MIN), MIN), p);
     }
-    assert_eq!(readout(70, MIN), "70%");
+    assert_eq!(readout(30, MIN), "70%");
+    assert_eq!(readout(100, MIN), "Solid");
     // The framework's slider asks the Terminal for the command; it is `set_opacity`'s.
     assert!(matches!(<Terminal as App>::see_through_command(70), Some(Command::SetSeeThrough(Some(70)))));
     let f = open();
-    f.app.run(Command::SetSeeThrough(Some(percent_of(40, MIN))));
+    f.app.run(Command::SetSeeThrough(Some(percent_of(30, MIN))));
     assert_eq!(percent(&f), 70);
 }
 
@@ -219,7 +220,7 @@ fn a_window_started_for_a_mind_never_touches_the_persons_setting() {
 }
 
 #[test]
-fn a_drag_of_forty_steps_writes_once_and_the_terminal_gets_one_command() {
+fn a_drag_of_thirty_steps_writes_once_and_the_terminal_gets_one_command() {
     use yantrik_app::see_through::{app_file, read_file, writes_to};
     let f = open();
     let file = app_file(f.paths.config_file());
@@ -227,7 +228,7 @@ fn a_drag_of_forty_steps_writes_once_and_the_terminal_gets_one_command() {
     f.app.ui(|ui| {
         use slint::ComponentHandle as _;
         let chrome = ui.global::<crate::WindowChrome>();
-        for step in 1..=40 {
+        for step in 1..=30 {
             chrome.invoke_see_through_set(step);
         }
     });
@@ -238,7 +239,7 @@ fn a_drag_of_forty_steps_writes_once_and_the_terminal_gets_one_command() {
     assert!((f.app.ui(|ui| { use slint::ComponentHandle as _; ui.global::<crate::WindowChrome>().get_see_through() }) - 0.70).abs() < 1e-6, "the window follows the hand");
     f.app.ui(|ui| {
         use slint::ComponentHandle as _;
-        ui.global::<crate::WindowChrome>().invoke_see_through_commit(40);
+        ui.global::<crate::WindowChrome>().invoke_see_through_commit(30);
     });
     for _ in 0..3 {
         f.app.tick();

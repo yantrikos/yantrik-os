@@ -106,19 +106,24 @@ pub fn note_session() {
 /// The one line under the slider when the processor draws (#1604: none when a GPU does).
 pub const COST: &str = "Uses more processor on this computer.";
 
-/// What the person reads beside the slider.
+/// What the person reads beside the slider, and a screen reader says: how see-through the window
+/// is. "Solid" when it is not (the kept level 100), else the share that shows through: 100 minus
+/// the level (a kept 69 reads "31%", the Terminal's 30 reads "70%"). The kept level itself is
+/// unchanged; only the words and the slider's direction are turned round.
 pub fn readout(percent: i64, min: i64) -> String {
-    format!("{}%", percent.clamp(min, FULL))
+    let p = percent.clamp(min, FULL);
+    if p >= FULL { "Solid".to_string() } else { format!("{}%", FULL - p) }
 }
 
-/// The slider's place for a setting: 0 at the app's lowest.
+/// The slider's place for a kept level: 0 at solid, rising to the app's limit as the window gets
+/// more see-through, so the slider moves the way its words say (right is more see-through).
 pub fn step_of(percent: i64, min: i64) -> i32 {
-    (percent.clamp(min, FULL) - min) as i32
+    (FULL - percent.clamp(min, FULL)) as i32
 }
 
-/// The setting for the slider's place.
+/// The kept level for the slider's place: dragging right lowers it.
 pub fn percent_of(step: i32, min: i64) -> i64 {
-    min + i64::from(step).clamp(0, FULL - min)
+    FULL - i64::from(step).clamp(0, FULL - min)
 }
 
 /// The note under the slider while the window cannot show the setting yet: a setting below 100
