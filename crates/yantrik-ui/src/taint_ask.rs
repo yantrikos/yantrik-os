@@ -137,6 +137,32 @@ pub fn resolve_in(
     settle(decision, tainted || always_asks(purposes))
 }
 
+/// Plain Bypass asks nothing for a command in the agent's own space, tainted scope or not (#1687):
+/// the conversation's answer (#1521) is no longer needed there. Every other mode still needs it.
+/// Hand-offs, addresses, always-asked and cannot-be-undone actions are untouched (see [`resolve_in`]).
+pub fn command_runs_unasked(plain_bypass: bool, conversation_answered: bool) -> bool {
+    plain_bypass || conversation_answered
+}
+
+/// Why a card is raised in plain Bypass, in words for the card ("this sends mail"); None outside
+/// Bypass, where a card is the ordinary case and needs no apology (#1687).
+pub fn asked_in_bypass_because(plain_bypass: bool, app: &str, action: &str, purposes: &str, cannot_be_undone: bool) -> Option<String> {
+    if !plain_bypass {
+        return None;
+    }
+    Some(if always_asks(purposes) || yantrik_ipc_transport::always_asked::always_asked(app, action) {
+        "the person allows this one every time, in every mode".to_string()
+    } else if cannot_be_undone {
+        "this cannot be undone".to_string()
+    } else if leaves_machine(purposes) {
+        "this leaves the machine".to_string()
+    } else if fetches_address(purposes).is_some() {
+        "this opens an address not visited before, from a session that has read private state".to_string()
+    } else {
+        "this hands work on from a session that has read private state".to_string()
+    })
+}
+
 /// Whether the request says its call is tainted. Only a boolean `true` (or the text `true`, as a
 /// command line spells it) counts; anything else is an untainted call, decided exactly as before.
 pub fn flagged(value: Option<&serde_json::Value>) -> bool {
@@ -378,5 +404,32 @@ mod tests {
         for (app, action) in SINKS {
             assert!(bridge.contains(&format!("(\"{app}\", \"{action}\")")), "{app}.{action} is a sink in yos-mcp too");
         }
+    }
+
+    #[test]
+    fn bypass_asks_nothing_for_a_tainted_command_and_still_asks_for_the_rest() {
+        let flag = json!(true);
+        let run = Decision::Run { unasked: false };
+        // 1687: plain Bypass, tainted scope, a command: runs, audited, no conversation answer needed.
+        let allowed = command_runs_unasked(true, false);
+        assert!(allowed);
+        for (app, action) in [("terminal", "run"), ("terminal", "send_input"), ("shell", "agent_run")] {
+            assert_eq!(resolve_in(run.clone(), false, Some(&flag), true, app, action, "", allowed), Decision::Run { unasked: true });
+        }
+        // Another mode with no answer: still asked.
+        assert_eq!(resolve_in(run.clone(), false, Some(&flag), true, "terminal", "run", "", command_runs_unasked(false, false)), Decision::Ask);
+        // Hand-offs and always-asked actions still ask in Bypass.
+        assert_eq!(resolve_in(run.clone(), false, Some(&flag), true, "shell", "send_to_agent", "", allowed), Decision::Ask);
+        assert_eq!(resolve_in(run.clone(), false, None, false, "x", "y", "The person allows each one on a card, in every mode.", allowed), Decision::Ask);
+        // Plan refuses regardless.
+        let refuse = Decision::Refuse { why: "plan".into() };
+        assert_eq!(resolve_in(refuse.clone(), false, Some(&flag), true, "terminal", "run", "", allowed), refuse);
+    }
+
+    #[test]
+    fn the_card_in_bypass_says_why() {
+        assert!(asked_in_bypass_because(false, "mail", "send", "", false).is_none());
+        assert!(asked_in_bypass_because(true, "calendar", "delete_event", "It is not recoverable.", true).unwrap().contains("cannot be undone"));
+        assert!(asked_in_bypass_because(true, "shell", "send_to_agent", "", false).unwrap().contains("private state"));
     }
 }

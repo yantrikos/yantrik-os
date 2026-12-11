@@ -2754,8 +2754,8 @@ with tempfile.TemporaryDirectory() as d:
         told = call(module)
         s = read(state)
         reqs = s.get("requests", [])
-        if mode == "bypass_all":    # full bypass asks nothing, the taint card included (#1353)
-            check("in bypass_all, a tainted session's %s runs with no card, written down" % name,
+        if mode in ("bypass", "bypass_all"):    # Bypass asks nothing for a command, taint included (#1353, #1687)
+            check("in %s, a tainted session's %s runs with no card, written down" % (mode, name),
                   not reqs and [(a["app"], a["action"], a.get("grant")) for a in s.get("acted", [])
                                 if a["action"] != "show_app"] == [want + (None,)] and len(s.get("audited", [])) == 1, s)
             return s, told[0]
@@ -2786,7 +2786,7 @@ with tempfile.TemporaryDirectory() as d:
     for mode in ("ask", "auto", "bypass", "bypass_all"):
         for name, call, want, desktop in commands:
             s, _ = tainted_command(name, mode, call, want, **desktop)
-            if mode != "bypass_all":
+            if mode not in ("bypass", "bypass_all"):
                 check("allowed, it runs once, with the grant it was minted for (%s, %s)" % (name, mode),
                       [(a["app"], a["action"], a.get("grant")) for a in s.get("acted", [])
                        if a["action"] != "show_app"] == [want + ("appr-1",)], s.get("acted"))
@@ -2794,7 +2794,7 @@ with tempfile.TemporaryDirectory() as d:
     # for shell.agent_run (22d'). That is the path the live VM's Mind takes, and a standing rule
     # answers no more than a session rule — a tainted session's command still asks.
     standing = [{"app": "shell", "action": "agent_run", "suspended": False, "in_force": True}]
-    for mode in ("auto", "bypass"):
+    for mode in ("auto",):
         s, _ = tainted_command("run_command under a standing rule", mode,
                                lambda m: m.call_tool(m.AGENT_BY_NAME["run_command"], {"command": CURL}),
                                ("shell", "agent_run"), rules=[], standing=standing, token=TOKEN)
@@ -2911,6 +2911,11 @@ with tempfile.TemporaryDirectory() as d:
                         check("tainted %s: runs with no card, no grant" % label,
                               not s.get("requests") and [(a["app"], a["action"], a.get("grant")) for a in s.get("acted", [])
                               if a["action"] == action] == [want + (None,)], s)
+                    continue
+                if mode == "bypass" and action == "agent_run":    # #1687: a command in Bypass is never asked, tainted or not
+                    if answer == "granted":
+                        check("tainted %s: runs with no card, audited" % label,
+                              not s.get("requests") and ran == [want + (None,)] and len(s.get("audited", [])) == 1, s)
                     continue
                 check("tainted %s: a card is raised, told it is tainted" % label,
                       [(r["app"], r["action"], r.get("tainted")) for r in s.get("requests", [])]

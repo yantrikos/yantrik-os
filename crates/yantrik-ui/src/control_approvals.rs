@@ -224,7 +224,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     _ if held_from_phone && !full_bypass => crate::mind_mode::Decision::Ask,
                     other => other,
                 };
-                let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::conversation_allow::allowed_now());
+                let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::taint_ask::command_runs_unasked(crate::mind_mode::current() == crate::mind_mode::Mode::Bypass, crate::conversation_allow::allowed_now()));
                 match decision {
                     // The same sentence the bridge relays, from the same function, so a mind
                     // that reached the shell directly and one that came through the bridge hear
@@ -274,6 +274,14 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     &explained,
                     if agent.is_empty() { &asker } else { &agent },
                 );
+                // In Bypass a card is the exception, so it says why it is one (#1687).
+                let explained = match crate::taint_ask::asked_in_bypass_because(
+                    crate::mind_mode::current() == crate::mind_mode::Mode::Bypass,
+                    &app, &action, &published_purpose, cannot_be_undone,
+                ) {
+                    Some(why) => format!("Asked even in Bypass: {why}. {explained}").trim().to_string(),
+                    None => explained,
+                };
 
                 // And one line beside the arguments saying what their handles are, from the same
                 // `describe` the grade came from (#54) — empty for a call that names nothing by
