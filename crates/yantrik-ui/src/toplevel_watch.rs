@@ -254,6 +254,13 @@ pub fn was_in_front(title: &str) -> bool {
         && LOG.lock().is_ok_and(|log| log.was_in_front(title, SHELL_WINDOW_TITLE, Instant::now()))
 }
 
+/// Whether the shell's own window was in front before the click being handled (see
+/// `FocusLog::shell_was_in_front`). `false` whenever that is not known.
+pub fn shell_was_in_front() -> bool {
+    LIVE.load(Ordering::Relaxed)
+        && LOG.lock().is_ok_and(|log| log.shell_was_in_front(SHELL_WINDOW_TITLE, Instant::now()))
+}
+
 /// The focus history that matters for one click: who has focus, who had it before, and since when.
 ///
 /// Generic over the key only so the tests can use numbers for windows; the real key is the
@@ -311,6 +318,20 @@ impl<K: PartialEq + Clone> FocusLog<K> {
         if self.current.as_ref().is_some_and(|(k, _)| k == key) {
             self.current = None;
         }
+    }
+
+    /// Whether the shell's own window was in front BEFORE the click being handled. The dock is in
+    /// the shell's window, so a click on it makes the shell the activated toplevel: the shell is
+    /// "in front" every time. It was in front before only if it did not just take focus from
+    /// another window (`previous`, within [`CLICK_TOOK_FOCUS`]); otherwise a window was drawn
+    /// over it and the click is what raised the shell.
+    fn shell_was_in_front(&self, shell: &str, now: Instant) -> bool {
+        let Some((_, current)) = &self.current else { return false };
+        if current != shell {
+            return false;
+        }
+        let just_now = self.since.is_some_and(|at| now.saturating_duration_since(at) <= CLICK_TOOK_FOCUS);
+        !(just_now && self.previous.as_ref().is_some_and(|(_, t)| t != shell))
     }
 
     fn was_in_front(&self, title: &str, shell: &str, now: Instant) -> bool {
@@ -612,6 +633,29 @@ mod tests {
 
     fn log() -> (FocusLog<u32>, Instant) {
         (FocusLog::new(), Instant::now())
+    }
+
+    /// Pranab's step 1: a Terminal is drawn over Settings, and the click on Settings' dock icon makes
+    /// the shell the activated window. The shell was NOT in front before the click.
+    #[test]
+    fn the_shell_that_just_took_focus_from_an_app_was_not_in_front() {
+        let (mut log, t) = log();
+        log.observe(Some((1, "Terminal".into())), t);
+        log.observe(Some((0, SHELL.into())), t + Duration::from_millis(5));
+        assert!(!log.shell_was_in_front(SHELL, t + Duration::from_millis(150)));
+        // The same click, handled a while later than the click's own window: it is the person who
+        // has been on the shell, and the answer is "in front".
+        assert!(log.shell_was_in_front(SHELL, t + Duration::from_millis(5) + CLICK_TOOK_FOCUS + Duration::from_millis(1)));
+    }
+
+    /// Settings in front, the shell has had focus all along (the Lens opened and closed): in front.
+    #[test]
+    fn the_shell_that_was_always_in_front_was_in_front() {
+        let (mut log, t) = log();
+        log.observe(Some((0, SHELL.into())), t);
+        assert!(log.shell_was_in_front(SHELL, t + Duration::from_millis(50)));
+        log.observe(Some((1, "Notes".into())), t + Duration::from_millis(60));
+        assert!(!log.shell_was_in_front(SHELL, t + Duration::from_millis(70)), "an app is in front");
     }
 
     /// The bug: Notes in front, its entry pressed. The press gave the shell focus first, so asking

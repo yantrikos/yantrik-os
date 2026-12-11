@@ -14,8 +14,37 @@ use slint::ComponentHandle;
 use crate::app_context::AppContext;
 use crate::App;
 
+/// Whether the Lens or a bar panel is open now.
+fn any_overlay_open(ui: &App) -> bool {
+    ui.get_lens_open()
+        || ui.get_today_open()
+        || ui.get_network_open()
+        || ui.get_quick_settings_open()
+        || ui.get_battery_popover_open()
+        || ui.get_power_menu_open()
+        || ui.get_clip_panel_open()
+        || ui.get_cheat_sheet_open()
+}
+
 pub fn wire(ui: &App, ctx: &AppContext) {
     let clip = ctx.clip_history.clone();
+    // A panel or the Lens closed (#1653): the shell stops covering the apps on purpose, so the apps
+    // that were visible are visible again. Not while another panel or the Lens is still open (one
+    // panel closes as the next opens), and not while a card waits (`window_stack_live` leaves that
+    // to the card).
+    {
+        let weak = ui.as_weak();
+        let ended = move || {
+            if let Some(ui) = weak.upgrade() {
+                if !any_overlay_open(&ui) {
+                    crate::window_stack_live::cover_ended();
+                }
+            }
+        };
+        let again = ended.clone();
+        ui.on_shell_overlay_closed(move || ended());
+        ui.on_lens_closed(move || again());
+    }
     let weak = ui.as_weak();
     ui.on_shell_overlay_opened(move |kind| {
         // The panels are drawn by the shell's own window, which sits behind an app window that

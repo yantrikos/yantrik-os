@@ -34,13 +34,16 @@ struct Live {
     /// change like that restacks: a click on the dock or the bar activates the shell and changes
     /// nothing in the stack, so it asks for nothing.
     dirty: bool,
+    /// Apps being put away together (show desktop) and until when (ms): the compositor's reading
+    /// that one of them is not minimised YET is not taken for the person restoring it.
+    putting_away: Vec<(u64, u64)>,
     /// An app window has been seen: until then the stack knows nothing of the compositor.
     seen: bool,
 }
 
 impl Live {
     fn new() -> Self {
-        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, seen: false }
+        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, putting_away: Vec::new(), seen: false }
     }
 }
 
@@ -75,7 +78,14 @@ fn blocked() -> bool {
 /// stack says. A plan taken is not asked for again however the compositor answers it: a refused
 /// activation does not fire for ever.
 fn due(l: &mut Live, blocked: bool) -> Vec<Request> {
-    if !l.dirty || !l.applies || blocked || l.front == Compositor::Unknown {
+    if blocked {
+        // One owner of the hand-back: while a card waits `card_watch` has the front, and when it
+        // is answered `card_front` hands the screen back. What the stack owed meanwhile is not
+        // asked for afterwards; it learns the result from the focus events.
+        l.dirty = false;
+        return Vec::new();
+    }
+    if !l.dirty || !l.applies || l.front == Compositor::Unknown {
         return Vec::new();
     }
     if l.stack.matches(l.front) {
@@ -122,6 +132,11 @@ fn carry_out(plan: Vec<Request>) {
     tracing::debug!(?plan, "putting the screen back as the stack says");
     let _ = std::thread::Builder::new().name("yos-restack".to_string()).spawn(move || {
         let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        // Read again now that this plan's turn has come: a slow raise ahead of it may have outlived
+        // what the plan was for. A card that has come up since is not covered either.
+        if !still_wanted(&plan) {
+            return;
+        }
         for request in plan {
             match request {
                 // The shell's screen is already what the stack says: it is where the stack learns it.
@@ -141,13 +156,22 @@ fn carry_out(plan: Vec<Request>) {
     });
 }
 
+/// Whether `plan` is still what the stack asks for, and nothing waits on the shell.
+fn still_wanted(plan: &[Request]) -> bool {
+    !blocked() && with(|l| l.applies && l.stack.plan() == plan)
+}
+
 /// What one batch of the compositor's events says: every app window (the shell's own excluded) with
 /// whether it is minimised, and what is in front.
 fn take_stream(l: &mut Live, apps: &[(u64, bool)], front: Compositor, blocked: bool) {
     l.seen = true;
     l.front = front;
     let before = l.stack.front();
-    l.stack.sync_apps(apps);
+    let now = now_ms();
+    l.putting_away.retain(|(id, until)| *until > now && apps.iter().any(|(a, down)| a == id && !*down));
+    let adjusted: Vec<(u64, bool)> =
+        apps.iter().map(|(id, down)| (*id, *down || l.putting_away.iter().any(|(p, _)| p == id))).collect();
+    l.stack.sync_apps(&adjusted);
     if let Compositor::App(id) = front {
         // Nothing waits on the shell: an app taking the focus is the person's choice, and the
         // shell stops covering. While a card waits it is not, and the mark stays.
@@ -206,6 +230,42 @@ pub fn screen_brought_forward(screen: i32) {
         l.last_screen = Some(Some(screen));
         l.front = Compositor::Unknown;
     });
+}
+
+/// The apps in `ids` are being put away together (show desktop): the stack takes them as minimised
+/// now, so the front it holds is not one that is "owed" a replacement. Asks for nothing.
+pub fn all_put_away(ids: &[u64]) {
+    with(|l| put_away(l, ids));
+}
+
+/// How long the compositor is given to catch up with windows being put away together.
+const PUT_AWAY_GRACE_MS: u64 = 2_000;
+
+fn put_away(l: &mut Live, ids: &[u64]) {
+    let until = now_ms() + PUT_AWAY_GRACE_MS;
+    for id in ids {
+        l.stack.minimize(Key::App(*id));
+        l.putting_away.push((*id, until));
+    }
+}
+
+/// The Lens or a bar panel closed and nothing else covers: the shell stops covering the apps on
+/// purpose, and the apps that were visible are visible again. While a card waits it does nothing
+/// (the card owns the front).
+pub fn cover_ended() {
+    let plan = with(|l| {
+        if blocked() {
+            return Vec::new();
+        }
+        end_cover(l);
+        settle(l)
+    });
+    carry_out(plan);
+}
+
+fn end_cover(l: &mut Live) {
+    l.stack.uncover();
+    l.dirty = true;
 }
 
 /// The person asked for this app window (a dock click): it is the top, and the shell stops
@@ -438,5 +498,69 @@ mod tests {
         let rest: Vec<Win> = all.iter().filter(|w| w.app_id != "weather").cloned().collect();
         let after: Vec<String> = opened.iter().filter(|a| *a != "weather").cloned().collect();
         assert_eq!(ids(&rest, "notes", &mut order), after);
+    }
+
+    /// A waiting card with no `cover()` at all (the first raise for a card is `card_front`'s own
+    /// focus request, which sets none): Notes and a Terminal are open, the shell is in front, the
+    /// program minimises the Terminal. `blocked` alone keeps the stack quiet.
+    #[test]
+    fn a_waiting_card_alone_keeps_the_stack_quiet() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::Shell, true);
+        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, true);
+        assert!(l.dirty, "the stack changed under the compositor");
+        let mut waiting = Live::new();
+        waiting.stack = l.stack.clone();
+        waiting.front = l.front;
+        waiting.dirty = true;
+        assert!(due(&mut waiting, true).is_empty(), "a card waits: nothing is asked");
+        // And the same state with no card WOULD ask: the guard is what keeps it quiet.
+        assert!(!due(&mut l, false).is_empty());
+    }
+
+    /// One owner of the hand-back: what the stack owed while a card waited is not asked for after.
+    #[test]
+    fn what_was_owed_while_a_card_waited_is_not_asked_for_when_it_is_answered() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, true);
+        assert!(l.dirty);
+        assert!(due(&mut l, true).is_empty());
+        assert!(!l.dirty, "dropped while blocked");
+        assert!(due(&mut l, false).is_empty(), "answered, the front is the shell: no stale plan");
+    }
+
+    /// The Lens closes with Escape: the apps that were visible are visible again.
+    #[test]
+    fn closing_the_lens_puts_the_apps_back() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+        l.stack.cover();
+        l.front = Compositor::Shell;
+        assert!(due(&mut l, false).is_empty(), "the Lens covers on purpose");
+        end_cover(&mut l);
+        assert_eq!(due(&mut l, false), [Request::ShowDesktop, Request::Activate(NOTES)]);
+        // With a card waiting, closing the Lens leaves the front to the card.
+        let mut c = Live::new();
+        take_stream(&mut c, &[(NOTES, false)], Compositor::App(NOTES), false);
+        c.stack.cover();
+        c.front = Compositor::Shell;
+        end_cover(&mut c);
+        assert!(due(&mut c, true).is_empty());
+    }
+
+    /// Show desktop minimises everything: the stack takes it as one act, so labwc handing focus
+    /// to the shell after the first window is not "the front went, bring the next one up".
+    #[test]
+    fn show_desktop_does_not_owe_the_next_window_a_raise() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        put_away(&mut l, &[NOTES, TERM]);
+        // labwc: the Terminal is minimised first, and the shell takes the focus. Notes is not
+        // minimised YET in this reading, and that is not the person restoring it.
+        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
+        assert!(!l.dirty, "nothing is visible, and the shell in front is right");
+        assert!(due(&mut l, false).is_empty());
     }
 }

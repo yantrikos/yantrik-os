@@ -64,6 +64,11 @@ pub fn press(ui: &App, may_restore: impl FnOnce() -> Result<(), String>) -> Resu
     match decide(&open, last.as_ref()) {
         Press::Show(titles) => {
             let (mut minimised, mut refused) = (Vec::new(), Vec::new());
+            // Tell the stack first that these are being put away, so the focus labwc hands to the
+            // shell between two of them is not read as "the front window went: bring the next one
+            // up" (a late activation would un-minimise a window just minimised) (#1653).
+            let ids: Vec<u64> = titles.iter().filter_map(|t| crate::window_stack_live::app_id_of_title(t)).collect();
+            crate::window_stack_live::all_put_away(&ids);
             for title in titles {
                 match crate::windows::minimise(&title) {
                     Ok(()) => minimised.push(title),

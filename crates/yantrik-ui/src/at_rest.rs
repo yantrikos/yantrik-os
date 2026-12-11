@@ -74,8 +74,10 @@ thread_local! {
     static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` each time `screen` becomes the current screen. If it is current now, run it now.
-pub fn on_screen(ui: &App, screen: i32, f: impl Fn() + 'static) {
+/// Install the one `screen-shown` handler (Slint keeps only one). Called once from `wire_all`
+/// before any screen is wired, so the shell's window stack (#1653) hears every screen change
+/// whatever order the screens' own wiring runs in.
+pub fn install(ui: &App) {
     if !INSTALLED.with(|i| i.replace(true)) {
         ui.on_screen_shown(|shown| {
             // The shell's window stack hears a screen put away or shown at once, from here, and
@@ -90,6 +92,11 @@ pub fn on_screen(ui: &App, screen: i32, f: impl Fn() + 'static) {
             });
         });
     }
+}
+
+/// Run `f` each time `screen` becomes the current screen. If it is current now, run it now.
+/// [`install`] must have run (it is the first thing `wire_all` does); this does not install.
+pub fn on_screen(ui: &App, screen: i32, f: impl Fn() + 'static) {
     if ui.get_current_screen() == screen {
         f();
     }

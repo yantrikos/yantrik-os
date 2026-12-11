@@ -44,9 +44,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                         crate::window_stack_live::click_agreed(
                             c,
                             followed,
-                            // The shell's own window is what the compositor has in front (the dock is in it,
-                            // so a click on the dock does not move focus).
-                            crate::toplevel_watch::front().is_some_and(|(_, t)| t == crate::windows::SHELL_WINDOW_TITLE),
+                            // The shell was in front BEFORE the click: the dock is in the shell's
+                            // window, so the click itself makes the shell the activated window.
+                            crate::toplevel_watch::shell_was_in_front(),
                         )
                     })
                     .map(|c| match c {
