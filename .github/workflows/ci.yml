@@ -113,7 +113,7 @@ jobs:
 
       - name: System dependencies
         run: |
-          sudo apt-get update || echo "::warning::apt-get update: a repository failed (a third-party one on the runner image, as on 11 Dec 2026); going on with the indexes that were fetched"
+          bash .github/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libasound2-dev \
@@ -438,7 +438,7 @@ jobs:
       # transaction in the kernel and commits nothing; it needs root for the netlink socket.
       - name: nft accepts the mind's egress tables
         run: |
-          sudo apt-get update > /dev/null || echo "::warning::apt-get update: a repository failed (a third-party one on the runner image, as on 11 Dec 2026); going on with the indexes that were fetched"
+          bash .github/apt-update.sh
           sudo apt-get install -y --no-install-recommends nftables > /dev/null
           ls "$RUNNER_TEMP"/mind-egress-nft/*.nft > /dev/null
           for f in "$RUNNER_TEMP"/mind-egress-nft/*.nft; do
@@ -488,7 +488,7 @@ jobs:
         run: sh deploy/yantrik-os/boot-unlock/selftest
       - name: The pre-boot unlock builds into a real initramfs with its theme and keymap
         run: |
-          sudo apt-get update -qq || echo "::warning::apt-get update: a repository failed (a third-party one on the runner image, as on 11 Dec 2026); going on with the indexes that were fetched"
+          bash .github/apt-update.sh
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq initramfs-tools cryptsetup-initramfs \
             plymouth plymouth-label console-setup busybox fonts-dejavu-core kbd xkb-data jq > /dev/null
           sudo sh deploy/yantrik-os/boot-unlock/initramfs-check.sh --scratch-system
@@ -499,7 +499,7 @@ jobs:
       # and every menu entry the ISO build writes is ASCII.
       - name: The boot menu draws every character it uses
         run: |
-          sudo apt-get update -qq || echo "::warning::apt-get update: a repository failed (a third-party one on the runner image, as on 11 Dec 2026); going on with the indexes that were fetched"
+          bash .github/apt-update.sh
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends grub-common fonts-dejavu-core > /dev/null
           sh deploy/yantrik-os/stage-grub-theme.sh selftest
       - name: The live system's shutdown never ejects an internal disk or waits for ENTER

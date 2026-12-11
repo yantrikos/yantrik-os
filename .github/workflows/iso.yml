@@ -191,7 +191,7 @@ jobs:
 
       - name: System dependencies
         run: |
-          sudo apt-get update || echo "::warning::apt-get update: a repository failed (a third-party one on the runner image, as on 11 Dec 2026); going on with the indexes that were fetched"
+          bash .github/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libudev-dev libssl-dev libspeechd-dev libwayland-dev \
             libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libinput-dev libgbm-dev \
