@@ -7,10 +7,11 @@ use yantrik_app::cx::Cx;
 use yantrik_app::rail;
 
 use crate::model::{
-    Command, Model, Shown, Turn, ViewState, PART_AI, PART_FIT, PART_ORIENTATION, PART_PICTURE,
-    PART_RAISE, PART_SHOWN, PART_VIEW,
+    Command, Model, Shown, Turn, ViewState, PART_AI, PART_BACK, PART_FIT, PART_HERE, PART_LIBRARY,
+    PART_MODE, PART_ORIENTATION, PART_PICTURE, PART_RAISE, PART_ROWS, PART_SCROLL, PART_SHOWN, PART_VIEW,
 };
-use crate::{AgentContextItem, ImageViewer, ImageViewerApp};
+use crate::library::wall;
+use crate::{AgentContextItem, ImageViewer, ImageViewerApp, PhotoBack, PhotoFact, PhotoLibrary, RiverBar};
 
 pub fn wire(cx: &Cx<ImageViewer>) {
     let ui = cx.ui();
@@ -45,6 +46,7 @@ pub fn wire(cx: &Cx<ImageViewer>) {
     ui.on_viewer_slideshow_toggle(seen(cx));
     ui.on_viewer_slideshow_stop(seen(cx));
     ui.on_view_changed(seen(cx));
+    wire_library(cx);
     // The rail's rows are rows to read, not buttons, and it offers nothing to press: there are
     // no suggestion or proposal callbacks to bind (rail.rs).
 }
@@ -69,6 +71,7 @@ fn view_state(ui: &ImageViewerApp) -> ViewState {
 }
 
 pub fn render(ui: &ImageViewerApp, m: &Model, changed: &Changed) {
+    render_library(ui, m, changed);
     if changed.has(PART_PICTURE) {
         ui.set_current_image(drawn(&m.shown));
     }
@@ -147,4 +150,113 @@ fn shown(ui: &ImageViewerApp, s: &Shown) {
     ui.set_viewer_exif_exposure(info.exposure.as_str().into());
     ui.set_viewer_exif_date_taken(info.date_taken.as_str().into());
     ui.set_viewer_exif_gps(info.gps.as_str().into());
+}
+
+/// The wall's callbacks, and its rows as a model that reads on demand.
+fn wire_library(cx: &Cx<ImageViewer>) {
+    let ui = cx.ui();
+    ui.on_viewer_library(cx.cmd(|| Command::LibraryOn));
+    let cache = cx.read(|m| m.library.places.as_ref().map(|p| p.thumbs.clone()));
+    let lib = ui.global::<PhotoLibrary>();
+    if let Some(cache) = cache {
+        let wall = wall::install(cache, ui.as_weak());
+        lib.set_rows(wall.as_model());
+    }
+    lib.on_layout(cx.cmd2(|width: f32, density: i32| Command::Layout { width, density }));
+    lib.on_select(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::Select)));
+    lib.on_open(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::OpenTile)));
+    lib.on_ask(cx.cmd1(|text: SharedString| Command::Ask(text.to_string())));
+    lib.on_clear_ask(cx.cmd(|| Command::ClearAsk));
+    lib.on_jump(cx.cmd1(|key: SharedString| Command::Jump(key.to_string())));
+    // The wall hears of a scroll at once (a request for a row that has gone is dropped); the
+    // river's month is set at most ten times a second, by the command.
+    let scrolled = cx.cmd1(|y: f32| Command::Scrolled(y));
+    let weak = ui.as_weak();
+    lib.on_scrolled(move |y| {
+        if let Some(ui) = weak.upgrade() {
+            wall::with(&ui, |w| w.scrolled(y));
+        }
+        scrolled(y);
+    });
+    lib.on_show_in_folder(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::ShowInFolder)));
+    // Y has nothing to say in this slice.
+    lib.on_y_accept(|| {});
+}
+
+/// A tile's id, as the list hands it back.
+fn picture_id(id: &str) -> Result<u64, yantrik_app::Refused> {
+    id.parse().map_err(|_| yantrik_app::Refused::new("bad_picture", format!("`{id}` is not a picture of the library")))
+}
+
+fn render_library(ui: &ImageViewerApp, m: &Model, changed: &Changed) {
+    let lib = ui.global::<PhotoLibrary>();
+    let l = &m.library;
+    if changed.has(PART_MODE) {
+        ui.set_library(l.on);
+    }
+    if changed.has(PART_LIBRARY) || changed.has(PART_ROWS) {
+        lib.set_ready(l.ready);
+        lib.set_count(l.pics.len() as i32);
+        lib.set_status(l.status().into());
+        lib.set_working(if l.working { "Looking at your folders".into() } else { SharedString::new() });
+    }
+    if changed.has(PART_ROWS) {
+        let paths = l.shown.iter().map(|&i| (l.pics[i].id, l.pics[i].path.clone())).collect();
+        wall::with(ui, |wall| wall.set_rows(l.rows.clone(), paths, l.whys()));
+        let bars: Vec<RiverBar> = l
+            .river
+            .iter()
+            .map(|b| RiverBar {
+                key: b.key.as_str().into(),
+                label: b.label.as_str().into(),
+                share: b.share,
+                lit: l.lit.contains(&b.key),
+            })
+            .collect();
+        lib.set_river(ModelRc::new(VecModel::from(bars)));
+        lib.set_answer(l.answer().into());
+    }
+    if changed.has(PART_SCROLL) {
+        lib.set_scroll_to(l.scroll_to);
+    }
+    if changed.has(PART_HERE) {
+        lib.set_river_here(l.river_here.as_str().into());
+    }
+    if changed.has(PART_BACK) || changed.has(PART_ROWS) {
+        match l.selected.and_then(|id| l.pic(id)) {
+            None => {
+                lib.set_selected(SharedString::new());
+                lib.set_has_back(false);
+            }
+            Some(p) => {
+                let name = p.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                // The preview when it is here; the wall's thumbnail until then.
+                let picture = match &l.preview {
+                    Some((id, px)) if *id == p.id => slint::Image::from_rgba8(px.0.clone()),
+                    _ => wall::with(ui, |w| w.held(p.id)).flatten().unwrap_or_default(),
+                };
+                let fact = |label: &str, value: String| PhotoFact { label: label.into(), value: value.into() };
+                let size = if p.width > 0 && p.height > 0 {
+                    format!("{} \u{d7} {}, {}", p.width, p.height, yantrik_image_core::format_file_size(p.size))
+                } else {
+                    yantrik_image_core::format_file_size(p.size)
+                };
+                let folder = p.path.parent().map(|f| f.display().to_string()).unwrap_or_default();
+                let facts = vec![fact("Size", size), fact("File", name.clone()), fact("Folder", folder)];
+                lib.set_selected(p.id.to_string().into());
+                lib.set_has_back(true);
+                lib.set_back(PhotoBack {
+                    id: p.id.to_string().into(),
+                    name: name.into(),
+                    picture,
+                    when: crate::library::when(p.taken).into(),
+                    source: p.source.as_str().into(),
+                    event: SharedString::new(),
+                    words: SharedString::new(),
+                    read: false,
+                    facts: ModelRc::new(VecModel::from(facts)),
+                });
+            }
+        }
+    }
 }

@@ -20,6 +20,8 @@ yantrik-ipc-contracts = { workspace = true }
 yantrik-design-tokens = { workspace = true }
 yantrik-ui-kit = { workspace = true }
 yantrik-image-core = { workspace = true }
+yantrik-photos = { workspace = true }
+chrono = { workspace = true }
 slint = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

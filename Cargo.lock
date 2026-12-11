@@ -11609,6 +11609,7 @@ dependencies = [
 name = "yantrik-image-viewer"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "serde_json",
  "slint",
  "tracing",
@@ -11618,6 +11619,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-image-core",
  "yantrik-ipc-contracts",
+ "yantrik-photos",
  "yantrik-testing",
  "yantrik-ui-kit",
 ]
@@ -11855,6 +11857,21 @@ dependencies = [
  "serde",
  "sysinfo",
  "tracing",
+]
+
+[[package]]
+name = "yantrik-photos"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "image",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "yantrik-bench",
+ "yantrik-image-core",
 ]
 
 [[package]]

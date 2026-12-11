@@ -37,7 +37,7 @@ pub const FRAMEWORK_APPS: &[FrameworkApp] = &[
     app("yantrik-document-editor", "documents", "yDoc"),
     app("yantrik-download-manager", "download-manager", "Downloads"),
     secret_app("yantrik-email", "email", "Email"),
-    app("yantrik-image-viewer", "image-viewer", "Images"),
+    app("yantrik-image-viewer", "image-viewer", "Photos"),
     app("yantrik-mind-desk", "mind-desk", "Mind Desk"),
     app("yantrik-music-player", "music", "Music"),
     secret_app("yantrik-network-manager", "network", "Network"),
