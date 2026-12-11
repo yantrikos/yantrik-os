@@ -9,6 +9,7 @@ outbound (it fails closed). Command output taints too, as a second message and n
 """
 import importlib.util
 import os
+import re
 import sys
 from importlib.machinery import SourceFileLoader
 
@@ -106,5 +107,11 @@ check("on the door, the call is given the card's whole life to answer in", timeo
 check("on the door, the recipients go as plain text, comma separated", "a@b.example, c@d.example" in " ".join(argv))
 check("on the door, what comes back is the shell's answer", answer == "sent" and not failed)
 check("the bridge's wire form is the mail, whole", mcp.mail_wire(mcp.mail_request(dict(base))[0])["body"] == base["body"])
+
+# #1672 C: the shell's whole send (card 125 s + service 90 s) is shorter than what yos waits, which is
+# shorter than what the bridge waits, so a mail never goes out after the Mind was told it failed.
+yos_wait = float(re.search(r'"send_mail_asked": (\d+)', yos_src).group(1))
+check("yos waits for the whole send, plus its margin, and the bridge waits longer still",
+      yos_wait >= 215 and yos_wait + 20 < mcp.MAIL_ASKED_TIMEOUT)
 
 sys.exit(1 if FAILED else 0)

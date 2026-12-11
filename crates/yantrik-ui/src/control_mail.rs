@@ -26,7 +26,7 @@
 //! refused (`approval_bounds`: "shown whole or not asked about"), never clipped: what the person
 //! cannot read, they cannot allow. The grant is bound to exactly these values.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -69,8 +69,49 @@ pub const ASKED_PURPOSE: &str = "Send an email from one of the person's accounts
 /// How long the person is waited for: the card's own life, and a little for the answer to be read.
 const WAIT: Duration = Duration::from_secs(approvals::REQUEST_TTL.as_secs() + 5);
 
+/// The only program a mail, a grant and a token are handed to: the installed email service, read from
+/// the kernel before anything is written (#1638's rule, the same as the person's own path).
+const EMAIL_SERVICE: &str = "email-service";
+
 /// How long the email service gets to hand the mail to the mail server.
 const SERVICE_WAIT: Duration = Duration::from_secs(90);
+
+/// The most the whole of a send may take: the card's life plus the service's. `yos` and the bridge
+/// wait longer than this (`WAITING_ACTIONS`, `MAIL_ASKED_TIMEOUT`), so a mail never goes out after the
+/// Mind was told it failed. A test and a selftest pin the ordering.
+pub const LONGEST_SEND: Duration = Duration::from_secs(WAIT.as_secs() + SERVICE_WAIT.as_secs());
+
+/// When each agent was last told no. After a no, nothing from that agent is put up for
+/// [`approvals::DENIAL_QUIET`], whatever the mail says: the store's own quiet is for the identical
+/// request, and one changed character would otherwise be a new card, a new screen grab and a new
+/// critical notification (#1672 review).
+static DECLINED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+fn declined(agent: &str, at: Instant) {
+    DECLINED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(agent.to_string(), at);
+}
+
+/// Seconds of quiet left for `agent` at `now`, if it was declined within [`approvals::DENIAL_QUIET`].
+fn quiet_left(agent: &str, now: Instant) -> Option<u64> {
+    let held = DECLINED.lock().unwrap_or_else(|e| e.into_inner());
+    let at = *held.as_ref()?.get(agent)?;
+    let over = now.checked_duration_since(at)?;
+    approvals::DENIAL_QUIET.checked_sub(over).map(|left| left.as_secs() + 1)
+}
+
+/// Whether the email service answers on its socket, asked before any card: a card for a mail that
+/// cannot go is a press that leads nowhere.
+fn service_is_up() -> bool {
+    #[cfg(unix)]
+    {
+        let address = yantrik_ipc_transport::RpcServer::default_address("email");
+        std::os::unix::net::UnixStream::connect(address).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
 
 /// The agents with a mail waiting on the person: one card at a time each, so a Mind cannot stack
 /// cards or put a declined mail up again while an earlier one is still on screen.
@@ -145,11 +186,17 @@ fn outcome(status: Option<Status>) -> Option<&'static str> {
     }
 }
 
-/// What the person's Allow bought, and what came of it, in a sentence: the email service's own
-/// words when it says nothing was sent, and otherwise that the Allow is used up (it is spent before
-/// the mail goes to the provider).
-fn refusal_after_allow(said: &str) -> String {
+/// What came of the hand-off to the email service, in a sentence. The service's own words when it
+/// says nothing was sent; a transport failure (no answer, a peer that is not the installed service,
+/// a timeout) when it is not known whether the mail went; and otherwise that the Allow is used up (the
+/// service spends it before the mail goes to the provider).
+fn refusal_after_allow(code: i32, said: &str) -> String {
     let said = said.trim();
+    if code == -32000 {
+        return "the email service did not answer as expected, so it is not known whether the mail went. Do not send it again \
+                unless the person says it did not arrive."
+            .to_string();
+    }
     if said.to_lowercase().contains("nothing was sent") {
         return said.to_string();
     }
@@ -175,6 +222,15 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
         }
     };
     let mail = mail_of(args).map_err(|why| if why.to_lowercase().contains("nothing was sent") { why } else { format!("{why} Nothing was sent.") })?;
+    if let Some(left) = quiet_left(&agent, Instant::now()) {
+        return Err(format!(
+            "the person said no to a mail from you a moment ago, so no mail from you is put in front of them for {left} more seconds, \
+             whatever it says. Do not ask again unless they bring it up. Nothing was sent."
+        ));
+    }
+    if !service_is_up() {
+        return Err("the email service is not running, so no card was put up. Nothing was sent.".to_string());
+    }
     let waiting = Waiting::enter(&agent)?;
     let card = mail.card_args();
     let reply = crate::control_approvals::request_approval(
@@ -188,9 +244,13 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
     // Where the Allow is: an id to wait on, or none where the mode asks nobody (full bypass), in
     // which case the service reads the mode itself and records the mail before it goes.
     let id = match reply["status"].as_str() {
-        Some("not_needed") => None,
+        // Only full bypass asks nobody, and the service then records the mail and sends. Any other
+        // mode answering "not needed" is not an Allow, and nothing goes on it.
+        Some("not_needed") if crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll => None,
+        Some("not_needed") => return Err("the shell answered that nobody needs to be asked, which only full bypass does, so nothing was asked and nothing was sent.".to_string()),
         _ => Some(reply["request_id"].as_str().map(str::to_string).ok_or("the shell did not say which request this is, so nothing was asked and nothing was sent.")?),
     };
+    let agent_name = agent.clone();
     let token = yantrik_app_runtime::control::agent_token();
     let pid = yantrik_app_runtime::control::caller().map(|c| c.pid).filter(|p| *p > 0);
     let work = move || {
@@ -200,7 +260,11 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
             while approvals::status(id) == Some(Status::Pending) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(250));
             }
-            if let Some(why) = outcome(approvals::status(id)) {
+            let status = approvals::status(id);
+            if status == Some(Status::Denied) {
+                declined(&agent_name, Instant::now());
+            }
+            if let Some(why) = outcome(status) {
                 return Err(why.to_string());
             }
         }
@@ -211,9 +275,12 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
         if let Some(pid) = pid {
             params["agent_pid"] = serde_json::json!(pid);
         }
-        match yantrik_ipc_transport::SyncRpcClient::for_service("email").with_timeout(SERVICE_WAIT).call(method::SEND_ASKED, params) {
+        match yantrik_ipc_transport::SyncRpcClient::for_service("email")
+            .with_timeout(SERVICE_WAIT)
+            .expecting_installed_helper(EMAIL_SERVICE)
+            .call(method::SEND_ASKED, params) {
             Ok(_) => Ok(serde_json::json!("sent")),
-            Err(e) => Err(refusal_after_allow(&e.message)),
+            Err(e) => Err(refusal_after_allow(e.code, &e.message)),
         }
     };
     yantrik_app_runtime::control::answer_later(work)
@@ -426,8 +493,10 @@ mod tests {
     #[test]
     fn a_provider_failure_after_the_allow_says_the_allow_is_used_up() {
         let refused = "That approval is bound to a different mail than this one. Nothing was sent.";
-        assert_eq!(refusal_after_allow(refused), refused);
-        let failed = refusal_after_allow("SMTP error: 550 mailbox unavailable");
+        assert_eq!(refusal_after_allow(-32011, refused), refused);
+        let unknown = refusal_after_allow(-32000, "Service at x is unreachable");
+        assert!(unknown.contains("not known whether") && !unknown.contains("used up") && !unknown.contains("x"), "{unknown}");
+        let failed = refusal_after_allow(-32603, "SMTP error: 550 mailbox unavailable");
         assert!(failed.contains("Allow is used up") && failed.contains("new card and a new Allow"), "{failed}");
         assert!(!failed.to_lowercase().contains("nothing was sent"), "it is not known that nothing went: {failed}");
     }
@@ -454,5 +523,49 @@ mod tests {
         assert!(asked < sent, "the card comes before the send");
         assert!(!body.contains("consume") && !body.contains("approvals::consume"), "the shell spends nothing: the service does, bound to these bytes");
         assert!(body.contains("agent_token()") && body.contains("agent_pid"), "the grant is spent for the agent that asked");
+    }
+
+    /// #1672 B: a no silences the agent, not the mail. One changed character is not a new card.
+    #[test]
+    fn a_no_silences_the_agent_whatever_the_next_mail_says() {
+        let agent = "hermes:test-1672-b";
+        let now = Instant::now();
+        assert!(quiet_left(agent, now).is_none());
+        declined(agent, now);
+        let left = quiet_left(agent, now + Duration::from_secs(5)).expect("quiet after a no");
+        assert!(left > 100 && left <= approvals::DENIAL_QUIET.as_secs() + 1, "{left}");
+        assert!(quiet_left("hermes:test-1672-other", now).is_none(), "another agent is not silenced");
+        assert!(quiet_left(agent, now + approvals::DENIAL_QUIET + Duration::from_secs(1)).is_none(), "and it lapses");
+        // The check comes before the card, the service check and the wait.
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        let body = production.split("fn send_asked(").nth(1).unwrap();
+        assert!(body.find("quiet_left(").unwrap() < body.find("request_approval(").unwrap());
+        assert!(body.contains("declined(&agent_name"), "a Denied outcome is remembered");
+    }
+
+    /// #1672 A: the service is checked before any card, and only the installed service is handed the
+    /// mail, the grant and the token.
+    #[test]
+    fn only_the_installed_email_service_is_handed_anything_and_it_is_checked_first() {
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains(".expecting_installed_helper(EMAIL_SERVICE)") && production.contains("const EMAIL_SERVICE: &str = \"email-service\""));
+        let body = production.split("fn send_asked(").nth(1).unwrap();
+        assert!(body.find("service_is_up()").unwrap() < body.find("request_approval(").unwrap(), "no card for a mail that cannot go");
+    }
+
+    /// #1672 C: the shell's whole send fits inside what `yos` waits for, and that inside the bridge's.
+    #[test]
+    fn the_whole_send_fits_inside_what_the_callers_wait() {
+        assert_eq!(LONGEST_SEND, Duration::from_secs(215));
+        let yos = include_str!("../../../deploy/yantrik-os/yos");
+        assert!(yos.contains("\"send_mail_asked\": 215"), "yos waits at least as long as the whole send, plus its margin");
+    }
+
+    /// #1672 D: only full bypass may go on without an id.
+    #[test]
+    fn a_not_needed_that_is_not_full_bypass_sends_nothing() {
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("Some(\"not_needed\") if crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll => None"));
+        assert!(production.contains("which only full bypass does"));
     }
 }
