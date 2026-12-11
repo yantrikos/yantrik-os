@@ -59,12 +59,16 @@ export component NotePage inherits Rectangle {
     callback edit-meta();
 
     background: Theme.bg-deep;
-    property <length> column: min(680px, self.width - 96px);
+    // The same column as the editor in Write (app.slint: x max(28px, (w - 720px) / 2), width
+    // min(720px, w - 56px)), so the first letter of a line stands at the same x in Read and in
+    // Write. On the old Preview the text jumped about 20 px between the two (measured on the Mac
+    // mini, 11 Dec 2026).
+    property <length> column: min(720px, self.width - 56px);
 
     Flickable {
         viewport-height: page.preferred-height + 96px;
         page := VerticalLayout {
-            x: (parent.width - root.column) / 2;
+            x: max(28px, (parent.width - 720px) / 2);
             y: 44px;
             width: root.column;
             alignment: start;
