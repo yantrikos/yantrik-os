@@ -82,7 +82,7 @@ export component TerminalPaneGrid inherits Rectangle {
             // While the button is held past the top or the bottom the history keeps scrolling,
             // though the pointer is still. It runs only then: at rest there is no timer.
             Timer {
-                interval: 60ms;
+                interval: 120ms;
                 running: touch.pressed && (touch.mouse-y < 0px || touch.mouse-y > touch.height);
                 triggered => {
                     root.pane-dragged(index, Math.floor((touch.mouse-y - pane.pad) / root.cell-height), Math.floor((touch.mouse-x - pane.pad) / root.cell-width));
