@@ -107,3 +107,44 @@ fn the_screen_the_folders_and_the_tab_titles_are_hidden_and_nothing_can_be_typed
     assert!(mind.prompts().is_empty(), "the screen was never sent to the model");
     assert_eq!(app.model(|m| m.tabs.len()), 1, "and no shell was started");
 }
+
+/// Nothing can be selected or copied through a Mind's copy of the window, and `describe` there
+/// says nothing about a selection (#1652).
+#[test]
+fn nothing_can_be_selected_or_copied_in_a_minds_view() {
+    let (app, _paths, mind) = mind_copy();
+    assert_eq!(app.model(|m| m.tabs.len()), 1);
+    let session = app.model(|m| m.session().unwrap().clone());
+    session.write(format!("echo {SENTINEL}\r").as_bytes()).unwrap();
+    for _ in 0..300 {
+        app.tick();
+        app.advance(std::time::Duration::from_millis(20));
+        if session.snapshot().text.contains(SENTINEL) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(session.snapshot().text.contains(SENTINEL));
+    for command in [
+        Command::SelectPress { pane: 0, row: 0, col: 0, clicks: 3 },
+        Command::SelectDrag { pane: 0, row: 3, col: 9 },
+        Command::SelectRelease(0),
+        Command::Do(Do::SelectAll),
+        Command::Do(Do::Copy),
+    ] {
+        app.run(Command::Do(Do::Dismiss));
+        app.run(command);
+        assert_eq!(app.model(|m| m.notice.clone()), READ_ONLY, "the window says it");
+    }
+    assert!(app.model(|m| m.tabs.iter().all(|t| t.selection.is_none())), "nothing is selected");
+    assert_eq!(app.model(|m| m.copy.clone()), (0, String::new()), "nothing was handed to the clipboard");
+    let rows = app.ui(|ui| {
+        use slint::Model as _;
+        (0..ui.get_panes().row_count()).map(|i| ui.get_panes().row_data(i).map_or(0, |p| p.highlights.row_count())).sum::<usize>()
+    });
+    assert_eq!(rows, 0);
+    let d = app.describe();
+    assert!(d["state"].get("selection").is_none(), "describe is as it was in a Mind's copy: {d}");
+    assert!(!leaks(&d));
+    assert!(mind.prompts().is_empty());
+}
