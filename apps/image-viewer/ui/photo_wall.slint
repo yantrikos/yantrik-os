@@ -402,7 +402,12 @@ export component PhotoWall inherits Rectangle {
                         alignment: start;
                         spacing: Theme.sp-2;
                         YButton { label: "Open"; size: 0; clicked => { PhotoLibrary.open(PhotoLibrary.back.id); } }
-                        YButton { label: "Show in folder"; variant: 1; size: 0; clicked => { PhotoLibrary.show-in-folder(PhotoLibrary.back.id); } }
+                        // "Show in folder" was here. On the test machine (11 Dec 2026) it opened the
+                        // folder as a raw listing in the web browser: the app hands the folder to
+                        // `xdg-open`, and nothing on this OS is registered to open a folder, so the
+                        // browser takes it. A button that does that is worse than no button. It comes
+                        // back when an app can ask the shell to show a folder in Files (#1642); the
+                        // callback and the command stay, so that is a one-line change here.
                     }
                 }
             }
