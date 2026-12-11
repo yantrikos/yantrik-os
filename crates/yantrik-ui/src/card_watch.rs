@@ -70,6 +70,12 @@ static WAITING_IDS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static ON_SCREEN: Mutex<Option<Drawn>> = Mutex::new(None);
 static SHELL_UI: OnceLock<slint::Weak<App>> = OnceLock::new();
 
+/// Whether an approval card is waiting for the person. While it is, this module owns what is in
+/// front; the shell's window stack (`window_stack_live`) asks for nothing.
+pub fn waiting() -> bool {
+    WAITING.load(Ordering::Relaxed)
+}
+
 /// Give this module the shell's window, so a raise can put the keyboard somewhere neutral.
 pub fn attach(ui: slint::Weak<App>) {
     let _ = SHELL_UI.set(ui);

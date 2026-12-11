@@ -53,7 +53,10 @@ pub fn publish(ui: &App, installed: &[DesktopEntry]) {
         .map(|w| Win { title: w.title.to_string(), app_id: w.app_id.to_string(), subtitle: w.subtitle.to_string() })
         .collect();
     // The list's first entry is the window in front (`windows::shell_windows`, `window_items`).
-    let front = wins.first().map(|w| dock_model::dock_id(&w.app_id).to_string());
+    // What is in front is the shell's stack's to say (#1653), not the compositor's focus: a window
+    // under a screen, or put away, is not lit. The list's first entry is the fallback.
+    let front = crate::window_stack_live::front_dock_id()
+        .unwrap_or_else(|| wins.first().map(|w| dock_model::dock_id(&w.app_id).to_string()));
 
     let running = |id: &str| wins.iter().any(|w| dock_model::dock_id(&w.app_id) == id);
     let pinned: Vec<Pin> = super::settings::pinned_apps()
