@@ -77,7 +77,7 @@ check("send_mail goes to `yos send-mail` on STDIN with the id unspent, never arg
       and '{"input": mail_input}' in src and 'json.dumps(dict(mail, approval_id=grant))]' not in src)
 yos_src = open(os.path.join(HERE, "yos"), encoding="utf-8").read()
 send_mail = yos_src.split("def cmd_send_mail(argv):")[1].split("\n# ── The browser")[0]
-check("yos send-mail reads stdin and refuses an argument", "sys.stdin.read()" in send_mail and "if argv:" in send_mail)
+check("yos send-mail reads stdin and refuses an argument", "sys.stdin.read()" in send_mail and "if argv not in" in send_mail)
 check("yos send-mail sends the agent token beside the params", 'params["agent_token"] = token' in send_mail)
 check("the mail is in no environment variable of the child", "mail_input" in src and "env[" not in src.split("mail_input = json.dumps")[1][:200])
 sys.exit(1 if FAILED else 0)

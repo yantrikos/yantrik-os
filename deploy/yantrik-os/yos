@@ -1677,6 +1677,14 @@ def cmd_act(argv):
             "[--agent-token <t>]")
     target, action = argv[0], argv[1]
     pairs = argv[2:]
+    if target in ("shell", "app-shell") and action == "send_mail":
+        # The shell's `send_mail` is a question and sends nothing. Asked from here it would raise a
+        # card, take the person's Allow, spend it on the refusal, and send nothing: a card that leads
+        # nowhere. So it is refused BEFORE any card, naming the command that does send.
+        die("`send_mail` is not a way to send: it is the question the card is made from, and it sends nothing. "
+            "To send a mail run `yos send-mail < mail.json`, where mail.json is an object with account, to, "
+            "subject and body (and optionally cc, bcc, in_reply_to). It puts the card up, waits for the "
+            "person's Allow, and sends after it. Nothing was asked and nothing was sent.")
     # Before anything else asks the app a question: an app of the framework that is not running is
     # started with no window first, so the typing of the arguments below reads the app itself.
     try:
@@ -1871,31 +1879,253 @@ def cmd_notify(argv):
         print("  %s" % stored["body"])
 
 
-def cmd_send_mail(argv):
-    """`yos send-mail`: hand one mail and the id of an Allow to the email service, on STDIN.
+# ── Sending a mail (#1348) ──
+#
+# `email.send_asked` is a method of the email SERVICE (`email.sock`). The Email app answers on its
+# own surface socket, `app-email.sock`, and `socket_candidates("email")` puts that one first; it
+# answers "unknown method" and an answer ends the search, so a request for the service must never
+# go through `request`'s name resolution. These talk to the service's socket and to nothing else.
 
-    The id is not spent here. The email service spends it, bound to the exact mail it then
-    delivers and for the agent this runs as (#1348): this command can pass an id along and can
-    never say "yes" for the person. Stdin is one JSON object, the `email.send_asked` request
-    (account, to, cc, bcc, subject, body, in_reply_to, approval_id). The mail is never an
-    argument: every process of the person's can read another's command line while it runs.
-    """
-    if argv:
-        die("usage: yos send-mail < request.json (the mail is read from stdin and is never an argument)")
-    try:
-        params = json.loads(sys.stdin.read())
-    except ValueError:
-        die("yos send-mail: stdin is not JSON")
-    if not isinstance(params, dict):
-        die("yos send-mail: stdin is not an object")
-    # The agent this runs as, beside the params as `app.act` carries it, so the shell's ownership
-    # check holds: an id asked for by one agent is not spent by another. Never from the mail itself.
-    params.pop("agent_token", None)
-    token = _token_from_environment().strip()
+def service_sockets(name):
+    """The sockets of the SERVICE called `name` (`<name>.sock`) and never an app's (`app-<name>`)."""
+    return [os.path.join(d, name + ".sock") for d in SOCKET_DIRS if os.path.exists(os.path.join(d, name + ".sock"))]
+
+
+def service_up(name):
+    return any(_answers(path) for path in service_sockets(name))
+
+
+def ensure_the_service(name, wait=4.0):
+    """Make sure the service `name` itself (not its app) is answering, asking the desktop to start
+    it when it is not. Ends the command when it will not come up."""
+    if service_up(name):
+        return
+    params = {"action": "start_service", "args": {"name": name}}
+    token = take_agent_token([])[0]
     if token:
         params["agent_token"] = token
-    ensure_service("email")
-    call("email", "email.send_asked", params, timeout=100)
+    try:
+        request("shell", "app.act", params)
+    except Unreachable:
+        pass
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if service_up(name):
+            return
+        time.sleep(0.1)
+    die("the %s service is not running and the desktop could not start it" % name)
+
+
+def request_service(name, method, params=None, timeout=40):
+    """One JSON-RPC round trip to the service `name`'s own socket. `Unreachable` says why not."""
+    paths = service_sockets(name)
+    if not paths:
+        raise Unreachable("the %s service has no socket: it is not running" % name)
+    last = None
+    for path in paths:
+        try:
+            s = open_socket(path, timeout)
+        except (ConnectionRefusedError, FileNotFoundError) as e:
+            last = e
+            continue
+        except PermissionError:
+            raise Unreachable("%s is not readable by this user" % path)
+        with s:
+            s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = s.recv(1 << 20)
+                if not chunk:
+                    break
+                buf += chunk
+        if not buf:
+            raise Unreachable("the %s service closed the connection without answering" % name)
+        reply = json.loads(buf)
+        if "error" in reply:
+            raise Unreachable("the %s service refused %s: %s" % (name, method, reply["error"].get("message", "unknown")))
+        return reply["result"]
+    raise Unreachable("the %s service is not answering (%s)" % (name, last))
+
+
+# The mail's shape and its card, the same rule as `mail_request` and `mail_card` in `yos-mcp` and
+# `bare_address` in `yantrik-ipc-contracts`. Three copies of one rule, held equal by the shared
+# vectors file (`mail-card-vectors.json`) in `yos-selftest.py`, `yos-mcp-selftest-outward.py` and the
+# contracts' tests: the bridge and `yos` refuse early; the service is the authority.
+MAIL_KEYS = ("account", "to", "cc", "bcc", "subject", "body", "in_reply_to")
+ADDRESS_ATEXT = "!#$%&'*+/=?^_`{|}~-"
+SEND_MAIL_PURPOSE = "Send an email from the person's account. Once sent it cannot be undone."
+
+
+def has_header_control(value):
+    return any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in value)
+
+
+def bare_address(address):
+    if not address or len(address) > 254:
+        return "an address is 1 to 254 characters"
+    if not address.isascii():
+        return "an address is plain ASCII: other scripts are refused, not converted"
+    local, at, domain = address.partition("@")
+    if not at or "@" in domain:
+        return "an address has one @: a display name, quoting or group syntax is not an address"
+    atext = lambda c: c.isascii() and (c.isalnum() or c in ADDRESS_ATEXT)
+    if not local or len(local) > 64 or not all(part and all(atext(c) for c in part) for part in local.split(".")):
+        return "the part before @ is plain letters, digits and a few signs only (no name, quotes, spaces or brackets)"
+    if not domain or len(domain) > 253 or not all(
+            label and len(label) <= 63 and not label.startswith("-") and not label.endswith("-")
+            and all(c.isascii() and (c.isalnum() or c == "-") for c in label) for label in domain.split(".")):
+        return "the domain is letters, digits and hyphens in dot-separated names"
+    return None
+
+
+def mail_request(given):
+    """The mail as the service wants it, or `(None, why)`. A string recipient is one recipient."""
+    if not isinstance(given, dict):
+        return None, "the mail is a JSON object with account, to, subject and body (and optionally cc, bcc, in_reply_to)"
+    mail = {}
+    for key in ("to", "cc", "bcc"):
+        value = given.get(key) or []
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None, "`%s` must be an address or a list of addresses" % key
+        mail[key] = value
+    for key in ("account", "subject", "body"):
+        value = given.get(key)
+        if not isinstance(value, str) or (key != "body" and not value):
+            return None, "`%s` is needed, as text" % key
+        mail[key] = value
+    if not mail["to"]:
+        return None, "a mail needs at least one recipient in `to`"
+    if given.get("in_reply_to") is not None:
+        if not isinstance(given["in_reply_to"], str):
+            return None, "`in_reply_to` is a Message-ID as text"
+        mail["in_reply_to"] = given["in_reply_to"]
+    unknown = sorted(set(given) - set(MAIL_KEYS))
+    if unknown:
+        return None, "a mail has no field called %s" % ", ".join("`%s`" % k for k in unknown)
+    for key in ("account", "subject", "in_reply_to"):
+        if has_header_control(str(mail.get(key, ""))):
+            return None, "`%s` has a line break or another control character in it" % key
+    for key in ("to", "cc", "bcc"):
+        for address in mail[key]:
+            why = "a control character in an address" if has_header_control(address) else bare_address(address)
+            if why:
+                return None, "`%s` has an entry that is not a bare address (name@domain): %s" % (key, why)
+    return mail, None
+
+
+def mail_card(mail):
+    """The arguments the card shows and the grant is bound to: `send_mail_card_args`, byte for byte."""
+    quoted = lambda text: json.dumps(text, ensure_ascii=False)
+    card = {"account": mail["account"], "to": quoted(", ".join(mail["to"])),
+            "subject": quoted(mail["subject"]), "body": quoted(mail["body"])}
+    for key in ("cc", "bcc"):
+        if mail[key]:
+            card[key] = quoted(", ".join(mail[key]))
+    if mail.get("in_reply_to"):
+        card["in_reply_to"] = quoted(mail["in_reply_to"])
+    return card
+
+
+def mail_answer(reply):
+    """The object inside a shell answer, however many `result` wrappers it came in."""
+    for _ in range(3):
+        if isinstance(reply, dict) and "result" in reply and "request_id" not in reply and "status" not in reply:
+            reply = reply["result"]
+    return reply if isinstance(reply, dict) else {}
+
+
+def ask_about_mail(mail, token):
+    """Put the mail's card in front of the person and wait. Returns the request id they allowed, or
+    None when the desktop's mode asks nobody (full bypass: the service then reads the mode and writes
+    the send down itself). Ends the command, saying nothing was sent, on every other answer."""
+    asking = {"app": "shell", "action": "send_mail", "grade": "sensitive", "purpose": SEND_MAIL_PURPOSE,
+              "args_json": mail_card(mail), "requester": "yos send-mail"}
+    params = {"action": "request_approval", "args": asking}
+    if token:
+        params["agent_token"] = token
+    try:
+        answer = mail_answer(request("shell", "app.act", params, timeout=20))
+    except Unreachable as e:
+        die("the person could not be asked about this mail, so nothing was sent: %s" % plain(e))
+    if answer.get("status") == "not_needed":
+        return None
+    request_id = answer.get("request_id")
+    if not request_id:
+        die("the desktop was asked to put a card up and did not say which request it was, so there is "
+            "nothing to wait on. Nothing was sent.")
+    print("asking — a card is on the screen (%d s)" % APPROVAL_WAIT, file=sys.stderr)
+    deadline = time.monotonic() + APPROVAL_WAIT
+    status = "pending"
+    while time.monotonic() < deadline:
+        time.sleep(max(0.0, min(APPROVAL_POLL, deadline - time.monotonic())))
+        try:
+            poll = mail_answer(request("shell", "app.act", {"action": "approval_status",
+                                                            "args": {"request_id": request_id}}, timeout=10))
+        except Unreachable:
+            continue
+        status = poll.get("status", "pending")
+        if status != "pending":
+            break
+    if status == "granted":
+        return request_id
+    if status == "denied":
+        die("the person at the machine said no to this mail. Nothing was sent. That is an answer, not an "
+            "error: do not ask again unless they bring it up.")
+    if status == "consumed":
+        die("the Allow for this mail had already been spent, so nothing was sent.")
+    die("nobody answered the card for this mail within %d s, so nothing was sent." % APPROVAL_WAIT)
+
+
+def cmd_send_mail(argv):
+    """`yos send-mail < mail.json`: send one mail, with the person's Allow, through the email service.
+
+    Stdin is one JSON object: account, to, subject, body, and optionally cc, bcc, in_reply_to. With
+    no `approval_id` this raises the card itself (the whole mail, quoted), waits for the person, and
+    sends after their Allow. A caller that already asked (the MCP bridge) puts the request id it was
+    given in `approval_id` and nothing is asked again. The id is never spent here: the email service
+    spends it, bound to the exact mail it delivers and for the agent this runs as (#1348), so this
+    command can pass an id along and can never say "yes" for the person. The mail is never an
+    argument: every process of the person's can read another's command line while it runs.
+
+    `--ask-only` raises the card and prints the id the person allowed (or `not_needed` when the
+    desktop's mode asks nobody) and sends nothing.
+
+    Exit 0 and `sent` on stdout once the service has accepted it; otherwise a sentence and
+    "Nothing was sent."
+    """
+    if argv not in ([], ["--ask-only"]):
+        die("usage: yos send-mail [--ask-only] < mail.json (the mail is read from stdin and is never an argument)")
+    try:
+        given = json.loads(sys.stdin.read())
+    except ValueError:
+        die("yos send-mail: stdin is not JSON")
+    if not isinstance(given, dict):
+        die("yos send-mail: stdin is not an object")
+    approval = given.pop("approval_id", None)
+    given.pop("agent_token", None)
+    mail, why = mail_request(given)
+    if why:
+        die("yos send-mail: %s. Nothing was asked and nothing was sent." % why)
+    # The agent this runs as, beside the params as `app.act` carries it, so the shell's ownership
+    # check holds: an id asked for by one agent is not spent by another. Never from the mail itself.
+    token = _token_from_environment().strip()
+    if argv == ["--ask-only"]:
+        # Ask and print the id the person allowed, send nothing: the first half of what a harness
+        # does, for a caller (or a machine test) that sends in a second step with `approval_id`.
+        print(ask_about_mail(mail, token or None) or "not_needed")
+        return
+    if not (isinstance(approval, str) and approval.strip()):
+        approval = ask_about_mail(mail, token or None)
+    params = dict(mail, approval_id=approval)
+    if token:
+        params["agent_token"] = token
+    ensure_the_service("email")
+    try:
+        request_service("email", "email.send_asked", params, timeout=100)
+    except Unreachable as e:
+        die(plain(e))
     print("sent")
 
 
