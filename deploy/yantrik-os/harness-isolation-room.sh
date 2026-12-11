@@ -15,8 +15,8 @@
 #     root's own state, which is also what stops an automatic retry;
 #   - the person's gateway is only said to be running when it has stayed up and its lock names a live
 #     process (hi_person_gateway_back); otherwise the sentence says what is true;
-#   - a failed move is not retried by an update or a reconcile (hi_auto_blocked). `yantrik-update
-#     harness install hermes` (the button, or by hand) is the retry; a success clears the note.
+#   - a failed move is tried again, once, by the next apply or reconcile (hi_retrying, #1641);
+#     only a rollback's note blocks that (hi_auto_blocked). A success clears the note.
 #
 # Needs from harness-isolation.sh, at call time: HI_*, hi_knob, info warn fail, hi_as_owner,
 # hi_as_mind, hi_home, hi_unit, hi_person_dir, hi_code_dirs, hi_person_tops, hi_person_extra,
@@ -169,11 +169,22 @@ hi_failure_text() { # <name>: "<time> <reason>" of the last failed move, if ther
   [ -f "$f" ] && [ ! -L "$f" ] && sed -n '1s/^failed //p' "$f"
 }
 
-# An update or a reconcile does not start a move that failed: it says so and leaves it to the person.
-hi_auto_blocked() { # <name>: succeeds (and says why) when the last move failed and nobody asked since
+# An update or a reconcile tries a move that failed once more (#1641): one try per run, never a loop.
+# The room check at the start of a move costs nothing when the cause (a full disk) is still there, and
+# the move says how it ended. The one note it does not act on is a rollback's (hi_note_rollback): that
+# is no failed move, it is a build whose installer is not this updater's, and the move waits for a
+# `harness install` or for the next apply of the new build, which clears it.
+hi_auto_blocked() { # <name>: succeeds (and says why) only when the note is a rollback's
   local t; t="$(hi_failure_text "$1")" || return 1
   [ -n "$t" ] || return 1
-  info "$1 stays the person's: the last move to the mind account failed ($t; a full disk, whoever filled it, is the usual reason). An update does not retry it; when there is room and you want it, run: sudo yantrik-update harness install $1"
+  case "$t" in *"was rolled back, so no move was tried"*) ;; *) return 1 ;; esac
+  info "$1 stays the person's: the update that moves it to the mind account was rolled back ($t). When you want it, run: sudo yantrik-update harness install $1"
+}
+# A failed move that is being tried again: says so, with the earlier reason (prints it, succeeds).
+hi_retrying() { # <name>
+  local t; t="$(hi_failure_text "$1")" || return 1
+  [ -n "$t" ] || return 1
+  info "$1: the last move to the mind account failed ($t); trying it again now, once. It says below how it ends"
 }
 
 # A rollback leaves the note a failed move does, for a harness that is still the person's, so the next

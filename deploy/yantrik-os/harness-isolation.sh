@@ -399,7 +399,12 @@ hi_migrate_all() {
     fi
     hi_person_has "$name" "$home" || continue
     hi_has_installer "$name" || { info "$name stays the person's for now: this build's installer is older than the mind account"; continue; }
-    hi_install "$name"
+    # A move that failed before is tried again, once, here; it says how it ended (#1641).
+    if hi_retrying "$name"; then
+      hi_install "$name" && info "$name: the move that failed earlier worked this time; it is under the mind account now"
+    else
+      hi_install "$name"
+    fi
   done
 }
 

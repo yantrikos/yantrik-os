@@ -208,21 +208,26 @@ GW=ok; ( hi_abort hermes active "$(command id -un)" "its installer stopped" ) >/
 is "the unfinished copy was removed before the person's gateway started (it needs the room)" "yes" "$([ ! -e "$M/.hermes/state.db" ] && echo yes || echo no)"
 is "an idle gateway is not started by an abort" "no" "$( reset; : > "$work/log/sysctl"; ( hi_abort hermes idle "$(command id -un)" "x" ) >/dev/null 2>&1; grep -q -e '--user.* start ' "$work/log/sysctl" && echo yes || echo no)"
 
-echo "== 4. a failed move is not started again by an update"
+echo "== 4. a failed move is tried again, once, by the next update (#1641)"
 reset; disk 99999999; GW=ok
 ( hi_abort hermes active "$(command id -un)" "its installer stopped" ) >/dev/null 2>&1
 has "a failed move leaves a note with the reason" "its installer stopped" "$(cat "$HI_STATE/hermes.failed")"
 has "... and the time" "failed 20" "$(cat "$HI_STATE/hermes.failed")"
 : > "$work/said"
-yes "the note is read back as the last failure" hi_auto_blocked hermes
-has "... and the sentence says it is not retried by an update, and how to retry" "An update does not retry it" "$(said)"
+no "a failed move is not a block: the next run tries it" hi_auto_blocked hermes
+: > "$work/said"
+yes "the note is read back as the last failure, and it says it is trying again" hi_retrying hermes
+has "... with the earlier reason" "its installer stopped" "$(said)"
+has "... and that it is once" "trying it again now, once" "$(said)"
 : > "$work/log/run"; : > "$work/said"
 reconcile_harness_isolation
-is "reconcile (an update) does not start the move" "0" "$(wc -c < "$work/log/run" | tr -d ' ')"
-has "... and says why" "stays the person's" "$(said)"
+has "reconcile (an update) starts the move again" "migrate-harnesses" "$(cat "$work/log/run")"
 : > "$work/log/run"
 ( command() { return 1; }; reconcile_harness_isolation; hi_migrate_all ) >/dev/null 2>&1
-no "... and its fallback (no systemd-run) does not run an installer either" test -s "$work/log/ready"
+echo "-- the retry happens once per run, and says how it ended"
+is "hi_migrate_all has no while/until loop around the move" "0" \
+  "$(sed -n '/^hi_migrate_all()/,/^}/p' "$here/harness-isolation.sh" | grep -c '^[[:space:]]*\(while\|until\)\b')"
+has "a retry that works says so" "worked this time" "$(sed -n '/^hi_migrate_all()/,/^}/p' "$here/harness-isolation.sh")"
 echo "-- explicit asks"
 disk 1000
 ( hi_install hermes ) >/dev/null 2>&1; is "\`harness install\` is not blocked by the note: it tries, and the room check answers" "1" "$?"
@@ -239,7 +244,7 @@ printf '# %s\n' "$HI_CAPABILITY" > "$PREFIX/share/harnesses/lib/install/hermes.s
 echo "-- a rollback leaves the note, so this build's installer beside this updater starts no move"
 reset; disk 99999999
 hi_note_rollback
-yes "a rollback leaves a note for a Hermes that is still the person's" hi_auto_blocked hermes
+yes "a rollback leaves a note for a Hermes that is still the person's, and that one blocks" hi_auto_blocked hermes
 : > "$work/log/run"; reconcile_harness_isolation
 is "... and a reconcile with this build's installer and a Hermes at ~/.hermes starts no move" "0" "$(wc -c < "$work/log/run" | tr -d ' ')"
 reset; hi_note_failure hermes "its installer stopped"; hi_note_rollback
