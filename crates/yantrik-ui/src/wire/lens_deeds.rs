@@ -64,12 +64,15 @@ pub struct Row {
 
 fn row_of(r: &Receipt, rec: &Record) -> Row {
     let facts = bridge::facts(r);
-    let (sentence, done) = bridge::made_words(&facts);
+    let (sentence, second) = bridge::made_words(&facts);
+    // With a name the app gave, the OS's words for what was done come before the app; with none, the
+    // OS's words are the first line and the second is the app already.
+    let second = if facts.label.is_some() { format!("{second} \u{b7} {}", bridge::app_word(&r.app)) } else { second };
     Row {
         id: r.id.clone(),
         time: clock(r.unix),
         sentence,
-        app: format!("{done} \u{b7} {}", bridge::app_word(&r.app)),
+        app: second,
         state: match rec.standing {
             Standing::Done => "done",
             Standing::Sent => "sent",
@@ -275,9 +278,13 @@ mod tests {
         assert!(got.is_empty(), "no verified agent: no row");
         let mut r = Receipt::for_test("a", "email", "compose", State::Done);
         r.agent = "pi:c-1".into();
-        let got = rows(&[r], &w);
+        let named = Receipt { object: Some(receipts::Object { kind: "draft".into(), id: "d-1".into(), label: "Nothing was sent \u{2014} press Open".into() }), ..r.clone() };
+        let got = rows(&[named], &w);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].app, "Drafted this mail \u{b7} Email");
+        assert_eq!(got[0].sentence, "Nothing was sent \u{2014} press Open", "the app's name for it");
+        assert_eq!(got[0].app, "Drafted this mail \u{b7} Mail", "the OS's words frame it");
+        let plain = rows(&[r], &w);
+        assert_eq!((plain[0].sentence.as_str(), plain[0].app.as_str()), ("Drafted a mail", "Mail"));
     }
 
     /// Open is pressed only by the person, like Take back: the button sets `pointer-only`.

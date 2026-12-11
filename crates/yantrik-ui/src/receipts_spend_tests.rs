@@ -137,17 +137,17 @@ mod verified_agent {
     fn an_unasked_receipt_names_the_verified_agent_and_two_agents_of_one_mind_stay_apart() {
         let (a1, a2) = (json!({ "title": "unasked-1" }), json!({ "title": "unasked-2" }));
         let (s1, s2) = (crate::unasked_audit::sha_of(&a1), crate::unasked_audit::sha_of(&a2));
-        receipts::unasked(&entry("an agent", "pi:c-1", &s1), &a1);
-        receipts::unasked(&entry("an agent", "pi:c-2", &s2), &a2);
+        receipts::unasked(&entry("an agent", "pi:u-1", &s1), &a1);
+        receipts::unasked(&entry("an agent", "pi:u-2", &s2), &a2);
         for (sha, object) in [(&s1, "note-unasked-1"), (&s2, "note-unasked-2")] {
             let said = Said { action: "new_note", claimed: "an agent", verified: "an agent", agent: "", args_sha: sha, grant: "" };
             assert!(receipts::made("notes", note(object, "Same title"), KEY, &said));
         }
         let all = receipts::since(0);
         let (r1, r2) = (id_of("note-unasked-1"), id_of("note-unasked-2"));
-        assert_eq!(ids_of(&all, &turn("pi:c-1")), [r1]);
-        assert_eq!(ids_of(&all, &turn("pi:c-2")), [r2]);
-        assert!(ids_of(&all, &turn("pi")).is_empty(), "the mind's name is not an agent");
+        assert_eq!(ids_of(&all, &turn("pi:u-1")), [r1]);
+        assert_eq!(ids_of(&all, &turn("pi:u-2")), [r2]);
+        assert!(!ids_of(&all, &turn("pi")).contains(&id_of("note-unasked-1")), "the mind's name is not an agent");
     }
 
     /// A receipt with no verified agent (the person's act is never written; a report whose call carried a token
@@ -161,8 +161,9 @@ mod verified_agent {
         assert!(receipts::made("notes", note("note-unasked-none", "Looks like pi:c-1"), KEY, &said));
         let all = receipts::since(0);
         assert_eq!(all.iter().find(|r| r.object.as_ref().is_some_and(|o| o.id == "note-unasked-none")).unwrap().agent, "");
-        for who in ["pi:c-1", "pi:c-2", "pi", "an agent"] {
-            assert!(ids_of(&all, &turn(who)).is_empty(), "{who}");
+        let rid = id_of("note-unasked-none");
+        for who in ["pi:c-1", "pi:c-2", "pi:u-1", "pi:u-2", "pi", "an agent"] {
+            assert!(!ids_of(&all, &turn(who)).contains(&rid), "{who}");
         }
     }
 }
