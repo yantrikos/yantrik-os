@@ -1,0 +1,469 @@
+// Photos: the library. A wall of the person's pictures, the back of the one chosen, and the
+// river of time under them.
+//
+// The idea (design: "Ask your pictures", 10 Dec 2026): you ask by what you remember, and the
+// pictures never leave the machine. So the wall is dense (no empty rows: every picture stands
+// in a justified row, and a day is a label on its first picture, not a section), the back of a
+// picture is always open beside it (where it came from, the words in it, what happened that
+// day), and every answer says why a picture matched.
+//
+// Who does what: Rust owns the library and the arithmetic. It reads the folders, keeps the index,
+// makes the thumbnails, and lays the rows out for the wall's width (`layout`): this file draws
+// the rows it is given and reports presses. Nothing here moves by itself, and nothing is read or
+// drawn for a row that is not in view (the list makes only the rows on the screen).
+import { Theme } from "@yantrik-design/theme.slint";
+import { AppHeader } from "@yantrik-kit/app_header.slint";
+import { AppLabel } from "@yantrik-kit/app_label.slint";
+import { Icon, Icons } from "@yantrik-kit/icon.slint";
+import { YButton } from "@yantrik-kit/y_button.slint";
+import { YEmptyState } from "@yantrik-kit/y_empty_state.slint";
+import { YInk } from "@yantrik-kit/y_ink.slint";
+import { YInput } from "@yantrik-kit/y_input.slint";
+// The stock list is the one element that makes only the rows in view. It cannot be wrapped: a
+// kit component that inherits it lays every row on top of the others (tried, 10 Dec), so the
+// design lint lets a screen import `ListView`, and nothing else, from the stock set.
+import { ListView } from "std-widgets.slint";
+
+// One picture on the wall.
+export struct PhotoTile {
+    id: string,
+    thumb: image,
+    // Its width at the row's height: the row is justified, so the widths and gaps fill the wall.
+    width: length,
+    // "Thu 10 Dec" on the first picture of a day; empty on the rest.
+    day: string,
+    // While an answer is shown: why this one matched ("the word pump", "the day of Dentist").
+    why: string,
+}
+
+export struct PhotoRow {
+    height: length,
+    tiles: [PhotoTile],
+}
+
+// One month on the river.
+export struct RiverBar {
+    // What `jump` hands back: "2026-12".
+    key: string,
+    // "Dec", and the year on a January ("2026").
+    label: string,
+    // The month's share of the busiest month, 0 to 1.
+    share: float,
+    // An answer is shown and this month holds some of it.
+    lit: bool,
+}
+
+export struct PhotoFact {
+    label: string,
+    value: string,
+}
+
+// The back of a picture: what the machine knows about it.
+export struct PhotoBack {
+    id: string,
+    name: string,
+    picture: image,
+    // "Thursday 10 December 2026, 14:02".
+    when: string,
+    // "A screenshot of Notes", "From Downloads", "Made in Studio", "From the camera": one plain line.
+    source: string,
+    // What the calendar held that day ("Dentist, 15:00"); empty when nothing did.
+    event: string,
+    // The words read in the picture, in reading order; empty when there are none or it is not read yet.
+    words: string,
+    // Read at all yet: "no words" is only said of a picture that has been read.
+    read: bool,
+    facts: [PhotoFact],
+}
+
+export global PhotoLibrary {
+    // ── What Rust sets ──
+    // False until the folders have been listed once.
+    in property <bool> ready: false;
+    in property <int> count: 0;
+    // "2,341 pictures": the header's second line, short.
+    in property <string> status: "";
+    // What the library is still doing, said at the foot: "Reading the words in 14 more pictures".
+    // Empty when it is at rest.
+    in property <string> working: "";
+    in property <[PhotoRow]> rows: [];
+    in property <[RiverBar]> river: [];
+    // The month the top of the wall is in.
+    in property <string> river-here: "";
+    in property <string> selected: "";
+    in property <bool> has-back: false;
+    in property <PhotoBack> back;
+    // While an answer is shown: "14 pictures have the word “pump” in them". Empty: the whole wall.
+    in property <string> answer: "";
+    // Y's one line and where it comes from; the button's words, empty for none.
+    in property <string> y-line: "";
+    in property <string> y-source: "";
+    in property <string> y-action: "";
+    // The promise at the foot, true by construction: nothing here sends a picture anywhere.
+    in property <string> foot: "Understood on this machine. No picture has left it.";
+
+    // ── What the person does ──
+    // 0 dense, 1 wall, 2 large.
+    in-out property <int> density: 1;
+    // The wall's width changed, or the density: lay the rows out again.
+    callback layout(length, int);
+    callback select(string);
+    // Open in the viewer.
+    callback open(string);
+    callback ask(string);
+    callback clear-ask();
+    // A month on the river was pressed: Rust answers by setting `scroll-to`.
+    callback jump(string);
+    // How far down the wall is scrolled (0 at the top). The wall follows `scroll-to` when Rust
+    // sets it, and says where it is through `scrolled`, so the river can mark the month in view.
+    in property <length> scroll-to: 0px;
+    callback scrolled(length);
+    callback y-accept();
+    callback show-in-folder(string);
+}
+
+component Tile inherits Rectangle {
+    in property <PhotoTile> tile;
+    in property <bool> selected;
+    callback chosen();
+    callback opened();
+
+    clip: true;
+    border-radius: Theme.r-sm;
+    background: Theme.bg-card;
+    accessible-role: list-item;
+    accessible-label: (root.tile.day != "" ? root.tile.day + ". " : "") + "Picture" + (root.tile.why != "" ? ", " + root.tile.why : "");
+    accessible-action-default => { root.chosen(); }
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.tile.thumb;
+        image-fit: cover;
+    }
+    // The day, on its first picture: a label, not a heading that costs the wall a row.
+    if root.tile.day != "" : Rectangle {
+        x: 6px;
+        y: parent.height - self.height - 6px;
+        width: day.preferred-width + 12px;
+        height: day.height + 4px;
+        border-radius: Theme.r-sm;
+        background: Theme.label-plate;
+        day := AppLabel { x: 6px; y: 2px; text: root.tile.day; on-wallpaper: true; align: left; }
+    }
+    // Why it matched, while an answer is shown.
+    if root.tile.why != "" : Rectangle {
+        x: 6px;
+        y: 6px;
+        width: min(parent.width - 12px, why.preferred-width + 12px);
+        height: why.height + 4px;
+        border-radius: Theme.r-sm;
+        background: Theme.label-plate-selected;
+        why := AppLabel { x: 6px; y: 2px; width: parent.width - 12px; text: root.tile.why; on-wallpaper: true; align: left; }
+    }
+    if root.selected || touch.has-hover : Rectangle {
+        border-radius: Theme.r-sm;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected ? Theme.accent : Theme.border-floating;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+        double-clicked => { root.opened(); }
+    }
+}
+
+// A heading inside the back panel.
+component BackLabel inherits Text {
+    color: Theme.text-dim;
+    font-family: Theme.font-mono;
+    font-size: Theme.fs-keycap;
+    font-weight: 600;
+    letter-spacing: 1.5px;
+}
+
+export component PhotoWall inherits Rectangle {
+    in property <bool> window-bar: false;
+    in property <bool> show-window-controls: false;
+    in property <bool> maximized: true;
+    callback minimize();
+    callback toggle-maximize();
+    callback close-window();
+
+    property <length> back-width: 320px;
+    property <length> gap: 4px;
+    property <length> wall-width: max(0px, self.width - self.back-width - 2 * Theme.sp-3 - Theme.sp-3);
+
+    background: Theme.bg-deep;
+    changed wall-width => { PhotoLibrary.layout(self.wall-width, PhotoLibrary.density); }
+    property <length> scroll-to: PhotoLibrary.scroll-to;
+    changed scroll-to => { wall.viewport-y = -self.scroll-to; }
+    init => { PhotoLibrary.layout(self.wall-width, PhotoLibrary.density); }
+
+    VerticalLayout {
+        AppHeader {
+            z: 1;
+            window-bar: root.window-bar;
+            show-window-controls: root.show-window-controls;
+            maximized: root.maximized;
+            minimize => { root.minimize(); }
+            toggle-maximize => { root.toggle-maximize(); }
+            close-window => { root.close-window(); }
+            app-id: "image";
+            icon: Icons.image;
+            title: "Photos";
+            subtitle: PhotoLibrary.status;
+            segments: ["Dense", "Wall", "Large"];
+            segments-label: "Size of the pictures";
+            segment: PhotoLibrary.density;
+            segment-chosen(i) => {
+                PhotoLibrary.density = i;
+                PhotoLibrary.layout(root.wall-width, i);
+            }
+        }
+
+        // The ask field and what answers it, on one line. With nothing asked, the line is Y's:
+        // one thing it could do with what is here. Asked, it says what was found and why.
+        Rectangle {
+            height: 60px;
+            HorizontalLayout {
+                padding-left: Theme.sp-3;
+                padding-right: Theme.sp-4;
+                spacing: Theme.sp-4;
+                VerticalLayout {
+                    alignment: center;
+                    min-width: 260px;
+                    preferred-width: 520px;
+                    max-width: 560px;
+                    horizontal-stretch: 0;
+                    YInput {
+                        leading-icon-path: Icons.search;
+                        placeholder: "Ask your pictures: a word in one, a day, where it came from";
+                        edited(text) => {
+                            if (text == "") { PhotoLibrary.clear-ask(); } else { PhotoLibrary.ask(text); }
+                        }
+                        cleared => { PhotoLibrary.clear-ask(); }
+                    }
+                }
+                if PhotoLibrary.answer != "" : Text {
+                    horizontal-stretch: 1;
+                    text: PhotoLibrary.answer;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-body;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+                if PhotoLibrary.answer == "" && PhotoLibrary.y-line != "" : HorizontalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    spacing: Theme.sp-3;
+                    VerticalLayout {
+                        alignment: center;
+                        YInk {
+                            words: PhotoLibrary.y-line;
+                            source: PhotoLibrary.y-source;
+                            window-width: root.width;
+                            window-height: root.height;
+                        }
+                    }
+                    if PhotoLibrary.y-action != "" : VerticalLayout {
+                        alignment: center;
+                        YButton {
+                            label: PhotoLibrary.y-action;
+                            variant: 1;
+                            size: 0;
+                            // Y's offer is taken by the person's own press, like every consent.
+                            pointer-only: true;
+                            clicked => { PhotoLibrary.y-accept(); }
+                        }
+                    }
+                }
+                if PhotoLibrary.answer == "" && PhotoLibrary.y-line == "" : Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-left: Theme.sp-3;
+            padding-right: Theme.sp-3;
+            spacing: Theme.sp-3;
+
+            // ── The wall ──
+            Rectangle {
+                horizontal-stretch: 1;
+                if !PhotoLibrary.ready : Text {
+                    text: "Looking through your pictures…";
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-body;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if PhotoLibrary.ready && PhotoLibrary.rows.length == 0 : YEmptyState {
+                    icon-path: Icons.image;
+                    title: PhotoLibrary.answer != "" ? "No picture matches that" : "No pictures yet";
+                    description: PhotoLibrary.answer != "" ? "Try a word you remember being in it, or the day." : "Pictures in your Pictures folder, your screenshots and your downloads show here.";
+                }
+                wall := ListView {
+                    visible: PhotoLibrary.rows.length > 0;
+                    changed viewport-y => { PhotoLibrary.scrolled(-self.viewport-y); }
+                    for row in PhotoLibrary.rows : Rectangle {
+                        height: row.height + root.gap;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: root.gap;
+                            height: row.height;
+                            for tile in row.tiles : Tile {
+                                width: tile.width;
+                                height: row.height;
+                                tile: tile;
+                                selected: PhotoLibrary.selected == tile.id;
+                                chosen => { PhotoLibrary.select(tile.id); }
+                                opened => { PhotoLibrary.open(tile.id); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── The back of the picture ──
+            Rectangle {
+                width: root.back-width;
+                border-radius: Theme.r-lg;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-default;
+                clip: true;
+
+                if !PhotoLibrary.has-back : Text {
+                    x: Theme.sp-4;
+                    width: parent.width - 2 * Theme.sp-4;
+                    text: "Choose a picture to see its back: where it came from, the words in it, and what that day held.";
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-body;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                if PhotoLibrary.has-back : VerticalLayout {
+                    alignment: start;
+                    padding: Theme.sp-4;
+                    spacing: Theme.sp-3;
+
+                    Rectangle {
+                        height: 188px;
+                        border-radius: Theme.r-md;
+                        background: Theme.bg-deep;
+                        clip: true;
+                        Image { width: 100%; height: 100%; source: PhotoLibrary.back.picture; image-fit: contain; }
+                    }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: PhotoLibrary.back.name; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; overflow: elide; }
+                        Text { text: PhotoLibrary.back.when; color: Theme.text-secondary; font-size: Theme.fs-caption; overflow: elide; }
+                    }
+
+                    VerticalLayout {
+                        spacing: Theme.sp-1;
+                        BackLabel { text: "CAME FROM"; }
+                        Text { text: PhotoLibrary.back.source; color: Theme.text-primary; font-size: Theme.fs-body; wrap: word-wrap; }
+                    }
+                    if PhotoLibrary.back.event != "" : VerticalLayout {
+                        spacing: Theme.sp-1;
+                        BackLabel { text: "THAT DAY"; }
+                        Text { text: PhotoLibrary.back.event; color: Theme.text-primary; font-size: Theme.fs-body; wrap: word-wrap; }
+                    }
+                    VerticalLayout {
+                        spacing: Theme.sp-1;
+                        BackLabel { text: "WORDS IN IT"; }
+                        // Selectable: the words are the person's to copy.
+                        if PhotoLibrary.back.words != "" : TextInput {
+                            text: PhotoLibrary.back.words;
+                            read-only: true;
+                            wrap: word-wrap;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-caption;
+                            font-family: Theme.font-mono;
+                            height: min(self.preferred-height, 120px);
+                        }
+                        if PhotoLibrary.back.words == "" : Text {
+                            text: PhotoLibrary.back.read ? "None." : "Not read yet.";
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-caption;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        for f in PhotoLibrary.back.facts : HorizontalLayout {
+                            Text { text: f.label; color: Theme.text-dim; font-size: Theme.fs-caption; }
+                            Text { text: f.value; color: Theme.text-secondary; font-size: Theme.fs-caption; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Theme.sp-2;
+                        YButton { label: "Open"; size: 0; clicked => { PhotoLibrary.open(PhotoLibrary.back.id); } }
+                        // "Show in folder" was here. On the test machine (11 Dec 2026) it opened the
+                        // folder as a raw listing in the web browser: the app hands the folder to
+                        // `xdg-open`, and nothing on this OS is registered to open a folder, so the
+                        // browser takes it. A button that does that is worse than no button. It comes
+                        // back when an app can ask the shell to show a folder in Files (#1642); the
+                        // callback and the command stay, so that is a one-line change here.
+                    }
+                }
+            }
+        }
+
+        // ── The river: every month there are pictures from, as tall as it was busy ──
+        Rectangle {
+            height: 64px;
+            HorizontalLayout {
+                padding-left: Theme.sp-4;
+                padding-right: Theme.sp-4;
+                padding-top: Theme.sp-2;
+                spacing: 2px;
+                for bar in PhotoLibrary.river : Rectangle {
+                    horizontal-stretch: 1;
+                    max-width: 28px;
+                    accessible-role: button;
+                    accessible-label: bar.label + " " + bar.key;
+                    accessible-action-default => { PhotoLibrary.jump(bar.key); }
+                    Rectangle {
+                        x: 0;
+                        y: 34px - self.height;
+                        width: parent.width;
+                        height: max(2px, 30px * bar.share);
+                        border-radius: 1px;
+                        background: bar.key == PhotoLibrary.river-here ? Theme.accent
+                            : bar.lit ? Theme.accent-light
+                            : river-touch.has-hover ? Theme.text-secondary : Theme.text-dim.with-alpha(0.45);
+                    }
+                    Text {
+                        y: 38px;
+                        width: parent.width;
+                        text: bar.label;
+                        color: bar.key == PhotoLibrary.river-here ? Theme.text-primary : Theme.text-dim;
+                        font-size: Theme.fs-keycap;
+                        horizontal-alignment: center;
+                        overflow: clip;
+                    }
+                    river-touch := TouchArea { mouse-cursor: pointer; clicked => { PhotoLibrary.jump(bar.key); } }
+                }
+            }
+            Text {
+                x: parent.width - self.width - Theme.sp-4;
+                y: 20px;
+                visible: PhotoLibrary.working != "";
+                text: PhotoLibrary.working;
+                color: Theme.text-secondary;
+                font-size: Theme.fs-keycap;
+            }
+            Text {
+                x: parent.width - self.width - Theme.sp-4;
+                y: 2px;
+                text: PhotoLibrary.foot;
+                color: Theme.text-dim;
+                font-size: Theme.fs-keycap;
+            }
+        }
+    }
+}
