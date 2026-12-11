@@ -1243,6 +1243,7 @@ setup:
         assert_eq!(row(&before, "hermes").configure, "", "there is no Hermes yet to set up");
 
         fixture.program("hermes");
+        crate::programs::forget(); // an install through the shell does this (`invalidate`)
         let after = rows(&fixture.machine(), &[builtin()]);
         assert_eq!(row(&after, "hermes").configure, "Choose model");
         // Still offered once it has attached: changing the model is as ordinary as choosing one.
