@@ -278,7 +278,8 @@ mod tests {
         assert!(got.is_empty(), "no verified agent: no row");
         let mut r = Receipt::for_test("a", "email", "compose", State::Done);
         r.agent = "pi:c-1".into();
-        let named = Receipt { object: Some(receipts::Object { kind: "draft".into(), id: "d-1".into(), label: "Nothing was sent \u{2014} press Open".into() }), ..r.clone() };
+        let mut named = r.clone();
+        named.object = Some(receipts::Object { kind: "draft".into(), id: "d-1".into(), label: "Nothing was sent \u{2014} press Open".into() });
         let got = rows(&[named], &w);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].sentence, "Nothing was sent \u{2014} press Open", "the app's name for it");
