@@ -12090,6 +12090,7 @@ dependencies = [
  "serde_json",
  "slint",
  "tracing",
+ "unicode-width 0.2.2",
  "vt100",
  "yantrik-app",
  "yantrik-app-build",

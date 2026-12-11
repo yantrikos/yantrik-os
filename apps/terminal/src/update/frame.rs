@@ -82,6 +82,7 @@ pub fn catch_up(m: &mut Model, fx: &mut Fx) {
         arm(m, fx);
     }
     crate::learn::learn(m);
+    crate::ghost::refresh(m, fx);
 }
 
 fn arm(m: &mut Model, fx: &mut Fx) {

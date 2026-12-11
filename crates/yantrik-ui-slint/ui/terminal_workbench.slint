@@ -29,6 +29,8 @@ export component TerminalWorkbench inherits Rectangle {
     in property <bool> has-selection: false;
     in property <string> directory: "~";
     in property <bool> alive: false;
+    // "Suggestions" in the More menu: the grey suggestion is drawn, and its keys work.
+    in property <bool> suggestions-on: true;
     in property <string> status: "Starting shell…";
     in property <string> notice;
     in property <int> scrollback;
@@ -128,6 +130,7 @@ export component TerminalWorkbench inherits Rectangle {
                     { id: "broadcast", label: "Type in all panes", icon: Icons.terminal, active: root.broadcast-on, disabled: root.layout-count < 2 && !root.broadcast-on },
                     { separator: true },
                     { id: "assistant", label: "Assistant", icon: Icons.spark, active: root.show-assistant },
+                    { id: "suggestions", label: "Suggestions", icon: Icons.spark, active: root.suggestions-on },
                     { id: "restart", label: "Restart exited shell", icon: Icons.refresh, disabled: root.alive }
                 ];
                 action(id) => {

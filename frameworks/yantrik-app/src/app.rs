@@ -117,6 +117,10 @@ pub enum Event<S> {
     /// as the housekeeping thread heard it. An app with an AI control shows `reach.hint()` in its
     /// place, or offers it again. `None` does nothing.
     ReachChanged(yantrik_mind::Reach),
+    /// The person turned Private mode on or off, as the housekeeping thread saw it (it looks every
+    /// two to ten seconds, off the UI thread). An app that holds anything Private mode takes back
+    /// lets go of it now, with no file read on its own paths. `None` does nothing.
+    PrivacyChanged(bool),
     /// A watched document's file changed from what was last seen: another program wrote it,
     /// or it was moved or deleted (`fx.watch`). Our own saves are seen too; the document's
     /// [`observe`](crate::documents::Document::observe) tells them apart. `None` does nothing.

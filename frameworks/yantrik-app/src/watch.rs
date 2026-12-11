@@ -50,6 +50,8 @@ pub enum Seen {
     Theme(ThemeSettings),
     /// Whether the Mind can answer is not what it was (the first tick says what it is).
     Reach(yantrik_mind::Reach),
+    /// Whether the person is in Private mode is not what it was.
+    Private(bool),
     /// A watched document's file is not what was last seen (`fx.watch`), under `arming`.
     File { key: String, seen: Observed, arming: u64 },
 }
@@ -86,6 +88,7 @@ impl Watch {
                 let mut shell_seen = Fingerprint::of(&shell_settings);
                 let mut theme_seen = theme_now;
                 let mut reach_seen: Option<yantrik_mind::Reach> = None;
+                let mut private_seen = yantrik_ipc_transport::privacy::is_private();
                 let mut quiet = 0u32;
                 while !stopping.load(Ordering::Acquire) {
                     std::thread::sleep(next_interval(quiet));
@@ -100,6 +103,12 @@ impl Watch {
                         reach_seen = Some(reach_now);
                         saw = true;
                         notice.seen(Seen::Reach(reach_now));
+                    }
+                    let private_now = yantrik_ipc_transport::privacy::is_private();
+                    if private_now != private_seen {
+                        private_seen = private_now;
+                        saw = true;
+                        notice.seen(Seen::Private(private_now));
                     }
                     let now = Fingerprint::of_settings(&settings_file, &app);
                     if now != settings_seen {
