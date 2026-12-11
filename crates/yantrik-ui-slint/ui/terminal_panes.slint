@@ -7,11 +7,16 @@ import { YPaneDivider } from "y_pane_divider.slint";
 
 export struct TerminalRun { text: string, row: int, col: int, columns: int, fg: color, bg: color, bold: bool, underline: bool }
 
+// One row of what is selected: the cells it covers, from the column given (#1652).
+export struct SelectionRow { row: int, col: int, columns: int }
+
 // One shell, with where it sits (shares of the window), its margin and how its edge reads.
 export struct PaneView {
     x: float, y: float, w: float, h: float,
     pad: length,
     runs: [TerminalRun],
+    // The selected text that is in view, one rectangle a row.
+    highlights: [SelectionRow],
     cursor-row: int, cursor-col: int, cursor-visible: bool, alive: bool,
     focused: bool,
     // 0 none, 1 focus, 2 Ember (typing into all), 3 a Mind's own pane
@@ -35,6 +40,13 @@ export component TerminalPaneGrid inherits Rectangle {
     // Whether the keyboard is in the terminal, so the focused pane's cursor is the solid one.
     in property <bool> keys-focused: false;
     callback pane-clicked(int);
+    // The pane, then the row and column of the cell under the pointer. A drag past the pane's top
+    // or bottom reports a row under 0 or over the last one: the app scrolls the history.
+    callback pane-pressed(int, int, int);
+    callback pane-dragged(int, int, int);
+    callback pane-released(int);
+    // A right press: the pane and where, in this grid's own pixels.
+    callback pane-menu(int, length, length);
     callback pane-scrolled(int, int);
     callback divider-dropped(int, float);
     clip: true;
@@ -48,10 +60,33 @@ export component TerminalPaneGrid inherits Rectangle {
         clip: true;
         visible: pane.w > 0.001 && pane.h > 0.001;
         if pane.w > 0.001 && pane.h > 0.001 : Rectangle {
-            TouchArea {
+            touch := TouchArea {
                 mouse-cursor: MouseCursor.text;
                 clicked => { root.pane-clicked(index); }
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        root.pane-pressed(index, Math.floor((self.mouse-y - pane.pad) / root.cell-height), Math.floor((self.mouse-x - pane.pad) / root.cell-width));
+                    } else if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) {
+                        root.pane-released(index);
+                    } else if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                        root.pane-menu(index, root.width * pane.x + self.mouse-x, root.height * pane.y + self.mouse-y);
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        root.pane-dragged(index, Math.floor((self.mouse-y - pane.pad) / root.cell-height), Math.floor((self.mouse-x - pane.pad) / root.cell-width));
+                    }
+                }
                 scroll-event(e) => { root.pane-scrolled(index, Math.round(e.delta-y / 12px)); return accept; }
+            }
+            // While the button is held past the top or the bottom the history keeps scrolling,
+            // though the pointer is still. It runs only then: at rest there is no timer.
+            Timer {
+                interval: 60ms;
+                running: touch.pressed && (touch.mouse-y < 0px || touch.mouse-y > touch.height);
+                triggered => {
+                    root.pane-dragged(index, Math.floor((touch.mouse-y - pane.pad) / root.cell-height), Math.floor((touch.mouse-x - pane.pad) / root.cell-width));
+                }
             }
             for run in pane.runs : Rectangle {
                 x: pane.pad + run.col * root.cell-width;
@@ -73,6 +108,13 @@ export component TerminalPaneGrid inherits Rectangle {
                     font-weight: run.bold ? 700 : 400;
                 }
                 if run.underline : Rectangle { y: parent.height - 3px; width: parent.width; height: 1px; background: run.fg; }
+            }
+            for h in pane.highlights : Rectangle {
+                x: pane.pad + h.col * root.cell-width;
+                y: pane.pad + h.row * root.cell-height;
+                width: h.columns * root.cell-width;
+                height: root.cell-height;
+                background: Theme.accent-glow-strong;
             }
             if pane.match-row >= 0 : Rectangle {
                 x: pane.pad;
