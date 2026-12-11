@@ -1,0 +1,137 @@
+{
+ "command": "systemctl",
+ "subcommands": [
+  {
+   "name": "status",
+   "about": "Show runtime status of one or more units"
+  },
+  {
+   "name": "start",
+   "about": "Start (activate) one or more units"
+  },
+  {
+   "name": "stop",
+   "about": "Stop (deactivate) one or more units"
+  },
+  {
+   "name": "restart",
+   "about": "Start or restart one or more units"
+  },
+  {
+   "name": "reload",
+   "about": "Reload one or more units"
+  },
+  {
+   "name": "enable",
+   "about": "Enable one or more unit files",
+   "flags": [
+    {
+     "name": "--now",
+     "about": "Start the unit as well"
+    }
+   ]
+  },
+  {
+   "name": "disable",
+   "about": "Disable one or more unit files",
+   "flags": [
+    {
+     "name": "--now",
+     "about": "Stop the unit as well"
+    }
+   ]
+  },
+  {
+   "name": "is-active",
+   "about": "Check whether units are active"
+  },
+  {
+   "name": "is-enabled",
+   "about": "Check whether unit files are enabled"
+  },
+  {
+   "name": "is-failed",
+   "about": "Check whether units are failed"
+  },
+  {
+   "name": "list-units",
+   "about": "List units currently in memory",
+   "flags": [
+    {
+     "name": "--failed",
+     "about": "Only the failed ones"
+    },
+    {
+     "name": "--type",
+     "about": "Only this type of unit"
+    }
+   ]
+  },
+  {
+   "name": "list-unit-files",
+   "about": "List installed unit files"
+  },
+  {
+   "name": "list-timers",
+   "about": "List timer units currently in memory"
+  },
+  {
+   "name": "daemon-reload",
+   "about": "Reload the systemd manager configuration"
+  },
+  {
+   "name": "cat",
+   "about": "Show the files and drop-ins of units"
+  },
+  {
+   "name": "edit",
+   "about": "Edit the files or a drop-in of units"
+  },
+  {
+   "name": "mask",
+   "about": "Mask one or more units so that they cannot be started"
+  },
+  {
+   "name": "unmask",
+   "about": "Unmask one or more units"
+  },
+  {
+   "name": "show",
+   "about": "Show properties of units or the manager"
+  },
+  {
+   "name": "reboot",
+   "about": "Shut down and reboot the system"
+  },
+  {
+   "name": "poweroff",
+   "about": "Shut down and power off the system"
+  },
+  {
+   "name": "suspend",
+   "about": "Suspend the system"
+  }
+ ],
+ "flags": [
+  {
+   "name": "--user",
+   "about": "Talk to the person's own manager, not the system's"
+  },
+  {
+   "name": "--now",
+   "about": "Start or stop as well as enable or disable"
+  },
+  {
+   "name": "--failed",
+   "about": "Only the failed units"
+  },
+  {
+   "name": "--no-pager",
+   "about": "Do not pipe output into a pager"
+  },
+  {
+   "name": "--help",
+   "about": "Show the help"
+  }
+ ]
+}

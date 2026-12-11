@@ -37,6 +37,9 @@
 #   yantrik-broadcom-wifi status
 #   yantrik-broadcom-wifi selftest
 set -u
+# A root helper takes its file modes from itself, not from the caller: sudo keeps the stricter of the
+# two umasks, and under 077 the files it writes would be root-only (#1641).
+umask 022
 
 SYSFS="${YANTRIK_SYSFS:-/sys}"
 STATE_DIR="${YANTRIK_WIFI_STATE_DIR:-/var/lib/yantrik}"
