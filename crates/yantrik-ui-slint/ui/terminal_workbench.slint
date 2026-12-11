@@ -144,6 +144,8 @@ export component TerminalWorkbench inherits Rectangle {
                 height: 42px; background: Theme.bg-surface;
                 // The layout picker: one glyph for each pane count, opened in the tab in front.
                 picker := YLayoutPicker {
+                    // Its own width: a picker given none fills the row and leaves the session tabs no room.
+                    width: self.preferred-width;
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     selected: root.layout-count;
                     chosen(count) => { root.action("layout-" + count); terminal-keys.focus(); }
