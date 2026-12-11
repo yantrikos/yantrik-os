@@ -12,6 +12,8 @@ export struct PageBlock {
     done: bool,     // task
     marker: string, // numbered: "1."
     line: int,      // the source line, for ticking and for "write here"
+    linked: bool,   // the words hold a link to a note: `styled` is drawn, not `text`
+    styled: styled-text,
 }
 export struct PageLink { id: string, title: string, why: string }
 
@@ -41,7 +43,18 @@ export component NotePage inherits Rectangle {
     callback tick(int);                 // the source line of a task
     callback write-at(int);             // start writing at a block's line
     callback open-note(string);
+    callback open-linked(string);
+    callback moved(length);             // where the keys put the page (pixels from its top)
+    // Counts the notes opened from the list: each one gives the page the keyboard, whoever had it.
+    in property <int> grab;
+    changed grab => { keys.focus(); }       // a link in a block's words (its address, from Rust)
     callback edit-meta();
+    // Where the keys put the page: (key, offset, window height, page height) -> new offset. The
+    // arithmetic is Rust's (apps/notes/src/view/scroll.rs); keys: 0 page down, 1 page up,
+    // 2 line down, 3 line up, 4 home, 5 end.
+    callback scrolled(int, length, length, length) -> length;
+    // The page takes the keyboard (shown, and pressed on), so its keys move it.
+    public function take-keys() { keys.focus(); }
 
     background: Theme.bg-deep;
     // The same column as the editor in Write (app.slint: x max(28px, (w - 720px) / 2), width
@@ -49,8 +62,25 @@ export component NotePage inherits Rectangle {
     // Write. On the old Preview the text jumped about 20 px between the two (measured on the Mac
     // mini, 11 Dec 2026).
     property <length> column: min(720px, self.width - 56px);
+    function go(key: int) {
+        scroller.viewport-y = -root.scrolled(key, -scroller.viewport-y, scroller.height, scroller.viewport-height);
+        root.moved(-scroller.viewport-y);
+    }
 
-    Flickable {
+    keys := FocusScope {
+      key-pressed(event) => {
+        if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+        if (event.text == Key.PageDown || (event.text == " " && !event.modifiers.shift)) { root.go(0); return accept; }
+        if (event.text == Key.PageUp || (event.text == " " && event.modifiers.shift)) { root.go(1); return accept; }
+        if (event.text == Key.DownArrow) { root.go(2); return accept; }
+        if (event.text == Key.UpArrow) { root.go(3); return accept; }
+        if (event.text == Key.Home) { root.go(4); return accept; }
+        if (event.text == Key.End) { root.go(5); return accept; }
+        return reject;
+      }
+    // A press anywhere on the page's empty ground gives it the keys.
+    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { keys.focus(); } } }
+    scroller := Flickable {
         viewport-height: page.preferred-height + 96px;
         page := VerticalLayout {
             x: max(28px, (parent.width - 720px) / 2);
@@ -81,12 +111,15 @@ export component NotePage inherits Rectangle {
                 property <length> above: b.kind == 1 ? (b.level <= 1 ? 26px : 22px) : b.kind == 4 || b.kind == 5 || b.kind == 6 ? 7px : b.kind == 7 ? 18px : 12px;
                 property <length> indent: (b.kind == 4 || b.kind == 5 || b.kind == 6) ? b.level * 22px : 0px;
                 property <length> gutter: (b.kind == 4 || b.kind == 5 || b.kind == 6) ? 28px : b.kind == 3 ? 16px : b.kind == 2 ? 14px : 0px;
-                height: self.above + (b.kind == 7 ? 1px : body.preferred-height + (b.kind == 2 ? 20px : 0px));
+                height: self.above + (b.kind == 7 ? 1px : (b.linked ? linked-body.preferred-height : body.preferred-height) + (b.kind == 2 ? 20px : 0px));
 
                 // A double press on a block goes to Write with the caret on that block's line.
                 // (Declared from the start, wired on 11 Dec 2026 after the test machine showed a
                 // double press doing nothing.) Under the tick box, which keeps its own press.
-                TouchArea { double-clicked => { root.write-at(b.line); } }
+                TouchArea {
+                    pointer-event(e) => { if (e.kind == PointerEventKind.down) { keys.focus(); } }
+                    double-clicked => { root.write-at(b.line); }
+                }
 
                 if b.kind == 2 : Rectangle { y: parent.above; width: 100%; height: parent.height - parent.above; border-radius: 8px; background: Theme.bg-surface; }
                 if b.kind == 3 : Rectangle { y: parent.above; width: 3px; height: parent.height - parent.above; border-radius: 1.5px; background: Theme.text-dim; }
@@ -99,13 +132,23 @@ export component NotePage inherits Rectangle {
                     x: parent.indent + parent.gutter;
                     y: parent.above + (b.kind == 2 ? 10px : 0px);
                     width: parent.width - self.x - (b.kind == 2 ? 14px : 0px);
-                    visible: b.kind != 7;
+                    visible: b.kind != 7 && !b.linked;
                     text: b.text;
                     wrap: word-wrap;
                     font-family: b.kind == 2 ? Theme.font-mono : Theme.font-ui;
                     font-size: b.kind == 1 ? (b.level <= 1 ? Theme.fs-display : b.level == 2 ? Theme.fs-title-1 : Theme.fs-title-2) : b.kind == 2 ? Theme.fs-mono : Theme.fs-reading;
                     font-weight: b.kind == 1 ? 600 : 400;
                     color: b.kind == 6 && b.done ? Theme.text-dim : b.kind == 3 ? Theme.text-secondary : Theme.text-primary;
+                }
+                // The same words with the notes they name as links (the kit's link colour).
+                linked-body := StyledText {
+                    x: body.x; y: body.y; width: body.width;
+                    visible: b.linked;
+                    text: b.styled;
+                    default-font-size: Theme.fs-reading;
+                    default-color: b.kind == 6 && b.done ? Theme.text-dim : Theme.text-primary;
+                    link-color: Theme.accent;
+                    link-clicked(url) => { root.open-linked(url); }
                 }
                 if b.kind == 6 && b.done : Rectangle {
                     x: body.x; y: body.y + 11px; width: min(body.preferred-width, body.width); height: 1px; background: Theme.text-dim;
@@ -129,5 +172,6 @@ export component NotePage inherits Rectangle {
                 }
             }
         }
+    }
     }
 }

@@ -33,6 +33,40 @@ pub fn found(dirs: &[PathBuf], binary: &str) -> bool {
     !binary.is_empty() && !binary.contains('/') && dirs.iter().any(|d| is_program(&d.join(binary)))
 }
 
+/// How long [`found_kept`] keeps an answer. Long: an install or remove through the shell calls
+/// [`forget`] at once; only a program put there by hand waits for this.
+const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+type KeptKey = (Vec<PathBuf>, String);
+static KEPT: std::sync::Mutex<Option<std::collections::HashMap<KeptKey, (std::time::Instant, bool)>>> = std::sync::Mutex::new(None);
+
+/// [`found`] for what is shown, kept for [`KEPT_FOR`] (#1615): a draw a second does not search every
+/// `PATH` directory a second. For drawing only: a decision (`Machine::fresh_search`) asks [`found`].
+pub fn found_kept(dirs: &[PathBuf], binary: &str) -> bool {
+    found_kept_at(dirs, binary, std::time::Instant::now())
+}
+
+/// [`found_kept`] at a given moment: an answer `KEPT_FOR` or more older than `now` is looked up again.
+pub fn found_kept_at(dirs: &[PathBuf], binary: &str, now: std::time::Instant) -> bool {
+    let key = (dirs.to_vec(), binary.to_string());
+    let mut g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(Default::default);
+    if let Some((at, yes)) = map.get(&key) {
+        if now.saturating_duration_since(*at) < KEPT_FOR {
+            return *yes;
+        }
+    }
+    let yes = found(dirs, binary);
+    map.retain(|_, (at, _)| now.saturating_duration_since(*at) < KEPT_FOR);
+    map.insert(key, (now, yes));
+    yes
+}
+
+/// A harness was installed or removed: look again at the next draw.
+pub fn forget() {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// An executable regular file.
 pub fn is_program(path: &Path) -> bool {
     #[cfg(unix)]
@@ -87,6 +121,37 @@ mod tests {
         assert!(found(&dirs, "tool"));
         assert!(!found(&dirs, "data"), "not executable");
         assert!(!found(&dirs, "dir"), "a directory");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What the cache shows is observable: a program put in place after the first look stays
+    /// "missing" for as long as the answer is kept, and shows once the answer is `KEPT_FOR` old, or
+    /// the shell forgets it. A cache that never expired fails the middle step.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_answer_is_looked_up_again_once_older_than_its_limit_or_forgotten() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("yantrik-programs-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let dirs = vec![d.clone()];
+        let name = "yantrik-kept-probe";
+        let t0 = std::time::Instant::now();
+        assert!(!found_kept_at(&dirs, name, t0));
+        std::fs::write(d.join(name), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(d.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        for tick in 1..30 {
+            assert!(!found_kept_at(&dirs, name, t0 + std::time::Duration::from_secs(tick)), "kept: no new search at tick {tick}");
+        }
+        assert!(found_kept_at(&dirs, name, t0 + KEPT_FOR), "at the limit it is looked up again");
+        // And forget() drops it at once, inside the window.
+        let other = "yantrik-kept-probe-two";
+        let t1 = std::time::Instant::now();
+        assert!(!found_kept_at(&dirs, other, t1));
+        std::fs::write(d.join(other), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(d.join(other), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!found_kept_at(&dirs, other, t1));
+        forget();
+        assert!(found_kept_at(&dirs, other, t1), "an install is seen at once");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

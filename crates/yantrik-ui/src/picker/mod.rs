@@ -314,13 +314,13 @@ fn fallback_words(mind: &MindSeen) -> Option<String> {
 }
 
 fn fallback_words_with(mind: &MindSeen, fresh: bool) -> Option<String> {
-    use crate::wire::harness_provider::{starting_model, Start};
+    use crate::wire::harness_provider::{starting_model, starting_model_shown, Start};
     // A pick that has gone is only the story of a mind that asks for `picked`: one whose config
     // names a model is answered by that model, whatever the pick is.
     let home = crate::wire::harness_provider::home_dir();
     let asked = if fresh { crate::answering::asked_for_fresh(&home, &mind.id) } else { crate::answering::asked_for(&home, &mind.id) };
     let asks_picked = asked == yantrik_gateway::PICKED;
-    match (mind.on_gateway && asks_picked).then(|| starting_model(&mind.id)) {
+    match (mind.on_gateway && asks_picked).then(|| if fresh { starting_model(&mind.id) } else { starting_model_shown(&mind.id) }) {
         Some(Ok(Start::Fallback { asked, using })) => Some(crate::answering::gone_words(&mind.name, &asked, Some(&using))),
         Some(Ok(Start::TooSmall { using, why, .. })) => Some(format!("{why} {} is using {} instead.", mind.name, crate::answering::display_model(&using))),
         _ => None,

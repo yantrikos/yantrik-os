@@ -72,6 +72,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     // disk either way; the toast is only so the person knows there is something to look at.
     let w = weak.clone();
     let mut seen: Option<PathBuf> = newest().map(|(p, _)| p);
+    let mut stamp = Looked { stamp: None, read_at: None };
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL, move || {
         crate::timer_census::tick(concat!(file!(), ":", line!()));
@@ -79,6 +80,11 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             if yantrik_ui_kit::lock_shared::should_show(shown(), failure.when) {
                 tell_slept_unlocked(&w, &failure);
             }
+        }
+        // Read the records only when the directory changed: a record appearing, or going, changes
+        // its modification time (#1615). One `stat` at rest.
+        if !dir_changed(&mut stamp) {
+            return;
         }
         let Some((path, problem)) = newest() else { return };
         if seen.as_ref() == Some(&path) {
@@ -153,6 +159,34 @@ fn tell_slept_unlocked(ui: &slint::Weak<App>, failure: &yantrik_ui_kit::lock_sha
     super::toast::local(ui, "Yantrik", title, &message, 2);
     mark_shown(failure.when);
     refresh(ui);
+}
+
+/// How often the records are read whatever the directory's stamp says. A record written inside the
+/// same modification-time tick as the last look, or rewritten in place (which does not change the
+/// directory's time), is seen by this slow read. The poll is 30 s, so this is every fourth poll.
+const SLOW_REREAD: Duration = Duration::from_secs(120);
+
+/// What the last look at the problems directory saw, and when records were last read.
+struct Looked {
+    stamp: Option<std::time::SystemTime>,
+    read_at: Option<std::time::Instant>,
+}
+
+/// Whether to read the records now: the directory's modification time differs from the last look,
+/// or [`SLOW_REREAD`] has passed, or it is the first look. One `stat` otherwise.
+fn dir_changed(last: &mut Looked) -> bool {
+    changed_at(&problems::dir(), last, std::time::Instant::now())
+}
+
+fn changed_at(dir: &std::path::Path, last: &mut Looked, now: std::time::Instant) -> bool {
+    let stamp = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+    let due = last.read_at.is_none_or(|at| now.saturating_duration_since(at) >= SLOW_REREAD);
+    if stamp.is_some() && stamp == last.stamp && !due {
+        return false;
+    }
+    last.stamp = stamp;
+    last.read_at = Some(now);
+    true
 }
 
 /// Every record on disk, newest first — the order a person wants.
@@ -405,5 +439,29 @@ mod tests {
         assert_eq!(when_of(now - 300), "5 min ago");
         assert_eq!(when_of(now - 7200), "2 h ago");
         assert_eq!(when_of(now - 3 * 86_400), "3 days ago");
+    }
+}
+
+#[cfg(test)]
+mod dir_stamp_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn the_directory_is_read_when_its_stamp_changes_and_again_after_the_slow_interval() {
+        let d = std::env::temp_dir().join(format!("yantrik-problems-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let t0 = Instant::now();
+        let mut last = Looked { stamp: None, read_at: None };
+        assert!(changed_at(&d, &mut last, t0), "the first look reads");
+        for i in 1..4 {
+            assert!(!changed_at(&d, &mut last, t0 + Duration::from_secs(30 * i)), "nothing changed, nothing read");
+        }
+        assert!(changed_at(&d, &mut last, t0 + SLOW_REREAD), "a record written inside the same tick is seen by the slow read");
+        assert!(!changed_at(&d, &mut last, t0 + SLOW_REREAD + Duration::from_secs(30)), "and the slow clock restarts");
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(d.join("a.json"), "{}").unwrap();
+        assert!(changed_at(&d, &mut last, t0 + SLOW_REREAD + Duration::from_secs(31)), "a new record is read");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

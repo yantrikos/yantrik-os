@@ -26,6 +26,14 @@ pub trait Window: slint::ComponentHandle + Sized + 'static {
     /// Hold Y: the window's `Reveal` global set (`on`, how many are Y's, and which). A window that
     /// does not export the global ignores it.
     fn apply_reveal(&self, _on: bool, _ids: &[String]) {}
+    /// The see-through setting (#1660) drawn on the window: its `WindowChrome` global set, which
+    /// the kit's window and the menu's slider read. A window whose root does not export the global
+    /// ignores it.
+    fn apply_see_through(&self, _view: &crate::see_through::View) {}
+    /// The slider's callback, with the step it was moved to.
+    fn on_see_through_set(&self, _f: Box<dyn Fn(i32)>) {}
+    /// The slider let go (or one key press): the step to keep.
+    fn on_see_through_commit(&self, _f: Box<dyn Fn(i32)>) {}
 }
 
 /// Implements [`Window`] for a generated root component. The root `.slint` must export the
@@ -45,6 +53,23 @@ macro_rules! window {
             }
             fn connect_chrome(&self) {
                 $crate::window_chrome!(self);
+            }
+            fn apply_see_through(&self, view: &$crate::see_through::View) {
+                use $crate::slint::ComponentHandle as _;
+                let chrome = self.global::<WindowChrome>();
+                chrome.set_see_through(view.alpha);
+                chrome.set_see_through_step(view.step);
+                chrome.set_see_through_max(view.max_step);
+                chrome.set_see_through_readout(view.readout.as_str().into());
+                chrome.set_see_through_note(view.note.as_str().into());
+            }
+            fn on_see_through_set(&self, f: ::std::boxed::Box<dyn Fn(i32)>) {
+                use $crate::slint::ComponentHandle as _;
+                self.global::<WindowChrome>().on_see_through_set(f);
+            }
+            fn on_see_through_commit(&self, f: ::std::boxed::Box<dyn Fn(i32)>) {
+                use $crate::slint::ComponentHandle as _;
+                self.global::<WindowChrome>().on_see_through_commit(f);
             }
             fn apply_reveal(&self, on: bool, ids: &[String]) {
                 use $crate::slint::ComponentHandle as _;

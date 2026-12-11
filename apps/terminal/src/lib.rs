@@ -49,6 +49,7 @@ mod describe;
 mod foreground;
 mod history;
 mod hub;
+mod ghost;
 mod integration;
 mod intents;
 mod keys;
@@ -93,9 +94,23 @@ impl App for Terminal {
     /// The control surface's id, as it always was: `yos act terminal ...`.
     const ID: &'static str = "terminal";
 
-    /// A see-through window is started on a renderer that can draw one (`see_through.rs`).
-    fn wants_alpha_window(settings: &saved::Saved) -> bool {
-        see_through::wants_alpha(settings.clone().sane().see_through)
+    /// The see-through setting is the framework's (#1660); the Terminal backs the text of its rows,
+    /// so it offers the whole range, and keeps the setting in its model and its settings as before.
+    const SEE_THROUGH_MIN: i64 = see_through::MIN;
+    const SEE_THROUGH_NAME: &'static str = "Terminal";
+
+    /// What an earlier Terminal kept: 100 is the window as it always was, which is not a choice.
+    fn see_through_in_settings(settings: &saved::Saved) -> Option<i64> {
+        let p = settings.clone().sane().see_through;
+        (p < see_through::FULL).then_some(p)
+    }
+
+    fn see_through_in_model(model: &Model) -> Option<i64> {
+        Some(model.see_through)
+    }
+
+    fn see_through_command(percent: i64) -> Option<Command> {
+        Some(Command::SetSeeThrough(Some(percent)))
     }
 
     fn model(boot: &Boot<saved::Saved>) -> Result<Model, Startup> {
@@ -103,9 +118,11 @@ impl App for Terminal {
         // The first tab is on its way from the start (`start` asks the worker), so the cap and
         // the end both count it.
         m.spawning = 1;
-        m.alpha_now = see_through::backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default());
+        m.alpha_now = yantrik_app::see_through::backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default());
         if !boot.for_mind {
             m.restore(boot.settings.clone().sane());
+            // The framework's answer: this app's own, else the default for all apps.
+            m.see_through = yantrik_app::see_through::State::for_boot::<Self>(boot).percent();
             // What was run before, and the tools known, from this machine's own files; a Mind's
             // copy keeps and reads none of it.
             let data = boot.paths.data_dir();
@@ -147,6 +164,7 @@ impl App for Terminal {
         match event {
             // The person closed the window: with a job running in a shell it asks first.
             Event::CloseRequested(window) => Some(Command::CloseRequested(window)),
+            Event::PrivacyChanged(_) => Some(Command::Privacy),
             // A second launch opened the window again while a close waited for the shells.
             Event::Presented(_) if m.closing => Some(Command::Reopened),
             // A person's quit asks as a close does; a logout (a signal, the display going) asks
