@@ -153,8 +153,18 @@ pub fn view(m: &Model) -> View {
                 .map(|t| hide(t.facts.cwd.display().to_string()))
                 .collect::<Vec<_>>(),
         )
-        .with("see_through_percent", m.see_through)
-        .with("see_through_shows", if crate::see_through::note(m.see_through, m.alpha_now).is_empty() { "now" } else { "next_open" })
+        // A window drawn for a Mind is opaque whatever was asked of it (#1660).
+        .with("see_through_percent", if m.for_mind { crate::see_through::FULL } else { m.see_through })
+        .with(
+            "see_through_shows",
+            if m.for_mind {
+                "never"
+            } else if crate::see_through::note(m.see_through, m.alpha_now).is_empty() {
+                "now"
+            } else {
+                "next_open"
+            },
+        )
         .with("layouts", layouts(m))
         .with("keys", KEYS.iter().map(|(k, d)| format!("{k}: {d}")).collect::<Vec<_>>())
         .with("execution", "interactive_pty")

@@ -166,6 +166,10 @@ pub struct Boot<S = ()> {
     /// it loads its store and serves intents and `describe`, and does nothing for the person until
     /// their first window opens. `start` and the launch wait for it.
     pub service: bool,
+    /// What the files say about see-through windows: the app's own setting and the default for all
+    /// apps (`see_through.rs`). The app's own setting in its settings file (`App::see_through_in_settings`)
+    /// is looked at by [`crate::see_through::State::for_boot`].
+    pub see_through: crate::see_through::Files,
 }
 
 impl<S: Settings> Boot<S> {
@@ -210,6 +214,7 @@ impl<S: Settings> Boot<S> {
         }
         let store = Store::<S>::open(paths.config_file().to_path_buf(), paths.id());
         let drafts = Drafts::read(paths.state_dir());
+        let paths_for_files = paths.clone();
         let boot = Boot {
             args,
             launch,
@@ -221,6 +226,7 @@ impl<S: Settings> Boot<S> {
             services,
             for_mind,
             service,
+            see_through: crate::see_through::Files::read(&paths_for_files),
         };
         Ok((boot, store))
     }
@@ -335,6 +341,41 @@ pub trait App: Sized + 'static {
     /// instead, and only this app: no other app's renderer changes. Default false.
     fn wants_alpha_window(_settings: &Self::Settings) -> bool {
         false
+    }
+
+    /// The lowest see-through setting this app offers (`see_through.rs`). An app that does not
+    /// back its text with a ground-coloured backing cannot go below `UNBACKED_LOWEST`; one that
+    /// does (the Terminal's rows) says `see_through::LOWEST`.
+    const SEE_THROUGH_MIN: i64 = crate::see_through::UNBACKED_LOWEST;
+
+    /// The app's window is the kit's `AppWindow` and so can be see-through. An app whose window is
+    /// not (the Mind desk's, a plain `Window`) says false: it is never asked for a see-through
+    /// renderer, shows no slider and keeps no setting.
+    const SEE_THROUGH_WINDOW: bool = true;
+
+    /// The name the person knows the app by, for "Takes effect the next time {name} opens".
+    const SEE_THROUGH_NAME: &'static str = "this app";
+
+    /// A see-through setting this app already kept in its own settings before the framework kept
+    /// one (the Terminal's): used while the app's `see-through.json` does not exist yet. `None`,
+    /// the default: nothing was kept there.
+    fn see_through_in_settings(_settings: &Self::Settings) -> Option<i64> {
+        None
+    }
+
+    /// The setting as the app's model holds it, for an app that keeps it in its model as well
+    /// (the Terminal's `set_opacity`): read after every command, and when it differs from what
+    /// the window shows, the window follows and the framework keeps it. `None`, the default: the
+    /// framework is the only keeper.
+    fn see_through_in_model(_model: &Self::Model) -> Option<i64> {
+        None
+    }
+
+    /// The command an app takes when the person moves the window's slider, for an app that holds
+    /// the setting in its model (`see_through_in_model`). `None`, the default: the framework sets
+    /// it itself.
+    fn see_through_command(_percent: i64) -> Option<Self::Command> {
+        None
     }
 
     /// A Mind may be given a window of this app. No app is (design #978, step 1): an agent drives

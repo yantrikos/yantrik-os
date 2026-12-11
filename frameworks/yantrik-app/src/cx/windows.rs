@@ -97,6 +97,8 @@ impl<A: App> Core<A> {
             let more = windows.more.iter().map(|(id, ui)| (*id, ui.clone_strong())).collect();
             (windows.first_open, more)
         };
+        // An app that holds the setting in its model (the Terminal) moved it: the windows follow.
+        self.sync_see_through();
         let model = self.model.borrow();
         if let Some(ui) = self.primary().filter(|_| first_open) {
             A::render(&ui, WindowId::PRIMARY, &model, changed);
@@ -237,6 +239,7 @@ impl<A: App> Core<A> {
             }
         };
         crate::chrome::hear(ui.window(), focused, drawn);
+        self.hear_see_through(ui);
     }
 
     /// The window manager's word on `window`: it has the keyboard now, or it lost it. Gaining it

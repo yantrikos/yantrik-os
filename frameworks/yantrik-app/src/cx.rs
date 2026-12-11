@@ -49,6 +49,7 @@ mod linger;
 mod persisted;
 mod quitting;
 mod rail_hooks;
+mod see_through;
 mod serve;
 pub use rail_hooks::is_person_applying;
 mod settlement;
@@ -138,6 +139,8 @@ pub struct Core<A: App> {
     serve: serve::Serve,
     /// The windows beyond the first, and whether the first is open (`cx/windows.rs`).
     windows: RefCell<windows::Windows<A::Ui>>,
+    /// The see-through setting of this app (`see_through.rs`, `cx/see_through.rs`).
+    see_through: RefCell<crate::see_through::State>,
     /// This core, weakly: a window opened later is wired through a `Cx` made from it.
     me: Weak<Core<A>>,
     /// The app's served surface, once it is: the rail applies a proposal through it.
@@ -174,6 +177,8 @@ pub struct Parts<A: App> {
     pub paths: crate::paths::Paths,
     /// How a post from another thread gets the UI thread to call [`Core::drain`].
     pub wake: Wake,
+    /// The app is drawn for a Mind (`Boot::for_mind`): its windows are never see-through.
+    pub for_mind: bool,
 }
 
 impl<A: App> Core<A> {
@@ -188,6 +193,12 @@ impl<A: App> Core<A> {
                     core.fired(fired);
                 }
             });
+            let see_through = crate::see_through::State::start::<A>(
+                &parts.paths,
+                parts.settings.get(),
+                crate::see_through::Files::read(&parts.paths),
+                parts.for_mind,
+            );
             Core {
                 id: A::ID,
                 model: RefCell::new(model),
@@ -196,6 +207,7 @@ impl<A: App> Core<A> {
                 executor: RefCell::new(parts.executor),
                 settings: RefCell::new(parts.settings),
                 lane: RefCell::new((parts.lane)(report)),
+                see_through: RefCell::new(see_through),
                 paths: parts.paths,
                 drafts: RefCell::new(HashMap::new()),
                 jobs: RefCell::new(HashMap::new()),

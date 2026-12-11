@@ -69,6 +69,8 @@ impl App for MindDesk {
     /// An app that is drawn on a Mind's display, and on no other: the framework starts it there
     /// and refuses to start it on the person's.
     const ON_MINDS_DISPLAY: bool = true;
+    /// Its window is a plain `Window`, not the kit's `AppWindow`: nothing in it can be see-through.
+    const SEE_THROUGH_WINDOW: bool = false;
 
     fn model(boot: &Boot<()>) -> Result<Model, Startup> {
         Ok(Model {

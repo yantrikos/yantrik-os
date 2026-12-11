@@ -56,6 +56,8 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
     let rects = g.rects();
     let pad = if n == 1 || g.zoomed { PAD_ONE } else { PAD_MANY };
     let rgb = |(r, g, b)| slint::Color::from_rgb_u8(r, g, b);
+    // Text never sits straight on the wallpaper (#1660): a run with text keeps a backing of the ground colour.
+    let backing = crate::see_through::backing_alpha_u8(yantrik_app::see_through::ground_alpha(m.see_through, crate::see_through::MIN));
     // One model for the window's life: a pane is redrawn only when what it is drawn from moved,
     // so one busy pane does not rebuild the others every frame.
     let current = ui.get_panes();
@@ -78,7 +80,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         let mut seen = std::collections::hash_map::DefaultHasher::new();
         (tab.id, tab.session.revision(), tab.session.geometry(), tab.session.alive(), m.for_mind).hash(&mut seen);
         (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), pad.to_bits()).hash(&mut seen);
-        (focused, edge, match_row, tab.owner).hash(&mut seen);
+        (focused, edge, match_row, tab.owner, backing).hash(&mut seen);
         tab.selection.as_ref().and_then(|s| s.span()).hash(&mut seen);
         let rev = (seen.finish() & 0x7fff_ffff) as i32;
         if let Some(v) = kept {
@@ -106,7 +108,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
                                 fg: rgb(r.fg),
                                 // The ground's own colour is the ground: drawn as nothing, so that a
                                 // see-through ground shows through the cells that have no colour.
-                                bg: if r.bg == crate::see_through::GROUND { slint::Color::from_argb_u8(0, 0, 0, 0) } else { rgb(r.bg) },
+                                bg: if r.bg != crate::see_through::GROUND { rgb(r.bg) } else if r.text.trim().is_empty() || backing == 0 { slint::Color::from_argb_u8(0, 0, 0, 0) } else { slint::Color::from_argb_u8(backing, r.bg.0, r.bg.1, r.bg.2) },
                                 bold: r.bold,
                                 underline: r.underline,
                             })

@@ -38,6 +38,7 @@ pub mod refused;
 pub mod report;
 pub mod rows;
 pub mod runner;
+pub mod see_through;
 pub mod service;
 pub mod services;
 pub mod settings;
