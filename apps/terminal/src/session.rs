@@ -118,6 +118,9 @@ impl Session {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
+        // This shell's own nonce: the integration reads it and unsets it, and only marks that carry
+        // it are believed (`shell_marks.rs`).
+        let nonce = crate::shell_marks::fresh_nonce();
         let mut command = std::process::Command::new(shell);
         command
             .args(args)
@@ -125,6 +128,7 @@ impl Session {
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             .env(crate::integration::ENV, "1")
+            .env(crate::integration::NONCE_ENV, nonce.as_deref().unwrap_or(""))
             .env_remove("COLUMNS")
             .env_remove("LINES")
             .stdin(pts.try_clone()?)
@@ -146,7 +150,7 @@ impl Session {
         let mut child = command.spawn()?;
         let pid = child.id();
         let state = Arc::new(State {
-            parser: Mutex::new(vt100::Parser::new_with_callbacks(rows, cols, HISTORY_LINES, Default::default())),
+            parser: Mutex::new(vt100::Parser::new_with_callbacks(rows, cols, HISTORY_LINES, crate::shell_marks::Marks::new(nonce))),
             alive: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             exit: Mutex::new(None),

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 /// The environment variable that says "this shell is Yantrik Terminal's".
 pub const ENV: &str = "YANTRIK_TERMINAL";
+/// The shell's nonce for its marks; the script reads it into a shell variable and unsets it.
+pub const NONCE_ENV: &str = "YANTRIK_TERMINAL_NONCE";
 /// Names the script when it is not beside the program (a build tree, a test).
 const OVERRIDE: &str = "YANTRIK_TERMINAL_INTEGRATION";
 const NAME: &str = "terminal-shell-integration.bash";

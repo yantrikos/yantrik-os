@@ -48,6 +48,7 @@ pub struct Ran {
 
 #[derive(Default)]
 pub struct Marks {
+    nonce: Option<String>,
     phase: Phase,
     /// The cell the typed text starts at, and what was on its row before it (the prompt), so a
     /// screen that scrolled while a long line wrapped can be told from one that did not.
@@ -62,9 +63,10 @@ pub struct Marks {
 impl vt100::Callbacks for Marks {
     fn unhandled_osc(&mut self, screen: &mut Screen, params: &[&[u8]]) {
         match params {
+            // `133;<A|B|C>;<nonce>` and `133;D;<status>;<nonce>`.
             [b"133", mark, rest @ ..] => self.mark(screen, mark, rest),
-            [b"7", url @ ..] if !url.is_empty() => {
-                // A `;` inside a path split it: put it back.
+            // `7;<nonce>;<file url>`: a `;` inside a path split it, so it is put back.
+            [b"7", nonce, url @ ..] if self.is_ours(nonce) && self.phase != Phase::Running && !url.is_empty() => {
                 let joined = url.iter().map(|p| String::from_utf8_lossy(p)).collect::<Vec<_>>().join(";");
                 self.dir = dir_of(&joined);
             }
@@ -74,28 +76,46 @@ impl vt100::Callbacks for Marks {
 }
 
 impl Marks {
+    /// Marks for a shell that was given `nonce`: the only marks believed are those that carry it.
+    /// Whatever else is printed to the terminal (a `cat`ed file, a remote host with its own shell
+    /// integration) can look like a mark and is ignored. The nonce is never shown, logged or kept.
+    pub fn new(nonce: Option<String>) -> Marks {
+        Marks { nonce, ..Marks::default() }
+    }
+
+    fn is_ours(&self, given: &[u8]) -> bool {
+        self.nonce.as_deref().is_some_and(|n| !n.is_empty() && n.as_bytes() == given)
+    }
+
     fn mark(&mut self, screen: &Screen, mark: &[u8], rest: &[&[u8]]) {
-        match mark.first() {
-            Some(b'A') => {
+        // The nonce is the last parameter of every mark.
+        let (Some((nonce, rest)), Some(kind)) = (rest.split_last(), mark.first()) else { return };
+        if !self.is_ours(nonce) {
+            return;
+        }
+        match kind {
+            b'A' => {
                 self.finish(None);
                 self.phase = Phase::Prompt;
                 self.start = None;
             }
-            Some(b'B') => {
+            // Typing and running begin only from a prompt: nothing in the middle of a command is a new one.
+            b'B' if self.phase == Phase::Prompt => {
                 let (row, col) = screen.cursor_position();
                 self.start = Some((row, col, row_text(screen, row, 0, col)));
                 self.hidden = false;
                 self.phase = Phase::Typing;
             }
-            Some(b'C') => {
+            b'C' if self.phase == Phase::Typing => {
                 let command = self.typed(screen).unwrap_or_default().trim_end().to_string();
                 self.phase = Phase::Running;
                 self.running = Some(Ran { command, dir: self.dir.clone(), status: None, hidden: self.hidden });
             }
-            Some(b'D') => {
+            b'D' if self.phase == Phase::Running => {
                 let status = rest.first().and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.parse().ok());
                 self.status = status;
                 self.finish(status);
+                self.phase = Phase::Prompt;
             }
             _ => {}
         }
@@ -225,6 +245,15 @@ pub fn dir_of(url: &str) -> Option<PathBuf> {
     }
     let path = PathBuf::from(String::from_utf8(bytes).ok()?);
     path.is_absolute().then_some(path)
+}
+
+/// A fresh nonce for one shell: 16 bytes from the OS, as hex. `None` if the OS gave none (then
+/// the shell is started without the integration and no mark is believed).
+pub fn fresh_nonce() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    // SAFETY: `bytes` is a live buffer of the length given.
+    let got = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    (got == bytes.len() as isize).then(|| bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Whether the pty is in line mode with echo off: how a program asks for a password. Read on the

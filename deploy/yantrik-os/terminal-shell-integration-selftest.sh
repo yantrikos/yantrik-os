@@ -17,9 +17,11 @@ marks() {
   python3 -I - "$here/terminal-shell-integration.bash" "$@" <<'PY'
 import os, pty, re, select, sys, time
 rc, home, term, *lines = sys.argv[1:]
+NONCE = "n0nce-1661"
 env = {"PATH": os.environ["PATH"], "HOME": home, "TERM": "xterm-256color", "HOSTNAME": "box"}
 if term == "ours":
     env["YANTRIK_TERMINAL"] = "1"
+    env["YANTRIK_TERMINAL_NONCE"] = NONCE
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(home)
@@ -41,11 +43,18 @@ for line in lines:
 os.write(fd, b"exit\n")
 drain(0.3)
 out = []
-for m in re.finditer(rb"\x1b\](133;([ABCD])(?:;(\d+))?|7;file://box([^\x07]*))\x07", buf):
+n = NONCE.encode()
+for m in re.finditer(rb"\x1b\](133;([ABC]);" + n + rb"|133;D;(\d+);" + n + rb"|7;" + n + rb";file://box([^\x07]*))\x07", buf):
     if m.group(2):
-        out.append(m.group(2).decode() + (";" + m.group(3).decode() if m.group(3) else ""))
+        out.append(m.group(2).decode())
+    elif m.group(3):
+        out.append("D;" + m.group(3).decode())
     else:
         out.append("P:" + m.group(4).decode())
+# Every OSC 133 and OSC 7 that was printed carries the nonce: none without it.
+bare = len(re.findall(rb"\x1b\](133|7);", buf)) - len(out)
+if bare:
+    out.append("BARE:%d" % bare)
 print("\n".join(out))
 PY
 }
@@ -75,6 +84,13 @@ has "and still runs" "ran-theirs" "$(cat "$work/theirs" 2>/dev/null)"
 got="$(marks "$h" ours 'PS1="new> "' 'true' | flat)"
 has "a PS1 the person sets later is marked again" "D;0 P:$h A B C D;0" "$got"
 
+lacks "every mark carries the nonce" "BARE" "$(marks "$h" ours "true" | flat)"
+marks "$h" ours "env | grep -c YANTRIK > $work/envcount" >/dev/null
+is "no child sees YANTRIK_TERMINAL or the nonce" "0" "$(cat "$work/envcount" 2>/dev/null)"
+printf '%s\n' 'echo "$YANTRIK_TERMINAL_NONCE|$YANTRIK_TERMINAL" > '"$work"'/atrc' > "$h/.bashrc"
+marks "$h" ours "true" >/dev/null
+is "not even the person's own ~/.bashrc sees them" "|" "$(cat "$work/atrc" 2>/dev/null)"
+printf '%s\n' 'PS1="mine> "; PROMPT_COMMAND="echo ran-theirs >> '"$work"'/theirs"' > "$h/.bashrc"
 got="$(marks "$h" other "true" | flat)"
 is "outside Yantrik Terminal: no marks at all" "" "$got"
 echo 'PS1="mine> "' > "$h/.bashrc"
