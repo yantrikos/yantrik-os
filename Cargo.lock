@@ -11619,6 +11619,7 @@ dependencies = [
  "yantrik-foundation",
  "yantrik-image-core",
  "yantrik-ipc-contracts",
+ "yantrik-ocr-client",
  "yantrik-photos",
  "yantrik-testing",
  "yantrik-ui-kit",
@@ -11829,6 +11830,15 @@ dependencies = [
  "rten",
  "rten-imageproc",
  "serde_json",
+]
+
+[[package]]
+name = "yantrik-ocr-client"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -12175,6 +12185,7 @@ dependencies = [
  "yantrik-ipc-transport",
  "yantrik-ml",
  "yantrik-nested-labwc",
+ "yantrik-ocr-client",
  "yantrik-os",
  "yantrik-service-sdk",
  "yantrik-shell-core",

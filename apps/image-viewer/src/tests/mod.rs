@@ -8,3 +8,4 @@ mod opening;
 mod rest;
 mod screen;
 mod viewing;
+mod words;

@@ -13,7 +13,20 @@ use crate::scan::Found;
 use crate::words::{source_words, Places};
 
 /// Bump when the table changes; an index of another version is moved aside and rebuilt.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
+
+/// The words read in pictures (version 2). `texts` says which picture was read, as which file
+/// (its mtime and size), and when; the words themselves are only in `texts_fts`, an FTS5 table
+/// whose rowid is the picture's id. A picture read with no words has a `texts` row and none in
+/// `texts_fts`: it is read once, and not again until the file changes.
+const TEXTS_SQL: &str = "
+    CREATE TABLE IF NOT EXISTS texts (
+        picture_id INTEGER PRIMARY KEY,
+        mtime INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        read_at INTEGER NOT NULL
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS texts_fts USING fts5(body, tokenize = 'unicode61 remove_diacritics 2');";
 
 /// A picture as the index holds it.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +106,7 @@ impl Index {
     }
 
     fn open_or_rebuild_waiting(path: &Path, busy: std::time::Duration) -> rusqlite::Result<Index> {
+        sweep_set_aside(path);
         match Self::open(path, busy) {
             Ok(i) => Ok(i),
             Err(OpenError::Other(e)) => Err(e),
@@ -123,7 +137,7 @@ impl Index {
         db.busy_timeout(busy)?;
         // A file that is not a database fails here, on the first read.
         let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version != 0 && version != SCHEMA_VERSION {
+        if !matches!(version, 0 | 1 | SCHEMA_VERSION) {
             return Err(OpenError::Unusable(format!("the index is version {version}, this is {SCHEMA_VERSION}")));
         }
         let ok: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
@@ -131,6 +145,10 @@ impl Index {
             return Err(OpenError::Unusable(format!("the index is damaged: {ok}")));
         }
         db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+        if version == 1 {
+            // Version 1 was the pictures alone: the words' tables are added, and nothing is lost.
+            db.execute_batch(&format!("BEGIN IMMEDIATE; {TEXTS_SQL} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"))?;
+        }
         if version == 0 {
             // A new index: the table and its version are made together, or not at all.
             db.execute_batch(&format!(
@@ -146,6 +164,7 @@ impl Index {
                     source TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS pictures_taken ON pictures (taken DESC, id DESC);
+                {TEXTS_SQL}
                 PRAGMA user_version = {SCHEMA_VERSION};
                 COMMIT;"
             ))?;
@@ -202,6 +221,10 @@ impl Index {
             }
             let tx = self.db.transaction()?;
             for (key, f, r, taken, source) in &todo {
+                if known.contains_key(key) {
+                    // The file is not the one that was read: its words are not its words now.
+                    forget_words(&tx, "SELECT id FROM pictures WHERE path = ?1", params![key])?;
+                }
                 tx.execute(
                     "INSERT INTO pictures (path, mtime, size, width, height, taken, source) VALUES (?1,?2,?3,?4,?5,?6,?7)
                      ON CONFLICT(path) DO UPDATE SET mtime=?2, size=?3, width=?4, height=?5, taken=?6, source=?7",
@@ -219,6 +242,7 @@ impl Index {
         if !gone.is_empty() {
             let tx = self.db.transaction()?;
             for g in &gone {
+                forget_words(&tx, "SELECT id FROM pictures WHERE path = ?1", params![g])?;
                 tx.execute("DELETE FROM pictures WHERE path = ?1", params![g])?;
             }
             tx.commit()?;
@@ -246,9 +270,130 @@ impl Index {
         rows.next().transpose()
     }
 
+    /// The pictures whose words are not read yet (or were read of a file that has changed since),
+    /// newest first, at most `limit`.
+    pub fn unread(&self, limit: usize) -> rusqlite::Result<Vec<Picture>> {
+        let mut q = self.db.prepare(&format!(
+            "SELECT p.id, p.path, p.mtime, p.size, p.width, p.height, p.taken, p.source FROM pictures p
+             WHERE {UNREAD} ORDER BY p.taken DESC, p.id DESC LIMIT ?1"
+        ))?;
+        let rows = q.query_map(params![limit as i64], row)?;
+        rows.collect()
+    }
+
+    /// How many pictures are waiting to be read.
+    pub fn unread_count(&self) -> rusqlite::Result<usize> {
+        self.db.query_row(&format!("SELECT COUNT(*) FROM pictures p WHERE {UNREAD}"), [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+    }
+
+    /// Keep what was read in a picture: `body` is its words (already cut to [`crate::texts::MOST_CHARS`]),
+    /// empty for none. `mtime_ns` and `size` are of the file as it was when it was read: if the
+    /// picture has changed since, nothing is kept and this says so (`false`), and it is read again.
+    pub fn store_words(&mut self, id: u64, mtime_ns: i64, size: u64, body: &str, read_at: i64) -> rusqlite::Result<bool> {
+        let tx = self.db.transaction()?;
+        let same: Option<i64> = tx
+            .query_row("SELECT 1 FROM pictures WHERE id = ?1 AND mtime = ?2 AND size = ?3", params![id as i64, mtime_ns, size as i64], |r| r.get(0))
+            .ok();
+        if same.is_none() {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM texts_fts WHERE rowid = ?1", params![id as i64])?;
+        if !body.is_empty() {
+            tx.execute("INSERT INTO texts_fts (rowid, body) VALUES (?1, ?2)", params![id as i64, body])?;
+        }
+        tx.execute(
+            "INSERT INTO texts (picture_id, mtime, size, read_at) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(picture_id) DO UPDATE SET mtime=?2, size=?3, read_at=?4",
+            params![id as i64, mtime_ns, size as i64, read_at],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// The words read in a picture: `None` when it has not been read (or has changed since),
+    /// `Some("")` when it was read and had none.
+    pub fn words_of(&self, id: u64) -> rusqlite::Result<Option<String>> {
+        let read: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT 1 FROM texts t JOIN pictures p ON p.id = t.picture_id WHERE t.picture_id = ?1 AND t.mtime = p.mtime AND t.size = p.size",
+                params![id as i64],
+                |r| r.get(0),
+            )
+            .ok();
+        if read.is_none() {
+            return Ok(None);
+        }
+        let body: Option<String> = self.db.query_row("SELECT body FROM texts_fts WHERE rowid = ?1", params![id as i64], |r| r.get(0)).ok();
+        Ok(Some(body.unwrap_or_default()))
+    }
+
+    /// For each of `terms` (lower case, as typed), the pictures that have a word it begins:
+    /// "pum" finds "pump". One set per term, in the order given; the caller decides what a picture
+    /// needs of them. Only pictures whose words are current are in a set.
+    pub fn word_hits(&self, terms: &[String], cancelled: &dyn Fn() -> bool) -> rusqlite::Result<Vec<std::collections::HashSet<u64>>> {
+        let mut q = self.db.prepare(
+            "SELECT f.rowid FROM texts_fts f JOIN texts t ON t.picture_id = f.rowid JOIN pictures p ON p.id = t.picture_id
+             WHERE texts_fts MATCH ?1 AND t.mtime = p.mtime AND t.size = p.size",
+        )?;
+        let mut out = Vec::with_capacity(terms.len());
+        for term in terms {
+            let mut ids = std::collections::HashSet::new();
+            // A lookup that is no longer wanted stops between words.
+            if cancelled() {
+                out.push(ids);
+                continue;
+            }
+            if let Some(m) = fts_prefix(term) {
+                for id in q.query_map(params![m], |r| r.get::<_, i64>(0))? {
+                    ids.insert(id? as u64);
+                }
+            }
+            out.push(ids);
+        }
+        Ok(out)
+    }
+
     pub fn count(&self) -> rusqlite::Result<usize> {
         self.db.query_row("SELECT COUNT(*) FROM pictures", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
     }
+}
+
+/// Remove the indexes an earlier open moved aside (`library.db.corrupt-<time>`): each holds what
+/// was read from the person's pictures, and nothing else would ever delete it. One moved aside by
+/// this open is swept by the next.
+fn sweep_set_aside(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().map(|n| n.to_string_lossy().to_string())) else { return };
+    let prefix = format!("{name}.corrupt-");
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let removed = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|e| std::fs::remove_file(e.path()).is_ok())
+        .count();
+    if removed > 0 {
+        tracing::info!(removed, "Old photo indexes that had been moved aside were removed: they held words read from pictures");
+    }
+}
+
+/// A picture whose words are not read: no `texts` row for the file as it is now.
+const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM texts t WHERE t.picture_id = p.id AND t.mtime = p.mtime AND t.size = p.size)";
+
+/// Drop the words of the picture the query names (by id), in the transaction that changes it.
+fn forget_words(tx: &rusqlite::Transaction<'_>, which: &str, args: impl rusqlite::Params) -> rusqlite::Result<()> {
+    let id: Option<i64> = tx.query_row(which, args, |r| r.get(0)).ok();
+    if let Some(id) = id {
+        tx.execute("DELETE FROM texts_fts WHERE rowid = ?1", params![id])?;
+        tx.execute("DELETE FROM texts WHERE picture_id = ?1", params![id])?;
+    }
+    Ok(())
+}
+
+/// What FTS5 is asked for a typed word: that word as a phrase, as a prefix. Quotes in it are
+/// doubled, so nothing a person types is an FTS operator. `None` for a word with nothing in it.
+pub fn fts_prefix(term: &str) -> Option<String> {
+    let term = term.trim();
+    (!term.is_empty()).then(|| format!("\"{}\"*", term.replace('"', "\"\"")))
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Picture> {

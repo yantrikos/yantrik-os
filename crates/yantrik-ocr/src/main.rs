@@ -141,4 +141,15 @@ mod tests {
         assert!(asked(args("--serve shot.ppm")).is_err(), "an image on the command line is not a request");
         assert!(asked(args("--idle-secs soon --serve")).is_err());
     }
+
+    /// The reader opens what Photos hands it, not only PNG and PPM: every format of its own
+    /// `Cargo.toml` decodes, whatever else is built in the workspace.
+    #[test]
+    fn a_small_jpeg_decodes() {
+        let img = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Jpeg).expect("encode");
+        let back = image::load_from_memory_with_format(bytes.get_ref(), image::ImageFormat::Jpeg).expect("a JPEG decodes");
+        assert_eq!((back.width(), back.height()), (8, 8));
+    }
 }

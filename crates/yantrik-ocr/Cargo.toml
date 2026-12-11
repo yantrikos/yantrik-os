@@ -15,5 +15,7 @@ ocrs = "=0.12.2"
 rten = "=0.24.0"
 # The engine's rectangle type, to hand it a line's own rectangle. The version rten 0.24 is built on.
 rten-imageproc = "=0.24.0"
-image = { version = "0.25", default-features = false, features = ["png", "pnm"] }
+# The decoders this reader needs, named here: it must not depend on what another crate of the
+# workspace happens to turn on (a build with `-p yantrik-ocr` reads a small JPEG too).
+image = { version = "0.25", default-features = false, features = ["png", "pnm", "jpeg", "webp", "gif", "bmp"] }
 serde_json = "1"

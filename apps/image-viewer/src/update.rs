@@ -191,6 +191,11 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
         | Command::Select(_)
         | Command::SelectPath(_)
         | Command::Previewed { .. }
+        | Command::Counted { .. }
+        | Command::ReadNext { .. }
+        | Command::WordsRead { .. }
+        | Command::WordHits { .. }
+        | Command::Closing(_)
         | Command::OpenTile(_)
         | Command::Ask(_)
         | Command::ClearAsk
