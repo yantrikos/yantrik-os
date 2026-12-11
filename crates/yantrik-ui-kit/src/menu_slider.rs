@@ -23,7 +23,7 @@ fn the_popup_is_as_tall_as_its_list_and_its_slider_row() {
         c.contains("height: min(root.menu-max-height, menu-items.preferred-height + self.slider-room);"),
         "the menu's height covers the list and the slider row, up to what the window leaves"
     );
-    assert!(c.contains("slider-room: root.menu-slider-label != \"\" ? slider-block.preferred-height : 0px;"), "the row's room is its preferred height, and nothing without one");
+    assert!(c.contains("slider-room: root.slider-label != \"\" ? slider-block.preferred-height : 0px;"), "the row's room is its preferred height, and nothing without one");
 }
 
 #[test]
@@ -36,12 +36,12 @@ fn the_list_then_the_row_in_one_column_with_nothing_placed_over_anything() {
     assert!(column < list && list < items && items < row, "the column holds the list, then the row");
     assert!(!src[items..row].contains("YSlider"), "no slider inside the list");
     let tail = &src[row..];
-    let row_end = tail.find("menu-slider-note").expect("the row holds its note");
+    let row_end = tail.find("slider-note").expect("the row holds its note");
     let row_src = &tail[..row_end];
     assert!(row_src.contains("YSlider"), "the row holds the slider");
     // Nothing positions the row, and it sets no height of its own: its preferred height is what
     // the popup counts, and a height it set itself would be that number, asked of itself.
-    let head = &row_src[..row_src.find("if root.menu-slider-label").expect("the row's first child")];
+    let head = &row_src[..row_src.find("if root.slider-label").expect("the row's first child")];
     for banned in ["x:", "y:", "height:", "width:"] {
         assert!(!head.contains(banned), "the row does not set `{banned}` (it is laid out by the column)");
     }
