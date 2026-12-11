@@ -22,6 +22,7 @@ mod app_labels;
 mod colour_roles;
 #[cfg(test)]
 mod menu_slider;
+mod see_through_rules;
 #[cfg(test)]
 mod design_lint;
 #[cfg(test)]

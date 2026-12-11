@@ -55,6 +55,15 @@ export component YSlider inherits Rectangle {
     property <bool> dragging: false;
     // The slider has keyboard focus: for an owner that tracks where focus is.
     out property <bool> focused: keys.has-focus;
+    // The slider is going away mid-drag (its popup closed, it was hidden) and the pointer-up will
+    // never come: the drag ends here, and the level in hand is released once. Nothing when no drag.
+    public function settle() {
+        if (root.dragging) {
+            root.dragging = false;
+            root.gliding = false;
+            root.released(root.dragged);
+        }
+    }
     // Put keyboard focus on the slider, for an owner that moves focus itself.
     public function focus-slider() { keys.focus(); }
     // Where the track and the thumb centre are, relative to this control: for an owner that has

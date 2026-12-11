@@ -199,6 +199,9 @@ fn a_window_started_for_a_mind_never_touches_the_persons_setting() {
     }
     app.run_writes();
     assert_eq!(read_file(&file), Some(70), "the person's 70 is as they left it");
+    let state = app.describe()["state"].clone();
+    assert_eq!(state["see_through_percent"], json!(100), "describe says the window is opaque");
+    assert_eq!(state["see_through_shows"], json!("never"), "and that it never shows through");
     let alpha = app.ui(|ui| {
         use slint::ComponentHandle as _;
         ui.global::<crate::WindowChrome>().get_see_through()

@@ -290,7 +290,7 @@ impl State {
             default: files.default,
             alpha_now: backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default()),
             processor: SESSION_PROCESSOR.with(std::cell::Cell::get),
-            for_mind,
+            for_mind: for_mind || !A::SEE_THROUGH_WINDOW,
             preview: None,
             file: Some(app_file(paths.config_file())),
         }

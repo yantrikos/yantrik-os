@@ -348,6 +348,11 @@ pub trait App: Sized + 'static {
     /// does (the Terminal's rows) says `see_through::LOWEST`.
     const SEE_THROUGH_MIN: i64 = crate::see_through::UNBACKED_LOWEST;
 
+    /// The app's window is the kit's `AppWindow` and so can be see-through. An app whose window is
+    /// not (the Mind desk's, a plain `Window`) says false: it is never asked for a see-through
+    /// renderer, shows no slider and keeps no setting.
+    const SEE_THROUGH_WINDOW: bool = true;
+
     /// The name the person knows the app by, for "Takes effect the next time {name} opens".
     const SEE_THROUGH_NAME: &'static str = "this app";
 

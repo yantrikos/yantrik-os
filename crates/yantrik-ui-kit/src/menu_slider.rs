@@ -78,3 +78,17 @@ fn the_see_through_ground_is_under_everything_below_the_bar() {
     let content = w.find("@children").expect("the content");
     assert!(ground < content, "the ground is drawn before (under) the app");
 }
+
+#[test]
+fn a_drag_cut_short_by_the_popup_closing_is_released_once() {
+    let c = compact();
+    assert!(c.contains("closed => { see-slider.settle(); }"), "the menu's closing settles the slider's drag");
+    assert!(c.contains("see-slider := YSlider {"));
+    let s = strip(SLIDER).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        s.contains("public function settle() { if (root.dragging) { root.dragging = false; root.gliding = false; root.released(root.dragged); } }"),
+        "settling ends the drag and releases the level in hand, and does nothing without a drag"
+    );
+    // Once: the pointer-up after a settle finds no drag to release.
+    assert!(s.contains("PointerEventKind.up && root.dragging"));
+}
