@@ -4,7 +4,7 @@
 use super::Model;
 use crate::note::now;
 use crate::view::listing;
-use crate::view::page::{blocks, Page};
+use crate::view::page::{blocks, linked, Page};
 
 /// The page of the focused window's note, as the window shows it now. `None` with no note open.
 pub fn make(m: &mut Model) -> Option<Page> {
@@ -31,7 +31,7 @@ pub fn make(m: &mut Model) -> Option<Page> {
     }
     let (_, by_y, _, _) = listing::ink(&note, now());
     Some(Page {
-        blocks: blocks(&note.content.text, &title),
+        blocks: linked(blocks(&note.content.text, &title), &|name| m.names.resolve(name).map(str::to_string)),
         meta: meta.join(" · "),
         by_y: by_y.to_string(),
         names,
