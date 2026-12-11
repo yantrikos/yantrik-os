@@ -181,13 +181,22 @@ pub fn blocks(markdown: &str, title: &str) -> Vec<Block> {
     out
 }
 
+/// How many wikilinks one page draws as links; the rest stay as written.
+pub const LINKS: usize = 256;
+
 /// Gives the paragraphs, list items and tasks that hold a `[[wikilink]]` naming a note their
 /// `runs`. `resolve` says which note a name is (its file name) or that it names none; a name that
-/// names none stays as written, brackets and all. Nothing is run: the text is text.
+/// names none stays as written, brackets and all. Nothing is run: the text is text. The work is
+/// bounded: at most [`LINKS`] links on the page, and only the first `READ_CHARS` characters of a
+/// block are read for them.
 pub fn linked(mut blocks: Vec<Block>, resolve: &dyn Fn(&str) -> Option<String>) -> Vec<Block> {
+    let mut budget = LINKS;
     for b in &mut blocks {
+        if budget == 0 {
+            break;
+        }
         if matches!(b.kind, PARAGRAPH | BULLET | NUMBERED | TASK) {
-            let runs = runs_of(&b.text, &b.code, resolve);
+            let runs = runs_of(&b.text, &b.code, resolve, &mut budget);
             if runs.iter().any(|r| matches!(r, Run::Link { .. })) {
                 b.runs = runs;
             }
@@ -197,31 +206,58 @@ pub fn linked(mut blocks: Vec<Block>, resolve: &dyn Fn(&str) -> Option<String>) 
 }
 
 /// The runs of `text`: `[[Title]]` and `[[Title|words]]` that name a note become links (drawn as
-/// the title, or the words); everything else, an unknown name and an unclosed `[[` included, is
-/// text as written. A `[[` touching a `code` range is text.
-pub fn runs_of(text: &str, code: &[std::ops::Range<usize>], resolve: &dyn Fn(&str) -> Option<String>) -> Vec<Run> {
+/// the title, or the words, each taking one from `budget`); everything else, an unknown name and
+/// an unclosed `[[` included, is text as written. A `[[` touching a `code` range is text.
+///
+/// Linear in the text: the next `]]` is looked for once and kept until it is passed, and a name
+/// longer than the longest title is refused by its length in bytes before any character is
+/// counted.
+pub fn runs_of(text: &str, code: &[std::ops::Range<usize>], resolve: &dyn Fn(&str) -> Option<String>, budget: &mut usize) -> Vec<Run> {
+    let reach = text.char_indices().nth(crate::names::READ_CHARS).map_or(text.len(), |(i, _)| i);
+    let head = &text[..reach];
     let mut runs: Vec<Run> = vec![];
     let mut plain = String::new();
     let mut at = 0;
-    while let Some(found) = text[at..].find("[[") {
+    let mut close_at: Option<usize> = None;
+    while *budget > 0 {
+        let Some(found) = head[at..].find("[[") else { break };
         let open = at + found;
-        let Some(close) = text[open + 2..].find("]]").map(|c| open + 2 + c) else { break };
-        let inner = &text[open + 2..close];
-        let (name, words) = match inner.split_once('|') {
-            Some((n, w)) => (n.trim(), w.trim()),
-            None => (inner.trim(), inner.trim()),
+        // The next `]]` after this open: the one kept, if it is still ahead; else look again.
+        let close = match close_at.filter(|c| *c >= open + 2) {
+            Some(c) => c,
+            None => match head[open + 2..].find("]]") {
+                Some(c) => {
+                    close_at = Some(open + 2 + c);
+                    open + 2 + c
+                }
+                // No `]]` is left in the block: nothing more can be a link.
+                None => break,
+            },
         };
-        let in_code = code.iter().any(|r| r.start < close + 2 && open < r.end);
-        let id = (!in_code && !name.is_empty() && !words.is_empty() && name.chars().count() <= crate::names::TITLE_CHARS && !inner.contains(['\n', '\r']))
-            .then(|| resolve(name))
+        let inner = &head[open + 2..close];
+        // A title is at most TITLE_CHARS characters, so at most 4 bytes each.
+        let id = (inner.len() <= 4 * crate::names::TITLE_CHARS)
+            .then(|| {
+                let (name, words) = match inner.split_once('|') {
+                    Some((n, w)) => (n.trim(), w.trim()),
+                    None => (inner.trim(), inner.trim()),
+                };
+                let fits = !name.is_empty()
+                    && !words.is_empty()
+                    && name.chars().take(crate::names::TITLE_CHARS + 1).count() <= crate::names::TITLE_CHARS
+                    && !inner.contains(['\n', '\r'])
+                    && !code.iter().any(|r| r.start < close + 2 && open < r.end);
+                fits.then(|| resolve(name)).flatten().map(|id| (id, words.to_string()))
+            })
             .flatten();
         match id {
-            Some(id) => {
+            Some((id, words)) => {
                 plain.push_str(&text[at..open]);
                 if !plain.is_empty() {
                     runs.push(Run::Text(std::mem::take(&mut plain)));
                 }
-                runs.push(Run::Link { text: words.to_string(), id });
+                runs.push(Run::Link { text: words, id });
+                *budget -= 1;
                 at = close + 2;
             }
             None => {
@@ -319,7 +355,48 @@ mod tests {
         Run::Link { text: s.into(), id: id.into() }
     }
     fn runs(text: &str) -> Vec<Run> {
-        runs_of(text, &[], &known)
+        runs_of(text, &[], &known, &mut LINKS.clone())
+    }
+
+    #[test]
+    fn a_long_run_of_unmatched_opens_is_scanned_once() {
+        // One `]]` at the end and a great many opens: every open used to rescan to the end.
+        let text = format!("{}]]", "[[x ".repeat(200_000));
+        let started = std::time::Instant::now();
+        let r = runs_of(&text, &[], &|_| None, &mut LINKS.clone());
+        let took = started.elapsed();
+        assert_eq!(r.len(), 1);
+        assert!(took < std::time::Duration::from_millis(500), "{took:?}");
+        // No `]]` at all: gives up at the first open.
+        let none = "[[x ".repeat(200_000);
+        let started = std::time::Instant::now();
+        assert_eq!(runs_of(&none, &[], &known, &mut LINKS.clone()), [Run::Text(none.clone())]);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_name_longer_than_a_title_or_holding_a_close_is_not_a_link() {
+        let any = |_: &str| Some("x.md".to_string());
+        let long = format!("[[{}]]", "a".repeat(crate::names::TITLE_CHARS + 1));
+        assert_eq!(runs_of(&long, &[], &any, &mut LINKS.clone()), [t(&long)]);
+        let edge = format!("[[{}]]", "a".repeat(crate::names::TITLE_CHARS));
+        assert_eq!(runs_of(&edge, &[], &any, &mut LINKS.clone()).len(), 1);
+        let huge = format!("[[{}]]", "é".repeat(5000));
+        assert_eq!(runs_of(&huge, &[], &any, &mut LINKS.clone()), [t(&huge)]);
+        // A name ends at the first `]]`; what follows is text.
+        assert_eq!(runs_of("[[Pump quote]] x]] y", &[], &any, &mut LINKS.clone()), [l("Pump quote", "x.md"), t(" x]] y")]);
+    }
+
+    #[test]
+    fn a_page_draws_at_most_so_many_links() {
+        let any = |_: &str| Some("x.md".to_string());
+        let text = "[[a]] ".repeat(LINKS + 10);
+        let r = runs_of(&text, &[], &any, &mut LINKS.clone());
+        assert_eq!(r.iter().filter(|r| matches!(r, Run::Link { .. })).count(), LINKS);
+        assert!(matches!(r.last(), Some(Run::Text(rest)) if rest.trim_start().starts_with("[[a]]")));
+        let blocks = vec![Block { kind: PARAGRAPH, text: text.clone(), ..Block::default() }; 3];
+        let done = linked(blocks, &any);
+        assert!(!done[0].runs.is_empty() && done[1].runs.is_empty() && done[2].runs.is_empty());
     }
 
     #[test]
