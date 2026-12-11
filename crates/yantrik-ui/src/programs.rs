@@ -33,6 +33,40 @@ pub fn found(dirs: &[PathBuf], binary: &str) -> bool {
     !binary.is_empty() && !binary.contains('/') && dirs.iter().any(|d| is_program(&d.join(binary)))
 }
 
+/// How long [`found_kept`] keeps an answer. Long: an install or remove through the shell calls
+/// [`forget`] at once; only a program put there by hand waits for this.
+const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+type KeptKey = (Vec<PathBuf>, String);
+static KEPT: std::sync::Mutex<Option<std::collections::HashMap<KeptKey, (std::time::Instant, bool)>>> = std::sync::Mutex::new(None);
+/// How many full searches ran, for the tests.
+#[cfg(test)]
+static SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`found`] for what is shown, kept for [`KEPT_FOR`] (#1615): a draw a second does not search every
+/// `PATH` directory a second. Not for deciding to run something: launching goes through the real lookup.
+pub fn found_kept(dirs: &[PathBuf], binary: &str) -> bool {
+    let key = (dirs.to_vec(), binary.to_string());
+    let now = std::time::Instant::now();
+    let mut g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(Default::default);
+    if let Some((at, yes)) = map.get(&key) {
+        if now.duration_since(*at) < KEPT_FOR {
+            return *yes;
+        }
+    }
+    #[cfg(test)]
+    SEARCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let yes = found(dirs, binary);
+    map.insert(key, (now, yes));
+    yes
+}
+
+/// A harness was installed or removed: look again at the next draw.
+pub fn forget() {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// An executable regular file.
 pub fn is_program(path: &Path) -> bool {
     #[cfg(unix)]
@@ -87,6 +121,30 @@ mod tests {
         assert!(found(&dirs, "tool"));
         assert!(!found(&dirs, "data"), "not executable");
         assert!(!found(&dirs, "dir"), "a directory");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_searched_for_once_over_many_ticks_and_again_after_forget() {
+        use std::sync::atomic::Ordering;
+        let d = std::env::temp_dir().join(format!("yantrik-programs-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let dirs = vec![d.clone()];
+        let name = "yantrik-kept-probe";
+        let before = SEARCHES.load(Ordering::SeqCst);
+        for _ in 0..30 {
+            assert!(!found_kept(&dirs, name));
+        }
+        assert_eq!(SEARCHES.load(Ordering::SeqCst) - before, 1, "30 ticks at rest, one search");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(d.join(name), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(d.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(!found_kept(&dirs, name), "kept until forgotten");
+        forget();
+        assert!(found_kept(&dirs, name), "an install is seen at once");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

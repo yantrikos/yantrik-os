@@ -120,6 +120,7 @@ fn now_unix() -> u64 {
 /// So a live record is left alone, and the caller is told, because a second copy exiting at once
 /// is a handover rather than the failed launch it looks like.
 pub fn mark_launched(app_id: &str, pid: u32, binary: &str) -> bool {
+    forget_pid(pid);
     let record = RunningApp { app_id: app_id.to_string(), pid, binary: binary.to_string(), since_unix: now_unix() };
     registry().lock().map(|mut seats| seats.launched(record, pid_alive)).unwrap_or(false)
 }
@@ -129,19 +130,54 @@ pub fn mark_launched(app_id: &str, pid: u32, binary: &str) -> bool {
 /// Removes the entry only if the pid still matches. If the app was relaunched, the record now
 /// holds a newer pid, and the old reaper firing must not evict the live window.
 pub fn mark_exited(app_id: &str, pid: u32) {
+    forget_pid(pid);
     if let Ok(mut seats) = registry().lock() {
         seats.exited(app_id, pid, report_for, pid_alive);
     }
 }
 
+/// How long a "yes, alive" answer is kept. Shorter than the one-second tick, so each pid costs one
+/// `stat` per tick however many rows ask (#1615); a hard kill is seen within this and the reaper
+/// forgets the pid at once on a normal exit.
+const ALIVE_KEPT: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn alive_kept() -> &'static Mutex<HashMap<u32, std::time::Instant>> {
+    static KEPT: OnceLock<Mutex<HashMap<u32, std::time::Instant>>> = OnceLock::new();
+    KEPT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Forget what was kept about `pid`: it has just been launched or has exited.
+fn forget_pid(pid: u32) {
+    if let Ok(mut m) = alive_kept().lock() {
+        m.remove(&pid);
+    }
+}
+
+#[cfg(test)]
+static PROC_STATS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Whether pid is still a live process.
 ///
 /// A reaper thread removes an app the instant it exits, but a hard kill can leave a moment where
 /// the record still stands and the process is gone; checking `/proc` closes that gap so a caller
-/// is never told a dead app is running.
+/// is never told a dead app is running. Only "alive" is kept, and only for [`ALIVE_KEPT`].
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+    let now = std::time::Instant::now();
+    if let Ok(m) = alive_kept().lock() {
+        if m.get(&pid).is_some_and(|t| now.duration_since(*t) < ALIVE_KEPT) {
+            return true;
+        }
+    }
+    #[cfg(test)]
+    PROC_STATS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let alive = std::path::Path::new(&format!("/proc/{pid}")).exists();
+    if alive {
+        if let Ok(mut m) = alive_kept().lock() {
+            m.insert(pid, now);
+        }
+    }
+    alive
 }
 
 #[cfg(not(unix))]
@@ -195,5 +231,24 @@ mod tests {
         assert!(mark_launched(app, std::process::id(), "yantrik-notes"));
         assert!(is_running(app));
         mark_exited(app, std::process::id());
+    }
+
+    /// Twenty rows asking about the same live pid within one tick cost one `stat`, and an exit
+    /// is seen at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_pid_is_asked_of_proc_once_per_tick_however_many_rows_ask() {
+        use std::sync::atomic::Ordering;
+        let me = std::process::id();
+        forget_pid(me);
+        let before = PROC_STATS.load(Ordering::SeqCst);
+        for _ in 0..20 {
+            assert!(pid_alive(me));
+        }
+        let used = PROC_STATS.load(Ordering::SeqCst) - before;
+        assert!(used <= 1 + 3, "one stat for 20 asks (slack for parallel tests), got {used}");
+        forget_pid(me);
+        pid_alive(me);
+        assert!(PROC_STATS.load(Ordering::SeqCst) > before, "a forgotten pid is asked again");
     }
 }

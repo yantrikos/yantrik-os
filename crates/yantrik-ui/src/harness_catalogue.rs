@@ -159,7 +159,7 @@ impl Need {
 
     fn met(&self, machine: &Machine, dir: &Path) -> bool {
         if !self.binary.is_empty() {
-            return crate::programs::found(&machine.path_dirs, &self.binary);
+            return crate::programs::found_kept(&machine.path_dirs, &self.binary);
         }
         let path = self.resolve(machine, dir);
         !path.as_os_str().is_empty() && path.exists()
@@ -917,6 +917,7 @@ pub fn manifests_fresh() -> std::sync::Arc<HashMap<String, Manifest>> {
 /// An install or a remove has finished: the table is read again now, so the screen that made the
 /// change, and the next reader of either kind, see it. Call it from the job's own thread.
 pub fn invalidate() {
+    crate::programs::forget();
     let t = table();
     t.invalidate();
     t.fresh(std::time::Instant::now());
