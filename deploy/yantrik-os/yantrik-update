@@ -1851,9 +1851,6 @@ cmd_status() {
     printf 'name=%s\n' "$(build_field name)"
     printf 'installed=%s\n' "$(build_field installed)"
     printf 'backups=%s\n' "$(find "$BACKUP_DIR" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
-    # Debian's own security fixes (#1681), after the fields above.
-    printf 'security_last_run=%s\nsecurity_pending=%s\nreboot_required=%s\n' \
-      "$(security_last_run)" "$(security_pending)" "$(security_reboot_required)"
     # Added after the fields above, which keep their order: the mind's bridge is current, or the
     # update that installed it is not done, and why.
     if why="$(harness_bridge_verdict)"; then
@@ -1861,6 +1858,9 @@ cmd_status() {
     else
       printf 'bridge=not_done\nbridge_reason=%s\n' "$why"
     fi
+    # Debian's own security fixes (#1681), after the bridge's, which keep their place.
+    printf 'security_last_run=%s\nsecurity_pending=%s\nreboot_required=%s\n' \
+      "$(security_last_run)" "$(security_pending)" "$(security_reboot_required)"
     return 0
   fi
 
