@@ -8,6 +8,7 @@ use crate::model::Model;
 use crate::pane::Cue;
 use crate::store::{validate, VAULT_LIMIT};
 use crate::undo::Stepped;
+use crate::view::page;
 use crate::view::render::{CONTENT, CUES, STATUS};
 use crate::Notes;
 
@@ -46,6 +47,26 @@ pub fn edit(m: &mut Model, fx: &mut Effects<Notes>, text: String) {
         m.pane.history.edited(previous, &d.content.text);
     }
     refreshed(m, fx);
+}
+
+/// The task on source `line` (0-based) is ticked, or unticked, as an edit of the note like any
+/// other: one undo step, an autosave, the journal, and every window showing the note follows.
+/// Refused, with the sentence to say, for no open note, a note in the Trash, and a line that
+/// holds no task now.
+pub fn tick(m: &mut Model, fx: &mut Effects<Notes>, line: usize) -> Result<(), &'static str> {
+    let text = match m.current() {
+        None => return Err(said::NO_NOTE),
+        Some(c) if c.trash() => return Err(said::IN_TRASH),
+        Some(c) => c.text().to_string(),
+    };
+    match page::ticked(&text, line) {
+        page::Ticked::To { text, .. } => {
+            edit(m, fx, text);
+            fx.changed(CONTENT);
+            Ok(())
+        }
+        page::Ticked::NotATask => Err(said::NOT_A_TASK),
+    }
 }
 
 /// The notebook and tags fields say these now.

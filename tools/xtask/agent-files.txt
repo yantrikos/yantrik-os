@@ -27,6 +27,7 @@ apps/download-manager/src/intents.rs add save_dir apps/download-manager/src/agen
 apps/email/src/intents.rs select_folder folder - an IMAP folder's name on the mail server, not a path on disk
 apps/email/src/intents.rs open_message_id folder - an IMAP folder's name on the mail server, not a path on disk
 apps/image-viewer/src/intents.rs open path apps/image-viewer/src/agent_rule.rs
+apps/image-viewer/src/intents.rs select path apps/image-viewer/src/agent_rule.rs
 apps/music-player/src/intents.rs play_file path apps/music-player/src/seen.rs
 apps/notes/src/intents/files.rs import path apps/notes/src/update/library.rs
 apps/notes/src/intents/files.rs export path apps/notes/src/update/library.rs

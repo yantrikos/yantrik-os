@@ -263,6 +263,9 @@ pub(crate) struct Spec<'a> {
     pub nothing: &'a str,
     /// The whole sentence for a request the card cannot show whole.
     pub too_long: String,
+    /// Whether this caller spends the grant itself. `false` for a mail: the email service spends
+    /// it, bound to the mail it delivers, and this caller only holds the id (#1348).
+    pub spends: bool,
 }
 
 fn capital(text: &str) -> String {
@@ -279,6 +282,8 @@ pub(crate) fn is_too_long(why: &str) -> bool {
 pub struct Permit {
     unasked: Option<Unasked>,
     answered: Answered,
+    /// The id of an Allow this caller did NOT spend, to hand to whatever does (the email service).
+    grant: Option<String>,
 }
 
 /// How the shell says the answer was reached, in its own field `answered` (set by the shell and
@@ -330,7 +335,13 @@ impl Permit {
     /// caller of a follow-up that requires a press mint one (#1313, L7).
     #[cfg(any(test, feature = "test-support"))]
     pub fn asked() -> Permit {
-        Permit { unasked: None, answered: Answered::Pressed }
+        Permit { unasked: None, answered: Answered::Pressed, grant: None }
+    }
+
+    /// The approval id to hand to the service that spends it: set only for an ask that did not
+    /// spend (`Spec::spends` false) and a person allowed. Never a "yes": the service spends it.
+    pub fn grant(&self) -> Option<&str> {
+        self.grant.as_deref()
     }
 
     /// How the shell says this was answered.
@@ -381,7 +392,7 @@ pub(crate) fn ask_with(desk: &Desk, spec: &Spec<'_>, args: &serde_json::Value) -
             Answered::Pressed => Answered::Unsaid,
             other => other,
         };
-        return Ok(Permit { unasked: Some(Unasked { desk: desk.clone(), args: args.clone(), mode, action, grade }), answered });
+        return Ok(Permit { unasked: Some(Unasked { desk: desk.clone(), args: args.clone(), mode, action, grade }), answered, grant: None });
     }
     let Some(request_id) = answer["request_id"].as_str().map(str::to_string) else {
         return Err(format!(
@@ -390,7 +401,8 @@ pub(crate) fn ask_with(desk: &Desk, spec: &Spec<'_>, args: &serde_json::Value) -
         ));
     };
     match await_answer(desk, &request_id).as_str() {
-        "granted" => spend(desk, spec, &request_id, args).map(|said| Permit { unasked: None, answered: said }),
+        "granted" if !spec.spends => Ok(Permit { unasked: None, answered: Answered::Pressed, grant: Some(request_id) }),
+        "granted" => spend(desk, spec, &request_id, args).map(|said| Permit { unasked: None, answered: said, grant: None }),
         "denied" => Err(format!(
             "The person at the machine said no to {}. {nothing}. That is an answer, not an error: do not ask again \
              unless they bring it up.",
@@ -449,6 +461,7 @@ fn spec_for<'a>(q: Question, card: &Card) -> Spec<'a> {
         to_do: "do",
         nothing: "nothing was changed",
         too_long: too_long(card, "see the card's limits"),
+        spends: true,
     }
 }
 

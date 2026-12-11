@@ -90,6 +90,9 @@ pub(crate) fn focus_or_start(app_id: &str, program: Option<&str>, start: impl Fn
         return start();
     }
     let (app_id, program) = (app_id.to_string(), program.map(str::to_string));
+    // The choice reaches the stack before the launcher's close hook runs (#1653): an app that is
+    // already open is the one that must end on top, not the window that was in front.
+    crate::window_stack_live::chose_app(&app_id);
     let spawned = std::thread::Builder::new().name("yos-launch".into()).spawn(move || {
         settle(
             &app_id,

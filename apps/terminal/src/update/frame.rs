@@ -60,6 +60,8 @@ pub fn catch_up(m: &mut Model, fx: &mut Fx) {
         // Keep Find coherent as a running job appends or replaces visible text. This runs only
         // on changed frames and only while a query is open.
         find::refresh(m, fx);
+        // A selection whose lines changed, or whose pane was resized, goes.
+        super::select::refresh(m, fx);
         if let Some(error) = m.session().and_then(|s| s.error()) {
             if m.notice != error {
                 m.notice = error;
@@ -79,6 +81,7 @@ pub fn catch_up(m: &mut Model, fx: &mut Fx) {
     if any {
         arm(m, fx);
     }
+    crate::learn::learn(m);
 }
 
 fn arm(m: &mut Model, fx: &mut Fx) {

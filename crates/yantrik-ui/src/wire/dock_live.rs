@@ -37,9 +37,9 @@ impl Coalesce {
     }
 }
 
-/// Called by the stream thread after it has taken in a `done` or a close: the shell's own account
-/// of the windows has changed, so the dock must be drawn again from it.
-pub fn stream_changed() {
+/// Called after the shell's own account of the windows has changed (the stream thread took in a
+/// `done` or a close, or a screen was shown): the dock must be drawn again from it. Coalesced.
+pub fn changed() {
     if let Some(hook) = HOOK.get() {
         hook();
     }
@@ -50,7 +50,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     {
         let weak = ui.as_weak();
         super::open_screens::set_show(Box::new(move |screen| {
-            let _ = weak.upgrade_in_event_loop(move |ui| {
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
                 if ui.get_current_screen() != screen {
                     ui.set_current_screen(screen);
                     ui.invoke_navigate(screen);
@@ -68,14 +68,14 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // so a refresh here would `observe` it as still shown and put it straight back on the
             // list (seen on VM 541: Settings' × only moved it to the end). The event loop runs
             // this after the handler has finished.
-            let _ = weak.upgrade_in_event_loop(|ui| refresh(&ui, true));
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), |ui| refresh(&ui, true));
         });
     }
     let weak = ui.as_weak();
     static PENDING: std::sync::LazyLock<Coalesce> = std::sync::LazyLock::new(Coalesce::default);
     let _ = HOOK.set(Box::new(move || {
         if PENDING.want() {
-            let _ = weak.upgrade_in_event_loop(|ui| {
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), |ui| {
                 PENDING.ran();
                 refresh(&ui, true);
             });
@@ -91,6 +91,7 @@ pub fn refresh(ui: &App, event: bool) {
     let installed = catalogue.get();
     let wins = crate::windows::list_windows_throttled();
     super::pins::publish(ui, &installed);
+    super::open_screens::feed_stack(ui.get_current_screen());
     let front = crate::windows::shell_in_front();
     let open = super::open_screens::observe(ui.get_current_screen(), front);
     let items = super::system_poll::window_items(&open, &wins, front);
@@ -169,9 +170,9 @@ mod tests {
         let watch = include_str!("../toplevel_watch.rs");
         let done = &watch[watch.find("handle::Event::Done").unwrap()..];
         let done = &done[..done.find("handle::Event::Closed").unwrap()];
-        assert!(done.contains("dock_live::stream_changed()"), "`done` must refresh the dock after the focus log has moved");
+        assert!(done.contains("dock_live::changed()"), "`done` must refresh the dock after the focus log has moved");
         let closed = &watch[watch.find("handle::Event::Closed").unwrap()..];
-        assert!(closed.contains("dock_live::stream_changed()"), "a close must too");
+        assert!(closed.contains("dock_live::changed()"), "a close must too");
         let bar: String = include_str!("dock_bar.rs").split("#[cfg(test)]").next().unwrap().to_string();
         let describe = &bar[bar.find("pub fn for_describe").unwrap()..];
         assert!(describe.contains("dock_live::refresh(ui, false)"), "describe reads the dock after drawing it again");

@@ -16,16 +16,21 @@ use crate::command::{Command, Door, Kept, Removed, Work};
 use crate::model::{Model, NOTHING, PART_FORM, PART_NOTICE};
 use crate::notice;
 use crate::ownership;
+use crate::views;
 use crate::work;
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused> {
     match command {
         Command::DeleteRow(row) => {
-            // The row index is a position in the list the agenda was drawn from, which is this
-            // one. Every row of a day used to carry the id 0, so the trash icon on any of them
-            // deleted the first event on that day (617dac9).
+            // The row index is a position among the events of the day's ledger, in the order it
+            // shows them, which is this one. Every row of a day used to carry the id 0, so the
+            // trash icon on any of them deleted the first event on that day (617dac9).
             fx.changed(NOTHING);
-            let Some(event) = m.on_selected_day().get(row as usize).map(|e| (*e).clone()) else {
+            let Some(event) = usize::try_from(row)
+                .ok()
+                .and_then(|row| views::ids_on(&m.events, m.ledger_day()).into_iter().nth(row))
+                .and_then(|id| m.events.iter().find(|e| e.id == id).cloned())
+            else {
                 return Ok(());
             };
             if m.removing.contains(&event.id) {

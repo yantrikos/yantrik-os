@@ -1,0 +1,65 @@
+{
+ "command": "ssh",
+ "flags": [
+  {
+   "name": "-p",
+   "about": "Port to connect to on the remote host"
+  },
+  {
+   "name": "-i",
+   "about": "Identity (private key) file to use"
+  },
+  {
+   "name": "-L",
+   "about": "Forward a local port to a remote address"
+  },
+  {
+   "name": "-R",
+   "about": "Forward a remote port to a local address"
+  },
+  {
+   "name": "-D",
+   "about": "Open a local SOCKS proxy"
+  },
+  {
+   "name": "-J",
+   "about": "Jump through this host first"
+  },
+  {
+   "name": "-N",
+   "about": "Do not run a command; for forwarding only"
+  },
+  {
+   "name": "-v",
+   "about": "Print debugging messages"
+  },
+  {
+   "name": "-A",
+   "about": "Forward the authentication agent"
+  },
+  {
+   "name": "-X",
+   "about": "Forward the display"
+  },
+  {
+   "name": "-o",
+   "about": "Give an option in the config file's format"
+  },
+  {
+   "name": "-F",
+   "about": "Use this configuration file"
+  },
+  {
+   "name": "-l",
+   "about": "Log in as this user"
+  },
+  {
+   "name": "-T",
+   "about": "Do not allocate a terminal"
+  },
+  {
+   "name": "-t",
+   "about": "Force a terminal"
+  }
+ ]
+}

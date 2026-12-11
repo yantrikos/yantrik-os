@@ -163,7 +163,7 @@ fn poller_loop(
                     // Add user message to desktop UI chat
                     let user_text = update.text.clone();
                     let weak = ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                         if let Some(ui) = weak.upgrade() {
                             let messages = ui.get_messages();
                             let model = messages
@@ -265,7 +265,7 @@ fn poller_loop(
                     // Add assistant response to desktop UI
                     let resp_text = response.clone();
                     let weak = ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                         if let Some(ui) = weak.upgrade() {
                             let messages = ui.get_messages();
                             let model = messages
@@ -415,7 +415,7 @@ fn handle_voice_message(
     // 4. Show transcription in desktop UI
     let ui_text = format!("[Voice] {}", &transcribed);
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             let messages = ui.get_messages();
             let model = messages
@@ -519,7 +519,7 @@ fn handle_voice_message(
     // 9. Add to desktop UI
     let resp_text = response;
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             let messages = ui.get_messages();
             let model = messages

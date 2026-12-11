@@ -43,4 +43,41 @@ for action in ("click", "type", "select", "dialog", "drag", "context_click", "co
 check("a key with no text is silent", outbound("press", {"key": "Enter"}) == "os_act")
 check("a key with a letter is outbound", outbound("press", {"key": "s"}) == "web_type")
 check("go is read as an address", outbound("go", {"url": "https://a.example/"}) == "web_go")
+
+# ── A mail an agent sends (#1348 a): the card is the one the email service spends the grant on.
+import json
+vectors = json.load(open(os.path.join(HERE, "mail-card-vectors.json"), encoding="utf-8"))
+for v in vectors["cards"]:
+    mail, refusal = mcp.mail_request(dict(v["mail"]))
+    check("mail %r is accepted" % v["mail"]["subject"], refusal is None and mail is not None)
+    check("the bridge's card for %r is the contract's, byte for byte" % v["mail"]["subject"],
+          mcp.mail_card(mail) == v["card"])
+base = dict(vectors["cards"][0]["mail"])
+for bad in vectors["refused_header_values"]:
+    for key in ("subject", "account"):
+        check("a control character %r in %s is refused, not cleaned" % (bad, key),
+              mcp.mail_request(dict(base, **{key: bad}))[1] is not None)
+    check("%r in in_reply_to is refused" % bad, mcp.mail_request(dict(base, in_reply_to=bad))[1] is not None)
+    for key in ("to", "cc", "bcc"):
+        check("%r in %s is refused" % (bad, key), mcp.mail_request(dict(base, **{key: ["a@b.example" + bad]}))[1] is not None)
+for fine in vectors["accepted_header_values"]:
+    check("%r is fine in a subject" % fine, mcp.mail_request(dict(base, subject=fine))[1] is None)
+for good in vectors["accepted_addresses"]:
+    check("%r is a bare address" % good, mcp.bare_address(good) is None and mcp.mail_request(dict(base, to=[good]))[1] is None)
+for bad in vectors["refused_addresses"]:
+    check("%r is not a bare address" % bad, mcp.bare_address(bad) is not None)
+    for key in ("to", "cc", "bcc"):
+        check("%r in %s is refused early" % (bad, key), mcp.mail_request(dict(base, **{key: [bad]}))[1] is not None)
+check("no recipient is refused", mcp.mail_request(dict(base, to=[]))[1] is not None)
+check("an unknown field is refused", mcp.mail_request(dict(base, attachments=["/etc/passwd"]))[1] is not None)
+check("a string recipient is one recipient", mcp.mail_request(dict(base, to="a@b.example"))[0]["to"] == ["a@b.example"])
+src = open(os.path.join(HERE, "yos-mcp"), encoding="utf-8").read()
+check("send_mail goes to `yos send-mail` on STDIN with the id unspent, never argv or `--grant`",
+      'argv = [YOS, "send-mail"]' in src and "mail_input = json.dumps(dict(mail, approval_id=grant))" in src
+      and '{"input": mail_input}' in src and 'json.dumps(dict(mail, approval_id=grant))]' not in src)
+yos_src = open(os.path.join(HERE, "yos"), encoding="utf-8").read()
+send_mail = yos_src.split("def cmd_send_mail(argv):")[1].split("\n# ── The browser")[0]
+check("yos send-mail reads stdin and refuses an argument", "sys.stdin.read()" in send_mail and "if argv not in" in send_mail)
+check("yos send-mail sends the agent token beside the params", 'params["agent_token"] = token' in send_mail)
+check("the mail is in no environment variable of the child", "mail_input" in src and "env[" not in src.split("mail_input = json.dumps")[1][:200])
 sys.exit(1 if FAILED else 0)

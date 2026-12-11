@@ -144,6 +144,10 @@ pub struct Store {
     pub last: Option<String>,
     #[serde(default)]
     layouts: BTreeMap<String, BTreeMap<String, Pos>>,
+    /// The sizes in the order they were used, the most recent last: what eviction goes by. A size
+    /// from a file that predates this is not in it, and goes first.
+    #[serde(default)]
+    used: Vec<String>,
     /// The file was there and could not be read: do not write over it.
     #[serde(skip)]
     unreadable: Option<String>,
@@ -154,7 +158,7 @@ pub struct Store {
 
 impl Default for Store {
     fn default() -> Self {
-        Store { version: VERSION, snap: true, icons: true, last: None, layouts: BTreeMap::new(), unreadable: None, corrupt: false }
+        Store { version: VERSION, snap: true, icons: true, last: None, layouts: BTreeMap::new(), used: Vec::new(), unreadable: None, corrupt: false }
     }
 }
 
@@ -217,10 +221,22 @@ impl Store {
     pub fn set(&mut self, grid_key: &str, name: &str, pos: Pos) {
         self.last = Some(grid_key.to_string());
         if !self.layouts.contains_key(grid_key) && self.layouts.len() >= MAX_LAYOUTS {
-            if let Some(old) = self.layouts.keys().find(|k| Some(k.as_str()) != self.last.as_deref()).cloned() {
+            // The least recently used: a size with no place in `used` first, then the oldest use.
+            let old = self
+                .layouts
+                .keys()
+                .find(|k| !self.used.contains(k))
+                .or_else(|| self.used.iter().find(|k| self.layouts.contains_key(*k)))
+                .cloned();
+            if let Some(old) = old {
                 self.layouts.remove(&old);
+                self.used.retain(|k| *k != old);
             }
         }
+        self.used.retain(|k| k != grid_key);
+        self.used.push(grid_key.to_string());
+        let layouts = &self.layouts;
+        self.used.retain(|k| layouts.contains_key(k) || k == grid_key);
         let layout = self.layouts.entry(grid_key.to_string()).or_default();
         if layout.len() < MAX_ENTRIES || layout.contains_key(name) {
             layout.insert(name.to_string(), pos);

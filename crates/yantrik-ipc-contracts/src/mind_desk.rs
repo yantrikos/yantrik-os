@@ -231,8 +231,14 @@ fn word_is_private(word: &str) -> bool {
     // An argument: a flag, or `key=value`.
     let argument = w.starts_with("--") || (w.contains('=') && !w.starts_with('='));
     let address = w.contains("://");
-    // A secret: a known prefix, or a long unbroken run of token characters, or a long run of
-    // letters and digits with no separator at all.
+    separator || drive || home || argument || address || word_is_secret(w)
+}
+
+/// Whether one word (already trimmed of quotes) looks like a secret: a known prefix, or a long
+/// unbroken run of token characters, or a long run of letters and digits with no separator at all.
+/// The part of [`word_is_private`] that is only about secrets, for a reader (the Terminal's kept
+/// commands) that has every reason to keep paths and flags.
+pub fn word_is_secret(w: &str) -> bool {
     let prefixed = ["sk-", "sk_", "ghp_", "gho_", "ghs_", "github_pat_", "xox", "AKIA", "ASIA", "eyJ", "Bearer", "glpat-"]
         .iter()
         .any(|p| w.starts_with(p));
@@ -241,7 +247,7 @@ fn word_is_private(word: &str) -> bool {
         && w.chars().all(|c| c.is_ascii_alphanumeric())
         && w.chars().any(|c| c.is_ascii_digit())
         && w.chars().any(|c| c.is_ascii_alphabetic());
-    separator || drive || home || argument || address || prefixed || long || packed
+    prefixed || long || packed
 }
 
 /// Whether a line carries anything the chrome must not show.

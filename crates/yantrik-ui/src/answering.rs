@@ -85,7 +85,20 @@ pub(crate) fn asked_for(home: &std::path::Path, mind: &str) -> String {
 
 /// The model answering `mind`. A refusal is what the gateway would say to its next call.
 pub fn answering(mind: &str) -> Result<Answer, Refusal> {
-    let asked = asked_for(&crate::wire::harness_provider::home_dir(), mind);
+    answering_asked(mind, asked_for(&crate::wire::harness_provider::home_dir(), mind))
+}
+
+/// [`answering`] with what the mind's config asks for read from the file now: for a decision.
+pub(crate) fn answering_fresh(mind: &str) -> Result<Answer, Refusal> {
+    answering_asked(mind, asked_for_fresh(&crate::wire::harness_provider::home_dir(), mind))
+}
+
+/// [`asked_for`] read from the config file now: for a decision.
+pub(crate) fn asked_for_fresh(home: &std::path::Path, mind: &str) -> String {
+    crate::provider_handoff::adapter_for(mind).and_then(|a| a.asks_gateway_for_fresh(home)).unwrap_or_else(|| yantrik_gateway::PICKED.to_string())
+}
+
+fn answering_asked(mind: &str, asked: String) -> Result<Answer, Refusal> {
     let planned = crate::gateway::route_for(mind, &asked).map(|r| Plan {
         account_id: r.target.account,
         model: r.target.model,

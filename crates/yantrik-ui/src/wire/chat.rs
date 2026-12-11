@@ -436,15 +436,16 @@ fn wire_queue(ui: &App, ctx: &AppContext) {
     });
     let bridge = ctx.bridge.clone();
     let streams = streaming::Streams::new();
-    let timer = Timer::default();
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
-        let Some(ui) = ui_weak.upgrade() else { return };
+    // Sends a held message once its mind has finished. Runs only while one is held (#1615):
+    // `lens_queue::hold` wakes it.
+    let ticker = crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), std::time::Duration::from_millis(250), move || {
+        let Some(ui) = ui_weak.upgrade() else { return false };
         if let Some((text, typed)) = super::lens_queue::due(&ui) {
             dispatch(&ui_weak, &bridge, &text, &streams, true, typed);
         }
+        super::lens_queue::pending()
     });
-    // The timer lives as long as the shell, the idiom every wire module uses.
-    std::mem::forget(timer);
+    super::lens_queue::set_ticker(ticker);
 }
 
 /// New chat (#246): the Lens empties, and whichever mind is answering starts a new conversation.

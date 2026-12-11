@@ -1,0 +1,171 @@
+{
+ "command": "docker",
+ "subcommands": [
+  {
+   "name": "run",
+   "about": "Create and run a new container from an image",
+   "flags": [
+    {
+     "name": "--rm",
+     "about": "Remove the container when it exits"
+    },
+    {
+     "name": "-it",
+     "about": "Interactive, with a terminal"
+    },
+    {
+     "name": "-d",
+     "about": "Run in the background"
+    },
+    {
+     "name": "-p",
+     "about": "Publish a port"
+    },
+    {
+     "name": "-v",
+     "about": "Bind mount a volume"
+    },
+    {
+     "name": "--name",
+     "about": "Name the container"
+    },
+    {
+     "name": "-e",
+     "about": "Set an environment variable"
+    }
+   ]
+  },
+  {
+   "name": "ps",
+   "about": "List containers",
+   "flags": [
+    {
+     "name": "-a",
+     "about": "Show stopped ones too"
+    }
+   ]
+  },
+  {
+   "name": "images",
+   "about": "List images"
+  },
+  {
+   "name": "build",
+   "about": "Build an image from a Dockerfile",
+   "flags": [
+    {
+     "name": "-t",
+     "about": "Name and tag the image"
+    },
+    {
+     "name": "-f",
+     "about": "Name of the Dockerfile"
+    }
+   ]
+  },
+  {
+   "name": "pull",
+   "about": "Download an image from a registry"
+  },
+  {
+   "name": "push",
+   "about": "Upload an image to a registry"
+  },
+  {
+   "name": "exec",
+   "about": "Run a command in a running container",
+   "flags": [
+    {
+     "name": "-it",
+     "about": "Interactive, with a terminal"
+    }
+   ]
+  },
+  {
+   "name": "logs",
+   "about": "Fetch the logs of a container",
+   "flags": [
+    {
+     "name": "-f",
+     "about": "Follow the output"
+    },
+    {
+     "name": "--tail",
+     "about": "Show this many lines from the end"
+    }
+   ]
+  },
+  {
+   "name": "stop",
+   "about": "Stop one or more running containers"
+  },
+  {
+   "name": "start",
+   "about": "Start one or more stopped containers"
+  },
+  {
+   "name": "restart",
+   "about": "Restart one or more containers"
+  },
+  {
+   "name": "rm",
+   "about": "Remove one or more containers",
+   "flags": [
+    {
+     "name": "-f",
+     "about": "Force the removal of a running container"
+    }
+   ]
+  },
+  {
+   "name": "rmi",
+   "about": "Remove one or more images"
+  },
+  {
+   "name": "compose",
+   "about": "Define and run multi-container applications"
+  },
+  {
+   "name": "network",
+   "about": "Manage networks"
+  },
+  {
+   "name": "volume",
+   "about": "Manage volumes"
+  },
+  {
+   "name": "system",
+   "about": "Manage Docker (disk use, clean-up)"
+  },
+  {
+   "name": "inspect",
+   "about": "Return low-level information on Docker objects"
+  },
+  {
+   "name": "cp",
+   "about": "Copy files between a container and the local filesystem"
+  },
+  {
+   "name": "login",
+   "about": "Authenticate to a registry"
+  },
+  {
+   "name": "tag",
+   "about": "Create a tag that refers to a source image"
+  }
+ ],
+ "flags": [
+  {
+   "name": "--version",
+   "about": "Print the docker version"
+  },
+  {
+   "name": "--help",
+   "about": "Show the help"
+  },
+  {
+   "name": "-H",
+   "about": "Daemon socket to connect to"
+  }
+ ]
+}

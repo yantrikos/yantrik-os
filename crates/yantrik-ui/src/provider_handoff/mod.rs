@@ -294,6 +294,11 @@ pub(crate) trait Handoff: Send + Sync {
     fn asks_gateway_for(&self, _home: &Path) -> Option<String> {
         Some(yantrik_gateway::PICKED.into())
     }
+    /// [`Handoff::asks_gateway_for`] read from the file now. Pi's `asks_gateway_for` keeps what it
+    /// read (it is drawn on every refresh); what decides asks this one. The others read fresh already.
+    fn asks_gateway_for_fresh(&self, home: &Path) -> Option<String> {
+        self.asks_gateway_for(home)
+    }
 }
 
 /// Whether a mind given Yantrik models is still on them, by what it reports. Only the Mind needs
@@ -344,8 +349,30 @@ pub(crate) fn start_companion(home: &Path, bridge: std::sync::Arc<crate::bridge:
 }
 
 /// Whether the harness was pointed at the gateway here (and not since reverted).
+///
+/// Asked about every mind on every pass of the gatherer, so it is a `stat` and a read only when the
+/// marker's modification time or length changed: at rest a pass costs one `stat` per mind.
 pub(crate) fn uses_gateway(home: &Path, harness: &str) -> bool {
-    marker(home, harness).is_some_and(|m| m.provider_id == GATEWAY_ID)
+    use std::sync::Mutex;
+    type Seen = Option<(std::time::SystemTime, u64)>;
+    static KNOWN: Mutex<Vec<(PathBuf, Seen, bool)>> = Mutex::new(Vec::new());
+    let path = marker_path(home, harness);
+    let seen: Seen = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    {
+        let known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, was, answer)) = known.iter().find(|(p, _, _)| *p == path) {
+            if *was == seen {
+                return *answer;
+            }
+        }
+    }
+    let answer = marker(home, harness).is_some_and(|m| m.provider_id == GATEWAY_ID);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    match known.iter_mut().find(|(p, _, _)| *p == path) {
+        Some(entry) => *entry = (path, seen, answer),
+        None => known.push((path, seen, answer)),
+    }
+    answer
 }
 
 /// What wiring a harness at install did ([`wire_at_install`]).
@@ -455,6 +482,18 @@ pub(crate) fn read_config(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// [`read_json_object`] for what is shown or answered, not rewritten: the text is kept and read
+/// again only when the file's modification time or length changes (`file_cache`, #1615).
+pub(crate) fn read_json_object_cached(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match crate::file_cache::read(path) {
+        Some(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(m)) => Ok(m),
+            _ => read_json_object(path),
+        },
+        None => Ok(serde_json::Map::new()),
+    }
+}
+
 /// A JSON file of the harness's own, read as an object (a missing file is an empty one). A file
 /// that is not plain JSON — comments, JSON5 — is left alone and said to be.
 pub(crate) fn read_json_object(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
@@ -494,14 +533,23 @@ pub(crate) fn marker_path(home: &Path, harness: &str) -> PathBuf {
     home.join(".config/yantrik/handoff").join(format!("{harness}.json"))
 }
 
+/// The marker, read from the file now. What decides, writes or sends reads it this way.
 pub(crate) fn marker(home: &Path, harness: &str) -> Option<Marker> {
     let text = std::fs::read_to_string(marker_path(home, harness)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
+/// The marker as last kept: read again only when the file's modification time or length changes
+/// (#1615). For drawing a row only. Nothing that decides, writes or sends may call it: a rewrite
+/// of the same length within one timestamp tick is not seen.
+pub(crate) fn marker_shown(home: &Path, harness: &str) -> Option<Marker> {
+    let text = crate::file_cache::read(&marker_path(home, harness))?;
+    serde_json::from_str(&text).ok()
+}
+
 /// The row's line: "Provider: NVIDIA NIM · nvidia/nemotron-…" once assigned, else its own.
 pub(crate) fn row_line(home: &Path, harness: &str) -> String {
-    match (adapter_for(harness), marker(home, harness)) {
+    match (adapter_for(harness), marker_shown(home, harness)) {
         // A mind on the gateway asks for "picked": whatever the person picks in the ask bar.
         (_, Some(m)) if m.provider_id == GATEWAY_ID && m.model.trim() == "picked" => {
             format!("Provider: {}, the model you pick in the ask bar", m.provider_name)

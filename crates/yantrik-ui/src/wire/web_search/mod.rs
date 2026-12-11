@@ -154,7 +154,7 @@ pub fn wire(ui: &App) {
         let weak = ui.as_weak();
         std::thread::spawn(move || {
             let probe = client::probe(&url, client::TIMEOUT);
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let g = ui.global::<WebSearchState>();
                 g.set_testing(false);

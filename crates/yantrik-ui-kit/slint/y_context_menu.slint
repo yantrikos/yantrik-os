@@ -1,6 +1,6 @@
 // YContextMenu — context menu with icon + label + shortcut.
 // Separators, disabled items, hover/keyboard-active states.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { YShadow } from "y_shadow.slint";
 
 export struct YMenuAction {
@@ -23,21 +23,27 @@ export component YContextMenu inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    visible: root.open;
+    // Arrival progress (#1618): opacity 0 to 1 and 6px toward the anchor to 0 in `Motion.pop`
+    // with `Motion.arrive`; leaving is opacity alone, in `Motion.leave`.
+    property <float> t: root.open ? 1 : 0;
+    animate t { duration: root.open ? Motion.pop : Motion.leave; easing: root.open ? Motion.arrive : Motion.depart; }
+    visible: root.open || root.t > 0;
 
     // Backdrop (invisible, catches clicks outside)
     TouchArea {
         width: 100%;
         height: 100%;
+        enabled: root.open;
         clicked => { root.close-menu(); }
     }
 
     // Menu panel
     // Its shadow is a picture under it (y_shadow.slint): a VM draws no `drop-shadow`.
-    YShadow { x: panel.x; y: panel.y; width: panel.width; height: panel.height; }
+    YShadow { x: panel.x; y: panel.y; width: panel.width; height: panel.height; strength: root.t; }
     panel := Rectangle {
         x: root.menu-x;
-        y: root.menu-y;
+        y: root.menu-y + (root.open ? (1 - root.t) * -6px : 0px);
+        opacity: root.t;
         width: 220px;
         // Sized to its rows, not to the screen. A Rectangle does not size itself to its children,
         // and with no height this filled the whole parent — so the first time this component was
@@ -65,7 +71,7 @@ export component YContextMenu inherits Rectangle {
                     opacity: action.disabled ? 0.4 : 1.0;
 
                     action-ta := TouchArea {
-                        enabled: !action.disabled;
+                        enabled: !action.disabled && root.open;
                         mouse-cursor: action.disabled ? default : pointer;
                         clicked => {
                             root.action-clicked(action.id);

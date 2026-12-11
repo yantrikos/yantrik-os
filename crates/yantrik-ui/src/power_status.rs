@@ -122,7 +122,7 @@ pub(crate) fn apply_profile(ui: &App, profile: Option<&PowerProfileInfo>) {
 
 /// Show what the daemon says is in effect, from any thread.
 pub(crate) fn apply_profile_later(weak: slint::Weak<App>, now: Option<yantrik_os::power_profile::PowerProfiles>) {
-    let _ = weak.upgrade_in_event_loop(move |ui| {
+    let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
         apply_profile(&ui, now.map(|p| PowerProfileInfo { active: p.active, offered: p.offered }).as_ref());
     });
 }

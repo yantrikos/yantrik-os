@@ -146,6 +146,8 @@ const KEYS: &[&str] = &[
     "view",
     "week_starts_on",
     "events_on_selected_day",
+    "free",
+    "overlaps",
     "naming",
     "days_with_events",
     "events_this_month",
@@ -257,6 +259,12 @@ fn the_month_is_described_as_it_was() {
                 { "id": "ev-review", "title": "Design review", "date": "2026-09-23", "time": "14:00 – 15:30",
                   "all_day": false, "may_delete_unasked": false },
             ],
+            "free": [
+                { "from": "08:00", "to": "09:30", "minutes": 90 },
+                { "from": "09:45", "to": "14:00", "minutes": 255 },
+                { "from": "15:30", "to": "21:00", "minutes": 330 },
+            ],
+            "overlaps": [],
             "naming": {
                 "ev-standup": "Standup, Wed 23 Sep 09:30",
                 "ev-review": "Design review, Wed 23 Sep 14:00",

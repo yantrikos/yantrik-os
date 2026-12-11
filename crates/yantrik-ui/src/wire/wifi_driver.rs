@@ -23,7 +23,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             if note != last {
                 last = note.clone();
                 let weak = weak.clone();
-                let alive = slint::invoke_from_event_loop(move || {
+                let alive = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_onboard_hw_note(note.into());
                     }

@@ -14,7 +14,7 @@
 //
 // Each segment is its own Tab stop; Space or Enter chooses it. Sized for a header or toolbar
 // row (Theme.h-compact).
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 
 export component YSegmented inherits Rectangle {
     // Read by assistive tech before each option, so "C" is heard as "Temperature unit: C".
@@ -30,19 +30,54 @@ export component YSegmented inherits Rectangle {
     border-color: Theme.control-edge;
     background: Theme.control-well;
 
+    // The one selection pill (#1618). It travels from the old item to the new one in `settle`
+    // with `arrive`; the items no longer fade their own backgrounds. Each item says where it is
+    // when it is in force (or moves while in force), and the pill follows.
+    property <length> pill-x: 2px;
+    property <length> pill-w: 0px;
+    property <bool> travel: false;
+    Rectangle {
+        x: root.pill-x;
+        y: 2px;
+        width: root.pill-w;
+        height: parent.height - 4px;
+        visible: root.pill-w > 0px;
+        border-radius: Theme.r-sm;
+        background: Theme.control-fill-hover;
+        border-width: 1px;
+        border-color: Theme.control-edge-strong;
+        // It is in place when the control first appears and travels only when the selection changes
+        // after that: `travel` is raised by a change of selection and dropped by a change of layout.
+        animate x { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
+        animate width { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
+    }
+
     HorizontalLayout {
         padding: 2px;
         spacing: 2px;
 
         for item[i] in root.items : seg := Rectangle {
             property <bool> in-force: i == root.selected;
-            min-width: 30px;
+            // As wide as its bold label whatever its state, so choosing never changes the layout.
+            width: max(30px, seg-bold.preferred-width + 2 * Theme.sp-2);
             horizontal-stretch: 0;
             border-radius: Theme.r-sm;
-            background: seg.in-force ? Theme.control-fill-hover : seg-ta.has-hover ? Theme.hover-fill : transparent;
-            border-width: seg-keys.has-focus ? 2px : seg.in-force ? 1px : 0px;
-            border-color: seg-keys.has-focus ? Theme.focus-ring : Theme.control-edge-strong;
-            animate background { duration: Theme.dur-fast; }
+            background: !seg.in-force && seg-ta.has-hover ? Theme.hover-fill : transparent;
+            border-width: seg-keys.has-focus ? 2px : 0px;
+            border-color: Theme.focus-ring;
+            animate background { duration: Motion.press; }
+            function follow() { if (seg.in-force) { root.pill-x = seg.x; root.pill-w = seg.width; } }
+            init => { seg.follow(); }
+            changed in-force => { root.travel = true; seg.follow(); }
+            changed x => { root.travel = false; seg.follow(); }
+            changed width => { root.travel = false; seg.follow(); }
+
+            seg-bold := Text {
+                visible: false;
+                text: item;
+                font-size: Theme.fs-caption;
+                font-weight: 600;
+            }
 
             seg-keys := FocusScope {
                 accessible-role: button;
