@@ -1,0 +1,397 @@
+{
+ "command": "git",
+ "subcommands": [
+  {
+   "name": "add",
+   "about": "Add file contents to the index",
+   "flags": [
+    {
+     "name": "-A",
+     "about": "Add changes from all tracked and untracked files"
+    },
+    {
+     "name": "-p",
+     "about": "Choose hunks to add one by one"
+    },
+    {
+     "name": "-u",
+     "about": "Update tracked files only"
+    }
+   ]
+  },
+  {
+   "name": "bisect",
+   "about": "Use binary search to find the commit that introduced a bug"
+  },
+  {
+   "name": "branch",
+   "about": "List, create, or delete branches",
+   "flags": [
+    {
+     "name": "-d",
+     "about": "Delete a fully merged branch"
+    },
+    {
+     "name": "-D",
+     "about": "Delete a branch whatever its state"
+    },
+    {
+     "name": "-m",
+     "about": "Move or rename a branch"
+    },
+    {
+     "name": "-a",
+     "about": "List remote and local branches"
+    }
+   ]
+  },
+  {
+   "name": "checkout",
+   "about": "Switch branches or restore working tree files",
+   "flags": [
+    {
+     "name": "-b",
+     "about": "Create a new branch and switch to it"
+    },
+    {
+     "name": "--",
+     "about": "Treat what follows as paths"
+    }
+   ]
+  },
+  {
+   "name": "cherry-pick",
+   "about": "Apply the changes introduced by some existing commits",
+   "flags": [
+    {
+     "name": "--continue",
+     "about": "Continue after a conflict is resolved"
+    },
+    {
+     "name": "--abort",
+     "about": "Cancel and go back to before"
+    }
+   ]
+  },
+  {
+   "name": "clean",
+   "about": "Remove untracked files from the working tree",
+   "flags": [
+    {
+     "name": "-n",
+     "about": "Show what would be removed"
+    },
+    {
+     "name": "-f",
+     "about": "Remove for real"
+    },
+    {
+     "name": "-d",
+     "about": "Include untracked folders"
+    }
+   ]
+  },
+  {
+   "name": "clone",
+   "about": "Clone a repository into a new directory",
+   "flags": [
+    {
+     "name": "--depth",
+     "about": "Fetch only the latest commits"
+    },
+    {
+     "name": "--branch",
+     "about": "Check out this branch"
+    }
+   ]
+  },
+  {
+   "name": "commit",
+   "about": "Record changes to the repository",
+   "flags": [
+    {
+     "name": "-m",
+     "about": "Use this message"
+    },
+    {
+     "name": "-a",
+     "about": "Commit every changed tracked file"
+    },
+    {
+     "name": "--amend",
+     "about": "Replace the last commit"
+    },
+    {
+     "name": "--no-verify",
+     "about": "Skip the commit hooks"
+    }
+   ]
+  },
+  {
+   "name": "diff",
+   "about": "Show changes between commits, the index and the working tree",
+   "flags": [
+    {
+     "name": "--staged",
+     "about": "Show what is staged"
+    },
+    {
+     "name": "--stat",
+     "about": "Show a summary of the changes"
+    }
+   ]
+  },
+  {
+   "name": "fetch",
+   "about": "Download objects and refs from another repository",
+   "flags": [
+    {
+     "name": "--all",
+     "about": "Fetch every remote"
+    },
+    {
+     "name": "--prune",
+     "about": "Drop branches that are gone on the remote"
+    }
+   ]
+  },
+  {
+   "name": "grep",
+   "about": "Print lines matching a pattern",
+   "flags": [
+    {
+     "name": "-n",
+     "about": "Show line numbers"
+    },
+    {
+     "name": "-i",
+     "about": "Ignore case"
+    }
+   ]
+  },
+  {
+   "name": "init",
+   "about": "Create an empty Git repository or reinitialize an existing one"
+  },
+  {
+   "name": "log",
+   "about": "Show commit logs",
+   "flags": [
+    {
+     "name": "--oneline",
+     "about": "One line for each commit"
+    },
+    {
+     "name": "--graph",
+     "about": "Draw the branches"
+    },
+    {
+     "name": "-p",
+     "about": "Show the change of each commit"
+    },
+    {
+     "name": "-n",
+     "about": "Limit how many commits"
+    }
+   ]
+  },
+  {
+   "name": "merge",
+   "about": "Join two or more development histories together",
+   "flags": [
+    {
+     "name": "--no-ff",
+     "about": "Always make a merge commit"
+    },
+    {
+     "name": "--abort",
+     "about": "Cancel a merge in progress"
+    }
+   ]
+  },
+  {
+   "name": "mv",
+   "about": "Move or rename a file, a directory, or a symlink"
+  },
+  {
+   "name": "pull",
+   "about": "Fetch from and integrate with another repository or a local branch",
+   "flags": [
+    {
+     "name": "--rebase",
+     "about": "Rebase instead of merging"
+    },
+    {
+     "name": "--ff-only",
+     "about": "Refuse anything but a fast-forward"
+    }
+   ]
+  },
+  {
+   "name": "push",
+   "about": "Update remote refs along with associated objects",
+   "flags": [
+    {
+     "name": "-u",
+     "about": "Set the upstream branch"
+    },
+    {
+     "name": "--force-with-lease",
+     "about": "Force, but only if the remote is as you last saw it"
+    },
+    {
+     "name": "--tags",
+     "about": "Push the tags too"
+    }
+   ]
+  },
+  {
+   "name": "rebase",
+   "about": "Reapply commits on top of another base tip",
+   "flags": [
+    {
+     "name": "-i",
+     "about": "Edit the list of commits first"
+    },
+    {
+     "name": "--continue",
+     "about": "Continue after a conflict is resolved"
+    },
+    {
+     "name": "--abort",
+     "about": "Cancel and go back to before"
+    }
+   ]
+  },
+  {
+   "name": "remote",
+   "about": "Manage set of tracked repositories",
+   "flags": [
+    {
+     "name": "-v",
+     "about": "Show the addresses"
+    }
+   ]
+  },
+  {
+   "name": "reset",
+   "about": "Reset current HEAD to the specified state",
+   "flags": [
+    {
+     "name": "--soft",
+     "about": "Keep the index and the working tree"
+    },
+    {
+     "name": "--hard",
+     "about": "Throw away the index and the working tree changes"
+    }
+   ]
+  },
+  {
+   "name": "restore",
+   "about": "Restore working tree files",
+   "flags": [
+    {
+     "name": "--staged",
+     "about": "Restore the index instead"
+    }
+   ]
+  },
+  {
+   "name": "revert",
+   "about": "Revert some existing commits"
+  },
+  {
+   "name": "rm",
+   "about": "Remove files from the working tree and from the index",
+   "flags": [
+    {
+     "name": "--cached",
+     "about": "Remove from the index only"
+    }
+   ]
+  },
+  {
+   "name": "show",
+   "about": "Show various types of objects"
+  },
+  {
+   "name": "stash",
+   "about": "Stash the changes in a dirty working directory away",
+   "flags": [
+    {
+     "name": "pop",
+     "about": "Apply the newest stash and drop it"
+    },
+    {
+     "name": "list",
+     "about": "List the stashes"
+    },
+    {
+     "name": "-u",
+     "about": "Include untracked files"
+    }
+   ]
+  },
+  {
+   "name": "status",
+   "about": "Show the working tree status",
+   "flags": [
+    {
+     "name": "-s",
+     "about": "Short format"
+    },
+    {
+     "name": "-b",
+     "about": "Show the branch"
+    }
+   ]
+  },
+  {
+   "name": "switch",
+   "about": "Switch branches",
+   "flags": [
+    {
+     "name": "-c",
+     "about": "Create a new branch and switch to it"
+    }
+   ]
+  },
+  {
+   "name": "tag",
+   "about": "Create, list, delete or verify a tag object",
+   "flags": [
+    {
+     "name": "-a",
+     "about": "Make an annotated tag"
+    },
+    {
+     "name": "-d",
+     "about": "Delete a tag"
+    }
+   ]
+  },
+  {
+   "name": "worktree",
+   "about": "Manage multiple working trees"
+  }
+ ],
+ "flags": [
+  {
+   "name": "--version",
+   "about": "Print the git version"
+  },
+  {
+   "name": "--help",
+   "about": "Show the help"
+  },
+  {
+   "name": "-C",
+   "about": "Run as if started in this folder"
+  },
+  {
+   "name": "--no-pager",
+   "about": "Do not pipe output into a pager"
+  }
+ ]
+}

@@ -81,6 +81,15 @@ pub struct Tab {
     pub owner: Option<crate::owner::Owner>,
     /// The window tab this shell is a pane of (`panes.rs`). A tab with no split is one pane.
     pub group: u64,
+    /// What the shell is being typed at, offered as grey and a list (`learn.rs`). Filled when the
+    /// typed text changes; drawn by nothing yet (#1661, slice 2). Never in `describe`.
+    pub suggestion: Option<crate::suggest::Suggestion>,
+    /// The text the suggestion is for, so an unchanged line is not worked out again.
+    pub typed: Option<String>,
+    /// Path rows a worker listed for exactly `typed` (`learn::paths_arrived`).
+    pub paths: Vec<crate::suggest::Row>,
+    /// The session's revision when `learn.rs` last looked.
+    pub learned: u64,
     /// What the person selected with the mouse in this pane (`selection.rs`, #1652).
     pub selection: Option<crate::selection::Selection>,
 }
@@ -191,6 +200,10 @@ pub struct Model {
     pub answer: Value,
 
     pub hub: Hub,
+    /// What was run before, kept on this machine (`history.rs`). Empty in a Mind's copy.
+    pub history: crate::history::History,
+    /// The tools the suggester knows (`suggest/spec.rs`).
+    pub specs: crate::suggest::Specs,
     /// This copy is drawn for a Mind: terminal contents are hidden and nothing is typed.
     pub for_mind: bool,
     pub mind: Arc<dyn Mind>,
@@ -237,6 +250,8 @@ impl Model {
             ending: false,
             answer: Value::Null,
             hub,
+            history: crate::history::History::none(),
+            specs: crate::suggest::Specs::default(),
             for_mind,
             mind,
         }
