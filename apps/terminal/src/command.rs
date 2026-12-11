@@ -196,7 +196,7 @@ pub enum Command {
     AnswerLost,
     Probed { tab: u64, facts: Facts },
     /// Path rows a worker listed for what was typed in a shell (`learn.rs`).
-    PathRows { tab: u64, typed: String, rows: Vec<crate::suggest::Row> },
+    PathRows { tab: u64, typed: String, dir: std::path::PathBuf, rows: Vec<crate::suggest::Row> },
     ProbeLost { tab: u64 },
     /// What a close or a quit was waiting to know: how many shells have something running.
     Checked { ticket: u64, busy: usize },

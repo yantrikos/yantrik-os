@@ -5,25 +5,27 @@
 //! back to the window as a command; the window uses them only if the typed text is still the text
 //! they were made for. No listing is waited for anywhere.
 //!
-//! A listing that never ends (a local disk that hangs) is remembered by its mount, and only that
-//! mount is refused; a separate cap on the threads in flight, stuck or not, is the last stop.
+//! A hung mount refuses only itself, from the first key. A listing names its mount before its first
+//! call on the path (the mount of the folder as typed, then the mount each link it follows leads
+//! to), and at most [`PER_MOUNT_MOST`] listings may be on a mount at once, whatever their age: the
+//! third finds the mount taken and is refused at once, and a folder on another mount is unaffected.
+//! A separate cap on the threads in flight, named or not, is the last stop.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use super::mounts::{resolve_local, Mounts};
 use super::{files, PathQuery, Row};
 
-/// A listing this old is taken to be stuck, and its mount is refused.
-pub const STUCK_AFTER: Duration = Duration::from_secs(2);
-/// Listings in flight at once, at most.
-pub const IN_FLIGHT_MOST: usize = 8;
+/// Listings on one mount at once, at most.
+pub const PER_MOUNT_MOST: usize = 2;
+/// Listings in flight at once, at most, whether or not they have named their mount.
+pub const IN_FLIGHT_MOST: usize = 32;
 
-/// The listings in flight: which mount each is on once known, and when it started.
+/// The listings in flight, and the mounts each has named.
 #[derive(Default)]
 pub struct InFlight {
-    next: Mutex<(u64, Vec<(u64, Option<PathBuf>, Instant)>)>,
+    state: Mutex<(u64, Vec<(u64, Vec<PathBuf>)>)>,
 }
 
 /// One listing in flight; leaving scope ends it.
@@ -34,41 +36,43 @@ pub struct Ticket<'a> {
 
 impl InFlight {
     /// A place for one more listing, or `None` when [`IN_FLIGHT_MOST`] are in flight.
-    pub fn start(&self, now: Instant) -> Option<Ticket<'_>> {
-        let mut state = self.next.lock().unwrap_or_else(|p| p.into_inner());
+    pub fn start(&self) -> Option<Ticket<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.1.len() >= IN_FLIGHT_MOST {
             return None;
         }
         state.0 += 1;
         let id = state.0;
-        state.1.push((id, None, now));
+        state.1.push((id, Vec::new()));
         Some(Ticket { flight: self, id })
     }
 
-    /// Whether a listing on `mount` has been going on for [`STUCK_AFTER`].
-    pub fn stuck(&self, mount: &Path, now: Instant) -> bool {
-        let state = self.next.lock().unwrap_or_else(|p| p.into_inner());
-        state.1.iter().any(|(_, m, at)| m.as_deref() == Some(mount) && now.duration_since(*at) >= STUCK_AFTER)
-    }
-
     pub fn count(&self) -> usize {
-        self.next.lock().unwrap_or_else(|p| p.into_inner()).1.len()
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).1.len()
     }
 }
 
 impl Ticket<'_> {
-    /// This listing is on `mount`.
-    pub fn on(&self, mount: PathBuf) {
-        let mut state = self.flight.next.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = state.1.iter_mut().find(|(id, ..)| *id == self.id) {
-            entry.1 = Some(mount);
+    /// This listing is going to `mount`. `false` when [`PER_MOUNT_MOST`] others are already on it:
+    /// then it must not go.
+    pub fn on(&self, mount: &Path) -> bool {
+        let mut state = self.flight.state.lock().unwrap_or_else(|p| p.into_inner());
+        let others = state.1.iter().filter(|(id, mounts)| *id != self.id && mounts.iter().any(|m| m == mount)).count();
+        let Some(me) = state.1.iter_mut().find(|(id, _)| *id == self.id) else { return false };
+        if me.1.iter().any(|m| m == mount) {
+            return true;
         }
+        if others >= PER_MOUNT_MOST {
+            return false;
+        }
+        me.1.push(mount.to_path_buf());
+        true
     }
 }
 
 impl Drop for Ticket<'_> {
     fn drop(&mut self) {
-        self.flight.next.lock().unwrap_or_else(|p| p.into_inner()).1.retain(|(id, ..)| *id != self.id);
+        self.flight.state.lock().unwrap_or_else(|p| p.into_inner()).1.retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -91,21 +95,16 @@ pub(super) fn start_in(
     mounts: impl FnOnce() -> Mounts + Send + 'static,
     deliver: impl FnOnce(Vec<Row>) + Send + 'static,
 ) {
-    let Some(ticket) = flight.start(Instant::now()) else { return };
+    let Some(ticket) = flight.start() else { return };
     // The ticket moves into the thread, which is what is stuck if it is.
     let spawned = std::thread::Builder::new().name("terminal-paths".into()).spawn(move || {
         let ticket = ticket;
         let mounts = mounts();
         let rows = files::base_of(&query, &dir, home.as_deref())
-            .and_then(|base| resolve_local(&base, &mounts))
-            .and_then(|real| {
-                let mount = mounts.holder(&real).map(|(point, _)| point.clone())?;
-                if ticket.flight.stuck(&mount, Instant::now()) {
-                    return None;
-                }
-                ticket.on(mount);
-                Some(files::rows(&query, &real))
-            })
+            // Named before the first call on the path: the mount of the folder as typed.
+            .filter(|base| mounts.holder(base).is_some_and(|(point, _)| ticket.on(point)))
+            .and_then(|base| resolve_local(&base, &mounts, &mut |point| ticket.on(point)))
+            .map(|real| files::rows(&query, &real))
             .unwrap_or_default();
         deliver(rows);
     });

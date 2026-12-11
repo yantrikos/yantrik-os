@@ -57,7 +57,8 @@ pub struct Entry {
 
 enum Job {
     Append(Entry),
-    /// Reply when everything before it is written (a test, or a close).
+    /// Reply when everything before it is written (a test only: closing the Terminal does not wait,
+    /// so the last line or two still queued then are lost).
     Flush(std::sync::mpsc::Sender<()>),
 }
 

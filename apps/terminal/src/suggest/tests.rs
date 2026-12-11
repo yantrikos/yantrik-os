@@ -1,6 +1,7 @@
 use super::*;
 use crate::history::Entry;
 use mounts::Mounts;
+use std::path::PathBuf;
 
 fn e(command: &str, dir: &str, at: u64, status: i32) -> Entry {
     Entry { command: command.into(), dir: dir.into(), at, status: Some(status) }
@@ -14,7 +15,7 @@ fn specs() -> Specs {
 fn paths_for(typed: &str, dir: &Path, specs: &Specs) -> Vec<Row> {
     let mounts = mounts::Mounts::of(&[("/", "ext4")]);
     path_query(typed, specs)
-        .and_then(|q| files::base_of(&q, dir, Some(dir)).and_then(|b| mounts::resolve_local(&b, &mounts)).map(|real| files::rows(&q, &real)))
+        .and_then(|q| files::base_of(&q, dir, Some(dir)).and_then(|b| mounts::resolve_local(&b, &mounts, &mut |_| true)).map(|real| files::rows(&q, &real)))
         .unwrap_or_default()
 }
 
@@ -211,41 +212,85 @@ fn starting_a_listing_returns_at_once_and_the_rows_come_later() {
 }
 
 #[test]
-fn a_mount_that_is_stuck_is_refused_and_the_others_are_not_with_the_production_numbers() {
-    let now = std::time::Instant::now();
-    let flight = listing::InFlight::default();
-    let old = now - listing::STUCK_AFTER - std::time::Duration::from_millis(1);
-    let (a, b) = (flight.start(old).unwrap(), flight.start(old).unwrap());
-    a.on("/mnt/a".into());
-    b.on("/mnt/a".into());
-    assert!(flight.stuck(Path::new("/mnt/a"), now));
-    assert!(!flight.stuck(Path::new("/"), now), "only that mount");
-    let fresh = flight.start(now).unwrap();
-    fresh.on("/mnt/b".into());
-    assert!(!flight.stuck(Path::new("/mnt/b"), now), "a listing that has just begun is not stuck");
-    // The last stop: eight in flight, no ninth.
-    let held: Vec<_> = (0..listing::IN_FLIGHT_MOST - 3).filter_map(|_| flight.start(now)).collect();
-    assert_eq!(held.len(), listing::IN_FLIGHT_MOST - 3);
-    assert_eq!(flight.count(), listing::IN_FLIGHT_MOST);
-    assert!(flight.start(now).is_none());
-    drop(held);
-    assert!(flight.start(now).is_some(), "room again once they end");
-    // Through `start_in`: two stuck on one mount, a folder on another still lists.
-    let d = folder("stuck");
-    std::fs::create_dir(d.join("Documents")).unwrap();
-    let table = |p: &Path| Mounts::of(&[("/", "ext4"), (p.to_str().unwrap(), "ext4")]);
+fn a_hung_mount_refuses_only_itself_from_the_first_key_with_the_production_numbers() {
+    // Eight listings that hang before they name anything, started together.
     let flight: &'static listing::InFlight = leaked();
-    let (s1, s2) = (flight.start(old).unwrap(), flight.start(old).unwrap());
-    s1.on("/".into());
-    s2.on("/".into());
-    std::mem::forget((s1, s2));
+    let d = folder("hung");
+    std::fs::create_dir(d.join("Documents")).unwrap();
+    for _ in 0..8 {
+        listing::start_in(
+            flight,
+            query("ls Doc"),
+            d.clone(),
+            None,
+            || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                Mounts::default()
+            },
+            |_| {},
+        );
+    }
+    assert_eq!(flight.count(), 8);
+    // A folder on another mount still gets its rows.
+    let (send, receive) = std::sync::mpsc::channel();
+    let table = Mounts::of(&[("/", "ext4")]);
+    listing::start_in(flight, query("ls Doc"), d.clone(), None, move || table, move |rows| {
+        let _ = send.send(rows);
+    });
+    let rows = receive.recv_timeout(std::time::Duration::from_secs(5)).expect("rows, though eight listings hang");
+    assert_eq!(labels(&Suggestion { ghost: String::new(), rows }), ["Documents/"]);
+    // Two named on one mount: a third is refused there at once, whatever their age, and not elsewhere.
+    let flight = listing::InFlight::default();
+    let (one, two, three, other) = (flight.start().unwrap(), flight.start().unwrap(), flight.start().unwrap(), flight.start().unwrap());
+    assert!(one.on(Path::new("/mnt/a")) && two.on(Path::new("/mnt/a")));
+    assert!(!three.on(Path::new("/mnt/a")), "the mount is taken");
+    assert!(three.on(Path::new("/mnt/b")), "another mount is not");
+    assert!(other.on(Path::new("/")));
+    assert!(one.on(Path::new("/mnt/a")), "naming it again is no new listing on it");
+    drop(two);
+    assert!(three.on(Path::new("/mnt/a")), "a place frees when a listing ends");
+    // The last stop: the threads in flight, named or not.
+    let held: Vec<_> = std::iter::from_fn(|| flight.start()).collect();
+    assert_eq!(flight.count(), listing::IN_FLIGHT_MOST);
+    assert!(flight.start().is_none());
+    drop(held);
+    // Through `start_in`: two listings held on the mount of the folder as typed refuse a third there;
+    // a folder on a mount of its own lists.
+    let flight: &'static listing::InFlight = leaked();
+    let (a, b) = (flight.start().unwrap(), flight.start().unwrap());
+    assert!(a.on(Path::new("/")) && b.on(Path::new("/")));
     let (send, receive) = std::sync::mpsc::channel();
     let tx = send.clone();
-    listing::start_in(flight, query("ls Doc"), d.clone(), None, { let t = table(&d); move || t }, move |rows| { let _ = tx.send(rows); });
-    assert_eq!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().len(), 1, "its own mount is not the stuck one");
-    // A folder on the stuck mount is refused.
-    listing::start_in(flight, query("ls Doc"), d.clone(), None, || Mounts::of(&[("/", "ext4")]), move |rows| { let _ = send.send(rows); });
-    assert!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().is_empty());
+    let table = Mounts::of(&[("/", "ext4")]);
+    listing::start_in(flight, query("ls Doc"), d.clone(), None, move || table, move |rows| {
+        let _ = tx.send(rows);
+    });
+    assert!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().is_empty(), "refused on the taken mount");
+    let table = Mounts::of(&[("/", "ext4"), (d.to_str().unwrap(), "ext4")]);
+    listing::start_in(flight, query("ls Doc"), d.clone(), None, move || table, move |rows| {
+        let _ = send.send(rows);
+    });
+    assert_eq!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().len(), 1, "its own mount is free");
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_link_names_the_mount_it_leads_to_before_anything_is_asked_of_it() {
+    use std::os::unix::fs::symlink;
+    let d = folder("reach");
+    std::fs::create_dir_all(d.join("far")).unwrap();
+    symlink(d.join("far"), d.join("hop")).unwrap();
+    let table = Mounts::of(&[("/", "ext4"), (d.join("far").to_str().unwrap(), "ext4")]);
+    let mut named: Vec<PathBuf> = Vec::new();
+    let real = mounts::resolve_local(&d.join("hop"), &table, &mut |point| {
+        named.push(point.to_path_buf());
+        true
+    });
+    assert_eq!(real, Some(d.join("far")));
+    assert_eq!(named, [d.join("far")], "the mount the link leads to, once");
+    // Refused there: the walk stops at the link.
+    assert!(mounts::resolve_local(&d.join("hop"), &table, &mut |_| false).is_none());
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -254,13 +299,13 @@ fn only_a_type_on_the_local_list_is_listed_and_the_mount_table_places_a_folder()
     let d = folder("local");
     std::fs::create_dir(d.join("Documents")).unwrap();
     let on = |t: &str| Mounts::of(&[("/", "ext4"), (d.to_str().unwrap(), t)]);
-    for local in ["ext4", "btrfs", "xfs", "tmpfs", "overlay", "vfat", "zfs", "exfat", "squashfs"] {
-        assert!(mounts::resolve_local(&d.join("Documents"), &on(local)).is_some(), "{local}");
+    for local in ["ext4", "btrfs", "xfs", "tmpfs", "overlay", "vfat", "zfs", "exfat", "squashfs", "ramfs", "rootfs", "erofs"] {
+        assert!(mounts::resolve_local(&d.join("Documents"), &on(local), &mut |_| true).is_some(), "{local}");
     }
     for refused in ["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuseblk", "fuse", "autofs", "9p", "virtiofs", "vboxsf", "lustre", "gpfs", "beegfs", "weirdfs", ""] {
-        assert!(mounts::resolve_local(&d.join("Documents"), &on(refused)).is_none(), "{refused:?}");
+        assert!(mounts::resolve_local(&d.join("Documents"), &on(refused), &mut |_| true).is_none(), "{refused:?}");
     }
-    assert!(mounts::resolve_local(&d.join("Documents"), &Mounts::default()).is_none(), "no table, nothing listed");
+    assert!(mounts::resolve_local(&d.join("Documents"), &Mounts::default(), &mut |_| true).is_none(), "no table, nothing listed");
     let parsed = Mounts::parse(
         "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n40 22 0:35 / /mnt/my\\040nas rw - nfs4 srv:/x rw\n41 22 0:36 / /net rw - autofs systemd-1 rw\n",
     );
@@ -268,6 +313,9 @@ fn only_a_type_on_the_local_list_is_listed_and_the_mount_table_places_a_folder()
     assert!(!parsed.local(Path::new("/mnt/my nas/docs")), "the escaped space is a space");
     assert!(!parsed.local(Path::new("/net/host/share")));
     assert_eq!(parsed.holder(Path::new("/home/a")).unwrap().1, "ext4");
+    // A byte that is not UTF-8 does not empty the table.
+    let odd = Mounts::parse(&String::from_utf8_lossy(b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n23 22 0:1 / /mnt/\xff rw - ext4 x rw\n"));
+    assert!(odd.local(Path::new("/home/a")));
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -282,15 +330,15 @@ fn a_link_is_refused_where_it_points_and_is_never_followed_by_the_listing() {
     symlink(d.join("nas"), d.join("hop")).unwrap();
     // `share` is a network mount; the links sit on the local disk.
     let mounts = Mounts::of(&[("/", "ext4"), (d.join("share").to_str().unwrap(), "nfs")]);
-    assert!(mounts::resolve_local(&d.join("nas"), &mounts).is_none(), "a link to a network mount");
-    assert!(mounts::resolve_local(&d.join("hop/deep"), &mounts).is_none(), "a link to a link to it");
-    assert!(mounts::resolve_local(&d.join("share/deep"), &mounts).is_none());
-    assert_eq!(mounts::resolve_local(&d.join("docs"), &mounts), Some(d.join("Documents")), "a relative link to a local folder is followed by hand");
-    assert!(mounts::resolve_local(&d.join("Documents/../share"), &mounts).is_none(), "`..` does not get around it");
-    assert!(mounts::resolve_local(&d.join("nothing"), &mounts).is_none());
+    assert!(mounts::resolve_local(&d.join("nas"), &mounts, &mut |_| true).is_none(), "a link to a network mount");
+    assert!(mounts::resolve_local(&d.join("hop/deep"), &mounts, &mut |_| true).is_none(), "a link to a link to it");
+    assert!(mounts::resolve_local(&d.join("share/deep"), &mounts, &mut |_| true).is_none());
+    assert_eq!(mounts::resolve_local(&d.join("docs"), &mounts, &mut |_| true), Some(d.join("Documents")), "a relative link to a local folder is followed by hand");
+    assert!(mounts::resolve_local(&d.join("Documents/../share"), &mounts, &mut |_| true).is_none(), "`..` does not get around it");
+    assert!(mounts::resolve_local(&d.join("nothing"), &mounts, &mut |_| true).is_none());
     // An entry that is a link is shown as one, with no `/`, and `cd` is not offered it.
     let local = Mounts::of(&[("/", "ext4")]);
-    let real = mounts::resolve_local(&d, &local).unwrap();
+    let real = mounts::resolve_local(&d, &local, &mut |_| true).unwrap();
     let q = query("ls n");
     let rows = files::rows(&q, &real);
     assert_eq!((rows[0].label.as_str(), rows[0].note.as_str()), ("nas", "link"));

@@ -15,7 +15,7 @@
 //! 3. **Tools that take a password as a bare flag**, by name, because a flag like `-p` means a port
 //!    or "preserve" to everything else (`mkdir -p`, `cp -p`, `git add -p`, `docker run -p 8080:80`
 //!    are kept): `mysql` and kin, `sshpass`, `docker`/`podman login`, `redis-cli -a`, `unzip -P`,
-//!    `sqlcmd -P`, `ssh-keygen -N`, `openssl -k/-pass`, `wpa_passphrase`, `vault login`, `htpasswd -b`.
+//!    `sqlcmd -P`, `ipmitool -P`, `ldapsearch -w`, `lftp -u x,y`, `nmcli … password`, `mongosh -p`, `ssh-keygen -N`, `openssl -k/-pass`, `wpa_passphrase`, `vault login`, `htpasswd -b`.
 //!
 //! **Accepted, in writing.** A word of 32 or more characters without a separator (or 24 with digits
 //! and letters) is taken for a token, so a commit sha or a long test name is not kept. And no pattern
@@ -27,7 +27,7 @@
 use yantrik_ipc_contracts::mind_desk::word_is_secret;
 
 /// Words that, in the name of a flag or a variable, say it holds a secret.
-const NAMES: [&str; 8] = ["password", "passwd", "passphrase", "token", "secret", "auth", "apikey", "api-key"];
+const NAMES: [&str; 10] = ["password", "passwd", "passphrase", "token", "secret", "auth", "apikey", "api-key", "api_key", "access_key"];
 
 pub fn names_a_secret(command: &str) -> bool {
     let words: Vec<String> = command.split_whitespace().map(bare).collect();
@@ -100,10 +100,15 @@ fn by_structure(command: &str, words: &[&str]) -> bool {
             return true;
         }
         // A flag or an assignment whose name says it holds a secret, with a value.
-        if let Some((name, value)) = w.split_once('=') {
-            if !value.is_empty() && (names_one(name) || assigns_a_secret_name(name)) {
-                return true;
-            }
+        // `a=b,password=x` and `?api_key=x&y=z`: each piece of a word on `,` `&` `?` is looked at alone.
+        let assigned = w.split([',', '&', '?']).any(|piece| {
+            piece.split_once('=').is_some_and(|(name, value)| !value.is_empty() && (names_one(name) || assigns_a_secret_name(name)))
+        });
+        if assigned {
+            return true;
+        }
+        if w.contains('=') {
+            // an assignment or a flag with its value attached: judged above
         } else if w.starts_with('-') && (names_one(w) || *w == "--pass") && next.is_some_and(|v| !v.starts_with('-')) {
             return true;
         }
@@ -134,7 +139,7 @@ fn by_tool(words: &[&str]) -> bool {
     let takes = |flag: &str| args.iter().enumerate().any(|(i, a)| *a == flag && args.get(i + 1).is_some());
     let attached = |prefix: &str| args.iter().any(|a| a.starts_with(prefix) && a.len() > prefix.len());
     let p_is_password = match tool {
-        "mysql" | "mysqldump" | "mysqladmin" | "mariadb" | "mariadb-dump" | "sshpass" | "smbpasswd" => true,
+        "mysql" | "mysqldump" | "mysqladmin" | "mariadb" | "mariadb-dump" | "sshpass" | "smbpasswd" | "7z" | "mongo" | "mongosh" | "mongodump" | "mongorestore" => true,
         "docker" | "podman" => args.contains(&"login"),
         _ => false,
     };
@@ -145,7 +150,11 @@ fn by_tool(words: &[&str]) -> bool {
         "mysqladmin" => takes("password"),
         "htpasswd" => args.contains(&"-b") || args.contains(&"-bc") || args.contains(&"-cb"),
         "redis-cli" => takes("-a"),
-        "unzip" | "zip" | "7z" | "sqlcmd" | "bcp" => takes("-P"),
+        "unzip" | "zip" | "7z" | "sqlcmd" | "bcp" | "ipmitool" => takes("-P") || attached("-P"),
+        "ldapsearch" | "ldapmodify" | "ldapadd" | "ldapdelete" | "ldappasswd" => takes("-w"),
+        "lftp" => args.iter().enumerate().any(|(i, a)| *a == "-u" && args.get(i + 1).is_some_and(|v| v.contains(','))),
+        "nmcli" => takes("password") || takes("wifi-sec.psk"),
+        "rabbitmqctl" => args.iter().enumerate().any(|(i, a)| matches!(*a, "add_user" | "change_password") && args.get(i + 2).is_some()),
         "ssh-keygen" => takes("-N"),
         "openssl" => ["-k", "-pass", "-passin", "-passout"].iter().any(|f| takes(f)),
         "wpa_passphrase" => true,

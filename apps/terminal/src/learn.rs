@@ -14,6 +14,15 @@ use crate::model::{Model, Tab};
 use crate::shell_marks::Phase;
 use crate::suggest::{self, Context, Row, Specs, Suggestion};
 
+/// Whether Private mode is on. A test sets it for its own thread.
+fn private_now() -> bool {
+    #[cfg(test)]
+    if let Some(on) = tests::PRIVATE.with(std::cell::Cell::get) {
+        return on;
+    }
+    yantrik_ipc_transport::privacy::is_private()
+}
+
 pub fn learn(m: &mut Model) {
     if m.for_mind {
         return;
@@ -29,9 +38,14 @@ pub fn learn(m: &mut Model) {
         if tab.owner.is_some() {
             continue;
         }
+        // Private mode takes back what was made before it: nothing is held for a line while it is on.
+        if (tab.suggestion.is_some() || !tab.paths.is_empty()) && private_now() {
+            tab.suggestion = None;
+            tab.paths = Vec::new();
+        }
         let ran = tab.session.take_ran();
         if !ran.is_empty() {
-            let private = yantrik_ipc_transport::privacy::is_private();
+            let private = private_now();
             let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             for r in &ran {
                 history.record(r, at, private);
@@ -47,13 +61,13 @@ pub fn learn(m: &mut Model) {
         tab.typed = typed.clone();
         tab.paths = Vec::new();
         tab.suggestion = None;
-        let Some(text) = typed.filter(|_| !yantrik_ipc_transport::privacy::is_private()) else { continue };
+        let Some(text) = typed.filter(|_| !private_now()) else { continue };
         let dir = dir.unwrap_or_else(|| tab.facts.cwd.clone());
         tab.suggestion = made(&text, history, specs, &dir, &tab.paths);
         // The folder is listed on a worker and the rows come back as a command: typing never waits.
         if let Some(query) = suggest::path_query(&text, specs) {
-            let (hub, id) = (hub.clone(), tab.id);
-            suggest::listing::start(query, dir, home.clone(), move |rows| hub.post(Command::PathRows { tab: id, typed: text, rows }));
+            let (hub, id, folder) = (hub.clone(), tab.id, dir.clone());
+            suggest::listing::start(query, dir, home.clone(), move |rows| hub.post(Command::PathRows { tab: id, typed: text, dir: folder, rows }));
         }
     }
 }
@@ -65,8 +79,9 @@ fn made(text: &str, history: &History, specs: &Specs, dir: &std::path::Path, pat
 
 /// Path rows came back from a worker. They are used only if the line is still the one they were
 /// made for, and only in the person's own copy and tab.
-pub fn paths_arrived(m: &mut Model, id: u64, typed: String, rows: Vec<Row>) {
-    if m.for_mind {
+pub fn paths_arrived(m: &mut Model, id: u64, typed: String, dir: PathBuf, rows: Vec<Row>) {
+    // Not in a Mind's copy, and not while Private mode is on, whatever was started before it.
+    if m.for_mind || private_now() {
         return;
     }
     let Model { tabs, history, specs, .. } = m;
@@ -74,7 +89,11 @@ pub fn paths_arrived(m: &mut Model, id: u64, typed: String, rows: Vec<Row>) {
     if tab.typed.as_deref() != Some(typed.as_str()) {
         return;
     }
-    let dir = tab.session.marks(|marks, _| marks.dir().map(ToOwned::to_owned)).unwrap_or_else(|| tab.facts.cwd.clone());
+    let now = tab.session.marks(|marks, _| marks.dir().map(ToOwned::to_owned)).unwrap_or_else(|| tab.facts.cwd.clone());
+    // The same text typed in another folder is another line.
+    if now != dir {
+        return;
+    }
     tab.paths = rows;
     tab.suggestion = made(&typed, history, specs, &dir, &tab.paths);
 }
@@ -85,6 +104,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    thread_local! {
+        pub(super) static PRIVATE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
     use crate::model::{Facts, Tab};
     use crate::session::Session;
 
@@ -299,22 +322,47 @@ mod tests {
         let mut m = model(false, None, &d);
         let row = |label: &str| Row { label: label.into(), line: format!("ls {label}"), kind: suggest::Kind::File, note: "file".into() };
         m.tabs[0].typed = Some("ls Do".into());
+        let here = m.tabs[0].session.marks(|marks, _| marks.dir().map(ToOwned::to_owned)).unwrap_or_else(|| m.tabs[0].facts.cwd.clone());
         // Late rows for an older line: dropped.
-        paths_arrived(&mut m, 1, "ls D".into(), vec![row("Documents/")]);
+        paths_arrived(&mut m, 1, "ls D".into(), here.clone(), vec![row("Documents/")]);
         assert!(m.tabs[0].paths.is_empty() && m.tabs[0].suggestion.is_none());
         // For this line: they join, and the suggestion has them.
-        paths_arrived(&mut m, 1, "ls Do".into(), vec![row("Documents/")]);
+        paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
         assert_eq!(m.tabs[0].suggestion.as_ref().unwrap().rows[0].label, "Documents/");
+        // The same text, made for another folder: dropped.
+        m.tabs[0].paths = Vec::new();
+        m.tabs[0].suggestion = None;
+        paths_arrived(&mut m, 1, "ls Do".into(), "/somewhere/else".into(), vec![row("Documents/")]);
+        assert!(m.tabs[0].suggestion.is_none());
+        paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
+        // Rows that come back after Private mode went on: dropped, and what was held is gone.
+        PRIVATE.with(|p| p.set(Some(true)));
+        let kept = m.tabs[0].suggestion.clone();
+        assert!(kept.is_some());
+        m.tabs[0].paths = Vec::new();
+        m.tabs[0].suggestion = None;
+        paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
+        assert!(m.tabs[0].suggestion.is_none(), "no suggestion is made late while private");
+        m.tabs[0].suggestion = kept;
+        m.tabs[0].paths = vec![row("Documents/")];
+        // A frame while private takes back a suggestion made before it, though the text is the same.
+        m.tabs[0].learned = 0;
+        learn(&mut m);
+        assert!(m.tabs[0].suggestion.is_none() && m.tabs[0].paths.is_empty(), "a suggestion made before Private mode is gone once it is on");
+        PRIVATE.with(|p| p.set(None));
+        m.tabs[0].typed = Some("ls Do".into());
+        paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
+        assert!(m.tabs[0].suggestion.is_some(), "and back when it is off");
         // For another tab, or a Mind's copy, or a Mind's tab: nothing.
-        paths_arrived(&mut m, 9, "ls Do".into(), vec![row("elsewhere")]);
+        paths_arrived(&mut m, 9, "ls Do".into(), here.clone(), vec![row("elsewhere")]);
         m.tabs[0].owner = Some(crate::owner::of_token("tok-1661"));
         m.tabs[0].paths = Vec::new();
         m.tabs[0].suggestion = None;
-        paths_arrived(&mut m, 1, "ls Do".into(), vec![row("Documents/")]);
+        paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
         assert!(m.tabs[0].suggestion.is_none());
         m.tabs[0].owner = None;
         m.for_mind = true;
-        paths_arrived(&mut m, 1, "ls Do".into(), vec![row("Documents/")]);
+        paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
         assert!(m.tabs[0].suggestion.is_none());
         let _ = std::fs::remove_dir_all(&d);
     }

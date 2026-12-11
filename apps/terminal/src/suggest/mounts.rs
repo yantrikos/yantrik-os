@@ -11,9 +11,10 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-/// File system types that are on this machine's own disks or memory.
-pub const LOCAL: [&str; 17] = [
-    "ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "tmpfs", "overlay", "zfs", "vfat", "msdos", "exfat", "ntfs", "ntfs3", "bcachefs", "squashfs", "iso9660",
+/// File system types that are on this machine's own disks or memory. A local type can still sit on a
+/// network (ext4 on iSCSI or NBD, or on a loop file that lives on NFS): no type name can see that.
+pub const LOCAL: [&str; 20] = [
+    "ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "tmpfs", "overlay", "zfs", "vfat", "msdos", "exfat", "ntfs", "ntfs3", "bcachefs", "squashfs", "iso9660", "ramfs", "rootfs", "erofs",
 ];
 /// Links followed in one path at most.
 const LINKS_MOST: usize = 8;
@@ -27,7 +28,7 @@ pub struct Mounts {
 impl Mounts {
     /// The kernel's own list, read now. Empty (so nothing is listed) when it cannot be read.
     pub fn read() -> Mounts {
-        Mounts::parse(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+        Mounts::parse(&String::from_utf8_lossy(&std::fs::read("/proc/self/mountinfo").unwrap_or_default()))
     }
 
     /// `36 35 98:0 /root /mnt rw,noatime - ext3 /dev/root rw`: the fifth field and the word after ` - `.
@@ -94,7 +95,10 @@ fn unescape(s: &str) -> String {
 /// mounts before a call is made on it, links are followed by hand and counted, and a path that does
 /// not exist, or is not a folder, is `None`. The only calls made are `lstat` and `readlink`, and only
 /// inside a mount already known to be local.
-pub fn resolve_local(path: &Path, mounts: &Mounts) -> Option<PathBuf> {
+///
+/// `reach` is told the mount point of each place the walk is about to go through a link to (the
+/// mount of a link's target, before anything is asked of it); it may refuse by returning `false`.
+pub fn resolve_local(path: &Path, mounts: &Mounts, reach: &mut dyn FnMut(&Path) -> bool) -> Option<PathBuf> {
     if !path.is_absolute() || !mounts.local(Path::new("/")) {
         return None;
     }
@@ -121,6 +125,13 @@ pub fn resolve_local(path: &Path, mounts: &Mounts) -> Option<PathBuf> {
                 return None;
             }
             let target = std::fs::read_link(&next).ok()?;
+            // The place the link leads to is named before any call is made there.
+            let leads_to = if target.is_absolute() { target.clone() } else { resolved.join(&target) };
+            if let Some((point, _)) = mounts.holder(&leads_to) {
+                if !reach(point) {
+                    return None;
+                }
+            }
             if target.is_absolute() {
                 resolved = PathBuf::from("/");
             }

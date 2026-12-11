@@ -145,12 +145,16 @@ impl Session {
         unsafe {
             command.pre_exec(move || {
                 crate::child::tidy(limit, &held);
-                // The nonce pipe becomes fd 3, which `tidy` has not marked to close on exec.
+                // The nonce pipe becomes fd 3, which `tidy` has not marked to close on exec. If that cannot
+                // be done, fd 3 is closed: the shell then has no nonce and no mark of it is believed.
                 if let Some(fd) = nonce_raw {
-                    if fd == crate::integration::NONCE_FD {
-                        libc::fcntl(fd, libc::F_SETFD, 0);
-                    } else if libc::dup2(fd, crate::integration::NONCE_FD) < 0 {
-                        return Err(std::io::Error::last_os_error());
+                    let placed = if fd == crate::integration::NONCE_FD {
+                        libc::fcntl(fd, libc::F_SETFD, 0) >= 0
+                    } else {
+                        libc::dup2(fd, crate::integration::NONCE_FD) >= 0
+                    };
+                    if !placed {
+                        libc::close(crate::integration::NONCE_FD);
                     }
                 }
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
