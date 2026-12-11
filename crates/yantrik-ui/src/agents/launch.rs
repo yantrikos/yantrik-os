@@ -30,7 +30,8 @@ fn turn(text: &str) -> Turn {
 
 /// Start an agent: a mind and its first prompt. Answers with the agent it became.
 pub fn start(mind: &str, prompt: &str) -> Result<AgentId, String> {
-    start_on(host()?, mind, prompt, None)
+    // The person's own screen: on a one-conversation harness they may continue their own chat.
+    start_with(host()?, mind, prompt, None, Start { continue_main: true, ..Start::default() })
 }
 
 /// Start an agent on `host`. `parent` is the agent that asked for it (`shell.new_agent`), which
@@ -60,6 +61,10 @@ pub struct Start<'a> {
     pub before_first_turn: Option<&'a dyn Fn(&AgentId) -> Result<(), String>>,
     /// The recipe handing it the work (an Agent step): its row and its cards say so.
     pub recipe: Option<RecipeOrigin>,
+    /// Only the person's own screen sets this: on a harness with one conversation, the agent may
+    /// be that conversation. Anything started from the socket (`shell.new_agent`, `hand_off`)
+    /// never is: it gets a conversation of its own or is refused (#1684).
+    pub continue_main: bool,
 }
 
 /// [`start_on`], with what a role adds.
@@ -89,8 +94,15 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
         Err(why) => {
             let main = AgentId::new(mind, AgentId::MAIN);
             let continues = host.agents().iter().any(|a| a.id == main && !a.conversations);
-            if !continues || parent.is_some() || fresh {
-                return Err(why);
+            if !how.continue_main || !continues || parent.is_some() || fresh {
+                return Err(if continues && !how.continue_main {
+                    format!(
+                        "{mind} holds one conversation, the person's own in the Lens, so it cannot start a \
+                         separate one for this task; a new agent is never started in the person's chat. ({why})"
+                    )
+                } else {
+                    why
+                });
             }
             main
         }

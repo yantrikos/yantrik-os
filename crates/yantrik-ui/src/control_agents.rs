@@ -1432,6 +1432,25 @@ mod tests {
 
     /// The whole of `new_agent` against a real host: depth, children, the global cap, and the
     /// child's first turn — which carries its task and nothing of its parent's.
+    /// #1684: two `new_agent` calls and the Lens are three conversations; a one-conversation
+    /// harness is refused rather than joined.
+    #[test]
+    fn new_agent_is_never_the_persons_lens_conversation() {
+        let host = Host::new(vec![]);
+        attach(&host, "glue", true);
+        let a = new_agent(&host, &Caller::NoAgent, "glue", "first task").unwrap();
+        let b = new_agent(&host, &Caller::NoAgent, "glue", "second task").unwrap();
+        let (a, b) = (a["agent"].as_str().unwrap().to_string(), b["agent"].as_str().unwrap().to_string());
+        assert_ne!(a, b);
+        assert!(!a.ends_with(":main") && !b.ends_with(":main"), "{a} {b}");
+
+        let one = Host::new(vec![]);
+        attach(&one, "hermes", false);
+        let err = new_agent(&one, &Caller::NoAgent, "hermes", "long task").unwrap_err();
+        assert!(err.contains("holds one conversation") && err.contains("never started in the person's chat"), "{err}");
+        assert!(one.agents().iter().all(|x| x.id.0 != "hermes:main" || x.conversations == false));
+    }
+
     #[test]
     fn new_agent_starts_a_child_with_nothing_of_its_parents_and_meets_every_cap() {
         let host = Host::new(vec![]);

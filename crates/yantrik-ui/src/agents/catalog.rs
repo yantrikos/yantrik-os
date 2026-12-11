@@ -303,13 +303,18 @@ impl Role {
         if let Some(mind) = self.mind.iter().find(|m| attached.iter().any(|a| &a.id == *m && a.conversations)) {
             return Ok(mind.clone());
         }
+        // Any other attached mind that holds a conversation per agent can fill the role too: the
+        // list says who is best, not who is allowed.
+        if let Some(any) = attached.iter().find(|a| a.conversations) {
+            return Ok(any.id.clone());
+        }
         let prefers = self.mind.join(", ");
         let one: Vec<&str> = attached.iter().filter(|a| !a.conversations).map(|a| a.id.as_str()).collect();
         let many: Vec<&str> = attached.iter().filter(|a| a.conversations).map(|a| a.id.as_str()).collect();
         let mut said = format!("No mind the {} runs on is attached: it runs on {prefers}", self.name);
         match (many.is_empty(), one.is_empty()) {
             (true, true) => said.push_str(", and no mind is attached at all"),
-            (false, _) => said.push_str(&format!("; attached are {}", many.join(", "))),
+            (false, _) => unreachable!("a mind with conversations was returned above"),
             (true, false) => {}
         }
         if !one.is_empty() {
@@ -319,7 +324,7 @@ impl Role {
                 if one.len() == 1 { "holds" } else { "each hold" }
             ));
         }
-        said.push_str(". Start one of its minds in Settings → Minds, or pick another role.");
+        said.push_str(". What would make it available: attach a mind that holds a conversation per agent (pi, deepseek, openclaw), or a Hermes that does.");
         Err(said)
     }
 
@@ -632,6 +637,9 @@ minutes = 5
         assert!(err.contains("deepseek holds one conversation"), "a preferred mind that cannot give it a conversation is passed over: {err}");
         let err = reviewer.pick_mind(&[]).unwrap_err();
         assert!(err.contains("no mind is attached at all"), "{err}");
+        assert!(err.contains("What would make it available"), "{err}");
+        // Any attached mind that holds a conversation per agent fills a role, listed or not.
+        assert_eq!(reviewer.pick_mind(&[mind("hermes", false), mind("other", true)]), Ok("other".into()));
     }
 
     #[test]
