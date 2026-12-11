@@ -3,8 +3,8 @@
 
 use super::{all_day, date, event};
 use crate::views::{
-    day_view, events_between, last_day_of_month, parse_range, selected_date, visible_range,
-    week_bounds, week_view, ViewMode, WeekStart, MAX_RANGE_DAYS,
+    day_view, events_between, last_day_of_month, parse_range, selected_date, today_column,
+    visible_range, week_bounds, week_view, ViewMode, WeekStart, MAX_RANGE_DAYS,
 };
 
 // -- Where an event lands ----------------------------------------
@@ -137,6 +137,17 @@ fn an_event_whose_time_will_not_parse_is_skipped_rather_than_drawn_or_fatal() {
 // -- The week, and where it starts -------------------------------
 
 #[test]
+fn now_is_drawn_in_todays_column_and_in_no_other_week() {
+    let start = date(2026, 12, 6); // a Sunday
+    assert_eq!(today_column(start, date(2026, 12, 6)), 0);
+    assert_eq!(today_column(start, date(2026, 12, 11)), 5);
+    assert_eq!(today_column(start, date(2026, 12, 12)), 6);
+    // The day before the week and the day after it: neither has a column.
+    assert_eq!(today_column(start, date(2026, 12, 5)), -1);
+    assert_eq!(today_column(start, date(2026, 12, 13)), -1);
+}
+
+#[test]
 fn the_week_starts_on_sunday_because_the_month_grid_does() {
     // calendar.slint draws Sun..Sat over the month, so a date's column has to be the same
     // number in both views or the same day is in two places.
@@ -166,7 +177,7 @@ fn a_monday_week_runs_monday_to_sunday_and_shows_the_range_a_mind_asked_for() {
     );
     // And the store is asked for the days that week needs.
     let (from, to) = visible_range(2026, 9, ViewMode::Week, 30, WeekStart::Monday);
-    assert_eq!((from, to), (date(2026, 9, 1), date(2026, 10, 4)));
+    assert_eq!((from, to), (date(2026, 9, 1), date(2026, 10, 31)));
 }
 
 #[test]
@@ -260,17 +271,18 @@ fn the_week_view_asks_the_store_for_the_days_the_week_needs_not_just_the_month()
     // never read and the week drew four empty columns without saying why.
     let (from, to) = visible_range(2026, 10, ViewMode::Week, 1, WeekStart::Sunday);
     assert_eq!(from, date(2026, 9, 27), "back to the Sunday the week starts on");
-    assert_eq!(to, date(2026, 10, 31), "and still the whole month for the month grid");
+    assert_eq!(to, date(2026, 12, 1), "and the month for the grid, and the 31 days past its end that Ahead lists");
 
     // The last week of a month reaches the other way.
     let (from, to) = visible_range(2026, 9, ViewMode::Week, 30, WeekStart::Sunday);
     assert_eq!(from, date(2026, 9, 1));
-    assert_eq!(to, date(2026, 10, 3));
+    assert_eq!(to, date(2026, 10, 31), "31 days past the month's end");
 
-    // The month view asks for the month and no more.
+    // The month view asks for the month and the 31 days past it, in one range, whichever day is
+    // picked: picking another day does not ask again.
     assert_eq!(
         visible_range(2026, 9, ViewMode::Month, 22, WeekStart::Sunday),
-        (date(2026, 9, 1), date(2026, 9, 30))
+        (date(2026, 9, 1), date(2026, 10, 31))
     );
 }
 
