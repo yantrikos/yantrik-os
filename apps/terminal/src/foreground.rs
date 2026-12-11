@@ -79,9 +79,36 @@ impl Tty {
     }
 }
 
+/// Interactive agent programs: a person's own agent sessions, which act on what is typed to them.
+const AGENT_PROGRAMS: &[&str] = &["claude", "codex", "aider", "gemini", "opencode", "goose", "hermes", "cursor-agent", "amp", "crush", "qwen"];
+
+/// Whether this program name (`comm`) is one of the interactive agents.
+pub fn is_agent_program(comm: &str) -> bool {
+    let name = comm.trim().rsplit('/').next().unwrap_or("");
+    AGENT_PROGRAMS.iter().any(|a| name.eq_ignore_ascii_case(a))
+}
+
+impl Tty {
+    /// The name of the program in front of the terminal, if a job other than the shell is.
+    pub fn front_program(&self, leader: u32) -> Option<String> {
+        if !self.job_in_front(leader) {
+            return None;
+        }
+        let group = self.foreground()?;
+        std::fs::read_to_string(format!("/proc/{group}/comm")).ok().map(|s| s.trim().to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Tty;
+    use super::{is_agent_program, Tty};
+
+    #[test]
+    fn agent_programs_are_known_by_name() {
+        assert!(is_agent_program("claude"));
+        assert!(is_agent_program("/usr/bin/Codex"));
+        assert!(!is_agent_program("vim") && !is_agent_program("cargo"));
+    }
 
     /// Round 7, finding 6: behind a wrapper (leader 100), the echo of an early `run` shows the
     /// wrapper's group in front, and only a group of the shell's own is learned.

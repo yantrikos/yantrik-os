@@ -12025,6 +12025,7 @@ dependencies = [
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-ipc-contracts",
+ "yantrik-ipc-transport",
  "yantrik-mind",
  "yantrik-testing",
  "yantrik-ui-kit",

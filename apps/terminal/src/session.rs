@@ -387,6 +387,21 @@ impl Session {
     pub fn job_in_front(&self) -> bool {
         self.alive() && self.state.tty.job_in_front(self.pid)
     }
+    /// The interactive program in front of this shell that input must not be typed into (#1685):
+    /// another agent (Claude Code, codex, aider...) by its name, or any full-screen program (the
+    /// alternate screen). `None` at a prompt or in front of an ordinary command.
+    pub fn takes_no_typed_input(&self) -> Option<String> {
+        if !self.alive() {
+            return None;
+        }
+        let name = self.state.tty.front_program(self.pid);
+        let full_screen = self.state.parser.lock().unwrap().screen().alternate_screen();
+        match name {
+            Some(n) if crate::foreground::is_agent_program(&n) => Some(n),
+            n if full_screen => Some(n.unwrap_or_else(|| "a full-screen program".into())),
+            _ => None,
+        }
+    }
     pub fn cwd(&self) -> PathBuf {
         std::fs::read_link(format!("/proc/{}/cwd", self.pid))
             .unwrap_or_else(|_| self.initial_dir.clone())

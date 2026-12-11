@@ -19,6 +19,10 @@ type Fx = Effects<Terminal>;
 
 const NO_SHELL: &str = "No shell is open in this Terminal; `new_tab` starts one.";
 
+fn busy_with(program: &str) -> String {
+    format!("This tab is running {program}, an interactive program that acts on what is typed to it (another agent's session, or a full-screen program). Only the person's own keyboard types there. Run it with `agent_run`, or open a tab of your own with `new_tab`. Nothing was sent.")
+}
+
 const HALF_TYPING: &str = "The person is typing a line in this shell; `run` ends their line with its Return. Wait for their line to finish, or start your own tab with `new_tab`.";
 
 pub fn run(m: &mut Model, fx: &mut Fx, command: String) {
@@ -36,6 +40,9 @@ pub fn run_at(m: &mut Model, fx: &mut Fx, command: String, at: usize) {
     };
     if !tab.session.alive() {
         return refuse(m, fx, "The shell in this tab has exited; `new_tab` starts another.");
+    }
+    if let Some(program) = tab.session.takes_no_typed_input() {
+        return refuse(m, fx, busy_with(&program));
     }
     // A line under the cursor is the person's only while the shell is at its prompt: with a job in
     // front that text belongs to the program, and a view scrolled back to read what ran says
@@ -80,6 +87,9 @@ pub fn send_input_at(m: &mut Model, fx: &mut Fx, text: String, at: usize) {
     let Some(tab) = m.tabs.get(at) else {
         return refuse(m, fx, NO_SHELL);
     };
+    if let Some(program) = tab.session.takes_no_typed_input() {
+        return refuse(m, fx, busy_with(&program));
+    }
     // What was running is the last probe's word, a tenth of a second old at most while a job runs.
     let (id, session, was_running) = (tab.id, tab.session.clone(), tab.facts.running.clone());
     let before = session.revision();

@@ -115,3 +115,61 @@ fn describe_shows_a_minds_the_persons_tab_with_a_note_and_never_another_minds() 
     let person_first = f.app.describe().to_string();
     assert!(person_first.contains("PERSONS_OWN_LINE") && !person_first.contains("this is the person's own shell"), "{person_first}");
 }
+
+/// #1685, rule 2: a call from a harness that carries no agent identity is an unknown program, and
+/// an unknown program types into no tab (owner 0 is nobody's), even where the person is.
+#[test]
+fn an_unknown_program_types_into_no_tab() {
+    let f = open();
+    for tab in [0] {
+        f.app.run(Command::SelectTab(tab));
+        f.quiet();
+        for command in [Command::Run("echo UNKNOWN_TYPES".into()), Command::SendInput("echo UNKNOWN_TYPES\n".into())] {
+            f.app.run(Command::FromMind(0, Box::new(command)));
+        }
+        f.quiet();
+        assert!(!f.screen().contains("UNKNOWN_TYPES"), "tab {tab}: nothing was typed");
+    }
+    assert!(f.app.model(|m| m.notice.contains("unknown program")), "the refusal says why");
+}
+
+/// #1685, rule 3: another agent's interactive program, or any full-screen program, takes no typed
+/// input from a call; a plain job still does.
+#[test]
+fn input_into_an_agents_session_or_a_full_screen_program_is_refused() {
+    let f = open();
+    let dir = std::env::temp_dir().join(format!("yos1685-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sleep = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v sleep"]).output().unwrap().stdout).unwrap();
+    std::fs::copy(sleep.trim(), dir.join("claude")).unwrap();
+    // The program named `claude` runs in front: refused, in the person's `run` as well.
+    f.act("run", json!({ "command": format!("{}/claude 30", dir.display()) })).unwrap();
+    f.quiet();
+    for (name, args) in [("run", json!({ "command": "echo INTO_AGENT" })), ("send_input", json!({ "text": "echo INTO_AGENT\n" }))] {
+        let why = f.act(name, args).unwrap_err();
+        assert!(why.contains("interactive program"), "{name}: {why}");
+    }
+    // Ctrl-C is a key, not an act: the person's keyboard still interrupts it.
+    f.app.run(Command::Input(vec![3]));
+    let back = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        f.quiet();
+        !f.app.model(|m| m.tab().unwrap().session.job_in_front())
+    });
+    assert!(back, "Ctrl-C from the keyboard ended the program");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    f.quiet();
+    assert!(f.act("run", json!({ "command": "echo AFTER" })).unwrap()["output"].as_str().unwrap().contains("AFTER"));
+    // A plain job in front is not an agent: input still goes to it.
+    f.act("run", json!({ "command": "sleep 30" })).unwrap();
+    f.quiet();
+    assert!(f.act("send_input", json!({ "text": "x" })).is_ok());
+    f.app.run(Command::Input(vec![3]));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    f.quiet();
+    // A full-screen program (the alternate screen) is refused.
+    f.act("run", json!({ "command": "printf '\\033[?1049h'; sleep 30" })).unwrap();
+    f.quiet();
+    assert!(f.act("send_input", json!({ "text": "q" })).unwrap_err().contains("interactive program"));
+    let _ = std::fs::remove_dir_all(dir);
+}
