@@ -5,9 +5,10 @@
 //! back to the window as a command; the window uses them only if the typed text is still the text
 //! they were made for. No listing is waited for anywhere.
 //!
-//! A hung mount refuses only itself, from the first key. A listing names its mount before its first
-//! call on the path (the mount of the folder as typed, then the mount each link it follows leads
-//! to), and at most [`PER_MOUNT_MOST`] listings may be on a mount at once, whatever their age: the
+//! A hung mount refuses only itself, from the first key. A listing is on **one mount at a time**,
+//! named physically: the walk of the path (`mounts::resolve_local`) names the mount of every step
+//! before anything is asked of it, through links and `..` alike, and naming a new mount releases the
+//! one held. At most [`PER_MOUNT_MOST`] listings may be on a mount at once, whatever their age: the
 //! third finds the mount taken and is refused at once, and a folder on another mount is unaffected.
 //! A separate cap on the threads in flight, named or not, is the last stop.
 
@@ -25,7 +26,7 @@ pub const IN_FLIGHT_MOST: usize = 32;
 /// The listings in flight, and the mounts each has named.
 #[derive(Default)]
 pub struct InFlight {
-    state: Mutex<(u64, Vec<(u64, Vec<PathBuf>)>)>,
+    state: Mutex<(u64, Vec<(u64, Option<PathBuf>)>)>,
 }
 
 /// One listing in flight; leaving scope ends it.
@@ -43,7 +44,7 @@ impl InFlight {
         }
         state.0 += 1;
         let id = state.0;
-        state.1.push((id, Vec::new()));
+        state.1.push((id, None));
         Some(Ticket { flight: self, id })
     }
 
@@ -53,19 +54,20 @@ impl InFlight {
 }
 
 impl Ticket<'_> {
-    /// This listing is going to `mount`. `false` when [`PER_MOUNT_MOST`] others are already on it:
-    /// then it must not go.
+    /// This listing is now on `mount`, and no longer on the one it was on. `false` when
+    /// [`PER_MOUNT_MOST`] others are already on `mount`: then it must not go (it keeps the mount it
+    /// had).
     pub fn on(&self, mount: &Path) -> bool {
         let mut state = self.flight.state.lock().unwrap_or_else(|p| p.into_inner());
-        let others = state.1.iter().filter(|(id, mounts)| *id != self.id && mounts.iter().any(|m| m == mount)).count();
+        let others = state.1.iter().filter(|(id, held)| *id != self.id && held.as_deref() == Some(mount)).count();
         let Some(me) = state.1.iter_mut().find(|(id, _)| *id == self.id) else { return false };
-        if me.1.iter().any(|m| m == mount) {
+        if me.1.as_deref() == Some(mount) {
             return true;
         }
         if others >= PER_MOUNT_MOST {
             return false;
         }
-        me.1.push(mount.to_path_buf());
+        me.1 = Some(mount.to_path_buf());
         true
     }
 }
@@ -101,8 +103,6 @@ pub(super) fn start_in(
         let ticket = ticket;
         let mounts = mounts();
         let rows = files::base_of(&query, &dir, home.as_deref())
-            // Named before the first call on the path: the mount of the folder as typed.
-            .filter(|base| mounts.holder(base).is_some_and(|(point, _)| ticket.on(point)))
             .and_then(|base| resolve_local(&base, &mounts, &mut |point| ticket.on(point)))
             .map(|real| files::rows(&query, &real))
             .unwrap_or_default();

@@ -254,43 +254,85 @@ fn a_hung_mount_refuses_only_itself_from_the_first_key_with_the_production_numbe
     assert_eq!(flight.count(), listing::IN_FLIGHT_MOST);
     assert!(flight.start().is_none());
     drop(held);
-    // Through `start_in`: two listings held on the mount of the folder as typed refuse a third there;
-    // a folder on a mount of its own lists.
-    let flight: &'static listing::InFlight = leaked();
-    let (a, b) = (flight.start().unwrap(), flight.start().unwrap());
-    assert!(a.on(Path::new("/")) && b.on(Path::new("/")));
-    let (send, receive) = std::sync::mpsc::channel();
-    let tx = send.clone();
-    let table = Mounts::of(&[("/", "ext4")]);
-    listing::start_in(flight, query("ls Doc"), d.clone(), None, move || table, move |rows| {
-        let _ = tx.send(rows);
-    });
-    assert!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().is_empty(), "refused on the taken mount");
-    let table = Mounts::of(&[("/", "ext4"), (d.to_str().unwrap(), "ext4")]);
-    listing::start_in(flight, query("ls Doc"), d.clone(), None, move || table, move |rows| {
-        let _ = send.send(rows);
-    });
-    assert_eq!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().len(), 1, "its own mount is free");
-    drop((a, b));
     let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
-fn a_link_names_the_mount_it_leads_to_before_anything_is_asked_of_it() {
+fn a_listing_is_on_one_mount_at_a_time_named_where_it_really_is() {
+    use std::os::unix::fs::symlink;
+    let d = folder("physical");
+    std::fs::create_dir_all(d.join("hung/Doc")).unwrap();
+    std::fs::create_dir_all(d.join("a")).unwrap();
+    std::fs::create_dir(d.join("Documents")).unwrap();
+    symlink("../hung", d.join("a/up")).unwrap();
+    symlink(d.join("hung"), d.join("usb")).unwrap();
+    let hung = d.join("hung");
+    let table = || Mounts::of(&[("/", "ext4"), (hung.to_str().unwrap(), "ext4")]);
+    let flight: &'static listing::InFlight = leaked();
+    // Two listings reached `hung` through a link from `/` and hang there: they hold `hung` and not `/`.
+    let (one, two) = (flight.start().unwrap(), flight.start().unwrap());
+    for t in [&one, &two] {
+        assert!(t.on(Path::new("/")));
+        assert!(t.on(&hung));
+    }
+    let (three, four, five) = (flight.start().unwrap(), flight.start().unwrap(), flight.start().unwrap());
+    assert!(three.on(Path::new("/")) && four.on(Path::new("/")), "`/` is free: the two are on `hung` only");
+    assert!(!five.on(&hung), "and `hung` is taken");
+    drop((three, four, five));
+    // Through `start_in`, every way of getting into `hung` is refused, and `/` still lists.
+    let rows = |typed: &str| {
+        let (send, receive) = std::sync::mpsc::channel();
+        let t = table();
+        listing::start_in(flight, query(typed), d.clone(), None, move || t, move |rows| {
+            let _ = send.send(rows);
+        });
+        receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+    };
+    for typed in ["ls hung/Doc", "ls a/../hung/Doc", "ls a/up/Doc", "ls usb/Doc"] {
+        assert!(rows(typed).is_empty(), "{typed}");
+    }
+    assert_eq!(rows("ls Doc").iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Documents/"], "`/` is free");
+    drop((one, two));
+    assert_eq!(rows("ls hung/Do").iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Doc/"], "and `hung` is free once they end");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn every_step_of_the_walk_is_named_before_anything_is_asked_of_it() {
     use std::os::unix::fs::symlink;
     let d = folder("reach");
-    std::fs::create_dir_all(d.join("far")).unwrap();
+    std::fs::create_dir_all(d.join("far/in")).unwrap();
+    std::fs::create_dir_all(d.join("a")).unwrap();
     symlink(d.join("far"), d.join("hop")).unwrap();
-    let table = Mounts::of(&[("/", "ext4"), (d.join("far").to_str().unwrap(), "ext4")]);
-    let mut named: Vec<PathBuf> = Vec::new();
-    let real = mounts::resolve_local(&d.join("hop"), &table, &mut |point| {
-        named.push(point.to_path_buf());
-        true
-    });
-    assert_eq!(real, Some(d.join("far")));
-    assert_eq!(named, [d.join("far")], "the mount the link leads to, once");
-    // Refused there: the walk stops at the link.
-    assert!(mounts::resolve_local(&d.join("hop"), &table, &mut |_| false).is_none());
+    symlink("../far", d.join("a/up")).unwrap();
+    let far = d.join("far");
+    let table = Mounts::of(&[("/", "ext4"), (far.to_str().unwrap(), "ext4")]);
+    let walk = |path: PathBuf| {
+        let mut named: Vec<PathBuf> = Vec::new();
+        let real = mounts::resolve_local(&path, &table, &mut |point| {
+            named.push(point.to_path_buf());
+            true
+        });
+        (real, named)
+    };
+    // An absolute link: `far` is named when the walk first stands in it, and the end of the walk too.
+    let (real, named) = walk(d.join("hop/in"));
+    assert_eq!(real, Some(far.join("in")));
+    assert!(named.iter().any(|m| m == &far), "{named:?}");
+    assert_eq!(named.first().map(PathBuf::as_path), Some(Path::new("/")), "`/` first: the walk starts there");
+    // A relative link and a `..`: named by where they really are.
+    for path in [d.join("a/up/in"), d.join("a/../far/in")] {
+        let (real, named) = walk(path.clone());
+        assert_eq!(real, Some(far.join("in")), "{path:?}");
+        assert!(named.iter().any(|m| m == &far), "{path:?} {named:?}");
+    }
+    // Leaving a mount by `..` names the place it leaves to before the folder is read.
+    let (real, named) = walk(d.join("far/.."));
+    assert_eq!(real, Some(d.clone()));
+    assert_eq!(named.last().map(PathBuf::as_path), Some(Path::new("/")));
+    // Refused at any step: the walk stops there.
+    assert!(mounts::resolve_local(&d.join("hop"), &table, &mut |p| p != far).is_none());
+    assert!(mounts::resolve_local(&d.join("a/up"), &table, &mut |p| p != far).is_none());
     let _ = std::fs::remove_dir_all(&d);
 }
 

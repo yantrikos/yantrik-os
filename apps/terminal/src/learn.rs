@@ -30,6 +30,13 @@ pub fn learn(m: &mut Model) {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let Model { tabs, history, specs, hub, .. } = m;
     for tab in tabs.iter_mut() {
+        // Private mode takes back what was made before it, even at a quiet prompt: nothing is held
+        // for a line while it is on. This comes before the revision gate (turning Private mode on
+        // does not move the shell's revision) and reads the privacy file only while something is held.
+        if (tab.suggestion.is_some() || !tab.paths.is_empty()) && private_now() {
+            tab.suggestion = None;
+            tab.paths = Vec::new();
+        }
         let revision = tab.session.revision();
         if revision == tab.learned {
             continue;
@@ -37,11 +44,6 @@ pub fn learn(m: &mut Model) {
         tab.learned = revision;
         if tab.owner.is_some() {
             continue;
-        }
-        // Private mode takes back what was made before it: nothing is held for a line while it is on.
-        if (tab.suggestion.is_some() || !tab.paths.is_empty()) && private_now() {
-            tab.suggestion = None;
-            tab.paths = Vec::new();
         }
         let ran = tab.session.take_ran();
         if !ran.is_empty() {
@@ -345,10 +347,7 @@ mod tests {
         assert!(m.tabs[0].suggestion.is_none(), "no suggestion is made late while private");
         m.tabs[0].suggestion = kept;
         m.tabs[0].paths = vec![row("Documents/")];
-        // A frame while private takes back a suggestion made before it, though the text is the same.
-        m.tabs[0].learned = 0;
-        learn(&mut m);
-        assert!(m.tabs[0].suggestion.is_none() && m.tabs[0].paths.is_empty(), "a suggestion made before Private mode is gone once it is on");
+        // (An idle shell is tested on its own, below.)
         PRIVATE.with(|p| p.set(None));
         m.tabs[0].typed = Some("ls Do".into());
         paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
@@ -364,6 +363,32 @@ mod tests {
         m.for_mind = true;
         paths_arrived(&mut m, 1, "ls Do".into(), here.clone(), vec![row("Documents/")]);
         assert!(m.tabs[0].suggestion.is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn private_mode_reaches_a_quiet_shell_without_a_frame_of_output() {
+        let d = data("quiet");
+        let mut m = model(false, None, &d);
+        until(&mut m, "the first prompt", at_prompt);
+        std::thread::sleep(Duration::from_millis(300));
+        learn(&mut m);
+        let row = Row { label: "Documents/".into(), line: "ls Documents/".into(), kind: suggest::Kind::File, note: "folder".into() };
+        // A suggestion and its path rows are held at the idle prompt.
+        m.tabs[0].suggestion = Some(Suggestion { ghost: "x".into(), rows: vec![row.clone()] });
+        m.tabs[0].paths = vec![row];
+        let revision = m.tabs[0].session.revision();
+        assert_eq!(m.tabs[0].learned, revision, "the gate would let nothing through");
+        PRIVATE.with(|p| p.set(Some(false)));
+        learn(&mut m);
+        assert!(m.tabs[0].suggestion.is_some(), "kept while Private mode is off");
+        PRIVATE.with(|p| p.set(Some(true)));
+        for _ in 0..3 {
+            learn(&mut m);
+        }
+        assert_eq!(m.tabs[0].session.revision(), revision, "nothing printed");
+        assert!(m.tabs[0].suggestion.is_none() && m.tabs[0].paths.is_empty(), "gone on the next frame once Private mode is on");
+        PRIVATE.with(|p| p.set(None));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

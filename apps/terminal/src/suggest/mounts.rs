@@ -96,8 +96,9 @@ fn unescape(s: &str) -> String {
 /// not exist, or is not a folder, is `None`. The only calls made are `lstat` and `readlink`, and only
 /// inside a mount already known to be local.
 ///
-/// `reach` is told the mount point of each place the walk is about to go through a link to (the
-/// mount of a link's target, before anything is asked of it); it may refuse by returning `false`.
+/// `reach` is told the mount point of every step before anything is asked of it, link or not, so
+/// `..` and relative links are named by where they really are (the walk keeps the physical path); it
+/// may refuse by returning `false`, which ends the walk.
 pub fn resolve_local(path: &Path, mounts: &Mounts, reach: &mut dyn FnMut(&Path) -> bool) -> Option<PathBuf> {
     if !path.is_absolute() || !mounts.local(Path::new("/")) {
         return None;
@@ -115,7 +116,8 @@ pub fn resolve_local(path: &Path, mounts: &Mounts, reach: &mut dyn FnMut(&Path) 
             _ => {}
         }
         let next = resolved.join(&name);
-        if !mounts.local(&next) {
+        let (point, _) = mounts.holder(&next).filter(|_| mounts.local(&next))?;
+        if !reach(point) {
             return None;
         }
         let meta = std::fs::symlink_metadata(&next).ok()?;
@@ -125,13 +127,6 @@ pub fn resolve_local(path: &Path, mounts: &Mounts, reach: &mut dyn FnMut(&Path) 
                 return None;
             }
             let target = std::fs::read_link(&next).ok()?;
-            // The place the link leads to is named before any call is made there.
-            let leads_to = if target.is_absolute() { target.clone() } else { resolved.join(&target) };
-            if let Some((point, _)) = mounts.holder(&leads_to) {
-                if !reach(point) {
-                    return None;
-                }
-            }
             if target.is_absolute() {
                 resolved = PathBuf::from("/");
             }
@@ -144,7 +139,9 @@ pub fn resolve_local(path: &Path, mounts: &Mounts, reach: &mut dyn FnMut(&Path) 
             return None;
         }
     }
-    mounts.local(&resolved).then_some(resolved)
+    // Where the walk ended (a `..` may have left a mount): named before the folder is read.
+    let (point, _) = mounts.holder(&resolved).filter(|_| mounts.local(&resolved))?;
+    reach(point).then_some(resolved)
 }
 
 fn part(c: Component) -> Option<OsString> {
