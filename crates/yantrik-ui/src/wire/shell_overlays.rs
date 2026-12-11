@@ -41,7 +41,7 @@ fn any_overlay_open(ui: &App) -> bool {
 mod close_hook_tests {
     fn src_of_wire() -> String {
         let src = include_str!("shell_overlays.rs");
-        let at = src.find("let ended = move ||").expect("the close handler");
+        let at = src.rfind("let ended = move ||").expect("the close handler");
         src[at..].chars().take(600).collect()
     }
 
