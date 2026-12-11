@@ -242,10 +242,16 @@ pub(crate) fn apply(m: &mut Model, listing: Listing) -> bool {
 pub(crate) fn redraw(m: &mut Model, fx: &mut Fx) {
     m.now = m.machine.clock.now();
     m.utc_offset = m.machine.clock.utc_offset_seconds();
-    // Only when the person has moved (another day, week or view): not on a read landing here.
-    if m.opening != Some(m.opening_key()) {
-        m.opening = Some(m.opening_key());
+    // Only when the person has moved (another day, week or view), not on a read landing for the
+    // place already worked out. The hour is a provisional one while the events in hand are for
+    // where the window was; the key is recorded only once they are for where it is, so the read
+    // that lands for the new range works the hour out once more (a failed read records nothing).
+    let key = m.opening_key();
+    if m.opening != Some(key) {
         m.open_hour = crate::view::open_hour(m);
+        if m.range == Some(m.visible_range()) {
+            m.opening = Some(key);
+        }
     }
     fx.changed(PART_CALENDAR);
     fx.changed(PART_CLOCK);

@@ -260,9 +260,66 @@ fn the_opening_hour_moves_only_when_the_person_does() {
     f.app.ui(|ui| ui.invoke_switch_view(1));
     f.quiet();
     assert_eq!(hour(&f), 0);
-    f.app.ui(|ui| ui.invoke_switch_view(0));
-    f.store.put("ev-earlier", "Earlier", "2026-09-23T00:30:00", "2026-09-23T00:45:00", None);
+    // An earlier event landing while the open hour is above 0 leaves it where it is.
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.app.ui(|ui| ui.invoke_day_clicked(24));
+    f.quiet();
+    assert_eq!(hour(&f), 8, "nothing on the 24th, today not in view");
+    f.store.put("ev-earlier", "Earlier", "2026-09-24T01:30:00", "2026-09-24T01:45:00", None);
     f.app.advance(STORE_WATCH_EVERY);
     f.quiet();
-    assert_eq!(hour(&f), 0);
+    assert_eq!(f.agenda(), ["Earlier"]);
+    assert_eq!(hour(&f), 8, "an earlier event landing does not move the grid");
+}
+
+/// A move to a day whose events are not in hand: the hour is worked out again once the read for
+/// the new range lands, for the day shown (review of #1635, A').
+#[test]
+fn the_opening_hour_follows_the_read_that_lands_after_a_move() {
+    let store = FakeCalendar::default()
+        .holding("ev-gym", "Gym", "2026-09-23T06:30:00", "2026-09-23T07:30:00")
+        .holding("ev-flight", "Early flight", "2027-01-15T06:00:00", "2027-01-15T07:00:00");
+    let f = open(store);
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    let hour = |f: &super::Fixture| f.app.ui(|ui| ui.get_open_hour());
+    assert_eq!(hour(&f), 5, "Gym at 06:30, today in view at 10:00");
+    f.act("show_date", json!({ "date": "2027-01-15" })).unwrap();
+    assert_eq!(f.agenda(), ["Early flight"]);
+    assert_eq!(hour(&f), 5, "the 06:00 flight is not above the grid");
+    f.app.ui(|ui| ui.invoke_today_pressed());
+    f.quiet();
+    assert_eq!(f.agenda(), ["Gym"]);
+    assert_eq!(hour(&f), 5, "Gym at 06:30 again");
+}
+
+/// Several month arrows before any read lands: the hour is right for the month shown.
+#[test]
+fn the_month_arrows_pressed_before_a_read_lands_settle_on_the_month_shown() {
+    let f = open(FakeCalendar::default().holding("ev-dec", "Early", "2026-12-01T06:00:00", "2026-12-01T07:00:00"));
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    for _ in 0..3 {
+        f.app.ui(|ui| ui.invoke_next_month());
+    }
+    f.quiet();
+    assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "December 2026");
+    assert_eq!(f.app.ui(|ui| ui.get_open_hour()), 5);
+}
+
+/// A read that fails records nothing; the one that succeeds sets the hour.
+#[test]
+fn a_failed_read_leaves_the_hour_to_the_one_that_succeeds() {
+    let f = open(FakeCalendar::default().holding("ev-oct", "Early", "2026-10-01T06:00:00", "2026-10-01T07:00:00"));
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    f.store.fail_once("calendar.events", -32000, "the socket went away");
+    f.app.ui(|ui| ui.invoke_next_month());
+    f.quiet();
+    assert_eq!(f.app.model(|m| m.range), None, "the read failed");
+    assert!(f.app.model(|m| m.opening != Some(m.opening_key())), "the new place is not recorded on a failed read");
+    f.app.advance(STORE_WATCH_EVERY);
+    f.quiet();
+    assert_eq!(f.agenda(), ["Early"]);
+    assert_eq!(f.app.ui(|ui| ui.get_open_hour()), 5);
 }
