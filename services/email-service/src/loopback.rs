@@ -25,6 +25,7 @@ pub struct Received {
 pub struct Smtp {
     pub port: u16,
     inbox: Arc<Mutex<Vec<Received>>>,
+    logins: Arc<Mutex<Vec<String>>>,
 }
 
 impl Smtp {
@@ -32,16 +33,23 @@ impl Smtp {
         let listener = bind("YOS_LOOPBACK_MAIL_PORT");
         let port = listener.local_addr().unwrap().port();
         let inbox = Arc::new(Mutex::new(Vec::new()));
-        let kept = inbox.clone();
+        let logins = Arc::new(Mutex::new(Vec::new()));
+        let (kept, seen) = (inbox.clone(), logins.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let kept = kept.clone();
+                let (kept, seen) = (kept.clone(), seen.clone());
                 std::thread::spawn(move || {
-                    let _ = serve_smtp(stream, kept);
+                    let _ = serve_smtp(stream, kept, seen);
                 });
             }
         });
-        Smtp { port, inbox }
+        Smtp { port, inbox, logins }
+    }
+
+    /// Every login made, as `user` (the password is not kept). The server accepts any credentials
+    /// (AUTH PLAIN or LOGIN) so a test can assert that the login was made, and by whom.
+    pub fn logins(&self) -> Vec<String> {
+        self.logins.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Everything accepted so far.
@@ -55,7 +63,7 @@ fn bind(fixed_port_var: &str) -> TcpListener {
     TcpListener::bind(("127.0.0.1", port)).expect("a loopback port")
 }
 
-fn serve_smtp(stream: TcpStream, inbox: Arc<Mutex<Vec<Received>>>) -> std::io::Result<()> {
+fn serve_smtp(stream: TcpStream, inbox: Arc<Mutex<Vec<Received>>>, logins: Arc<Mutex<Vec<String>>>) -> std::io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream).lines();
     out.write_all(b"220 loopback ESMTP\r\n")?;
@@ -64,7 +72,25 @@ fn serve_smtp(stream: TcpStream, inbox: Arc<Mutex<Vec<Received>>>) -> std::io::R
         let line = line?;
         let upper = line.to_ascii_uppercase();
         if upper.starts_with("EHLO") || upper.starts_with("HELO") {
-            out.write_all(b"250-loopback\r\n250 8BITMIME\r\n")?;
+            out.write_all(b"250-loopback\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n")?;
+        } else if upper.starts_with("AUTH PLAIN") {
+            // `AUTH PLAIN <base64 of \0user\0password>`, or the response on the next line.
+            let initial = match line.split_whitespace().nth(2) {
+                Some(b64) => b64.to_string(),
+                None => {
+                    out.write_all(b"334 \r\n")?;
+                    lines.next().transpose()?.unwrap_or_default()
+                }
+            };
+            logins.lock().unwrap_or_else(|e| e.into_inner()).push(plain_user(&initial));
+            out.write_all(b"235 ok\r\n")?;
+        } else if upper.starts_with("AUTH LOGIN") {
+            out.write_all(b"334 VXNlcm5hbWU6\r\n")?;
+            let user = lines.next().transpose()?.unwrap_or_default();
+            out.write_all(b"334 UGFzc3dvcmQ6\r\n")?;
+            let _password = lines.next().transpose()?;
+            logins.lock().unwrap_or_else(|e| e.into_inner()).push(unbase64(&user));
+            out.write_all(b"235 ok\r\n")?;
         } else if upper.starts_with("MAIL FROM:") {
             from = angle(&line);
             rcpts.clear();
@@ -98,6 +124,34 @@ fn serve_smtp(stream: TcpStream, inbox: Arc<Mutex<Vec<Received>>>) -> std::io::R
         }
     }
     Ok(())
+}
+
+/// Standard base64, decoded to text (what a test server needs and no more).
+fn unbase64(text: &str) -> String {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let (mut bytes, mut bits, mut have) = (Vec::new(), 0u32, 0);
+    for c in text.bytes().filter_map(value) {
+        bits = (bits << 6) | c as u32;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            bytes.push((bits >> have) as u8);
+            bits &= (1 << have) - 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The user of an `AUTH PLAIN` response: `\0user\0password`.
+fn plain_user(b64: &str) -> String {
+    unbase64(b64).split('\0').nth(1).unwrap_or_default().to_string()
 }
 
 /// The address inside `<...>` of an SMTP command.

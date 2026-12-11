@@ -235,6 +235,45 @@ fn the_persons_own_send_stays_plain_and_uncarded() {
     assert!(parsed.subparts.is_empty());
 }
 
+/// The address decides only what may be relaxed, never whether to log in: a loopback account that
+/// has a secret logs in (local mail bridges require it).
+#[test]
+fn a_loopback_account_with_a_secret_logs_in() {
+    let smtp = Smtp::start();
+    let mut acct = account(smtp.port);
+    acct.password = "bridge-password".into();
+    let compose = ComposeRequest { to: vec!["p@example.com".into()], cc: vec![], bcc: vec![], subject: "s".into(), body: "hello".into(), reply_to_id: None, signature: None };
+    smtp_send(&acct, &compose, false).unwrap();
+    assert_eq!(smtp.received().len(), 1);
+    assert_eq!(smtp.logins(), ["ada@example.com"], "the account's login was made, as the account");
+    // An account with no secret has no login to make.
+    let bare = Smtp::start();
+    smtp_send(&account(bare.port), &compose, false).unwrap();
+    assert!(bare.logins().is_empty());
+}
+
+/// Only a loopback address gets the relaxed transport; a name that merely looks like one never does.
+#[test]
+fn the_relaxed_transport_is_for_loopback_addresses_alone() {
+    for yes in ["localhost", "LOCALHOST", "127.0.0.1", "127.9.9.9", "::1", "[::1]"] {
+        assert!(is_loopback(yes), "{yes}");
+    }
+    for no in [
+        "smtp.example.com", "127.0.0.1.evil.example", "localhost.evil.example", "evil-localhost",
+        "10.0.0.1", "192.168.1.5", "0.0.0.0", "8.8.8.8", "", "127.0.0.1@evil.example", "::ffff:8.8.8.8",
+    ] {
+        assert!(!is_loopback(no), "{no}");
+    }
+    let main = production(include_str!("main.rs"));
+    assert_eq!(main.matches("builder_dangerous(").count(), 1, "a second dangerous builder");
+    assert_eq!(main.matches("dangerous_accept_invalid_certs(").count(), 1);
+    let at = main.find("builder_dangerous(").unwrap();
+    let guard = main[..at].rfind("if is_loopback(server) {").expect("the dangerous builder is behind the loopback test");
+    assert!(at - guard < 900, "the dangerous builder is no longer inside the loopback branch");
+    // Both relaxations sit in that one branch, which returns before the ordinary path.
+    assert!(main[guard..].find("return Ok(").unwrap() < main[guard..].find("let builder = if port == 465").unwrap());
+}
+
 /// The loopback server speaks IMAP's handshake too (later steps teach it mail).
 #[test]
 fn the_loopback_imap_greets_and_logs_out() {

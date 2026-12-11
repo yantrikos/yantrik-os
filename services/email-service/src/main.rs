@@ -1119,10 +1119,22 @@ fn smtp_transport(
 ) -> Result<lettre::SmtpTransport, String> {
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 
-    // A server on this very machine is spoken to in the clear and with no credentials: nothing
-    // leaves the machine, and it is what the loopback mail server of the tests is (#1348).
+    // The address decides only what may be RELAXED, never whether to log in. A local mail bridge
+    // listens on loopback, offers STARTTLS with its own certificate and wants the account's login;
+    // so on a loopback address (and only there) STARTTLS is used when offered, the local server's
+    // own certificate is accepted (the bytes never leave the machine) and plain text is the
+    // fallback when it offers none. The credentials go either way.
     if is_loopback(server) {
-        return Ok(lettre::SmtpTransport::builder_dangerous(server).port(port).timeout(Some(NET_TIMEOUT)).build());
+        use lettre::transport::smtp::client::{Tls, TlsParameters};
+        let tls = TlsParameters::builder(server.to_string())
+            .dangerous_accept_invalid_certs(true)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let builder = lettre::SmtpTransport::builder_dangerous(server)
+            .port(port)
+            .timeout(Some(NET_TIMEOUT))
+            .tls(Tls::Opportunistic(tls));
+        return Ok(with_login(builder, email, secret, use_oauth).build());
     }
     let builder = if port == 465 {
         lettre::SmtpTransport::relay(server)
@@ -1131,16 +1143,32 @@ fn smtp_transport(
     }
     .map_err(|e| e.to_string())?;
 
-    let builder = builder
-        .port(port)
-        .timeout(Some(NET_TIMEOUT))
-        .credentials(Credentials::new(email.to_string(), secret.to_string()));
-
+    let builder = builder.port(port).timeout(Some(NET_TIMEOUT)).credentials(Credentials::new(email.to_string(), secret.to_string()));
     Ok(if use_oauth {
         builder.authentication(vec![Mechanism::Xoauth2]).build()
     } else {
         builder.build()
     })
+}
+
+/// The account's login on `builder`, whenever the account has one: a password, or an OAuth token
+/// signed in with XOAUTH2. An account with no secret logs in to nothing.
+fn with_login(
+    builder: lettre::transport::smtp::SmtpTransportBuilder,
+    email: &str,
+    secret: &str,
+    use_oauth: bool,
+) -> lettre::transport::smtp::SmtpTransportBuilder {
+    use lettre::transport::smtp::authentication::{Credentials, Mechanism};
+    if secret.is_empty() {
+        return builder;
+    }
+    let builder = builder.credentials(Credentials::new(email.to_string(), secret.to_string()));
+    if use_oauth {
+        builder.authentication(vec![Mechanism::Xoauth2])
+    } else {
+        builder
+    }
 }
 
 /// Whether `server` names this machine itself: `localhost` or a loopback address.
