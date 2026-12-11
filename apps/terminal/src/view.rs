@@ -15,10 +15,11 @@ use yantrik_app::for_mind::HIDDEN;
 
 use crate::command::{Command, Do};
 use crate::keys::{self, Pressed};
+use crate::selection::{self, LastPress};
 use crate::view_panes;
 use crate::model::{
     Model, PART_DIALOG, PART_EXPLAIN, PART_FIND, PART_FOCUS, PART_FONT, PART_NOTICE, PART_RAISE,
-    PART_PANES, PART_SCREEN, PART_SEE_THROUGH, PART_TABS,
+    PART_COPY, PART_PANES, PART_SCREEN, PART_SEE_THROUGH, PART_TABS,
 };
 use crate::{SessionTab, Terminal, TerminalApp};
 
@@ -40,6 +41,18 @@ pub fn wire(cx: &Cx<Terminal>) {
         measured.run(Command::Canvas { width, height, cell_width, cell_height })
     });
     ui.on_pane_clicked(cx.cmd1(Command::FocusAt));
+    // Presses in a row on one cell are a double and a triple press: the window keeps the last.
+    let last = std::rc::Rc::new(std::cell::Cell::new(None::<LastPress>));
+    let pressed = cx.clone();
+    ui.on_pane_pressed(move |pane, row, col| {
+        let now = std::time::Instant::now();
+        let clicks = selection::clicks(last.get(), now, pane, row, col);
+        last.set(Some(LastPress { at: now, pane, row, col, clicks }));
+        pressed.run(Command::SelectPress { pane, row, col, clicks });
+    });
+    let dragged = cx.clone();
+    ui.on_pane_dragged(move |pane, row, col| dragged.run(Command::SelectDrag { pane, row, col }));
+    ui.on_pane_released(cx.cmd1(Command::SelectRelease));
     ui.on_pane_scrolled(cx.cmd2(Command::ScrollPane));
     ui.on_divider_dropped(cx.cmd2(Command::Divider));
     ui.on_scroll(cx.cmd1(Command::Scroll));
@@ -69,7 +82,6 @@ fn key(cx: &Cx<Terminal>, event: &KeyEvent, typed: bool) -> EventResult {
         Pressed::Ignored => return EventResult::Reject,
         Pressed::Command(stroke) => cx.run(stroke),
         Pressed::Find(open) => cx.ui().set_show_search(open),
-        Pressed::CopyScreen => cx.ui().invoke_copy_screen(),
         Pressed::PasteClipboard => cx.ui().invoke_paste_clipboard(),
     }
     EventResult::Accept
@@ -84,6 +96,9 @@ pub fn render(ui: &TerminalApp, m: &Model, changed: &Changed) {
     }
     if changed.has(PART_SCREEN) || changed.has(PART_PANES) {
         view_panes::draw(ui, m);
+    }
+    if changed.has(PART_COPY) && m.copy.0 > 0 {
+        ui.invoke_copy_text(m.copy.1.as_str().into());
     }
     if changed.has(PART_FIND) {
         ui.set_match_count(m.matches.len() as i32);
