@@ -9,17 +9,33 @@
 //! This is that action, and the whole of it: `send_mail` is **sensitive** and its description says
 //! it cannot be undone, which is what makes every mode but full bypass raise a card
 //! (`gate::decide`, the same reading as `calendar.delete_event`), and plan mode refuse. Full
-//! bypass asks as well: it is in `always_asked` (#164), because mail cannot be recalled. The shell
-//! does not send anything: the handler refuses, always. The caller asks with `request_approval`,
-//! waits for the person, spends the grant with `consume_approval`, and only then sends. One
-//! approvals module, one card, one place a person says yes.
+//! bypass asks as well: it is in `always_asked` (#164), because mail cannot be recalled. `send_mail`
+//! itself sends nothing: the handler refuses, always. The companion asks with `request_approval`,
+//! waits for the person, and hands the id of the Allow to the email service, which spends it.
+//!
+//! A Mind has no such route (the email service is not on its door), so the shell takes it (#1666):
+//! `send_mail_asked` takes the mail, raises the card for exactly that mail through the same
+//! `request_approval`, waits off the UI thread, and after the person's Allow hands the mail to the
+//! email service as the shell, the person's own process, with the grant unspent and the agent's token
+//! beside it. The service spends it once, bound to these bytes and to that agent. The Mind never holds
+//! an approval id; it gets `sent` or one sentence. One approvals module, one card, one place a person
+//! says yes.
 //!
 //! The card shows the whole mail: every recipient, the whole subject and the whole body, each
 //! quoted so text inside one cannot pose as another field. A mail the card cannot show whole is
 //! refused (`approval_bounds`: "shown whole or not asked about"), never clipped: what the person
 //! cannot read, they cannot allow. The grant is bound to exactly these values.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
+use yantrik_ipc_contracts::email::{method, SendAskedRequest};
+
+use crate::approvals::{self, Status};
+use crate::App;
 
 /// The action's name, as the companion asks about it.
 pub const ACTION: &str = "send_mail";
@@ -29,11 +45,198 @@ pub const GRADE: &str = "sensitive";
 
 /// What a person reads on the card. "Cannot be undone" is the phrase `gate::unrecoverable` reads.
 pub const PURPOSE: &str = "Send an email from one of the person's accounts, to people outside this machine. \
-                           Once sent it cannot be undone. This action sends nothing itself: the mind asks it \
-                           to put a card in front of the person, and sends only after their Allow.";
+                           Once sent it cannot be undone. A Mind sends with `send_mail_asked`, which asks the person with \
+                           a card that shows the whole mail, and sends it when they allow it; this question is the \
+                           card it is made from and sends nothing by itself.";
 
-pub fn actions(surface: ControlSurface) -> ControlSurface {
-    surface.action(
+/// The action a Mind calls to send a mail (#1666): the shell asks the person itself and sends after
+/// their Allow. The Mind reaches it as `shell.send_mail` through its bridge, which hands the mail
+/// here and nothing else.
+pub const ASKED_ACTION: &str = "send_mail_asked";
+
+/// Graded `safe`, as `request_approval` is, and for the same reason: asking is not deciding. The
+/// dispatch lets it run in every mode, and the action itself raises the card for [`ACTION`] from the
+/// mail it was given: sensitive, cannot be undone, asked in every mode but full bypass and refused in
+/// plan, by the same decision table every card comes from. No sentence of its own says "cannot be
+/// undone", or the dispatch would ask a second, empty question before the real one.
+pub const ASKED_GRADE: &str = "safe";
+
+pub const ASKED_PURPOSE: &str = "Send an email from one of the person's accounts. This asks the person with a card that \
+    shows the whole mail, and sends it when they allow it. You get back `sent`, or one sentence saying why \
+    nothing went: they said no, nobody answered, or the mail could not be asked about. Use it whenever the person \
+    asked you to send a mail; open a draft in the Email app only when they asked for a draft, or said no to the card.";
+
+/// How long the person is waited for: the card's own life, and a little for the answer to be read.
+const WAIT: Duration = Duration::from_secs(approvals::REQUEST_TTL.as_secs() + 5);
+
+/// How long the email service gets to hand the mail to the mail server.
+const SERVICE_WAIT: Duration = Duration::from_secs(90);
+
+/// The agents with a mail waiting on the person: one card at a time each, so a Mind cannot stack
+/// cards or put a declined mail up again while an earlier one is still on screen.
+static WAITING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+struct Waiting(String);
+
+impl Waiting {
+    fn enter(agent: &str) -> Result<Waiting, String> {
+        let mut held = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+        if !held.get_or_insert_with(HashSet::new).insert(agent.to_string()) {
+            return Err("a mail from this agent is already waiting for the person's answer, and only one card is put up at a time. \
+                        Wait for that answer; do not ask again. Nothing was sent."
+                .to_string());
+        }
+        Ok(Waiting(agent.to_string()))
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(held) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            held.remove(&self.0);
+        }
+    }
+}
+
+fn list(args: &serde_json::Value, key: &str) -> Vec<String> {
+    match args.get(key) {
+        Some(serde_json::Value::String(s)) => s.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(),
+        Some(serde_json::Value::Array(all)) => all.iter().filter_map(|a| a.as_str()).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn plain(args: &serde_json::Value, key: &str) -> String {
+    args.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string()
+}
+
+/// The mail as given, checked as the email service checks it: refused here, before any card, with a
+/// sentence, rather than put to the person and refused after their Allow. Nothing is cleaned.
+pub(crate) fn mail_of(args: &serde_json::Value) -> Result<SendAskedRequest, String> {
+    let request = SendAskedRequest {
+        account: plain(args, "account"),
+        to: list(args, "to"),
+        cc: list(args, "cc"),
+        bcc: list(args, "bcc"),
+        subject: plain(args, "subject"),
+        body: plain(args, "body"),
+        in_reply_to: Some(plain(args, "in_reply_to")).filter(|t| !t.is_empty()),
+        approval_id: None,
+    };
+    for (name, value) in [("account", &request.account), ("subject", &request.subject)] {
+        if value.trim().is_empty() {
+            return Err(format!("`{name}` is needed, as text: nothing was sent."));
+        }
+    }
+    if request.to.is_empty() {
+        return Err("a mail needs at least one recipient in `to`: nothing was sent.".to_string());
+    }
+    request.refuse_unsafe_values()?;
+    Ok(request)
+}
+
+/// The sentence for an Allow that did not lead to a mail on its way, or `None` for one that did.
+fn outcome(status: Option<Status>) -> Option<&'static str> {
+    match status {
+        Some(Status::Granted) => None,
+        Some(Status::Denied) => Some("the person said no to this mail. Nothing was sent. That is an answer, not an error: do not ask again unless they bring it up."),
+        Some(Status::Consumed) => Some("the Allow for this mail had already been spent, so nothing was sent."),
+        Some(Status::Pending) | Some(Status::Expired) | None => Some("nobody answered the card for this mail in time, so nothing was sent."),
+    }
+}
+
+/// What the person's Allow bought, and what came of it, in a sentence: the email service's own
+/// words when it says nothing was sent, and otherwise that the Allow is used up (it is spent before
+/// the mail goes to the provider).
+fn refusal_after_allow(said: &str) -> String {
+    let said = said.trim();
+    if said.to_lowercase().contains("nothing was sent") {
+        return said.to_string();
+    }
+    format!("the mail server did not take the mail ({}). The person's Allow is used up, so a new card and a new Allow are needed to try again.", said.trim_end_matches('.'))
+}
+
+/// `send_mail_asked`: ask the person for exactly this mail, and send it when they allow it.
+///
+/// Runs in the dispatch of an agent's call. It validates the mail, raises the card through the same
+/// `request_approval` every card comes from (so the mode, the ceiling, the reach and the limits
+/// apply, and the card is drawn in the agent's pane), then waits OFF the UI thread, and after the
+/// Allow hands the mail to the email service as the shell — the person's own process — with the
+/// grant unspent: the service spends it, bound to these bytes and to this agent. The caller never
+/// holds an approval id, and learns `sent` or one sentence.
+fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_json::Value, String> {
+    let agent = match crate::control_agent_terminal::calling_agent() {
+        Some(Ok(agent)) => agent.to_string(),
+        Some(Err(why)) => return Err(format!("{why} Nothing was sent.")),
+        None => {
+            return Err("this action is for a Mind or another agent. The person's own mail goes with `yos send-mail < mail.json`. \
+                        Nothing was asked and nothing was sent."
+                .to_string())
+        }
+    };
+    let mail = mail_of(args).map_err(|why| if why.to_lowercase().contains("nothing was sent") { why } else { format!("{why} Nothing was sent.") })?;
+    let waiting = Waiting::enter(&agent)?;
+    let card = mail.card_args();
+    let reply = crate::control_approvals::request_approval(
+        &serde_json::json!({
+            "app": "shell", "action": ACTION, "grade": GRADE, "args_json": card,
+            "purpose": PURPOSE, "requester": agent,
+        }),
+        ui,
+    )
+    .map_err(|why| format!("{} Nothing was sent.", why.trim_end()))?;
+    // Where the Allow is: an id to wait on, or none where the mode asks nobody (full bypass), in
+    // which case the service reads the mode itself and records the mail before it goes.
+    let id = match reply["status"].as_str() {
+        Some("not_needed") => None,
+        _ => Some(reply["request_id"].as_str().map(str::to_string).ok_or("the shell did not say which request this is, so nothing was asked and nothing was sent.")?),
+    };
+    let token = yantrik_app_runtime::control::agent_token();
+    let pid = yantrik_app_runtime::control::caller().map(|c| c.pid).filter(|p| *p > 0);
+    let work = move || {
+        let _waiting = waiting;
+        if let Some(id) = &id {
+            let until = Instant::now() + WAIT;
+            while approvals::status(id) == Some(Status::Pending) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if let Some(why) = outcome(approvals::status(id)) {
+                return Err(why.to_string());
+            }
+        }
+        let mut params = serde_json::to_value(SendAskedRequest { approval_id: id, ..mail }).map_err(|_| "the mail could not be put together; nothing was sent.".to_string())?;
+        if let Some(token) = token {
+            params[yantrik_ipc_transport::gate::AGENT_TOKEN] = serde_json::json!(token);
+        }
+        if let Some(pid) = pid {
+            params["agent_pid"] = serde_json::json!(pid);
+        }
+        match yantrik_ipc_transport::SyncRpcClient::for_service("email").with_timeout(SERVICE_WAIT).call(method::SEND_ASKED, params) {
+            Ok(_) => Ok(serde_json::json!("sent")),
+            Err(e) => Err(refusal_after_allow(&e.message)),
+        }
+    };
+    yantrik_app_runtime::control::answer_later(work)
+        .map(|()| serde_json::json!({ "answering": "off the UI thread" }))
+        .or_else(|work| work())
+}
+
+pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
+    let ui = ui.as_weak();
+    surface
+    .action(
+        Action::new(ASKED_ACTION, ASKED_PURPOSE)
+            .risk(ASKED_GRADE)
+            .arg(Param::text("account").describe("The address it is sent from, one of the person's"))
+            .arg(Param::text("to").describe("Recipients, bare addresses, comma separated"))
+            .arg(Param::text("cc").describe("Copied recipients, comma separated").optional())
+            .arg(Param::text("bcc").describe("Blind-copied recipients, comma separated").optional())
+            .arg(Param::text("subject").describe("The whole subject"))
+            .arg(Param::text("body").describe("The whole body"))
+            .arg(Param::text("in_reply_to").describe("The Message-ID this answers, to thread it").optional()),
+        move |args| send_asked(args, &ui),
+    )
+    .action(
         Action::new(ACTION, PURPOSE)
             .risk(GRADE)
             .arg(Param::text("account").describe("The address it is sent from").optional())
@@ -44,8 +247,9 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .arg(Param::text("body").describe("The whole body, quoted").optional())
             .arg(Param::text("in_reply_to").describe("The Message-ID of the mail this answers, quoted: the thread it is filed into").optional()),
         |_| {
-            Err("send_mail is a question and not a way to send: the mind asks it, waits for the person's \
-                 Allow, and sends the mail itself. Nothing was sent."
+            Err("send_mail is the question the card is made from and sends nothing by itself. To send a mail, \
+                 call send_mail_asked: it asks the person with a card that shows the whole mail, and sends \
+                 it when they allow it. Nothing was sent."
                 .to_string())
         },
     )
@@ -119,5 +323,136 @@ mod tests {
         assert_eq!(crate::approval_bounds::refusal(&mail("Thanks, Monday works."), None, whole), None);
         let long = "x".repeat(400);
         assert!(crate::approval_bounds::refusal(&mail(&long), None, whole).is_some(), "a body the card cannot show whole");
+    }
+
+    // ── send_mail_asked (#1666) ─────────────────────────────────────────────────────────
+
+    fn given() -> serde_json::Value {
+        serde_json::json!({
+            "account": "ada@example.com", "to": "priya@example.com, dan@example.com", "cc": "eve@example.com",
+            "subject": "Plans", "body": "Monday works.", "in_reply_to": "<t@example.com>",
+        })
+    }
+
+    /// The dispatch lets the action run in every mode but plan, and says nothing the gate reads as
+    /// "cannot be undone": the card is the action's own, raised from the mail it was given.
+    #[test]
+    fn the_asked_action_is_published_so_that_it_runs_and_asks_for_itself() {
+        assert!(!gate::unrecoverable(ASKED_PURPOSE) && !gate::open_ended(ASKED_PURPOSE), "{ASKED_PURPOSE}");
+        assert!(!yantrik_ipc_transport::always_asked::always_asked("shell", ASKED_ACTION), "the dispatch must not ask about the asker");
+        for mode in ["ask", "auto", "bypass", "bypass_all"] {
+            assert!(gate::decide(&authority(mode), "shell", ASKED_ACTION, ASKED_GRADE, ASKED_PURPOSE).is_ok(), "{mode}");
+        }
+        // Plan mode: the action runs and the card machinery refuses the question it raises.
+        let refused = crate::mind_mode_set::modes_in(Mode::Plan).decide(GRADE, "shell", ACTION, true, "dangerous", Instant::now());
+        assert!(matches!(refused, Decision::Refuse { .. }), "plan raises no card and sends nothing");
+        // And the card it raises is the one `send_mail` is: sensitive, cannot be undone, asked in every mode but full bypass.
+        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+            let decide = |m| crate::mind_mode_set::modes_in(m).decide(GRADE, "shell", ACTION, true, "dangerous", Instant::now());
+            assert!(matches!(decide(mode), Decision::Ask), "{mode:?}");
+        }
+    }
+
+    /// No sentence anywhere tells a Mind it cannot send, and the words name the way to.
+    #[test]
+    fn nothing_tells_a_mind_it_cannot_send() {
+        for said in [ASKED_PURPOSE, PURPOSE] {
+            let lower = said.to_lowercase();
+            for banned in ["cannot send", "can't send", "does not send", "not a way to send", "sends nothing itself", "press send yourself"] {
+                assert!(!lower.contains(banned), "`{banned}` in: {said}");
+            }
+        }
+        assert!(ASKED_PURPOSE.contains("asks the person with a card that shows the whole mail, and sends it when they allow it"));
+        assert!(PURPOSE.contains("send_mail_asked"));
+    }
+
+    /// The mail the card shows is the mail the service is given, byte for byte: both are made from
+    /// the one `SendAskedRequest`, and the grant is bound to its `card_args`.
+    #[test]
+    fn the_card_and_the_mail_sent_are_one_value() {
+        let mail = mail_of(&given()).expect("a good mail");
+        assert_eq!(mail.to, ["priya@example.com", "dan@example.com"]);
+        assert_eq!(mail.cc, ["eve@example.com"]);
+        assert_eq!(mail.in_reply_to.as_deref(), Some("<t@example.com>"));
+        assert!(mail.approval_id.is_none(), "no approval id is ever taken from the caller");
+        let card = mail.card_args();
+        assert_eq!(card, yantrik_ipc_contracts::email::send_mail_card_args(
+            "ada@example.com", &mail.to, &mail.cc, &mail.bcc, "Plans", "Monday works.", Some("<t@example.com>")));
+        // An id the caller slips in among the arguments is not read.
+        let mut sneaky = given();
+        sneaky["approval_id"] = serde_json::json!("appr-1");
+        assert!(mail_of(&sneaky).unwrap().approval_id.is_none());
+    }
+
+    #[test]
+    fn a_mail_that_cannot_be_sent_is_refused_before_any_card_with_a_sentence() {
+        let bad = |key: &str, value: serde_json::Value| {
+            let mut mail = given();
+            mail[key] = value;
+            mail_of(&mail).expect_err(key)
+        };
+        assert!(bad("to", serde_json::json!("")).contains("recipient"));
+        assert!(bad("subject", serde_json::json!("a\nBcc: x@evil.example")).to_lowercase().contains("nothing was sent"));
+        assert!(bad("account", serde_json::json!("")).contains("`account`"));
+        assert!(bad("to", serde_json::json!("Priya <priya@example.com>")).to_lowercase().contains("nothing was sent"));
+        assert!(bad("bcc", serde_json::json!("a b@example.com")).to_lowercase().contains("nothing was sent"));
+    }
+
+    /// One card at a time per agent, and another agent is not held up by it.
+    #[test]
+    fn one_card_at_a_time_per_agent() {
+        let first = Waiting::enter("hermes:test-1666-a").expect("the first");
+        let again = Waiting::enter("hermes:test-1666-a").err().expect("a second card for the same agent");
+        assert!(again.contains("already waiting") && again.contains("Nothing was sent"), "{again}");
+        let other = Waiting::enter("hermes:test-1666-b").expect("another agent is not held up");
+        drop(first);
+        Waiting::enter("hermes:test-1666-a").expect("free again once it is answered");
+        drop(other);
+    }
+
+    /// Every way the person's answer can come out, in one sentence, and only an Allow goes on.
+    #[test]
+    fn only_a_pressed_allow_goes_on() {
+        assert!(outcome(Some(Status::Granted)).is_none());
+        for status in [Some(Status::Denied), Some(Status::Expired), Some(Status::Pending), Some(Status::Consumed), None] {
+            let said = outcome(status).expect("no send");
+            assert!(said.to_lowercase().contains("nothing was sent"), "{status:?}: {said}");
+        }
+        assert!(outcome(Some(Status::Denied)).unwrap().contains("do not ask again"));
+    }
+
+    /// A refusal from the service is relayed when it says nothing went; when the provider failed
+    /// after the Allow, the sentence says the Allow is used up and a new one is needed.
+    #[test]
+    fn a_provider_failure_after_the_allow_says_the_allow_is_used_up() {
+        let refused = "That approval is bound to a different mail than this one. Nothing was sent.";
+        assert_eq!(refusal_after_allow(refused), refused);
+        let failed = refusal_after_allow("SMTP error: 550 mailbox unavailable");
+        assert!(failed.contains("Allow is used up") && failed.contains("new card and a new Allow"), "{failed}");
+        assert!(!failed.to_lowercase().contains("nothing was sent"), "it is not known that nothing went: {failed}");
+    }
+
+    /// Nothing about the person's mail comes back: the refusals name no account, folder or address
+    /// of theirs, and the answer for a send is the one word.
+    #[test]
+    fn the_caller_learns_nothing_about_the_mailboxes() {
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        for forbidden in ["method::ACCOUNTS", "LIST_FOLDERS", "LIST_MESSAGES", "GET_MESSAGE", "SEARCH"] {
+            assert!(!production.contains(forbidden), "{forbidden}: the shell reads no mail on a Mind's behalf");
+        }
+        assert!(production.contains("Ok(_) => Ok(serde_json::json!(\"sent\"))"), "the answer is `sent`");
+    }
+
+    /// The shell asks before it sends and spends nothing itself: the grant goes to the service
+    /// unspent, bound to the agent, and the card comes from the one `request_approval`.
+    #[test]
+    fn the_shell_asks_first_and_hands_the_grant_on_unspent() {
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        let body = production.split("fn send_asked(").nth(1).expect("send_asked");
+        let asked = body.find("request_approval(").expect("it asks");
+        let sent = body.find("method::SEND_ASKED").expect("it sends");
+        assert!(asked < sent, "the card comes before the send");
+        assert!(!body.contains("consume") && !body.contains("approvals::consume"), "the shell spends nothing: the service does, bound to these bytes");
+        assert!(body.contains("agent_token()") && body.contains("agent_pid"), "the grant is spent for the agent that asked");
     }
 }

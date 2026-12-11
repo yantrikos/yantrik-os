@@ -822,8 +822,9 @@ def check_send_mail():
         os.environ["YANTRIK_MIND_RUN"] = str(sockets)
         try:
             out, err, code = send(mail)
-            check("refused up front, naming the companion and the MCP tool", code == 1 and "door" in err
-                  and "companion" in err and "shell.send_mail" in err and "Nothing was asked" in err, (err, code))
+            check("refused up front, naming the shell's way to send", code == 1 and "door" in err
+                  and "send_mail_asked" in err and "shell.send_mail" in err and "Nothing was asked" in err
+                  and "runs as the person" not in err, (err, code))
             check("no card and no service call", not shell.calls and not service.calls, (shell.calls, service.calls))
         finally:
             os.environ.pop("YANTRIK_MIND_RUN", None)

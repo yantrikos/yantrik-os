@@ -133,6 +133,20 @@ pub(crate) fn gate_and_send(
     deliver(account, &compose)
 }
 
+/// The key beside the params that names the process an agent's call came from, set by the shell
+/// when it sends on an agent's behalf (`shell.send_mail_asked`, #1666).
+pub(crate) const AGENT_PID: &str = "agent_pid";
+
+/// The pid a token is checked against: the agent's own process when `peer_pid` is the desktop's
+/// shell and says so, otherwise the peer's own pid. `exe_of` reads the program a pid runs.
+pub(crate) fn vouched_pid(peer_pid: Option<u32>, agent_pid: Option<u64>, exe_of: impl Fn(u32) -> Option<String>) -> Option<u32> {
+    let from_the_shell = peer_pid.and_then(&exe_of).is_some_and(|exe| yantrik_ipc_transport::owner::is_shell_binary(&exe));
+    match agent_pid.and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0) {
+        Some(pid) if from_the_shell => Some(pid),
+        _ => peer_pid,
+    }
+}
+
 impl EmailHandler {
     /// `email.send_asked`: see [`gate_and_send`]. `peer_pid` is the kernel's account of the caller;
     /// an `agent_token` beside the params names the agent the call is for, as on `app.act`.
@@ -141,7 +155,12 @@ impl EmailHandler {
             .as_object_mut()
             .and_then(|m| m.remove(gate::AGENT_TOKEN))
             .and_then(|t| t.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string));
-        let caller = token.map(|token| CallingAgent { token, pid: peer_pid });
+        // The pid of the agent's own process rides beside the token only when the shell makes the
+        // call for it (`shell.send_mail_asked`, #1666): the shell is the peer then, and a token is
+        // believed only against the process it was issued into. From anyone else it is dropped.
+        let agent_pid = params.as_object_mut().and_then(|m| m.remove(AGENT_PID)).and_then(|p| p.as_u64());
+        let pid = vouched_pid(peer_pid, agent_pid, |pid| yantrik_ipc_transport::owner::exe_of(pid as i32));
+        let caller = token.map(|token| CallingAgent { token, pid });
         let request: SendAskedRequest = serde_json::from_value(params).map_err(|e| ServiceError {
             code: -32602,
             message: format!("Invalid send_asked params: {e}"),

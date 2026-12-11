@@ -131,7 +131,7 @@ pub fn table(table: &mut Intents<Email>) {
         Intent::new(
             Action::new(
                 "compose",
-                "Open the composer with a draft filled in. Does NOT send — the user reviews and sends it.",
+                "Open the composer with a draft filled in, for when the person asked for a draft or said no to sending. To send a mail, use the shell's send_mail_asked instead: it asks the person with a card that shows the whole mail, and sends it when they allow it.",
             ).kind(ActionKind::Make)
             .risk("standard")
             .arg(Param::text("to"))
@@ -145,11 +145,12 @@ pub fn table(table: &mut Intents<Email>) {
                 })
             },
         )
-        // Sending is not offered on this surface on purpose: a draft can be read before it
-        // leaves, and mail that has already gone cannot be taken back.
+        // Sending is not done by this surface: the shell's `send_mail_asked` asks the person with a
+        // card that shows the whole mail and sends it after their Allow (#1666), and `compose`'s
+        // description says so, so a Mind that is asked to send does not stop at a draft.
         // What it made, and the one press that discards it again: the receipt's (#1545, #1554).
         .reply(|m: &Model| {
-            let mut answer = json!({ "drafted": true, "note": "waiting for the user to send it" });
+            let mut answer = json!({ "drafted": true, "note": "a draft is open for the person to read and send; it has not been sent" });
             if let (Some(a), Some(made)) = (answer.as_object_mut(), crate::take_back::made(m).as_object()) {
                 a.extend(made.clone());
             }

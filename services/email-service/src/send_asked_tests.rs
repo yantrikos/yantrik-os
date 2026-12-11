@@ -574,3 +574,15 @@ fn no_log_line_above_debug_carries_the_mail() {
         }
     }
 }
+
+/// The shell may name the process an agent's call came from; nobody else may (#1666).
+#[test]
+fn the_agents_pid_is_believed_only_from_the_shell() {
+    use crate::send_asked::vouched_pid;
+    let exe = |pid: u32| Some(if pid == 10 { "/opt/yantrik/bin/yantrik-ui".to_string() } else { "/usr/bin/python3".to_string() });
+    assert_eq!(vouched_pid(Some(10), Some(77), exe), Some(77), "the shell vouches for the agent's process");
+    assert_eq!(vouched_pid(Some(11), Some(77), exe), Some(11), "anyone else's claim is dropped");
+    assert_eq!(vouched_pid(Some(10), None, exe), Some(10));
+    assert_eq!(vouched_pid(Some(10), Some(0), exe), Some(10));
+    assert_eq!(vouched_pid(None, Some(77), exe), None);
+}

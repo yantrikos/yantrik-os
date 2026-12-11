@@ -2049,6 +2049,25 @@ def mail_request(given):
     return mail, None
 
 
+# The shell's action that asks about a mail and sends it (#1666), and how long a call to it may take:
+# the card waits up to two minutes for the person, and the service up to ninety seconds for the server.
+MAIL_ASKED = "send_mail_asked"
+MAIL_ASKED_TIMEOUT = 250
+
+
+def mail_wire(mail):
+    """The mail as `shell.send_mail_asked` takes it: plain text, recipients comma separated. The
+    shell builds the card from it."""
+    wire = {"account": mail["account"], "to": ", ".join(mail["to"]), "subject": mail["subject"],
+            "body": mail["body"]}
+    for key in ("cc", "bcc"):
+        if mail[key]:
+            wire[key] = ", ".join(mail[key])
+    if mail.get("in_reply_to"):
+        wire["in_reply_to"] = mail["in_reply_to"]
+    return wire
+
+
 def mail_card(mail):
     """What the card shows and the grant is bound to for `mail`: the same arguments, character for
     character, as the contract's `send_mail_card_args` (`yantrik-ipc-contracts`), which the email
@@ -3361,6 +3380,7 @@ def run_tool(tool, args, present=None):
 
     mail_input = None
     mail = None
+    mail_asked = False
     if tool["name"] == "os_act":
         # os_describe lists actions as `act: new_note()`, and a model copying that sends
         # "new_note()". The name is the part before the parenthesis; refusing the call over the
@@ -3388,18 +3408,21 @@ def run_tool(tool, args, present=None):
             if refusal is not None:
                 return policy_answer(refusal), False
             if os.environ.get("YANTRIK_MIND_RUN", "").strip():
-                # A bridge on the mind door cannot send: `yos send-mail` refuses there (the door
-                # does not serve the email service). A card raised first would be pressed and lead
-                # nowhere (#1666), so nothing is asked and the sentence says so.
-                return policy_answer(
-                    "REFUSED: this bridge runs on the mind door and cannot send mail yet, so no card was "
-                    "put up and nothing was sent. If the person wants the mail, a draft can be opened for "
-                    "them to send themselves."), False
-            args = dict(args, args=mail_card(mail))
+                # A bridge on the mind door (#1666): the shell asks and sends. The bridge raises no
+                # card and takes no approval id; it hands the whole mail to `shell.send_mail_asked`,
+                # which puts up the card for exactly that mail, waits for the person, and after their
+                # Allow sends it as the person. What comes back is `sent` or one sentence.
+                mail_asked = True
+                args = dict(args, action=MAIL_ASKED, args=mail_wire(mail))
+            else:
+                args = dict(args, args=mail_card(mail))
         args, refusal = address_for_card(args)
         if refusal is not None:
             return policy_answer(refusal), False
-        refusal, note, audit, grant = guard_act(args)
+        if mail_asked:
+            refusal = None   # the shell asks, with the card it builds from this mail (#1666)
+        else:
+            refusal, note, audit, grant = guard_act(args)
         if isinstance(refusal, StartAnswer):
             return str(refusal), refusal.failed
         if refusal is not None:
@@ -3428,7 +3451,7 @@ def run_tool(tool, args, present=None):
         argv = [YOS] + tool["argv"](args)
     except ValueError as e:
         return "refused: %s" % e, True
-    if tool["name"] == "os_act" and mail is not None:
+    if tool["name"] == "os_act" and mail is not None and not mail_asked:
         # Hand the mail and the UNSPENT id to the email service through `yos send-mail`. Not
         # `yos act --grant`: the shell's dispatch would spend the grant and the service could not.
         # On the child's STDIN, never in its argv or environment: the mail and the id are not for
@@ -3452,6 +3475,8 @@ def run_tool(tool, args, present=None):
     timeout = tool["timeout"]
     if callable(timeout):
         timeout = timeout(args)
+    if mail_asked:
+        timeout = MAIL_ASKED_TIMEOUT   # the person is waited for: the card's life, and the send
     if agent_call and args.get("action") in AGENT_WAITING:
         # The shell answers these when the command ends or its `wait` runs out, so the act is
         # given that long and a margin, not a flat minute: `yos` itself allows `wait + 20`.
@@ -3491,6 +3516,11 @@ def run_tool(tool, args, present=None):
         # so "nothing was done" is the whole truth. The sentence is the shell's, and it is the
         # answer as it stands (pinned by the Mind), not wrapped in a failure.
         return re.sub(r"^\s*yos:\s*", "", err.strip()), p.returncode == EX_NOT_STARTED
+    if p.returncode != 0 and mail_asked:
+        # The shell's own sentence: the person said no, nobody answered, the mail was not valid, or
+        # the mail server did not take it. An answer, not a fault of this bridge, and not "nothing
+        # was run": the sentence says what is known.
+        return re.sub(r"^yos: ", "", err.strip()) or "the mail was not sent.", False
     if p.returncode != 0 and app and "no socket for" in err and tool["name"] in ("os_describe", "os_act"):
         # The second live drive: told the app was not running ("no socket for 'notes'"), the
         # model described it twice more and gave up. The way forward belongs in the failure

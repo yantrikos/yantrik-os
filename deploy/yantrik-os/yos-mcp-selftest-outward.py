@@ -81,20 +81,30 @@ check("yos send-mail reads stdin and refuses an argument", "sys.stdin.read()" in
 check("yos send-mail sends the agent token beside the params", 'params["agent_token"] = token' in send_mail)
 check("the mail is in no environment variable of the child", "mail_input" in src and "env[" not in src.split("mail_input = json.dumps")[1][:200])
 
-# #1666: on the mind door the bridge asks nothing for a mail it cannot send.
-asked = []
-saved = (mcp.guard_act, os.environ.get("YANTRIK_MIND_RUN"))
+# #1666: on the mind door the bridge raises no card and takes no approval id: it hands the whole mail
+# to the shell's `send_mail_asked`, which asks the person and sends after their Allow.
+import subprocess
+asked, ran = [], []
+saved = (mcp.guard_act, mcp.run_yos, os.environ.get("YANTRIK_MIND_RUN"))
 mcp.guard_act = lambda a: asked.append(a) or (None, None, None, "grant-x")
+mcp.run_yos = lambda argv, timeout, **kw: ran.append((argv, timeout, kw)) or subprocess.CompletedProcess(argv, 0, "sent", "")
 os.environ["YANTRIK_MIND_RUN"] = "/run/yantrik/mind"
 try:
-    answer, failed = mcp.run_tool({"name": "os_act", "argv": lambda a: [], "timeout": 5},
-                                  {"app": "shell", "action": "send_mail", "args": dict(base)})
+    answer, failed = mcp.run_tool({"name": "os_act", "argv": lambda a: ["act", a["app"], a["action"], "args=" + str(a["args"])], "timeout": 5},
+                                  {"app": "shell", "action": "send_mail", "args": dict(base, to=["a@b.example", "c@d.example"])})
 finally:
-    mcp.guard_act = saved[0]
-    if saved[1] is None:
+    mcp.guard_act, mcp.run_yos = saved[0], saved[1]
+    if saved[2] is None:
         os.environ.pop("YANTRIK_MIND_RUN", None)
     else:
-        os.environ["YANTRIK_MIND_RUN"] = saved[1]
-check("on the door, os_act shell.send_mail asks for no approval and says nothing was sent",
-      not asked and "nothing was sent" in answer)
+        os.environ["YANTRIK_MIND_RUN"] = saved[2]
+check("on the door, the bridge asks for no approval itself", not asked)
+argv, timeout, kw = ran[0] if ran else ([], 0, {})
+check("on the door, the call is the shell's send_mail_asked and not `yos send-mail`", "send_mail_asked" in argv and "send-mail" not in argv)
+check("on the door, no approval id is taken or given and the mail is not on stdin", "approval_id" not in " ".join(argv) and "input" not in kw and "--grant" not in argv)
+check("on the door, the call is given the card's whole life to answer in", timeout >= 200)
+check("on the door, the recipients go as plain text, comma separated", "a@b.example, c@d.example" in " ".join(argv))
+check("on the door, what comes back is the shell's answer", answer == "sent" and not failed)
+check("the bridge's wire form is the mail, whole", mcp.mail_wire(mcp.mail_request(dict(base))[0])["body"] == base["body"])
+
 sys.exit(1 if FAILED else 0)
