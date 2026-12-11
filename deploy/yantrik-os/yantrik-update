@@ -18,7 +18,7 @@
 #
 # Usage:
 #   yantrik-update check       [--channel C] [--porcelain]  installed vs what the channel has
-#   yantrik-update apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart]
+#   yantrik-update apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart] [--restart-now]
 #   yantrik-update rollback                                  restore the most recent backup
 #   yantrik-update status      [--porcelain]                 channel, host, build, backups
 #   yantrik-update set-channel nightly|beta|stable           change the channel, once, here
@@ -847,15 +847,79 @@ give_back_to_owner() {
     "$PREFIX/.version" 2>/dev/null || true
 }
 
+# ── A restart that waits for the person (#1676) ─────────────────────────────────────────
+#
+# Restarting yantrik-session.service closes every window in the session. So an apply that finds
+# app windows open installs and stops, and leaves one root-owned file saying a restart is waiting
+# for build X, which the shell reads (when an update finishes and at login, never on a timer) to
+# ask the person. Only `apply --restart-now`, which the shell passes after the person's press,
+# carries it out. The file is only ever read as a fact to show: it triggers nothing by itself.
+RESTART_WAIT_FILE="$UPDATE_STATE_DIR/restart-waiting"
+
+# The windows the person has open in the desktop session, one "title" per line; nothing when there
+# is no session, the shell does not answer, or only the desktop is up. Asked as the session's owner,
+# of the shell's own control surface (the same list its taskbar draws).
+session_open_windows() {
+  if selftest_standins && [ -n "${YANTRIK_OPEN_WINDOWS+x}" ]; then
+    printf '%s' "$YANTRIK_OPEN_WINDOWS" | sed '/^$/d'; return 0
+  fi
+  command -v python3 >/dev/null 2>&1 || return 0
+  [ -x "$BIN_DIR/yos" ] || return 0
+  local runtime owner as=()
+  runtime="$(session_runtime_dir)"
+  [ -S "$runtime/yantrik/app-shell.sock" ] || return 0
+  owner="$(desktop_owner)"
+  [ "$(id -u)" = 0 ] && [ -n "$owner" ] && as=(runuser -u "$owner" --)
+  "${as[@]}" env XDG_RUNTIME_DIR="$runtime" timeout 10 "$BIN_DIR/yos" describe shell --json 2>/dev/null \
+    | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if isinstance(d, dict) and isinstance(d.get("state"), dict):
+    d = d["state"]
+for w in (d.get("windows") if isinstance(d, dict) else None) or []:
+    if isinstance(w, dict):
+        t = " ".join(str(w.get("title") or w.get("app") or "window").split())
+        print(t[:80])
+' 2>/dev/null || true
+}
+
+write_restart_waiting() { # <build> <windows, one per line>
+  [ "$(id -u)" = 0 ] || selftest_standins || return 0
+  mkdir -p "$UPDATE_STATE_DIR" || return 0
+  local tmp="$RESTART_WAIT_FILE.$$"
+  { printf 'build=%s\n' "$1"; printf '%s\n' "$2" | sed 's/^/window=/'; } > "$tmp" \
+    && chmod 0644 "$tmp" && mv -f "$tmp" "$RESTART_WAIT_FILE"
+}
+
+# What apply does about the restart: skip (--no-restart), wait (windows are open and nobody said
+# yes), or now (no windows, or --restart-now). Sets RESTART_POLICY, and OPEN_WINDOWS for "wait".
+restart_policy() { # <restart 0|1> <restart_now 0|1>
+  OPEN_WINDOWS=""
+  if [ "$1" != 1 ]; then RESTART_POLICY=skip; return 0; fi
+  if [ "$2" != 1 ]; then OPEN_WINDOWS="$(session_open_windows)"; fi
+  if [ -n "$OPEN_WINDOWS" ]; then RESTART_POLICY=wait; else RESTART_POLICY=now; fi
+}
+
+clear_restart_waiting() { rm -f "$RESTART_WAIT_FILE" 2>/dev/null || true; }
+
+# Whether a restart is waiting for exactly this build.
+restart_is_waiting() {
+  [ -f "$RESTART_WAIT_FILE" ] && [ ! -L "$RESTART_WAIT_FILE" ] && [ "$(sed -n 's/^build=//p;' "$RESTART_WAIT_FILE" | head -1)" = "$1" ]
+}
+
 cmd_apply() {
   migrate_if_needed
   elevate "$@"
   trap give_back_to_owner EXIT
   need python3; need curl; need sha256sum; need tar
   parse_channel "$@"
-  local force=0 reboot=0 restart=1 allow_downgrade=0
+  local force=0 reboot=0 restart=1 allow_downgrade=0 restart_now=0
   for a in "$@"; do
     case "$a" in
+      --restart-now) restart_now=1 ;;
       --force) force=1 ;;
       --allow-downgrade) allow_downgrade=1 ;;
       --reboot) reboot=1 ;;
@@ -863,6 +927,20 @@ cmd_apply() {
     esac
   done
 
+  # The person said yes to the restart this build is waiting for (#1676): the files are already
+  # in place, so there is nothing to install, only the restart to carry out, with the backup the
+  # install took, so a shell that does not come up is still rolled back.
+  # Before anything asks the network: a restart the person has said yes to needs no download.
+  local local_git; local_git="$(installed_git)"
+  if [ "$restart_now" = 1 ] && [ "$restart" = 1 ] && [ "$reboot" = 0 ] && restart_is_waiting "$local_git"; then
+    local waiting_backup; waiting_backup="$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
+    say "Restarting the desktop for $local_git, as you asked"
+    restart_and_verify "$waiting_backup"
+    refresh_session_chrome || true
+    end_stale_switcher
+    clear_restart_waiting
+    return 0
+  fi
   say "Preparing update from channel '$CHANNEL'"
   # One request for the whole channel entry, rather than four requests for four fields of it.
   # Four requests could also see four different manifests if the publisher was mid-upload.
@@ -883,8 +961,8 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
   [ -n "$artifact" ] || fail "channel '$CHANNEL' publishes no artifact — nothing to download"
   [ -n "$remote_sha" ] || fail "channel '$CHANNEL' publishes no sha256 — refusing to install an unverifiable build"
 
-  local local_git local_ver
-  local_git="$(installed_git)"; local_ver="$(installed_version)"
+  local local_ver
+  local_ver="$(installed_version)"
   if [ "$force" = 0 ] && same_build "$local_git" "$remote_git" "$local_ver" "$remote_ver"; then
     say "Already on $remote_git — nothing to do (use --force to reinstall)"
     # "Nothing to do" is about the binaries. The base system is the half an up-to-date
@@ -1214,12 +1292,23 @@ EOF
     say "Rebooting"
     exec sudo reboot
   fi
-  if [ "$restart" = 1 ]; then
+  restart_policy "$restart" "$restart_now"
+  if [ "$RESTART_POLICY" = wait ]; then
+    # Restarting the session closes every window in it, and an update must never take the
+    # person's work (#1676). The files are installed and verified; the restart waits for a yes,
+    # which the shell asks for and then passes back as --restart-now. Nothing here restarts by
+    # itself, a timer's run and a Mind's apply_update included.
+    write_restart_waiting "$remote_git" "$OPEN_WINDOWS"
+    info "restart waiting for build $remote_git; open now: $(printf '%s' "$OPEN_WINDOWS" | paste -sd, - | sed 's/,/, /g')"
+    say "Installed $remote_ver. The desktop has not restarted, because that would close your open windows. It restarts when you say so; otherwise the new build runs from your next login."
+  elif [ "$RESTART_POLICY" = now ]; then
     restart_and_verify "$backup"
     # Only after the new build answered: restart_and_verify does not return from a rollback. Not
     # with --no-restart either, where new keys could name actions the running shell does not have.
     refresh_session_chrome || true
     end_stale_switcher
+    clear_restart_waiting
+    say "The desktop restarted into $remote_git."
   else
     info "not restarting (--no-restart); the new build, and any new keys, take effect on next session start"
   fi
@@ -1811,6 +1900,7 @@ cmd_rollback() {
   local labwc_was; labwc_was="$(labwc_installed_version)"
   restore_backup "$backup" && rollback_labwc "$labwc_was" "$backup"
   restart_and_verify "$backup"
+  clear_restart_waiting
   # The restored build's keys into the person's home (#854); a note that no update moves Hermes unasked.
   refresh_session_chrome || true
   end_stale_switcher
@@ -6030,18 +6120,47 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   local applyfn; applyfn="$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH")"
   is "apply refreshes the keys right after the restart it verified" 'refresh_session_chrome || true' \
     "$(printf '%s\n' "$applyfn" | grep -A3 -F 'restart_and_verify "$backup"' | grep -F 'refresh_session_chrome' | sed 's/^ *//')"
-  is "an up-to-date apply checks them too" "2" "$(printf '%s\n' "$applyfn" | grep -c 'refresh_session_chrome || true')"
+  is "an up-to-date apply checks them too" "3" "$(printf '%s\n' "$applyfn" | grep -c 'refresh_session_chrome || true')"
   t "apply's reconcile is told the keys are apply's" 'YANTRIK_APPLY_REFRESHES_KEYS=1 ' \
     "$(printf '%s\n' "$applyfn" | grep -F 'YANTRIK_APPLY_REFRESHES_KEYS=1')"
   t "rollback puts the older keys back after the restart" 'refresh_session_chrome || true' \
     "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | grep -A3 -F 'restart_and_verify "$backup"' | grep -F refresh_session_chrome)"
 
-  is "apply ends the old renderer right after the keys, when it is up to date" "2" \
+  is "apply ends the old renderer right after the keys, when it is up to date" "3" \
     "$(printf '%s\n' "$applyfn" | grep -A1 -F 'refresh_session_chrome || true' | grep -c '^ *end_stale_switcher$')"
   t "and after the restart it verified" 'end_stale_switcher' \
     "$(printf '%s\n' "$applyfn" | grep -A4 -F 'restart_and_verify "$backup"' | grep -F end_stale_switcher)"
   t "rollback ends it after the restart" 'end_stale_switcher' \
     "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | grep -A4 -F 'restart_and_verify "$backup"' | grep -F end_stale_switcher)"
+  # A restart never closes the person's windows without their word (#1676).
+  local rw="$root/restart-wait"; mkdir -p "$rw"
+  local OLD_WAIT_FILE="$RESTART_WAIT_FILE" OLD_STATE_DIR="$UPDATE_STATE_DIR"
+  UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"
+  rp() { # rp <restart> <restart_now> <windows> -> policy
+    ( YANTRIK_SELFTEST=1 YANTRIK_OPEN_WINDOWS="$3" restart_policy "$1" "$2"; printf '%s' "$RESTART_POLICY" )
+  }
+  is "windows open, nobody said yes: no restart, it waits" "wait" "$(rp 1 0 $'Terminal\nNotes')"
+  is "no windows open: restarts as before" "now" "$(rp 1 0 '')"
+  is "--restart-now with windows open: restarts" "now" "$(rp 1 1 $'Terminal')"
+  is "--no-restart with windows open: stays as it was" "skip" "$(rp 0 0 'Terminal')"
+  is "--no-restart with --restart-now: still not restarted" "skip" "$(rp 0 1 '')"
+  YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e $'Terminal\nNotes'
+  is "the waiting file names the build and the windows" $'build=bffacd6e\nwindow=Terminal\nwindow=Notes' "$(cat "$RESTART_WAIT_FILE")"
+  is "a restart is waiting for that build" "yes" "$(restart_is_waiting bffacd6e && echo yes || echo no)"
+  is "and for no other" "no" "$(restart_is_waiting 0000000 && echo yes || echo no)"
+  clear_restart_waiting
+  is "restarting clears it" "no" "$(restart_is_waiting bffacd6e && echo yes || echo no)"
+  ln -s /etc/passwd "$RESTART_WAIT_FILE"
+  is "a symlink is no waiting file" "no" "$(restart_is_waiting bffacd6e && echo yes || echo no)"
+  rm -f "$RESTART_WAIT_FILE"
+  UPDATE_STATE_DIR="$OLD_STATE_DIR"; RESTART_WAIT_FILE="$OLD_WAIT_FILE"
+  is "apply reaches the restart only through the policy" "1" \
+    "$(printf '%s\n' "$applyfn" | grep -cF 'restart_and_verify "$backup"')"
+  t "apply decides by the policy" 'restart_policy "$restart" "$restart_now"' "$applyfn"
+  t "and says a restart is waiting" 'write_restart_waiting "$remote_git"' "$applyfn"
+  is "the policy's wait branch never restarts" "0" \
+    "$(printf '%s\n' "$applyfn" | sed -n '/RESTART_POLICY" = wait/,/RESTART_POLICY" = now/p' | grep -c 'restart_and_verify')"
+
   t "apply's reconcile is told the renderer is apply's" 'YANTRIK_APPLY_ENDS_SWITCHER=1 "$BIN_DIR/yantrik-update" reconcile' \
     "$(printf '%s\n' "$applyfn" | grep -F 'YANTRIK_APPLY_ENDS_SWITCHER=1')"
   t "reconcile ends it unless that marker is set" '"${YANTRIK_APPLY_ENDS_SWITCHER:-}" = 1 ] || end_stale_switcher' \
@@ -7744,7 +7863,7 @@ usage() {
     "yantrik-update — check for, apply and roll back Yantrik OS updates" \
     "" \
     "  check       [--channel C] [--porcelain]   installed vs what the channel has" \
-    "  apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart]" \
+    "  apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart] [--restart-now]" \
     "  rollback                                  restore the most recent backup" \
     "  status      [--porcelain]                 channel, host, build, backups" \
     "  set-channel nightly|beta|stable           change the channel (writes $CONF)" \
@@ -7795,7 +7914,7 @@ if [ -r "$ARGS_LIB" ]; then . "$ARGS_LIB"; else
         while [ $# -gt 0 ]; do
           case "$c:$1" in
             *:--porcelain) [ "$c" = apply ] && break ;;
-            apply:--force|apply:--allow-downgrade|apply:--reboot|apply:--no-restart) ;;
+            apply:--force|apply:--allow-downgrade|apply:--reboot|apply:--no-restart|apply:--restart-now) ;;
             *:--channel) [ $# -ge 2 ] || break; shift ;;
             *) break ;;
           esac; shift

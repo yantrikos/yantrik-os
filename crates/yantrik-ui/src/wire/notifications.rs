@@ -389,7 +389,11 @@ fn invoke_action(weak: &slint::Weak<App>, id: &str, action_id: &str) {
             // they are carried out here, as the person's press, not as a call on the control
             // surface any caller could make; `capture::notice` checks who filed it and what it
             // names.
-            if crate::capture::notice::handles(action_id) {
+            if crate::update_restart::handles(action_id) {
+                // "Restart now" / "Later" on the update notice: the person's press, carried out
+                // here, never a call on a control surface (#1676).
+                crate::update_restart::press(action_id);
+            } else if crate::capture::notice::handles(action_id) {
                 crate::capture::notice::press(&ui, action_id, args.as_ref(), from_desktop);
             } else {
                 forward_to_app(&ui, &app, action_id, args);
@@ -1428,7 +1432,7 @@ mod tests {
     /// added here because its words are the desktop's.
     #[test]
     fn model_text_reaches_a_notification_only_through_post_companion() {
-        const DESKTOPS_OWN_WORDS: [(&str, &str); 21] = [
+        const DESKTOPS_OWN_WORDS: [(&str, &str); 23] = [
             // Capture: fixed sentences, a file name this desktop chose, the requester's mind name.
             ("capture/notice.rs", "screenshot_saved"),
             ("capture/notice.rs", "screenshot_copied"),
@@ -1444,6 +1448,8 @@ mod tests {
             ("wire/agents.rs", "notification"),            // turn titles, "You asked: …"
             ("wire/harness.rs", "late_answer_notice"),     // "<mind> answered after you left."
             ("wire/notifications.rs", "watch_for_updates"), // "Update available — <version>"
+            ("update_restart.rs", "ask_if_waiting"),        // "Yantrik OS is updated", window titles capped to one plain line each
+            ("update_restart.rs", "press"),                 // "Restart and end your terminal sessions?", fixed words
             ("wire/notifications.rs", "approval_waiting"), // "<verified asker> is asking to …"
             ("wire/notifications.rs", "bypass_ended"),     // "Bypass ended"
             ("wire/notifications.rs", "private_mode_notice"),

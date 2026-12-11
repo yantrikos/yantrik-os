@@ -401,7 +401,7 @@ An installed machine updates itself with **`yantrik-update`**:
 
 ```bash
 yantrik-update check        # what is installed, versus what the channel has
-yantrik-update apply        # download, verify, install, restart the session
+yantrik-update apply        # download, verify, install; restarts the session only if no window is open (else asks first; --restart-now says yes)
 yantrik-update rollback     # restore the previous build
 yantrik-update status       # channel, host, current build, backups on disk
 yantrik-update set-channel nightly|beta|stable

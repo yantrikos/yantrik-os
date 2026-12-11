@@ -233,6 +233,7 @@ mod mind_agent_terminal;
 mod open_url;
 mod session_lock;
 mod session_notice;
+mod update_restart;
 // The snap layouts: rc.xml's regions and keys, and the window menu, kept in step (tests only).
 mod snap_layouts;
 // The keyboard cheat sheet (Super+/), generated from rc.xml.
@@ -325,6 +326,7 @@ fn main() {
     // start. The first argument is otherwise a config path, so this also stops `--version`
     // being read as the name of a config file that does not exist.
     yantrik_version::handle_version_flag("yantrik-ui");
+    crate::update_restart::note_start();
 
     // `yantrik-ui --wire-model <harness>`: an installer's model step (the ISO build, the
     // installer, harnesses/lib/install's `wire_model`). No window, no TTY, one line, an exit code.
