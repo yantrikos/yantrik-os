@@ -159,7 +159,8 @@ impl Need {
 
     fn met(&self, machine: &Machine, dir: &Path) -> bool {
         if !self.binary.is_empty() {
-            return crate::programs::found(&machine.path_dirs, &self.binary);
+            let dirs = &machine.path_dirs;
+            return if machine.fresh_search { crate::programs::found(dirs, &self.binary) } else { crate::programs::found_kept(dirs, &self.binary) };
         }
         let path = self.resolve(machine, dir);
         !path.as_os_str().is_empty() && path.exists()
@@ -277,6 +278,9 @@ pub struct Machine {
     /// (`YANTRIK_ISO_WITHOUT_MIND=1`), and then it is no row at all until it attaches: it has no
     /// installer a person can run from here, so a row could only be a dead end.
     pub mind_installed: bool,
+    /// Look for programs on disk now, not in the kept answer of [`crate::programs::found_kept`].
+    /// A row that is only drawn leaves this off; a decision (`wire/harness.rs::row_refusal`) sets it.
+    pub fresh_search: bool,
 }
 
 /// Where the image puts Yantrik Mind when it carries it (deploy/yantrik-os/build-debian-iso.sh).
@@ -917,6 +921,7 @@ pub fn manifests_fresh() -> std::sync::Arc<HashMap<String, Manifest>> {
 /// An install or a remove has finished: the table is read again now, so the screen that made the
 /// change, and the next reader of either kind, see it. Call it from the job's own thread.
 pub fn invalidate() {
+    crate::programs::forget();
     let t = table();
     t.invalidate();
     t.fresh(std::time::Instant::now());
@@ -1088,6 +1093,7 @@ fn gather() -> Machine {
         manifests,
         jobs: HashMap::new(),
         mind_installed: Path::new(MIND_PROGRAM).exists(),
+        fresh_search: false,
     }
 }
 
@@ -1148,6 +1154,7 @@ mod tests {
                 units: HashMap::new(),
                 jobs: HashMap::new(),
                 mind_installed: false,
+                fresh_search: false,
             }
         }
     }
@@ -1229,6 +1236,21 @@ setup:
         assert_eq!(pi.detail, "The pi coding agent");
     }
 
+    /// A drawing may show the kept answer for a minute; a decision (`fresh_search`) never does.
+    #[test]
+    fn a_decision_looks_for_the_program_on_disk_not_in_the_kept_answer() {
+        let manifest = "id: hermes\nrequires:\n  - binary: hermes\n    why: Hermes itself\n";
+        let fixture = Fixture::new("fresh-search");
+        fixture.harness("hermes", manifest);
+        let drawn = rows(&fixture.machine(), &[builtin()]);
+        assert_eq!(row(&drawn, "hermes").state, State::NotInstalled);
+        fixture.program("hermes"); // by hand: nothing told the shell
+        let drawn = rows(&fixture.machine(), &[builtin()]);
+        assert_eq!(row(&drawn, "hermes").state, State::NotInstalled, "a drawing may be a minute behind");
+        let decided = rows(&Machine { fresh_search: true, ..fixture.machine() }, &[builtin()]);
+        assert_ne!(row(&decided, "hermes").state, State::NotInstalled, "a decision sees it now");
+    }
+
     #[test]
     fn a_harness_with_its_own_setup_offers_it_once_installed_and_not_before() {
         // Hermes installed and attached, and still could not answer: a fresh Hermes has no model,
@@ -1242,6 +1264,7 @@ setup:
         assert_eq!(row(&before, "hermes").configure, "", "there is no Hermes yet to set up");
 
         fixture.program("hermes");
+        crate::programs::forget(); // an install through the shell does this (`invalidate`)
         let after = rows(&fixture.machine(), &[builtin()]);
         assert_eq!(row(&after, "hermes").configure, "Choose model");
         // Still offered once it has attached: changing the model is as ordinary as choosing one.

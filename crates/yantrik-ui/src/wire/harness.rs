@@ -450,7 +450,9 @@ fn row_refusal(
     if !entries.iter().any(|e| e.id == id) {
         return None;
     }
-    harness_catalogue::rows(machine, entries)
+    // A decision: the programs are looked for on disk now, not in the kept answer a drawing uses (#1615).
+    let machine = harness_catalogue::Machine { fresh_search: true, ..machine.clone() };
+    harness_catalogue::rows(&machine, entries)
         .into_iter()
         .find(|r| r.id == id)
         .filter(|r| !r.state.can_answer())
