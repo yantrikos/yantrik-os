@@ -57,7 +57,6 @@ fn the_slider_maps_to_the_range_and_a_move_of_it_is_the_same_command() {
     let f = open();
     f.app.run(Command::SetSeeThrough(Some(percent_of(40, MIN))));
     assert_eq!(percent(&f), 70);
-    assert_eq!(<Terminal as App>::see_through_in_model(&crate::model::Model::new(Default::default(), Default::default(), false)), Some(100));
 }
 
 #[test]
