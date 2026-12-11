@@ -369,11 +369,14 @@ mod tests {
     /// Two different plans cannot alternate past the gate.
     #[test]
     fn a_second_plan_inside_the_hold_waits() {
+        const WEATHER: u64 = 3;
         let mut l = Live::new();
-        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
-        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
-        assert_eq!(due(&mut l, false).len(), 2, "the first goes");
-        take_stream(&mut l, &[(NOTES, true), (TERM, true)], Compositor::Shell, false);
+        let all = |notes, term| [(WEATHER, false), (NOTES, notes), (TERM, term)];
+        take_stream(&mut l, &all(false, false), Compositor::App(TERM), false);
+        take_stream(&mut l, &all(false, true), Compositor::Shell, false);
+        assert_eq!(due(&mut l, false).len(), 3, "the first goes: the desktop, Weather, Notes");
+        // Notes is put away next, inside the hold: Weather is what must show, and the plan waits.
+        take_stream(&mut l, &all(true, true), Compositor::Shell, false);
         assert!(l.dirty);
         assert!(due(&mut l, false).is_empty(), "the second is held back, and stays due");
         assert!(l.dirty);
