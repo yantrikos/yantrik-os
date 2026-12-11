@@ -40,7 +40,7 @@ fn stand_in_shell() {
                 return Err(format!("`{id}` was approved for `shell.send_mail` with arguments {}, and this call carries {args}.", grant.bound));
             }
             // The shell's own rule, shared: a call that names no agent does not spend an agent's grant.
-            gate::grant_belongs(id, grant.agent.as_deref().unwrap_or_default(), caller.map(|c| Ok(c.token.as_str())))?;
+            gate::grant_belongs(id, grant.agent.as_deref().unwrap_or_default(), caller.map(|c| Ok(c.token.as_str())), app, action)?;
             grant.spent = true;
             Ok(())
         });

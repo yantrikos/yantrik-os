@@ -425,6 +425,8 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     &id,
                     approvals::agent_of(&id).as_deref().unwrap_or_default(),
                     &spending_agent(args),
+                    &app,
+                    &action,
                 )?;
                 approvals::consume(&id, &app, &action, &parsed)?;
                 if let Some(ui) = consume_ui.upgrade() {
@@ -1201,18 +1203,22 @@ fn draw_in_pane(agent: &str, request: &str, app: &str, action: &str) -> bool {
 /// May the caller spend request `id`, which was asked for `asked_for` (empty: for no agent)?
 ///
 /// The rule is `yantrik_ipc_transport::gate::grant_belongs`, shared with the tests that stand in
-/// for this shell so they cannot be looser or stricter than it (#1348). In short: a call that
-/// names no agent spends only a grant that was asked for no agent; an agent spends only what was
-/// asked for it, whichever door the spend came through (#182) — the socket's `consume_approval`
-/// or the shell's own in-process dispatch; a token that was not believed spends nothing; a child
-/// handed its parent's request id is refused, because a child starts with no grants.
+/// for this shell so they cannot be looser or stricter than it (#1348). In short: an agent spends
+/// only what was asked for it, whichever door the spend came through (#182) — the socket's
+/// `consume_approval` or the shell's own in-process dispatch; a token that was not believed
+/// spends nothing; a child handed its parent's request id is refused, because a child starts
+/// with no grants. A call that names no agent spends as no agent, as before — except for a strict
+/// action (`always_asked::STRICT_ABOUT_AGENTS`, today `shell.send_mail`), where it cannot spend a
+/// grant an agent asked for. The Python surfaces spend with no token until #466 (tracked in #1640).
 fn grant_belongs(
     id: &str,
     asked_for: &str,
     calling: &Option<Result<crate::agents::AgentId, String>>,
+    app: &str,
+    action: &str,
 ) -> Result<(), String> {
     let seen = calling.as_ref().map(|who| who.as_ref().map(|agent| agent.0.as_str()).map_err(|why| why.as_str()));
-    yantrik_ipc_transport::gate::grant_belongs(id, asked_for, seen)
+    yantrik_ipc_transport::gate::grant_belongs(id, asked_for, seen, app, action)
 }
 
 /// Who the `consume_approval` call being dispatched is for (#182).
@@ -1265,7 +1271,7 @@ fn spend_in_process(
     caller: Option<&yantrik_app_runtime::control::CallingAgent>,
 ) -> Result<(), String> {
     let calling = caller.map(|c| crate::control_agent_terminal::agent_for(&c.token, c.pid));
-    grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &calling)?;
+    grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &calling, app, action)?;
     approvals::consume(id, app, action, args)
 }
 
@@ -3016,14 +3022,18 @@ mod control_approvals_tests {
         use crate::agents::AgentId;
         let parent = Some(Ok(AgentId("pi:c-parent".into())));
         let child = Some(Ok(AgentId("pi:c-child1".into())));
-        assert!(grant_belongs("appr-1", "pi:c-parent", &parent).is_ok(), "the agent that asked spends it");
-        let err = grant_belongs("appr-1", "pi:c-parent", &child).unwrap_err();
+        let (app, action) = ("notes", "create_note");
+        assert!(grant_belongs("appr-1", "pi:c-parent", &parent, app, action).is_ok(), "the agent that asked spends it");
+        let err = grant_belongs("appr-1", "pi:c-parent", &child, app, action).unwrap_err();
         assert!(err.contains("not handed from one agent to another") && err.contains("pi:c-parent"), "{err}");
-        assert!(grant_belongs("appr-2", "", &child).is_err(), "nor one the person asked for");
-        assert!(grant_belongs("appr-1", "pi:c-parent", &Some(Err("no".into()))).is_err(), "a token not believed spends nothing");
-        assert!(grant_belongs("appr-1", "pi:c-parent", &None).is_err(), "a call that names no agent does not spend an agent's grant: leaving the token out is not the companion (#1348)");
-        assert!(grant_belongs("appr-3", "", &None).is_ok(), "a grant asked for no agent is spent by a call that names none, as before");
-        assert!(grant_belongs("appr-3", "", &parent).is_err(), "and by no agent, as before");
+        assert!(grant_belongs("appr-2", "", &child, app, action).is_err(), "nor one the person asked for");
+        assert!(grant_belongs("appr-1", "pi:c-parent", &Some(Err("no".into())), app, action).is_err(), "a token not believed spends nothing");
+        assert!(grant_belongs("appr-1", "pi:c-parent", &None, app, action).is_ok(), "a caller that runs as no agent, as before — an app's dispatch forwards the claim it was handed (#182), and the Python surfaces spend with none until #466");
+        // `send_mail` is strict: leaving the token out is not the companion (#1348).
+        let err = grant_belongs("appr-1", "pi:c-parent", &None, "shell", "send_mail").unwrap_err();
+        assert!(err.contains("not for the agent making this call") && err.contains("agent `pi:c-parent`"), "{err}");
+        assert!(grant_belongs("appr-1", "pi:c-parent", &parent, "shell", "send_mail").is_ok());
+        assert!(grant_belongs("appr-3", "", &None, "shell", "send_mail").is_ok(), "the companion's own grant, spent with no agent");
     }
 
     fn card(id: &str, status: crate::approvals::Status, agent: &str) -> crate::approvals::Card {
@@ -3886,7 +3896,7 @@ mod grant_spends_tests {
                 Some("deepseek:c-182"),
                 "the forwarded token resolves against the forwarded pid: {calling:?}"
             );
-            let err = grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &calling)
+            let err = grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &calling, "notes", "create_note")
                 .unwrap_err();
             assert!(
                 err.contains("asked for agent `pi:c-182`") && err.contains("not for the agent making this call"),
@@ -3897,21 +3907,35 @@ mod grant_spends_tests {
         let err = spend_in_process(id, "notes", "create_note", &args, Some(&claim("t-b-182"))).unwrap_err();
         assert!(err.contains("not for the agent making this call"), "{err}");
 
-        // A call that names no agent — the token left out — does not pass for the companion: it
-        // is refused at both doors, and the grant stays the person's (#1348, round 3).
-        let err = spend_in_process(id, "notes", "create_note", &args, None).unwrap_err();
+        // For a strict action (`shell.send_mail`) a call that names no agent — the token left out —
+        // does not pass for the companion: refused at both doors, and the grant stays the person's
+        // (#1348). For any other action it spends as no agent, as before: the Python surfaces do,
+        // until #466 (#1640).
+        let mail_args = serde_json::json!({"to": "\"a@example.com\""});
+        let mail = approvals::request(
+            "pi 0.9",
+            Verified { agent: "pi:c-182".into(), ..Verified::default() },
+            approvals::Asked { app: "shell", action: "send_mail", grade: "sensitive", purpose: "Send an email", published: "", target: "", explained: "" },
+            mail_args.clone(),
+        )
+        .unwrap();
+        approvals::grant(&mail.id).unwrap();
+        let err = spend_in_process(&mail.id, "shell", "send_mail", &mail_args, None).unwrap_err();
         assert!(err.contains("not for the agent making this call") && err.contains("agent `pi:c-182`"), "{err}");
         {
             // No token in scope: the socket door's reading of the same call.
             let _none = AgentTokenScope::enter(None);
-            let err = grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &spending_agent(&forwarded)).unwrap_err();
+            let err = grant_belongs(&mail.id, approvals::agent_of(&mail.id).as_deref().unwrap_or_default(), &spending_agent(&forwarded), "shell", "send_mail").unwrap_err();
             assert!(err.contains("not for the agent making this call"), "{err}");
+            grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &spending_agent(&forwarded), "notes", "create_note")
+                .expect("any other action: a call naming no agent spends as no agent, as before");
         }
+        assert!(spend_in_process(&mail.id, "shell", "send_mail", &mail_args, Some(&claim("t-a-182"))).is_ok(), "the agent it was asked for spends it");
 
         // Agent A spends its own grant through the same two doors — and it holds once.
         {
             let _token = AgentTokenScope::enter(Some("t-a-182".into()));
-            grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &spending_agent(&forwarded))
+            grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &spending_agent(&forwarded), "notes", "create_note")
                 .expect("the agent that asked spends it");
         }
         spend_in_process(id, "notes", "create_note", &args, Some(&claim("t-a-182"))).unwrap();
