@@ -26,7 +26,9 @@ pub fn rank(typed: &str, history: &[Entry], dir: &Path) -> Vec<Ranked> {
     let here = dir.display().to_string();
     let mut seen: HashMap<&str, Seen> = HashMap::new();
     for (at, e) in history.iter().enumerate() {
-        if e.command.len() > typed.len() && e.command.starts_with(typed) {
+        // Only a command that is known to have worked is offered: what failed is where a mistyped
+        // password lives, and a seeded line (no status) has not been seen to end.
+        if e.status == Some(0) && e.command.len() > typed.len() && e.command.starts_with(typed) {
             let s = seen.entry(&e.command).or_insert(Seen { last: at, count: 0, here: false, worked: true });
             s.count += 1;
             s.last = at;

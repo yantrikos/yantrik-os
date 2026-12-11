@@ -4,7 +4,8 @@
 //!
 //! - `history.rs` ranks what was run before: here first, then recently and often, and what failed
 //!   last time below what worked.
-//! - `files.rs` completes a path from the shell's folder (hidden entries only for a dot).
+//! - `files.rs` completes a path from the shell's folder (hidden entries only for a dot), off the
+//!   calling thread, with a deadline, and never on a network or FUSE file system.
 //! - `spec.rs` is the format that describes a tool's subcommands and flags, and how a spec is
 //!   added with no code.
 
@@ -64,6 +65,8 @@ pub struct Context<'a> {
     pub dir: &'a Path,
     pub home: Option<&'a Path>,
     pub specs: &'a Specs,
+    /// How long a folder listing may take before its rows are dropped.
+    pub path_deadline: std::time::Duration,
 }
 
 /// The cursor is at the end of `typed`. An empty line, or one that is only blanks, has nothing
@@ -78,7 +81,7 @@ pub fn suggest(typed: &str, cx: &Context) -> Suggestion {
     // What the tool says first, then what the disk says, then what was run before.
     rows.extend(cx.specs.rows(&words, word, before));
     if files::wants_a_path(&words, word, cx.specs) {
-        rows.extend(files::rows(before, word, cx.dir, cx.home, words.first().copied() == Some("cd")));
+        rows.extend(files::rows(before, word, cx.dir, cx.home, words.first().copied() == Some("cd"), cx.path_deadline));
     }
     let ranked = history::rank(typed, cx.history, cx.dir);
     let ghost = ghost_of(typed, &ranked, &rows);
@@ -120,6 +123,11 @@ fn ghost_of(typed: &str, ranked: &[history::Ranked], rows: &[Row]) -> String {
         end -= 1;
     }
     first[typed.len()..end].to_string()
+}
+
+#[cfg(test)]
+fn files_f_type_of_for_tests(p: &Path) -> Option<i64> {
+    files::f_type(p)
 }
 
 #[cfg(test)]

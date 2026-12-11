@@ -10,7 +10,7 @@ fn specs() -> Specs {
 }
 
 fn run(typed: &str, history: &[Entry], dir: &Path) -> Suggestion {
-    suggest(typed, &Context { history, dir, home: Some(dir), specs: &specs() })
+    suggest(typed, &Context { history, dir, home: Some(dir), specs: &specs(), path_deadline: std::time::Duration::from_secs(5) })
 }
 
 fn labels(s: &Suggestion) -> Vec<&str> {
@@ -91,30 +91,24 @@ fn a_path_with_a_folder_part_is_read_from_that_folder() {
 }
 
 #[test]
-fn history_ranks_here_first_then_what_worked_then_recent_and_often() {
+fn history_ranks_here_first_then_recent_and_often() {
     let h = [
         e("make old", "/elsewhere", 1, 0),
         e("make often", "/elsewhere", 2, 0),
         e("make often", "/elsewhere", 3, 0),
         e("make often", "/elsewhere", 4, 0),
         e("make here", "/p", 5, 0),
-        e("make broke", "/p", 6, 2),
         e("make new", "/elsewhere", 7, 0),
     ];
     let s = run("make ", &h, Path::new("/p"));
-    // Ran here and worked; ran here and failed; then the rest, the one that is newest and the one
-    // that is often.
     let all: Vec<&str> = labels(&s);
-    assert_eq!(all[0], "make here");
-    assert_eq!(all[1], "make broke", "here beats elsewhere even when it failed… ");
-    assert!(all.iter().position(|c| *c == "make new") < all.iter().position(|c| *c == "make old"));
+    assert_eq!(all[0], "make here", "ran here comes first");
+    assert!(all.iter().position(|c| *c == "make new") < all.iter().position(|c| *c == "make old"), "newer before older");
+    assert!(all.iter().position(|c| *c == "make often") < all.iter().position(|c| *c == "make old"), "often before once");
     assert_eq!(s.ghost, "here");
-    // A command that failed last time ranks below one that worked, wherever both ran.
-    let h = [e("make a", "/p", 1, 1), e("make b", "/p", 2, 0)];
-    assert_eq!(labels(&run("make ", &h, Path::new("/p"))), ["make b", "make a"]);
-    // Only its latest run counts: it failed once and then worked.
-    let h = [e("make a", "/p", 1, 1), e("make b", "/p", 2, 0), e("make a", "/p", 3, 0)];
-    assert_eq!(labels(&run("make ", &h, Path::new("/p")))[0], "make a");
+    // Only its latest run counts for where; a run elsewhere after is not "here".
+    let h = [e("make a", "/p", 1, 0), e("make b", "/p", 2, 0), e("make a", "/q", 3, 0)];
+    assert_eq!(labels(&run("make ", &h, Path::new("/p")))[0], "make b");
 }
 
 #[test]
@@ -137,7 +131,7 @@ fn a_spec_is_added_with_a_file_and_no_code() {
     // A spec of a shipped tool replaces it.
     std::fs::write(d.join("git.json"), r#"{"command":"git","subcommands":[{"name":"zap","about":"Mine"}]}"#).unwrap();
     let specs = Specs::load(Some(&d));
-    let cx = Context { history: &[], dir: &d, home: None, specs: &specs };
+    let cx = Context { history: &[], dir: &d, home: None, specs: &specs, path_deadline: std::time::Duration::from_secs(5) };
     assert_eq!(suggest("mytool de", &cx).rows[0].line, "mytool deploy");
     assert_eq!(suggest("mytool deploy --d", &cx).rows[0].label, "--dry-run");
     assert_eq!(labels(&suggest("git ", &cx)), ["zap"]);
@@ -155,4 +149,46 @@ fn the_nine_shipped_specs_are_all_there_and_every_subcommand_says_what_it_does()
     }
     assert_eq!(labels(&run("ssh -", &[], Path::new("/")))[0], "-p");
     assert_eq!(labels(&run("python3 -", &[], Path::new("/")))[0], "-m", "python3 is python");
+}
+
+#[test]
+fn only_a_command_that_worked_is_ever_offered() {
+    let seeded = Entry { command: "make seeded".into(), dir: String::new(), at: 0, status: None };
+    let h = [e("make failed", "/p", 1, 1), e("make notfound", "/p", 2, 127), seeded, e("make worked", "/p", 4, 0)];
+    let s = run("make ", &h, Path::new("/p"));
+    assert_eq!(labels(&s), ["make worked"]);
+    assert_eq!(s.ghost, "worked");
+}
+
+#[test]
+fn a_slow_listing_does_not_hold_typing_and_is_dropped() {
+    let started = std::time::Instant::now();
+    let rows = files::within(std::time::Duration::from_millis(40), || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        vec![(true, "late".to_string())]
+    });
+    assert!(rows.is_empty());
+    assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+    // And through `suggest` itself, with a deadline so short nothing is back in time.
+    let d = folder("slow");
+    std::fs::create_dir(d.join("Documents")).unwrap();
+    let cx = Context { history: &[], dir: &d, home: None, specs: &specs(), path_deadline: std::time::Duration::ZERO };
+    let found = suggest("ls Doc", &cx);
+    assert!(found.rows.len() <= 1, "late rows are dropped, never waited for");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_folder_on_a_network_or_fuse_file_system_is_not_listed() {
+    let d = folder("net");
+    std::fs::create_dir(d.join("Documents")).unwrap();
+    let local = |_: &Path| Some(0xEF53); // ext4
+    assert_eq!(files::list(&d, "Doc", false, &local), [(true, "Documents".to_string())]);
+    for network in [0x6969, 0x517B, 0xFF534D42, 0xFE534D42, 0x65735546, 0x0187, 0x01021997] {
+        assert!(files::list(&d, "Doc", false, &|_| Some(network)).is_empty(), "{network:#x}");
+    }
+    assert!(files::list(&d, "Doc", false, &|_| None).is_empty(), "a file system that does not answer is not listed");
+    // A folder on this machine's own disk is not mistaken for one.
+    assert!(!files::is_network_type(super::files_f_type_of_for_tests(&d).unwrap()));
+    let _ = std::fs::remove_dir_all(&d);
 }
