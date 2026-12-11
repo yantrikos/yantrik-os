@@ -31,6 +31,14 @@ impl Hub {
         *self.door.lock().unwrap_or_else(|p| p.into_inner()) = Some(door);
     }
 
+    /// A command from another thread (a worker with a result). Dropped if the window is not there.
+    pub fn post(&self, command: Command) {
+        let door = self.door.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(door) = door {
+            let _ = door.post(Inbound::Command(command));
+        }
+    }
+
     /// The closure a session calls from its worker when its screen or its life changed.
     pub fn notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
         let hub = self.clone();

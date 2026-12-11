@@ -26,6 +26,7 @@ mod dead_socket;
 #[cfg(unix)]
 pub mod peer_unit;
 pub mod peer_identity;
+pub mod identity;
 /// A caller's words as one plain line: no control or bidi characters (#614).
 pub mod plain_text;
 /// Private mode: while it is on, no agent sees or does anything on this desktop.

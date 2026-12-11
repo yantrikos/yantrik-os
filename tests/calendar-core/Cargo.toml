@@ -9,5 +9,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid7 = "1"
 yantrik-ipc-contracts = { path = "../../crates/yantrik-ipc-contracts" }
+yantrik-ipc-transport = { path = "../../crates/yantrik-ipc-transport" }
 [lib]
 path = "lib.rs"

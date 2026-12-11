@@ -102,10 +102,6 @@ pub enum Command {
     DismissNotice,
     /// The notice's "Open event": go to the day of the event a refusal was about.
     OpenNoticeEvent,
-    /// The header's AI button, and the rail's "What does this day look like?".
-    Explain,
-    /// The header's AI button pressed again: the card goes away.
-    DismissAi,
     Rail(RailCommand),
     /// The core's endpoint, handed over once at wire time (`model::Inbox`).
     Attach(Inbox),

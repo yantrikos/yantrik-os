@@ -4,16 +4,22 @@
 //! audit on 21 Oct 2026 found screens around them anyway: 124 private components, 11 of them
 //! buttons, 54 raw colours and 72 pixel font sizes (Pranab: "we don't have common libraries to
 //! make sure we have consistency?"). This holds every `.slint` file in the shell, the apps, Alt+Tab
-//! and the kit itself to four rules:
+//! and the kit itself to these rules:
 //!
 //! - `hex`: no colour literal. A colour is a theme token (`Theme.…`).
 //! - `px-font`: no font size in pixels. A size is a token (`Theme.fs-…`), so it follows the type
 //!   scale and the person's text size.
 //! - `private-control`: no screen draws its own button, chip, pill, badge or card. The kit has
 //!   those (`YButton`, …), and a screen that needs a new one adds it to the kit.
-//! - `std-widgets`: no screen imports Slint's stock widgets, which bring their own look.
+//! - `std-widgets`: no screen imports Slint's stock widgets, which bring their own look. `ListView`
+//!   alone is let through, in any screen: it is the only element that makes just the rows in view, which a wall of
+//!   thousands of pictures needs, and it cannot be wrapped in the kit (a component that inherits
+//!   it loses that and lays every row on top of the others; seen in the renderer, 10 Dec 2026).
 //! - `ink`: one ink. White is yours, a gold edge is Y's, so `Theme.presence` may be named only by
 //!   the components in `INK_OWNERS`. Anything else of Y's is drawn with `YInk` or `YReceiptRow`.
+//! - `raw-motion`: an `animate` block whose `duration` is a literal, or whose `easing` is anything
+//!   but a `Motion.` or `Theme.` token. The kit moves on one set of motion tokens (#1618), and its
+//!   count is 0; screens and apps keep today's counts and may only shrink them.
 //!
 //! What was there on the day this landed is listed in `design-lint-baseline.txt`, per file and
 //! rule. The list may only shrink: a file over its count fails, and so does one under it, so the
@@ -136,10 +142,123 @@ fn ink_uses(code: &str) -> usize {
         .count()
 }
 
-/// An import from Slint's stock widget set. Read from the raw source: `strip` blanks the string.
+/// `value` with the motion tokens taken out: `Motion.name`, `Theme.dur-name` and `Theme.ease-name`.
+fn without_motion_tokens(value: &str) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while !rest.is_empty() {
+        let hit = ["Motion.", "Theme.dur-", "Theme.ease-"]
+            .iter()
+            .filter_map(|p| rest.find(p).map(|i| (i, p.len())))
+            .min();
+        let Some((at, plen)) = hit else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..at]);
+        let after = &rest[at + plen..];
+        let name = after
+            .find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(after.len());
+        out.push(' ');
+        rest = &after[name..];
+    }
+    out
+}
+
+/// A duration literal other than `0ms` left in `s`: digits then `ms` or `s`, as a whole word.
+fn has_duration_literal(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'-')) {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+                i += 1;
+            }
+            let num = &s[start..i];
+            let unit = s[i..].chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>();
+            if unit == "ms" || unit == "s" {
+                if num.parse::<f64>().map_or(true, |n| n != 0.0) {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// An easing that is not a motion token: it must name `Motion.` or `Theme.ease-`, and nothing
+/// else (no `ease`, `linear` or `cubic-bezier` of its own, no other `Theme.` name).
+fn raw_easing(value: &str) -> bool {
+    let named = value.contains("Motion.") || value.contains("Theme.ease-");
+    let rest = without_motion_tokens(value);
+    !named || ["ease", "linear", "cubic-bezier", "Theme."].iter().any(|w| rest.contains(w))
+}
+
+/// `animate … { duration: 90ms; easing: ease-out; }`: a block whose duration holds a literal (once
+/// the motion tokens are taken out, anything but `0ms`) or whose easing is not a motion token; and a
+/// `<duration>` or `<easing>` property declared with a literal, which would let a block read it.
+fn raw_motion(code: &str) -> usize {
+    let mut n = 0;
+    for (at, _) in code.match_indices("animate") {
+        let before_ok = code[..at].chars().next_back().map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+        let rest = &code[at + "animate".len()..];
+        if !before_ok || !rest.starts_with(|c: char| c.is_whitespace()) {
+            continue;
+        }
+        let Some(open) = rest.find('{') else { continue };
+        // The names between `animate` and `{` are properties, not an expression.
+        if rest[..open].contains(';') {
+            continue;
+        }
+        let Some(len) = rest[open..].find('}') else { continue };
+        let body = &rest[open + 1..open + len];
+        let mut raw = false;
+        for field in body.split(';') {
+            let Some((key, value)) = field.split_once(':') else { continue };
+            let (key, value) = (key.trim(), value.trim());
+            match key {
+                "duration" => {
+                    if !value.contains("Motion.") && !value.contains("Theme.dur-") || has_duration_literal(&without_motion_tokens(value)) {
+                        raw = true;
+                    }
+                }
+                "easing" => raw |= raw_easing(value),
+                _ => {}
+            }
+        }
+        if raw {
+            n += 1;
+        }
+    }
+    for kind in ["<duration>", "<easing>"] {
+        for (at, _) in code.match_indices(kind) {
+            let decl = code[at + kind.len()..].split(';').next().unwrap_or("");
+            let Some((_, value)) = decl.split_once(':') else { continue };
+            if decl.contains('{') {
+                continue;
+            }
+            let raw = if kind == "<duration>" { has_duration_literal(&without_motion_tokens(value)) } else { raw_easing(value) };
+            if raw {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// An import from Slint's stock widget set, other than `ListView` by itself (see the module
+/// notes). Read from the raw source: `strip` blanks the string.
 fn std_widgets(raw: &str) -> usize {
     raw.lines()
         .filter(|l| l.trim_start().starts_with("import ") && l.contains("\"std-widgets.slint\""))
+        .filter(|l| {
+            let names = l.split_once('{').and_then(|(_, rest)| rest.split_once('}')).map_or("", |(names, _)| names);
+            names.split(',').map(str::trim).filter(|n| !n.is_empty()).any(|n| n != "ListView")
+        })
         .count()
 }
 
@@ -154,6 +273,7 @@ fn file_counts(rel: &str, raw: &str) -> Vec<(&'static str, usize)> {
     };
     put("hex", hex_colours(&code));
     put("px-font", px_fonts(&code));
+    put("raw-motion", raw_motion(&code));
     if !INK_OWNERS.contains(&rel) {
         put("ink", ink_uses(&code));
     }
@@ -316,7 +436,28 @@ fn the_rules_see_what_they_are_meant_to() {
         ink_uses("a: Theme.presence; b: Theme.presence.with-alpha(0.2); c: Theme.presence-dim; d: Theme.presences;"),
         2
     );
-    assert_eq!(std_widgets("import { ListView } from \"std-widgets.slint\";\nimport { Theme } from \"theme.slint\";"), 1);
+    // The list that makes only the rows in view is let through by itself, and with nothing else.
+    assert_eq!(std_widgets("import { ListView } from \"std-widgets.slint\";\nimport { Theme } from \"theme.slint\";"), 0);
+    assert_eq!(std_widgets("import { ListView, ScrollView } from \"std-widgets.slint\";"), 1);
+    assert_eq!(std_widgets("import { Button } from \"std-widgets.slint\";\nimport {ListView} from \"std-widgets.slint\";"), 1);
+    assert_eq!(
+        raw_motion(
+            "animate background { duration: 120ms; }\nanimate x { duration: Motion.pop; easing: ease-out; }\n\
+             animate y { duration: Motion.pop; easing: Motion.arrive; }\nanimate opacity { duration: Theme.dur-fast; easing: Theme.ease-standard; }\n\
+             animate w { duration: d ? 0ms : Motion.pop; easing: d ? Motion.arrive : Motion.depart; }\nanimate z { duration: 1s; iteration-count: -1; }"
+        ),
+        3,
+        "a literal duration and a bare easing count; tokens, and a zero beside a token, do not"
+    );
+    // The trivial rewrites: a literal beside a token, a duration property, a non-motion Theme name.
+    assert_eq!(raw_motion("animate a { duration: 500ms + Motion.press * 0; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: 1s + Theme.dur-fast * 0; }"), 1);
+    assert_eq!(raw_motion("property <duration> d: 500ms;\nanimate a { duration: root.d + Motion.pop; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: Motion.pop; easing: Theme.accent; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: Theme.bg; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: Motion.pop; easing: d ? ease-out : Motion.arrive; }"), 1);
+    assert_eq!(raw_motion("animate a { duration: d ? 0ms : Motion.pop; easing: Theme.ease-standard; }"), 0);
+    assert_eq!(raw_motion("property <duration> d: Motion.pop;"), 0);
     // Comments and strings are not markup.
     assert_eq!(hex_colours(&strip("// #ffffff\ntext: \"#ffffff\";")), 0);
 }
@@ -347,4 +488,115 @@ fn the_reveal_bar_shows_only_without_the_kit_bar_and_while_on() {
     assert!(window[..bar].matches("opacity: root.dims-by-row ? 1.0 : Reveal.rest;").count() == 1, "the dim is on the content only");
     let after_content = &window[content..bar];
     assert!(after_content.contains("\n    }\n"), "the content's rectangle is closed before the bar: it is not dimmed with it");
+}
+
+/// The kit moves on one set of motion tokens (#1618): its `raw-motion` count is 0, and there is no
+/// baseline line for it (a kit file in the baseline would also fail the list-must-come-down test).
+#[test]
+fn the_kit_has_no_raw_motion() {
+    let mut files = Vec::new();
+    slint_files(&repo().join(KIT), &mut files);
+    assert!(!files.is_empty(), "the kit's slint files");
+    let raw: Vec<String> = files
+        .iter()
+        .filter_map(|f| {
+            let n = raw_motion(&strip(&std::fs::read_to_string(f).unwrap_or_default()));
+            (n > 0).then(|| format!("{}: {n}", f.display()))
+        })
+        .collect();
+    assert!(raw.is_empty(), "animate with a literal duration or a bare easing; use Motion.*:\n  {}", raw.join("\n  "));
+}
+
+/// Nothing at rest (rule 4): no `Timer` in the kit runs without a condition. A Timer that names no
+/// `running`, or `running: true`, ticks in every window that holds it.
+#[test]
+fn no_kit_timer_runs_without_a_condition() {
+    let mut files = Vec::new();
+    slint_files(&repo().join(KIT), &mut files);
+    let mut bad = Vec::new();
+    for f in files {
+        let code = strip(&std::fs::read_to_string(&f).unwrap_or_default());
+        for (at, _) in code.match_indices("Timer") {
+            let before_ok = code[..at].chars().next_back().map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            let after = code[at + "Timer".len()..].trim_start();
+            if !before_ok || !after.starts_with('{') {
+                continue;
+            }
+            // The Timer's own block: to the first `}` that closes it (a handler's braces nest).
+            let mut depth = 0usize;
+            let mut end = code.len();
+            for (i, c) in code[at..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = at + i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let body = &code[at..end];
+            let gate = body
+                .split_once("running:")
+                .map(|(_, rest)| rest.split(';').next().unwrap_or("").trim().to_string());
+            match gate.as_deref() {
+                None => bad.push(f.display().to_string()),
+                // A constant (`true`, `!false`, `(true)`) is no condition at all.
+                Some(g) if matches!(g.replace(['(', ')', '!', ' ', '\t', '\n'], "").as_str(), "true" | "false") => {
+                    bad.push(f.display().to_string())
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(bad.is_empty(), "a Timer in the kit with no condition on visibility or activity:\n  {}", bad.join("\n  "));
+}
+
+/// The motion gallery is a page for `slint-viewer`, in no binary: no `.slint` file and no build
+/// script imports it, so no app's compile reaches it.
+#[test]
+fn the_motion_gallery_is_imported_by_nothing() {
+    assert!(repo().join("crates/yantrik-ui-kit/slint/gallery/motion.slint").exists());
+    let mut files = Vec::new();
+    for r in ROOTS {
+        slint_files(&repo().join(r), &mut files);
+    }
+    for f in files {
+        let raw = std::fs::read_to_string(&f).unwrap_or_default();
+        let imports = raw.lines().filter(|l| l.trim_start().starts_with("import ")).any(|l| l.contains("gallery/"));
+        assert!(!imports, "{} imports the gallery", f.display());
+    }
+}
+
+/// The gallery is the page a person is asked to judge, so it must compile: through the same
+/// compiler front end `slint-viewer` uses (`slint-interpreter`, no window), with the include
+/// paths its header gives. Chosen over a `slint-build` script because a test fails in
+/// `cargo test -p yantrik-ui-kit` and costs nothing in any binary's build.
+#[test]
+fn the_motion_gallery_compiles() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let root = repo();
+    let mut compiler = slint_interpreter::Compiler::default();
+    compiler.set_include_paths(vec![
+        root.join("crates/yantrik-design-tokens/slint"),
+        root.join("crates/yantrik-ui-kit/slint"),
+    ]);
+    let mut fut = Box::pin(compiler.build_from_path(root.join("crates/yantrik-ui-kit/slint/gallery/motion.slint")));
+    let mut cx = Context::from_waker(Waker::noop());
+    let result = loop {
+        if let Poll::Ready(r) = fut.as_mut().poll(&mut cx) {
+            break r;
+        }
+    };
+    let errors: Vec<String> = result
+        .diagnostics()
+        .filter(|d| d.level() == slint_interpreter::DiagnosticLevel::Error)
+        .map(|d| d.to_string())
+        .collect();
+    assert!(errors.is_empty(), "the gallery does not compile:\n  {}", errors.join("\n  "));
+    assert!(result.component("MotionGallery").is_some(), "it exports MotionGallery");
 }

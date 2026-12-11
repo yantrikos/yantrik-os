@@ -24,6 +24,9 @@
 #
 # Usage: yantrik-mac-fans configure | show | selftest
 set -eu
+# A root helper takes its file modes from itself, not from the caller: sudo keeps the stricter of the
+# two umasks, and under 077 the files it writes would be root-only (#1641).
+umask 022
 
 DMI="${YANTRIK_DMI:-/sys/class/dmi/id}"
 CONF="${YANTRIK_MBPFAN_CONF:-/etc/mbpfan.conf}"

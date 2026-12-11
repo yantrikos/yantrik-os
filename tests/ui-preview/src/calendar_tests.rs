@@ -17,33 +17,27 @@ fn days() -> slint::ModelRc<CalendarDay> {
                 is_current_month: real,
                 has_events: n == 30,
                 event_count: if n == 30 { 30 } else { 0 },
+                lines: Default::default(),
             }
         })
         .collect();
     Rc::new(slint::VecModel::from(rows)).into()
 }
 
-fn events(n: usize) -> slint::ModelRc<CalendarEvent> {
-    let rows: Vec<CalendarEvent> = (0..n)
-        .map(|i| CalendarEvent {
+fn rows(n: usize) -> slint::ModelRc<DayRow> {
+    let rows: Vec<DayRow> = (0..n)
+        .map(|i| DayRow {
+            kind: 0,
             id: i as i32,
+            start: "08:00".into(),
+            end: "08:30".into(),
+            length: "30 min".into(),
             title: format!("Load test {i}").into(),
-            date_text: "Sep 30, 2026".into(),
-            time_text: "08:00 – 08:30".into(),
-            color: slint::Color::from_rgb_u8(0x2d, 0xd4, 0xbf),
-            is_all_day: false,
-        })
-        .collect();
-    Rc::new(slint::VecModel::from(rows)).into()
-}
-
-fn context(n: usize) -> slint::ModelRc<AgentContextItem> {
-    let rows: Vec<AgentContextItem> = (0..n)
-        .map(|i| AgentContextItem {
-            id: format!("e{i}").into(),
-            label: format!("Load test {i}").into(),
-            detail: "08:00 – 08:30".into(),
-            source: "calendar".into(),
+            r#where: Default::default(),
+            note: Default::default(),
+            overlap: Default::default(),
+            by_y: Default::default(),
+            past: false,
         })
         .collect();
     Rc::new(slint::VecModel::from(rows)).into()
@@ -73,14 +67,12 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     };
     ui.set_days(days());
     let stem = output.trim_end_matches(".png");
-    for (label, n_events, n_context, notice) in [
-        ("empty", 0, 0, ""),
-        ("events", 30, 0, ""),
-        ("rail", 0, 30, ""),
-        ("both", 30, 30, "Kept “Load test 0”. refuse.py asked to delete it, but on its own it may only delete events it made. Delete it yourself if you want it gone."),
+    for (label, n_events, notice) in [
+        ("empty", 0, ""),
+        ("events", 30, ""),
+        ("both", 30, "Kept “Load test 0”. refuse.py asked to delete it, but on its own it may only delete events it made. Delete it yourself if you want it gone."),
     ] {
-        ui.set_events(events(n_events));
-        ui.set_context(context(n_context));
+        ui.set_rows(rows(n_events));
         ui.set_notice(notice.into());
         // A refusal is about one event, so it draws as information with "Open event".
         ui.set_notice_event(if notice.is_empty() { "" } else { "evt-load-0" }.into());

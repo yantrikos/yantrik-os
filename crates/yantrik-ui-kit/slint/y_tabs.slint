@@ -1,5 +1,5 @@
 // YTabs — a tab strip with a 2px accent underline on the active tab.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { AppIdentity } from "app_color.slint";
 import { Icon } from "icon.slint";
 
@@ -26,6 +26,25 @@ export component YTabs inherits Rectangle {
         background: Theme.separator;
     }
 
+    // The one underline (#1618): it travels from the old tab to the new one in `settle` with
+    // `arrive`, in place of each tab growing its own. The active tab says where it is.
+    property <length> mark-x: 0px;
+    property <length> mark-w: 0px;
+    property <bool> travel: false;
+    Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        x: root.mark-x;
+        width: root.mark-w;
+        visible: root.active-id != "" && root.mark-w > 0px;
+        border-radius: 1px;
+        background: AppIdentity.accent;
+        // In place when the strip first appears; travels only when the active tab changes after
+        // that (`travel` is raised by a change of tab and dropped by a change of layout).
+        animate x { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
+        animate width { duration: root.travel ? Motion.settle : 0ms; easing: Motion.arrive; }
+    }
+
     HorizontalLayout {
         alignment: start;
         spacing: 2px;
@@ -35,9 +54,27 @@ export component YTabs inherits Rectangle {
             property <bool> is-active: tab.id == root.active-id;
             property <bool> hovered: tab-ta.has-hover;
 
-            min-width: 56px;
-            width: tab-layout.preferred-width + Theme.sp-5;
+            // The active label is heavier and wider; every tab keeps the width it has when active.
+            width: max(56px, tab-layout.preferred-width + Theme.sp-5 + max(0px, tab-bold.preferred-width - tab-label.preferred-width));
             height: 100%;
+
+            function follow() {
+                if (is-active) {
+                    root.mark-w = self.width - Theme.sp-3;
+                    root.mark-x = self.x + (self.width - root.mark-w) / 2;
+                }
+            }
+            init => { self.follow(); }
+            changed is-active => { root.travel = true; self.follow(); }
+            changed x => { root.travel = false; self.follow(); }
+            changed width => { root.travel = false; self.follow(); }
+
+            tab-bold := Text {
+                visible: false;
+                text: tab.label;
+                font-size: Theme.font-label;
+                font-weight: 500;
+            }
 
             tab-ta := TouchArea {
                 mouse-cursor: pointer;
@@ -61,7 +98,7 @@ export component YTabs inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                Text {
+                tab-label := Text {
                     text: tab.label;
                     color: is-active ? Theme.text-primary
                          : hovered ? Theme.text-secondary
@@ -72,8 +109,7 @@ export component YTabs inherits Rectangle {
                 }
 
                 if tab.badge-count > 0 : Rectangle {
-                    width: cnt.preferred-width + 10px;
-                    min-width: 18px;
+                    width: max(18px, cnt.preferred-width + 10px);
                     height: 18px;
                     y: (parent.height - 18px) / 2;
                     border-radius: Theme.r-xs;
@@ -89,15 +125,6 @@ export component YTabs inherits Rectangle {
                 }
             }
 
-            Rectangle {
-                y: parent.height - 2px;
-                height: 2px;
-                width: is-active ? parent.width - Theme.sp-3 : 0;
-                x: (parent.width - self.width) / 2;
-                border-radius: 1px;
-                background: AppIdentity.accent;
-                animate width { duration: Theme.dur-fast; easing: ease-out; }
-            }
         }
     }
 }

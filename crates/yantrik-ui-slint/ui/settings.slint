@@ -2,6 +2,7 @@
 // Screen 7. Two-pane layout: 240px sidebar + fluid content.
 // Data-driven sidebar with search. AI & Intelligence flagship page.
 
+import { BridgeThumb } from "components/desk_bridge.slint";
 import { AppHeader } from "components/app_header.slint";
 import { Theme, AccentPreset } from "theme.slint";
 import { AppIdentity } from "components/app_color.slint";
@@ -127,6 +128,9 @@ export struct ThemeCardData {
     id: string,
     name: string,
     description: string,
+    // The desk the theme draws ("lake", "bridge"). A desk that draws its own sky shows that on its
+    // card, in small; the others show their wallpaper.
+    desk: string,
     preview: image,
     ground: color,
     surface: color,
@@ -226,7 +230,8 @@ component ThemeCard inherits Rectangle {
     Rectangle {
         x: 8px; y: 8px; width: parent.width - 16px; height: 104px;
         border-radius: Theme.r-lg; clip: true; background: root.theme.ground;
-        Image { width: 100%; height: 100%; source: root.theme.preview; image-fit: cover; }
+        if root.theme.desk != "bridge" : Image { width: 100%; height: 100%; source: root.theme.preview; image-fit: cover; }
+        if root.theme.desk == "bridge" : BridgeThumb { width: 100%; height: 100%; }
         HorizontalLayout {
             x: 10px; y: parent.height - 26px; spacing: 6px;
             for swatch in [root.theme.ground, root.theme.surface, root.theme.text, root.theme.accent] : Rectangle {

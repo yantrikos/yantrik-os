@@ -8,6 +8,7 @@ use serde_json::json;
 use yantrik_app::app::WindowId;
 
 use super::{a_week, open, open_at};
+use crate::backend::fake::FakeCalendar;
 use crate::command::Command;
 use crate::{CLOCK_EVERY, STORE_WATCH_EVERY};
 
@@ -62,7 +63,7 @@ fn a_service_that_is_down_is_not_started_to_be_watched() {
 /// Two navigations, their reads landing in the other order: the window shows the month it is on.
 #[test]
 fn a_read_for_a_month_the_window_has_left_is_dropped() {
-    let f = open(a_week().holding("ev-oct", "October thing", "2026-10-07T09:00:00", "2026-10-07T10:00:00"));
+    let f = open(a_week().holding("ev-oct", "November thing", "2026-11-20T09:00:00", "2026-11-20T10:00:00"));
     f.app.ui(|ui| ui.invoke_next_month());
     f.app.ui(|ui| ui.invoke_prev_month());
     // October's read lands first, for a month the window has already left.
@@ -71,7 +72,7 @@ fn a_read_for_a_month_the_window_has_left_is_dropped() {
     f.app.tick();
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "September 2026");
     assert_eq!(f.app.model(|m| m.range.map(|r| r.0.to_string())), Some("2026-09-01".to_string()));
-    assert!(f.app.model(|m| m.events.iter().all(|e| e.id != "ev-oct")), "October's events are not September's");
+    assert!(f.app.model(|m| m.events.iter().all(|e| e.id != "ev-oct")), "a later month's events are not September's");
 }
 
 /// Of two reads for the range on screen, the one taken later is shown, whatever order they land.
@@ -226,4 +227,99 @@ fn a_reading_intent_keeps_the_month_in_hand_while_the_service_is_down() {
     f.quiet();
     assert_eq!(f.agenda(), ["Standup", "Design review"]);
     assert_eq!(f.store.start_attempts(), 0, "nothing asked the service to start");
+}
+
+/// The hour the grid opened at moves when the person does (another day, week or view), never on
+/// the minute and never when an event lands.
+#[test]
+fn the_opening_hour_moves_only_when_the_person_does() {
+    let f = open_at(FakeCalendar::default(), "2026-09-23 05:30:00");
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    let hour = |f: &super::Fixture| f.app.ui(|ui| ui.get_open_hour());
+    assert_eq!(hour(&f), 4, "an hour before now, today being in view");
+    // A minute tick that crosses an hour.
+    f.clock.advance(3600);
+    f.app.advance(CLOCK_EVERY);
+    assert_eq!(f.app.ui(|ui| ui.get_current_hour()), 6);
+    assert_eq!(hour(&f), 4, "the minute does not move the grid");
+    // An event earlier than anything shown lands.
+    f.store.put("ev-early", "Early", "2026-09-23T01:00:00", "2026-09-23T02:00:00", None);
+    f.app.advance(STORE_WATCH_EVERY);
+    f.quiet();
+    assert_eq!(f.agenda(), ["Early"]);
+    assert_eq!(hour(&f), 4, "an event landing does not move the grid");
+    // The person steps to the next day: worked out again, with the early event in another day.
+    f.app.ui(|ui| ui.invoke_day_clicked(24));
+    f.quiet();
+    assert_eq!(hour(&f), 8, "nothing on the 24th, today not in view");
+    f.app.ui(|ui| ui.invoke_day_clicked(23));
+    f.quiet();
+    assert_eq!(hour(&f), 0, "the 01:00 event is an hour before 01:00");
+    // And the view changing works it out again.
+    f.app.ui(|ui| ui.invoke_switch_view(1));
+    f.quiet();
+    assert_eq!(hour(&f), 0);
+    // An earlier event landing while the open hour is above 0 leaves it where it is.
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.app.ui(|ui| ui.invoke_day_clicked(24));
+    f.quiet();
+    assert_eq!(hour(&f), 8, "nothing on the 24th, today not in view");
+    f.store.put("ev-earlier", "Earlier", "2026-09-24T01:30:00", "2026-09-24T01:45:00", None);
+    f.app.advance(STORE_WATCH_EVERY);
+    f.quiet();
+    assert_eq!(f.agenda(), ["Earlier"]);
+    assert_eq!(hour(&f), 8, "an earlier event landing does not move the grid");
+}
+
+/// A move to a day whose events are not in hand: the hour is worked out again once the read for
+/// the new range lands, for the day shown (review of #1635, A').
+#[test]
+fn the_opening_hour_follows_the_read_that_lands_after_a_move() {
+    let store = FakeCalendar::default()
+        .holding("ev-gym", "Gym", "2026-09-23T06:30:00", "2026-09-23T07:30:00")
+        .holding("ev-flight", "Early flight", "2027-01-15T06:00:00", "2027-01-15T07:00:00");
+    let f = open(store);
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    let hour = |f: &super::Fixture| f.app.ui(|ui| ui.get_open_hour());
+    assert_eq!(hour(&f), 5, "Gym at 06:30, today in view at 10:00");
+    f.act("show_date", json!({ "date": "2027-01-15" })).unwrap();
+    assert_eq!(f.agenda(), ["Early flight"]);
+    assert_eq!(hour(&f), 5, "the 06:00 flight is not above the grid");
+    f.app.ui(|ui| ui.invoke_today_pressed());
+    f.quiet();
+    assert_eq!(f.agenda(), ["Gym"]);
+    assert_eq!(hour(&f), 5, "Gym at 06:30 again");
+}
+
+/// Several month arrows before any read lands: the hour is right for the month shown.
+#[test]
+fn the_month_arrows_pressed_before_a_read_lands_settle_on_the_month_shown() {
+    let f = open(FakeCalendar::default().holding("ev-dec", "Early", "2026-12-01T06:00:00", "2026-12-01T07:00:00"));
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    for _ in 0..3 {
+        f.app.ui(|ui| ui.invoke_next_month());
+    }
+    f.quiet();
+    assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "December 2026");
+    assert_eq!(f.app.ui(|ui| ui.get_open_hour()), 5);
+}
+
+/// A read that fails records nothing; the one that succeeds sets the hour.
+#[test]
+fn a_failed_read_leaves_the_hour_to_the_one_that_succeeds() {
+    let f = open(FakeCalendar::default().holding("ev-oct", "Early", "2026-10-01T06:00:00", "2026-10-01T07:00:00"));
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    f.store.fail_once("calendar.events", -32000, "the socket went away");
+    f.app.ui(|ui| ui.invoke_next_month());
+    f.quiet();
+    assert_eq!(f.app.model(|m| m.range), None, "the read failed");
+    assert!(f.app.model(|m| m.opening != Some(m.opening_key())), "the new place is not recorded on a failed read");
+    f.app.advance(STORE_WATCH_EVERY);
+    f.quiet();
+    assert_eq!(f.agenda(), ["Early"]);
+    assert_eq!(f.app.ui(|ui| ui.get_open_hour()), 5);
 }

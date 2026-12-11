@@ -120,9 +120,9 @@ impl Fixture {
         self.app.ui(|ui| ui.get_notice().to_string())
     }
 
-    /// The agenda's titles, as the window draws them.
+    /// The day's events, by title, as the ledger draws them.
     pub fn agenda(&self) -> Vec<String> {
         use slint::Model as _;
-        self.app.ui(|ui| ui.get_events_today().iter().map(|e| e.title.to_string()).collect())
+        self.app.ui(|ui| ui.get_day_rows().iter().filter(|r| r.kind == 0).map(|r| r.title.to_string()).collect())
     }
 }

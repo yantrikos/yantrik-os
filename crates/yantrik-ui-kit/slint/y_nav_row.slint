@@ -14,7 +14,7 @@
 //
 // A Tab stop; Enter or Space chooses it. The row fills the width it is given: its owner gives
 // the sidebar its padding.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { AppIdentity } from "app_color.slint";
 import { Icon } from "icon.slint";
 
@@ -37,19 +37,21 @@ export component YNavRow inherits Rectangle {
               : transparent;
     border-width: keys.has-focus && !keys.pointer-focus ? Theme.focus-ring-width : 0px;
     border-color: Theme.focus-ring;
-    animate background { duration: Theme.dur-fast; }
+    animate background { duration: Motion.press; }
 
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
 
-    if root.active : Rectangle {
+    // The rule grows from its centre in `pop` (#1618).
+    Rectangle {
         x: 0px;
         y: (parent.height - self.height) / 2;
         width: 3px;
-        height: 16px;
+        height: root.active ? 16px : 0px;
         border-radius: 1.5px;
         background: AppIdentity.accent;
+        animate height { duration: Motion.pop; easing: Motion.arrive; }
     }
 
     // The keyboard half under the pointer half, which hands it focus when pressed. A press does

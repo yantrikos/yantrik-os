@@ -152,7 +152,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     _ => ("It answered, but not with a yes/no.".to_string(), false),
                 },
             };
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     status(&ui, &text, good);
                 }

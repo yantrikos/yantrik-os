@@ -17,7 +17,7 @@ use crate::agent_rule;
 use crate::ai;
 use crate::model::{
     Ai, Command, Model, OpenAs, Shown, TurnVerb, Verdict, NO_PICTURE, PART_AI, PART_FIT,
-    PART_NOTHING, PART_ORIENTATION, PART_PICTURE, PART_RAISE, PART_SHOWN, PART_VIEW,
+    PART_MODE, PART_NOTHING, PART_ORIENTATION, PART_PICTURE, PART_RAISE, PART_SHOWN, PART_VIEW,
 };
 use crate::open::{self, Loaded};
 use crate::orient::Orientation;
@@ -59,6 +59,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             // One window, one picture: the first file named is the one opened.
             if let Some(path) = files.into_iter().next() {
                 start_open(m, fx, path, how);
+            } else if how == OpenAs::FirstLaunch && m.library.places.is_some() {
+                // Started with no file: the wall of every picture.
+                return crate::library::update::update(m, Command::LibraryOn, fx);
             }
         }
         Command::Opened { load, outcome } => {
@@ -68,6 +71,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             }
             match outcome {
                 Ok((gallery, loaded)) => {
+                    if m.library.on {
+                        m.library.on = false;
+                        fx.changed(PART_MODE);
+                    }
                     m.gallery = gallery;
                     show(m, loaded, fx);
                     // The window comes forward for an open asked of it, as it always did.
@@ -177,6 +184,24 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             raise(m, fx);
         }
         Command::Rail(_) => unreachable!("handled above"),
+        command @ (Command::LibraryOn
+        | Command::Listed { .. }
+        | Command::Layout { .. }
+        | Command::Relayout
+        | Command::Select(_)
+        | Command::SelectPath(_)
+        | Command::Previewed { .. }
+        | Command::Counted { .. }
+        | Command::ReadNext { .. }
+        | Command::WordsRead { .. }
+        | Command::WordHits { .. }
+        | Command::Closing(_)
+        | Command::OpenTile(_)
+        | Command::Ask(_)
+        | Command::ClearAsk
+        | Command::Jump(_)
+        | Command::Scrolled(_)
+        | Command::ShowInFolder(_)) => return crate::library::update::update(m, command, fx),
     }
     Ok(())
 }
@@ -190,7 +215,7 @@ fn by_agent(fx: &Effects<ImageViewer>) -> bool {
     matches!(fx.origin(), Origin::Surface { agent: true })
 }
 
-fn raise(m: &mut Model, fx: &mut Effects<ImageViewer>) {
+pub(crate) fn raise(m: &mut Model, fx: &mut Effects<ImageViewer>) {
     m.raises += 1;
     fx.changed(PART_RAISE);
 }
@@ -210,7 +235,7 @@ fn step(m: &mut Model, fx: &mut Effects<ImageViewer>, forward: bool) -> Result<(
 }
 
 /// Open `path`, off the UI thread. The window does not change until it lands.
-fn start_open(m: &mut Model, fx: &mut Effects<ImageViewer>, path: PathBuf, how: OpenAs) {
+pub(crate) fn start_open(m: &mut Model, fx: &mut Effects<ImageViewer>, path: PathBuf, how: OpenAs) {
     m.load += 1;
     let load = m.load;
     let gallery = m.gallery.clone();

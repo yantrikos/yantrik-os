@@ -70,6 +70,7 @@ pub fn wire(ui: &App, ctx: &AppContext, services: ServiceManager) {
     let done = Rc::new(RefCell::new(false));
 
     timer.start(TimerMode::Repeated, TICK, move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let Some(ui) = ui_weak.upgrade() else { return };
         if *done.borrow() {
             return;

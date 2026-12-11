@@ -724,6 +724,7 @@ pub fn wire(ui: &crate::App, ctx: &crate::app_context::AppContext) {
             TimerMode::Repeated,
             std::time::Duration::from_secs(30),
             move || {
+                crate::timer_census::tick(concat!(file!(), ":", line!()));
                 // Sync to UI on timer tick
                 if let Some(ui) = ui_weak.upgrade() {
                     if ui.get_current_screen() != 28 {
@@ -742,30 +743,27 @@ pub fn wire(ui: &crate::App, ctx: &crate::app_context::AppContext) {
     }
     std::mem::forget(refresh_timer);
 
-    // Publish asynchronous results promptly only while the dashboard is visible.
+    // Publish asynchronous results promptly, only while the dashboard is the screen shown (#1615):
+    // the ticker is woken when the screen opens and stops itself when it is left.
     {
         let state_clone = state.clone();
         let ui_weak = ui.as_weak();
-        let was_visible = std::cell::Cell::new(false);
-        let init_timer = Timer::default();
-        init_timer.start(
-            TimerMode::Repeated,
-            std::time::Duration::from_millis(200),
+        let ticker = crate::at_rest::Ticker::new(concat!(file!(), ":", line!()), std::time::Duration::from_millis(500), {
+            let (state_clone, ui_weak) = (state_clone.clone(), ui_weak.clone());
             move || {
-                if let Some(ui) = ui_weak.upgrade() {
-                    if ui.get_current_screen() != 28 {
-                        was_visible.set(false);
-                        return;
-                    }
-                    if !was_visible.replace(true) {
-                        let state_bg = state_clone.clone();
-                        std::thread::spawn(move || refresh_all(&state_bg));
-                    }
-                    sync_to_ui(&ui, &state_clone);
+                let Some(ui) = ui_weak.upgrade() else { return false };
+                if !crate::at_rest::needed(ui.get_current_screen() == 28, false) {
+                    return false;
                 }
-            },
-        );
-        std::mem::forget(init_timer);
+                sync_to_ui(&ui, &state_clone);
+                true
+            }
+        });
+        crate::at_rest::on_screen(ui, 28, move || {
+            let state_bg = state_clone.clone();
+            std::thread::spawn(move || refresh_all(&state_bg));
+            ticker.wake();
+        });
     }
 
     // ── Callbacks ──

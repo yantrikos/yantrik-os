@@ -52,16 +52,47 @@ pub(crate) fn posts(events: &[CalendarEvent], today: NaiveDate, prepared: &HashS
         .collect()
 }
 
-/// The first timed row that is not today's, as `"Tomorrow 11:00 Haircut"`; empty when there is none.
+/// How many days the desk's "ahead" list holds.
+const AHEAD_ROWS: usize = 6;
+
+/// The day as the bar's date writes it ("Fri 11 Dec", `app_context::current_date_short`'s shape;
+/// that helper reads the clock, not a given day, so the same format is applied to the day).
+fn day_words(day: NaiveDate) -> String {
+    day.format("%a %-d %b").to_string()
+}
+
+/// The first timed row that is not today's: `"Tomorrow 11:00 Haircut"` for tomorrow, `"Sat 11:00
+/// Haircut"` for a later day; empty when there is none. The desk reads today through today + 6,
+/// so no day read shares today's weekday and the weekday alone is never ambiguous.
 pub(crate) fn beyond(events: &[CalendarEvent], today: NaiveDate) -> String {
     let next = events.iter().filter(|e| !e.is_all_day).filter_map(|e| parse_start(&e.start).map(|t| (t, e))).filter(|(t, _)| t.date() > today).min_by_key(|(t, _)| *t);
     match next {
         None => String::new(),
         Some((t, e)) => {
-            // The desk reads only today and tomorrow, so what is past today is tomorrow's.
-            format!("Tomorrow {} {}", t.format("%H:%M"), e.title)
+            let day = if (t.date() - today).num_days() == 1 { "Tomorrow".to_string() } else { t.format("%a").to_string() };
+            format!("{day} {} {}", t.format("%H:%M"), e.title)
         }
     }
+}
+
+/// The days after today as `(when, text)` rows, soonest first, at most six: `"Fri 11 Dec · 11:00"`,
+/// `"Fri 11 Dec · all day"` (placed at the start of its day), `"Tomorrow · 11:00"` for tomorrow.
+pub(crate) fn ahead(events: &[CalendarEvent], today: NaiveDate) -> Vec<(String, String)> {
+    let mut later: Vec<(NaiveDateTime, &CalendarEvent)> = events
+        .iter()
+        .filter_map(|e| parse_start(&e.start).map(|t| if e.is_all_day { (t.date().and_hms_opt(0, 0, 0).unwrap_or(t), e) } else { (t, e) }))
+        .filter(|(t, _)| t.date() > today)
+        .collect();
+    later.sort_by_key(|(t, _)| *t);
+    later
+        .into_iter()
+        .take(AHEAD_ROWS)
+        .map(|(t, e)| {
+            let day = if (t.date() - today).num_days() == 1 { "Tomorrow".to_string() } else { day_words(t.date()) };
+            let at = if e.is_all_day { "all day".to_string() } else { t.format("%H:%M").to_string() };
+            (format!("{day} \u{b7} {at}"), e.title.clone())
+        })
+        .collect()
 }
 
 /// One gauge as the desk draws it.
@@ -195,11 +226,14 @@ pub(crate) type Line = (String, String, String, String);
 #[derive(Default)]
 struct Drawn {
     minute: Option<i32>,
-    events: Option<(Vec<Post>, String)>,
+    events: Option<Horizon>,
     machine: Vec<Gauge>,
     left: Option<Vec<Line>>,
     made: Option<Vec<Line>>,
 }
+
+/// What the desk draws of the calendar: the posts, `beyond`, and `ahead`.
+pub(crate) type Horizon = (Vec<Post>, String, Vec<(String, String)>);
 
 static DRAWN: Mutex<Option<Drawn>> = Mutex::new(None);
 
@@ -211,6 +245,18 @@ fn with_drawn<R>(f: impl FnOnce(&mut Drawn) -> R) -> R {
 fn is_bridge(ui: &App) -> bool {
     // The Bridge is not drawn in agent mode (`desktop.slint`), so nothing is read for it there.
     ui.get_desk().as_str() == "bridge" && !ui.get_agent_mode()
+}
+
+/// Whether the Bridge's desk is on the screen: the Bridge is the desk, and neither focus mode nor
+/// agent mode has taken its place.
+pub(crate) fn desk_drawn(desk: &str, focus_mode: bool, agent_mode: bool) -> bool {
+    desk == "bridge" && !focus_mode && !agent_mode
+}
+
+/// How many AHEAD rows `describe shell` may list: the ones drawn, and 0 when the desk is not.
+/// `ahead-drawn` keeps its last value once the desk is destroyed.
+pub(crate) fn ahead_described(drawn: bool, ahead_drawn: i32) -> usize {
+    if drawn { ahead_drawn.max(0) as usize } else { 0 }
 }
 
 /// What the person is told after a Take back, as a toast's `(summary, body)`. The toast keeps
@@ -263,14 +309,14 @@ pub(crate) fn forget_drawn() {
 }
 
 /// The horizon for what the calendar answered; nothing at all when it did not.
-pub(crate) fn horizon(events: Option<&[CalendarEvent]>, today: NaiveDate, prepared: &HashSet<String>) -> (Vec<Post>, String) {
+pub(crate) fn horizon(events: Option<&[CalendarEvent]>, today: NaiveDate, prepared: &HashSet<String>) -> Horizon {
     match events {
-        Some(e) => (posts(e, today, prepared), beyond(e, today)),
-        None => (Vec::new(), String::new()),
+        Some(e) => (posts(e, today, prepared), beyond(e, today), ahead(e, today)),
+        None => (Vec::new(), String::new(), Vec::new()),
     }
 }
 
-/// (3) `events` and `beyond`, from the desk's calendar read. Called by `repaint_desk`.
+/// (3) `events`, `beyond` and `ahead`, from the desk's calendar read. Called by `repaint_desk`.
 /// `None` is a calendar that did not answer: an empty horizon and an empty `beyond`.
 pub(crate) fn paint_events(ui: &App, events: Option<&[CalendarEvent]>, now: NaiveDateTime, prepared: &HashSet<String>) {
     if !is_bridge(ui) {
@@ -285,7 +331,15 @@ pub(crate) fn paint_events(ui: &App, events: Option<&[CalendarEvent]>, now: Naiv
         next.0.iter().map(|p| BridgeEvent { title: p.title.as_str().into(), when: p.when.as_str().into(), minute: p.minute, prepared: p.prepared }).collect::<Vec<_>>(),
     )));
     s.set_beyond(next.1.as_str().into());
+    s.set_ahead(ModelRc::new(VecModel::from(
+        next.2.iter().map(|(w, t)| BridgeLine { when: w.as_str().into(), text: t.as_str().into(), undo: "".into(), app: "".into() }).collect::<Vec<_>>(),
+    )));
     with_drawn(|d| d.events = Some(next));
+}
+
+/// The `ahead` rows as drawn, `(when, text)`, for `describe shell`.
+pub(crate) fn drawn_ahead() -> Vec<(String, String)> {
+    with_drawn(|d| d.events.as_ref().map(|h| h.2.clone()).unwrap_or_default())
 }
 
 /// (4) `machine`, from the snapshot the system poll already took; set only when a shown text changes.
@@ -382,6 +436,17 @@ pub(crate) fn wire(ui: &App) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn describe_lists_ahead_only_while_the_desk_is_drawn() {
+        assert!(desk_drawn("bridge", false, false));
+        assert!(!desk_drawn("bridge", true, false));
+        assert!(!desk_drawn("bridge", false, true));
+        assert!(!desk_drawn("lake", false, false));
+        assert_eq!(ahead_described(true, 3), 3);
+        assert_eq!(ahead_described(true, -1), 0);
+        assert_eq!(ahead_described(false, 3), 0);
+    }
+
     fn ev(id: &str, title: &str, start: &str, all_day: bool) -> CalendarEvent {
         CalendarEvent {
             id: id.into(),
@@ -444,14 +509,59 @@ mod tests {
     }
 
     #[test]
+    fn ahead_is_the_later_days_soonest_first_without_today() {
+        let events = [
+            ev("a", "Later", "2026-12-12T09:00:00", false),
+            ev("b", "Today", "2026-12-10T10:00:00", false),
+            ev("c", "Haircut", "2026-12-11T11:00:00", false),
+            ev("d", "Today all day", "2026-12-10T00:00:00", true),
+        ];
+        let got = ahead(&events, day());
+        assert_eq!(got, [("Tomorrow \u{b7} 11:00".to_string(), "Haircut".to_string()), ("Sat 12 Dec \u{b7} 09:00".to_string(), "Later".to_string())]);
+        assert!(ahead(&[], day()).is_empty());
+    }
+
+    #[test]
+    fn an_all_day_event_leads_its_day() {
+        let events = [ev("a", "Standup", "2026-12-11T08:00:00", false), ev("b", "Holiday", "2026-12-11T00:00:00", true), ev("c", "Trip", "2026-12-11T14:30:00", true)];
+        let got = ahead(&events, day());
+        assert_eq!(got.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["Holiday", "Trip", "Standup"]);
+        assert_eq!(got[0].0, "Tomorrow \u{b7} all day");
+        let far = ahead(&[ev("d", "Conf", "2026-12-18T00:00:00", true)], day());
+        assert_eq!(far[0].0, "Fri 18 Dec \u{b7} all day");
+    }
+
+    #[test]
+    fn ahead_holds_at_most_six() {
+        let events: Vec<CalendarEvent> = (0..9).map(|i| ev(&format!("e{i}"), &format!("T{i}"), &format!("2026-12-{:02}T09:00:00", 11 + i), false)).collect();
+        let got = ahead(&events, day());
+        assert_eq!(got.len(), 6);
+        assert_eq!(got[5].1, "T5");
+    }
+
+    #[test]
+    fn beyond_names_a_day_past_tomorrow() {
+        assert_eq!(beyond(&[ev("a", "Haircut", "2026-12-12T11:00:00", false)], day()), "Sat 11:00 Haircut");
+        assert_eq!(beyond(&[ev("a", "Haircut", "2026-12-11T11:00:00", false)], day()), "Tomorrow 11:00 Haircut");
+    }
+
+    #[test]
+    fn the_last_day_read_is_worded_with_its_weekday_and_is_not_todays() {
+        // Today is Thu 10 Dec: today + 6 is Wed 16 Dec, a weekday no earlier day read has.
+        let got = beyond(&[ev("a", "Haircut", "2026-12-16T11:00:00", false)], day());
+        assert_eq!(got, "Wed 11:00 Haircut");
+        assert!(!got.starts_with("Thu"));
+    }
+
+    #[test]
     fn no_calendar_answer_is_an_empty_horizon() {
         let events = [ev("e1", "Stand-up", "2026-12-10T09:30:00", false), ev("e3", "Haircut", "2026-12-11T11:00:00", false)];
         let none = HashSet::new();
-        assert_eq!(horizon(None, day(), &none), (Vec::new(), String::new()));
+        assert_eq!(horizon(None, day(), &none), (Vec::new(), String::new(), Vec::new()));
         let some = horizon(Some(&events), day(), &none);
         assert_eq!(some.0.len(), 1);
         assert_eq!(some.1, "Tomorrow 11:00 Haircut");
-        assert_eq!(horizon(Some(&[]), day(), &none), (Vec::new(), String::new()));
+        assert_eq!(horizon(Some(&[]), day(), &none), (Vec::new(), String::new(), Vec::new()));
     }
 
     #[test]

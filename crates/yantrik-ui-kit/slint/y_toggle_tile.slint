@@ -30,7 +30,7 @@
 //
 // States: off (the tile fill with its border), off+hover, pressed, on (accent fill, dark text), on+hover, keyboard focus (ring),
 // disabled (dimmed, inert). Accessible role switch with checked state; the chevron is a button.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
 export component YToggleTile inherits Rectangle {
@@ -71,12 +71,12 @@ export component YToggleTile inherits Rectangle {
     min-width: Theme.tile-h * 2.5;
     border-radius: Theme.r-lg;
     opacity: root.enabled ? 1.0 : 0.4;
-    animate opacity { duration: Theme.dur-fast; }
+    animate opacity { duration: Motion.pop; }
     clip: true;
     // The fill belongs to the whole tile so a split tile reads as one object; the halves only
     // add a wash of their own on hover and press.
     background: root.on ? Theme.accent : Theme.tile-off;
-    animate background { duration: Theme.dur-fast; }
+    animate background { duration: Motion.pop; }
     border-width: Theme.hairline;
     border-color: root.on ? transparent : Theme.tile-border;
 
@@ -91,7 +91,7 @@ export component YToggleTile inherits Rectangle {
         background: root.body-down ? (root.on ? Theme.text-on-accent.with-alpha(0.2) : Theme.tile-off-pressed)
                   : root.body-hover ? (root.on ? Theme.text-on-accent.with-alpha(0.1) : Theme.tile-off-hover)
                   : transparent;
-        animate background { duration: Theme.dur-fast; }
+        animate background { duration: Motion.press; }
 
         body-keys := FocusScope {
             enabled: root.enabled;
@@ -176,7 +176,7 @@ export component YToggleTile inherits Rectangle {
         background: root.chevron-down ? (root.on ? Theme.text-on-accent.with-alpha(0.2) : Theme.tile-off-pressed)
                   : root.chevron-hover ? (root.on ? Theme.text-on-accent.with-alpha(0.1) : Theme.tile-off-hover)
                   : transparent;
-        animate background { duration: Theme.dur-fast; }
+        animate background { duration: Motion.press; }
         accessible-role: button;
         accessible-label: root.title + " details";
         accessible-enabled: root.enabled;

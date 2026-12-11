@@ -158,6 +158,7 @@ use slint::ComponentHandle;
 /// Wire all Slint callbacks. Called once from main().
 pub fn wire_all(ui: &App, ctx: &AppContext) {
     dep_check::log_dep_summary();
+    crate::at_rest::install(ui);
     i18n::wire(ui, ctx);
     timers::wire(ui, ctx);
     chat::wire(ui, ctx);

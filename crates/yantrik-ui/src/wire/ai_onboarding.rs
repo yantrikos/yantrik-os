@@ -61,7 +61,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let (disk_ok, disk_label) = measure_install_target();
             {
                 let weak = weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     let Some(ui) = weak.upgrade() else { return };
                     ui.set_onboard_ai_hw_ram_ok(hw.ram_total >= MIN_RAM_BYTES);
                     ui.set_onboard_ai_hw_ram_label(format!("{} GB", gib(hw.ram_total)).into());
@@ -70,7 +70,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     ui.set_onboard_ai_hw_network_ok(hw.network);
                 });
             }
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = weak.upgrade() else { return };
                 ui.set_onboard_ai_hw_runtime_ok(runtime);
 

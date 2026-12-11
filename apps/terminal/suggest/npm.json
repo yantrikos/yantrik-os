@@ -1,0 +1,133 @@
+{
+ "command": "npm",
+ "subcommands": [
+  {
+   "name": "install",
+   "about": "Install a package",
+   "flags": [
+    {
+     "name": "--save-dev",
+     "about": "Save as a development dependency"
+    },
+    {
+     "name": "-g",
+     "about": "Install globally"
+    },
+    {
+     "name": "--save-exact",
+     "about": "Save the exact version"
+    }
+   ]
+  },
+  {
+   "name": "uninstall",
+   "about": "Remove a package"
+  },
+  {
+   "name": "update",
+   "about": "Update packages"
+  },
+  {
+   "name": "ci",
+   "about": "Clean install from the lock file"
+  },
+  {
+   "name": "init",
+   "about": "Create a package.json file"
+  },
+  {
+   "name": "run",
+   "about": "Run a script from package.json"
+  },
+  {
+   "name": "run-script",
+   "about": "Run a script from package.json"
+  },
+  {
+   "name": "start",
+   "about": "Run the start script"
+  },
+  {
+   "name": "test",
+   "about": "Run the test script"
+  },
+  {
+   "name": "build",
+   "about": "Run the build script"
+  },
+  {
+   "name": "publish",
+   "about": "Publish a package"
+  },
+  {
+   "name": "audit",
+   "about": "Run a security audit",
+   "flags": [
+    {
+     "name": "fix",
+     "about": "Install compatible updates to vulnerable dependencies"
+    }
+   ]
+  },
+  {
+   "name": "outdated",
+   "about": "Check for outdated packages"
+  },
+  {
+   "name": "ls",
+   "about": "List installed packages",
+   "flags": [
+    {
+     "name": "--depth",
+     "about": "How deep to list"
+    }
+   ]
+  },
+  {
+   "name": "exec",
+   "about": "Run a command from a package"
+  },
+  {
+   "name": "view",
+   "about": "View registry information about a package"
+  },
+  {
+   "name": "search",
+   "about": "Search for packages"
+  },
+  {
+   "name": "cache",
+   "about": "Manipulate the packages cache"
+  },
+  {
+   "name": "config",
+   "about": "Manage the npm configuration files"
+  },
+  {
+   "name": "version",
+   "about": "Bump a package version"
+  },
+  {
+   "name": "link",
+   "about": "Symlink a package folder"
+  }
+ ],
+ "flags": [
+  {
+   "name": "--version",
+   "about": "Print the npm version"
+  },
+  {
+   "name": "--help",
+   "about": "Show the help"
+  },
+  {
+   "name": "--global",
+   "about": "Operate on the global packages"
+  },
+  {
+   "name": "--prefix",
+   "about": "Use this folder as the project's"
+  }
+ ]
+}

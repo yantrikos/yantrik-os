@@ -1,0 +1,11 @@
+[package]
+name = "yantrik-ocr-client"
+version = "0.1.0"
+edition = "2021"
+description = "The one client for the text reader (yantrik-ocr --serve): finds it, starts it, sends a picture, returns the lines, stops it"
+
+# No network crate, no UI: it talks to a child process over pipes, and nothing else.
+[dependencies]
+serde_json = { workspace = true }
+tracing = { workspace = true }
+libc = { workspace = true }

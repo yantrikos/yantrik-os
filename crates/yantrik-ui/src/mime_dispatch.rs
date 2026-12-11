@@ -449,7 +449,7 @@ pub fn open_with(
         }
         FileAction::ImageViewer => Some((
             "yantrik-image-viewer.desktop".to_string(),
-            name_for("yantrik-image-viewer.desktop", "Images", installed),
+            name_for("yantrik-image-viewer.desktop", "Photos", installed),
         )),
         FileAction::TextEditor => Some((
             "yantrik-text-editor.desktop".to_string(),

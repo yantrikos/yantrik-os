@@ -404,3 +404,12 @@ mod tests {
         assert_eq!(reason(""), "");
     }
 }
+
+/// Said for a call that would change a note in the Trash. Not "restore it first": a model told
+/// that restores and edits in one turn, taking a note out of the Trash the person put it in
+/// without asking them.
+pub const IN_TRASH: &str = "The open note is in the Trash and cannot be edited. Ask the person before restoring it.";
+/// Said when no note is open for a call that needs one.
+pub const NO_NOTE: &str = "No note is open. Open one with `open_note`, or make one with `new_note`.";
+/// Said when a tick finds no task on its line any more (the note changed since the page was drawn).
+pub const NOT_A_TASK: &str = "That line is not a task any more, so nothing was ticked.";

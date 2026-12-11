@@ -39,7 +39,7 @@ const BEFORE: &[Golden] = &[
     Golden {
         name: "open_note",
         risk: "standard",
-        description: r#"Open an existing note by its exact title or its filename and show it in the editor. The note that was open is saved first. Only live notes are matched, never the Trash; with several of one title the first listed wins. A trashed note opens read-only, and only by `trash:<filename>`."#,
+        description: r#"Open an existing note by its exact title or its filename and show it. The note that was open is saved first. Only live notes are matched, never the Trash; with several of one title the first listed wins. A trashed note opens read-only, and only by `trash:<filename>`."#,
         params: &[
             ("title", true, r#"The note's exact title, or the filename `describe` lists it under (`note-….md`). For a note in the Trash give `trash:<filename>`; a title never matches the Trash."#),
         ],
@@ -243,9 +243,24 @@ const ADDED_IN_8D3B: &[Golden] = &[Golden {
 /// `describe` keys 8d-3b added: which window the actions act on, and what each window shows.
 const KEYS_ADDED_IN_8D3B: &[&str] = &["focused_window", "windows"];
 
+/// Ticking a task on the page (#1650), after 8d-3b's.
+const ADDED_IN_1650: &[Golden] = &[Golden {
+    name: "tick",
+    risk: "sensitive",
+    description: r#"Tick, or untick, the task on one line of the note that is open — a Markdown task, `- [ ]` or `- [x]` — and save it. Only that box changes; `undo` takes it back. A line that is not a task is refused and nothing changes."#,
+    params: &[(
+        "line",
+        true,
+        r#"The line of the note's text the task is on, counting the first line as 1, as the `content` in `describe` shows it."#,
+    )],
+}];
+
+/// `describe` key #1650 added: how many tasks the open note has, ticked and open.
+const KEYS_ADDED_IN_1650: &[&str] = &["tasks"];
+
 /// Every action, the old table first.
 fn golden() -> impl Iterator<Item = &'static Golden> {
-    BEFORE.iter().chain(ADDED_IN_8D).chain(ADDED_IN_8D3).chain(ADDED_IN_8D3B)
+    BEFORE.iter().chain(ADDED_IN_8D).chain(ADDED_IN_8D3).chain(ADDED_IN_8D3B).chain(ADDED_IN_1650)
 }
 
 #[test]
@@ -301,6 +316,7 @@ fn describe_has_the_same_keys_and_values() {
     want.extend(KEYS_ADDED_IN_8D);
     want.extend(KEYS_ADDED_IN_8D3);
     want.extend(KEYS_ADDED_IN_8D3B);
+    want.extend(KEYS_ADDED_IN_1650);
     want.sort_unstable();
     let mut keys = keys;
     keys.sort_unstable();
@@ -313,7 +329,7 @@ fn describe_has_the_same_keys_and_values() {
             "notes_directory": vault(&app).display().to_string(), "library_ready": true, "busy": false,
             "notice": "", "status": "All changes saved", "folder": "all", "preview": false, "focus": false,
             "note_count": 0, "trash_count": 0, "search_query": "", "matches": 0, "notes": [],
-            "outside": null, "save_failure": null, "draft": null, "recovery": [],
+            "tasks": null, "outside": null, "save_failure": null, "draft": null, "recovery": [],
             "focused_window": 0,
             "windows": [{ "window": 0, "focused": true, "open_note": null, "title": null, "unsaved": false }],
         })
