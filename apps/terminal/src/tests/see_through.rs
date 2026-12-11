@@ -7,19 +7,11 @@ use yantrik_testing::TestApp;
 
 use super::*;
 use crate::saved::Saved;
-use crate::see_through::{ground_alpha, percent_of, readout, step_of, ALPHA_FLOOR, FULL, GROUND, MIN};
+use crate::see_through::{FULL, MIN};
+use yantrik_app::see_through::{ground_alpha, percent_of, readout, step_of};
 
 fn percent(f: &Fixture) -> i64 {
     f.app.model(|m| m.see_through)
-}
-
-/// WCAG relative luminance of an sRGB colour.
-fn luminance(c: [f32; 3]) -> f32 {
-    let l = |v: f32| {
-        let v = v / 255.0;
-        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * l(c[0]) + 0.7152 * l(c[1]) + 0.0722 * l(c[2])
 }
 
 #[test]
@@ -41,53 +33,66 @@ fn set_opacity_sets_it_and_describe_reports_it() {
 }
 
 #[test]
-fn the_bounds_are_sixty_and_a_hundred_and_a_refusal_says_so() {
+fn the_bounds_are_thirty_and_a_hundred_and_a_refusal_says_so() {
     let f = open();
-    f.act("set_opacity", json!({ "percent": 60 })).unwrap();
-    assert_eq!(percent(&f), 60);
-    for bad in [json!(59), json!(101), json!(0), json!(-5)] {
+    f.act("set_opacity", json!({ "percent": 30 })).unwrap();
+    assert_eq!(percent(&f), 30);
+    for bad in [json!(29), json!(101), json!(0), json!(-5)] {
         let why = f.act("set_opacity", json!({ "percent": bad })).unwrap_err();
-        assert!(why.contains("from 60 to 100"), "{bad}: {why}");
-        assert_eq!(percent(&f), 60, "a refused value changes nothing ({bad})");
+        assert!(why.contains("from 30 to 100"), "{bad}: {why}");
+        assert_eq!(percent(&f), 30, "a refused value changes nothing ({bad})");
     }
-    assert!(f.app.model(|m| m.notice.contains("60 to 100")), "the window says it too");
+    assert!(f.app.model(|m| m.notice.contains("30 to 100")), "the window says it too");
 }
 
 #[test]
-fn the_slider_maps_to_the_range_and_never_leaves_it() {
-    assert_eq!((percent_of(0), percent_of(40)), (60, 100));
-    assert_eq!((percent_of(-9), percent_of(900)), (60, 100));
+fn the_slider_maps_to_the_range_and_a_move_of_it_is_the_same_command() {
+    assert_eq!((percent_of(0, MIN), percent_of(70, MIN)), (30, 100));
     for p in MIN..=FULL {
-        assert_eq!(percent_of(step_of(p)), p);
+        assert_eq!(percent_of(step_of(p, MIN), MIN), p);
     }
-    assert_eq!(readout(70), "70%");
-    assert_eq!(readout(5), "60%");
+    assert_eq!(readout(70, MIN), "70%");
+    // The framework's slider asks the Terminal for the command; it is `set_opacity`'s.
+    assert_eq!(<Terminal as App>::see_through_command(70), Some(Command::SetSeeThrough(Some(70))));
     let f = open();
-    f.app.run(Command::SetSeeThrough(Some(percent_of(10))));
+    f.app.run(Command::SetSeeThrough(Some(percent_of(40, MIN))));
     assert_eq!(percent(&f), 70);
+    assert_eq!(<Terminal as App>::see_through_in_model(&Model::new(Default::default(), Default::default(), false)), Some(100));
 }
 
 #[test]
-fn opaque_is_exactly_opaque_and_the_ground_never_goes_below_its_floor() {
-    assert_eq!(ground_alpha(FULL), 1.0, "100% draws what it always drew");
-    assert_eq!(ground_alpha(MIN), ALPHA_FLOOR);
-    assert_eq!(ground_alpha(-50), ALPHA_FLOOR);
-    let mut last = 0.0;
-    for p in MIN..=FULL {
-        let a = ground_alpha(p);
-        assert!(a >= last, "more percent is never less ground");
-        last = a;
-    }
+fn opaque_is_exactly_opaque_and_the_ground_follows_the_setting() {
+    assert_eq!(ground_alpha(FULL, MIN), 1.0, "100% draws what it always drew");
+    assert_eq!(ground_alpha(MIN, MIN), 0.30);
+    assert_eq!(ground_alpha(-50, MIN), 0.30);
 }
 
 #[test]
-fn text_stays_readable_over_a_white_wallpaper_at_the_floor() {
-    // The worst case: the most see-through setting, over pure white. The terminal's default text is
-    // (222, 230, 239) (`session.rs`).
-    let over_white = [0, 1, 2].map(|i| ALPHA_FLOOR * [GROUND.0, GROUND.1, GROUND.2][i] as f32 + (1.0 - ALPHA_FLOOR) * 255.0);
-    let text = luminance([222.0, 230.0, 239.0]);
-    let ratio = (text + 0.05) / (luminance(over_white) + 0.05);
-    assert!(ratio >= 4.5, "default text over white at the floor is {ratio:.2}:1");
+fn a_run_of_text_is_backed_and_a_blank_one_is_not() {
+    use yantrik_app::see_through::{backing_alpha_u8, TEXT_ALPHA};
+    assert_eq!(backing_alpha_u8(ground_alpha(FULL, MIN)), 0, "at 100% nothing is added: drawn as before");
+    let low = f32::from(backing_alpha_u8(ground_alpha(MIN, MIN))) / 255.0;
+    assert!(1.0 - 0.7 * (1.0 - low) >= TEXT_ALPHA - 1e-3, "at the lowest the ground and the backing reach the text strength");
+}
+
+#[test]
+fn text_stays_readable_over_a_white_wallpaper_at_the_lowest_setting() {
+    // The terminal's default text is (222, 230, 239) (`session.rs`), over its own ground colour
+    // under the backing, at the lowest setting, over pure white.
+    let lum = |c: [f32; 3]| {
+        let l = |v: f32| {
+            let v = v / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * l(c[0]) + 0.7152 * l(c[1]) + 0.0722 * l(c[2])
+    };
+    let ground = ground_alpha(MIN, MIN);
+    let backing = f32::from(yantrik_app::see_through::backing_alpha_u8(ground)) / 255.0;
+    let drawn = 1.0 - (1.0 - ground) * (1.0 - backing);
+    let g = crate::see_through::GROUND;
+    let over_white = [g.0, g.1, g.2].map(|c| drawn * c as f32 + (1.0 - drawn) * 255.0);
+    let ratio = (lum([222.0, 230.0, 239.0]) + 0.05) / (lum(over_white) + 0.05);
+    assert!(ratio >= 4.5, "default text over white at the lowest setting is {ratio:.2}:1");
 }
 
 #[test]
@@ -122,7 +127,7 @@ fn it_is_kept_beside_a_split_layout_too() {
 
 #[test]
 fn a_saved_file_is_held_to_the_range_and_an_old_one_is_opaque() {
-    assert_eq!(Saved { see_through: 5, ..Saved::default() }.sane().see_through, 60);
+    assert_eq!(Saved { see_through: 5, ..Saved::default() }.sane().see_through, 30);
     assert_eq!(Saved { see_through: 500, ..Saved::default() }.sane().see_through, 100);
     let old: Saved = serde_json::from_str(r#"{"tabs":[],"active":0}"#).unwrap();
     assert_eq!(old.see_through, 100, "a file from before the setting is opaque");
@@ -138,31 +143,38 @@ fn a_mind_may_set_it_and_is_held_to_the_same_bounds() {
 }
 
 #[test]
-fn a_setting_below_a_hundred_asks_for_a_window_that_shows_through_and_a_hundred_does_not() {
-    use crate::see_through::{backend_has_alpha, note, wants_alpha, NEXT_OPEN};
-    for p in MIN..FULL {
-        assert!(wants_alpha(p), "{p}% starts on a renderer with alpha");
-    }
-    assert!(!wants_alpha(FULL), "exactly 100 leaves the session's renderer alone");
-    assert!(!backend_has_alpha("winit-software"));
-    for b in ["", "winit", "winit-femtovg"] {
-        assert!(backend_has_alpha(b), "{b:?}");
-    }
-    // The slider never silently does nothing: below 100 on the software renderer it says when.
-    assert_eq!(note(70, false), NEXT_OPEN);
+fn the_notes_the_slider_gives_are_the_frameworks_and_name_the_terminal() {
+    use crate::see_through::note;
+    assert_eq!(note(70, false), "Takes effect the next time Terminal opens");
     assert_eq!(note(100, false), "");
     assert_eq!(note(70, true), "");
 }
 
 #[test]
-fn what_a_saved_file_asks_for_is_read_the_same_way_the_window_reads_it() {
-    use crate::Terminal;
-    let ask = |p: i64| <Terminal as App>::wants_alpha_window(&Saved { see_through: p, ..Saved::default() });
-    assert!(ask(70));
-    assert!(!ask(100));
-    assert!(!ask(900), "a file out of range is held to 100 first");
-    assert!(ask(1), "and to 60 at the other end");
-    assert!(!<Terminal as App>::wants_alpha_window(&Saved::default()));
+fn a_settings_file_written_by_the_terminal_before_this_still_means_what_it_meant() {
+    use yantrik_app::settings::Settings as _;
+    // The envelope and the fields exactly as the Terminal wrote them with #1578 (schema 1): the
+    // percent lives in `settings.see_through`.
+    let text = r#"{"kind":"yantrik-app-settings","app":"terminal","schema":1,"settings":{"tabs":[],"active":0,"see_through":70}}"#;
+    let envelope: serde_json::Value = serde_json::from_str(text).unwrap();
+    let saved: Saved = serde_json::from_value(envelope["settings"].clone()).unwrap();
+    assert_eq!(<Saved as yantrik_app::settings::Settings>::SCHEMA, 1, "the schema is not bumped");
+    assert_eq!(saved.see_through, 70);
+    assert_eq!(<Terminal as App>::see_through_in_settings(&saved), Some(70), "the framework reads it as the Terminal's own");
+    // 100 was never a choice, so it follows the default for all apps.
+    assert_eq!(<Terminal as App>::see_through_in_settings(&Saved::default()), None);
+    // And it is what a reopened Terminal shows, with the file in place.
+    environment();
+    let paths = Paths::temporary(Terminal::ID);
+    std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
+    std::fs::write(paths.config_file(), text).unwrap();
+    let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths };
+    assert_eq!(percent(&f), 70, "a kept setting survives");
+    // And it is written back in the same shape.
+    f.act("set_opacity", json!({ "percent": 55 })).unwrap();
+    f.app.run_writes();
+    assert_eq!(f.app.committed_settings().see_through, 55);
+    let _ = Saved::default().sane();
 }
 
 #[test]

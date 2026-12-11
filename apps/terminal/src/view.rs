@@ -43,7 +43,6 @@ pub fn wire(cx: &Cx<Terminal>) {
     ui.on_pane_scrolled(cx.cmd2(Command::ScrollPane));
     ui.on_divider_dropped(cx.cmd2(Command::Divider));
     ui.on_scroll(cx.cmd1(Command::Scroll));
-    ui.on_see_through_set(cx.cmd1(|step: i32| Command::SetSeeThrough(Some(crate::see_through::percent_of(step)))));
     ui.on_search(cx.cmd1(|q: SharedString| Command::Search(q.to_string())));
     ui.on_paste_text(cx.cmd1(|t: SharedString| Command::Paste(t.to_string())));
     let keyed = cx.clone();
@@ -82,7 +81,7 @@ pub fn render(ui: &TerminalApp, m: &Model, changed: &Changed) {
     if changed.has(PART_SCREEN) {
         screen(ui, m);
     }
-    if changed.has(PART_SCREEN) || changed.has(PART_PANES) {
+    if changed.has(PART_SCREEN) || changed.has(PART_PANES) || changed.has(PART_SEE_THROUGH) {
         view_panes::draw(ui, m);
     }
     if changed.has(PART_FIND) {
@@ -110,12 +109,6 @@ pub fn render(ui: &TerminalApp, m: &Model, changed: &Changed) {
     }
     if changed.has(PART_FONT) {
         ui.set_font_size(m.font_size);
-    }
-    if changed.has(PART_SEE_THROUGH) {
-        ui.set_window_see_through(crate::see_through::ground_alpha(m.see_through));
-        ui.set_see_through_step(crate::see_through::step_of(m.see_through));
-        ui.set_see_through_note(crate::see_through::note(m.see_through, m.alpha_now).into());
-        ui.set_see_through_readout(crate::see_through::readout(m.see_through).into());
     }
     // Only once asked: the first render draws every part, and that is no request.
     if changed.has(PART_FOCUS) && m.focus > 0 {

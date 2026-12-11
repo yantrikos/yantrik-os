@@ -1,0 +1,68 @@
+//! The see-through slider of every window (#1660): the setting drawn on each window, the slider's
+//! callback, and an app that holds the setting in its model kept in step with it.
+
+use super::Core;
+use crate::app::App;
+use crate::window::Window as _;
+
+impl<A: App> Core<A> {
+    /// The setting as the windows are shown it.
+    pub(crate) fn see_through_view(&self) -> crate::see_through::View {
+        self.see_through.borrow().view()
+    }
+
+    /// The slider of `ui`, wired to this core, and the setting drawn on it. Once per window.
+    pub(super) fn hear_see_through(&self, ui: &A::Ui) {
+        let core = self.me.clone();
+        ui.on_see_through_set(Box::new(move |step| {
+            if let Some(core) = core.upgrade() {
+                core.slider_moved(step);
+                crate::runner::drain_on_ui_thread();
+            }
+        }));
+        ui.apply_see_through(&self.see_through_view());
+    }
+
+    /// The person moved the slider to `step`. An app that holds the setting in its model takes it
+    /// as a command (it keeps it as it always did, and the windows follow in `sync_see_through`);
+    /// every other app's is kept here.
+    fn slider_moved(&self, step: i32) {
+        let percent = crate::see_through::percent_of(step, self.see_through.borrow().min);
+        match A::see_through_command(percent) {
+            Some(command) => self.run(command),
+            None => self.set_see_through(percent),
+        }
+    }
+
+    /// Set it for this app: kept, and drawn on every window. What a Mind's `set_opacity` of an app
+    /// without a model of its own reaches too.
+    pub fn set_see_through(&self, percent: i64) {
+        if self.see_through.borrow_mut().set(percent) {
+            self.show_see_through();
+        }
+    }
+
+    /// The setting this app is at now.
+    pub fn see_through_percent(&self) -> i64 {
+        self.see_through.borrow().percent()
+    }
+
+    /// An app that holds the setting in its model: when the model says something else than the
+    /// windows show, the windows (and the file) follow it.
+    pub(super) fn sync_see_through(&self) {
+        let Some(percent) = A::see_through_in_model(&self.model.borrow()) else { return };
+        // Only a difference is a choice: an app that starts at the default has chosen nothing.
+        if percent != self.see_through_percent() {
+            self.set_see_through(percent);
+        }
+    }
+
+    fn show_see_through(&self) {
+        let view = self.see_through_view();
+        for id in self.windows_open() {
+            if let Some(ui) = self.window(id) {
+                ui.apply_see_through(&view);
+            }
+        }
+    }
+}

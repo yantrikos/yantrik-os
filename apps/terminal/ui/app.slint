@@ -28,11 +28,6 @@ export component TerminalApp inherits AppWindow {
     in property <string> notice <=> workbench.notice;
     in property <int> scrollback <=> workbench.scrollback;
     in-out property <int> font-size <=> workbench.font-size;
-    in property <float> window-see-through <=> root.see-through;
-    in property <int> see-through-step <=> workbench.see-through-step;
-    in property <string> see-through-readout <=> workbench.see-through-readout;
-    in property <string> see-through-note <=> workbench.see-through-note;
-    callback see-through-set <=> workbench.see-through-set;
     in-out property <bool> show-search <=> workbench.show-search;
     in-out property <string> query <=> workbench.query;
     in property <int> match-count <=> workbench.match-count;

@@ -90,7 +90,9 @@ export component AppWindow inherits Window {
     // the app, so the wallpaper and the windows behind show through it. Only the ground: the
     // bar, an app's own chrome and every glyph keep their colours (#1578). labwc does not blur
     // what lies behind, so this is clear see-through, not frosted glass.
-    in property <float> see-through: 1.0;
+    // The framework's setting for this window (`WindowChrome.see-through`); an app that draws its own
+    // ground reads this and does not set it.
+    out property <float> see-through: WindowChrome.see-through;
     // The colour of that ground; an app whose ground is not the theme's names its own.
     in property <color> ground: Theme.bg-deep;
 
