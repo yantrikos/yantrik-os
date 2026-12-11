@@ -30,6 +30,7 @@ import asyncio
 import getpass
 import logging
 import os
+import socket
 import sys
 import time
 from datetime import datetime, timezone
@@ -185,6 +186,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
         stale, self._tasks = self._tasks, []
         for task in stale:
             task.cancel()
+        self._end_held_poll()
         if stale:
             await asyncio.gather(*stale, return_exceptions=True)
         if self._tokens is not None:
@@ -218,10 +220,24 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
             self._tokens.stop()
         self._mark_disconnected()
 
-    async def _call(self, method: str, params: Dict[str, Any], timeout: float = 10.0) -> Any:
+    async def _call(self, method: str, params: Dict[str, Any], timeout: float = 10.0, track: Any = None) -> Any:
         if not self._address:
             raise desktop.HarnessError("not attached to a desktop")
-        return await asyncio.to_thread(desktop.call, self._address, method, params, timeout)
+        if track is None:
+            return await asyncio.to_thread(desktop.call, self._address, method, params, timeout)
+        return await asyncio.to_thread(desktop.call, self._address, method, params, timeout, track)
+
+    def _track_poll(self, conn: Any) -> None:
+        self._poll_conn = conn
+
+    def _end_held_poll(self) -> None:
+        """Shut the connection a held poll waits on, so leaving does not wait out the hold (#1615)."""
+        conn = getattr(self, "_poll_conn", None)
+        if conn is not None:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     async def _attach(self) -> bool:
         address = desktop.socket_path()
@@ -267,7 +283,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                 try:
                     asked = time.monotonic()
                     got = await self._call(desktop.POLL, {"session": self._session, "wait": True},
-                                           timeout=POLL_TIMEOUT)
+                                           timeout=POLL_TIMEOUT, track=self._track_poll)
                     waited = time.monotonic() - asked
                 except desktop.HarnessError as exc:
                     # The shell restarted or dropped this session. Whatever it owed is already

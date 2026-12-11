@@ -10,7 +10,7 @@
 //! transport (the handler runs in `spawn_blocking`), not a runtime worker. The number of held polls
 //! is capped; past the cap a poll answers at once.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,14 +56,14 @@ impl Wake {
     }
 
     /// Wait until woken, replaced, closed or `until`. `true` when this poll is still the holder.
-    fn wait(&self, ticket: u64, seen: u64, until: Instant, closing: &AtomicBool) -> bool {
+    fn wait(&self, ticket: u64, seen: u64, until: Instant, off: &dyn Fn() -> bool) -> bool {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if s.holder != ticket {
                 return false;
             }
             let now = Instant::now();
-            if s.seq != seen || closing.load(Ordering::SeqCst) || now >= until {
+            if s.seq != seen || off() || now >= until {
                 return true;
             }
             s = self.cv.wait_timeout(s, until - now).unwrap_or_else(|e| e.into_inner()).0;
@@ -115,16 +115,16 @@ impl Host {
         self.held.load(Ordering::SeqCst)
     }
 
-    /// End every held poll at once (each answers as it stands). For the shell stopping, and for
-    /// Private mode, which refuses the next poll at the door.
+    /// End every held poll at once (each answers as it stands), and hold no more. For the shell
+    /// stopping: it stays so. A pause does the same until it ends ([`Host::pause`]).
     pub fn release_held_polls(&self) {
-        self.closing.store(true, Ordering::SeqCst);
+        self.stopped.store(true, Ordering::SeqCst);
         self.wake_all();
     }
 
-    /// Let held polls hold again after [`Host::release_held_polls`] was for a pause that ended.
-    pub fn allow_held_polls(&self) {
-        self.closing.store(false, Ordering::SeqCst);
+    /// Whether polls are being held back: the host is paused or the shell is stopping.
+    fn holding_off(&self) -> bool {
+        self.closing.load(Ordering::SeqCst) || self.stopped.load(Ordering::SeqCst)
     }
 
     pub(super) fn wake_all(&self) {
@@ -147,11 +147,15 @@ impl Host {
         // Taken before the look, so that whatever arrives after it is seen.
         let (ticket, seen) = wake.begin();
         let reply = self.poll_now(params, peer)?;
-        if !says_nothing(&reply) || self.closing.load(Ordering::SeqCst) || self.turn_waiting(params, peer) {
+        if !says_nothing(&reply) || self.holding_off() || self.turn_waiting(params, peer) {
             return Ok(reply);
         }
         let Some(_slot) = Slot::take(&self.held, self.max_held) else { return Ok(reply) };
-        if !wake.wait(ticket, seen, Instant::now() + self.hold, &self.closing) {
+        #[cfg(test)]
+        if let Some(hook) = &self.before_wait {
+            hook();
+        }
+        if !wake.wait(ticket, seen, Instant::now() + self.hold, &|| self.holding_off()) {
             // Another poll for this session took over: this one ends empty.
             return Ok(reply);
         }
@@ -188,6 +192,12 @@ mod tests {
 
     fn waiting(session: &str) -> serde_json::Value {
         json!({ "session": session, "wait": true })
+    }
+
+    fn hooked(host: Host, hook: impl Fn() + Send + Sync + 'static) -> Host {
+        let mut host = host;
+        host.before_wait = Some(Arc::new(hook));
+        host
     }
 
     fn held_for(host: &Host, n: usize) {
@@ -316,6 +326,76 @@ mod tests {
         let started = Instant::now();
         let reply = host.handle(protocol::POLL, &waiting(&session)).unwrap();
         assert_eq!(reply["text"], "x");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn pause_ends_a_held_poll_and_polls_during_it_answer_at_once_and_hold_again_after() {
+        let host = host(Duration::from_secs(30));
+        let session = attach(&host, "pi");
+        let (h, s) = (host.clone(), session.clone());
+        let started = Instant::now();
+        let poll = thread::spawn(move || h.handle(protocol::POLL, &waiting(&s)).unwrap());
+        held_for(&host, 1);
+        host.pause(Some("Private mode is on".into()));
+        assert!(says_nothing(&poll.join().unwrap()));
+        assert!(started.elapsed() < Duration::from_secs(5), "the pause did not end the hold");
+        // During the pause a poll is answered at once.
+        let during = Instant::now();
+        assert!(says_nothing(&host.handle(protocol::POLL, &waiting(&session)).unwrap()));
+        assert!(during.elapsed() < Duration::from_secs(5), "held during a pause");
+        // After it, polls hold again.
+        host.pause(None);
+        let (h, s) = (host.clone(), session.clone());
+        let again = thread::spawn(move || h.handle(protocol::POLL, &waiting(&s)).unwrap());
+        held_for(&host, 1);
+        assert!(!again.is_finished());
+        host.release_held_polls();
+        again.join().unwrap();
+    }
+
+    #[test]
+    fn the_stop_path_ends_a_held_poll_and_none_is_held_after_it() {
+        let host = host(Duration::from_secs(30));
+        let session = attach(&host, "pi");
+        let (h, s) = (host.clone(), session.clone());
+        let started = Instant::now();
+        let poll = thread::spawn(move || h.handle(protocol::POLL, &waiting(&s)).unwrap());
+        held_for(&host, 1);
+        host.release_held_polls();
+        poll.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // A pause that ends after the shell began stopping does not let polls hold again.
+        host.pause(None);
+        let after = Instant::now();
+        assert!(says_nothing(&host.handle(protocol::POLL, &waiting(&session)).unwrap()));
+        assert!(after.elapsed() < Duration::from_secs(5), "held after stop");
+    }
+
+    /// A turn queued after the poll looked and before it waits must end the wait at once.
+    #[test]
+    fn a_turn_queued_between_the_look_and_the_wait_is_not_missed() {
+        let slot: Arc<Mutex<Option<Host>>> = Arc::new(Mutex::new(None));
+        let seam = slot.clone();
+        let host = hooked(host(Duration::from_secs(30)), move || {
+            let host = seam.lock().unwrap().clone().expect("host set");
+            host.send_to(&AgentId::new("pi", AgentId::MAIN), Turn::new("late")).unwrap();
+        });
+        *slot.lock().unwrap() = Some(host.clone());
+        let session = attach(&host, "pi");
+        let started = Instant::now();
+        let reply = host.handle(protocol::POLL, &waiting(&session)).unwrap();
+        assert_eq!(reply["text"], "late", "{reply}");
+        assert!(started.elapsed() < Duration::from_secs(5), "the wait slept through the turn");
+    }
+
+    #[test]
+    fn a_wake_after_begin_ends_wait_at_once() {
+        let wake = Wake::default();
+        let (ticket, seen) = wake.begin();
+        wake.notify();
+        let started = Instant::now();
+        assert!(wake.wait(ticket, seen, Instant::now() + Duration::from_secs(30), &|| false));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

@@ -165,7 +165,7 @@ class FakeDesktop:
     def __init__(self):
         self.calls: List[tuple] = []
 
-    def __call__(self, address, method, params, timeout=10.0):
+    def __call__(self, address, method, params, timeout=10.0, track=None):
         self.calls.append((method, params))
         if method == desktop_mod.ATTACH:
             return {"session": "s1"}

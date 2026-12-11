@@ -183,13 +183,19 @@ def _ours(directory: Path, sock: Path) -> bool:
             and s.st_uid == me)
 
 
-def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.0) -> Any:
-    """One round trip: connect, write a line, read a line, close."""
+def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.0,
+         track: Optional[Callable[[Optional[socket.socket]], None]] = None) -> Any:
+    """One round trip: connect, write a line, read a line, close.
+
+    `track`, when given, is handed the connection once it is open and `None` when the call is over,
+    so a caller that waits on a held poll can shut the connection to end the wait (#1615)."""
     request = json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1})
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(timeout)
             conn.connect(address)
+            if track is not None:
+                track(conn)
             conn.sendall(request.encode("utf-8") + b"\n")
             buf = b""
             while not buf.endswith(b"\n"):
@@ -199,6 +205,9 @@ def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.
                 buf += piece
     except OSError as exc:
         raise HarnessError("%s: %s" % (method, exc), gone=True) from exc
+    finally:
+        if track is not None:
+            track(None)
     if not buf.strip():
         raise HarnessError("%s: the desktop closed the connection without answering" % method, gone=True)
     try:
@@ -785,6 +794,9 @@ class Harness:
         self.busy_reply = busy_reply
         # The clock the poll loop times an answer with: a seam, so a test can say how long a poll was held.
         self._clock: Callable[[], float] = time.monotonic
+        # The connection a held poll is waiting on, so `stop()` can end the wait at once.
+        self._poll_conn: Optional[socket.socket] = None
+        self._poll_conn_lock = threading.Lock()
 
         self.session: Optional[str] = None
         self._resolved: Optional[str] = address
@@ -824,6 +836,10 @@ class Harness:
                                        timeout=POLL_TIMEOUT) or {}
                     waited = self._clock() - asked
                 except HarnessError as exc:
+                    if self._stopping.is_set():
+                        # `stop()` shut the held poll's connection. The session is still good, so
+                        # `_shutdown` detaches from it.
+                        break
                     # The shell restarted, or this session aged out. Attaching again is the whole
                     # recovery — and the new session id MUST replace the old one, or the loop
                     # recovers forever and never succeeds.
@@ -892,6 +908,25 @@ class Harness:
 
     def stop(self) -> None:
         self._stopping.set()
+        # A poll the desktop is holding would keep the loop (and `_shutdown`'s detach) waiting up
+        # to 25 s: shutting its connection ends the wait now.
+        with self._poll_conn_lock:
+            conn = self._poll_conn
+        if conn is not None:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _track_poll(self, conn: Optional[socket.socket]) -> None:
+        with self._poll_conn_lock:
+            self._poll_conn = conn
+        # `stop()` may have run between the check and the connect.
+        if conn is not None and self._stopping.is_set():
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def _shutdown(self) -> None:
         for turn in list(self._open.values()):
@@ -1001,7 +1036,7 @@ class Harness:
             raise HarnessError("%s: the desktop's harness socket is gone" % method)
         if timeout is None:
             return call(address, method, params)
-        return call(address, method, params, timeout=timeout)
+        return call(address, method, params, timeout=timeout, track=self._track_poll)
 
     # ── turns ───────────────────────────────────────────────────────────
 

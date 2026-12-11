@@ -4,7 +4,12 @@ The loop is driven with a scripted `_call` and a clock the test moves, so no tes
 opens a socket: what is asserted is what the client sends and how long it waits between polls.
 """
 
+import json
+import os
+import socket
+import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -43,7 +48,7 @@ class Script:
         self.now = 0.0
         harness._clock = lambda: self.now
 
-    def call(self, address, method, params, timeout=None):
+    def call(self, address, method, params, timeout=None, track=None):
         if method == yantrik_harness.ATTACH:
             return {"session": "s2"}
         if method != yantrik_harness.POLL:
@@ -97,6 +102,62 @@ class LongPollClientTests(unittest.TestCase):
         harness, script = run([(0.0, HarnessError("gone", gone=True)), (25.0, {})], retry_seconds=5.0)
         self.assertEqual(harness._stopping.waits, [1.0])
         self.assertEqual(script.polls[1][0]["session"], "s2")
+
+
+class HeldDesktop:
+    """A desktop that holds every poll and never answers it, and answers the rest at once."""
+
+    def __init__(self):
+        self.dir = tempfile.mkdtemp(prefix="yantrik-held-")
+        self.path = os.path.join(self.dir, "harness.sock")
+        self.methods = []
+        self.release = threading.Event()
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(self.path)
+        self.server.listen(8)
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn):
+        with conn:
+            request = json.loads(conn.makefile("rb").readline())
+            self.methods.append(request["method"])
+            if request["method"] == "harness.poll":
+                self.release.wait(30)
+                return
+            result = {"session": "held"} if request["method"] == "harness.attach" else {}
+            conn.sendall(json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode() + b"\n")
+
+    def close(self):
+        self.release.set()
+        self.server.close()
+
+
+class StopTests(unittest.TestCase):
+    def test_stop_ends_a_held_poll_and_still_detaches(self):
+        desktop = HeldDesktop()
+        self.addCleanup(desktop.close)
+        harness = Harness("test", "Test", Quiet(), address=desktop.path, log=lambda m: None,
+                          heartbeat_seconds=60.0)
+        runner = threading.Thread(target=harness.run, daemon=True)
+        runner.start()
+        deadline = time.monotonic() + 5
+        while desktop.methods.count("harness.poll") < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIn("harness.poll", desktop.methods, "never polled")
+        started = time.monotonic()
+        harness.stop()
+        runner.join(5)
+        self.assertFalse(runner.is_alive(), "stop did not end the loop while a poll was held")
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertIn("harness.detach", desktop.methods, "shutdown did not detach")
 
 
 if __name__ == "__main__":

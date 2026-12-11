@@ -713,6 +713,10 @@ pub struct Host {
     max_held: usize,
     held: Arc<std::sync::atomic::AtomicUsize>,
     closing: Arc<std::sync::atomic::AtomicBool>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+    /// Test seam: run after a poll has decided to wait and before it waits (#1615).
+    #[cfg(test)]
+    before_wait: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// How the host decides who carries a memory credential, and how it digests one. The decision
@@ -757,6 +761,9 @@ impl Host {
             max_held: hold::MAX_HELD,
             held: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            before_wait: None,
         }
     }
 
@@ -774,6 +781,9 @@ impl Host {
     /// person or an agent tried to send while paused is never delivered.
     pub fn pause(&self, why: Option<String>) {
         if let Ok(mut paused) = self.paused.write() {
+            // A paused host holds no poll: the ones held answer now, and new ones answer at once
+            // until the pause ends (#1615).
+            self.closing.store(why.is_some(), std::sync::atomic::Ordering::SeqCst);
             *paused = why;
         }
         self.wake_all();

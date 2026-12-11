@@ -68,13 +68,18 @@ def socket_path() -> Optional[str]:
     return None
 
 
-def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.0) -> Any:
-    """One round trip: connect, write a line, read a line, close."""
+def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.0, track: Any = None) -> Any:
+    """One round trip: connect, write a line, read a line, close.
+
+    `track`, when given, is handed the open connection and then `None` when the call is over, so a
+    caller waiting on a held poll can shut the connection to end the wait (#1615)."""
     request = json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1})
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             conn.settimeout(timeout)
             conn.connect(address)
+            if track is not None:
+                track(conn)
             conn.sendall(request.encode("utf-8") + b"\n")
             buf = b""
             while not buf.endswith(b"\n"):
@@ -84,6 +89,9 @@ def call(address: str, method: str, params: Dict[str, Any], timeout: float = 10.
                 buf += piece
     except OSError as exc:
         raise HarnessError(f"{method}: {exc}") from exc
+    finally:
+        if track is not None:
+            track(None)
     if not buf.strip():
         raise HarnessError(f"{method}: the desktop closed the connection without answering")
     try:
