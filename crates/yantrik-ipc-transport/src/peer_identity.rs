@@ -99,7 +99,7 @@ impl ProcessFacts {
         }
         if !self.exe.is_empty() {
             // A file name is the caller's to choose, newlines and bidi controls included.
-            return crate::plain_text::one_line(basename(&self.exe));
+            return crate::identity::clean_name(basename(&self.exe));
         }
         format!("pid {}", self.pid)
     }
@@ -499,7 +499,7 @@ pub fn parse_cmdline(raw: &[u8]) -> String {
     // An argv is the caller's to write: a newline or a bidi override in it would otherwise reach
     // every card and notification line that prints it, under "verified" (security review of
     // #614). Cleaned before it is cut, so the cut counts what is drawn.
-    clip(&crate::plain_text::one_line(&joined.join(" ")), CMDLINE_CHARS)
+    clip(&crate::identity::clean_name(&joined.join(" ")), CMDLINE_CHARS)
 }
 
 /// The last path component, or the whole string when there is no separator.

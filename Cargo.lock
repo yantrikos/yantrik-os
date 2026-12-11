@@ -11271,6 +11271,7 @@ dependencies = [
  "serde_json",
  "uuid7",
  "yantrik-ipc-contracts",
+ "yantrik-ipc-transport",
 ]
 
 [[package]]

@@ -10,6 +10,17 @@
 //! Reading is the same rule from the other side: [`Identity::parse`] gives back an agent only
 //! for the exact agent spelling (`agent <mind>:<conversation>`). Anything else — including a
 //! stored string that merely looks close — is a program.
+//!
+//! # Stored data
+//!
+//! A creator stored before #1636 that exactly matches the agent spelling cannot be told from a
+//! real agent after the fact. The form is closed going forward: a program's name can no longer
+//! produce it.
+//!
+//! # Limits
+//!
+//! Programs are told apart by name, so two programs with one name are one identity. Callers that
+//! print a stored identity should show its kind ([`Identity::from_stored`]), not its text alone.
 
 /// An agent's identity, or a program's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,10 +53,13 @@ impl Identity {
         matches!(self, Identity::Agent(_))
     }
 
-    /// The string a store keeps and a person reads. Empty only for an empty program name.
+    /// The string a store keeps and a person reads. An agent id that [`parse`](Identity::parse)
+    /// would not accept (no `:`, or whitespace or control characters in it) is never rendered
+    /// as an agent: it comes out in the program form, so render and parse cannot drift apart.
     pub fn render(&self) -> String {
         match self {
-            Identity::Agent(id) => format!("{AGENT_WORD} {id}"),
+            Identity::Agent(id) if is_plain_agent_id(id) => format!("{AGENT_WORD} {id}"),
+            Identity::Agent(id) => safe_program_name(&format!("{AGENT_WORD} {id}")),
             Identity::Program(name) => safe_program_name(name),
         }
     }
@@ -57,6 +71,15 @@ impl Identity {
             _ => Identity::Program(text.to_string()),
         }
     }
+
+    /// A stored creator, for showing to a person: what kind it is, and its name cleaned of
+    /// anything a person cannot see. A program whose name imitates the agent form is a program.
+    pub fn from_stored(text: &str) -> Identity {
+        match Identity::parse(text) {
+            Identity::Program(name) => Identity::Program(clean_name(&name)),
+            agent => agent,
+        }
+    }
 }
 
 /// Whether a stored identity string reads as an agent.
@@ -64,18 +87,32 @@ pub fn is_agent_identity(text: &str) -> bool {
     Identity::parse(text).is_agent()
 }
 
-/// A program's name, kept out of the agent form: control characters become spaces, and a name
-/// whose first word is `agent` (any case, any leading blank) is prefixed with `program `.
+/// Characters a person cannot see, or that change how neighbouring text reads: format (Cf) and
+/// default-ignorable characters. (The bidirectional controls are not here: `one_line` turns them into spaces, as it always has.)
+fn is_invisible(c: char) -> bool {
+    !crate::plain_text::is_bidi_control(c)
+        && matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// The one cleaner for a name a process wrote about itself, for the executable-name path and
+/// the command-line path alike: invisible characters dropped, control characters and runs of
+/// blanks made one space, ends trimmed.
+pub fn clean_name(name: &str) -> String {
+    let visible: String = name.chars().filter(|c| !is_invisible(*c)).collect();
+    crate::plain_text::one_line(&visible)
+}
+
+/// A program's name, kept out of the agent form: cleaned by [`clean_name`], and a name whose
+/// first word is `agent` (any case) is prefixed with `program `.
 pub fn safe_program_name(name: &str) -> String {
-    let clean: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let lead = clean.trim_start();
-    let first = lead.split_whitespace().next().unwrap_or("");
-    let looks_like_agent = first.eq_ignore_ascii_case(AGENT_WORD)
-        || (lead.len() >= AGENT_WORD.len()
-            && lead[..AGENT_WORD.len()].eq_ignore_ascii_case(AGENT_WORD)
-            && lead[AGENT_WORD.len()..].starts_with(|c: char| c.is_whitespace()));
-    if looks_like_agent {
-        format!("program {}", clean.trim())
+    let clean = clean_name(name);
+    let first = clean.split_whitespace().next().unwrap_or("");
+    if first.eq_ignore_ascii_case(AGENT_WORD) {
+        format!("program {clean}")
     } else {
         clean
     }
@@ -116,4 +153,69 @@ mod tests {
         }
         assert!(is_agent_identity("agent pi:c-7f3a91"));
     }
+
+    #[test]
+    fn non_ascii_names_never_panic_and_ordinary_ones_are_unchanged() {
+        for n in ["Привет.sh", "脚本脚本.py", "😀😀😀.sh", "ааааа", "", "   ", "\u{200b}", "агент mind:7", "देवनागरी.py"] {
+            let _ = safe_program_name(n);
+        }
+        for n in ["Привет.sh", "脚本脚本.py", "देवनागरी.py"] {
+            assert_eq!(safe_program_name(n), n);
+        }
+        assert_eq!(safe_program_name(""), "");
+        assert_eq!(safe_program_name("  \t "), "");
+    }
+
+    #[test]
+    fn invisible_characters_do_not_hide_the_agent_form() {
+        for n in ["\u{200b}agent mind:7", "agent\u{200b} mind:7", "\u{202e}agent mind:7", "ag\u{2060}ent mind:7", "\u{feff}Agent mind:7"] {
+            let shown = Identity::program(n).render();
+            assert!(shown.starts_with("program "), "{n:?} -> {shown:?}");
+            assert!(!is_agent_identity(&shown));
+        }
+        assert_eq!(safe_program_name("evil\u{202e}gnp.exe"), "evil gnp.exe");
+    }
+
+    /// A few hundred arbitrary strings from a fixed seed: never a panic, never an agent.
+    #[test]
+    fn arbitrary_names_never_panic_and_never_read_as_an_agent() {
+        let pool: Vec<&str> = vec![
+            "agent", "Agent", "AGENT", " ", "\t", "\n", "\u{a0}", "\u{200b}", "\u{202e}", ":", "mind:7", "я", "脚", "😀", "é", "x", "/", "\0", "-", ".py",
+        ];
+        let mut state: u64 = 0x5DEECE66D;
+        for _ in 0..600 {
+            let mut name = String::new();
+            for _ in 0..(1 + state % 7) {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                name.push_str(pool[((state >> 33) as usize) % pool.len()]);
+            }
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let shown = safe_program_name(&name);
+            assert!(!is_agent_identity(&shown), "{name:?} -> {shown:?}");
+            assert!(!is_agent_identity(&Identity::program(name.clone()).render()), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn render_and_parse_agree_for_every_reach_id_form() {
+        for id in ["mind:7", "pi:c-7f3a91", "deepseek:c-1a2b3c", "pi:main", "hermes:c1"] {
+            assert_eq!(Identity::parse(&Identity::agent(id).render()), Identity::agent(id));
+        }
+        // An id `parse` would not accept is never rendered as an agent: it comes out as a program.
+        for id in ["nocolon", "has space:1", "a:b\nc", ""] {
+            let shown = Identity::agent(id).render();
+            assert!(!is_agent_identity(&shown), "{id:?} -> {shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_creator_is_shown_as_its_kind() {
+        assert_eq!(Identity::from_stored("agent pi:main"), Identity::agent("pi:main"));
+        assert_eq!(Identity::from_stored("forge.py"), Identity::program("forge.py"));
+        for imitation in ["agent mind:7 ", "Agent mind:7", "\u{200b}agent mind:7", "agent\u{a0}mind:7", "agent mind"] {
+            assert!(!Identity::from_stored(imitation).is_agent(), "{imitation:?}");
+        }
+        assert_eq!(Identity::from_stored("evil\u{202e}gnp.exe"), Identity::program("evil gnp.exe"));
+    }
 }
+

@@ -26,6 +26,9 @@ pub fn agent_identity(agent: &str) -> String {
 
 /// May this caller take this event off the calendar without a person being asked?
 ///
+/// Programs are told apart by name, so two programs with one name are one owner: this rule is a
+/// courtesy and an attribution guard, not a boundary.
+///
 /// One rule: the event is on record as created by exactly the identity this caller was
 /// verified to be. Everything else — somebody else's event, an event created before the
 /// record existed, a caller nothing could identify, an event with no creator on file — is
