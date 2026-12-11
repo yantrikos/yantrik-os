@@ -101,6 +101,12 @@ impl CardManager {
         }
     }
 
+    /// Whether a tick has anything to do: a card not yet shown, or one with a deadline.
+    /// Cards that wait for the person (Interrupt) need no tick; none at all needs none.
+    pub fn needs_tick(&self) -> bool {
+        self.cards.iter().any(|c| !c.shown || c.auto_dismiss_at.is_some())
+    }
+
     /// Tick: auto-dismiss expired cards. Returns true if anything changed.
     pub fn tick(&mut self) -> bool {
         let now = std::time::Instant::now();
@@ -138,6 +144,21 @@ pub fn push_whisper_cards(
         mgr.add(s);
     }
     sync_whisper_ui(&mgr, ui_weak);
+    if mgr.needs_tick() {
+        if let Some(t) = CARD_TICKER.with(|t| t.borrow().clone()) {
+            t.wake();
+        }
+    }
+}
+
+thread_local! {
+    /// The 100 ms card tick (#1615): stopped at rest, woken by a card being added.
+    static CARD_TICKER: std::cell::RefCell<Option<crate::at_rest::Ticker>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keep the ticker `push_whisper_cards` wakes.
+pub fn set_ticker(t: crate::at_rest::Ticker) {
+    CARD_TICKER.with(|c| *c.borrow_mut() = Some(t));
 }
 
 /// Sync CardManager state to Slint WhisperCardItem model.
@@ -241,4 +262,14 @@ pub fn push_queue_cards(ui_weak: &slint::Weak<App>, scored: &[features::ScoredUr
             }
         }
     });
+}
+
+#[cfg(test)]
+mod at_rest_tests {
+    use super::*;
+
+    #[test]
+    fn no_card_means_no_tick() {
+        assert!(!CardManager::new().needs_tick());
+    }
 }

@@ -342,6 +342,7 @@ fn open_bubbles(ui_weak: &slint::Weak<App>, asked: Option<&str>, speaker: &Speak
     }
     let bubble = Bubble::open(model, speaker);
     ui.set_is_generating(true);
+    crate::wire::agents::speed_up();
     ui.set_is_thinking(true);
     ui.set_companion_status("thinking".into());
     // Readable from the companion worker thread, which cannot touch a Slint property and must

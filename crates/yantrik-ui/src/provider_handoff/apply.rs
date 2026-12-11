@@ -126,6 +126,7 @@ pub(crate) fn revert(home: &Path, harness: &str) -> Result<Option<String>, Strin
         private_file::write(&marker_path(home, harness), text.as_bytes(), Publish::Replace, || Ok(()))?;
     }
     std::fs::remove_file(marker_path(home, harness)).map_err(|e| e.to_string())?;
+    crate::file_cache::forget(&marker_path(home, harness));
     if m.provider_id == GATEWAY_ID {
         crate::gateway::tokens().revoke(harness)?;
         if harness == mind::ID {
@@ -204,6 +205,8 @@ fn restore_one(t: &Touched, unfinished: &FileProgress) -> Result<(Option<PathBuf
             let _ = std::fs::remove_file(&t.path);
         }
     }
+    // Put back, moved or removed above: whatever a draw kept of this file is stale.
+    crate::file_cache::forget(&t.path);
     Ok((found, copies))
 }
 
