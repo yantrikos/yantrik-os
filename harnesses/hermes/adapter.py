@@ -66,6 +66,12 @@ OWNER_ID = "owner"
 MAX_MESSAGE_LENGTH = 1_000_000
 # How long to wait after an empty poll. The protocol's own pacing (docs/harness.md).
 IDLE_SECONDS = 0.2
+# The desktop holds a poll that carries `wait: true` for up to 25 s when nothing is waiting (#1615):
+# the socket is given that and time to answer, and an empty answer after a held poll is asked again
+# at once. One that came back sooner than FAST_ANSWER_SECONDS is from a host that does not hold
+# polls, and is paced by IDLE_SECONDS as before.
+POLL_TIMEOUT = 35.0
+FAST_ANSWER_SECONDS = 0.1
 # How long to wait before looking for the desktop again after it went away.
 RETRY_SECONDS = 5.0
 # A turn being worked on says so this often, well inside the desktop's 90-second window.
@@ -259,7 +265,10 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                     await asyncio.sleep(RETRY_SECONDS)
                     continue
                 try:
-                    got = await self._call(desktop.POLL, {"session": self._session})
+                    asked = time.monotonic()
+                    got = await self._call(desktop.POLL, {"session": self._session, "wait": True},
+                                           timeout=POLL_TIMEOUT)
+                    waited = time.monotonic() - asked
                 except desktop.HarnessError as exc:
                     # The shell restarted or dropped this session. Whatever it owed is already
                     # failed on its side; attach again and carry on.
@@ -270,7 +279,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                         self._tokens.set_token(None)
                     for turn in self._ledger.open_turns():
                         self._ledger.close(turn.turn_id)
-                    await asyncio.sleep(RETRY_SECONDS)
+                    await asyncio.sleep(min(RETRY_SECONDS, 1.0))
                     continue
                 if isinstance(got, dict):
                     self._take_answers(got.get("answers") or [])
@@ -279,7 +288,9 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                 if isinstance(got, dict) and got.get("turn_id") is not None:
                     asyncio.create_task(self._on_turn(got))
                     continue
-                await asyncio.sleep(IDLE_SECONDS)
+                said = isinstance(got, dict) and any(key != "initiative" for key in got)
+                if waited < FAST_ANSWER_SECONDS and not said:
+                    await asyncio.sleep(IDLE_SECONDS)
             except asyncio.CancelledError:
                 return
             except Exception:

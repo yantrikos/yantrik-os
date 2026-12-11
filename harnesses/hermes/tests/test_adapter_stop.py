@@ -338,6 +338,8 @@ class ProtocolRoundTripTests(AdapterCase):
         self.assertEqual(methods[0], "harness.poll")
         fail = next(r for r in self.seen if r["method"] == "harness.fail")
         self.assertEqual(fail["params"]["turn_id"], 7, "the turn is closed on the desktop")
+        # #1615: the poll asks the desktop to hold it, so an idle Hermes is not five calls a second.
+        self.assertIs(self.seen[0]["params"]["wait"], True)
 
 
 if __name__ == "__main__":

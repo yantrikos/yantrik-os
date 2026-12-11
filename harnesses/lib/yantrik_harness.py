@@ -94,9 +94,20 @@ ERASE = "Erase"
 # The environment variable the tools a harness starts for a conversation read their agent from.
 AGENT_TOKEN_ENV = "YANTRIK_AGENT_TOKEN"
 
-# How long to wait after an empty poll. The protocol's own pacing; the host does not hold a poll
-# open, so this is the client's wait and nothing else (crates/yantrik-harness/src/protocol.rs).
+# How long to wait after an empty poll that the host answered at once. A poll carries `wait: true`
+# and the host holds it up to HOLD_SECONDS when nothing is waiting (#1615), so after a held poll the
+# client asks again with no sleep. An old host ignores `wait` and answers at once; an empty answer
+# faster than FAST_ANSWER_SECONDS is how that is told, and this is the pacing then
+# (crates/yantrik-harness/src/protocol.rs).
 POLL_INTERVAL = 0.2
+# How long the host holds a poll, and how long the client waits on the socket for one (the hold, and
+# time for the host to answer).
+HOLD_SECONDS = 25.0
+POLL_TIMEOUT = HOLD_SECONDS + 10.0
+# An empty answer to a `wait` poll sooner than this came from a host that does not hold polls.
+FAST_ANSWER_SECONDS = 0.1
+# How long to wait after a poll failed, before attaching again.
+ERROR_BACKOFF = 1.0
 # The desktop drops a harness that has not called anything for 90 seconds. A turn being worked on
 # says so this often, with a chunk whose delta is empty — presence, not text.
 HEARTBEAT_SECONDS = 20.0
@@ -772,6 +783,8 @@ class Harness:
         self.poll_interval = poll_interval
         self.retry_seconds = retry_seconds
         self.busy_reply = busy_reply
+        # The clock the poll loop times an answer with: a seam, so a test can say how long a poll was held.
+        self._clock: Callable[[], float] = time.monotonic
 
         self.session: Optional[str] = None
         self._resolved: Optional[str] = address
@@ -806,19 +819,26 @@ class Harness:
                         self._stopping.wait(self.retry_seconds)
                     continue
                 try:
-                    reply = self._call(POLL, {"session": self.session}) or {}
+                    asked = self._clock()
+                    reply = self._call(POLL, {"session": self.session, "wait": True},
+                                       timeout=POLL_TIMEOUT) or {}
+                    waited = self._clock() - asked
                 except HarnessError as exc:
                     # The shell restarted, or this session aged out. Attaching again is the whole
                     # recovery — and the new session id MUST replace the old one, or the loop
                     # recovers forever and never succeeds.
                     self.log("poll failed (%s); re-attaching" % exc)
                     self.session = None
-                    self._stopping.wait(min(self.retry_seconds, 2.0))
+                    self._stopping.wait(min(self.retry_seconds, ERROR_BACKOFF))
                     continue
                 self._notices(reply)
                 turn_id = reply.get("turn_id")
                 if not isinstance(turn_id, int):
-                    self._stopping.wait(self.poll_interval)
+                    # A held poll that ran out is asked again at once. One answered at once with
+                    # nothing in it came from a host that does not hold polls (or a held poll it
+                    # ended early): pace it as before, so it is never a spin.
+                    if waited < FAST_ANSWER_SECONDS and not self._said_something(reply):
+                        self._stopping.wait(self.poll_interval)
                     continue
                 conversation = str(reply.get("conversation") or MAIN)
                 self._seen.add(conversation)
@@ -829,6 +849,11 @@ class Harness:
                                     options=reply.get("options")))
         finally:
             self._shutdown()
+
+    @staticmethod
+    def _said_something(reply: Dict[str, Any]) -> bool:
+        """Whether a poll's answer carried more than the person's `initiative`."""
+        return any(key != "initiative" for key in reply)
 
     def _notices(self, reply: Dict[str, Any]) -> None:
         """What the desktop stopped waiting for: turns it cancelled, conversations it ended."""
@@ -970,11 +995,13 @@ class Harness:
                 self._close(turn, error=end[0])
         return kept
 
-    def _call(self, method: str, params: Dict[str, Any]) -> Any:
+    def _call(self, method: str, params: Dict[str, Any], timeout: Optional[float] = None) -> Any:
         address = self.address or getattr(self, "_resolved", None) or socket_path()
         if not address:
             raise HarnessError("%s: the desktop's harness socket is gone" % method)
-        return call(address, method, params)
+        if timeout is None:
+            return call(address, method, params)
+        return call(address, method, params, timeout=timeout)
 
     # ── turns ───────────────────────────────────────────────────────────
 
