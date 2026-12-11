@@ -72,12 +72,31 @@ impl Streams {
     }
 
     fn keep(&self, done: Rc<Cell<bool>>, driver: Box<dyn std::any::Any>) {
-        let mut streams = self.0.borrow_mut();
         // A finished pump has nothing left to do; dropping its timer here is the cleanup that
         // used to happen by replacing the single slot. A pump still running is left alone, which
         // is the whole point.
-        streams.retain(|s| !s.done.get());
-        streams.push(Stream { done, _driver: driver });
+        self.let_go();
+        self.0.borrow_mut().push(Stream { done, _driver: driver });
+    }
+
+    /// Drop every finished pump, and its timer with it.
+    ///
+    /// A pump calls this from its own last tick. Until it did, a finished pump was dropped only
+    /// when the *next* answer began ([`Streams::keep`]), so after the first answer of a session its
+    /// 16 ms timer fired for as long as nobody asked anything else: on the test VM (11 Dec 2026)
+    /// the UI thread woke 4 to 5 times a second in a fresh session and 58 times a second from the
+    /// first Lens answer on, with nothing on screen changing (#1615). Dropping a `Timer` inside
+    /// its own callback is what the other waits in `wire/` already do.
+    fn let_go(&self) {
+        // Taken out first and dropped after the borrow ends: a driver's drop must never find the
+        // list borrowed.
+        let finished: Vec<Stream> = {
+            let mut streams = self.0.borrow_mut();
+            let (done, live) = std::mem::take(&mut *streams).into_iter().partition(|s| s.done.get());
+            *streams = live;
+            done
+        };
+        drop(finished);
     }
 }
 
@@ -416,6 +435,8 @@ fn pump(
             ui.set_is_thinking(false);
             ui.set_companion_status("idle".into());
         }
+        // The last thing this pump does: its timer stops here, not when the next answer begins.
+        mine.let_go();
     });
     streams.remember(done_flag, timer);
 }
@@ -651,6 +672,47 @@ mod tests {
         streams.keep(third, Box::new(()));
         assert_eq!(streams.active(), 2, "the finished one is gone; the live one is not");
         assert_eq!(streams.0.borrow().len(), 2, "a finished pump is dropped, not kept forever");
+    }
+
+    /// An answer that has ended costs nothing from then on. Its timer used to be dropped only by
+    /// the next answer starting, so one question left the shell waking 58 times a second at rest.
+    #[test]
+    fn a_finished_answer_lets_go_of_its_timer_at_once() {
+        struct Driver(Rc<Cell<bool>>);
+        impl Drop for Driver {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        let streams = Streams::new();
+        let (ended, arriving) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (ended_dropped, arriving_dropped) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        streams.keep(ended.clone(), Box::new(Driver(ended_dropped.clone())));
+        streams.keep(arriving.clone(), Box::new(Driver(arriving_dropped.clone())));
+
+        streams.let_go();
+        assert!(!ended_dropped.get() && !arriving_dropped.get(), "an answer still arriving keeps its timer");
+
+        ended.set(true);
+        streams.let_go();
+        assert!(ended_dropped.get(), "the answer that ended has let go of its timer, with no new question asked");
+        assert!(!arriving_dropped.get(), "the other answer is still being listened to");
+        assert_eq!(streams.0.borrow().len(), 1);
+
+        arriving.set(true);
+        streams.let_go();
+        assert!(arriving_dropped.get());
+        assert!(streams.0.borrow().is_empty(), "at rest the shell holds no answer timer at all");
+    }
+
+    /// The pump itself lets go on its last tick: the bookkeeping above is only worth something if
+    /// the pump calls it.
+    #[test]
+    fn the_pump_lets_go_on_its_last_tick() {
+        let source = include_str!("streaming.rs");
+        let pump = source.split("fn pump(").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("the pump");
+        let ended = pump.find("finished.set(true);").expect("the pump marks its end");
+        assert!(pump[ended..].contains("mine.let_go();"), "after it has finished, the pump drops its own timer");
     }
 
     /// The spinner belongs to the panel: it stops when nothing is arriving, not when any one
