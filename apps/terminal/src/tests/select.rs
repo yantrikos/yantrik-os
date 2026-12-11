@@ -61,8 +61,14 @@ impl Fixture {
 
     /// Prints `text` on a line of its own and waits for it.
     fn print(&self, command: &str, line_start: &str) {
-        self.type_until(&format!("{command}\r"), line_start);
-        self.until("the prompt", |f| f.screen().trim_end().ends_with(PROMPT) || f.screen().contains(&format!("{PROMPT} ")));
+        self.app.run(Command::Input(format!("{command}\r").into_bytes()));
+        // The printed line on a row of its own, and the prompt back under it. The echoed command
+        // line holds the same words and the prompt is on it, so "the screen contains them" is true
+        // before the shell has run anything: on a busy machine the test then went on too early.
+        self.until("the printed line and the prompt after it", |f| {
+            let rows = f.rows();
+            rows.iter().rposition(|r| r.starts_with(line_start)).is_some_and(|at| rows[at + 1..].iter().any(|r| r.starts_with(PROMPT)))
+        });
         self.app.draw_until_still();
     }
 }
@@ -172,7 +178,11 @@ fn output_over_the_selected_lines_drops_the_selection() {
     f.print("printf 'more\\n'", "more");
     assert!(f.selected(), "output below does not change them");
     // Clearing the screen and drawing over them does.
-    f.type_until("printf '\\033[2J\\033[Hnew'\r", "new");
+    // What is waited for is only in the command's OUTPUT ("42"), never in the command as typed:
+    // waiting for a word the echoed command line already holds returned before the shell had
+    // run it, and on a busy machine the selection was then still there (seen in CI, 11 Dec).
+    f.type_until("printf '\\033[2J\\033[H%s' $((6*7))\r", "42");
+    f.until("the selection to go", |f| !f.selected());
     f.quiet();
     f.app.draw_until_still();
     assert!(!f.selected());

@@ -47,9 +47,12 @@ mod child;
 mod command;
 mod describe;
 mod foreground;
+mod history;
 mod hub;
+mod integration;
 mod intents;
 mod keys;
+mod learn;
 mod layout;
 mod model;
 mod outside;
@@ -57,9 +60,12 @@ mod owner;
 mod panes;
 mod probe;
 mod saved;
+mod secrets;
+mod shell_marks;
 mod selection;
 pub mod see_through;
 pub mod session;
+mod suggest;
 mod update;
 mod view;
 mod view_panes;
@@ -116,6 +122,11 @@ impl App for Terminal {
             m.restore(boot.settings.clone().sane());
             // The framework's answer: this app's own, else the default for all apps.
             m.see_through = yantrik_app::see_through::State::for_boot::<Self>(boot).percent();
+            // What was run before, and the tools known, from this machine's own files; a Mind's
+            // copy keeps and reads none of it.
+            let data = boot.paths.data_dir();
+            m.history = history::History::load(data);
+            m.specs = suggest::Specs::load(Some(&data.join("suggest")));
         }
         Ok(m)
     }
