@@ -21,6 +21,16 @@ pub struct Received {
     pub data: String,
 }
 
+/// How the loopback SMTP server treats STARTTLS.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Starttls {
+    /// It does not offer it (the default): plain text only.
+    NotOffered,
+    /// It offers it and the handshake never succeeds: what a failed handshake looks like. A client
+    /// that falls back to plain text after this would send its login in the clear.
+    Broken,
+}
+
 /// A running loopback SMTP server. Dropping it does not stop the thread; the process ends it.
 pub struct Smtp {
     pub port: u16,
@@ -30,6 +40,10 @@ pub struct Smtp {
 
 impl Smtp {
     pub fn start() -> Smtp {
+        Smtp::start_with(Starttls::NotOffered)
+    }
+
+    pub fn start_with(starttls: Starttls) -> Smtp {
         let listener = bind("YOS_LOOPBACK_MAIL_PORT");
         let port = listener.local_addr().unwrap().port();
         let inbox = Arc::new(Mutex::new(Vec::new()));
@@ -39,7 +53,7 @@ impl Smtp {
             for stream in listener.incoming().flatten() {
                 let (kept, seen) = (kept.clone(), seen.clone());
                 std::thread::spawn(move || {
-                    let _ = serve_smtp(stream, kept, seen);
+                    let _ = serve_smtp(stream, kept, seen, starttls);
                 });
             }
         });
@@ -63,7 +77,7 @@ fn bind(fixed_port_var: &str) -> TcpListener {
     TcpListener::bind(("127.0.0.1", port)).expect("a loopback port")
 }
 
-fn serve_smtp(stream: TcpStream, inbox: Arc<Mutex<Vec<Received>>>, logins: Arc<Mutex<Vec<String>>>) -> std::io::Result<()> {
+fn serve_smtp(stream: TcpStream, inbox: Arc<Mutex<Vec<Received>>>, logins: Arc<Mutex<Vec<String>>>, starttls: Starttls) -> std::io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream).lines();
     out.write_all(b"220 loopback ESMTP\r\n")?;
@@ -72,7 +86,15 @@ fn serve_smtp(stream: TcpStream, inbox: Arc<Mutex<Vec<Received>>>, logins: Arc<M
         let line = line?;
         let upper = line.to_ascii_uppercase();
         if upper.starts_with("EHLO") || upper.starts_with("HELO") {
-            out.write_all(b"250-loopback\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n")?;
+            if starttls == Starttls::Broken {
+                out.write_all(b"250-loopback\r\n250-STARTTLS\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n")?;
+            } else {
+                out.write_all(b"250-loopback\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n")?;
+            }
+        } else if upper == "STARTTLS" {
+            // Say go ahead, then speak no TLS: the client's handshake fails.
+            out.write_all(b"220 ready to start TLS\r\nnot a TLS server\r\n")?;
+            return Ok(());
         } else if upper.starts_with("AUTH PLAIN") {
             // `AUTH PLAIN <base64 of \0user\0password>`, or the response on the next line.
             let initial = match line.split_whitespace().nth(2) {

@@ -1,63 +1,118 @@
-[
- {
-  "mail": {
-   "account": "ada@example.com",
-   "to": [
-    "a@example.com",
-    "b@example.com"
-   ],
-   "cc": [],
-   "bcc": [
-    "c@example.com"
-   ],
-   "subject": "Invoice; to: x",
-   "body": "line\nto: \"y\"\ttab"
+{
+ "cards": [
+  {
+   "mail": {
+    "account": "ada@example.com",
+    "to": [
+     "a@example.com",
+     "b@example.com"
+    ],
+    "cc": [],
+    "bcc": [
+     "c@example.com"
+    ],
+    "subject": "Invoice; to: x",
+    "body": "line\nto: \"y\"\ttab"
+   },
+   "card": {
+    "account": "ada@example.com",
+    "to": "\"a@example.com, b@example.com\"",
+    "subject": "\"Invoice; to: x\"",
+    "body": "\"line\\nto: \\\"y\\\"\\ttab\"",
+    "bcc": "\"c@example.com\""
+   }
   },
-  "card": {
-   "account": "ada@example.com",
-   "to": "\"a@example.com, b@example.com\"",
-   "subject": "\"Invoice; to: x\"",
-   "body": "\"line\\nto: \\\"y\\\"\\ttab\"",
-   "bcc": "\"c@example.com\""
-  }
- },
- {
-  "mail": {
-   "account": "ada@example.com",
-   "to": [
-    "a@example.com"
-   ],
-   "cc": [
-    "e@example.com"
-   ],
-   "bcc": [],
-   "subject": "Grüße 😀 – ñ",
-   "body": "back\\slash  del \u0001 ctl   sep"
+  {
+   "mail": {
+    "account": "ada@example.com",
+    "to": [
+     "a@example.com"
+    ],
+    "cc": [
+     "e@example.com"
+    ],
+    "bcc": [],
+    "subject": "Grüße 😀 – ñ",
+    "body": "back\\slash  del \u0001 ctl   sep",
+    "in_reply_to": "<thread-1@example.com>"
+   },
+   "card": {
+    "account": "ada@example.com",
+    "to": "\"a@example.com\"",
+    "subject": "\"Grüße 😀 – ñ\"",
+    "body": "\"back\\\\slash  del \\u0001 ctl   sep\"",
+    "cc": "\"e@example.com\"",
+    "in_reply_to": "\"<thread-1@example.com>\""
+   }
   },
-  "card": {
-   "account": "ada@example.com",
-   "to": "\"a@example.com\"",
-   "subject": "\"Grüße 😀 – ñ\"",
-   "body": "\"back\\\\slash  del \\u0001 ctl   sep\"",
-   "cc": "\"e@example.com\""
+  {
+   "mail": {
+    "account": "ada@example.com",
+    "to": [
+     "a@example.com"
+    ],
+    "cc": [],
+    "bcc": [],
+    "subject": "s",
+    "body": ""
+   },
+   "card": {
+    "account": "ada@example.com",
+    "to": "\"a@example.com\"",
+    "subject": "\"s\"",
+    "body": "\"\""
+   }
   }
- },
- {
-  "mail": {
-   "account": "ada@example.com",
-   "to": [
-    "a@example.com"
-   ],
-   "cc": [],
-   "bcc": [],
-   "subject": "s",
-   "body": ""
-  },
-  "card": {
-   "account": "ada@example.com",
-   "to": "\"a@example.com\"",
-   "subject": "\"s\"",
-   "body": "\"\""
-  }
- }
-]
+ ],
+ "accepted_addresses": [
+  "a@example.com",
+  "first.last+tag@sub.example.co.uk",
+  "a_b-c@x-y.example",
+  "o'brien@example.com",
+  "a@localhost",
+  "A@EXAMPLE.COM",
+  "1@2.3"
+ ],
+ "refused_addresses": [
+  "Bob <a@example.com>",
+  "\"Bob\" <a@example.com>",
+  "\"a@evil.example\"@example.com",
+  "\"x, y@evil.example\" <a@example.com>",
+  "a@example.com, b@example.com",
+  "a@example.com;b@example.com",
+  "Group: a@example.com, b@example.com;",
+  "a@example.com (Bob)",
+  "<a@example.com>",
+  "a@b@example.com",
+  "a@münchen.example",
+  "а@example.com",
+  "a@exаmple.com",
+  "a@[127.0.0.1]",
+  "a@-example.com",
+  "a@example..com",
+  ".a@example.com",
+  "a..b@example.com",
+  "a b@example.com",
+  "a@exa mple.com",
+  "@example.com",
+  "a@",
+  "a",
+  "",
+  "a@example.com\n",
+  "a@example.com\r\nBcc: x@y.example",
+  "a\u0000@example.com",
+  "a@example.com\t"
+ ],
+ "refused_header_values": [
+  "x\r\ny",
+  "x\ny",
+  "x\ry",
+  "x\u0000y",
+  "x\u001by",
+  "xy"
+ ],
+ "accepted_header_values": [
+  "tab\there",
+  "plain"
+ ]
+}

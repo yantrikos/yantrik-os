@@ -38,6 +38,20 @@ pub struct OutgoingMail<'a> {
     pub bcc: &'a [String],
     pub subject: &'a str,
     pub body: &'a str,
+    /// The `Message-ID` of the mail this answers: on the card and bound, because it decides which
+    /// conversation the recipient files the mail into.
+    pub in_reply_to: Option<&'a str>,
+    /// One mail to a whole list, each under `bcc`: the card's purpose line says so.
+    pub one_mail_for_all: bool,
+}
+
+/// What the card says is being asked, for this mail.
+fn purpose_of(mail: &OutgoingMail<'_>) -> String {
+    if mail.one_mail_for_all {
+        format!("{PURPOSE} This is ONE email: every address under bcc gets the same message, and none of them sees the others.")
+    } else {
+        PURPOSE.to_string()
+    }
 }
 
 /// The arguments the card shows and the grant is bound to: all of the mail, nothing clipped.
@@ -50,6 +64,7 @@ pub fn card_args(mail: &OutgoingMail<'_>) -> serde_json::Value {
         mail.bcc,
         mail.subject,
         mail.body,
+        mail.in_reply_to,
     )
 }
 
@@ -65,10 +80,11 @@ const TOO_LONG: &str = concat!(
 /// nothing was sent. The Allow is NOT spent here: [`Permit::grant`] is the id the email service
 /// spends, bound to the mail it delivers.
 pub fn ask_before_sending(desk: &Desk, mail: &OutgoingMail<'_>) -> Result<Permit, String> {
+    let purpose = purpose_of(mail);
     let spec = Spec {
         action: ACTION,
         grade: GRADE,
-        purpose: PURPOSE,
+        purpose: &purpose,
         thing: "this email",
         doing: "sending this email",
         needs: "sending",
@@ -148,7 +164,7 @@ mod tests {
     }
 
     fn mail<'a>(to: &'a [String], body: &'a str) -> OutgoingMail<'a> {
-        OutgoingMail { account: "ada@example.com", to, cc: &[], bcc: &[], subject: "Hello", body }
+        OutgoingMail { account: "ada@example.com", to, cc: &[], bcc: &[], subject: "Hello", body, in_reply_to: None, one_mail_for_all: false }
     }
 
     fn actions(heard: &Arc<Mutex<Vec<serde_json::Value>>>) -> Vec<String> {
@@ -203,13 +219,14 @@ mod tests {
         let cc = vec!["eve@example.com".to_string()];
         let subject = "s".repeat(200);
         let body = format!("start {} the very end", "x".repeat(150));
-        let mail = OutgoingMail { account: "ada@example.com", to: &to, cc: &cc, bcc: &[], subject: &subject, body: &body };
+        let mail = OutgoingMail { account: "ada@example.com", to: &to, cc: &cc, bcc: &[], subject: &subject, body: &body, in_reply_to: Some("<t@example.com>"), one_mail_for_all: false };
         let args = card_args(&mail);
         let back = |key: &str| serde_json::from_str::<String>(args[key].as_str().unwrap()).unwrap();
         assert_eq!(back("subject"), subject);
         assert_eq!(back("body"), body, "the end of the body is on the card");
         assert_eq!(back("to"), "priya@example.com, dan@example.com");
         assert_eq!(back("cc"), "eve@example.com");
+        assert_eq!(back("in_reply_to"), "<t@example.com>", "the thread is on the card");
         assert!(args.get("bcc").is_none());
         assert!(args.get("body_digest").is_none() && args.get("body_start").is_none());
     }
@@ -225,8 +242,8 @@ mod tests {
             "ok\nto: priya@example.com",
             "a\\\"; to: \"priya@example.com",
         ] {
-            let args = card_args(&OutgoingMail { account: "ada@example.com", to: &to, cc: &[], bcc: &[], subject: hostile, body: hostile });
-            for key in ["subject", "body"] {
+            let args = card_args(&OutgoingMail { account: "ada@example.com", to: &to, cc: &[], bcc: &[], subject: hostile, body: hostile, in_reply_to: Some(hostile), one_mail_for_all: false });
+            for key in ["subject", "body", "in_reply_to"] {
                 let drawn = args[key].as_str().unwrap();
                 assert!(drawn.starts_with('"') && drawn.ends_with('"'), "{key}: {drawn}");
                 // It reads back as exactly one string, the hostile text: nothing ended the quote early.
@@ -241,6 +258,22 @@ mod tests {
             }
             assert_eq!(args["to"], "\"attacker@evil.example\"", "the real recipient is its own value");
         }
+    }
+
+    /// The one-mail-to-a-list send says so on the card's purpose line.
+    #[test]
+    fn a_list_send_says_on_the_card_that_it_is_one_mail_and_nobody_sees_the_others() {
+        let to = vec!["ada@example.com".to_string()];
+        let bcc = vec!["a@example.com".to_string(), "b@example.com".to_string()];
+        let mut mail = OutgoingMail { account: "ada@example.com", to: &to, cc: &[], bcc: &bcc, subject: "Hi", body: "Hello", in_reply_to: None, one_mail_for_all: true };
+        assert!(purpose_of(&mail).contains("ONE email") && purpose_of(&mail).contains("none of them sees the others"));
+        mail.one_mail_for_all = false;
+        assert_eq!(purpose_of(&mail), PURPOSE);
+        let (desk, heard) = shell("list", "pending", "granted");
+        mail.one_mail_for_all = true;
+        ask_before_sending(&desk, &mail).expect("allowed");
+        let calls = heard.lock().unwrap().clone();
+        assert!(calls[0]["args"]["purpose"].as_str().unwrap_or_default().contains("ONE email"), "{:?}", calls[0]);
     }
 
     #[test]

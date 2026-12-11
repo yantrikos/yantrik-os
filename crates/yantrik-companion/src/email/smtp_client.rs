@@ -31,7 +31,7 @@ pub fn send_email(
     in_reply_to: Option<&str>,
 ) -> Result<(), String> {
     let recipients = [to.to_string()];
-    let permit = ask(&account.email, &recipients, &[], subject, body)?;
+    let permit = ask(&account.email, &recipients, &[], subject, body, in_reply_to, false)?;
     let sent = deliver(account, &recipients, &[], subject, body, in_reply_to, &permit);
     permit.finish(sent.is_ok());
     sent
@@ -50,15 +50,23 @@ pub fn send_email_to_each(
     in_reply_to: Option<&str>,
 ) -> Result<Vec<(String, Result<(), String>)>, String> {
     let to = [account.email.clone()];
-    let permit = ask(&account.email, &to, recipients, subject, body)?;
+    let permit = ask(&account.email, &to, recipients, subject, body, in_reply_to, true)?;
     let outcome = deliver(account, &to, recipients, subject, body, in_reply_to, &permit);
     permit.finish(outcome.is_ok());
     Ok(recipients.iter().map(|r| (r.clone(), outcome.clone())).collect())
 }
 
 /// The person's say, on the desktop's own card, before anything is dialled.
-fn ask(from: &str, to: &[String], bcc: &[String], subject: &str, body: &str) -> Result<Permit, String> {
-    ask_person_before_sending(&OutgoingMail { account: from, to, cc: &[], bcc, subject, body })
+fn ask(
+    from: &str,
+    to: &[String],
+    bcc: &[String],
+    subject: &str,
+    body: &str,
+    in_reply_to: Option<&str>,
+    one_mail_for_all: bool,
+) -> Result<Permit, String> {
+    ask_person_before_sending(&OutgoingMail { account: from, to, cc: &[], bcc, subject, body, in_reply_to, one_mail_for_all })
 }
 
 /// Hand the mail and the id of the Allow to the email service. Private: the only ways in are the

@@ -1969,6 +1969,36 @@ def shown_url(url):
 MAIL_KEYS = ("account", "to", "cc", "bcc", "subject", "body", "in_reply_to")
 
 
+ADDRESS_ATEXT = "!#$%&'*+/=?^_`{|}~-"
+
+
+def has_header_control(value):
+    """A C0 control character but tab, or DEL: never in a value that reaches a header."""
+    return any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in value)
+
+
+def bare_address(address):
+    """`None` for a bare address (`name@domain`, ASCII), else why it is not one. The same rule as
+    `bare_address` in `yantrik-ipc-contracts`, held equal by the shared vectors file: no display
+    name, quoted part, group, comment, domain literal or non-ASCII name."""
+    if not address or len(address) > 254:
+        return "an address is 1 to 254 characters"
+    if not address.isascii():
+        return "an address is plain ASCII: other scripts are refused, not converted"
+    local, at, domain = address.partition("@")
+    if not at or "@" in domain:
+        return "an address has one @: a display name, quoting or group syntax is not an address"
+    atext = lambda c: c.isascii() and (c.isalnum() or c in ADDRESS_ATEXT)
+    if not local or len(local) > 64 or not all(part and all(atext(c) for c in part) for part in local.split(".")):
+        return "the part before @ is plain letters, digits and a few signs only (no name, quotes, spaces or brackets)"
+    labels = domain.split(".")
+    if not domain or len(domain) > 253 or not all(
+            label and len(label) <= 63 and not label.startswith("-") and not label.endswith("-")
+            and all(c.isascii() and (c.isalnum() or c == "-") for c in label) for label in labels):
+        return "the domain is letters, digits and hyphens in dot-separated names"
+    return None
+
+
 def mail_request(given):
     """The mail an agent asks to send as `shell.send_mail`, checked: `(mail, refusal)`.
 
@@ -2007,11 +2037,15 @@ def mail_request(given):
     if unknown:
         return None, "send_mail has no field called %s: nothing was sent." % ", ".join("`%s`" % k for k in unknown)
     for key in ("account", "subject", "in_reply_to"):
-        if "\r" in str(mail.get(key, "")) or "\n" in str(mail.get(key, "")):
-            return None, "`%s` has a line break in it, which a header never has: nothing was sent." % key
+        if has_header_control(str(mail.get(key, ""))):
+            return None, "`%s` has a line break or another control character in it, which a header never has: nothing was sent." % key
     for key in ("to", "cc", "bcc"):
-        if any("\r" in v or "\n" in v for v in mail[key]):
-            return None, "`%s` has a line break in an address: nothing was sent." % key
+        for address in mail[key]:
+            if has_header_control(address):
+                return None, "`%s` has a control character in an address: nothing was sent." % key
+            why = bare_address(address)
+            if why:
+                return None, "`%s` has an entry that is not a bare address (name@domain): %s. Nothing was sent." % (key, why)
     return mail, None
 
 
@@ -2026,6 +2060,8 @@ def mail_card(mail):
     for key in ("cc", "bcc"):
         if mail[key]:
             card[key] = quoted(", ".join(mail[key]))
+    if mail.get("in_reply_to"):
+        card["in_reply_to"] = quoted(mail["in_reply_to"])
     return card
 
 
@@ -3323,6 +3359,8 @@ def run_tool(tool, args, present=None):
     # Set when a command is going to the agent's own terminal: no window is raised for it.
     agent_call = False
 
+    mail_input = None
+    mail = None
     if tool["name"] == "os_act":
         # os_describe lists actions as `act: new_note()`, and a model copying that sends
         # "new_note()". The name is the part before the parenthesis; refusing the call over the
@@ -3343,7 +3381,6 @@ def run_tool(tool, args, present=None):
             present = present or routed_text
         agent_call = agent_call or (str(args.get("app")) in ("shell", "app-shell")
                                     and args.get("action", "").startswith("agent_"))
-        mail = None
         if args["app"] in ("shell", "app-shell") and args["action"] == "send_mail":
             # A mail is asked about as the card will show it, and sent by the email service, which
             # spends the grant itself (#1348): the shell's own `send_mail` only refuses.
@@ -3386,7 +3423,10 @@ def run_tool(tool, args, present=None):
     if tool["name"] == "os_act" and mail is not None:
         # Hand the mail and the UNSPENT id to the email service through `yos send-mail`. Not
         # `yos act --grant`: the shell's dispatch would spend the grant and the service could not.
-        argv = [YOS, "send-mail", json.dumps(dict(mail, approval_id=grant))]
+        # On the child's STDIN, never in its argv or environment: the mail and the id are not for
+        # any other process of the person's to read off a command line.
+        argv = [YOS, "send-mail"]
+        mail_input = json.dumps(dict(mail, approval_id=grant))
     elif tool["name"] == "os_act":
         # This bridge has already asked, or decided nobody needed asking. `yos act` would
         # otherwise raise a card of its own on a refusal — the same card, but with nobody's name
@@ -3420,7 +3460,8 @@ def run_tool(tool, args, present=None):
         # the client's JSON-RPC stream and nothing else may read from it. The environment is
         # `yos_env`'s: the desktop's session, and the agent token when this bridge has one.
         p = (in_process(argv[1:]) if tool["name"] in IN_PROCESS else None) or run_yos(
-            argv, timeout, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            argv, timeout, capture_output=True, text=True,
+            **({"input": mail_input} if mail_input is not None else {"stdin": subprocess.DEVNULL}))
     except subprocess.TimeoutExpired:
         note = join(note, report_unasked(audit, "timed out"))
         return (prefix(note, "timed out after %ss — the desktop did not answer. It may be busy "

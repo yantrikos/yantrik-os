@@ -1872,22 +1872,28 @@ def cmd_notify(argv):
 
 
 def cmd_send_mail(argv):
-    """`yos send-mail '<json>'`: hand one mail and the id of an Allow to the email service.
+    """`yos send-mail`: hand one mail and the id of an Allow to the email service, on STDIN.
 
     The id is not spent here. The email service spends it, bound to the exact mail it then
-    delivers (#1348): this command can pass an id along and can never say "yes" for the person.
-    The one argument is the `email.send_asked` request as JSON (account, to, cc, bcc, subject,
-    body, in_reply_to, approval_id). It is an argument and not stdin because stdin belongs to the
-    bridge's JSON-RPC stream (see `yos` in yos-mcp).
+    delivers and for the agent this runs as (#1348): this command can pass an id along and can
+    never say "yes" for the person. Stdin is one JSON object, the `email.send_asked` request
+    (account, to, cc, bcc, subject, body, in_reply_to, approval_id). The mail is never an
+    argument: every process of the person's can read another's command line while it runs.
     """
-    if len(argv) != 1:
-        die("usage: yos send-mail '<json>'")
+    if argv:
+        die("usage: yos send-mail < request.json (the mail is read from stdin and is never an argument)")
     try:
-        params = json.loads(argv[0])
+        params = json.loads(sys.stdin.read())
     except ValueError:
-        die("yos send-mail: the argument is not JSON")
+        die("yos send-mail: stdin is not JSON")
     if not isinstance(params, dict):
-        die("yos send-mail: the argument is not an object")
+        die("yos send-mail: stdin is not an object")
+    # The agent this runs as, beside the params as `app.act` carries it, so the shell's ownership
+    # check holds: an id asked for by one agent is not spent by another. Never from the mail itself.
+    params.pop("agent_token", None)
+    token = _token_from_environment().strip()
+    if token:
+        params["agent_token"] = token
     ensure_service("email")
     call("email", "email.send_asked", params, timeout=100)
     print("sent")

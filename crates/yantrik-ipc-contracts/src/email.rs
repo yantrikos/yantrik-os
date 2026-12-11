@@ -464,7 +464,8 @@ fn card_quoted(text: &str) -> serde_json::Value {
 
 /// The arguments the card shows and the grant is bound to: all of the mail, nothing clipped.
 /// The one definition: the companion raises the card with it and the service spends the grant
-/// with it, so what was shown and what is delivered cannot be described two ways.
+/// with it, so what was shown and what is delivered cannot be described two ways. `in_reply_to`
+/// (the thread the mail is filed into at the other end) is a row when there is one.
 pub fn send_mail_card_args(
     account: &str,
     to: &[String],
@@ -472,6 +473,7 @@ pub fn send_mail_card_args(
     bcc: &[String],
     subject: &str,
     body: &str,
+    in_reply_to: Option<&str>,
 ) -> serde_json::Value {
     let mut args = serde_json::json!({
         "account": account,
@@ -484,32 +486,86 @@ pub fn send_mail_card_args(
             args[key] = card_quoted(&list.join(", "));
         }
     }
+    if let Some(thread) = in_reply_to.filter(|t| !t.is_empty()) {
+        args["in_reply_to"] = card_quoted(thread);
+    }
     args
+}
+
+/// Whether `value` has a control character a header must never carry: any C0 control but tab (a
+/// line break above all, which is how one header becomes two), or DEL.
+pub fn has_header_control(value: &str) -> bool {
+    value.chars().any(|c| (c < ' ' && c != '\t') || c == '\u{7f}')
+}
+
+/// Whether `address` is a bare address and nothing else: `local@domain`, ASCII only, no display
+/// name, no quoted local part, no group syntax, no comment, no domain literal, no
+/// internationalised domain. What the card shows is then exactly where the mail goes. An
+/// internationalised domain is refused, not converted: a lookalike letter must not be drawn as
+/// the Latin one.
+pub fn bare_address(address: &str) -> Result<(), &'static str> {
+    const ATEXT: &str = "!#$%&'*+/=?^_`{|}~-";
+    if address.is_empty() || address.len() > 254 {
+        return Err("an address is 1 to 254 characters");
+    }
+    if !address.is_ascii() {
+        return Err("an address is plain ASCII: a name or domain in other scripts is refused, not converted");
+    }
+    let Some((local, domain)) = address.split_once('@') else {
+        return Err("an address has one @");
+    };
+    if domain.contains('@') {
+        return Err("an address has one @: a display name, quoting or group syntax is not an address");
+    }
+    let atom = |c: char| c.is_ascii_alphanumeric() || ATEXT.contains(c);
+    let local_ok = !local.is_empty()
+        && local.len() <= 64
+        && local.split('.').all(|part| !part.is_empty() && part.chars().all(atom));
+    if !local_ok {
+        return Err("the part before @ is plain letters, digits and . ! # $ % & ' * + / = ? ^ _ ` { | } ~ - only (no name, quotes, spaces or brackets)");
+    }
+    let domain_ok = !domain.is_empty()
+        && domain.len() <= 253
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    if !domain_ok {
+        return Err("the domain is letters, digits and hyphens in dot-separated names (no brackets, literals or other scripts)");
+    }
+    Ok(())
 }
 
 impl SendAskedRequest {
     /// The card arguments for exactly this mail.
     pub fn card_args(&self) -> serde_json::Value {
-        send_mail_card_args(&self.account, &self.to, &self.cc, &self.bcc, &self.subject, &self.body)
+        send_mail_card_args(&self.account, &self.to, &self.cc, &self.bcc, &self.subject, &self.body, self.in_reply_to.as_deref())
     }
 
-    /// Refuse (not clean) a line break in any header-bound value: an address, the subject, the
-    /// account or the threading id. A CR or LF there is how one header becomes two.
-    pub fn refuse_header_injection(&self) -> Result<(), String> {
-        let named = [("account", &self.account), ("subject", &self.subject)];
-        let lists = [("to", &self.to), ("cc", &self.cc), ("bcc", &self.bcc)];
-        for (name, value) in named {
-            if value.contains(['\r', '\n']) {
-                return Err(format!("`{name}` has a line break in it; a header value never does, so nothing was sent."));
+    /// Refuse (not clean) what must not reach a header or the envelope: a control character in
+    /// any header-bound value (the account, the subject, the thread id), and any recipient that
+    /// is not a bare address.
+    pub fn refuse_unsafe_values(&self) -> Result<(), String> {
+        for (name, value) in [("account", &self.account), ("subject", &self.subject)] {
+            if has_header_control(value) {
+                return Err(format!("`{name}` has a line break or another control character in it; a header value never does, so nothing was sent."));
             }
         }
-        for (name, list) in lists {
-            if list.iter().any(|v| v.contains(['\r', '\n'])) {
-                return Err(format!("`{name}` has a line break in an address; nothing was sent."));
-            }
+        if self.in_reply_to.as_deref().is_some_and(has_header_control) {
+            return Err("`in_reply_to` has a line break or another control character in it; nothing was sent.".into());
         }
-        if self.in_reply_to.as_deref().is_some_and(|v| v.contains(['\r', '\n'])) {
-            return Err("`in_reply_to` has a line break in it; nothing was sent.".into());
+        for (name, list) in [("to", &self.to), ("cc", &self.cc), ("bcc", &self.bcc)] {
+            for address in list {
+                if has_header_control(address) {
+                    return Err(format!("`{name}` has a line break or another control character in an address; nothing was sent."));
+                }
+                if let Err(why) = bare_address(address) {
+                    return Err(format!("`{name}` has an entry that is not a bare address (`name@domain`): {why}. Nothing was sent."));
+                }
+            }
         }
         Ok(())
     }
@@ -527,35 +583,42 @@ mod send_asked_tests {
             bcc: vec!["c@example.com".into()],
             subject: "Invoice; to: x".into(),
             body: "line\nto: \"y\"".into(),
-            in_reply_to: None,
+            in_reply_to: Some("<t1@example.com>".into()),
             approval_id: None,
         }
     }
 
-    /// Every part of the mail is on the card, quoted, and Bcc is shown (and only when there is one).
+    /// Every part of the mail is on the card, quoted; Bcc, cc and the thread only when there is one.
     #[test]
-    fn the_card_names_every_part_including_bcc() {
+    fn the_card_names_every_part_including_bcc_and_the_thread() {
         let args = mail().card_args();
         let back = |k: &str| serde_json::from_str::<String>(args[k].as_str().unwrap()).unwrap();
         assert_eq!(args["account"], "ada@example.com");
         assert_eq!(back("to"), "a@example.com, b@example.com");
         assert_eq!(back("bcc"), "c@example.com");
+        assert_eq!(back("in_reply_to"), "<t1@example.com>");
         assert_eq!(back("subject"), "Invoice; to: x");
         assert_eq!(back("body"), "line\nto: \"y\"");
         assert!(args.get("cc").is_none());
+        let mut no_thread = mail();
+        no_thread.in_reply_to = None;
+        assert!(no_thread.card_args().get("in_reply_to").is_none());
     }
 
     /// Any difference in any field is a different card, so a grant bound to one is no grant for the other.
     #[test]
     fn a_change_to_any_field_changes_the_card() {
         let shown = mail().card_args();
-        let edits: [fn(&mut SendAskedRequest); 6] = [
+        let edits: [fn(&mut SendAskedRequest); 9] = [
             |m| m.to.push("z@example.com".into()),
+            |m| m.to.reverse(),
             |m| m.cc.push("z@example.com".into()),
             |m| m.bcc.clear(),
             |m| m.subject.push('!'),
             |m| m.body.push('!'),
             |m| m.account = "other@example.com".into(),
+            |m| m.in_reply_to = Some("<other@example.com>".into()),
+            |m| m.in_reply_to = None,
         ];
         for edit in edits {
             let mut m = mail();
@@ -564,39 +627,69 @@ mod send_asked_tests {
         }
     }
 
+    fn vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../deploy/yantrik-os/mail-card-vectors.json")).unwrap()
+    }
+
+    fn strings(v: &serde_json::Value) -> Vec<String> {
+        v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
+    }
+
     #[test]
-    fn a_line_break_anywhere_a_header_is_made_is_refused() {
-        assert!(mail().refuse_header_injection().is_ok());
-        let edits: [fn(&mut SendAskedRequest); 7] = [
-            |m| m.subject = "a\rb".into(),
-            |m| m.subject = "a\nb".into(),
-            |m| m.to = vec!["a@b\r\nBcc: x@y".into()],
-            |m| m.cc = vec!["a@b\n".into()],
-            |m| m.bcc = vec!["\ra@b".into()],
-            |m| m.account = "a@b\n".into(),
-            |m| m.in_reply_to = Some("<a@b>\r\nX: y".into()),
-        ];
-        for edit in edits {
-            let mut m = mail();
-            edit(&mut m);
-            assert!(m.refuse_header_injection().is_err());
+    fn a_control_character_in_any_header_value_is_refused() {
+        let v = vectors();
+        for bad in strings(&v["refused_header_values"]) {
+            assert!(has_header_control(&bad), "{bad:?}");
+            for edit in [
+                (|m: &mut SendAskedRequest, b: &str| m.subject = b.into()) as fn(&mut SendAskedRequest, &str),
+                |m, b| m.account = b.into(),
+                |m, b| m.in_reply_to = Some(b.into()),
+                |m, b| m.to = vec![format!("a@example.com{b}")],
+                |m, b| m.cc = vec![format!("{b}a@example.com")],
+                |m, b| m.bcc = vec![format!("a@example.com{b}")],
+            ] {
+                let mut m = mail();
+                edit(&mut m, &bad);
+                assert!(m.refuse_unsafe_values().is_err(), "{bad:?}");
+            }
+        }
+        for fine in strings(&v["accepted_header_values"]) {
+            assert!(!has_header_control(&fine), "{fine:?}");
+        }
+        assert!(mail().refuse_unsafe_values().is_ok());
+    }
+
+    /// A recipient is a bare address: a display name, a quoted part, a group, a comment, a list
+    /// in one entry and a non-ASCII name are refused; the bridge reads the same file.
+    #[test]
+    fn a_recipient_is_a_bare_address_and_nothing_else() {
+        let v = vectors();
+        for good in strings(&v["accepted_addresses"]) {
+            assert!(bare_address(&good).is_ok(), "{good:?}");
+        }
+        for bad in strings(&v["refused_addresses"]) {
+            assert!(bare_address(&bad).is_err(), "{bad:?} was accepted");
+            for edit in [
+                (|m: &mut SendAskedRequest, b: &str| m.to = vec![b.into()]) as fn(&mut SendAskedRequest, &str),
+                |m, b| m.cc = vec![b.into()],
+                |m, b| m.bcc = vec![b.into()],
+            ] {
+                let mut m = mail();
+                edit(&mut m, &bad);
+                assert!(m.refuse_unsafe_values().is_err(), "{bad:?}");
+            }
         }
     }
-}
-
-#[cfg(test)]
-mod card_vectors {
-    use super::*;
 
     /// The bridge (Python) builds the card for an agent's mail itself; the grant is bound to the
     /// bytes this crate builds. The two must agree on every value, so both read one file.
     #[test]
     fn the_bridges_card_is_this_crates_card() {
-        let vectors: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../../../deploy/yantrik-os/mail-card-vectors.json")).unwrap();
-        assert!(vectors.len() >= 3);
-        for v in vectors {
-            let list = |k: &str| v["mail"][k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let v = vectors();
+        let cards = v["cards"].as_array().unwrap();
+        assert!(cards.len() >= 3);
+        for v in cards {
+            let list = |k: &str| strings(&v["mail"][k]);
             let card = send_mail_card_args(
                 v["mail"]["account"].as_str().unwrap(),
                 &list("to"),
@@ -604,6 +697,7 @@ mod card_vectors {
                 &list("bcc"),
                 v["mail"]["subject"].as_str().unwrap(),
                 v["mail"]["body"].as_str().unwrap(),
+                v["mail"]["in_reply_to"].as_str(),
             );
             assert_eq!(card, v["card"], "{}", v["mail"]);
         }
