@@ -1871,6 +1871,28 @@ def cmd_notify(argv):
         print("  %s" % stored["body"])
 
 
+def cmd_send_mail(argv):
+    """`yos send-mail '<json>'`: hand one mail and the id of an Allow to the email service.
+
+    The id is not spent here. The email service spends it, bound to the exact mail it then
+    delivers (#1348): this command can pass an id along and can never say "yes" for the person.
+    The one argument is the `email.send_asked` request as JSON (account, to, cc, bcc, subject,
+    body, in_reply_to, approval_id). It is an argument and not stdin because stdin belongs to the
+    bridge's JSON-RPC stream (see `yos` in yos-mcp).
+    """
+    if len(argv) != 1:
+        die("usage: yos send-mail '<json>'")
+    try:
+        params = json.loads(argv[0])
+    except ValueError:
+        die("yos send-mail: the argument is not JSON")
+    if not isinstance(params, dict):
+        die("yos send-mail: the argument is not an object")
+    ensure_service("email")
+    call("email", "email.send_asked", params, timeout=100)
+    print("sent")
+
+
 # ── The browser ──
 #
 # The browser is an app of this desktop (`app-browser`, apps/browser, #477): `yos web click e12` is
@@ -3120,6 +3142,7 @@ COMMANDS = {
     "notify": cmd_notify,
     "web": cmd_web,
     "screen": cmd_screen,
+    "send-mail": cmd_send_mail,
 }
 
 
@@ -3175,7 +3198,7 @@ def private_now():
 # started by hand from the person, and these answer with content — an act's result, the screen's
 # text, the perception ring and journal, a page. `describe` and `ls` stay: the surfaces themselves
 # answer them with the private view, which says the app is there and nothing it holds.
-PRIVATE_REFUSES = ("act", "perception", "journal", "web", "screen")
+PRIVATE_REFUSES = ("act", "perception", "journal", "web", "screen", "send-mail")
 
 
 def refused_while_private(argv):

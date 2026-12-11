@@ -1,0 +1,63 @@
+[
+ {
+  "mail": {
+   "account": "ada@example.com",
+   "to": [
+    "a@example.com",
+    "b@example.com"
+   ],
+   "cc": [],
+   "bcc": [
+    "c@example.com"
+   ],
+   "subject": "Invoice; to: x",
+   "body": "line\nto: \"y\"\ttab"
+  },
+  "card": {
+   "account": "ada@example.com",
+   "to": "\"a@example.com, b@example.com\"",
+   "subject": "\"Invoice; to: x\"",
+   "body": "\"line\\nto: \\\"y\\\"\\ttab\"",
+   "bcc": "\"c@example.com\""
+  }
+ },
+ {
+  "mail": {
+   "account": "ada@example.com",
+   "to": [
+    "a@example.com"
+   ],
+   "cc": [
+    "e@example.com"
+   ],
+   "bcc": [],
+   "subject": "Grüße 😀 – ñ",
+   "body": "back\\slash  del \u0001 ctl   sep"
+  },
+  "card": {
+   "account": "ada@example.com",
+   "to": "\"a@example.com\"",
+   "subject": "\"Grüße 😀 – ñ\"",
+   "body": "\"back\\\\slash  del \\u0001 ctl   sep\"",
+   "cc": "\"e@example.com\""
+  }
+ },
+ {
+  "mail": {
+   "account": "ada@example.com",
+   "to": [
+    "a@example.com"
+   ],
+   "cc": [],
+   "bcc": [],
+   "subject": "s",
+   "body": ""
+  },
+  "card": {
+   "account": "ada@example.com",
+   "to": "\"a@example.com\"",
+   "subject": "\"s\"",
+   "body": "\"\""
+  }
+ }
+]

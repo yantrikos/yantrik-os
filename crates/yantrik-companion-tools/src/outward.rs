@@ -5,8 +5,9 @@
 //! and in `ask`. There is one approvals module, the shell's, and this is the companion's way into
 //! it, the same `request_approval` / `approval_status` the other asking paths use
 //! ([`crate::app_ui`]): raise the card for the shell's `send_mail` question (sensitive, "cannot be
-//! undone", so every mode but full bypass shows it and plan refuses), wait for the person, spend
-//! the grant with `consume_approval`, and only then let the send go. Nothing here decides: a mode
+//! undone", so every mode but full bypass shows it and plan refuses), wait for the person,
+//! hand the id of the Allow to the email service, which spends it with `consume_approval` bound to
+//! the mail it delivers (#1348), and only then lets the send go. Nothing here decides: a mode
 //! that runs the question unasked is the shell's answer, and an unreachable shell is a "no".
 //!
 //! The card shows the mail whole: every recipient, the whole subject and the whole body, each
@@ -17,7 +18,7 @@
 //! Email app. The grant is bound to exactly these values.
 
 use crate::app_ui::Desk;
-use crate::asks::{ask_with, quoted, Spec};
+use crate::asks::{ask_with, Spec};
 
 pub use crate::asks::Permit;
 
@@ -26,7 +27,7 @@ const ACTION: &str = "send_mail";
 const GRADE: &str = "sensitive";
 
 /// What the card says is being asked, besides the shell's own published sentence.
-const PURPOSE: &str = "Send an email from the person's account. Once sent it cannot be undone.";
+const PURPOSE: &str = yantrik_ipc_contracts::email::SEND_MAIL_PURPOSE;
 
 /// One message about to leave.
 pub struct OutgoingMail<'a> {
@@ -40,19 +41,16 @@ pub struct OutgoingMail<'a> {
 }
 
 /// The arguments the card shows and the grant is bound to: all of the mail, nothing clipped.
+/// One definition, in the contracts, shared with the email service that spends the grant.
 pub fn card_args(mail: &OutgoingMail<'_>) -> serde_json::Value {
-    let mut args = serde_json::json!({
-        "account": mail.account,
-        "to": quoted(&mail.to.join(", ")),
-        "subject": quoted(mail.subject),
-        "body": quoted(mail.body),
-    });
-    for (key, list) in [("cc", mail.cc), ("bcc", mail.bcc)] {
-        if !list.is_empty() {
-            args[key] = quoted(&list.join(", "));
-        }
-    }
-    args
+    yantrik_ipc_contracts::email::send_mail_card_args(
+        mail.account,
+        mail.to,
+        mail.cc,
+        mail.bcc,
+        mail.subject,
+        mail.body,
+    )
 }
 
 /// The sentence for a mail the card cannot show in full.
@@ -64,7 +62,8 @@ const TOO_LONG: &str = concat!(
 
 /// Ask the person, on this desktop's own card, whether `mail` may go. `Ok` only when they allowed
 /// exactly this (or the shell says its mode asks nobody); `Err` is a sentence for the model and
-/// nothing was sent.
+/// nothing was sent. The Allow is NOT spent here: [`Permit::grant`] is the id the email service
+/// spends, bound to the mail it delivers.
 pub fn ask_before_sending(desk: &Desk, mail: &OutgoingMail<'_>) -> Result<Permit, String> {
     let spec = Spec {
         action: ACTION,
@@ -76,6 +75,8 @@ pub fn ask_before_sending(desk: &Desk, mail: &OutgoingMail<'_>) -> Result<Permit
         to_do: "send",
         nothing: "nothing was sent",
         too_long: TOO_LONG.to_string(),
+        // The email service spends the grant, bound to the mail it delivers; this side holds the id.
+        spends: false,
     };
     ask_with(desk, &spec, &card_args(mail))
 }
@@ -155,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn an_allow_is_asked_for_the_exact_mail_and_spent_once() {
+    fn an_allow_is_asked_for_the_exact_mail_and_handed_on_unspent() {
         let (desk, heard) = shell("allow", "pending", "granted");
         let to = vec!["priya@example.com".to_string()];
         ask_before_sending(&desk, &mail(&to, "Thanks!")).expect("allowed");
@@ -166,9 +167,10 @@ mod tests {
         assert_eq!(calls[0]["args"]["action"], "send_mail");
         assert_eq!(calls[0]["args"]["grade"], "sensitive");
         assert_eq!(calls[0]["args"]["args_json"]["to"], "\"priya@example.com\"");
-        let spent: Vec<_> = calls.iter().filter(|c| c["action"] == "consume_approval").collect();
-        assert_eq!(spent.len(), 1, "{calls:?}");
-        assert_eq!(spent[0]["args"]["args_json"], calls[0]["args"]["args_json"], "the Allow is spent on what was shown");
+        let permit = ask_before_sending(&desk, &mail(&to, "Thanks!")).expect("allowed");
+        assert_eq!(permit.grant(), Some("appr-1"), "the id is handed on, for the service to spend");
+        let calls = heard.lock().unwrap().clone();
+        assert!(!actions(&heard).contains(&"consume_approval".to_string()), "the asker never spends it: {calls:?}");
     }
 
     #[test]

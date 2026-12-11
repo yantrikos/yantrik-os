@@ -46,6 +46,10 @@ mod oauth;
 mod secrets;
 mod setup;
 mod store;
+#[cfg(test)]
+mod loopback;
+#[cfg(test)]
+mod send_asked_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -493,9 +497,10 @@ impl ServiceHandler for EmailHandler {
                         code: -32602,
                         message: format!("Invalid compose params: {e}"),
                     })?;
-                smtp_send(&account, &compose)?;
+                smtp_send(&account, &compose, false)?;
                 Ok(serde_json::json!(null))
             }
+            method::SEND_ASKED => self.send_asked(params),
             "email.mark_read" => {
                 let account = self.get_account(account_id)?;
                 let folder = folder_or_inbox(&params);
@@ -965,8 +970,39 @@ fn extract_parts(
     }
 }
 
-fn smtp_send(account: &Account, compose: &ComposeRequest) -> Result<(), ServiceError> {
+/// A header value with a line break in it is refused, never cleaned: it is how one header
+/// becomes two (a Bcc smuggled in through a subject).
+fn refuse_line_breaks(compose: &ComposeRequest) -> Result<(), ServiceError> {
+    let single = [compose.subject.as_str()];
+    let lists = [&compose.to, &compose.cc, &compose.bcc];
+    let bad = single.iter().any(|v| v.contains(['\r', '\n']))
+        || lists.iter().any(|l| l.iter().any(|v| v.contains(['\r', '\n'])))
+        || compose.reply_to_id.as_deref().is_some_and(|v| v.contains(['\r', '\n']));
+    if bad {
+        return Err(ServiceError {
+            code: -32602,
+            message: "a recipient, the subject or the reply id has a line break in it; nothing was sent".into(),
+        });
+    }
+    Ok(())
+}
+
+/// The HTML alternative of a plain-text mail: the same words, escaped, lines kept.
+fn html_alternative(text: &str) -> String {
+    let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\n<style>body {{ font-family: sans-serif; font-size: 14px; line-height: 1.6; color: #333; }}</style>\n</head><body>{}</body></html>",
+        escaped.replace("\r\n", "\n").replace('\n', "<br>\n")
+    )
+}
+
+/// The one place a mail is built and handed to a mail server. `alternative` adds an HTML part
+/// after the plain text (multipart/alternative, plain text first); the person's own Send keeps
+/// the single plain part.
+fn smtp_send(account: &Account, compose: &ComposeRequest, alternative: bool) -> Result<(), ServiceError> {
     use lettre::{Message, Transport};
+
+    refuse_line_breaks(compose)?;
 
     let mut email_builder = Message::builder()
         .from(account.email.parse().map_err(|e| ServiceError {
@@ -993,6 +1029,14 @@ fn smtp_send(account: &Account, compose: &ComposeRequest) -> Result<(), ServiceE
             message: format!("Invalid cc address '{cc}': {e}"),
         })?);
     }
+    // Bcc was typed in the composer and never added: those people were silently not sent to.
+    // lettre puts them in the envelope and leaves the header off the wire.
+    for bcc in &compose.bcc {
+        email_builder = email_builder.bcc(bcc.parse().map_err(|e| ServiceError {
+            code: -32000,
+            message: format!("Invalid bcc address '{bcc}': {e}"),
+        })?);
+    }
 
     let body = if let Some(ref sig) = compose.signature {
         format!("{}\n\n--\n{}", compose.body, sig)
@@ -1000,12 +1044,21 @@ fn smtp_send(account: &Account, compose: &ComposeRequest) -> Result<(), ServiceE
         compose.body.clone()
     };
 
-    let email = email_builder
-        .body(body)
-        .map_err(|e| ServiceError {
-            code: -32000,
-            message: format!("Failed to build email: {e}"),
-        })?;
+    let built = if alternative {
+        use lettre::message::{header::ContentType, MultiPart, SinglePart};
+        let html = html_alternative(&body);
+        email_builder.multipart(
+            MultiPart::alternative()
+                .singlepart(SinglePart::builder().header(ContentType::TEXT_PLAIN).body(body))
+                .singlepart(SinglePart::builder().header(ContentType::TEXT_HTML).body(html)),
+        )
+    } else {
+        email_builder.body(body)
+    };
+    let email = built.map_err(|e| ServiceError {
+        code: -32000,
+        message: format!("Failed to build email: {e}"),
+    })?;
 
     // An OAuth account sends with its access token and no password. This was the missing half:
     // IMAP learned XOAUTH2 and SMTP never did, so an account signed in with Google could read
@@ -1040,7 +1093,9 @@ fn smtp_send(account: &Account, compose: &ComposeRequest) -> Result<(), ServiceE
         message: name(&e.to_string()),
     })?;
 
-    tracing::info!(to = ?compose.to, subject = %compose.subject, "Email sent");
+    // Nothing about the mail (who, what) is written above debug: a log is not the person's mail.
+    let recipients = compose.to.len() + compose.cc.len() + compose.bcc.len();
+    tracing::info!(recipients, "Email sent");
     Ok(())
 }
 
@@ -1068,6 +1123,11 @@ fn smtp_transport(
 ) -> Result<lettre::SmtpTransport, String> {
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 
+    // A server on this very machine is spoken to in the clear and with no credentials: nothing
+    // leaves the machine, and it is what the loopback mail server of the tests is (#1348).
+    if is_loopback(server) {
+        return Ok(lettre::SmtpTransport::builder_dangerous(server).port(port).timeout(Some(NET_TIMEOUT)).build());
+    }
     let builder = if port == 465 {
         lettre::SmtpTransport::relay(server)
     } else {
@@ -1085,6 +1145,95 @@ fn smtp_transport(
     } else {
         builder.build()
     })
+}
+
+/// Whether `server` names this machine itself: `localhost` or a loopback address.
+fn is_loopback(server: &str) -> bool {
+    let host = server.trim().trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The mail an agent asked the person about: the gate every such sender passes (#1348).
+///
+/// The caller hands over `approval_id`, the request the shell raised a card for; it can never
+/// hand over a "yes". This is the only place the grant is spent and the only way an agent's mail
+/// reaches [`smtp_send`]:
+///
+/// 1. a value with a line break in it is refused, before anything is asked of the shell;
+/// 2. the account must be the one the card named, the addresses must parse: a mail that could not
+///    go is refused before the Allow is burned;
+/// 3. `gate::permit` spends the grant for exactly `shell.send_mail` and the card arguments built
+///    from THESE values (to, cc, bcc, subject, body, account). The shell's refusal says whether
+///    the grant was for other values, was spent, or did not exist. No grant is honoured only
+///    where the shell's own mode asks nobody (full bypass), read from the mode file here;
+/// 4. only then is the mail built and delivered.
+fn gate_and_send(
+    request: &SendAskedRequest,
+    account: &Account,
+    mut authority: yantrik_service_sdk::gate::Authority,
+    deliver: &dyn Fn(&Account, &ComposeRequest) -> Result<(), ServiceError>,
+) -> Result<(), ServiceError> {
+    let refuse = |code: i32, message: String| ServiceError { code, message };
+    request.refuse_header_injection().map_err(|m| refuse(-32602, m))?;
+    if !account.email.eq_ignore_ascii_case(request.account.trim()) {
+        return Err(refuse(-32602, "the account on the card is not an account of this machine; nothing was sent.".into()));
+    }
+    if request.to.is_empty() {
+        return Err(refuse(-32602, "a mail needs at least one recipient; nothing was sent.".into()));
+    }
+    for (name, list) in [("to", &request.to), ("cc", &request.cc), ("bcc", &request.bcc)] {
+        for address in list {
+            if address.parse::<lettre::message::Mailbox>().is_err() {
+                return Err(refuse(-32602, format!("`{name}` has an address that is not one; nothing was sent.")));
+            }
+        }
+    }
+    let grant = request.approval_id.as_deref().map(str::trim).filter(|g| !g.is_empty());
+    yantrik_service_sdk::gate::permit(
+        &mut authority,
+        SEND_MAIL_APP,
+        SEND_MAIL_ACTION,
+        SEND_MAIL_GRADE,
+        SEND_MAIL_PURPOSE,
+        &request.card_args(),
+        grant,
+        None,
+    )
+    // -32010: no grant stood behind it. -32011: one was handed over and the shell refused the
+    // spend (other values, already spent, unknown). The shell's own sentence says which.
+    .map_err(|why| refuse(if grant.is_some() { -32011 } else { -32010 }, why))?;
+
+    let compose = ComposeRequest {
+        to: request.to.clone(),
+        cc: request.cc.clone(),
+        bcc: request.bcc.clone(),
+        subject: request.subject.clone(),
+        body: request.body.clone(),
+        reply_to_id: request.in_reply_to.clone(),
+        signature: None,
+    };
+    deliver(account, &compose)
+}
+
+impl EmailHandler {
+    /// `email.send_asked`: see [`gate_and_send`].
+    fn send_asked(&self, params: serde_json::Value) -> Result<serde_json::Value, ServiceError> {
+        let request: SendAskedRequest = serde_json::from_value(params).map_err(|e| ServiceError {
+            code: -32602,
+            message: format!("Invalid send_asked params: {e}"),
+        })?;
+        request.refuse_header_injection().map_err(|m| ServiceError { code: -32602, message: m })?;
+        // The account by its address, exactly: `pick` falls back to the first account, and a mail
+        // the card named from one address must never leave from another.
+        let all = self.all_accounts()?;
+        let found = all.iter().find(|a| a.email.eq_ignore_ascii_case(request.account.trim())).ok_or_else(|| ServiceError {
+            code: -32602,
+            message: "the account on the card is not an account of this machine; nothing was sent.".into(),
+        })?;
+        let account = self.get_account(&found.id)?;
+        gate_and_send(&request, &account, yantrik_service_sdk::gate::Authority::now(), &|a, c| smtp_send(a, c, true))?;
+        Ok(serde_json::json!({ "sent": true }))
+    }
 }
 
 /// The SELECT target and UID STORE argument for one flag change, as a pair.

@@ -12,6 +12,11 @@ pub mod method {
     pub const LIST_MESSAGES: &str = "email.list_messages";
     pub const GET_MESSAGE: &str = "email.get_message";
     pub const SEND_MESSAGE: &str = "email.send_message";
+    /// Send one mail that an agent (the companion, a harness through the bridge) asked the person
+    /// about. The caller hands over the id of the approval the shell raised, never a "yes": the
+    /// service spends that grant itself, bound to the mail's exact values, and delivers only if
+    /// the shell accepts the spend (#1348).
+    pub const SEND_ASKED: &str = "email.send_asked";
     pub const MARK_READ: &str = "email.mark_read";
     pub const MARK_STARRED: &str = "email.mark_starred";
     pub const MOVE_MESSAGE: &str = "email.move_message";
@@ -416,5 +421,191 @@ mod tests {
             folder_or_inbox(&serde_json::json!({"folder": "[Gmail]/Sent Mail"})),
             "[Gmail]/Sent Mail"
         );
+    }
+}
+
+// ── The mail an agent asks about (#1348 a) ──────────────────────────────────────────────────
+
+/// What the always-asked card for a sent mail says is being asked.
+pub const SEND_MAIL_PURPOSE: &str = "Send an email from the person's account. Once sent it cannot be undone.";
+
+/// The mail's own app and action on the shell's approval card, and the grade it is published at.
+pub const SEND_MAIL_APP: &str = "shell";
+pub const SEND_MAIL_ACTION: &str = "send_mail";
+pub const SEND_MAIL_GRADE: &str = "sensitive";
+
+/// One mail an agent asks to send, with the approval that stands behind it.
+///
+/// `approval_id` is the request id the shell answered `request_approval` with. `None` is only
+/// honoured when the shell's mode asks nobody (full bypass); the service reads the mode itself.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendAskedRequest {
+    /// The address the mail is sent from: the account, as the card shows it.
+    pub account: String,
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    #[serde(default)]
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    /// The `Message-ID` of the mail this answers, for threading. A header the card does not show.
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub approval_id: Option<String>,
+}
+
+/// One free-text value as the card draws it: a JSON string inside a JSON string, so it is visibly
+/// one value whatever it holds.
+fn card_quoted(text: &str) -> serde_json::Value {
+    serde_json::Value::String(serde_json::Value::String(text.to_string()).to_string())
+}
+
+/// The arguments the card shows and the grant is bound to: all of the mail, nothing clipped.
+/// The one definition: the companion raises the card with it and the service spends the grant
+/// with it, so what was shown and what is delivered cannot be described two ways.
+pub fn send_mail_card_args(
+    account: &str,
+    to: &[String],
+    cc: &[String],
+    bcc: &[String],
+    subject: &str,
+    body: &str,
+) -> serde_json::Value {
+    let mut args = serde_json::json!({
+        "account": account,
+        "to": card_quoted(&to.join(", ")),
+        "subject": card_quoted(subject),
+        "body": card_quoted(body),
+    });
+    for (key, list) in [("cc", cc), ("bcc", bcc)] {
+        if !list.is_empty() {
+            args[key] = card_quoted(&list.join(", "));
+        }
+    }
+    args
+}
+
+impl SendAskedRequest {
+    /// The card arguments for exactly this mail.
+    pub fn card_args(&self) -> serde_json::Value {
+        send_mail_card_args(&self.account, &self.to, &self.cc, &self.bcc, &self.subject, &self.body)
+    }
+
+    /// Refuse (not clean) a line break in any header-bound value: an address, the subject, the
+    /// account or the threading id. A CR or LF there is how one header becomes two.
+    pub fn refuse_header_injection(&self) -> Result<(), String> {
+        let named = [("account", &self.account), ("subject", &self.subject)];
+        let lists = [("to", &self.to), ("cc", &self.cc), ("bcc", &self.bcc)];
+        for (name, value) in named {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("`{name}` has a line break in it; a header value never does, so nothing was sent."));
+            }
+        }
+        for (name, list) in lists {
+            if list.iter().any(|v| v.contains(['\r', '\n'])) {
+                return Err(format!("`{name}` has a line break in an address; nothing was sent."));
+            }
+        }
+        if self.in_reply_to.as_deref().is_some_and(|v| v.contains(['\r', '\n'])) {
+            return Err("`in_reply_to` has a line break in it; nothing was sent.".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod send_asked_tests {
+    use super::*;
+
+    fn mail() -> SendAskedRequest {
+        SendAskedRequest {
+            account: "ada@example.com".into(),
+            to: vec!["a@example.com".into(), "b@example.com".into()],
+            cc: vec![],
+            bcc: vec!["c@example.com".into()],
+            subject: "Invoice; to: x".into(),
+            body: "line\nto: \"y\"".into(),
+            in_reply_to: None,
+            approval_id: None,
+        }
+    }
+
+    /// Every part of the mail is on the card, quoted, and Bcc is shown (and only when there is one).
+    #[test]
+    fn the_card_names_every_part_including_bcc() {
+        let args = mail().card_args();
+        let back = |k: &str| serde_json::from_str::<String>(args[k].as_str().unwrap()).unwrap();
+        assert_eq!(args["account"], "ada@example.com");
+        assert_eq!(back("to"), "a@example.com, b@example.com");
+        assert_eq!(back("bcc"), "c@example.com");
+        assert_eq!(back("subject"), "Invoice; to: x");
+        assert_eq!(back("body"), "line\nto: \"y\"");
+        assert!(args.get("cc").is_none());
+    }
+
+    /// Any difference in any field is a different card, so a grant bound to one is no grant for the other.
+    #[test]
+    fn a_change_to_any_field_changes_the_card() {
+        let shown = mail().card_args();
+        let edits: [fn(&mut SendAskedRequest); 6] = [
+            |m| m.to.push("z@example.com".into()),
+            |m| m.cc.push("z@example.com".into()),
+            |m| m.bcc.clear(),
+            |m| m.subject.push('!'),
+            |m| m.body.push('!'),
+            |m| m.account = "other@example.com".into(),
+        ];
+        for edit in edits {
+            let mut m = mail();
+            edit(&mut m);
+            assert_ne!(m.card_args(), shown);
+        }
+    }
+
+    #[test]
+    fn a_line_break_anywhere_a_header_is_made_is_refused() {
+        assert!(mail().refuse_header_injection().is_ok());
+        let edits: [fn(&mut SendAskedRequest); 7] = [
+            |m| m.subject = "a\rb".into(),
+            |m| m.subject = "a\nb".into(),
+            |m| m.to = vec!["a@b\r\nBcc: x@y".into()],
+            |m| m.cc = vec!["a@b\n".into()],
+            |m| m.bcc = vec!["\ra@b".into()],
+            |m| m.account = "a@b\n".into(),
+            |m| m.in_reply_to = Some("<a@b>\r\nX: y".into()),
+        ];
+        for edit in edits {
+            let mut m = mail();
+            edit(&mut m);
+            assert!(m.refuse_header_injection().is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod card_vectors {
+    use super::*;
+
+    /// The bridge (Python) builds the card for an agent's mail itself; the grant is bound to the
+    /// bytes this crate builds. The two must agree on every value, so both read one file.
+    #[test]
+    fn the_bridges_card_is_this_crates_card() {
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../deploy/yantrik-os/mail-card-vectors.json")).unwrap();
+        assert!(vectors.len() >= 3);
+        for v in vectors {
+            let list = |k: &str| v["mail"][k].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>();
+            let card = send_mail_card_args(
+                v["mail"]["account"].as_str().unwrap(),
+                &list("to"),
+                &list("cc"),
+                &list("bcc"),
+                v["mail"]["subject"].as_str().unwrap(),
+                v["mail"]["body"].as_str().unwrap(),
+            );
+            assert_eq!(card, v["card"], "{}", v["mail"]);
+        }
     }
 }
