@@ -1795,6 +1795,8 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let target = approval_wording::visible(&card.target);
     let explained = approval_wording::visible_sentence(&card.explained);
     let summary = approval_wording::visible(&card.summary);
+    // Worked out before `card`'s fields are moved into the row.
+    let age_text = age_shown(&card);
     crate::ApprovalRequest {
         // What the machine established, first, and the name the caller gave itself, under it
         // and marked unverified: the order the Notifications card already reads its sender in.
@@ -1881,7 +1883,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         session: card.session,
         // Whole minutes and what happens then, so nothing on the card ticks (sign-off item 5).
         age_text: if card.status == Status::Pending {
-            age_shown(&card).into()
+            age_text.into()
         } else {
             slint::SharedString::new()
         },
