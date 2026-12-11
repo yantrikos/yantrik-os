@@ -164,7 +164,7 @@ hi_note_failure() { # <name> <reason>: replaced by the next failure, cleared by 
   [ ! -L "$f" ] || rm -f "$f"
   install -d -m 0755 -o root -g root "$HI_STATE" 2>/dev/null || [ -d "$HI_STATE" ] || return 0
   { printf 'failed %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" | tr -d '\000-\010\013-\037\177'
-    printf 'build %s\n' "$(hi_build_id)"; } > "$f.new" 2>/dev/null \
+    printf 'build %s\n' "$(hi_build_id | grep . || echo unknown)"; } > "$f.new" 2>/dev/null \
     && chmod 0644 "$f.new" && mv -f "$f.new" "$f" 2>/dev/null || true
 }
 hi_clear_failure() { # a success clears the failure note and the rollback marker with it
@@ -185,21 +185,46 @@ hi_failure_build() { # <name>: the build the last failed move ran on (empty if t
 # move the person asks for (`migrate-harnesses` by hand, `harness install`) always tries. A rollback
 # is not a failed move and is recorded apart (hi_note_rollback): its marker blocks the automatic move
 # whatever failure note is there, until a move succeeds (hi_mark_migrated clears it) or the person asks.
+hi_rollback_phrase="was rolled back, so no move was tried"
+hi_write_rolledback() { # <name>: the marker, written whole (repairs a legacy note's missing marker too)
+  local f; f="$(hi_rolledback_file "$1")"
+  [ ! -L "$f" ] || rm -f "$f"
+  install -d -m 0755 -o root -g root "$HI_STATE" 2>/dev/null || [ -d "$HI_STATE" ] || return 0
+  printf 'rolledback %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f.new" 2>/dev/null \
+    && chmod 0644 "$f.new" && mv -f "$f.new" "$f" 2>/dev/null || true
+}
+# Is the note there a rollback's? Either the marker, or the one-line note a build before this one wrote
+# for a rollback (<name>.failed with the phrase, no marker, no build line): that one is read as a rollback
+# and the marker is written, so the state is repaired once.
+hi_rolled_back() { # <name>
+  local m t; m="$(hi_rolledback_file "$1")"
+  [ -f "$m" ] && [ ! -L "$m" ] && return 0
+  t="$(hi_failure_text "$1")" || return 1
+  case "$t" in *"$hi_rollback_phrase"*) hi_write_rolledback "$1"; return 0 ;; esac
+  return 1
+}
 hi_auto_blocked() { # <name>: succeeds (and says why) when an automatic move must not start
-  local m t b; m="$(hi_rolledback_file "$1")"
-  if [ -f "$m" ] && [ ! -L "$m" ]; then
+  local t b cur
+  if hi_rolled_back "$1"; then
     info "$1 stays the person's: the update that moves it to the mind account was rolled back, so no move is tried unasked. When you want it, run: sudo yantrik-update harness install $1"
     return 0
   fi
   t="$(hi_failure_text "$1")" || return 1
   [ -n "$t" ] || return 1
-  b="$(hi_failure_build "$1")"
-  [ "$b" = "$(hi_build_id)" ] || return 1
+  # The same build only: a build that is not known (no git= in BUILD, or a note with "build unknown") is
+  # the same as nothing, so it retries once per run, as it did before #1641.
+  b="$(hi_failure_build "$1")"; cur="$(hi_build_id)"
+  [ -n "$cur" ] && [ -n "$b" ] && [ "$b" != unknown ] && [ "$b" = "$cur" ] || return 1
   info "$1 stays the person's: the move failed on this build for: ${t#* }; it is tried again after the next update, or now with \`yantrik-update migrate-harnesses\`"
 }
-# A failed move that is being tried again: says so, with the earlier reason (prints it, succeeds).
+# A move that is being tried again (by an update on a new build, or because the person asked): says
+# so. For a rollback's note the sentence is the rollback's, not "the last move failed".
 hi_retrying() { # <name>
-  local t; t="$(hi_failure_text "$1")" || return 1
+  local t; t="$(hi_failure_text "$1")" || t=""
+  if hi_rolled_back "$1"; then
+    info "$1: the update that moves it to the mind account was rolled back, so no move was tried; trying it now. It says below how it ends"
+    return 0
+  fi
   [ -n "$t" ] || return 1
   info "$1: the last move to the mind account failed ($t); trying it again now, once. It says below how it ends"
 }
@@ -209,15 +234,20 @@ hi_retrying() { # <name>
 # beside this updater) does not start the move unasked (the 520 gate on #1076). `harness install` or
 # `migrate-harnesses` by hand is the way back, and a success clears the marker.
 hi_note_rollback() {
-  local name f
+  local name
   for name in hermes; do
     hi_migrated "$name" && continue
-    f="$(hi_rolledback_file "$name")"
-    [ ! -L "$f" ] || rm -f "$f"
-    install -d -m 0755 -o root -g root "$HI_STATE" 2>/dev/null || [ -d "$HI_STATE" ] || continue
-    printf 'rolledback %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f.new" 2>/dev/null \
-      && chmod 0644 "$f.new" && mv -f "$f.new" "$f" 2>/dev/null || true
+    hi_write_rolledback "$name"
+    # With no failure noted, also the one line a build before this one writes, so a person who rolls back
+    # to such a build (which knows only <name>.failed) is blocked there too.
+    [ -n "$(hi_failure_text "$name")" ] || hi_write_old_note "$name"
   done
+}
+hi_write_old_note() { # <name>: "failed <time> <phrase>", one line, as the build before #1641 wrote it
+  local f; f="$(hi_failure_file "$1")"
+  [ ! -L "$f" ] || rm -f "$f"
+  printf 'failed %s the update that moves it to the mind account %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$hi_rollback_phrase" > "$f.new" 2>/dev/null \
+    && chmod 0644 "$f.new" && mv -f "$f.new" "$f" 2>/dev/null || true
 }
 
 # ── Leaving things as they were ─────────────────────────────────────────────────────────

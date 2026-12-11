@@ -7027,8 +7027,14 @@ EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >
     "$(stat -c %a "$t1/prefix/share" "$t1/prefix/share/harnesses/lib/install" "$t1/prefix/share/a.conf" "$t1/prefix/share/harnesses/lib/install/hermes-launcher.sh" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
   is "install under umask 077: bin/ 755, its program 755, BUILD 644" "755 755 644" \
     "$(stat -c %a "$t1/prefix/bin" "$t1/prefix/bin/yos" "$t1/prefix/BUILD" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+  # With a stand-in for root, the desktop user and runuser, so the `runuser find ! -readable` pass runs.
   ln -s /nonexistent-target "$um/share/dangling"; ln -s /nonexistent-target "$um/bin/dangling"
-  is "readable: a dangling link under share or bin is not a fault" "" "$(readable_chk)"
+  : > "$root/runuser.log"
+  is "readable: a dangling link under share or bin is not a fault, through the runuser pass" "" \
+    "$( ( id() { if [ "${1:-}" = -u ]; then echo 0; else command id "$@"; fi; }; desktop_owner() { echo asha; }
+          runuser() { echo "runuser $*" >> "$root/runuser.log"; shift 2; [ "${1:-}" = -- ] && shift; "$@"; }
+          SHARE_DIR="$um/share"; BIN_DIR="$um/bin"; BUILD_FILE="$um/BUILD"; readable_verdict ) )"
+  t "... and the runuser pass really ran, as the filtered user" "runuser -u asha -- find" "$(cat "$root/runuser.log")"
   rm -f "$um/share/dangling" "$um/bin/dangling"
   is "readable: the repair command quotes its paths" "yes" "$(grep -qF "printf '%q' \"\$SHARE_DIR\"" "$SELF_PATH" && echo yes || echo no)"
   is "readable: the desktop user is filtered before runuser, as the other callers do" "yes" \

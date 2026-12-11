@@ -242,8 +242,41 @@ yes "even on a newer build the rollback blocks" hi_auto_blocked hermes
 has "... and says it was rolled back" "was rolled back, so no move is tried unasked" "$(said)"
 : > "$work/log/run"; reconcile_harness_isolation
 is "reconcile starts no move" "0" "$(wc -c < "$work/log/run" | tr -d ' ')"
-echo "-- the person asking always tries"
-yes "migrate-harnesses by hand is not gated (HI_AUTO unset)" test -z "${HI_AUTO:-}"
+echo "-- B2: the one-line rollback note a build before this one wrote still blocks, and is repaired"
+reset; disk 99999999; printf 'git=aaaa111\n' > "$PREFIX/BUILD"
+mkdir -p "$HI_STATE"
+printf 'failed 2026-12-01T00:00:00Z the update that moves it to the mind account was rolled back, so no move was tried\n' > "$HI_STATE/hermes.failed"
+printf 'git=bbbb222\n' > "$PREFIX/BUILD"
+no "(no marker yet)" test -e "$HI_STATE/hermes.rolledback"
+: > "$work/log/run"; reconcile_harness_isolation
+is "the legacy note, a newer build, reconcile: nothing is started" "0" "$(wc -c < "$work/log/run" | tr -d ' ')"
+yes "... and the marker was written, so the state is repaired once" test -f "$HI_STATE/hermes.rolledback"
+echo "-- the other direction: a rollback with no failure also writes the old one-line note"
+reset; hi_note_rollback
+yes "the marker" test -f "$HI_STATE/hermes.rolledback"
+yes "and the old note, which a build that knows only <name>.failed reads as a block" test -f "$HI_STATE/hermes.failed"
+is "... one line" "1" "$(wc -l < "$HI_STATE/hermes.failed" | tr -d ' ')"
+has "... with the phrase the old build tests for" "was rolled back, so no move was tried" "$(cat "$HI_STATE/hermes.failed")"
+: > "$work/said"; hi_retrying hermes
+has "a by-hand retry says the rollback's sentence" "was rolled back, so no move was tried; trying it now" "$(said)"
+lacks "... not 'the last move failed'" "the last move to the mind account failed" "$(said)"
+reset; hi_note_failure hermes "its installer stopped"; hi_note_rollback
+has "a failure already noted keeps its own note (no old note over it)" "its installer stopped" "$(cat "$HI_STATE/hermes.failed")"
+echo "-- an unknown build is not the same build"
+reset; disk 99999999; : > "$PREFIX/BUILD"
+hi_note_failure hermes "its installer stopped"
+has "a failure with no git= in BUILD is noted as build unknown" "build unknown" "$(cat "$HI_STATE/hermes.failed")"
+no "... and is not blocked (it retries once per run)" hi_auto_blocked hermes
+: > "$work/log/run"; reconcile_harness_isolation
+has "... reconcile starts the move" "migrate-harnesses" "$(cat "$work/log/run")"
+printf 'git=cccc333\n' > "$PREFIX/BUILD"
+no "a note that says unknown is not the same as a known build" hi_auto_blocked hermes
+reset; printf 'git=cccc333\n' > "$PREFIX/BUILD"; hi_note_failure hermes "x"; : > "$PREFIX/BUILD"
+no "a known note against an unknown build is not blocked either" hi_auto_blocked hermes
+echo "-- the person asking always tries: hi_migrate_all with a same-build failure note"
+reset; disk 99999999; printf 'git=aaaa111\n' > "$PREFIX/BUILD"; hi_note_failure hermes "its installer stopped"
+is "by hand (HI_AUTO unset), it starts the move" "called" "$( ( hi_install() { echo called; }; unset HI_AUTO; hi_migrate_all 2>/dev/null ) | head -n 1)"
+is "automatic (HI_AUTO=1), the same note starts nothing" "" "$( ( hi_install() { echo called; }; HI_AUTO=1 hi_migrate_all 2>/dev/null ) | head -n 1)"
 echo "-- the retry happens once per run, and says how it ended"
 is "hi_migrate_all has no while/until loop around the move" "0" \
   "$(sed -n '/^hi_migrate_all()/,/^}/p' "$here/harness-isolation.sh" | grep -c '^[[:space:]]*\(while\|until\)\b')"
