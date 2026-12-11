@@ -3387,6 +3387,14 @@ def run_tool(tool, args, present=None):
             mail, refusal = mail_request(args.get("args"))
             if refusal is not None:
                 return policy_answer(refusal), False
+            if os.environ.get("YANTRIK_MIND_RUN", "").strip():
+                # A bridge on the mind door cannot send: `yos send-mail` refuses there (the door
+                # does not serve the email service). A card raised first would be pressed and lead
+                # nowhere (#1666), so nothing is asked and the sentence says so.
+                return policy_answer(
+                    "REFUSED: this bridge runs on the mind door and cannot send mail yet, so no card was "
+                    "put up and nothing was sent. If the person wants the mail, a draft can be opened for "
+                    "them to send themselves."), False
             args = dict(args, args=mail_card(mail))
         args, refusal = address_for_card(args)
         if refusal is not None:

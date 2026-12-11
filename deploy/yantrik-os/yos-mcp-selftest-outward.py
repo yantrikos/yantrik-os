@@ -80,4 +80,21 @@ send_mail = yos_src.split("def cmd_send_mail(argv):")[1].split("\n# ── The b
 check("yos send-mail reads stdin and refuses an argument", "sys.stdin.read()" in send_mail and "if argv not in" in send_mail)
 check("yos send-mail sends the agent token beside the params", 'params["agent_token"] = token' in send_mail)
 check("the mail is in no environment variable of the child", "mail_input" in src and "env[" not in src.split("mail_input = json.dumps")[1][:200])
+
+# #1666: on the mind door the bridge asks nothing for a mail it cannot send.
+asked = []
+saved = (mcp.guard_act, os.environ.get("YANTRIK_MIND_RUN"))
+mcp.guard_act = lambda a: asked.append(a) or (None, None, None, "grant-x")
+os.environ["YANTRIK_MIND_RUN"] = "/run/yantrik/mind"
+try:
+    answer, failed = mcp.run_tool({"name": "os_act", "argv": lambda a: [], "timeout": 5},
+                                  {"app": "shell", "action": "send_mail", "args": dict(base)})
+finally:
+    mcp.guard_act = saved[0]
+    if saved[1] is None:
+        os.environ.pop("YANTRIK_MIND_RUN", None)
+    else:
+        os.environ["YANTRIK_MIND_RUN"] = saved[1]
+check("on the door, os_act shell.send_mail asks for no approval and says nothing was sent",
+      not asked and "nothing was sent" in answer)
 sys.exit(1 if FAILED else 0)
