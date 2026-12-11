@@ -574,6 +574,38 @@ fn spend_params(
     params
 }
 
+/// May the caller spend request `id`, which was asked for `asked_for` (empty: for no agent)?
+///
+/// The one rule, pure, shared by the shell's `consume_approval` and by every test stand-in for
+/// it, so the two cannot drift apart (#1348, round 3: a stand-in stricter than the shell passed a
+/// test the shell would have failed). `calling` is who the call arrived as:
+///
+/// - `None`: no agent token came with the call. It spends only a grant that was asked for no
+///   agent (the companion's, the person's own `yos act`). A grant an AGENT asked for is not spent
+///   by a call that leaves the token out: leaving it out must not pass as the companion.
+/// - `Some(Err(_))`: a token came and was not believed. It spends nothing.
+/// - `Some(Ok(agent))`: that agent spends what was asked for it, and nothing else. A grant asked
+///   for no agent is not an agent's to spend; a child handed its parent's id is refused.
+pub fn grant_belongs(id: &str, asked_for: &str, calling: Option<Result<&str, &str>>) -> Result<(), String> {
+    let not_yours = || {
+        format!(
+            "`{id}` was asked for {}, not for the agent making this call. A grant is not handed \
+             from one agent to another — ask for your own. Nothing was authorised.",
+            if asked_for.is_empty() { "by a caller that runs as no agent".to_string() } else { format!("agent `{asked_for}`") }
+        )
+    };
+    match calling {
+        None if asked_for.is_empty() => Ok(()),
+        None => Err(not_yours()),
+        Some(Err(_)) => Err(format!(
+            "the agent token that came with this call was not believed, so `{id}` was not spent. \
+             Nothing was authorised."
+        )),
+        Some(Ok(agent)) if agent == asked_for => Ok(()),
+        Some(Ok(_)) => Err(not_yours()),
+    }
+}
+
 /// The grant an `app.act` call carries: the `request_id` the shell answered `request_approval`
 /// with, once a person has pressed Allow. Optional, and deliberately so — most calls need none —
 /// and an empty one is none.
@@ -1917,5 +1949,24 @@ mod tests {
         assert_eq!(full["outcome"], "allow", "full bypass runs it unasked");
         let plan = find("plan/standard/ceiling=sensitive/unrecoverable=false/open_ended=true/rule=true/grant=false".into());
         assert_eq!((plan["outcome"].as_str(), plan["door"].as_str()), (Some("GRANT"), Some("refuse")), "plan refuses it, rule or not");
+    }
+
+    /// Whose grant it is, all five cases and the unbelieved token (#1348 round 3).
+    #[test]
+    fn a_grant_is_spent_only_by_the_agent_it_was_asked_for() {
+        // An agent's grant: the same agent, another agent, and a call that names no agent.
+        assert!(grant_belongs("a-1", "pi:c-1", Some(Ok("pi:c-1"))).is_ok());
+        let other = grant_belongs("a-1", "pi:c-1", Some(Ok("pi:c-2"))).unwrap_err();
+        assert!(other.contains("not for the agent making this call") && other.contains("pi:c-1"), "{other}");
+        let none = grant_belongs("a-1", "pi:c-1", None).unwrap_err();
+        assert!(none.contains("not for the agent making this call") && none.contains("agent `pi:c-1`"), "leaving the token out must not pass as the companion: {none}");
+        // A grant asked for no agent (the companion's, the person's own `yos act`): no agent spends it
+        // (today's rule, kept); a call that names no agent does.
+        assert!(grant_belongs("a-2", "", None).is_ok());
+        let agent = grant_belongs("a-2", "", Some(Ok("pi:c-1"))).unwrap_err();
+        assert!(agent.contains("by a caller that runs as no agent"), "{agent}");
+        // A token that was not believed spends nothing, whoever the grant was for.
+        assert!(grant_belongs("a-1", "pi:c-1", Some(Err("no"))).is_err());
+        assert!(grant_belongs("a-2", "", Some(Err("no"))).is_err());
     }
 }

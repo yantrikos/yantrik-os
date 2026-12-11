@@ -1200,30 +1200,19 @@ fn draw_in_pane(agent: &str, request: &str, app: &str, action: &str) -> bool {
 
 /// May the caller spend request `id`, which was asked for `asked_for` (empty: for no agent)?
 ///
-/// A caller that runs as no agent — the person's own `yos act`, or a call that carried no token
-/// — is not told apart here and is let through, as before. A caller that presented a token is
-/// held to it: a token that was not believed spends nothing, and an agent spends only what was
+/// The rule is `yantrik_ipc_transport::gate::grant_belongs`, shared with the tests that stand in
+/// for this shell so they cannot be looser or stricter than it (#1348). In short: a call that
+/// names no agent spends only a grant that was asked for no agent; an agent spends only what was
 /// asked for it, whichever door the spend came through (#182) — the socket's `consume_approval`
-/// or the shell's own in-process dispatch. A child agent handed its parent's request id is
-/// refused, because a child starts with no grants.
+/// or the shell's own in-process dispatch; a token that was not believed spends nothing; a child
+/// handed its parent's request id is refused, because a child starts with no grants.
 fn grant_belongs(
     id: &str,
     asked_for: &str,
     calling: &Option<Result<crate::agents::AgentId, String>>,
 ) -> Result<(), String> {
-    match calling {
-        None => Ok(()),
-        Some(Err(_)) => Err(format!(
-            "the agent token that came with this call was not believed, so `{id}` was not spent. \
-             Nothing was authorised."
-        )),
-        Some(Ok(agent)) if agent.0 == asked_for => Ok(()),
-        Some(Ok(_)) => Err(format!(
-            "`{id}` was asked for {}, not for the agent making this call. A grant is not handed \
-             from one agent to another — ask for your own. Nothing was authorised.",
-            if asked_for.is_empty() { "by a caller that runs as no agent".to_string() } else { format!("agent `{asked_for}`") }
-        )),
-    }
+    let seen = calling.as_ref().map(|who| who.as_ref().map(|agent| agent.0.as_str()).map_err(|why| why.as_str()));
+    yantrik_ipc_transport::gate::grant_belongs(id, asked_for, seen)
 }
 
 /// Who the `consume_approval` call being dispatched is for (#182).
@@ -3032,7 +3021,9 @@ mod control_approvals_tests {
         assert!(err.contains("not handed from one agent to another") && err.contains("pi:c-parent"), "{err}");
         assert!(grant_belongs("appr-2", "", &child).is_err(), "nor one the person asked for");
         assert!(grant_belongs("appr-1", "pi:c-parent", &Some(Err("no".into()))).is_err(), "a token not believed spends nothing");
-        assert!(grant_belongs("appr-1", "pi:c-parent", &None).is_ok(), "a caller that runs as no agent, as before — an app's dispatch forwards the claim it was handed (#182)");
+        assert!(grant_belongs("appr-1", "pi:c-parent", &None).is_err(), "a call that names no agent does not spend an agent's grant: leaving the token out is not the companion (#1348)");
+        assert!(grant_belongs("appr-3", "", &None).is_ok(), "a grant asked for no agent is spent by a call that names none, as before");
+        assert!(grant_belongs("appr-3", "", &parent).is_err(), "and by no agent, as before");
     }
 
     fn card(id: &str, status: crate::approvals::Status, agent: &str) -> crate::approvals::Card {
@@ -3905,6 +3896,17 @@ mod grant_spends_tests {
         // In-process door, where the shell's own dispatch hands the spender the claim directly.
         let err = spend_in_process(id, "notes", "create_note", &args, Some(&claim("t-b-182"))).unwrap_err();
         assert!(err.contains("not for the agent making this call"), "{err}");
+
+        // A call that names no agent — the token left out — does not pass for the companion: it
+        // is refused at both doors, and the grant stays the person's (#1348, round 3).
+        let err = spend_in_process(id, "notes", "create_note", &args, None).unwrap_err();
+        assert!(err.contains("not for the agent making this call") && err.contains("agent `pi:c-182`"), "{err}");
+        {
+            // No token in scope: the socket door's reading of the same call.
+            let _none = AgentTokenScope::enter(None);
+            let err = grant_belongs(id, approvals::agent_of(id).as_deref().unwrap_or_default(), &spending_agent(&forwarded)).unwrap_err();
+            assert!(err.contains("not for the agent making this call"), "{err}");
+        }
 
         // Agent A spends its own grant through the same two doors — and it holds once.
         {
