@@ -79,6 +79,7 @@ pub fn catch_up(m: &mut Model, fx: &mut Fx) {
     if any {
         arm(m, fx);
     }
+    crate::learn::learn(m);
 }
 
 fn arm(m: &mut Model, fx: &mut Fx) {

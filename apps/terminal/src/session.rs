@@ -23,7 +23,7 @@ enum Input {
     Resize(u16, u16),
 }
 struct State {
-    parser: Mutex<vt100::Parser>,
+    parser: Mutex<vt100::Parser<crate::shell_marks::Marks>>,
     alive: AtomicBool,
     closing: AtomicBool,
     exit: Mutex<Option<i32>>,
@@ -65,7 +65,10 @@ pub struct Snapshot {
 
 impl Session {
     pub fn spawn(dir: &Path, rows: u16, cols: u16, notify: Notify) -> anyhow::Result<Self> {
-        Self::spawn_shell(&Self::login_shell(), &["-i"], dir, rows, cols, notify)
+        let shell = Self::login_shell();
+        let args = crate::integration::args(&shell, crate::integration::script().as_deref());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Self::spawn_shell(&shell, &args, dir, rows, cols, notify)
     }
 
     /// The person's shell, or the first of bash and sh that is there.
@@ -121,6 +124,7 @@ impl Session {
             .current_dir(dir)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
+            .env(crate::integration::ENV, "1")
             .env_remove("COLUMNS")
             .env_remove("LINES")
             .stdin(pts.try_clone()?)
@@ -142,7 +146,7 @@ impl Session {
         let mut child = command.spawn()?;
         let pid = child.id();
         let state = Arc::new(State {
-            parser: Mutex::new(vt100::Parser::new(rows, cols, HISTORY_LINES)),
+            parser: Mutex::new(vt100::Parser::new_with_callbacks(rows, cols, HISTORY_LINES, Default::default())),
             alive: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             exit: Mutex::new(None),
@@ -235,7 +239,13 @@ impl Session {
                             Ok(0) => break 'worker,
                             Ok(n) => {
                                 shared.tty.note_shell(pid);
-                                shared.parser.lock().unwrap().process(&bytes[..n]);
+                                {
+                                    let mut parser = shared.parser.lock().unwrap();
+                                    parser.process(&bytes[..n]);
+                                    if parser.callbacks().phase() == crate::shell_marks::Phase::Typing {
+                                        parser.callbacks_mut().note_echo(crate::shell_marks::password_prompt_up(raw));
+                                    }
+                                }
                                 shared.revision.fetch_add(1, Ordering::Release);
                                 changed();
                             }
@@ -347,6 +357,15 @@ impl Session {
             return Ok(());
         }
         self.send(Input::Resize(size.0, size.1))
+    }
+    /// What the shell's marks have told (`shell_marks.rs`), read with the screen they were read on.
+    pub fn marks<R>(&self, f: impl FnOnce(&crate::shell_marks::Marks, &vt100::Screen) -> R) -> R {
+        let parser = self.state.parser.lock().unwrap();
+        f(parser.callbacks(), parser.screen())
+    }
+    /// The commands that ended since the last call.
+    pub fn take_ran(&self) -> Vec<crate::shell_marks::Ran> {
+        self.state.parser.lock().unwrap().callbacks_mut().take_ran()
     }
     pub fn alive(&self) -> bool {
         self.state.alive.load(Ordering::Acquire)
