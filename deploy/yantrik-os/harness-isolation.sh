@@ -399,6 +399,8 @@ hi_migrate_all() {
     fi
     hi_person_has "$name" "$home" || continue
     hi_has_installer "$name" || { info "$name stays the person's for now: this build's installer is older than the mind account"; continue; }
+    # An automatic run (reconcile's) does not retry on the build that failed, nor after a rollback.
+    [ -z "${HI_AUTO:-}" ] || ! hi_auto_blocked "$name" || continue
     # A move that failed before is tried again, once, here; it says how it ended (#1641).
     if hi_retrying "$name"; then
       hi_install "$name" && info "$name: the move that failed earlier worked this time; it is under the mind account now"
@@ -538,8 +540,8 @@ reconcile_harness_isolation() {
     hi_person_has "$name" "$home" && hi_has_installer "$name" && ! hi_auto_blocked "$name" && todo=1
   done
   [ "$todo" = 1 ] || return 0
-  command -v systemd-run >/dev/null 2>&1 || { hi_migrate_all; return 0; }
-  if systemd-run --quiet --unit=yantrik-harness-migrate --no-block --collect \
+  command -v systemd-run >/dev/null 2>&1 || { HI_AUTO=1 hi_migrate_all; return 0; }
+  if systemd-run --quiet --unit=yantrik-harness-migrate --no-block --collect --setenv=HI_AUTO=1 \
        "$BIN_DIR/yantrik-update" migrate-harnesses >/dev/null 2>&1; then
     info "harnesses are being moved to the mind account in the background: journalctl -u yantrik-harness-migrate"
   else

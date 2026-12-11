@@ -1402,19 +1402,20 @@ report_stale() {
 readable_verdict() {
   local p bad="" first user="" shown
   [ "$(id -u)" = 0 ] && user="$(desktop_owner)"
+  case "$user" in ''|root|*[!a-z0-9_-]*) user="" ;; esac   # the filter the other desktop_owner callers use
   for p in "$SHARE_DIR" "$BIN_DIR" "$BUILD_FILE"; do
     [ -e "$p" ] || continue
     first="$(find "$p" \( \( -type d ! -perm -005 \) -o \( -type f ! -perm -004 \) \) -print -quit 2>/dev/null)"
     if [ -z "$first" ] && [ -n "$user" ] && [ "$user" != root ] && command -v runuser >/dev/null 2>&1 \
        && runuser -u "$user" -- true >/dev/null 2>&1; then
-      first="$(runuser -u "$user" -- find "$p" ! -readable -print -quit 2>/dev/null)"
+      first="$(runuser -u "$user" -- find "$p" \( -type d -o -type f \) ! -readable -print -quit 2>/dev/null)"
     fi
     [ -z "$first" ] || bad="$bad $p (for instance $first)"
   done
   [ -n "$bad" ] || return 0
   shown="${user:-the desktop user}"
   printf 'files %s must read are not readable:%s. Repair it with: sudo chmod -R go-w,a+rX %s %s %s' \
-    "$shown" "$bad" "$SHARE_DIR" "$BIN_DIR" "$BUILD_FILE"
+    "$shown" "$bad" "$(printf '%q' "$SHARE_DIR")" "$(printf '%q' "$BIN_DIR")" "$(printf '%q' "$BUILD_FILE")"
   return 1
 }
 
@@ -7000,6 +7001,38 @@ c.sendall((json.dumps({"ok": True, "seeded": req["rules"]}) + "\n").encode())' "
   out="$( ( SHARE_DIR="$um/share"; BIN_DIR="$um/bin"; BUILD_FILE="$um/BUILD"; report_stale() { :; }; harness_bridge_verdict() { return 0; }
             finish_update ) 2>&1 )"
   t "... and healthy when it can" "healthy - update complete" "$out"
+  # T1 (#1641): the path that broke. A child bash started under umask 077 goes through the script's own
+  # top (up to PREFIX=), unpacks a bundle with the script's own tar flags, and runs the script's own share
+  # install lines; share/, bin/ and BUILD must come out as on the ISO. On a script with no `umask 022`
+  # this is drwx------ and fails.
+  local t1="$root/t1" t1src="$root/t1src"
+  mkdir -p "$t1src/b/share/harnesses/lib/install" "$t1src/b/bin" "$t1"
+  printf '#!/bin/sh\n' > "$t1src/b/share/harnesses/lib/install/hermes-launcher.sh"; printf 'x\n' > "$t1src/b/share/a.conf"; : > "$t1src/b/bin/yos"
+  chmod 755 "$t1src/b" "$t1src/b/share" "$t1src/b/share/harnesses" "$t1src/b/share/harnesses/lib" "$t1src/b/share/harnesses/lib/install" "$t1src/b/bin" "$t1src/b/bin/yos"
+  chmod 644 "$t1src/b/share/a.conf" "$t1src/b/share/harnesses/lib/install/hermes-launcher.sh"
+  tar -C "$t1src" -cf "$t1src/bundle.tar" b
+  sed -n '1,/^PREFIX=/p' "$SELF_PATH" > "$t1src/top.sh"
+  sed -n '/^    mkdir -p "\$SHARE_DIR"$/,/^    seal_share$/p' "$SELF_PATH" | sed '$d' > "$t1src/share-install.sh"
+  ( umask 077
+    bash -c '. "$1"; stage="$2/stage"; root="$stage/b"; SHARE_DIR="$2/prefix/share"; BIN_DIR="$2/prefix/bin"; BUILD_FILE="$2/prefix/BUILD"
+             fail() { echo "$*"; exit 1; }
+             mkdir -p "$stage" "$2/prefix"
+             tar --no-same-owner --no-same-permissions -xf "$3" -C "$stage"
+             mkdir -p "$BIN_DIR"; cp -a "$root/bin/." "$BIN_DIR/"
+             . "$4"
+             cat > "$BUILD_FILE" <<EOF2
+git=x
+EOF2' sh "$t1src/top.sh" "$t1" "$t1src/bundle.tar" "$t1src/share-install.sh" ) >/dev/null 2>&1
+  is "install under umask 077: share/ is 755 (dirs), files 644" "755 755 644 644" \
+    "$(stat -c %a "$t1/prefix/share" "$t1/prefix/share/harnesses/lib/install" "$t1/prefix/share/a.conf" "$t1/prefix/share/harnesses/lib/install/hermes-launcher.sh" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+  is "install under umask 077: bin/ 755, its program 755, BUILD 644" "755 755 644" \
+    "$(stat -c %a "$t1/prefix/bin" "$t1/prefix/bin/yos" "$t1/prefix/BUILD" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+  ln -s /nonexistent-target "$um/share/dangling"; ln -s /nonexistent-target "$um/bin/dangling"
+  is "readable: a dangling link under share or bin is not a fault" "" "$(readable_chk)"
+  rm -f "$um/share/dangling" "$um/bin/dangling"
+  is "readable: the repair command quotes its paths" "yes" "$(grep -qF "printf '%q' \"\$SHARE_DIR\"" "$SELF_PATH" && echo yes || echo no)"
+  is "readable: the desktop user is filtered before runuser, as the other callers do" "yes" \
+    "$(sed -n '/^readable_verdict()/,/^}/p' "$SELF_PATH" | grep -qF "''|root|*[!a-z0-9_-]*) user=" && echo yes || echo no)"
   is "memory: the release bundle bakes memory/ with bake-memory.sh" "yes" \
     "$(grep -qF -- 'bake-memory.sh" "$ROOT/memory"' "$here/build-release.sh" && echo yes || echo no)"
   is "memory: the release bundle checks its memory/ file list" "yes" \

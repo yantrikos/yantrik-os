@@ -15,8 +15,8 @@
 #     root's own state, which is also what stops an automatic retry;
 #   - the person's gateway is only said to be running when it has stayed up and its lock names a live
 #     process (hi_person_gateway_back); otherwise the sentence says what is true;
-#   - a failed move is tried again, once, by the next apply or reconcile (hi_retrying, #1641);
-#     only a rollback's note blocks that (hi_auto_blocked). A success clears the note.
+#   - a failed move is tried again once per build by an apply or reconcile (hi_auto_blocked, hi_retrying,
+#     #1641); a rollback's marker blocks the automatic move (#1076). A success clears both.
 #
 # Needs from harness-isolation.sh, at call time: HI_*, hi_knob, info warn fail, hi_as_owner,
 # hi_as_mind, hi_home, hi_unit, hi_person_dir, hi_code_dirs, hi_person_tops, hi_person_extra,
@@ -156,29 +156,46 @@ hi_room_check() {
 # ── The note a failed move leaves (root's, small, never a tree) ─────────────────────────
 
 hi_failure_file() { printf '%s/%s.failed' "$HI_STATE" "$1"; }
-hi_note_failure() { # <name> <reason>: replaced by the next failure, cleared by a success
+hi_rolledback_file() { printf '%s/%s.rolledback' "$HI_STATE" "$1"; }
+# The build the updater is (its BUILD marker's git=), written into a failure note: the retry is once per build.
+hi_build_id() { sed -n 's/^git=//p' "${PREFIX:-/opt/yantrik}/BUILD" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._-'; }
+hi_note_failure() { # <name> <reason>: replaced by the next failure, cleared by a success. Line 1: failed <time> <reason>; line 2: build <id>
   local f; f="$(hi_failure_file "$1")"
   [ ! -L "$f" ] || rm -f "$f"
   install -d -m 0755 -o root -g root "$HI_STATE" 2>/dev/null || [ -d "$HI_STATE" ] || return 0
-  printf 'failed %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" | tr -d '\000-\010\013-\037\177' > "$f.new" 2>/dev/null \
+  { printf 'failed %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" | tr -d '\000-\010\013-\037\177'
+    printf 'build %s\n' "$(hi_build_id)"; } > "$f.new" 2>/dev/null \
     && chmod 0644 "$f.new" && mv -f "$f.new" "$f" 2>/dev/null || true
 }
-hi_clear_failure() { rm -f "$(hi_failure_file "$1")" "$(hi_failure_file "$1").new"; return 0; }
+hi_clear_failure() { # a success clears the failure note and the rollback marker with it
+  rm -f "$(hi_failure_file "$1")" "$(hi_failure_file "$1").new" "$(hi_rolledback_file "$1")" "$(hi_rolledback_file "$1").new"; return 0
+}
 hi_failure_text() { # <name>: "<time> <reason>" of the last failed move, if there is a note
   local f; f="$(hi_failure_file "$1")"
   [ -f "$f" ] && [ ! -L "$f" ] && sed -n '1s/^failed //p' "$f"
 }
+hi_failure_build() { # <name>: the build the last failed move ran on (empty if the note has none)
+  local f; f="$(hi_failure_file "$1")"
+  [ -f "$f" ] && [ ! -L "$f" ] && sed -n '2s/^build //p' "$f"
+}
 
-# An update or a reconcile tries a move that failed once more (#1641): one try per run, never a loop.
-# The room check at the start of a move costs nothing when the cause (a full disk) is still there, and
-# the move says how it ended. The one note it does not act on is a rollback's (hi_note_rollback): that
-# is no failed move, it is a build whose installer is not this updater's, and the move waits for a
-# `harness install` or for the next apply of the new build, which clears it.
-hi_auto_blocked() { # <name>: succeeds (and says why) only when the note is a rollback's
-  local t; t="$(hi_failure_text "$1")" || return 1
+# An update or a reconcile (HI_AUTO=1: reconcile's detached `migrate-harnesses`, or its fallback) tries
+# a move that failed again once per BUILD (#1641): a failure noted on this same build is not tried
+# again by an apply or a reconcile of it, and says why in one line; a different build tries once. A
+# move the person asks for (`migrate-harnesses` by hand, `harness install`) always tries. A rollback
+# is not a failed move and is recorded apart (hi_note_rollback): its marker blocks the automatic move
+# whatever failure note is there, until a move succeeds (hi_mark_migrated clears it) or the person asks.
+hi_auto_blocked() { # <name>: succeeds (and says why) when an automatic move must not start
+  local m t b; m="$(hi_rolledback_file "$1")"
+  if [ -f "$m" ] && [ ! -L "$m" ]; then
+    info "$1 stays the person's: the update that moves it to the mind account was rolled back, so no move is tried unasked. When you want it, run: sudo yantrik-update harness install $1"
+    return 0
+  fi
+  t="$(hi_failure_text "$1")" || return 1
   [ -n "$t" ] || return 1
-  case "$t" in *"was rolled back, so no move was tried"*) ;; *) return 1 ;; esac
-  info "$1 stays the person's: the update that moves it to the mind account was rolled back ($t). When you want it, run: sudo yantrik-update harness install $1"
+  b="$(hi_failure_build "$1")"
+  [ "$b" = "$(hi_build_id)" ] || return 1
+  info "$1 stays the person's: the move failed on this build for: ${t#* }; it is tried again after the next update, or now with \`yantrik-update migrate-harnesses\`"
 }
 # A failed move that is being tried again: says so, with the earlier reason (prints it, succeeds).
 hi_retrying() { # <name>
@@ -187,14 +204,19 @@ hi_retrying() { # <name>
   info "$1: the last move to the mind account failed ($t); trying it again now, once. It says below how it ends"
 }
 
-# A rollback leaves the note a failed move does, for a harness that is still the person's, so the next
-# apply (which brings this build's installer back beside this updater) does not start the move again
-# unasked (the 520 gate on #1076). `harness install` is the way back, and a success clears it. A note
-# that is already there keeps its own reason.
+# A rollback leaves a marker (<name>.rolledback, beside any failure note, which keeps its own reason) for
+# a harness that is still the person's, so the next apply (which brings this build's installer back
+# beside this updater) does not start the move unasked (the 520 gate on #1076). `harness install` or
+# `migrate-harnesses` by hand is the way back, and a success clears the marker.
 hi_note_rollback() {
-  local name
+  local name f
   for name in hermes; do
-    hi_migrated "$name" || [ -n "$(hi_failure_text "$name")" ]       || hi_note_failure "$name" "the update that moves it to the mind account was rolled back, so no move was tried"
+    hi_migrated "$name" && continue
+    f="$(hi_rolledback_file "$name")"
+    [ ! -L "$f" ] || rm -f "$f"
+    install -d -m 0755 -o root -g root "$HI_STATE" 2>/dev/null || [ -d "$HI_STATE" ] || continue
+    printf 'rolledback %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$f.new" 2>/dev/null \
+      && chmod 0644 "$f.new" && mv -f "$f.new" "$f" 2>/dev/null || true
   done
 }
 
