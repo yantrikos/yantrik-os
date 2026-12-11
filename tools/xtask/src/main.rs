@@ -125,11 +125,18 @@ fn line_counts(root: &Path) -> Result<Vec<(String, usize)>, String> {
     let files = workspace::tracked(root, &["*.rs", "*.slint"])?;
     Ok(files
         .into_iter()
+        .filter(|f| is_ours(f))
         .filter_map(|f| {
             let text = std::fs::read_to_string(root.join(&f)).ok()?;
             Some((f, text.lines().count()))
         })
         .collect())
+}
+
+/// The size rule is for code we write. Upstream code we carry under `third_party/` keeps its
+/// own shape, so a patch to it stays a small diff against upstream.
+fn is_ours(path: &str) -> bool {
+    !path.starts_with("third_party/")
 }
 
 fn report(members: &[workspace::Member], unplaced: &[String], v: &ratchet::Verdict, soft: usize) {
@@ -182,5 +189,17 @@ fn report(members: &[workspace::Member], unplaced: &[String], v: &ratchet::Verdi
         v.fixed
             .iter()
             .for_each(|(rule, subject)| println!("  {rule} {subject}"));
+    }
+}
+
+#[cfg(test)]
+mod size_scope_tests {
+    use super::is_ours;
+
+    #[test]
+    fn upstream_code_we_carry_is_not_held_to_our_size_rule() {
+        assert!(!is_ours("third_party/i-slint-renderer-software/lib.rs"));
+        assert!(is_ours("crates/yantrik-ui/src/control.rs"));
+        assert!(is_ours("apps/notes/src/third_party_note.rs"));
     }
 }
