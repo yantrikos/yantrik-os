@@ -11,10 +11,11 @@ import { ScrollView } from "std-widgets.slint";
 import { YInk } from "y_ink.slint";
 import { InkTokens } from "ink_tokens.slint";
 import { Reveal } from "reveal.slint";
+import { NotePage, PageBlock, PageLink } from "note_page.slint";
+export { PageBlock, PageLink }
 export { ThemeMode, AccentPreset }
 export struct NoteRow { id:string, title:string, preview:string, date:string, marker:string, pinned:bool, selected:bool, by-y:bool, y-says:string, y-when:string, y-today:bool }
 export struct BookRow { name:string, count:int, selected:bool }
-export struct PreviewBlock { text:string, kind:int }
 export component NotesApp inherits AppWindow {
  title:"Notes";preferred-width:1120px;preferred-height:760px;min-width:680px;min-height:460px;
  init=>{AppIdentity.id="notes";}
@@ -25,7 +26,18 @@ export component NotesApp inherits AppWindow {
  header-action(id)=>{root.action(id);}
  in property <[NoteRow]> notes;
  in property <[BookRow]> books;
- in property <[PreviewBlock]> blocks;
+ // The open note as a page (note_page.slint): its blocks, the line under its title, who wrote it
+ // when a mind did, and the notes it names and is named by.
+ in property <[PageBlock]> page-blocks;
+ in property <string> page-meta;
+ in property <string> page-by-y;
+ in property <[PageLink]> page-names;
+ in property <[PageLink]> page-named-by;
+ // A task ticked on the page (its source line); writing begun at a block (its source line); a
+ // named note opened (its id).
+ callback tick(int);
+ callback write-at(int);
+ callback open-named(string);
  in-out property <string> content;
  in-out property <string> query;
  in-out property <string> notebook;
@@ -197,12 +209,12 @@ export component NotesApp inherits AppWindow {
       Text{text:root.note-title;color:Theme.text-primary;font-weight:600;font-size:15px;overflow:elide;horizontal-stretch:1;vertical-alignment:center;}
       YIconButton{icon-path:Icons.star;variant:root.pinned?1:2;clicked=>{root.action("pin");}}
       YIconButton{icon-path:Icons.window;label:"Open in new window";tooltip:"Open in new window (Ctrl+Shift+N)";variant:2;clicked=>{root.action("new-window");}}
-      YButton{label:root.preview?"Write":"Preview";variant:root.preview?1:2;size:0;clicked=>{root.action("preview");}}
+      YButton{label:root.preview?"Write":"Read";variant:root.preview?1:2;size:0;clicked=>{root.action("preview");}}
       YIconButton{icon-path:Icons.export;variant:2;clicked=>{root.action("export");}}
       YIconButton{icon-path:root.trashed?Icons.refresh:Icons.trash;variant:2;clicked=>{root.action(root.trashed?"restore":"trash");}}
      }
     }
-    if root.opened && !root.trashed : Rectangle {height:44px;
+    if root.opened && !root.trashed && !root.preview : Rectangle {height:44px;
      HorizontalLayout{padding-left:24px;padding-right:24px;spacing:10px;
       Text{text:"Notebook";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
       YInput{value<=>root.notebook;placeholder:"Unfiled";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
@@ -235,15 +247,14 @@ export component NotesApp inherits AppWindow {
        }
       }
      }
-     if root.opened&&root.preview : ScrollView {viewport-width:self.visible-width;
-      VerticalLayout {alignment:start;padding:32px;spacing:16px;
-       for block in root.blocks : Rectangle {background:block.kind==2?Theme.bg-surface:transparent;border-radius:8px;height:rendered.preferred-height+16px;
-        rendered:=Text{x:12px;y:8px;width:parent.width - 24px;text:block.text;wrap:word-wrap;
-         color:block.kind==3?Theme.text-secondary:Theme.text-primary;font-family:block.kind==2?Theme.font-mono:Theme.font-ui;
-         font-size:block.kind==1?24px:15px;font-weight:block.kind==1?600:400;
-        }
-       }
-      }
+     if root.opened&&root.preview : NotePage {
+      width:parent.width;height:parent.height;
+      title:root.note-title;meta:root.page-meta;by-y-says:root.page-by-y;words:root.words;
+      blocks:root.page-blocks;names:root.page-names;named-by:root.page-named-by;
+      tick(line)=>{root.tick(line);}
+      write-at(line)=>{root.write-at(line);}
+      open-note(id)=>{root.open-named(id);}
+      edit-meta=>{root.action("preview");}
      }
     }
     Rectangle{height:1px;background:Theme.separator;}

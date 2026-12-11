@@ -14,7 +14,7 @@ use crate::command::{Command, WindowAction};
 use crate::store::version::MARKER;
 use crate::Notes;
 
-const READ_ONLY: &str = "This library is open read-only: Notes could not write its version file (injected failure \
+pub(super) const READ_ONLY: &str = "This library is open read-only: Notes could not write its version file (injected failure \
                          at CreateTemp). Make the folder writable, then Refresh.";
 
 /// The library loses its marker and cannot make another: a reload, or a start, finds it so.
@@ -27,7 +27,7 @@ fn turn_read_only(app: &TestApp<Notes>) -> Arc<FaultyDisk> {
 }
 
 /// A library with "Binned" in the Trash and "Open" open, read-only.
-fn read_only_library() -> (TestApp<Notes>, Arc<FaultyDisk>) {
+pub(super) fn read_only_library() -> (TestApp<Notes>, Arc<FaultyDisk>) {
     let app = started();
     note(&app, "Binned", "old");
     act(&app, "trash", json!({})).unwrap();

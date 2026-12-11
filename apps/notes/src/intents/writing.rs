@@ -46,7 +46,7 @@ pub(super) fn table(table: &mut Intents<Notes>) {
         table,
         act(
             "open_note",
-            "Open an existing note by its exact title or its filename and show it in the editor. \
+            "Open an existing note by its exact title or its filename and show it. \
              The note that was open is saved first. Only live notes are matched, never the Trash; \
              with several of one title the first listed wins. A trashed note opens read-only, \
              and only by `trash:<filename>`.",
