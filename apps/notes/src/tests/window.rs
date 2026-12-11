@@ -165,7 +165,8 @@ fn real_notes_autosave_navigation_conflict_trash_preview_and_idle() {
     assert!(!ui(&app, |ui| ui.get_modified()));
     let previews = app.ui(|ui| {
         held(ui, Key::Control, |ui| {
-            (0..3)
+            // A note opens as a page, so the first press leaves it.
+            (0..4)
                 .map(|_| {
                     tap(ui, "p");
                     ui.get_preview()
@@ -173,8 +174,8 @@ fn real_notes_autosave_navigation_conflict_trash_preview_and_idle() {
                 .collect::<Vec<_>>()
         })
     });
-    assert_eq!(previews, [true, false, true], "Ctrl+P toggles the preview");
-    assert!(ui(&app, |ui| ui.get_blocks().row_count()) > 4);
+    assert_eq!(previews, [false, true, false, true], "Ctrl+P toggles the preview");
+    assert!(ui(&app, |ui| ui.get_page_blocks().row_count()) > 4);
     screenshot(&app, "notes-dark.png");
     ui(&app, |ui| {
         ui.global::<ThemeMode>().set_dark(false);

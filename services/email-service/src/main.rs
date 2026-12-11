@@ -44,7 +44,9 @@ mod google;
 mod imap_text;
 mod oauth;
 mod secrets;
+mod send_asked;
 mod setup;
+mod smtp;
 mod store;
 
 use std::sync::Arc;
@@ -316,6 +318,12 @@ impl ServiceHandler for EmailHandler {
         ) {
             yantrik_service_sdk::desktop_programs_only(peer, method)?;
         }
+        // A mail an agent asked about: no peer rule, the grant is its gate. The kernel's account of
+        // the caller rides along for the shell's ownership check (an id is the asking agent's).
+        if method == method::SEND_ASKED {
+            imap_text::check_params(&params)?;
+            return self.send_asked(params, peer.map(|p| p.pid as u32));
+        }
         // Only the shell knows when its vault opens, and a caller that could say so falsely would
         // only make this service try its migration early; it still answers the shell alone.
         if method == method::VAULT_OPENED {
@@ -493,9 +501,10 @@ impl ServiceHandler for EmailHandler {
                         code: -32602,
                         message: format!("Invalid compose params: {e}"),
                     })?;
-                smtp_send(&account, &compose)?;
+                smtp::smtp_send(&account, &compose, false)?;
                 Ok(serde_json::json!(null))
             }
+            method::SEND_ASKED => self.send_asked(params, None),
             "email.mark_read" => {
                 let account = self.get_account(account_id)?;
                 let folder = folder_or_inbox(&params);
@@ -965,128 +974,6 @@ fn extract_parts(
     }
 }
 
-fn smtp_send(account: &Account, compose: &ComposeRequest) -> Result<(), ServiceError> {
-    use lettre::{Message, Transport};
-
-    let mut email_builder = Message::builder()
-        .from(account.email.parse().map_err(|e| ServiceError {
-            code: -32000,
-            message: format!("Invalid from address: {e}"),
-        })?)
-        .subject(&compose.subject);
-
-    // A reply says which message it answers, so the other end threads it. `reply_to_id` is that
-    // message's `Message-ID` header value.
-    if let Some(parent) = compose.reply_to_id.as_deref().and_then(imap_text::thread_id) {
-        email_builder = email_builder.in_reply_to(parent.clone()).references(parent);
-    }
-
-    for to in &compose.to {
-        email_builder = email_builder.to(to.parse().map_err(|e| ServiceError {
-            code: -32000,
-            message: format!("Invalid to address '{to}': {e}"),
-        })?);
-    }
-    for cc in &compose.cc {
-        email_builder = email_builder.cc(cc.parse().map_err(|e| ServiceError {
-            code: -32000,
-            message: format!("Invalid cc address '{cc}': {e}"),
-        })?);
-    }
-
-    let body = if let Some(ref sig) = compose.signature {
-        format!("{}\n\n--\n{}", compose.body, sig)
-    } else {
-        compose.body.clone()
-    };
-
-    let email = email_builder
-        .body(body)
-        .map_err(|e| ServiceError {
-            code: -32000,
-            message: format!("Failed to build email: {e}"),
-        })?;
-
-    // An OAuth account sends with its access token and no password. This was the missing half:
-    // IMAP learned XOAUTH2 and SMTP never did, so an account signed in with Google could read
-    // mail and could not send any — and the sentence for that failure was about a password the
-    // account does not have.
-    let secret = if account.use_oauth {
-        account.oauth_token.clone().unwrap_or_default()
-    } else {
-        account.password.clone()
-    };
-
-    let attempt = connect::Attempt::new("SMTP", &account.smtp_server, account.smtp_port);
-    let name = |raw: &str| {
-        if account.use_oauth {
-            connect::name_oauth_failure(&attempt, raw, &account.secrets())
-        } else {
-            connect::name_failure_secrets(&attempt, raw, &account.secrets())
-        }
-    };
-
-    let mailer = smtp_transport(
-        &account.email,
-        &secret,
-        &account.smtp_server,
-        account.smtp_port,
-        account.use_oauth,
-    )
-    .map_err(|raw| ServiceError { code: -32000, message: name(&raw) })?;
-
-    mailer.send(&email).map_err(|e| ServiceError {
-        code: -32000,
-        message: name(&e.to_string()),
-    })?;
-
-    tracing::info!(to = ?compose.to, subject = %compose.subject, "Email sent");
-    Ok(())
-}
-
-/// An SMTP transport that goes to the port the account says.
-///
-/// `SmtpTransport::relay` opens an implicitly-TLS connection on 465 regardless of what is
-/// configured, so every account on the default 587 was sent to the wrong port and the
-/// configured one was never read at all. 587 is submission with STARTTLS and 465 is submission
-/// over TLS; they are different handshakes, and picking by port is what every other mail client
-/// does. Anything else is treated as STARTTLS, which is what a hand-entered port on a private
-/// server almost always is.
-/// `use_oauth` picks the SASL mechanism: XOAUTH2 with the access token as the secret, rather
-/// than PLAIN or LOGIN with a password. lettre builds the same `user=…\x01auth=Bearer …` string
-/// the IMAP side builds by hand, so the two halves of an account sign in the same way.
-///
-/// The mechanism is named rather than left to the default, because lettre's default list is
-/// PLAIN then LOGIN and neither of those will take an OAuth token: Gmail answers `535` and the
-/// account looks like it has a bad password.
-fn smtp_transport(
-    email: &str,
-    secret: &str,
-    server: &str,
-    port: u16,
-    use_oauth: bool,
-) -> Result<lettre::SmtpTransport, String> {
-    use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-
-    let builder = if port == 465 {
-        lettre::SmtpTransport::relay(server)
-    } else {
-        lettre::SmtpTransport::starttls_relay(server)
-    }
-    .map_err(|e| e.to_string())?;
-
-    let builder = builder
-        .port(port)
-        .timeout(Some(NET_TIMEOUT))
-        .credentials(Credentials::new(email.to_string(), secret.to_string()));
-
-    Ok(if use_oauth {
-        builder.authentication(vec![Mechanism::Xoauth2]).build()
-    } else {
-        builder.build()
-    })
-}
-
 /// The SELECT target and UID STORE argument for one flag change, as a pair.
 ///
 /// A STORE runs in whichever mailbox was last SELECTed, and UIDs are per-mailbox, so the two
@@ -1499,3 +1386,10 @@ fn migrate_and_say(store: &AccountStore, when: &str) -> bool {
     }
     report.left_some()
 }
+
+// After the dispatch and `mod tests`: tests/service-methods cuts a service's main.rs at its first
+// `#[cfg(test)] mod`, so these declarations must not come before the dispatch.
+#[cfg(test)]
+mod loopback;
+#[cfg(test)]
+mod send_asked_tests;

@@ -11298,7 +11298,6 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "imap",
- "lettre",
  "libc",
  "mailparse",
  "native-tls",

@@ -21,7 +21,7 @@ use crate::model::{Current, Model};
 use crate::note::{Note, NoteText};
 use crate::undo::History;
 use crate::view::listing::Listing;
-use crate::view::preview::Block;
+use crate::view::page::Page;
 
 /// One window's view of the library and of the note it shows.
 pub struct Pane {
@@ -53,7 +53,8 @@ pub struct Pane {
     pub tags: String,
     /// The library list as last drawn: it is redrawn where it always was, not on every key.
     pub listing: Listing,
-    pub blocks: Vec<Block>,
+    /// The open note as a page, as last built; rebuilt where the document changes while read.
+    pub page: Page,
     /// What the window is to do once drawn: focus, caret, scroll. Cleared before every command.
     pub cues: Vec<Cue>,
 }
@@ -89,7 +90,7 @@ impl Pane {
             notebook: String::new(),
             tags: String::new(),
             listing: Listing::default(),
-            blocks: Vec::new(),
+            page: Page::default(),
             cues: Vec::new(),
         }
     }

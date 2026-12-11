@@ -11,7 +11,8 @@ use crate::note::NoteText;
 use crate::pane::{Cue, Pane};
 use crate::update::recovery::Showing;
 use crate::update::{closing, leaving, recovery, said};
-use crate::{BookRow, NoteRow, NotesApp, PreviewBlock};
+use crate::view::page::{Link, Page};
+use crate::{BookRow, NoteRow, NotesApp, PageBlock, PageLink};
 
 /// The busy flag, the footer's save state, the notice line, and whether the library takes edits.
 pub const STATUS: &str = "status";
@@ -113,9 +114,7 @@ pub fn render(ui: &NotesApp, window: WindowId, m: &Model, changed: &Changed) {
         library(ui, pane, m.for_mind);
     }
     if changed.has(PREVIEW) {
-        let blocks: Vec<PreviewBlock> =
-            pane.blocks.iter().map(|b| PreviewBlock { text: shown_if_any(m.for_mind, &b.text).as_ref().into(), kind: b.kind }).collect();
-        ui.set_blocks(ModelRc::new(VecModel::from(blocks)));
+        page(ui, &pane.page, m.for_mind);
     }
     // Last: a focus or a caret lands on what was just drawn. The keys are moved only in the
     // focused window: a window behind it that was shown a note does not take them, since taking
@@ -252,4 +251,36 @@ fn library(ui: &NotesApp, pane: &Pane, for_mind: bool) {
         })
         .collect();
     ui.set_notes(ModelRc::new(VecModel::from(rows)));
+}
+
+/// The page of a note, drawn. Everything that says something of the note goes through the same
+/// gate as the editor's text does: a Mind's window shows the masking sentence for a block, the
+/// line under the title and who wrote it, and no note's name at all, since the names of other
+/// notes are a way to learn what a note says.
+fn page(ui: &NotesApp, page: &Page, for_mind: bool) {
+    let blocks: Vec<PageBlock> = page
+        .blocks
+        .iter()
+        .map(|b| PageBlock {
+            kind: b.kind,
+            level: b.level,
+            text: shown_if_any(for_mind, &b.text).as_ref().into(),
+            done: b.done,
+            marker: b.marker.clone().into(),
+            line: b.line,
+        })
+        .collect();
+    ui.set_page_blocks(ModelRc::new(VecModel::from(blocks)));
+    ui.set_page_meta(shown_if_any(for_mind, &page.meta).as_ref().into());
+    ui.set_page_by_y(shown_if_any(for_mind, &page.by_y).as_ref().into());
+    let links = |links: &[Link]| -> ModelRc<PageLink> {
+        let drawn: Vec<PageLink> = links
+            .iter()
+            .filter(|_| !for_mind)
+            .map(|l| PageLink { id: l.id.clone().into(), title: l.title.clone().into(), why: "".into() })
+            .collect();
+        ModelRc::new(VecModel::from(drawn))
+    };
+    ui.set_page_names(links(&page.names));
+    ui.set_page_named_by(links(&page.named_by));
 }

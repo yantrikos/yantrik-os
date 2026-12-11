@@ -113,7 +113,7 @@ jobs:
 
       - name: System dependencies
         run: |
-          sudo apt-get update
+          bash .github/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libasound2-dev \
@@ -352,6 +352,11 @@ jobs:
       - name: The MCP bridge hands a mind its screenshot as a picture
         run: python3 deploy/yantrik-os/yos-mcp-web-selftest.py
 
+      # Every job's `apt-get update` goes through .github/apt-update.sh, which lets a failed update
+      # through only when every failing line names a repository that is not Ubuntu's.
+      - name: The apt helper lets only a third-party failure through
+        run: bash .github/apt-update-selftest.sh
+
       # The release manifest is signed and the updater refuses what is not (#537): made, signed,
       # tampered, replayed and expired here with throwaway keys, and then through `check`.
       - name: The updater verifies the signed manifest
@@ -438,7 +443,7 @@ jobs:
       # transaction in the kernel and commits nothing; it needs root for the netlink socket.
       - name: nft accepts the mind's egress tables
         run: |
-          sudo apt-get update > /dev/null
+          bash .github/apt-update.sh
           sudo apt-get install -y --no-install-recommends nftables > /dev/null
           ls "$RUNNER_TEMP"/mind-egress-nft/*.nft > /dev/null
           for f in "$RUNNER_TEMP"/mind-egress-nft/*.nft; do
@@ -488,7 +493,7 @@ jobs:
         run: sh deploy/yantrik-os/boot-unlock/selftest
       - name: The pre-boot unlock builds into a real initramfs with its theme and keymap
         run: |
-          sudo apt-get update -qq
+          bash .github/apt-update.sh
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq initramfs-tools cryptsetup-initramfs \
             plymouth plymouth-label console-setup busybox fonts-dejavu-core kbd xkb-data jq > /dev/null
           sudo sh deploy/yantrik-os/boot-unlock/initramfs-check.sh --scratch-system
@@ -499,7 +504,7 @@ jobs:
       # and every menu entry the ISO build writes is ASCII.
       - name: The boot menu draws every character it uses
         run: |
-          sudo apt-get update -qq
+          bash .github/apt-update.sh
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends grub-common fonts-dejavu-core > /dev/null
           sh deploy/yantrik-os/stage-grub-theme.sh selftest
       - name: The live system's shutdown never ejects an internal disk or waits for ENTER

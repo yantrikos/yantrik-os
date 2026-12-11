@@ -41,6 +41,7 @@ pub fn refuses(command: &Command) -> bool {
                 | WindowAction::Trash
                 | WindowAction::Restore
                 | WindowAction::Pin
+                | WindowAction::Tick(_)
         ),
         _ => false,
     }
