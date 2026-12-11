@@ -477,7 +477,8 @@ export component App inherits Window {
     // shell forward or the panel opens where nobody can see it (see `app-grid-opened`). The
     // clipboard also refreshes its entries here, once, instead of a timer watching the flag.
     callback shell-overlay-opened(string);
-    /// A bar panel closed: the shell stops covering the apps on purpose, unless another is open (#1653).
+    /// The Lens's sibling overlays closed (a bar panel, the launcher, the switcher, the palette), however
+    /// they were closed: the shell stops covering the apps on purpose, unless another is open (#1653).
     callback shell-overlay-closed();
     // Today hangs from the clock like the network and battery popovers: opening it puts the
     // others away, and the shell comes forward so it is not drawn behind an app (Rust fills the
@@ -547,7 +548,8 @@ export component App inherits Window {
     changed app-grid-open => {
         if (self.app-grid-open) { self.app-grid-opened(); } else { self.shell-overlay-closed(); }
     }
-    // The palette put away with nothing chosen: the apps that were visible are visible again (#1653).
+    // The palette closed, whether it was put away or a command ran: the apps that were visible are
+    // visible again (#1653). A command that opens a screen or an app tells the stack as it runs.
     changed command-palette-open => {
         if (!self.command-palette-open) { self.shell-overlay-closed(); }
     }

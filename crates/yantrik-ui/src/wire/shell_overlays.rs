@@ -1,20 +1,28 @@
-//! The bar's panels (Today, Quick Settings, the power menu, the clipboard, the cheat sheet) opening.
+//! The bar's panels (Today, Quick Settings, the power menu, the clipboard, the cheat sheet) opening
+//! and closing, and the shell's other overlays closing (the Lens, the launcher, the switcher, the
+//! palette).
 //!
-//! They open from the bar, from keybinds and from the control surface, and the one place all
-//! three arrive is the `changed` hook in app.slint that fires `shell-overlay-opened`. Two things
-//! happen when it does: the shell comes in front of whatever app window is over it, and the
-//! clipboard loads its entries.
+//! **Opening.** They open from the bar, from keybinds and from the control surface, and the one
+//! place all three arrive is the `changed` hook in app.slint that fires `shell-overlay-opened`.
+//! Two things happen when it does: the shell comes in front of whatever app window is over it
+//! (`raise_shell`, which also marks the shell as covering on purpose), and the clipboard loads its
+//! entries.
 //!
-//! Closing does nothing here on purpose: it does not lower the shell. The person
-//! was looking at the shell when they dismissed the panel, and sending it behind their app would
-//! take the screen away with the panel.
+//! **Closing** (#1653). Every one of those overlays fires `shell-overlay-closed` (the Lens,
+//! `lens-closed`) when it closes, whatever closed it. When none of them is still open,
+//! `window_stack_live::cover_ended` ends the covering, and the apps the stack says were visible
+//! are put back over the desktop, so a closed panel never leaves the desktop over apps the person
+//! had open. A choice made in an overlay (an app picked in the switcher or the launcher) tells the
+//! stack first, so the close does not put the old front window back over the chosen one. While an
+//! approval card waits, closing does nothing: the card owns what is in front.
 
 use slint::ComponentHandle;
 
 use crate::app_context::AppContext;
 use crate::App;
 
-/// Whether the Lens or a bar panel is open now.
+/// Whether the Lens, a bar panel, the launcher, the switcher or the palette is open now: the set
+/// the mind panel treats as covering (`mind-panel-covered`), checked against it by a test.
 fn any_overlay_open(ui: &App) -> bool {
     ui.get_lens_open()
         || ui.get_today_open()
@@ -57,10 +65,10 @@ mod close_hook_tests {
 
 pub fn wire(ui: &App, ctx: &AppContext) {
     let clip = ctx.clip_history.clone();
-    // A panel or the Lens closed (#1653): the shell stops covering the apps on purpose, so the apps
-    // that were visible are visible again. Not while another panel or the Lens is still open (one
-    // panel closes as the next opens), and not while a card waits (`window_stack_live` leaves that
-    // to the card).
+    // The Lens, a bar panel, the launcher, the switcher or the palette closed (#1653), however it
+    // was closed: the shell stops covering the apps on purpose, so the apps that were visible are
+    // visible again. Not while another of them is still open (one closes as the next opens), and
+    // not while a card waits (`window_stack_live` leaves that to the card).
     {
         let weak = ui.as_weak();
         let ended = move || {

@@ -464,6 +464,9 @@ fn ask_compositor(commands: Vec<Vec<String>>) -> Result<(), String> {
 /// Bring the window called `title` to the front, restoring it first if it was minimized. Says
 /// whether the compositor had such a window.
 pub fn present(title: &str) -> bool {
+    // The stack hears the choice first (#1653): whatever put this window forward may close an
+    // overlay a moment later, and that close must not put the old front window back over it.
+    crate::window_stack_live::chose_window(title);
     let specs = matchspecs(title, &shell_windows());
     // Focus first: labwc un-minimizes and keeps the size; `maximize` came back maximized (#1419).
     let focused = run_first_matching(&commands_for("focus", &specs));

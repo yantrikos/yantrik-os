@@ -116,11 +116,42 @@ fn book_a_look() {
 
 /// After a change: take what is due, and book a look if the gate held a plan back.
 fn settle(l: &mut Live) -> Vec<Request> {
-    let plan = due(l, blocked());
-    if plan.is_empty() && l.dirty && l.applies && !blocked() && l.front != Compositor::Unknown && !l.stack.matches(l.front) {
+    let (plan, look) = settle_with(l, blocked());
+    if look {
         book_a_look();
     }
     plan
+}
+
+/// [`settle`] without the thread: the plan due, and whether a plan is still owed that the gate held
+/// back (so a look should be booked for when the hold ends).
+fn settle_with(l: &mut Live, blocked: bool) -> (Vec<Request>, bool) {
+    let plan = due(l, blocked);
+    let look = plan.is_empty() && l.dirty && l.applies && !blocked && l.front != Compositor::Unknown && !l.stack.matches(l.front);
+    (plan, look)
+}
+
+/// What a queued plan does when its turn comes (it has taken `RUNNING`).
+#[derive(Debug, PartialEq, Eq)]
+enum Turn {
+    /// Still what the stack asks for: carry it out.
+    Run,
+    /// The stack has moved on: the screen is still owed, so it is planned again (through the gate,
+    /// which may hold it: the plan is then empty and a look is booked). Carry this out instead.
+    Replan(Vec<Request>, bool),
+    /// A card waits: the stack asks for nothing.
+    Skip,
+}
+
+fn on_turn(l: &mut Live, plan: &[Request], blocked: bool) -> Turn {
+    if blocked {
+        return Turn::Skip;
+    }
+    if l.applies && l.stack.plan() == plan {
+        return Turn::Run;
+    }
+    let (again, look) = replan_with(l, blocked);
+    Turn::Replan(again, look)
 }
 
 /// Carry the requests out off the calling thread, one plan at a time: raising the shell asks
@@ -134,15 +165,16 @@ fn carry_out(plan: Vec<Request>) {
         let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         // Read again now that this plan's turn has come: a slow raise ahead of it may have outlived
         // what the plan was for. A card that has come up since is not covered either.
-        if blocked() {
-            return;
-        }
-        if !with(|l| l.applies && l.stack.plan() == plan) {
-            // Not dropped: the stack still owes the screen whatever it now says. Plan it again;
-            // the gate holds it and books a look if it is too soon.
-            let again = with(replan);
-            carry_out(again);
-            return;
+        match with(|l| on_turn(l, &plan, blocked())) {
+            Turn::Run => {}
+            Turn::Skip => return,
+            Turn::Replan(again, look) => {
+                if look {
+                    book_a_look();
+                }
+                carry_out(again);
+                return;
+            }
         }
         for request in plan {
             match request {
@@ -164,12 +196,12 @@ fn carry_out(plan: Vec<Request>) {
 }
 
 /// A queued plan was not wanted any more by the time its turn came: owe the screen again.
-fn replan(l: &mut Live) -> Vec<Request> {
+fn replan_with(l: &mut Live, blocked: bool) -> (Vec<Request>, bool) {
     if !l.applies {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     l.dirty = true;
-    settle(l)
+    settle_with(l, blocked)
 }
 
 /// What one batch of the compositor's events says: every app window (the shell's own excluded) with
@@ -273,9 +305,10 @@ fn unput(l: &mut Live, ids: &[u64]) {
     }
 }
 
-/// The Lens or a bar panel closed and nothing else covers: the shell stops covering the apps on
-/// purpose, and the apps that were visible are visible again. While a card waits it does nothing
-/// (the card owns the front).
+/// The Lens, a bar panel, the launcher, the switcher or the palette closed and none of them is
+/// still open: the shell stops covering the apps on purpose, and the apps that were visible are
+/// visible again. Whatever was chosen in it has told the stack first (`app_brought_forward`). While
+/// a card waits it does nothing (the card owns the front).
 pub fn cover_ended() {
     let plan = with(|l| {
         if blocked() {
@@ -294,8 +327,27 @@ fn end_cover(l: &mut Live) {
 
 /// The person asked for this app window (a dock click): it is the top, and the shell stops
 /// covering.
+///
+/// Every place that closes the Lens, a panel, the launcher, the switcher or the palette BECAUSE
+/// something was chosen tells the stack the choice first (`windows::present` does, for every
+/// window brought forward by title), or the close's `cover_ended` would put the old front app back
+/// over the chosen one. Ignored for a window the stack does not hold.
 pub fn app_brought_forward(id: u64) {
-    with(|l| l.stack.bring_to_top(Key::App(id)));
+    with(|l| {
+        if l.stack.contains(Key::App(id)) {
+            l.stack.bring_to_top(Key::App(id));
+        }
+    });
+}
+
+/// The same, by the title the window is called. The shell's own window is not an app window.
+pub fn chose_window(title: &str) {
+    if crate::windows::is_shell_surface(title.trim()) {
+        return;
+    }
+    if let Some(id) = app_id_of_title(title) {
+        app_brought_forward(id);
+    }
 }
 
 /// The shell was raised on purpose (a card, the Lens, a click on the desktop): leave it on top
@@ -588,32 +640,72 @@ mod tests {
         assert!(due(&mut l, false).is_empty());
     }
 
-    /// A queued plan that is not wanted any more is planned again, not dropped.
+    /// What a queued plan does when its turn comes.
     #[test]
-    fn a_stale_queued_plan_is_planned_again_not_dropped() {
+    fn a_queued_plan_runs_is_skipped_or_planned_again_when_its_turn_comes() {
         let mut l = Live::new();
         take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
         take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
         let first = due(&mut l, false);
         assert_eq!(first, [Request::ShowDesktop, Request::Activate(NOTES)]);
-        // While it waited its turn, Notes was put away too: that plan is stale.
-        take_stream(&mut l, &[(NOTES, true), (TERM, true)], Compositor::Shell, false);
-        assert_ne!(l.stack.plan(), first);
-        // Nothing is visible and the shell in front is right, so there is nothing to ask. With a
-        // window still visible the stack asks again.
-        assert!(replan(&mut l).is_empty());
-        let mut m = Live::new();
-        take_stream(&mut m, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
-        take_stream(&mut m, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
-        let stale = due(&mut m, false);
-        m.gate = Gate::default();
-        m.stack.bring_to_top(Key::App(NOTES));
-        let again = replan(&mut m);
-        assert_eq!(again, [Request::ShowDesktop, Request::Activate(NOTES)]);
-        assert_eq!(again, stale);
-        // Too soon after another plan: held, and still owed.
-        assert!(replan(&mut m).is_empty());
-        assert!(m.dirty);
+        assert_eq!(on_turn(&mut l, &first, false), Turn::Run, "nothing changed while it waited");
+        assert_eq!(on_turn(&mut l, &first, true), Turn::Skip, "a card came up");
+        // While it waited, the person chose the Terminal: the plan is stale and is planned again.
+        l.stack.bring_to_top(Key::App(TERM));
+        l.gate = Gate::default();
+        match on_turn(&mut l, &first, false) {
+            Turn::Replan(again, look) => {
+                assert_eq!(again, [Request::ShowDesktop, Request::Activate(NOTES), Request::Activate(TERM)]);
+                assert!(!look);
+            }
+            other => panic!("expected a replan, got {other:?}"),
+        }
+        // Too soon after that plan: held, still owed, and a look is wanted. No thread is spawned.
+        l.stack.bring_to_top(Key::App(NOTES));
+        assert_eq!(on_turn(&mut l, &first, false), Turn::Replan(Vec::new(), true));
+        assert!(l.dirty);
+    }
+
+    /// `carry_out` decides through `on_turn`, not by its own test.
+    #[test]
+    fn carry_out_asks_on_turn() {
+        let src = include_str!("window_stack_live.rs");
+        let body = &src[src.find("fn carry_out").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("on_turn("));
+    }
+
+    /// C1: Alt+Tab chose the Terminal while Notes was in front and the shell covered both. The
+    /// close hook's `cover_ended` must not put Notes back over it.
+    #[test]
+    fn the_window_chosen_before_the_overlay_closes_ends_on_top() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(NOTES), false);
+        l.stack.cover();
+        l.front = Compositor::Shell;
+        l.stack.bring_to_top(Key::App(TERM)); // what `app_brought_forward` does for the choice
+        end_cover(&mut l);
+        let plan = due(&mut l, false);
+        assert_eq!(plan.last(), Some(&Request::Activate(TERM)), "{plan:?}");
+        assert!(!plan.contains(&Request::RaiseShell));
+    }
+
+    /// The switcher tells the stack which window was chosen before it activates it, and before the
+    /// card is put away; `windows::present` does the same for every window raised by title.
+    #[test]
+    fn every_choice_tells_the_stack_before_the_overlay_closes() {
+        let sw = include_str!("control_switcher.rs");
+        let body = &sw[sw.find("fn switch_to").unwrap()..];
+        let tell = body.find("app_brought_forward").expect("switch_to tells the stack");
+        assert!(tell < body.find("activate_cell(chosen)").unwrap());
+        assert!(tell < body.find("republish(").unwrap());
+        let win = include_str!("windows.rs");
+        let present = &win[win.find("pub fn present(title").unwrap()..];
+        let present = &present[..present.find("\n}\n").unwrap()];
+        assert!(present.contains("chose_window("));
+        let open = include_str!("wire/already_open.rs");
+        assert!(open.contains("chose_window") || open.contains("windows::present"), "the focus branch presents through `present`");
     }
 
     /// Show desktop could not minimise Terminal: it is shown again in the stack and the compositor
