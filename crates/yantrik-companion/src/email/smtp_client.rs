@@ -30,7 +30,7 @@ pub fn send_email(
     body: &str,
     in_reply_to: Option<&str>,
 ) -> Result<(), String> {
-    let recipients = [to.to_string()];
+    let recipients = [recipient_address(to)?];
     let permit = ask(&account.email, &recipients, &[], subject, body, in_reply_to, false)?;
     let sent = deliver(account, &recipients, &[], subject, body, in_reply_to, &permit);
     permit.finish(sent.is_ok());
@@ -50,10 +50,65 @@ pub fn send_email_to_each(
     in_reply_to: Option<&str>,
 ) -> Result<Vec<(String, Result<(), String>)>, String> {
     let to = [account.email.clone()];
-    let permit = ask(&account.email, &to, recipients, subject, body, in_reply_to, true)?;
-    let outcome = deliver(account, &to, recipients, subject, body, in_reply_to, &permit);
+    let bare = recipients.iter().map(|r| recipient_address(r)).collect::<Result<Vec<_>, _>>()?;
+    let permit = ask(&account.email, &to, &bare, subject, body, in_reply_to, true)?;
+    let outcome = deliver(account, &to, &bare, subject, body, in_reply_to, &permit);
     permit.finish(outcome.is_ok());
-    Ok(recipients.iter().map(|r| (r.clone(), outcome.clone())).collect())
+    Ok(bare.iter().map(|r| (r.clone(), outcome.clone())).collect())
+}
+
+/// The address a recipient is, and nothing else: `Name <addr>` becomes `addr`, so the card and the
+/// delivery name the same mailbox. The email service accepts only a bare address (a display name
+/// can make the card read as someone other than the address delivered to), and this is done HERE,
+/// before the card is built, so what the person sees is exactly what is sent. The service's rule
+/// is not loosened: what is still not a bare address after this is refused, with a sentence.
+///
+/// One angle-address at the end is the only shape stripped. A group, several addresses in one
+/// entry, a stray bracket, a quoted local part or a non-ASCII name are not guessed at.
+pub fn recipient_address(raw: &str) -> Result<String, String> {
+    let entry = raw.trim();
+    let address = if entry.contains(['<', '>']) {
+        let (name, rest) = entry.rsplit_once('<').ok_or_else(|| not_an_address(entry, "a stray bracket"))?;
+        let inner = rest.strip_suffix('>').ok_or_else(|| not_an_address(entry, "an angle address that does not end the entry"))?;
+        if name.contains(['<', '>']) || inner.contains(['<', '>']) {
+            return Err(not_an_address(entry, "more than one angle address"));
+        }
+        inner.trim()
+    } else {
+        entry
+    };
+    yantrik_ipc_contracts::email::bare_address(address)
+        .map(|()| address.to_string())
+        .map_err(|why| not_an_address(entry, why))
+}
+
+fn not_an_address(entry: &str, why: &str) -> String {
+    let shown: String = entry.chars().take(80).collect();
+    format!("`{shown}` is not an email address I can send to ({why}). Use one plain address, name@domain. Nothing was sent.")
+}
+
+/// The entries of a recipient header (`To:`), split on the commas that separate them: not on one
+/// inside a quoted name (`"Doe, Jane" <j@x.example>`) or an angle address.
+pub fn split_recipients(header: &str) -> Vec<String> {
+    let (mut entries, mut current) = (Vec::new(), String::new());
+    let (mut quoted, mut escaped, mut angle) = (false, false, false);
+    for c in header.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '<' if !quoted => angle = true,
+            '>' if !quoted => angle = false,
+            ',' if !quoted && !angle => {
+                entries.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    entries.push(current);
+    entries.into_iter().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect()
 }
 
 /// The person's say, on the desktop's own card, before anything is dialled.
@@ -115,6 +170,51 @@ mod tests {
         let err = send_email(&account(), "priya@example.com", "Hi", "Hello", None).unwrap_err();
         assert!(err.to_lowercase().contains("nothing was sent"), "{err}");
         assert!(!err.contains("Send failed"), "the question was not asked first: {err}");
+    }
+
+    #[test]
+    fn a_name_and_angle_address_is_stripped_to_the_address_before_the_card() {
+        for (raw, want) in [
+            ("priya@example.com", "priya@example.com"),
+            ("  priya@example.com  ", "priya@example.com"),
+            ("Priya Rao <priya@example.com>", "priya@example.com"),
+            ("\"Rao, Priya\" <priya@example.com>", "priya@example.com"),
+            ("\"priya@evil.example\" <real@example.com>", "real@example.com"),
+            ("<priya@example.com>", "priya@example.com"),
+        ] {
+            assert_eq!(recipient_address(raw).as_deref(), Ok(want), "{raw}");
+        }
+        // Not guessed at: refused with a sentence, nothing sent.
+        for raw in [
+            "a@example.com, b@example.com", "Group: a@example.com, b@example.com;", "Name <a@example.com> <b@example.com>",
+            "Name <a@example.com", "Name a@example.com>", "\"a b\"@example.com", "Priya <p@münchen.example>", "", "   ", "no-at-sign",
+            "Name <a@example.com> trailing", "Name <\"x\"@example.com>",
+        ] {
+            let err = recipient_address(raw).expect_err(raw);
+            assert!(err.contains("Nothing was sent") && err.contains("not an email address"), "{raw}: {err}");
+        }
+    }
+
+    /// What the card shows and what the service delivers to are the same bytes: the stripped
+    /// address passes the service's own rule.
+    #[test]
+    fn the_stripped_address_is_one_the_service_accepts() {
+        for raw in ["Priya <priya@example.com>", "\"Rao, Priya\" <priya@example.com>", "priya@example.com"] {
+            let address = recipient_address(raw).unwrap();
+            assert!(yantrik_ipc_contracts::email::bare_address(&address).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_header_is_split_on_the_commas_between_entries_only() {
+        assert_eq!(
+            split_recipients("a@example.com, \"Doe, Jane\" <j@example.com>,  Bob <b@example.com> ,"),
+            ["a@example.com", "\"Doe, Jane\" <j@example.com>", "Bob <b@example.com>"]
+        );
+        assert_eq!(split_recipients("Doe, Jane <j@example.com>").len(), 2, "an unquoted comma does separate entries: the first is then refused, not guessed");
+        assert!(split_recipients("").is_empty());
+        let all: Vec<String> = split_recipients("A <a@example.com>, \"B, C\" <c@example.com>").iter().map(|e| recipient_address(e).unwrap()).collect();
+        assert_eq!(all, ["a@example.com", "c@example.com"]);
     }
 
     /// The question is the first thing each public sender does and the companion itself speaks no
