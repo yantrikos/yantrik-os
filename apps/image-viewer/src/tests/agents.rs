@@ -23,7 +23,7 @@ fn an_agent_is_shown_nothing_of_a_picture_opened_outside_the_home() {
     let envelope = shown.envelope().clone();
     assert_eq!(envelope["result"]["showing"], json!("(hidden)"), "{envelope}");
     assert!(envelope["result"].get("position").is_none(), "{envelope}");
-    assert_eq!(envelope["summary"], json!("Images — showing a picture an agent is not shown"));
+    assert_eq!(envelope["summary"], json!("Photos — showing a picture an agent is not shown"));
     assert!(envelope["state"]["hidden"].as_str().unwrap().ends_with(" is outside"), "{envelope}");
     assert!(envelope["state"].get("folder").is_none(), "{envelope}");
 

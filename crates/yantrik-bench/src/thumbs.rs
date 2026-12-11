@@ -5,7 +5,7 @@
 //! its key changed. The work is done by whoever calls [`load_or_make`], which the shell runs on a
 //! worker thread; nothing here is called from the UI thread and nothing polls.
 //!
-//! Covered: PNG and JPEG, cut by downscale, and `.blend`, from the preview Blender saves inside
+//! Covered: PNG, JPEG, WebP, BMP and GIF (its first frame), cut by downscale, and `.blend`, from the preview Blender saves inside
 //! the file. A PDF has no renderer on this OS (no poppler, mupdf or pdfium in the tree or in the
 //! image's package list), so it gets its glyph; so does anything else, and so does a file this
 //! module will not decode (see the limits below).
@@ -25,6 +25,10 @@ use sha2::{Digest, Sha256};
 
 /// The longest side of a thumbnail, in pixels: 2x the icon tile, so it is crisp on a 2x screen.
 pub const EDGE: u32 = 128;
+/// The Photos wall asks for a picture this high, and at most [`WALL_MAX_WIDTH`] wide (a panorama
+/// is cut to fit the box, not to the height). Nothing here draws it; the key says which size it is.
+pub const WALL_HEIGHT: u32 = 256;
+pub const WALL_MAX_WIDTH: u32 = 768;
 /// Part of every key. Bump it and every old thumbnail is simply never found again.
 const VERSION: &str = "1";
 pub const MAX_SOURCE_BYTES: u64 = 48 << 20;
@@ -46,7 +50,7 @@ pub fn source_of(name: &str) -> Option<Source> {
         return None;
     }
     match ext.to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" => Some(Source::Image),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => Some(Source::Image),
         "blend" => Some(Source::Blend),
         _ => None,
     }
@@ -79,6 +83,12 @@ pub enum ThumbError {
 /// What a thumbnail is filed under: the file's path, when it was last changed and how big it is,
 /// and this module's version. The same file unchanged is the same key; any edit is a new one.
 pub fn key(path: &Path, mtime: SystemTime, size: u64) -> String {
+    key_sized(path, mtime, size, EDGE, EDGE)
+}
+
+/// The key of the thumbnail cut to fit a `max_w` x `max_h` box. The icon's box ([`EDGE`] square)
+/// keeps the key it always had, so the desktop's cache stays warm; any other box is part of the key.
+pub fn key_sized(path: &Path, mtime: SystemTime, size: u64, max_w: u32, max_h: u32) -> String {
     use std::os::unix::ffi::OsStrExt;
     let since = mtime.duration_since(UNIX_EPOCH).unwrap_or_default();
     let mut h = Sha256::new();
@@ -90,6 +100,11 @@ pub fn key(path: &Path, mtime: SystemTime, size: u64) -> String {
     h.update(since.subsec_nanos().to_le_bytes());
     h.update([0]);
     h.update(size.to_le_bytes());
+    if (max_w, max_h) != (EDGE, EDGE) {
+        h.update([0]);
+        h.update(max_w.to_le_bytes());
+        h.update(max_h.to_le_bytes());
+    }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -102,21 +117,27 @@ pub fn cache_file(root: &Path, key: &str) -> PathBuf {
 /// The thumbnail for `path`: from the cache when it is there, otherwise cut now and kept. Blocks
 /// on disk and decoding, so call it off the UI thread.
 pub fn load_or_make(root: &Path, path: &Path) -> Result<Thumb, ThumbError> {
+    load_or_make_sized(root, path, EDGE, EDGE)
+}
+
+/// As [`load_or_make`], for a picture that fits a `max_w` x `max_h` box (aspect kept; one already
+/// that small is left as it is).
+pub fn load_or_make_sized(root: &Path, path: &Path, max_w: u32, max_h: u32) -> Result<Thumb, ThumbError> {
     let source = path.file_name().and_then(|n| source_of(&n.to_string_lossy())).ok_or(ThumbError::Unsupported)?;
     let meta = std::fs::metadata(path)?;
     if !meta.is_file() {
         return Err(ThumbError::NotAFile);
     }
-    let cached = cache_file(root, &key(path, meta.modified().unwrap_or(UNIX_EPOCH), meta.len()));
-    if let Some(hit) = read_cached(&cached) {
+    let cached = cache_file(root, &key_sized(path, meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), max_w, max_h));
+    if let Some(hit) = read_cached(&cached, max_w, max_h) {
         return Ok(hit);
     }
     if meta.len() > MAX_SOURCE_BYTES && source == Source::Image {
         return Err(ThumbError::TooBig(meta.len()));
     }
     let thumb = match source {
-        Source::Image => cut_image(path)?,
-        Source::Blend => cut_blend(path)?,
+        Source::Image => cut_image(path, max_w, max_h)?,
+        Source::Blend => cut_blend(path, max_w, max_h)?,
     };
     // A cache that cannot be written is a slower desktop, not a missing picture.
     if let Err(e) = keep(&cached, &thumb) {
@@ -125,9 +146,9 @@ pub fn load_or_make(root: &Path, path: &Path) -> Result<Thumb, ThumbError> {
     Ok(thumb)
 }
 
-fn read_cached(file: &Path) -> Option<Thumb> {
+fn read_cached(file: &Path, max_w: u32, max_h: u32) -> Option<Thumb> {
     let img = image::open(file).ok()?.to_rgba8();
-    (img.width() <= EDGE && img.height() <= EDGE).then(|| Thumb { width: img.width(), height: img.height(), rgba: img.into_raw() })
+    (img.width() <= max_w && img.height() <= max_h).then(|| Thumb { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }
 
 fn keep(file: &Path, thumb: &Thumb) -> std::io::Result<()> {
@@ -144,7 +165,7 @@ fn keep(file: &Path, thumb: &Thumb) -> std::io::Result<()> {
 /// Open a regular file for reading and check it is one on the descriptor itself, not on the name:
 /// a name that was a file a moment ago can be a FIFO now, and a read of that would stall the one
 /// worker every picture waits on. `O_NONBLOCK` makes the open itself return at once.
-fn open_regular(path: &Path) -> Result<std::fs::File, ThumbError> {
+pub fn open_regular(path: &Path) -> Result<std::fs::File, ThumbError> {
     let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(path)?;
     if !file.metadata()?.is_file() {
         return Err(ThumbError::NotAFile);
@@ -152,7 +173,7 @@ fn open_regular(path: &Path) -> Result<std::fs::File, ThumbError> {
     Ok(file)
 }
 
-fn cut_image(path: &Path) -> Result<Thumb, ThumbError> {
+fn cut_image(path: &Path, max_w: u32, max_h: u32) -> Result<Thumb, ThumbError> {
     let file = open_regular(path)?;
     if file.metadata()?.len() > MAX_SOURCE_BYTES {
         return Err(ThumbError::TooBig(file.metadata()?.len()));
@@ -164,22 +185,22 @@ fn cut_image(path: &Path) -> Result<Thumb, ThumbError> {
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
     let img = reader.decode().map_err(|e| ThumbError::Decode(e.to_string()))?;
-    Ok(shrink(img))
+    Ok(shrink(img, max_w, max_h))
 }
 
-/// Scaled down to fit [`EDGE`], aspect kept; a picture already that small is left as it is.
-fn shrink(img: DynamicImage) -> Thumb {
-    let img = if img.width() > EDGE || img.height() > EDGE { img.thumbnail(EDGE, EDGE) } else { img };
+/// Scaled down to fit the box, aspect kept; a picture already that small is left as it is.
+fn shrink(img: DynamicImage, max_w: u32, max_h: u32) -> Thumb {
+    let img = if img.width() > max_w || img.height() > max_h { img.thumbnail(max_w, max_h) } else { img };
     let rgba = img.to_rgba8();
     Thumb { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
 }
 
-fn cut_blend(path: &Path) -> Result<Thumb, ThumbError> {
+fn cut_blend(path: &Path, max_w: u32, max_h: u32) -> Result<Thumb, ThumbError> {
     let mut bytes = Vec::new();
     open_regular(path)?.take(BLEND_SCAN_BYTES).read_to_end(&mut bytes)?;
     let preview = blend_preview(&bytes).ok_or(ThumbError::NoPreview)?;
     let img = RgbaImage::from_raw(preview.width, preview.height, preview.rgba).ok_or(ThumbError::NoPreview)?;
-    Ok(shrink(DynamicImage::ImageRgba8(img)))
+    Ok(shrink(DynamicImage::ImageRgba8(img), max_w, max_h))
 }
 
 /// The preview Blender saves in a `.blend`: a block coded `TEST` holding a width, a height and
@@ -288,11 +309,14 @@ mod tests {
     }
 
     #[test]
-    fn only_png_jpeg_and_blend_are_cut() {
+    fn only_the_cheap_formats_and_blend_are_cut() {
         assert_eq!(source_of("a.PNG"), Some(Source::Image));
         assert_eq!(source_of("a.jpeg"), Some(Source::Image));
         assert_eq!(source_of("scene.blend"), Some(Source::Blend));
-        for other in ["a.pdf", "a.gif", "a.svg", "a", ".png", "a.blend1"] {
+        for f in ["a.webp", "a.GIF", "a.bmp"] {
+            assert_eq!(source_of(f), Some(Source::Image), "{f}");
+        }
+        for other in ["a.pdf", "a.svg", "a.avif", "a.tiff", "a", ".png", "a.blend1"] {
             assert_eq!(source_of(other), None, "{other}");
         }
     }
@@ -310,6 +334,38 @@ mod tests {
         assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
         let f = cache_file(Path::new("/c"), &a);
         assert_eq!(f, PathBuf::from(format!("/c/{}/{a}.png", &a[..2])));
+    }
+
+    #[test]
+    fn the_wall_size_is_its_own_key_and_its_own_box() {
+        let t0 = UNIX_EPOCH + Duration::new(1_700_000_000, 5);
+        let p = Path::new("/h/a.png");
+        assert_eq!(key(p, t0, 9), key_sized(p, t0, 9, EDGE, EDGE), "the icon's key is unchanged");
+        assert_ne!(key(p, t0, 9), key_sized(p, t0, 9, WALL_MAX_WIDTH, WALL_HEIGHT));
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, src) = (tmp.path().join("c"), tmp.path().join("wide.png"));
+        png(&src, 2000, 1000);
+        let t = load_or_make_sized(&cache, &src, WALL_MAX_WIDTH, WALL_HEIGHT).unwrap();
+        assert_eq!((t.width, t.height), (512, 256));
+        let pano = tmp.path().join("pano.png");
+        png(&pano, 4000, 500);
+        let t = load_or_make_sized(&cache, &pano, WALL_MAX_WIDTH, WALL_HEIGHT).unwrap();
+        assert_eq!((t.width, t.height), (768, 96), "a panorama is cut to the box's width");
+        // The icon's copy of the same file is a different file in the cache, and still 128 at most.
+        let icon = load_or_make(&cache, &src).unwrap();
+        assert_eq!((icon.width, icon.height), (128, 64));
+    }
+
+    #[test]
+    fn webp_gif_and_bmp_decode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("c");
+        for ext in ["webp", "gif", "bmp"] {
+            let f = tmp.path().join(format!("a.{ext}"));
+            RgbaImage::from_fn(300, 200, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 7, 255])).save(&f).unwrap();
+            let t = load_or_make(&cache, &f).unwrap_or_else(|e| panic!("{ext}: {e}"));
+            assert_eq!((t.width, t.height), (128, 85), "{ext}");
+        }
     }
 
     #[test]
@@ -380,8 +436,8 @@ mod tests {
         let c = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(fifo.as_os_str())).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         assert!(matches!(open_regular(&fifo), Err(ThumbError::NotAFile)));
-        assert!(matches!(cut_image(&fifo), Err(ThumbError::NotAFile)));
-        assert!(matches!(cut_blend(&tmp.path().join("pipe.png")), Err(ThumbError::NotAFile)));
+        assert!(matches!(cut_image(&fifo, EDGE, EDGE), Err(ThumbError::NotAFile)));
+        assert!(matches!(cut_blend(&tmp.path().join("pipe.png"), EDGE, EDGE), Err(ThumbError::NotAFile)));
     }
 
     #[test]

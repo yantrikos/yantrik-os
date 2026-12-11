@@ -66,7 +66,7 @@ impl WifiClient for ShellClient {
 
     fn open_manager(&self) {
         let weak = self.weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_quick_settings_open(false);
                 ui.set_network_open(false);
@@ -122,6 +122,7 @@ pub fn wire(ui: &App) {
     let weak = ui.as_weak();
     HEAL_TIMER.with(|timer| {
         timer.start(slint::TimerMode::Repeated, HEAL_EVERY, move || {
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             let Some(snapshot) = yantrik_os::network::latest() else { return };
             let left = LEFT_ON_PURPOSE.load(Ordering::Relaxed);
             let Some(attempt) = HEAL.with(|heal| heal.borrow_mut().observe(Instant::now(), &snapshot, left)) else {

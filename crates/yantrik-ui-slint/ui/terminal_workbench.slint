@@ -6,9 +6,10 @@ import { YInput } from "y_input.slint";
 import { Icons } from "icon.slint";
 import { YLayoutPicker } from "y_layout_picker.slint";
 import { YBroadcastBar } from "y_broadcast_bar.slint";
-import { TerminalRun, PaneView, DividerView, TerminalPaneGrid } from "terminal_panes.slint";
+import { YContextMenu, YMenuAction } from "components/y_context_menu.slint";
+import { TerminalRun, SelectionRow, PaneView, DividerView, TerminalPaneGrid } from "terminal_panes.slint";
 export struct SessionTab { title: string, active: bool, alive: bool }
-export { TerminalRun, PaneView, DividerView }
+export { TerminalRun, SelectionRow, PaneView, DividerView }
 export component TerminalWorkbench inherits Rectangle {
     // The app's window-bar (#256): this screen's header is its window's one title bar when
     // the screen fills an app window; the shell's copy leaves it off.
@@ -24,6 +25,8 @@ export component TerminalWorkbench inherits Rectangle {
     in property <bool> broadcast-on: false;
     in property <int> broadcast-count: 0;
     in property <string> screen-text;
+    // Whether something is selected: Copy in the menus is only for that or for the screen.
+    in property <bool> has-selection: false;
     in property <string> directory: "~";
     in property <bool> alive: false;
     in property <string> status: "Starting shell…";
@@ -58,12 +61,20 @@ export component TerminalWorkbench inherits Rectangle {
     callback search(string);
     callback paste-text(string);
     callback pane-clicked(int);
+    callback pane-pressed(int, int, int);
+    callback pane-dragged(int, int, int);
+    callback pane-released(int);
     callback pane-scrolled(int, int);
     callback divider-dropped(int, float);
     // The room the panes have and the size of a cell, in logical pixels.
     callback canvas-measured(float, float, float, float);
     public function focus-terminal() { terminal-keys.focus(); }
-    public function copy-screen() { clipboard.text = root.screen-text; clipboard.select-all(); clipboard.copy(); }
+    // The app chooses what is copied (the selection, or the screen) and says it here.
+    public function copy-text(text: string) { clipboard.text = text; clipboard.select-all(); clipboard.copy(); clipboard.text = ""; }
+    // The right-press menu: where it was opened, in this screen's pixels.
+    property <bool> menu-open: false;
+    property <length> menu-x: 0px;
+    property <length> menu-y: 0px;
     public function paste-clipboard() { clipboard.text = ""; clipboard.paste(); root.paste-text(clipboard.text); clipboard.text = ""; }
     changed show-search => {
         if (!root.show-search) { root.query = ""; root.search(""); terminal-keys.focus(); }
@@ -104,8 +115,8 @@ export component TerminalWorkbench inherits Rectangle {
                 actions: [
                     { id: "new", label: "New tab", icon: Icons.plus, emphasis: 2, disabled: root.tabs.length >= 32 },
                     { id: "find", label: "Find", icon: Icons.search, active: root.show-search },
-                    { id: "copy", label: "Copy screen", icon: Icons.copy },
-                    { id: "paste", label: "Paste", icon: Icons.clipboard, disabled: !root.alive },
+                    { id: "copy", label: root.has-selection ? "Copy" : "Copy screen", icon: Icons.copy, shortcut: "Ctrl+Shift+C" },
+                    { id: "paste", label: "Paste", icon: Icons.clipboard, disabled: !root.alive, shortcut: "Ctrl+Shift+V" },
                     { separator: true },
                     { id: "zoom-in", label: "Larger text", icon: Icons.plus },
                     { id: "zoom-out", label: "Smaller text", icon: Icons.minus },
@@ -121,7 +132,6 @@ export component TerminalWorkbench inherits Rectangle {
                 ];
                 action(id) => {
                     if (id == "find") { root.show-search = !root.show-search; }
-                    else if (id == "copy") { root.copy-screen(); }
                     else if (id == "paste") { root.paste-clipboard(); terminal-keys.focus(); }
                     else if (id == "assistant") { root.show-assistant = !root.show-assistant; }
                     else { root.action(id); }
@@ -195,6 +205,15 @@ export component TerminalWorkbench inherits Rectangle {
                         cell-width: root.cell-width; cell-height: root.cell-height; font-size: root.font-size * 1px;
                         keys-focused: terminal-keys.has-focus;
                         pane-clicked(index) => { root.pane-clicked(index); terminal-keys.focus(); }
+                        pane-pressed(index, row, col) => { root.pane-pressed(index, row, col); terminal-keys.focus(); }
+                        pane-dragged(index, row, col) => { root.pane-dragged(index, row, col); }
+                        pane-released(index) => { root.pane-released(index); }
+                        pane-menu(index, x, y) => {
+                            root.pane-clicked(index);
+                            root.menu-x = x + canvas.absolute-position.x - root.absolute-position.x;
+                            root.menu-y = y + canvas.absolute-position.y - root.absolute-position.y;
+                            root.menu-open = true;
+                        }
                         pane-scrolled(index, lines) => { root.pane-scrolled(index, lines); }
                         divider-dropped(index, share) => { root.divider-dropped(index, share); terminal-keys.focus(); }
                     }
@@ -226,6 +245,22 @@ export component TerminalWorkbench inherits Rectangle {
                 }
             }
         }
+    }
+    // The right-press menu (#1652): the kit's context menu, kept inside the window.
+    if root.menu-open : YContextMenu {
+        open: true;
+        menu-x: max(0px, min(root.menu-x, root.width - 232px));
+        menu-y: max(0px, min(root.menu-y, root.height - 120px));
+        actions: [
+            { id: "copy", icon: "", label: root.has-selection ? "Copy" : "Copy screen", shortcut: "Ctrl+Shift+C", disabled: false, separator-after: false, is-danger: false },
+            { id: "paste", icon: "", label: "Paste", shortcut: "Ctrl+Shift+V", disabled: !root.alive, separator-after: false, is-danger: false },
+            { id: "select-all", icon: "", label: "Select all", shortcut: "", disabled: false, separator-after: false, is-danger: false }
+        ];
+        action-clicked(id) => {
+            if (id == "paste") { root.paste-clipboard(); } else { root.action(id); }
+            terminal-keys.focus();
+        }
+        close-menu => { root.menu-open = false; }
     }
     if root.confirm-close : FocusScope {
         key-pressed(event) => { return root.shortcut(event); }

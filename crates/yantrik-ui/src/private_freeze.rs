@@ -11,16 +11,18 @@
 //! A harness the person started by hand in a terminal is not the desktop's to freeze; the
 //! harness socket refuses it instead.
 
-use crate::harness_catalogue::{read_manifests, read_units, roots};
+use crate::harness_catalogue::{manifests_fresh, read_units};
 
 /// Units that run an agent but have no manifest of ours: Hermes is a plugin inside its gateway.
 const OTHER_AGENT_UNITS: &[&str] = &["hermes-gateway.service"];
 
 /// Every user unit that runs one of the person's agents.
 fn agent_units() -> Vec<String> {
-    let mut units: Vec<String> = read_manifests(&roots())
-        .into_values()
-        .map(|m| m.unit)
+    // A decision made once, and a safety one: the disk as it is now, not as it was up to a reload
+    // window ago, so a harness installed a moment before Private mode went on is frozen too.
+    let mut units: Vec<String> = manifests_fresh()
+        .values()
+        .map(|m| m.unit.clone())
         .filter(|u| !u.trim().is_empty())
         .collect();
     units.extend(OTHER_AGENT_UNITS.iter().map(|u| u.to_string()));

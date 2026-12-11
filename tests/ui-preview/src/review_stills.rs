@@ -328,21 +328,27 @@ fn app_header(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std
             is_current_month: real,
             has_events: real && busy.contains(&n),
             event_count: if n == 4 { 3 } else if real && busy.contains(&n) { 1 } else { 0 },
+            lines: Default::default(),
         }
     }).collect();
     ui.set_days(ModelRc::new(VecModel::from(days)));
-    let ev = |id: i32, title: &str, time: &str, all_day: bool, rgb: (u8, u8, u8)| CalendarEvent {
+    let ev = |id: i32, start: &str, end: &str, length: &str, title: &str| DayRow {
+        kind: 0,
         id,
+        start: start.into(),
+        end: end.into(),
+        length: length.into(),
         title: title.into(),
-        date_text: "Oct 4, 2026".into(),
-        time_text: time.into(),
-        color: slint::Color::from_rgb_u8(rgb.0, rgb.1, rgb.2),
-        is_all_day: all_day,
+        r#where: Default::default(),
+        note: Default::default(),
+        overlap: Default::default(),
+        by_y: Default::default(),
+        past: false,
     };
-    ui.set_events(ModelRc::new(VecModel::from(vec![
-        ev(1, "Farmers' market", "All day", true, (0x2b, 0x64, 0xa8)),
-        ev(2, "Call with Mum", "11:00 – 11:30", false, (0x73, 0x38, 0xb4)),
-        ev(3, "Review the 0.4 release notes", "16:00 – 17:00", false, (0x2b, 0x64, 0xa8)),
+    ui.set_rows(ModelRc::new(VecModel::from(vec![
+        ev(0, "All day", "", "", "Farmers' market"),
+        ev(1, "11:00", "11:30", "30 min", "Call with Mum"),
+        ev(2, "16:00", "17:00", "1 h", "Review the 0.4 release notes"),
     ])));
     ui.show()?;
     w.set_size(slint::PhysicalSize::new(1280, 800));

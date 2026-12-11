@@ -168,7 +168,7 @@ pub(crate) fn wire(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStor
             // refused for it (#1530).
             crate::provider_live::sync(&ps);
             let outcome = save_and_share(&ps, &editing, form, share, crate::provider_vault::current(), &mut |s| s.save(), &crate::ai_accounts::consent::path());
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let saved = match outcome {
                     Ok(saved) => saved,
@@ -327,7 +327,7 @@ fn tell(ui: &App) -> impl FnOnce(crate::provider_vault::KeyError, &ProviderStore
     let weak = ui.as_weak();
     move |why, entry| {
         let sentence = why.to_use(&entry.name);
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_settings_provider_test_result(sentence.into());
             }
@@ -392,7 +392,7 @@ fn start_connect(
                 Ok(k) => k,
                 Err(why) => {
                     let sentence = why.to_use(&e.name);
-                    let _ = slint::invoke_from_event_loop(move || {
+                    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                         if GENERATION.load(Ordering::SeqCst) != generation {
                             return;
                         }
@@ -420,7 +420,7 @@ fn start_connect(
             }
             _ => None,
         };
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if GENERATION.load(Ordering::SeqCst) != generation {
                 return;
             }

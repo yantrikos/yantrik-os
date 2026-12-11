@@ -143,6 +143,7 @@ fn october() -> ModelRc<CalendarDay> {
             is_current_month: real,
             has_events: matches!(day, 2 | 8 | 15 | 21),
             event_count: if matches!(day, 2 | 8 | 15 | 21) { 1 } else { 0 },
+            lines: Default::default(),
         });
     }
     ModelRc::new(VecModel::from(cells))

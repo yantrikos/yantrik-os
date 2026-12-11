@@ -149,7 +149,7 @@ export component Preview inherits Window {
             {app-id: "calendar", icon-id: "calendar", name: "Calendar", pinnable: true},
             {app-id: "email", icon-id: "email", name: "Email", pinnable: true},
             {app-id: "music", icon-id: "music", name: "Music", pinnable: true},
-            {app-id: "image", icon-id: "image", name: "Images", pinnable: true},
+            {app-id: "image", icon-id: "image", name: "Photos", pinnable: true},
             {app-id: "weather", icon-id: "weather", name: "Weather", pinnable: true},
             {app-id: "settings", icon-id: "settings", name: "Settings", pinnable: true},
             {app-id: "editor", icon-id: "editor", name: "Editor", pinnable: true},
@@ -856,13 +856,12 @@ export component RailProbe inherits Window {
 
 // The Calendar screen at its real size with a full day: the month grid must keep six even rows
 // however many events the day holds or the rail lists.
-import { CalendarScreen, CalendarEvent, CalendarDay } from "calendar.slint";
-export { CalendarEvent, CalendarDay } from "calendar.slint";
+import { CalendarScreen, CalendarDay, DayRow } from "calendar.slint";
+export { CalendarDay, DayRow } from "calendar.slint";
 export component CalendarProbe inherits Window {
     width: 1100px; height: 720px; background: Theme.bg-deep;
     in property <[CalendarDay]> days;
-    in property <[CalendarEvent]> events;
-    in property <[AgentContextItem]> context;
+    in property <[DayRow]> rows;
     in property <string> notice;
     in property <string> notice-event;
     out property <length> screen-h: cal.height;
@@ -871,9 +870,8 @@ export component CalendarProbe inherits Window {
         height: 100%;
         month-title: "September 2026";
         days: root.days;
-        events-today: root.events;
+        day-rows: root.rows;
         selected-day: 30;
-        agent-context: root.context;
         notice: root.notice;
         notice-event: root.notice-event;
     }
@@ -997,13 +995,13 @@ export component CalendarStillProbe inherits Window {
     width: 1280px; height: 800px; background: Theme.bg-deep;
     default-font-family: Theme.font-ui;
     in property <[CalendarDay]> days;
-    in property <[CalendarEvent]> events;
+    in property <[DayRow]> rows;
     CalendarScreen {
         width: 100%;
         height: 100%;
         month-title: "October 2026";
         days: root.days;
-        events-today: root.events;
+        day-rows: root.rows;
         selected-day: 4;
     }
 }

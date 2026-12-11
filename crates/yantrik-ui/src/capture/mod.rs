@@ -3,7 +3,7 @@
 //!
 //! - [`grab`] takes the pixels (grim), for this and for `control_screen`'s text reading alike.
 //! - [`reader`] keeps the text reader running between readings, and ends it when it must go;
-//!   `reader_space` names its memory, `reader_log` bounds what it says, and `reader_minds`
+//!   `reader_space` names its memory, `yantrik-ocr-client` bounds what it says, and `reader_minds`
 //!   ends it when the Minds the shell has attached change.
 //! - [`shot`] is a screenshot: the clean frame, the file, the clipboard.
 //! - [`recorder`] is a recording: wf-recorder in a transient user unit, stopped cleanly.
@@ -24,7 +24,6 @@ pub mod grab;
 pub mod names;
 pub mod notice;
 pub mod reader;
-mod reader_log;
 pub mod reader_minds;
 pub mod reader_space;
 pub mod recorder;
@@ -81,7 +80,7 @@ pub fn wire(ui: &App) {
 pub fn locked_now() -> bool {
     let Some(weak) = ui() else { return true };
     let (tx, rx) = std::sync::mpsc::channel();
-    let asked = weak.upgrade_in_event_loop(move |ui| {
+    let asked = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
         let _ = tx.send(crate::control::locked_screen(ui.get_current_screen()));
     });
     if asked.is_err() {
@@ -94,7 +93,7 @@ pub fn locked_now() -> bool {
 pub(crate) fn show_recording(on: bool, elapsed: &str) {
     let Some(weak) = ui() else { return };
     let elapsed = elapsed.to_string();
-    let _ = weak.upgrade_in_event_loop(move |ui| {
+    let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
         let state = ui.global::<CaptureState>();
         state.set_recording(on);
         state.set_elapsed(elapsed.into());
@@ -106,7 +105,7 @@ pub(crate) fn show_recording(on: bool, elapsed: &str) {
 pub(crate) fn hide_furniture() {
     let Some(weak) = ui() else { return };
     let (tx, rx) = std::sync::mpsc::channel();
-    let _ = weak.upgrade_in_event_loop(move |ui| {
+    let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
         ui.global::<CaptureState>().set_hiding(true);
         crate::wire::capture_bar::hide();
         let _ = tx.send(());
@@ -118,7 +117,7 @@ pub(crate) fn hide_furniture() {
 /// Put the toasts back after the picture.
 pub(crate) fn restore_furniture() {
     let Some(weak) = ui() else { return };
-    let _ = weak.upgrade_in_event_loop(|ui| ui.global::<CaptureState>().set_hiding(false));
+    let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), |ui| ui.global::<CaptureState>().set_hiding(false));
 }
 
 /// The lock callback, before the screen goes dark: a recording stops, cleanly.

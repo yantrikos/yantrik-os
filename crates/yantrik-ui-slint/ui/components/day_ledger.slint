@@ -1,0 +1,373 @@
+// DayLedger — one day laid out in time order: what is on it, and what is not.
+//
+// The Calendar's day column was a list of cards with a title and a time, under a count ("1
+// event"), beside a rail that listed the same events again. It told the person nothing the month
+// grid had not. This is the day as a ledger: each event at its time with how long it runs, where
+// it is and the first line of its notes; the free time between events as rows of their own ("Free
+// · 2 h 30"), because the room in a day is what a person looks at a calendar for; two events that
+// overlap say so on both; "now" is a line among the rows; and an event a mind put there wears Y's
+// edge (`YInk`) and says who added it.
+//
+// Everything here is computed from the day's events by the app. Nothing is a model's sentence.
+//
+// Rows are plain rows, not cards: a day of six events is six lines, not six boxes.
+
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { YButton, YIconButton } from "y_button.slint";
+import { YInk } from "y_ink.slint";
+import { AgentSuggestion } from "agent_rail.slint";
+
+export struct DayRow {
+    kind: int,          // 0 an event, 1 free time, 2 now
+    id: int,            // the event's id (kind 0)
+    start: string,      // "09:00"; "All day" for an all-day event; the gap's start for free time
+    end: string,        // "09:30"; empty for all-day
+    length: string,     // "30 min", "2 h 30"
+    title: string,      // the event's title; for free time its whole line: "Free · 40 min", "Free until 10:00", "Free from 17:30"
+    where: string,      // the event's location, when it has one
+    note: string,       // the first line of its notes
+    overlap: string,    // "Overlaps Standup by 30 min"; empty when it stands alone
+    by-y: string,       // "Hermes added this"; empty when the person made it
+    past: bool,         // it has ended (today only)
+}
+
+// What comes after the day shown: the next events, each with its day.
+export struct DayAhead {
+    day: string,        // "Tomorrow", "Sat 12 Dec"; empty when it is the same day as the row above
+    time: string,       // "11:00"; empty for an all-day event
+    title: string,
+}
+
+component TimeCell inherits Rectangle {
+    in property <string> begins;
+    in property <string> ends;
+    in property <bool> dim;
+    width: 58px;
+    VerticalLayout {
+        alignment: start;
+        spacing: 1px;
+        Text {
+            text: root.begins;
+            color: root.dim ? Theme.text-dim : Theme.text-primary;
+            font-size: Theme.fs-caption;
+            font-weight: 600;
+            horizontal-alignment: right;
+        }
+        if root.ends != "" : Text {
+            text: root.ends;
+            color: Theme.text-dim;
+            font-size: Theme.fs-micro;
+            horizontal-alignment: right;
+        }
+    }
+}
+
+export component DayLedger inherits Rectangle {
+    // "Thursday 10 December"
+    in property <string> day-title: "";
+    // "TODAY", "TOMORROW", "IN 3 DAYS", "6 DAYS AGO": where the day stands from today.
+    in property <string> day-from-now: "";
+    // "3 events · 5 h 30 booked · free from 15:00". Empty on a clear day.
+    in property <string> day-sum: "";
+    in property <[DayRow]> rows: [];
+    // The next events after this day, in order. A light day does not leave the column empty: what
+    // is coming is the other thing a person opens a calendar for.
+    in property <[DayAhead]> ahead: [];
+    // What the person can ask about this day, when a mind can be reached. One quiet line each.
+    in property <[AgentSuggestion]> asks: [];
+    // Why nothing can be asked, in the person's words. Empty when it can.
+    in property <string> asks-unavailable: "";
+    in property <length> window-width: 1280px;
+    in property <length> window-height: 800px;
+
+    callback add-event();
+    callback delete-event(int);
+    callback ask(string);
+
+    VerticalLayout {
+        padding-left: Theme.sp-5;
+        padding-right: Theme.sp-4;
+        padding-top: Theme.sp-4;
+        padding-bottom: Theme.sp-3;
+        spacing: Theme.sp-3;
+
+        // The day, and how full it is.
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+
+                Text {
+                    text: root.day-from-now;
+                    color: Theme.text-dim;
+                    font-size: Theme.fs-micro;
+                    font-weight: Theme.fw-micro;
+                    letter-spacing: 1px;
+                }
+                Text {
+                    text: root.day-title;
+                    color: Theme.text-primary;
+                    font-size: Theme.fs-title-1;
+                    font-weight: Theme.fw-title-2;
+                    letter-spacing: -0.2px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.day-sum != "" ? root.day-sum : "Nothing on this day";
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    wrap: word-wrap;
+                }
+            }
+
+            YButton {
+                label: "New";
+                icon-path: Icons.plus;
+                variant: 0;
+                size: 0;
+                y: 4px;
+                clicked => { root.add-event(); }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.separator; }
+
+        // The ledger.
+        Flickable {
+            vertical-stretch: 1;
+            viewport-height: ledger.preferred-height;
+
+            ledger := VerticalLayout {
+                alignment: start;
+                spacing: 0px;
+
+                for row in root.rows : VerticalLayout {
+                    // Now: a line across the ledger, at its place among the rows.
+                    if row.kind == 2 : HorizontalLayout {
+                        height: 22px;
+                        spacing: Theme.sp-2;
+                        Text {
+                            width: 58px;
+                            text: row.start;
+                            color: Theme.accent;
+                            font-size: Theme.fs-micro;
+                            font-weight: 700;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            Rectangle { y: (parent.height - 2px) / 2; height: 2px; border-radius: 1px; background: Theme.accent; }
+                        }
+                    }
+
+                    // Free time: quiet, but there. Its length is what is read.
+                    if row.kind == 1 : HorizontalLayout {
+                        height: 30px;
+                        spacing: Theme.sp-2;
+                        Text {
+                            width: 58px;
+                            text: row.start;
+                            color: Theme.text-dim.transparentize(35%);
+                            font-size: Theme.fs-micro;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 9px;
+                            Rectangle { x: 4px; width: 1px; y: 3px; height: parent.height - 6px; background: Theme.separator; }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.title;
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // An event.
+                    if row.kind == 0 : HorizontalLayout {
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: Theme.sp-2;
+                        min-height: 46px;
+
+                        TimeCell { begins: row.start; ends: row.end; dim: row.past; }
+
+                        // The rail the day hangs on: a mark at each event.
+                        Rectangle {
+                            width: 9px;
+                            Rectangle { x: 4px; width: 1px; height: parent.height + 18px; y: -9px; background: Theme.separator; }
+                            Rectangle {
+                                x: 1px; y: 5px; width: 7px; height: 7px; border-radius: 3.5px;
+                                background: row.past ? Theme.bg-surface : Theme.text-secondary;
+                                border-width: 1px;
+                                border-color: Theme.text-secondary;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 3px;
+
+                            if row.by-y == "" : Text {
+                                text: row.title;
+                                color: row.past ? Theme.text-secondary : Theme.text-primary;
+                                font-size: Theme.fs-body;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            // A mind put this on the calendar: Y's edge, and who and when.
+                            if row.by-y != "" : YInk {
+                                words: row.title;
+                                words-weight: 600;
+                                source: row.by-y;
+                                window-width: root.window-width;
+                                window-height: root.window-height;
+                            }
+                            if row.length != "" || row.where != "" : Text {
+                                text: row.length != "" && row.where != "" ? "\{row.length} · \{row.where}"
+                                    : row.length != "" ? row.length : row.where;
+                                color: Theme.text-secondary;
+                                font-size: Theme.fs-caption;
+                                overflow: elide;
+                            }
+                            if row.note != "" : Text {
+                                text: row.note;
+                                color: Theme.text-dim;
+                                font-size: Theme.fs-caption;
+                                overflow: elide;
+                            }
+                            if row.overlap != "" : HorizontalLayout {
+                                spacing: 5px;
+                                Icon { commands: Icons.warning; size: 12px; tint: Theme.color-warning; y: 2px; }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: row.overlap;
+                                    color: Theme.color-warning;
+                                    font-size: Theme.fs-caption;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        YIconButton {
+                            icon-path: Icons.trash;
+                            variant: 1;
+                            y: 0px;
+                            accessible-label: "Delete \{row.title}";
+                            clicked => { root.delete-event(row.id); }
+                        }
+                    }
+                }
+
+                if root.rows.length == 0 : Rectangle {
+                    height: 96px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: "A clear day";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-body;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Press New to put something in it.";
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-caption;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                if root.ahead.length > 0 : VerticalLayout {
+                    padding-top: Theme.sp-5;
+                    spacing: 0px;
+
+                    Text {
+                        height: 24px;
+                        text: "AHEAD";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-micro;
+                        font-weight: Theme.fw-micro;
+                        letter-spacing: 1px;
+                    }
+                    for a in root.ahead : HorizontalLayout {
+                        height: Theme.fs-caption * 2.1;
+                        spacing: Theme.sp-2;
+
+                        Text {
+                            width: 86px;
+                            text: a.day;
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            width: 40px;
+                            text: a.time;
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: a.title;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // What can be asked about the day: quiet lines, not a column of their own.
+        if root.asks.length > 0 || root.asks-unavailable != "" : VerticalLayout {
+            spacing: 2px;
+            Rectangle { height: 1px; background: Theme.separator; }
+            Rectangle { height: 4px; }
+            for a in root.asks : Rectangle {
+                height: 28px;
+                border-radius: Theme.r-sm;
+                background: ask-area.has-hover ? Theme.hover-fill : transparent;
+                ask-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.ask(a.id); }
+                    accessible-role: button;
+                    accessible-label: a.running ? "Working" : a.label;
+                    accessible-action-default => { root.ask(a.id); }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    spacing: Theme.sp-2;
+                    Icon { commands: Icons.spark; size: 13px; tint: Theme.text-dim; y: (parent.height - self.height) / 2; }
+                    Text {
+                        horizontal-stretch: 1;
+                        // A question that is being answered says so: the line is the only place
+                        // it shows (the rail's row said "Working…").
+                        text: a.running ? "Working…" : a.label;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            if root.asks-unavailable != "" : Text {
+                text: root.asks-unavailable;
+                color: Theme.text-dim;
+                font-size: Theme.fs-caption;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

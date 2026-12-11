@@ -1,11 +1,11 @@
-//! The agent layer: the header's AI button, the rail's two suggestions, and the card.
+//! The agent layer: the rail's two suggestions, and the card.
 //!
 //! Calendar had no companion connection at all once: its AI button logged a line and returned.
 //! The rail and the card follow the same rule Notes does — every row is something this app or the
 //! companion actually holds, and says where it came from. The header's button and the rail's
-//! "What does this day look like?" are one question: while the rail can ask, it asks; when it
-//! cannot (the Mind's reach is not ready), the button still asks the companion, as it always did,
-//! and what came back is drawn on the same card.
+//! "What does this day look like?" is one question under the day: while the rail can ask, it asks;
+//! when it cannot (the Mind's reach is not ready), the companion is asked all the same, as it
+//! always was, and what came back is drawn on the same card.
 
 use yantrik_app::jobs::{Concurrency, JobKey, Scope};
 use yantrik_app::mind::AskError;
@@ -25,12 +25,6 @@ pub const TODAY: &str = "today";
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused> {
     match command {
-        Command::Explain => explain(m, fx)?,
-        Command::DismissAi => {
-            // The header's AI button is a toggle and the second press has to put away what the
-            // first press put up: the answer is on the card.
-            dismiss(m, fx)?;
-        }
         Command::Explained(answer) => {
             m.ai.working = false;
             if m.ai.asking {

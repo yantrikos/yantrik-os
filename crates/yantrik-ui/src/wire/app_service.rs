@@ -178,9 +178,10 @@ mod tests {
 
     #[test]
     fn the_app_is_called_what_the_shell_calls_it() {
+        // An entry installed before the rename still says "Images": the shell's own name wins.
         let installed = vec![entry("yantrik-image-viewer", "Images", "image-viewer")];
         let (app, found) = resolve("image-viewer", &installed).unwrap();
-        assert_eq!(display_name(app, found), "Images");
+        assert_eq!(display_name(app, found), "Photos");
         let (app, found) = resolve("notes", &[]).unwrap();
         assert_eq!(display_name(app, found), "Notes");
     }

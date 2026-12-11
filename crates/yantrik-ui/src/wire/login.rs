@@ -63,7 +63,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 adopt_session_password(&bridge, &password);
             }
 
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     if authenticated {
                         tracing::info!(user = %username, "Login successful");

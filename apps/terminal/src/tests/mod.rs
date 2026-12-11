@@ -10,6 +10,7 @@
 //! - `flood.rs`: a shell that prints without pause costs one command a frame and bounded memory.
 //! - `rest.rs`: a window at rest draws nothing and arms nothing.
 //! - `for_mind.rs`: a window drawn for a Mind hides the screen and takes no input.
+//! - `select.rs`: selecting with the mouse and copying (#1652).
 //! - `private_mode.rs`: Terminal keeps none of its keys in Private mode, and a launch types
 //!   nothing.
 
@@ -33,6 +34,7 @@ mod parity;
 mod private_mode;
 mod rest;
 mod see_through;
+mod select;
 mod surface;
 mod tabs;
 

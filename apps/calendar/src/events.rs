@@ -22,18 +22,15 @@ pub struct CalEvent {
     /// stored before the record existed and everything a window's own form made. Read by
     /// `describe` and by the own-creation rule in `ownership`; never written from this app.
     pub creator: Option<String>,
-    /// Position in the palette, not a colour: the same event has to be coloured the same in the
-    /// agenda list and on the week grid, and `views` -- which has no Slint in it -- carries this
-    /// through the derivation. `view.rs` holds the five colours.
-    pub color_index: usize,
+    /// Where it is, as the store sent it: trimmed, `None` when there is none to say.
+    pub place: Option<String>,
 }
 
-/// The store's events, in the order it returned them, each coloured by its position.
+/// The store's events, in the order it returned them.
 pub fn from_store(events: &[CalendarEvent]) -> Vec<CalEvent> {
     events
         .iter()
-        .enumerate()
-        .map(|(i, e)| CalEvent {
+        .map(|e| CalEvent {
             id: e.id.clone(),
             title: e.title.clone(),
             start: e.start.clone(),
@@ -41,7 +38,7 @@ pub fn from_store(events: &[CalendarEvent]) -> Vec<CalEvent> {
             notes: e.description.clone(),
             is_all_day: e.is_all_day,
             creator: e.creator.clone(),
-            color_index: i,
+            place: e.location.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string),
         })
         .collect()
 }
@@ -74,21 +71,36 @@ pub fn month_cells(
     week_start: WeekStart,
 ) -> Vec<DayCell> {
     let today = today_day.and_then(|d| NaiveDate::from_ymd_opt(year, month, d));
+    // Only what the grid can show: an event whose start does not parse is on no cell's lines
+    // (the stored offset form `...-05:00` is one), so it is not in a cell's count either.
     let counts = |d: u32| {
-        let prefix = format!("{:04}-{:02}-{:02}", year, month, d);
-        events.iter().filter(|e| e.start.starts_with(&prefix)).count() as i32
+        let on = NaiveDate::from_ymd_opt(year, month, d);
+        events.iter().filter_map(shown_start).filter(|s| Some(s.date()) == on).count() as i32
     };
     month_grid(year, month, &counts, today, week_start)
 }
 
-/// What is on one day, in the order the store returned it.
+/// The day an event's start reads as, or `None` -- logged at debug without its title -- when it
+/// cannot be read and so is left off every view.
+fn shown_start(event: &CalEvent) -> Option<chrono::NaiveDateTime> {
+    let start = views::parse_datetime(&event.start);
+    if start.is_none() {
+        tracing::debug!(id = %event.id, "an event's start could not be read; it is left off the views");
+    }
+    start
+}
+
+/// What starts on one day, in the order the store returned it.
 ///
-/// One list, read by three things that must not disagree: the agenda rows the sidebar draws, the
-/// row index the trash icon hands to `delete-event`, and the events `describe` reports for the
-/// selected day. They were derived separately, and the index was the thing that came apart.
+/// One list, read by three things that must not disagree: the rail's titles, `describe`'s
+/// `events_on_selected_day`, and the titles `answers.rs` gives a reading intent. It is not what the
+/// trash icon deletes by: that is `views::ids_on`, the ledger's own order, which also holds what
+/// runs into the day from the day before. An event whose start does not parse is on no day here,
+/// as it is on none in the ledger.
 pub fn events_on_day(events: &[CalEvent], year: i32, month: u32, day: i32) -> Vec<&CalEvent> {
-    let prefix = format!("{:04}-{:02}-{:02}", year, month, day);
-    events.iter().filter(|e| e.start.starts_with(&prefix)).collect()
+    let on = u32::try_from(day).ok().and_then(|d| NaiveDate::from_ymd_opt(year, month, d));
+    let Some(on) = on else { return Vec::new() };
+    events.iter().filter(|e| shown_start(e).is_some_and(|s| s.date() == on)).collect()
 }
 
 /// When an event runs, as a person reads it.
@@ -115,7 +127,6 @@ pub fn source_events(events: &[CalEvent]) -> Vec<SourceEvent> {
             start: e.start.clone(),
             end: e.end.clone(),
             is_all_day: e.is_all_day,
-            color_index: e.color_index,
         })
         .collect()
 }
@@ -139,8 +150,11 @@ pub fn event_refs(events: &[CalEvent]) -> Vec<EventRef> {
 /// Not `events.len()`: the week view widens what is fetched past the month's edges, and counting
 /// everything fetched would report events the month grid is not drawing.
 pub fn events_in_month(events: &[CalEvent], year: i32, month: u32) -> usize {
-    let prefix = format!("{:04}-{:02}", year, month);
-    events.iter().filter(|e| e.start.starts_with(&prefix)).count()
+    events
+        .iter()
+        .filter_map(shown_start)
+        .filter(|s| s.year() == year && s.month() == month)
+        .count()
 }
 
 /// The year, month and day a `YYYY-MM-DD…` string starts with (a date, or an event's start).

@@ -3,6 +3,9 @@ mod config_store;
 // config_store publishes through the shell's one private-file writer.
 #[path = "../../crates/yantrik-ui/src/private_file.rs"]
 mod private_file;
+// private_file drops the kept copy of what it writes (#1615).
+#[path = "../../crates/yantrik-ui/src/file_cache.rs"]
+mod file_cache;
 
 #[cfg(test)]
 mod tests {

@@ -13,7 +13,7 @@ use yantrik_app::for_mind::HIDDEN;
 use crate::layout;
 use crate::model::{title_of, Model};
 use crate::panes::{Group, PAD_MANY, PAD_ONE};
-use crate::{DividerView, PaneView, TerminalApp, TerminalRun};
+use crate::{DividerView, PaneView, SelectionRow, TerminalApp, TerminalRun};
 
 /// The label a Mind's pane wears: who it is, as far as the window can tell. A Mind is known by a
 /// hash of its token (`owner.rs`), so the label is a short, stable piece of that.
@@ -49,6 +49,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         ui.set_zoomed(false);
         ui.set_broadcast_on(false);
         ui.set_broadcast_count(0);
+        ui.set_has_selection(false);
         return;
     };
     let n = g.panes.len();
@@ -80,6 +81,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         (tab.id, tab.session.revision(), tab.session.geometry(), tab.session.alive(), m.for_mind).hash(&mut seen);
         (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), pad.to_bits()).hash(&mut seen);
         (focused, edge, match_row, tab.owner, backing).hash(&mut seen);
+        tab.selection.as_ref().and_then(|s| s.span()).hash(&mut seen);
         let rev = (seen.finish() & 0x7fff_ffff) as i32;
         if let Some(v) = kept {
             if v.row_data(i).is_some_and(|row| row.rev == rev) {
@@ -114,6 +116,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
                     })
                     .unwrap_or_default(),
             )),
+            highlights: ModelRc::new(VecModel::from(highlights(tab, shown && !m.for_mind))),
             cursor_row: snap.as_ref().map_or(0, |s| s.cursor.0.into()),
             cursor_col: snap.as_ref().map_or(0, |s| s.cursor.1.into()),
             cursor_visible: snap.as_ref().is_some_and(|s| s.cursor_visible),
@@ -145,4 +148,22 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
     ui.set_zoomed(g.zoomed);
     ui.set_broadcast_on(g.broadcast);
     ui.set_broadcast_count(m.broadcasting_to(g) as i32);
+    ui.set_has_selection(m.panes_of(g).any(|t| t.selection.as_ref().is_some_and(|s| s.span().is_some())));
+}
+
+/// The rows of the selection that are in view in this pane: nothing in a Mind's window, and
+/// nothing where there is no selection.
+fn highlights(tab: &crate::model::Tab, shown: bool) -> Vec<SelectionRow> {
+    let Some(selection) = tab.selection.as_ref().filter(|_| shown) else {
+        return Vec::new();
+    };
+    let (top, rows, cols) = tab.session.with_screen(|screen| {
+        let (rows, cols) = screen.size();
+        (crate::selection::history_len(screen).saturating_sub(screen.scrollback()), rows, cols)
+    });
+    selection
+        .rows(top, rows, cols)
+        .into_iter()
+        .map(|(row, col, columns)| SelectionRow { row: row.into(), col: col.into(), columns: columns.into() })
+        .collect()
 }

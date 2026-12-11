@@ -2,8 +2,8 @@ import { Theme, ThemeMode, AccentPreset } from "theme.slint";
 import { AppWindow } from "app_window.slint";
 export { WindowChrome, Reveal } from "app_window.slint";
 import { AppIdentity } from "app_color.slint";
-import { TerminalWorkbench, SessionTab, TerminalRun, PaneView, DividerView } from "terminal_workbench.slint";
-export { ThemeMode, AccentPreset, SessionTab, TerminalRun, PaneView, DividerView }
+import { TerminalWorkbench, SessionTab, TerminalRun, SelectionRow, PaneView, DividerView } from "terminal_workbench.slint";
+export { ThemeMode, AccentPreset, SessionTab, TerminalRun, SelectionRow, PaneView, DividerView }
 export component TerminalApp inherits AppWindow {
     // The screen's own header is this window's title bar (#256).
     show-bar: false;
@@ -22,6 +22,7 @@ export component TerminalApp inherits AppWindow {
     in property <bool> broadcast-on <=> workbench.broadcast-on;
     in property <int> broadcast-count <=> workbench.broadcast-count;
     in property <string> screen-text <=> workbench.screen-text;
+    in property <bool> has-selection <=> workbench.has-selection;
     in property <string> directory <=> workbench.directory;
     in property <bool> alive <=> workbench.alive;
     in property <string> status <=> workbench.status;
@@ -49,11 +50,14 @@ export component TerminalApp inherits AppWindow {
     callback search <=> workbench.search;
     callback paste-text <=> workbench.paste-text;
     callback pane-clicked <=> workbench.pane-clicked;
+    callback pane-pressed <=> workbench.pane-pressed;
+    callback pane-dragged <=> workbench.pane-dragged;
+    callback pane-released <=> workbench.pane-released;
     callback pane-scrolled <=> workbench.pane-scrolled;
     callback divider-dropped <=> workbench.divider-dropped;
     callback canvas-measured <=> workbench.canvas-measured;
     public function focus-terminal() { workbench.focus-terminal(); }
-    public function copy-screen() { workbench.copy-screen(); }
+    public function copy-text(text: string) { workbench.copy-text(text); }
     public function paste-clipboard() { workbench.paste-clipboard(); }
     workbench := TerminalWorkbench { see-through: root.see-through; max-width: 100000px; max-height: 100000px; window-bar: true; }
 }

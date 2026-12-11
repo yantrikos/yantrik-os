@@ -196,6 +196,14 @@ export component DesktopScreen inherits Rectangle {
     // has one desk of its own, whatever the theme says.
     in property <string> desk: "lake";
     property <bool> bridge: root.desk == "bridge" && !root.agent-mode;
+    // The top of the Bridge's curve in the desk's own coordinates (under the bar), and its deck:
+    // the planet's surface under the ask field, where the person's icons stand on this desk.
+    property <length> bridge-apex: root.height * BridgeGeometry.share(root.height) - Theme.status-bar-height;
+    property <length> deck-top: root.bridge-apex + BridgeGeometry.deck-drop;
+    property <length> deck-inset: BridgeGeometry.deck-inset(root.width);
+    // What is left for icons between the ask field and the dock. Under one row of them (a very
+    // short screen) the deck holds none: half an icon over the dock is worse than no icons.
+    property <length> deck-room: root.height - Theme.status-bar-height - root.deck-top - Theme.taskbar-height - 8px;
     in property <string> wallpaper-path: "";
     in property <image> wallpaper-image;
 
@@ -317,7 +325,8 @@ export component DesktopScreen inherits Rectangle {
         if root.bridge && !root.focus-mode : DeskBridge {
             width: 100%;
             height: 100%;
-            apex: root.height * BridgeGeometry.apex - Theme.status-bar-height;
+            apex: root.bridge-apex;
+            right-inset: root.right-inset;
             clock: root.clock-text;
             date: root.date-text;
             mind-name: root.assistant-name;
@@ -369,11 +378,13 @@ export component DesktopScreen inherits Rectangle {
         // the TouchArea above. The Bench is under the home (which ends where its content ends),
         // above the dock, and as wide as the screen. The Minds panel, when pinned, is drawn over
         // the rightmost columns; icons do not move out of its way.
-        if !root.agent-mode && !root.focus-mode && !root.bridge : Bench {
-            x: 0px;
-            y: root.bench-top;
-            width: parent.width;
-            height: max(0px, parent.height - self.y - Theme.taskbar-height - 24px);
+        // On the Bridge it stands on the deck: one row of icons on a small screen, more on a tall
+        // one. The Bench keeps a layout per area size, so the Lake's arrangement is not disturbed.
+        if !root.agent-mode && !root.focus-mode && (!root.bridge || root.deck-room >= 124px) : Bench {
+            x: root.bridge ? root.deck-inset : 0px;
+            y: root.bridge ? root.deck-top : root.bench-top;
+            width: parent.width - 2 * self.x;
+            height: root.bridge ? root.deck-room : max(0px, parent.height - self.y - Theme.taskbar-height - 24px);
         }
 
         // ── Working set (left rail, hidden in focus mode) ──

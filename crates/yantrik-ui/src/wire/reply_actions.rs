@@ -79,7 +79,7 @@ pub fn wire(ui: &App) {
             if let Err(e) = &result {
                 tracing::warn!(error = %e, "a code block was not copied");
             }
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     let actions = ui.global::<ReplyActions>();
                     actions.set_done_ok(result.is_ok());

@@ -274,3 +274,21 @@ fn at_most_a_few_screen_sizes_are_remembered() {
     assert_eq!(s.last.as_deref(), Some("19x19"));
     assert!(s.get("19x19", "a").is_some(), "the one in use is never the one evicted");
 }
+
+#[test]
+fn the_least_recently_used_size_goes_first_and_the_last_two_survive_a_ninth() {
+    let mut s = Store::default();
+    // Lexicographic order is the reverse of use order here, so the old rule would drop "9x9" first.
+    for i in (1..=8).rev() {
+        s.set(&format!("{i}x{i}"), "a", Pos::Cell { col: 0, row: 0 });
+    }
+    // The Lake's area and the Bridge's deck on the current screen: two sizes used last.
+    s.set("1x1", "a", Pos::Cell { col: 1, row: 0 });
+    s.set("2x2", "a", Pos::Cell { col: 1, row: 0 });
+    s.set("9x9", "a", Pos::Cell { col: 0, row: 0 });
+    assert_eq!(s.layouts.len(), MAX_LAYOUTS);
+    assert!(s.get("8x8", "a").is_none(), "the one used longest ago went");
+    for k in ["1x1", "2x2", "9x9"] {
+        assert!(s.get(k, "a").is_some(), "{k} was used recently and stays");
+    }
+}

@@ -1,7 +1,7 @@
 // Yantrik OS — AI-native desktop shell. Screen numbers: see SCREENS.md beside this file.
 // The AI IS the shell — Intent Lens is the primary interaction.
 
-import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale } from "theme.slint";
+import { Theme, ThemeMode, ThemeOverrides, AccentPreset, TextScale, MotionPrefs } from "theme.slint";
 import { YShadow } from "y_shadow.slint";
 // A window frame's glyph wears its app's colour from the one table, not the minds' teal.
 import { AppColor } from "components/app_color.slint";
@@ -21,7 +21,7 @@ import { BootScreen, BootStage } from "boot.slint";
 // The first boot is the first run (design/experience-final-2026-10-10.md); onboarding.slint
 // is no longer mounted.
 import { FirstRunScreen, FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind } from "onboarding_first_run.slint";
-export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale }
+export { FirstRunProvider, FirstRunModel, FirstRunCheck, FirstRunMind, TextScale, MotionPrefs }
 import { InstallerScreen, InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice } from "installer.slint";
 export { InstallerDisk, InstallerSegment, InstallerTargetDisk, KeyboardChoice }
 export { DecisionPreset, DecisionUse, ThemeCardData } from "settings.slint";
@@ -294,7 +294,10 @@ export component App inherits Window {
     /// whoever moved — a press, `show_screen`, a lock. `show_mind_audit` opens it from the socket,
     /// and it used to stay over every screen after, closable by nothing but a pointer (#184).
     /// `close_mind_menu` is the socket's way to put it away without moving.
+    /// Tells the shell which screen was just shown, so a timer serving one starts then and not before (#1615).
+    callback screen-shown(int);
     changed current-screen => {
+        root.screen-shown(root.current-screen);
         root.mind-menu-open = false;
         root.minds-panel-open = false;
         root.mind-menu-confirming = false;
@@ -3710,8 +3713,10 @@ export component App inherits Window {
     /// A `changed` handler rather than a line in each close path, because the Lens is closed from
     /// five places, one of which is Rust setting the property directly.
     changed lens-open => {
-        if (!root.lens-open) { global-keys.focus(); }
+        if (root.lens-open) { root.lens-opened(); } else { global-keys.focus(); }
     }
+    /// The Lens just opened: the Agents tick goes back to its quarter-second (#1615).
+    callback lens-opened();
 
     /// Same for the switcher: its own scope held the keys and goes away with it.
     changed alt-tab-open => {

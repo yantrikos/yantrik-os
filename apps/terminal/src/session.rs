@@ -404,6 +404,16 @@ impl Session {
         let parser = self.state.parser.lock().unwrap();
         (parser.screen().scrollback(), parser.screen().size())
     }
+    /// Reads or walks the screen under the parser's lock. The caller leaves the scrollback as it
+    /// found it; nothing is announced.
+    pub fn with_screen<R>(&self, f: impl FnOnce(&mut vt100::Screen) -> R) -> R {
+        f(self.state.parser.lock().unwrap().screen_mut())
+    }
+    /// The view changed (it was scrolled through `with_screen`): the window is told to draw it.
+    pub fn nudge(&self) {
+        self.state.revision.fetch_add(1, Ordering::Release);
+        (self.notify)();
+    }
     pub fn set_scrollback(&self, offset: usize) {
         self.state
             .parser

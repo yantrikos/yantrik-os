@@ -137,7 +137,7 @@ pub fn view(m: &Model) -> View {
     if tab.owner.is_none() && crate::owner::of_caller().is_some() {
         summary.push_str(" \u{b7} this is the person's own shell: `recent_output` is whatever they have shown in it, workshop files they opened included");
     }
-    View::new(summary)
+    let view = View::new(summary)
         .with("directory", cwd)
         .with("alive", snap.alive)
         .with("running", busy.map(&hide))
@@ -162,5 +162,12 @@ pub fn view(m: &Model) -> View {
         .with("scrollback", snap.scrollback as i64)
         .with("error", snap.error.map(&hide))
         .with("notice", notice)
-        .with("recent_output", hide(snap.text))
+        .with("recent_output", hide(snap.text));
+    // Only whether, never what: and not at all in a Mind's own copy of the window, where nothing
+    // can be selected (#1652).
+    if m.for_mind {
+        view
+    } else {
+        view.with("selection", m.tabs.iter().any(|t| t.selection.as_ref().is_some_and(|s| s.span().is_some())))
+    }
 }
