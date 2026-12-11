@@ -113,14 +113,14 @@ export component NotePage inherits Rectangle {
                 padding-top: 18px; spacing: 10px;
                 Text { text: "THIS NOTE NAMES"; color: Theme.text-dim; font-size: Theme.fs-keycap; letter-spacing: 1.2px; font-weight: 600; }
                 HorizontalLayout { spacing: 8px; alignment: start;
-                    for l in root.names : YButton { label: l.title; variant: 2; size: 0; clicked => { root.open-note(l.id); } }
+                    for l in root.names : YButton { label: l.title; variant: 1; size: 0; clicked => { root.open-note(l.id); } }
                 }
             }
             if root.named-by.length > 0 : VerticalLayout {
                 padding-top: 18px; spacing: 10px;
                 Text { text: "NAMED BY"; color: Theme.text-dim; font-size: Theme.fs-keycap; letter-spacing: 1.2px; font-weight: 600; }
                 HorizontalLayout { spacing: 8px; alignment: start;
-                    for l in root.named-by : YButton { label: l.title; variant: 2; size: 0; clicked => { root.open-note(l.id); } }
+                    for l in root.named-by : YButton { label: l.title; variant: 1; size: 0; clicked => { root.open-note(l.id); } }
                 }
             }
         }
