@@ -85,6 +85,14 @@ pub fn start_with(host: &Host, mind: &str, prompt: &str, parent: Option<&AgentId
             ));
         }
     }
+    // A harness with one conversation has only `main`, the person's own: even when nothing has
+    // opened it yet, an agent started there would become it. Only the person's screen may.
+    if !how.continue_main && host.holds_conversations(mind) == Some(false) {
+        return Err(format!(
+            "{mind} holds one conversation, the person's own in the Lens, so it cannot start a \
+             separate one for this task; a new agent is never started in the person's chat."
+        ));
+    }
     let fresh = how.role.is_some() || how.recipe.is_some();
     let agent = match host.start_agent(mind) {
         Ok(agent) => agent,
