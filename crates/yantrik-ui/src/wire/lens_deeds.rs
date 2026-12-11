@@ -116,7 +116,7 @@ pub fn wire(ui: &App) {
 fn refresh_rows(ui: &App) {
     let all = receipts::since(crate::control_receipts::day_start());
     let messages = ui.get_messages();
-    let Some(model) = messages.as_any().downcast_ref::<VecModel<_>>() else { return };
+    let Some(model) = messages.as_any().downcast_ref::<VecModel<crate::MessageData>>() else { return };
     for i in 0..model.row_count() {
         let Some(mut m) = model.row_data(i) else { continue };
         let kept: Vec<ContentBlock> = m.blocks.iter().collect();
