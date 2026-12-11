@@ -592,6 +592,7 @@ pub fn hand_off_as(
         role: Some(role.meta()),
         before_first_turn: Some(&hold),
         recipe: recipe.cloned(),
+        continue_main: false,
     };
     let agent = launch::start_with(host, &mind, &role.first_turn(task, context), parent, how)?;
     watch_budget(host.clone(), agent.clone(), role.name.clone(), role.budget.minutes);
