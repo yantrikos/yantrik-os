@@ -9,6 +9,18 @@
 //! are the bytes the shell wrote, and a sequence split over reads is the parser's own state, not
 //! a second one here.
 //!
+//! # What the nonce stops, and what it does not
+//!
+//! Every mark carries a nonce the Terminal made for this one shell and gave it on an inherited pipe
+//! (never in the environment, never in the text of `PS1` or `PS0`), and `Marks` believes only marks
+//! that carry it, and only from the phase they belong to. That **stops text that is only printed**: a
+//! file shown with `cat` or `less`, `curl` output, a log, `git` output, a remote host's own OSC 133
+//! integration over `ssh`, a file a Mind wrote and the person later shows. It **does not stop a
+//! program the person runs on purpose**: such a program runs as the person, so it can read the shell
+//! (`ptrace` where allowed), type into the pty, or write `history.jsonl` and `~/.bashrc` itself. The
+//! nonce is a guard against what is printed, not a boundary against what runs. It is never drawn,
+//! logged, described or written to disk.
+//!
 //! What it learns is small and held in memory only: the phase, the cell where the typed command
 //! starts, the directory, the last status, and the commands that ran (drained by `learn.rs`).
 

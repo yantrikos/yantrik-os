@@ -118,17 +118,21 @@ impl Session {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        // This shell's own nonce: the integration reads it and unsets it, and only marks that carry
-        // it are believed (`shell_marks.rs`).
-        let nonce = crate::shell_marks::fresh_nonce();
+        // A shell started with the integration (`--rcfile`, directly, not behind a wrapper) is given its
+        // own nonce on an inherited pipe, fd 3: the rcfile reads it and closes it before the person's
+        // own files run. Never in the environment (`/proc/<pid>/environ` outlives an `unset`). Any other
+        // shell gets no nonce, no fd and no variable, and no mark of it is believed.
+        let (nonce, nonce_fd) = match !wrapped && args.first() == Some(&"--rcfile") {
+            true => nonce_pipe().map_or((None, None), |(n, fd)| (Some(n), Some(fd))),
+            false => (None, None),
+        };
+        let nonce_raw = nonce_fd.as_ref().map(AsRawFd::as_raw_fd);
         let mut command = std::process::Command::new(shell);
         command
             .args(args)
             .current_dir(dir)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
-            .env(crate::integration::ENV, "1")
-            .env(crate::integration::NONCE_ENV, nonce.as_deref().unwrap_or(""))
             .env_remove("COLUMNS")
             .env_remove("LINES")
             .stdin(pts.try_clone()?)
@@ -141,6 +145,14 @@ impl Session {
         unsafe {
             command.pre_exec(move || {
                 crate::child::tidy(limit, &held);
+                // The nonce pipe becomes fd 3, which `tidy` has not marked to close on exec.
+                if let Some(fd) = nonce_raw {
+                    if fd == crate::integration::NONCE_FD {
+                        libc::fcntl(fd, libc::F_SETFD, 0);
+                    } else if libc::dup2(fd, crate::integration::NONCE_FD) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -148,6 +160,8 @@ impl Session {
             });
         }
         let mut child = command.spawn()?;
+        // The read end was the child's; the write end closed when the nonce was written.
+        drop(nonce_fd);
         let pid = child.id();
         let state = Arc::new(State {
             parser: Mutex::new(vt100::Parser::new_with_callbacks(rows, cols, HISTORY_LINES, crate::shell_marks::Marks::new(nonce))),
@@ -646,6 +660,22 @@ fn open_pty(rows: u16, cols: u16) -> std::io::Result<(std::fs::File, std::fs::Fi
     let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(slave.to_bytes()));
     let pts = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(path)?;
     Ok((master, pts))
+}
+
+/// A fresh nonce, written to a pipe whose read end is returned: the shell's end. The nonce is 33
+/// bytes, so it fits the pipe and nothing waits; the write end is closed here.
+fn nonce_pipe() -> Option<(String, OwnedFd)> {
+    let nonce = crate::shell_marks::fresh_nonce()?;
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` holds the two descriptors `pipe2` fills in; each is owned at once.
+    let (read, mut write) = unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return None;
+        }
+        (OwnedFd::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))
+    };
+    write.write_all(format!("{nonce}\n").as_bytes()).ok()?;
+    Some((nonce, read))
 }
 
 fn dimensions(rows: u16, cols: u16) -> (u16, u16) {

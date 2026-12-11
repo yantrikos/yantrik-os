@@ -2,15 +2,15 @@
 //!
 //! The script (`deploy/yantrik-os/terminal-shell-integration.bash`, shipped in `share/terminal`)
 //! is bash's rcfile: it reads the person's own `~/.bashrc` first and adds its marks after. A shell
-//! the Terminal starts also gets `YANTRIK_TERMINAL=1`, which the script requires; a bash started
-//! any other way never loads the script, and a shell that is not bash is started as before.
+//! the Terminal starts with the script also gets a nonce on fd 3, which the script requires; a bash
+//! started any other way never loads the script, and a shell that is not bash is started as before.
 
 use std::path::{Path, PathBuf};
 
-/// The environment variable that says "this shell is Yantrik Terminal's".
-pub const ENV: &str = "YANTRIK_TERMINAL";
-/// The shell's nonce for its marks; the script reads it into a shell variable and unsets it.
-pub const NONCE_ENV: &str = "YANTRIK_TERMINAL_NONCE";
+/// Where the shell finds its nonce: fd 3, an inherited pipe (`session.rs`), read and closed by the
+/// script before anything of the person's runs. No environment variable carries it or says that
+/// this is the Terminal's shell.
+pub const NONCE_FD: i32 = 3;
 /// Names the script when it is not beside the program (a build tree, a test).
 const OVERRIDE: &str = "YANTRIK_TERMINAL_INTEGRATION";
 const NAME: &str = "terminal-shell-integration.bash";
