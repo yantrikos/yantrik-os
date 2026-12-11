@@ -53,11 +53,11 @@ fn the_slider_maps_to_the_range_and_a_move_of_it_is_the_same_command() {
     }
     assert_eq!(readout(70, MIN), "70%");
     // The framework's slider asks the Terminal for the command; it is `set_opacity`'s.
-    assert_eq!(<Terminal as App>::see_through_command(70), Some(Command::SetSeeThrough(Some(70))));
+    assert!(matches!(<Terminal as App>::see_through_command(70), Some(Command::SetSeeThrough(Some(70)))));
     let f = open();
     f.app.run(Command::SetSeeThrough(Some(percent_of(40, MIN))));
     assert_eq!(percent(&f), 70);
-    assert_eq!(<Terminal as App>::see_through_in_model(&Model::new(Default::default(), Default::default(), false)), Some(100));
+    assert_eq!(<Terminal as App>::see_through_in_model(&crate::model::Model::new(Default::default(), Default::default(), false)), Some(100));
 }
 
 #[test]
@@ -152,7 +152,6 @@ fn the_notes_the_slider_gives_are_the_frameworks_and_name_the_terminal() {
 
 #[test]
 fn a_settings_file_written_by_the_terminal_before_this_still_means_what_it_meant() {
-    use yantrik_app::settings::Settings as _;
     // The envelope and the fields exactly as the Terminal wrote them with #1578 (schema 1): the
     // percent lives in `settings.see_through`.
     let text = r#"{"kind":"yantrik-app-settings","app":"terminal","schema":1,"settings":{"tabs":[],"active":0,"see_through":70}}"#;
