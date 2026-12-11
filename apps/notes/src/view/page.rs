@@ -56,8 +56,7 @@ struct List {
 /// The note's Markdown as blocks. A first heading that says the note's `title` is left out: the
 /// page draws the title itself.
 pub fn blocks(markdown: &str, title: &str) -> Vec<Block> {
-    let starts: Vec<usize> =
-        std::iter::once(0).chain(markdown.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let starts = line_starts(markdown);
     let line_of = |offset: usize| starts.partition_point(|s| *s <= offset).saturating_sub(1) as i32;
     let options = Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH;
     let mut out: Vec<Block> = vec![];
@@ -183,12 +182,14 @@ pub enum Ticked {
 /// `text` with the task on source `line` ticked, or unticked. Only a line that is a task in the
 /// note as it is now: a line of code that looks like one is not.
 pub fn ticked(text: &str, line: usize) -> Ticked {
-    let is_task = blocks(text, "").iter().any(|b| b.kind == TASK && b.line as usize == line);
-    if !is_task {
+    // Two tasks on one line (a line end the page and the box disagree on) is a line to refuse:
+    // a press must never flip another box.
+    let tasks = blocks(text, "").iter().filter(|b| b.kind == TASK && b.line as usize == line).count();
+    if tasks != 1 {
         return Ticked::NotATask;
     }
     let start = offset_of_line(text, line);
-    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    let end = text[start..].find(['\n', '\r']).map_or(text.len(), |i| start + i);
     let row = &text[start..end];
     // The box is the first `[ ]` or `[x]` on the line (after its quote marks and list marker).
     let Some(open) = row.find('[') else { return Ticked::NotATask };
@@ -208,10 +209,20 @@ pub fn ticked(text: &str, line: usize) -> Ticked {
 
 /// The byte offset in `text` where source `line` starts (the end, for a line past it).
 pub fn offset_of_line(text: &str, line: usize) -> usize {
-    if line == 0 {
-        return 0;
+    line_starts(text).get(line).copied().unwrap_or(text.len())
+}
+
+/// Where each line of `text` starts: a line ends at `\n`, `\r\n` or a lone `\r`, as the parser
+/// reads it.
+fn line_starts(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = vec![0];
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'\n' || (*b == b'\r' && bytes.get(i + 1) != Some(&b'\n')) {
+            starts.push(i + 1);
+        }
     }
-    text.match_indices('\n').nth(line - 1).map(|(i, _)| i + 1).unwrap_or(text.len())
+    starts
 }
 
 #[cfg(test)]
@@ -220,6 +231,15 @@ mod tests {
 
     fn kinds(b: &[Block]) -> Vec<(i32, i32, &str)> {
         b.iter().map(|b| (b.kind, b.level, b.text.as_str())).collect()
+    }
+
+    #[test]
+    fn a_lone_cr_ends_a_line_and_a_tick_flips_only_its_own_box() {
+        let text = "- [ ] a\r- [ ] b\r";
+        let b = blocks(text, "x");
+        assert_eq!(b.iter().map(|b| b.line).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(ticked(text, 1), Ticked::To { text: "- [ ] a\r- [x] b\r".into(), done: true });
+        assert_eq!(offset_of_line("a\r\nb\rc\n", 2), 5);
     }
 
     #[test]

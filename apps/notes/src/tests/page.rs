@@ -143,8 +143,17 @@ fn a_mind_ticks_by_line_graded_like_set_content_and_describe_counts_the_tasks() 
 fn notes_opens_on_the_note_it_was_last_in_and_on_the_newest_when_that_is_gone() {
     let app = started();
     note(&app, "Older", "one\n");
-    let newest = note(&app, "Newest", "two\n")["filename"].as_str().unwrap().to_string();
+    let newest = note(&app, "Newest", "three\n")["filename"].as_str().unwrap().to_string();
+    let middle = note(&app, "Middle", "two\n")["filename"].as_str().unwrap().to_string();
+    // Three distinct times, the one called Newest the latest, whatever order they were made in.
+    let at = |secs: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
+    for (file, secs) in [(&newest, 300), (&middle, 200)] {
+        let f = std::fs::OpenOptions::new().write(true).open(vault(&app).join(file)).unwrap();
+        f.set_modified(at(secs)).unwrap();
+    }
     let older = app.model(|m| m.library.iter().find(|n| n.title() == "Older").unwrap().id.clone());
+    let f = std::fs::OpenOptions::new().write(true).open(vault(&app).join(&older)).unwrap();
+    f.set_modified(at(100)).unwrap();
     app.run(Command::Window(WindowAction::Open { id: older.clone(), trash: false }));
     settle(&app);
     app.run_writes();
@@ -160,9 +169,38 @@ fn notes_opens_on_the_note_it_was_last_in_and_on_the_newest_when_that_is_gone() 
     drop(again);
     let third = TestApp::<Notes>::start_at(paths, Vec::new());
     settle(&third);
-    let open = third.model(|m| m.current().map(|c| c.title()));
-    assert!(open.is_some(), "a note is open");
-    let _ = newest;
+    let open = third.model(|m| m.current().map(|c| c.id().to_string()));
+    assert_eq!(open, Some(newest), "the newest of the notes left, by their times");
+    assert_ne!(open, Some(middle));
+}
+
+#[test]
+fn an_agent_opening_a_note_does_not_move_the_note_notes_reopens_on() {
+    let app = started();
+    let alpha = note(&app, "Alpha", "one\n")["filename"].as_str().unwrap().to_string();
+    note(&app, "Beta", "two\n");
+    app.run(Command::Window(WindowAction::Open { id: alpha.clone(), trash: false }));
+    settle(&app);
+    assert_eq!(app.model(|m| m.kept.last_in(WindowId::PRIMARY).map(String::from)), Some(alpha.clone()));
+    let pending = app.act_as(yantrik_testing::Call::new("open_note", json!({ "title": "Beta" })).as_agent("mind")).unwrap();
+    pending.settle().unwrap();
+    settle(&app);
+    assert_eq!(app.model(|m| m.current().unwrap().title()), "Beta", "the agent's call did open it");
+    assert_eq!(app.model(|m| m.kept.last_in(WindowId::PRIMARY).map(String::from)), Some(alpha), "but it is not the note kept");
+}
+
+#[test]
+fn a_tick_on_a_lone_cr_line_end_never_flips_another_box() {
+    let app = started();
+    let answer = note(&app, "Cr", "- [ ] a\r- [ ] b\r");
+    let id = answer["filename"].as_str().unwrap().to_string();
+    app.run(Command::Window(WindowAction::Open { id, trash: false }));
+    settle(&app);
+    // The line after "# Cr" and a blank one: a is line 2, b is line 3.
+    tick(&app, 3);
+    assert_eq!(text(&app), "# Cr\n\n- [ ] a\r- [x] b\r\n", "b's own box");
+    tick(&app, 0);
+    assert_eq!(text(&app), "# Cr\n\n- [ ] a\r- [x] b\r\n", "a heading line is no task");
 }
 
 #[test]
@@ -211,8 +249,19 @@ fn write_lands_where_the_page_was_read_and_read_comes_back() {
     app.run(Command::Window(WindowAction::WriteAt(3)));
     assert!(!app.model(|m| m.pane.preview));
     let offset = "# Plan\n\n- [ ] Send Priya the quote\n".len() as i32;
-    let cues = app.model(|m| m.pane.cues.clone());
+    // A later update (a timer, a job's end) clears a cue once its render is done, so the cue is
+    // looked for where the command set it: the command is repeated until the model holds it
+    // (it only moves to Write and sets the cues, so repeating changes nothing).
+    let mut cues = Vec::new();
+    for _ in 0..50 {
+        app.run(Command::Window(WindowAction::WriteAt(3)));
+        cues = app.model(|m| m.pane.cues.clone());
+        if cues.contains(&Cue::CaretAt(offset)) {
+            break;
+        }
+    }
     assert!(cues.contains(&Cue::CaretAt(offset)), "{cues:?}");
+    assert_eq!(crate::view::page::offset_of_line("# Plan\n\n- [ ] Send Priya the quote\n", 3) as i32, offset);
     assert!(!app.model(|m| m.unsaved()), "going to Write changes nothing");
     app.run(Command::Window(WindowAction::Preview));
     assert!(app.model(|m| m.pane.preview));

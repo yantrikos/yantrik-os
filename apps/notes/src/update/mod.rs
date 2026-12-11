@@ -212,7 +212,7 @@ fn show(m: &mut Model, fx: &mut Effects<Notes>) {
 /// settings, once per change. Only a person's windows remember, and only a note that is not in
 /// the Trash.
 fn remember(m: &mut Model, fx: &mut Effects<Notes>) {
-    if m.for_mind || !m.person_here {
+    if m.for_mind || !m.person_here || matches!(fx.origin(), yantrik_app::intents::Origin::Surface { agent: true }) {
         return;
     }
     let Some(id) = m.current().filter(|c| !c.trash()).map(|c| c.id().to_string()) else { return };

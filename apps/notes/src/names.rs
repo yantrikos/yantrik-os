@@ -57,25 +57,19 @@ pub fn cites(text: &str) -> Vec<Cite> {
         }
         rest = &after[close + 2..];
     }
-    // Quotes: "Title", “Title”.
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        let closer = match c {
-            '"' => '"',
-            '\u{201C}' => '\u{201D}',
-            _ => continue,
-        };
-        let from = i + c.len_utf8();
-        let tail = &text[from..];
-        let Some(len) = tail.find(closer) else { continue };
-        let inner = &tail[..len];
-        if !inner.trim().is_empty() && inner.chars().count() <= TITLE_CHARS && !inner.contains('\n') {
-            keep(Cite::Quoted(inner.trim().to_string()), &mut found);
-        }
-        // Past the quote just read, so its closing mark does not open another.
-        let after = from + len + closer.len_utf8();
-        while chars.peek().is_some_and(|(j, _)| *j < after) {
-            chars.next();
+    // Quotes: "Title", “Title”. A title never spans lines, so a quote opens and closes on its own
+    // line: a stray one swallows nothing after it, and an unclosed one scans only its line.
+    for line in text.split(['\n', '\r']) {
+        let mut rest = line;
+        while let Some((i, c)) = rest.char_indices().find(|(_, c)| matches!(c, '"' | '\u{201C}')) {
+            let closer = if c == '"' { '"' } else { '\u{201D}' };
+            let tail = &rest[i + c.len_utf8()..];
+            let Some(len) = tail.find(closer) else { break };
+            let inner = &tail[..len];
+            if !inner.trim().is_empty() && inner.chars().count() <= TITLE_CHARS {
+                keep(Cite::Quoted(inner.trim().to_string()), &mut found);
+            }
+            rest = &tail[len + closer.len_utf8()..];
         }
     }
     found
@@ -199,6 +193,21 @@ mod tests {
         let mut n = Note { id: id.into(), trash, stored: true, ..Note::default() };
         n.content.text = text.into();
         n
+    }
+
+    #[test]
+    fn a_stray_quote_swallows_nothing_on_the_next_line() {
+        let found = cites("He said \"hi and left.\nLater see \"Pump quote\" ok.\n");
+        assert_eq!(found, [Cite::Quoted("Pump quote".into())]);
+    }
+
+    #[test]
+    fn unclosed_curly_quotes_are_read_a_line_each_not_to_the_end() {
+        let text = "see \"Real\"\n".to_string() + &"\u{201C}open and never closed\n".repeat(20_000);
+        let at = std::time::Instant::now();
+        let found = cites(&text);
+        assert_eq!(found, [Cite::Quoted("Real".into())]);
+        assert!(at.elapsed() < std::time::Duration::from_millis(500), "{:?}", at.elapsed());
     }
 
     fn ids(links: &[Link]) -> Vec<&str> {

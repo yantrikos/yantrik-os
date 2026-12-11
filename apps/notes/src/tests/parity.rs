@@ -39,7 +39,7 @@ const BEFORE: &[Golden] = &[
     Golden {
         name: "open_note",
         risk: "standard",
-        description: r#"Open an existing note by its exact title or its filename and show it in the editor. The note that was open is saved first. Only live notes are matched, never the Trash; with several of one title the first listed wins. A trashed note opens read-only, and only by `trash:<filename>`."#,
+        description: r#"Open an existing note by its exact title or its filename and show it. The note that was open is saved first. Only live notes are matched, never the Trash; with several of one title the first listed wins. A trashed note opens read-only, and only by `trash:<filename>`."#,
         params: &[
             ("title", true, r#"The note's exact title, or the filename `describe` lists it under (`note-….md`). For a note in the Trash give `trash:<filename>`; a title never matches the Trash."#),
         ],
