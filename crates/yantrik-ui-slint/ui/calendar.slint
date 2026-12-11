@@ -141,6 +141,10 @@ export component CalendarScreen inherits Rectangle {
     // Week view data
     in property <[CalendarTimeEvent]> week-events: [];
     in property <[string]> week-day-labels: [];
+    // Which of the week's seven columns is today, or -1 when today is not in the week shown; and
+    // whether the day view's day is today. "Now" is drawn only where it is true.
+    in property <int> week-today-column: -1;
+    in property <bool> day-is-today: false;
     // Whether the month grid's first column is Monday; the week view's own labels come from Rust.
     in property <bool> week-starts-monday: false;
 
@@ -412,7 +416,7 @@ export component CalendarScreen inherits Rectangle {
                                 width: 100%;
                                 overflow: elide;
                                 text: root.week-day-labels.length > idx ? root.week-day-labels[idx] : "";
-                                color: Theme.text-secondary;
+                                color: idx == root.week-today-column ? Theme.accent : Theme.text-secondary;
                                 font-size: Theme.fs-micro;
                                 font-weight: 600;
                                 horizontal-alignment: center;
@@ -429,8 +433,9 @@ export component CalendarScreen inherits Rectangle {
                         // Flickable lives as long as the view does, so stepping to a day with a
                         // 06:00 event has to bring 05:00 to the top, not leave the event above it.
                         property <int> opens-at: root.open-hour;
-                        init => { self.viewport-y = -self.opens-at * 60px; }
-                        changed opens-at => { self.viewport-y = -self.opens-at * 60px; }
+                        // Twelve pixels above the hour, so the label on its line is whole.
+                        init => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
+                        changed opens-at => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
 
                         Rectangle {
                             width: 100%;
@@ -449,12 +454,20 @@ export component CalendarScreen inherits Rectangle {
                                     width: 50px;
                                     height: 60px;
 
-                                    Text {
+                                    // The label sits ON its hour's line, as in a paper diary.
+                                    // It used to stand in the middle of the hour's row (a Text
+                                    // with no height is centred in its parent, whatever its
+                                    // `vertical-alignment` says), so "10" stood at half past ten
+                                    // and a 10:00 event looked as if it began half an hour early
+                                    // (seen on the test machine, 11 Dec 2026). Midnight has no
+                                    // label: the top of the grid would cut it in half.
+                                    if hour > 0 : Text {
+                                        y: -self.height / 2;
+                                        width: 100%;
                                         text: hour < 10 ? "0" + hour : hour;
                                         color: Theme.text-dim;
                                         font-size: Theme.fs-micro;
                                         horizontal-alignment: center;
-                                        vertical-alignment: top;
                                     }
                                 }
 
@@ -477,22 +490,33 @@ export component CalendarScreen inherits Rectangle {
                                 }
                             }
 
-                            // Current hour indicator line
-                            Rectangle {
-                                x: 50px;
-                                y: (root.current-hour * 60 + root.current-minute) * 1px;
-                                width: parent.width - 50px;
-                                height: 2px;
-                                background: Theme.accent;
-                            }
-                            // Current hour dot
-                            Rectangle {
-                                x: 44px;
-                                y: (root.current-hour * 60 + root.current-minute) * 1px - 4px;
-                                width: 10px;
-                                height: 10px;
-                                border-radius: 5px;
-                                background: Theme.accent;
+                            // Today's column, and "now" in it. The line used to cross all
+                            // seven days of whatever week was shown, so last week had a "now"
+                            // too. It is drawn in today's column only, and not at all when
+                            // today is not in the week.
+                            if root.week-today-column >= 0 : Rectangle {
+                                property <length> col-width: (parent.width - 50px) / 7;
+                                x: 50px + root.week-today-column * col-width;
+                                y: 0;
+                                width: col-width;
+                                height: 1440px;
+                                background: Theme.accent.transparentize(94%);
+
+                                Rectangle {
+                                    x: 0;
+                                    y: (root.current-hour * 60 + root.current-minute) * 1px;
+                                    width: parent.width;
+                                    height: 2px;
+                                    background: Theme.accent;
+                                }
+                                Rectangle {
+                                    x: -5px;
+                                    y: (root.current-hour * 60 + root.current-minute) * 1px - 4px;
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    background: Theme.accent;
+                                }
                             }
 
                             // Week events
@@ -556,8 +580,9 @@ export component CalendarScreen inherits Rectangle {
                         // Flickable lives as long as the view does, so stepping to a day with a
                         // 06:00 event has to bring 05:00 to the top, not leave the event above it.
                         property <int> opens-at: root.open-hour;
-                        init => { self.viewport-y = -self.opens-at * 60px; }
-                        changed opens-at => { self.viewport-y = -self.opens-at * 60px; }
+                        // Twelve pixels above the hour, so the label on its line is whole.
+                        init => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
+                        changed opens-at => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
 
                         Rectangle {
                             width: 100%;
@@ -576,12 +601,20 @@ export component CalendarScreen inherits Rectangle {
                                     width: 50px;
                                     height: 60px;
 
-                                    Text {
+                                    // The label sits ON its hour's line, as in a paper diary.
+                                    // It used to stand in the middle of the hour's row (a Text
+                                    // with no height is centred in its parent, whatever its
+                                    // `vertical-alignment` says), so "10" stood at half past ten
+                                    // and a 10:00 event looked as if it began half an hour early
+                                    // (seen on the test machine, 11 Dec 2026). Midnight has no
+                                    // label: the top of the grid would cut it in half.
+                                    if hour > 0 : Text {
+                                        y: -self.height / 2;
+                                        width: 100%;
                                         text: hour < 10 ? "0" + hour : hour;
                                         color: Theme.text-dim;
                                         font-size: Theme.fs-micro;
                                         horizontal-alignment: center;
-                                        vertical-alignment: top;
                                     }
                                 }
 
@@ -600,20 +633,21 @@ export component CalendarScreen inherits Rectangle {
                                     y: 30px;
                                     width: parent.width - 50px;
                                     height: 1px;
-                                    background: Theme.hover-fill.with-alpha(0.5);
+                                    // `with-alpha(0.5)` SET the alpha to a half, which made
+                                    // this line several times brighter than the hour line above.
+                                    background: Theme.hover-fill.transparentize(50%);
                                 }
                             }
 
-                            // Current hour indicator line
-                            Rectangle {
+                            // "Now", on today only: another day has no now.
+                            if root.day-is-today : Rectangle {
                                 x: 50px;
                                 y: (root.current-hour * 60 + root.current-minute) * 1px;
                                 width: parent.width - 50px;
                                 height: 2px;
                                 background: Theme.accent;
                             }
-                            // Current hour dot
-                            Rectangle {
+                            if root.day-is-today : Rectangle {
                                 x: 44px;
                                 y: (root.current-hour * 60 + root.current-minute) * 1px - 4px;
                                 width: 10px;

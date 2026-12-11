@@ -29,6 +29,8 @@ fn the_window_opens_on_today_with_its_events() {
     });
     assert_eq!(busy, [(23, 2), (25, 1)]);
     assert_eq!(f.app.ui(|ui| (ui.get_current_hour(), ui.get_current_minute())), (10, 0), "the now line");
+    // 23 September 2026 is a Wednesday: the fourth column of a week that starts on Sunday.
+    assert_eq!(f.app.ui(|ui| (ui.get_week_today_column(), ui.get_day_is_today())), (3, true), "now is drawn on today");
     assert_eq!(f.app.ui(|ui| ui.get_cal_timezone_display().to_string()), "Times are local, UTC+00:00");
 }
 
@@ -39,6 +41,11 @@ fn the_month_buttons_step_and_today_comes_back() {
     f.quiet();
     assert_eq!(f.app.ui(|ui| ui.get_month_title().to_string()), "October 2026");
     assert_eq!(f.app.ui(|ui| ui.get_selected_day()), 0);
+    assert_eq!(
+        f.app.ui(|ui| (ui.get_week_today_column(), ui.get_day_is_today())),
+        (-1, false),
+        "a week and a day of another month have no now line"
+    );
     f.app.ui(|ui| ui.invoke_prev_month());
     f.app.ui(|ui| ui.invoke_prev_month());
     f.quiet();

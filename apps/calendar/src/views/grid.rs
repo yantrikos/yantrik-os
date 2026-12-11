@@ -174,6 +174,17 @@ pub fn week_view(events: &[SourceEvent], selected: NaiveDate, first: WeekStart) 
     WeekView { start, end, labels, events: ordered(blocks), all_day }
 }
 
+/// Which of the seven columns of the week starting on `start` is `today`: 0 to 6, or -1 when
+/// today is not in that week. The week grid draws "now" in that column and nowhere else.
+pub fn today_column(start: NaiveDate, today: NaiveDate) -> i32 {
+    let days = (today - start).num_days();
+    if (0..7).contains(&days) {
+        days as i32
+    } else {
+        -1
+    }
+}
+
 /// One day, on its own grid. Column 0 is the only column.
 pub fn day_view(events: &[SourceEvent], selected: NaiveDate) -> DayView {
     let mut blocks = Vec::new();

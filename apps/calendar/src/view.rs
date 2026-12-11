@@ -109,6 +109,10 @@ fn calendar(ui: &CalendarApp, m: &Model) {
     let week = views::week_view(&source, selected, m.week_start);
     let labels: Vec<SharedString> = week.labels.iter().map(|l| SharedString::from(l.as_str())).collect();
     ui.set_week_day_labels(rows(labels));
+    // "Now" belongs to today: the week grid draws it in today's column, the day grid on today.
+    let today = m.today.date();
+    ui.set_week_today_column(views::today_column(week.start, today));
+    ui.set_day_is_today(selected == today);
     ui.set_week_events(rows(time_events(&week.events)));
     let day = views::day_view(&source, selected);
     ui.set_day_events(rows(time_events(&day.events)));
