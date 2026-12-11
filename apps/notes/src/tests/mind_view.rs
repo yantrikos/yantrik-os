@@ -196,3 +196,35 @@ words typed before the crash".into()));
     assert!(bars[0].contains("characters"), "{}", bars[0]);
     assert!(!bars[1].is_empty() && !bars[1].contains("characters"), "{}", bars[1]);
 }
+
+#[test]
+fn a_mind_view_page_shows_no_text_and_no_links_for_a_note_it_may_not_read() {
+    let paths = {
+        let app = started();
+        note(&app, "Pump quote", "A quote.\n");
+        note(&app, "Brief", &format!("- [ ] Send {SENTINEL}\n\nSee [[Pump quote]] and \"Pump quote\".\n"));
+        let paths = app.paths();
+        let _ = app.shutdown();
+        paths
+    };
+    let app = start_for_mind(paths);
+    let id = app.model(|m| m.library.iter().find(|n| n.title() == "Brief").unwrap().id.clone());
+    app.run(Command::Window(WindowAction::Open { id, trash: false }));
+    settle(&app);
+    assert!(app.model(|m| m.pane.preview));
+    assert!(app.model(|m| !m.pane.page.names.is_empty()), "the model knows the link; the window is not shown it");
+    let (blocks, links, said) = app.ui(|ui| {
+        let blocks = ui.get_page_blocks();
+        let texts: Vec<String> = (0..blocks.row_count()).map(|i| blocks.row_data(i).unwrap().text.to_string()).collect();
+        let links = ui.get_page_names().row_count() + ui.get_page_named_by().row_count();
+        (texts, links, format!("{} {}", ui.get_page_meta(), ui.get_page_by_y()))
+    });
+    assert!(blocks.len() > 1, "the page has its blocks");
+    for text in blocks.iter().filter(|t| !t.is_empty()) {
+        assert_eq!(text, HIDDEN, "no block says what the note says");
+    }
+    assert_eq!(links, 0, "no link says which notes it names");
+    assert!(!said.contains(SENTINEL) && !said.contains("Pump"));
+    let all = format!("{blocks:?}");
+    assert!(!all.contains(SENTINEL) && !all.contains("Pump quote"));
+}
