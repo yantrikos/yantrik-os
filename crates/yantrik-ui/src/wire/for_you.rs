@@ -492,12 +492,13 @@ fn open_event(ui: &App, card: &str, event: String, say: Say) {
     });
 }
 
-/// What `describe shell` says about the inbox.
-pub fn describe() -> serde_json::Value {
-    let mut inbox = with_mirror(|m| notice_inbox::describe(m.all(), chrono::Utc::now(), crate::control_files_mind::a_mind_is_calling())).unwrap_or_else(|| serde_json::json!({ "count": 0, "unread": 0, "newest": [] }));
+/// What `describe shell` says about the inbox. `ahead_drawn` is `BridgeState.ahead-drawn`.
+pub fn describe(ahead_drawn: usize) -> serde_json::Value {
+    let mind = crate::control_files_mind::a_mind_is_calling();
+    let mut inbox = with_mirror(|m| notice_inbox::describe(m.all(), chrono::Utc::now(), mind)).unwrap_or_else(|| serde_json::json!({ "count": 0, "unread": 0, "newest": [] }));
     // The desk's next rows, as drawn: what a check reads instead of a picture.
     if let Some(o) = inbox.as_object_mut() {
-        o.insert("desk".into(), super::today::describe_desk());
+        o.insert("desk".into(), super::today::describe_desk(mind, ahead_drawn));
     }
     inbox
 }

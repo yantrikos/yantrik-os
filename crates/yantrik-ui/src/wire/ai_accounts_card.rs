@@ -52,7 +52,7 @@ fn lane_place(accounts: &[Account], lane_id: &str) -> &'static str {
 /// sharing choice.
 pub fn companion_direct_account(accounts: &[Account]) -> Option<String> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("/root"));
-    if crate::provider_handoff::companion::companion_on_gateway(&home) {
+    if crate::provider_handoff::companion::companion_on_gateway_shown(&home) {
         return None;
     }
     let store = crate::wire::settings::ProviderStore::load();
@@ -164,7 +164,7 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
 fn render(ui: &App) {
     let accounts = ai_accounts::accounts();
     let direct = companion_direct_account(&accounts);
-    let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load(&ai_accounts::consent::path()), direct.as_deref());
+    let (summary, rows) = rows(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
     let g = ui.global::<AiAccountsState>();
     let items: Vec<AiAccountRow> = rows
         .into_iter()
@@ -189,7 +189,7 @@ fn render(ui: &App) {
     let auto: Vec<AutoSwitchRow> = crate::gateway::auto::rows(&minds).into_iter().map(|(mind, name, on)| AutoSwitchRow { mind: mind.into(), name: name.into(), on }).collect();
     g.set_auto_switch(ModelRc::new(VecModel::from(auto)));
     g.set_summary(summary.into());
-    g.set_lane(lane_words(&ai_accounts::catalogue(), &ai_accounts::accounts(), &ai_accounts::consent::load(&ai_accounts::consent::path())).into());
+    g.set_lane(lane_words(&ai_accounts::catalogue(), &ai_accounts::accounts(), &ai_accounts::consent::load_shown(&ai_accounts::consent::path())).into());
 }
 
 pub fn wire(ui: &App, ctx: &AppContext) {
@@ -198,7 +198,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let weak = ui.as_weak();
     ai_accounts::on_change(move || {
         let weak = weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.global::<AiAccountsState>().set_refreshing(false);
                 // The catalogue is what `picked` resolves against: an account added, removed or
@@ -280,7 +280,7 @@ pub fn describe(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, 
 pub fn for_describe() -> serde_json::Value {
     let accounts = ai_accounts::accounts();
     let direct = companion_direct_account(&accounts);
-    let mut out = describe(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load(&ai_accounts::consent::path()), direct.as_deref());
+    let mut out = describe(&ai_accounts::catalogue(), &accounts, &ai_accounts::consent::load_shown(&ai_accounts::consent::path()), direct.as_deref());
     // What each account has been sent today against its daily limits, so Settings and a mind can
     // say so before a request fails (the gateway's ledger; counts only).
     if let Some(list) = out["accounts"].as_array_mut() {

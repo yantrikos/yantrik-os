@@ -175,7 +175,25 @@ pub fn read_info(path: &Path) -> ImageInfo {
     }
 
     let Ok(file) = std::fs::File::open(path) else { return info };
-    let mut reader = std::io::BufReader::new(&file);
+    read_exif_into(info, &file)
+}
+
+/// As [`read_info`], but from a file the caller already opened (and checked): the EXIF is read
+/// from that descriptor and the name is not opened again. A TIFF-like file is read whole, so
+/// the caller checks the file's size first.
+pub fn read_info_from(path: &Path, file: &std::fs::File) -> ImageInfo {
+    let mut info = ImageInfo::default();
+    if let Ok(meta) = file.metadata() {
+        info.file_size = format_file_size(meta.len());
+    }
+    if let Some(ext) = path.extension() {
+        info.format = ext.to_string_lossy().to_uppercase();
+    }
+    read_exif_into(info, file)
+}
+
+fn read_exif_into(mut info: ImageInfo, file: impl std::io::Read + std::io::Seek) -> ImageInfo {
+    let mut reader = std::io::BufReader::new(file);
     let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else { return info };
 
     let dimension = |tag_w: exif::Tag, tag_h: exif::Tag| -> Option<String> {

@@ -150,7 +150,7 @@ const SCREENS: &[(&str, i32)] = &[
 /// Screens the shell drew for itself until #253, and where each went. A caller that learnt the
 /// old names is told that, instead of a list without them.
 const BECAME_WINDOWS: &[(&str, &str)] = &[
-    ("images", "Images is an app of its own now: open_app name=image"),
+    ("images", "Photos is an app of its own now: open_app name=image"),
     ("editor", "the Editor is an app of its own now: open_app name=editor, then its own surface, `editor`"),
     ("media", "sound and video play in mpv's own window now: open the file from Files"),
 ];
@@ -1020,7 +1020,10 @@ pub fn publish(
                 .with("notifications", crate::wire::notifications::describe_summary())
                 // What the For you inbox holds — how many cards, how many unread, the newest five
                 // ids and titles — so an agent test can read what the person sees there.
-                .with("inbox", crate::wire::for_you::describe())
+                .with("inbox", crate::wire::for_you::describe(crate::wire::bridge::ahead_described(
+                    crate::wire::bridge::desk_drawn(ui.get_desk().as_str(), ui.get_focus_mode(), ui.get_agent_mode()),
+                    ui.global::<crate::BridgeState>().get_ahead_drawn(),
+                )))
                 // The meeting brief cards: per card its title, its start and how many lines each
                 // section has, never what the lines say.
                 .with("meeting_briefs", crate::wire::meeting_brief::describe())

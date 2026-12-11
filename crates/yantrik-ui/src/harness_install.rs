@@ -334,6 +334,10 @@ fn finish(id: &str, error: Option<String>) {
             }
         }
     });
+    // What the job did to the disk (an install writes the manifest's neighbours; a start or remove
+    // changes what is there) is read again now, from this job's own thread, so the Settings row
+    // and every later decision see it at once and not up to a reload window later.
+    crate::harness_catalogue::invalidate();
     match error {
         Some(error) => tracing::warn!(harness = %id, error = %error, "a harness job failed"),
         None => tracing::info!(harness = %id, "a harness job finished"),

@@ -43,6 +43,11 @@ pub enum Do {
     Equalize,
     /// Turn "Type in all panes" on or off. Only a person's.
     Broadcast,
+    // ── Selecting and copying (#1652) ──
+    /// Copy the selection, or the visible screen if nothing is selected.
+    Copy,
+    /// Select the history and the screen of the focused pane.
+    SelectAll,
 }
 
 impl Do {
@@ -73,6 +78,8 @@ impl Do {
             "zoom-pane" => Do::ZoomPane,
             "equalize" => Do::Equalize,
             "broadcast" => Do::Broadcast,
+            "copy" => Do::Copy,
+            "select-all" => Do::SelectAll,
             _ if id.starts_with("layout-") => {
                 return id["layout-".len()..].parse().ok().filter(|n| (1..=MAX_PANES).contains(n)).map(Do::Layout)
             }
@@ -149,6 +156,15 @@ pub enum Command {
     /// A divider was dropped: its place in the active tab's dividers, and how far, as a share of
     /// the window along the way it moves.
     Divider(i32, f32),
+    /// A press in the pane at this place in the active tab: its row and column on the screen,
+    /// and how many presses in a row (1, 2 or 3).
+    SelectPress { pane: i32, row: i32, col: i32, clicks: u8 },
+    /// The pointer moved with the button down (the row may be past the screen's top or bottom).
+    SelectDrag { pane: i32, row: i32, col: i32 },
+    /// The button came up.
+    SelectRelease(i32),
+    /// Two seconds after a copy.
+    CopiedFades,
 
     // ── The surface ──
     Run(String),

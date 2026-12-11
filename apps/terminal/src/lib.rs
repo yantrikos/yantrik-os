@@ -61,6 +61,7 @@ mod panes;
 mod probe;
 mod saved;
 mod shell_marks;
+mod selection;
 pub mod see_through;
 pub mod session;
 mod suggest;

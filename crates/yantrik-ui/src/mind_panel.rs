@@ -32,7 +32,7 @@ use slint::{ComponentHandle, Model, Timer, TimerMode};
 use crate::agents::model::State;
 use crate::mind_panel_words as words;
 use crate::agents::{self, Store, Tab};
-use crate::{App, MindPanelAct, MindPanelAgent, MindPanelNow, MindPanelRecipe, MindPanelState};
+use crate::{App, MindPanelAct, MindPanelAgent, MindPanelAgentAtWork, MindPanelNow, MindPanelRecipe, MindPanelState};
 
 /// How many agents the panel lists; the rest are counted and one click away in Agents.
 pub const AGENT_ROWS: usize = 4;
@@ -832,6 +832,7 @@ pub fn wire(ui: &App) {
     {
         let weak = ui.as_weak();
         timer.start(TimerMode::Repeated, TICK, move || {
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui);
             }
@@ -841,13 +842,27 @@ pub fn wire(ui: &App) {
     std::mem::forget(timer);
 }
 
-/// Read everything once and hand the panel what changed.
+/// Read everything and hand the panel what changed.
+///
+/// Only what lives in the window's own properties is read here, on the UI thread. The rest
+/// (the minds and their manifests, the picker's judgement, the agent store, the recipes, the
+/// audit tail) is gathered on a worker, and the panel is touched only when what it says differs
+/// from what it said last (#1615). One pass at a time: a tick that finds the last one still
+/// running skips.
 fn refresh(ui: &App) {
+    static PASS: crate::one_pass::OnePass = crate::one_pass::OnePass::new();
+    /// What the panel last said, kept on the worker: a pass that finds the same panel posts nothing,
+    /// so at rest nothing wakes the UI thread for this panel.
+    static LAST: Mutex<Option<Panel>> = Mutex::new(None);
+
     let in_front = crate::mind_panel_room::app_window_in_front(crate::windows::shell_in_front());
     if ui.get_app_window_in_front() != in_front {
         ui.set_app_window_in_front(in_front);
     }
-    let now = agents::model::now();
+    // A tick that finds the last pass still running skips.
+    if !PASS.claim_quietly() {
+        return;
+    }
     let services: Vec<(String, String)> = {
         let model = ui.get_services();
         (0..model.row_count())
@@ -855,22 +870,68 @@ fn refresh(ui: &App) {
             .map(|s| (s.id.to_string(), s.status.to_string()))
             .collect()
     };
-    let input = Inputs {
-        minds: minds_seen(),
-        status: Some(crate::picker::panel_status()),
+    let from_ui = Inputs {
         companion_online: ui.get_companion_online(),
         companion_status: ui.get_companion_status().to_string(),
         generating: ui.get_is_generating(),
         project: ui.get_active_project().to_string(),
         memory_count: WORKER_UP.load(Ordering::Relaxed).then(|| ui.get_memory_count() as i64),
-        working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
-        recipes: recipes(),
-        // Read past the rows shown: failures older than a day are dropped from what is read, and
-        // the panel should still fill its rows with what is current.
-        acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
         services,
+        ..Default::default()
     };
-    publish(ui, &build(&input));
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("mind-panel".into()).spawn(move || {
+        // A pass that panics releases the claim, so the panel does not stop for the rest of the run.
+        PASS.run(|| {
+            let now = agents::model::now();
+            let input = Inputs {
+                minds: minds_seen(),
+                status: Some(crate::picker::panel_status()),
+                working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
+                recipes: recipes(),
+                // Read past the rows shown: failures older than a day are dropped from what is read,
+                // and the panel should still fill its rows with what is current.
+                acts: act_lines(&fresh_acts(&recent_acts(AUDIT_SEED), now), now, ACT_ROWS),
+                ..from_ui.clone()
+            };
+            let panel = build(&input);
+            // Compared here, on the worker: the UI thread is woken only for a panel that differs.
+            {
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                if last.as_ref() == Some(&panel) {
+                    return;
+                }
+                *last = Some(panel.clone());
+            }
+            let sent = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| publish(&ui, &panel));
+            if sent.is_err() {
+                // Never shown: the next pass must post it again.
+                *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        });
+    });
+    if spawned.is_err() {
+        PASS.release();
+    }
+}
+
+/// The model the desk binds to, or `None` when the one it has is still right. `since` is not in it,
+/// so a clock ticking from "5s" to "6s" never replaces it.
+fn at_work_changed(
+    current: slint::ModelRc<MindPanelAgentAtWork>,
+    agents: &[AgentLine],
+) -> Option<slint::ModelRc<MindPanelAgentAtWork>> {
+    let rows: Vec<MindPanelAgentAtWork> = agents
+        .iter()
+        .map(|a| MindPanelAgentAtWork {
+            id: a.id.as_str().into(),
+            mind: a.mind.as_str().into(),
+            title: a.title.as_str().into(),
+            state: a.state.as_str().into(),
+            label: a.label.as_str().into(),
+        })
+        .collect();
+    crate::models::changed(current, rows)
 }
 
 fn publish(ui: &App, panel: &Panel) {
@@ -913,6 +974,11 @@ fn publish(ui: &App, panel: &Panel) {
     if let Some(model) = crate::models::changed(g.get_agents(), agents) {
         g.set_agents(model);
     }
+    // The desk reads this one: the same agents, in the same order, without `since`, so it is
+    // replaced only when an agent starts, stops, or changes state, title or label.
+    if let Some(model) = at_work_changed(g.get_agents_at_work(), &panel.agents) {
+        g.set_agents_at_work(model);
+    }
     let recipes: Vec<MindPanelRecipe> = panel
         .recipes
         .iter()
@@ -947,6 +1013,33 @@ mod tests {
     use crate::agents::{AgentId, AgentMeta};
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
+
+    fn line(id: &str, state: &str, since: &str) -> AgentLine {
+        AgentLine {
+            id: id.into(),
+            mind: "Yantrik Companion".into(),
+            title: "Tidy the notes".into(),
+            state: state.into(),
+            label: "working".into(),
+            since: since.into(),
+        }
+    }
+
+    #[test]
+    fn the_desks_model_is_not_replaced_when_only_since_moves() {
+        use slint::Model;
+        let first = vec![line("a", "working", "5s"), line("b", "waiting", "9s")];
+        let model = at_work_changed(slint::ModelRc::default(), &first).expect("first publish sets it");
+        assert_eq!(model.row_count(), 2);
+        // One second later: only `since` differs.
+        let later = vec![line("a", "working", "6s"), line("b", "waiting", "10s")];
+        assert!(at_work_changed(model.clone(), &later).is_none(), "a clock must not replace the desk's model");
+        // An agent changing state does replace it.
+        let moved = vec![line("a", "waiting", "6s"), line("b", "waiting", "10s")];
+        assert!(at_work_changed(model.clone(), &moved).is_some());
+        // An agent stopping does too.
+        assert!(at_work_changed(model, &later[..1]).is_some());
+    }
 
     /// A store whose clock the test moves.
     fn store_at(clock: &Arc<AtomicU64>) -> Store {

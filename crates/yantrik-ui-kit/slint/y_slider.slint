@@ -31,7 +31,7 @@
 //
 // States: rest, hover (halo), pressed/dragging (stronger halo), keyboard focus (ring), disabled
 // (dimmed, inert, no cursor). Accessible role slider with value, range and increment/decrement.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon } from "icon.slint";
 import { YWheelArea } from "y_wheel.slint";
 
@@ -83,7 +83,15 @@ export component YSlider inherits Rectangle {
     height: Theme.h-regular;
     min-width: Theme.touch-target * 2;
     opacity: root.enabled ? 1.0 : 0.4;
-    animate opacity { duration: Theme.dur-fast; }
+    animate opacity { duration: Motion.press; }
+
+    // The thumb's place. It glides in `Motion.pop` (#1618) only for a click on the track: `gliding`
+    // is raised by that press and dropped by a drag, a key, the wheel, a cancelled pointer or a
+    // change of width, so a resize or a drag never animates.
+    property <bool> gliding: false;
+    property <length> glide: root.centre;
+    animate glide { duration: root.gliding ? Motion.pop : 0ms; easing: Motion.arrive; }
+    changed width => { root.gliding = false; }
 
     // Snap, clamp and report. Everything that can change the value goes through here.
     function commit(raw: float) {
@@ -105,6 +113,7 @@ export component YSlider inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             root.pointer-focus = false;
+            root.gliding = false;
             if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.nudge(-1); return accept; }
             if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.nudge(1); return accept; }
             if (event.text == Key.PageDown) { root.nudge(-10); return accept; }
@@ -138,12 +147,14 @@ export component YSlider inherits Rectangle {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                 root.pointer-focus = true;
                 keys.focus();
+                root.gliding = true;
                 root.dragged = root.value;
                 root.from-pointer(self.mouse-x);
             }
+            if (event.kind == PointerEventKind.cancel) { root.gliding = false; }
         }
-        moved => { if (self.pressed) { root.from-pointer(self.mouse-x); } }
-        wheel(steps) => { root.nudge(steps); }
+        moved => { if (self.pressed) { root.gliding = false; root.from-pointer(self.mouse-x); } }
+        wheel(steps) => { root.gliding = false; root.nudge(steps); }
 
         // Groove
         Rectangle {
@@ -158,25 +169,25 @@ export component YSlider inherits Rectangle {
         Rectangle {
             x: 0;
             y: (parent.height - Theme.slider-track-h) / 2;
-            width: root.centre;
+            width: root.glide;
             height: Theme.slider-track-h;
             border-radius: self.height / 2;
             background: Theme.accent;
         }
         // Halo: hover and drag feedback around the thumb.
         Rectangle {
-            x: root.centre - self.width / 2;
+            x: root.glide - self.width / 2;
             y: (parent.height - self.height) / 2;
             width: Theme.slider-halo;
             height: Theme.slider-halo;
             border-radius: self.height / 2;
             background: area.pressed ? Theme.accent-glow-strong : root.hot ? Theme.accent-glow : transparent;
-            animate background { duration: Theme.dur-fast; }
+            animate background { duration: Motion.press; }
         }
         // Keyboard focus ring, a clear 2px of the surface away from the thumb so it reads as a
         // ring and not as a bigger thumb.
         Rectangle {
-            x: root.centre - self.width / 2;
+            x: root.glide - self.width / 2;
             y: (parent.height - self.height) / 2;
             width: Theme.slider-thumb + 2 * (Theme.focus-ring-width + Theme.focus-ring-width);
             height: self.width;
@@ -186,7 +197,7 @@ export component YSlider inherits Rectangle {
         }
         // Thumb
         Rectangle {
-            x: root.centre - self.width / 2;
+            x: root.glide - self.width / 2;
             y: (parent.height - self.height) / 2;
             width: Theme.slider-thumb;
             height: Theme.slider-thumb;

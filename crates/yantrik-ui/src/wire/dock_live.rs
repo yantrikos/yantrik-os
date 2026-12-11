@@ -50,7 +50,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     {
         let weak = ui.as_weak();
         super::open_screens::set_show(Box::new(move |screen| {
-            let _ = weak.upgrade_in_event_loop(move |ui| {
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
                 if ui.get_current_screen() != screen {
                     ui.set_current_screen(screen);
                     ui.invoke_navigate(screen);
@@ -68,14 +68,14 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // so a refresh here would `observe` it as still shown and put it straight back on the
             // list (seen on VM 541: Settings' × only moved it to the end). The event loop runs
             // this after the handler has finished.
-            let _ = weak.upgrade_in_event_loop(|ui| refresh(&ui, true));
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), |ui| refresh(&ui, true));
         });
     }
     let weak = ui.as_weak();
     static PENDING: std::sync::LazyLock<Coalesce> = std::sync::LazyLock::new(Coalesce::default);
     let _ = HOOK.set(Box::new(move || {
         if PENDING.want() {
-            let _ = weak.upgrade_in_event_loop(|ui| {
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), |ui| {
                 PENDING.ran();
                 refresh(&ui, true);
             });

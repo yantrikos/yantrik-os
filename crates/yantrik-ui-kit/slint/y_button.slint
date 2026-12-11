@@ -23,7 +23,7 @@
 // drawn by the shared Icon component so they scale and recolour with the label. The old
 // single-character `icon` still works for call sites that have not moved yet, but a letter in
 // a box is exactly the look this kit exists to retire — prefer the path.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon } from "icon.slint";
 
 export component YButton inherits Rectangle {
@@ -114,8 +114,12 @@ export component YButton inherits Rectangle {
         background: Theme.edge-lit;
     }
 
-    animate background { duration: Theme.dur-fast; }
-    animate opacity { duration: Theme.dur-fast; }
+    // Motion (#1618): the tone answers in `press`; the label and icon sit 1px lower while
+    // pressed and come back in `pop` with `arrive`. Colour and position only, no scale.
+    property <length> nudge: root.pressed ? 1px : 0px;
+    animate nudge { duration: root.pressed ? Motion.press : Motion.pop; easing: root.pressed ? Motion.depart : Motion.arrive; }
+    animate background { duration: Motion.press; }
+    animate opacity { duration: Motion.press; }
 
     keyboard := FocusScope {
         enabled: !root.disabled && !root.loading && !root.pointer-only;
@@ -141,6 +145,9 @@ export component YButton inherits Rectangle {
     HorizontalLayout {
         alignment: center;
         spacing: 7px;
+        // The press nudge is on each child's own `y`, never on this layout: a layout with an explicit
+        // `y` stops giving the button its width, and every button in a row aligned to one side then
+        // shrank to its 64px minimum with its label cut (seen in the dialog's footer, 10 Dec).
         padding-left: root.icon-only ? 0 : (root.size == 0 ? 10px : 12px);
         padding-right: root.icon-only ? 0 : (root.size == 0 ? 10px : 12px);
 
@@ -148,7 +155,7 @@ export component YButton inherits Rectangle {
             commands: "M10 3A7 7 0 0 1 17 10 M17 10A7 7 0 0 1 10 17";
             size: root.glyph;
             tint: root.fg;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + root.nudge;
         }
 
         if root.icon-path != "" && !root.icon-trailing && !root.loading : Icon {
@@ -156,7 +163,7 @@ export component YButton inherits Rectangle {
             size: root.glyph;
             tint: root.fg;
             thickness: 1.7px;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + root.nudge;
         }
 
         if root.icon-path == "" && root.icon != "" && !root.loading : Text {
@@ -164,6 +171,7 @@ export component YButton inherits Rectangle {
             color: root.fg;
             font-size: root.size == 0 ? Theme.fs-caption : Theme.fs-body;
             vertical-alignment: center;
+            y: root.nudge;
         }
 
         if !root.icon-only : Text {
@@ -172,6 +180,7 @@ export component YButton inherits Rectangle {
             font-size: root.size == 0 ? Theme.fs-caption : Theme.fs-body;
             font-weight: 500;
             vertical-alignment: center;
+            y: root.nudge;
             horizontal-alignment: center;
         }
 
@@ -180,7 +189,7 @@ export component YButton inherits Rectangle {
             size: root.glyph;
             tint: root.fg;
             thickness: 1.7px;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + root.nudge;
         }
     }
 }

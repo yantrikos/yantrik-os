@@ -38,13 +38,25 @@ fn what_is_not_kept() {
         ("a token in an assignment", ran("export KEY=ghp_abcdefghijkl"), false),
         ("a protected file", ran("cat ~/.ssh/id_rsa"), false),
         ("a file the OS hides from a Mind", ran("cp tokens.json /tmp"), false),
+        ("a short password after -p", ran("mysql -u root -p hunter2"), false),
+        ("a password attached to -p", ran("mysql -phunter2"), false),
+        ("a variable named PW", ran("export PW=abc"), false),
+        ("a variable named like a password, any case", ran("db_Password=x make"), false),
+        ("a variable named like a token", ran("GITHUB_TOKEN=x git push"), false),
+        ("a variable named like a key", ran("export API_KEY=x"), false),
+        ("a variable named like a secret", ran("MY_SECRET=x run"), false),
+        ("--password given separately", ran("tool --password hunter2"), false),
+        ("--token attached", ran("tool --token=abc"), false),
+        ("--secret separate", ran("tool --secret s"), false),
+        ("--api-key attached", ran("tool --api-key=k"), false),
+        ("a port of six digits is not a port", ran("tool -p 123456"), false),
         ("a long packed secret", ran("login 0123456789abcdef0123456789ab"), false),
     ] {
         assert!(!h.record(&r, 1, private), "{why}");
     }
     assert!(h.entries().is_empty());
     assert!(!d.join(FILE).exists(), "nothing was written");
-    for ok in ["ls -la", "git commit -m 'fix the parser'", "cd ~/Documents", "echo it's fine"] {
+    for ok in ["ls -la", "git commit -m 'fix the parser'", "cd ~/Documents", "echo it's fine", "ssh -p 2222 host", "ssh -p2222 host", "export PATH=/usr/bin:$PATH", "ls -l", "tool --version"] {
         assert!(h.record(&ran(ok), 1, false), "{ok}");
     }
     let _ = std::fs::remove_dir_all(&d);

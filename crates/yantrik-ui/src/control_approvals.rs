@@ -1427,6 +1427,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     yantrik_app_runtime::control::spend_grants_with(spend_in_process);
 
     crate::card_watch::attach(ui.as_weak());
+    crate::wire::app_act::attach(ui);
 
     let allow_ui = ui.as_weak();
     ui.on_approval_allow(move |id| {
@@ -1607,6 +1608,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
     let tick_ui = ui.as_weak();
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, REFRESH, move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(ui) = tick_ui.upgrade() {
             sync_if_changed(&ui);
             // The countdown on the chip has to move every second while a bypass is running, and
@@ -2041,7 +2043,7 @@ fn audit_actor(e: &crate::mind_mode::AuditEntry) -> String {
         return format!("name matches {} (not verified)", v.attached_mind);
     }
     if !v.agent.is_empty() {
-        return format!("agent {}", v.agent);
+        return yantrik_ipc_transport::identity::Identity::agent(&v.agent).render();
     }
     if e.requester.is_empty() {
         return String::new();

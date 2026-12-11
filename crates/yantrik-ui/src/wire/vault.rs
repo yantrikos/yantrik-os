@@ -110,7 +110,7 @@ fn wire_submit(ui: &App, ctx: &AppContext) {
                 Some(text) => vault_unlock::set_prompt_error(text),
             }
 
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 if let Some(ui) = weak.upgrade() {
                     render(&ui);
                 }
@@ -169,6 +169,7 @@ fn poll_for_requests(ui: &App, ctx: &AppContext) {
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let Some(ui) = ui_weak.upgrade() else { return };
 
         // `first_time` comes from the tool that raised this, not from the cache here. The tool

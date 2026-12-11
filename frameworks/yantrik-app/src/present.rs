@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(said, "Notes cannot open in your view; use its actions and os_describe notes instead.");
         let from_a_mind = serde_json::json!({ "display": "wayland-1", "for_mind": true });
         let said = std::thread::spawn(move || handle("image-viewer", &from_a_mind)).join().unwrap().unwrap_err();
-        assert_eq!(said, "Images cannot open in your view; use its actions and os_describe image-viewer instead.");
+        assert_eq!(said, "Photos cannot open in your view; use its actions and os_describe image-viewer instead.");
     }
 
     #[test]

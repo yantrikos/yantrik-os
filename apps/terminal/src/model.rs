@@ -26,6 +26,8 @@ pub const PART_RAISE: &str = "raise";
 pub const PART_SEE_THROUGH: &str = "see-through";
 /// The pane grid: where each pane sits, its frame, and the bar over a broadcast.
 pub const PART_PANES: &str = "panes";
+/// Text for the window to put on the clipboard (`Model::copy`).
+pub const PART_COPY: &str = "copy";
 
 /// The most tabs open at once. Each tab is a shell process and a PTY, so the number stays
 /// bounded; 32 is enough for an agent that opens tabs as it works (#683) without exhausting the
@@ -86,6 +88,8 @@ pub struct Tab {
     pub typed: Option<String>,
     /// The session's revision when `learn.rs` last looked.
     pub learned: u64,
+    /// What the person selected with the mouse in this pane (`selection.rs`, #1652).
+    pub selection: Option<crate::selection::Selection>,
 }
 
 /// What a prompt is about to end.
@@ -144,6 +148,11 @@ pub struct Model {
     /// This window's renderer gives the compositor alpha (`see_through::backend_has_alpha`).
     pub alpha_now: bool,
     pub notice: String,
+    /// The text the window is to put on the clipboard, and how many times it has been asked to:
+    /// a copy is a count that moved, so the same words copied twice are copied twice.
+    pub copy: (u64, String),
+    /// The sentence a copy put on the notice line, so only that one is taken off again.
+    pub copied_said: String,
     /// The window's tabs, each holding one to six of the shells in `tabs` (`panes.rs`).
     pub groups: Vec<crate::panes::Group>,
     /// The id the next window tab gets.
@@ -212,6 +221,8 @@ impl Model {
             see_through: crate::see_through::FULL,
             alpha_now: true,
             notice: String::new(),
+            copy: (0, String::new()),
+            copied_said: String::new(),
             groups: Vec::new(),
             next_group: 0,
             canvas: None,

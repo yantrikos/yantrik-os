@@ -1,4 +1,4 @@
-//! Yantrik Images, on YantrikApp (design/app-framework-2026-10-21.md, step 10: behaviour
+//! Yantrik Photos (the Images app), on YantrikApp (design/app-framework-2026-10-21.md, step 10: behaviour
 //! unchanged).
 //!
 //! It once could not open a picture: no argument handling, no control surface, no file path
@@ -21,6 +21,7 @@ mod agent_rule;
 mod ai;
 mod describe;
 mod intents;
+pub mod library;
 mod model;
 mod open;
 mod orient;
@@ -48,7 +49,7 @@ impl App for ImageViewer {
     const ID: &'static str = "image-viewer";
 
     fn model(boot: &Boot<()>) -> Result<Model, Startup> {
-        Ok(Model::new(boot.mind.clone()))
+        Ok(Model::new(boot.mind.clone()).with_library(library::places(&boot.paths)))
     }
 
     fn wire(cx: &Cx<Self>) {
@@ -76,6 +77,10 @@ impl App for ImageViewer {
             // Every launch, the first one included, so the first is told from a hand-over. A
             // deep link's intent is not something this app has ever taken; it is left alone.
             Event::Launch(launch) => Some(Command::Launch(launch.files)),
+            // The text reader is a process of its own: it is stopped as the window goes, and not
+            // left to run its idle minutes out.
+            Event::CloseRequested(window) => Some(Command::Closing(Some(window))),
+            Event::ExitRequested(_) => Some(Command::Closing(None)),
             _ => None,
         }
     }

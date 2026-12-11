@@ -78,6 +78,10 @@ pub struct VoiceState {
     mode: AtomicU8,
     /// Signal to activate listening (set by hotkey handler, cleared by runtime).
     activate: AtomicBool,
+    /// Voice was asked for and has neither reached a mode nor failed: the runtime is loading
+    /// models and the mic, and the mode stays Idle meanwhile. Set by `activate`; cleared by any
+    /// `set_mode` and by `finish_starting` (#1615).
+    starting: AtomicBool,
     /// Signal to stop TTS immediately (barge-in).
     stop_tts: AtomicBool,
     /// Signal to shut down the runtime.
@@ -93,6 +97,7 @@ impl VoiceState {
         Self {
             mode: AtomicU8::new(VoiceMode::Idle as u8),
             activate: AtomicBool::new(false),
+            starting: AtomicBool::new(false),
             stop_tts: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             turn_count: AtomicI32::new(0),
@@ -106,10 +111,23 @@ impl VoiceState {
 
     fn set_mode(&self, mode: VoiceMode) {
         self.mode.store(mode as u8, Ordering::Relaxed);
+        self.starting.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether an activation was asked for and has neither reached a mode nor failed.
+    /// A runtime that was shut down (Cancel) will never finish starting, so it is not starting.
+    pub fn starting(&self) -> bool {
+        self.starting.load(Ordering::Relaxed) && !self.is_shutdown()
+    }
+
+    /// The activation ended without reaching a mode (the audio could not start).
+    fn finish_starting(&self) {
+        self.starting.store(false, Ordering::Relaxed);
     }
 
     /// Called by the hotkey handler (Super+Space) to start listening.
     pub fn activate(&self) {
+        self.starting.store(true, Ordering::Relaxed);
         self.activate.store(true, Ordering::Relaxed);
     }
 
@@ -132,7 +150,7 @@ impl VoiceState {
         self.shutdown.store(true, Ordering::Relaxed);
     }
 
-    fn is_shutdown(&self) -> bool {
+    pub fn is_shutdown(&self) -> bool {
         self.shutdown.load(Ordering::Relaxed)
     }
 
@@ -178,6 +196,14 @@ impl VoiceRuntime {
         let handle = std::thread::Builder::new()
             .name("voice-runtime".into())
             .spawn(move || {
+                // However the runtime ends (a return or a panic), voice is off and nothing is starting.
+                struct Off(Arc<VoiceState>);
+                impl Drop for Off {
+                    fn drop(&mut self) {
+                        self.0.set_mode(VoiceMode::Idle);
+                    }
+                }
+                let _off = Off(state_clone.clone());
                 if let Err(e) = voice_runtime_loop(bridge, ui_weak, voice_config, state_clone) {
                     tracing::error!("Voice runtime error: {e}");
                 }
@@ -395,17 +421,22 @@ fn voice_runtime_loop(
                                 // Show brief error toast via UI
                                 let weak = ui_weak.clone();
                                 let err_msg = format!("Voice unavailable: {e}");
-                                let _ = slint::invoke_from_event_loop(move || {
+                                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                                     if let Some(ui) = weak.upgrade() {
                                         ui.set_voice_active(false);
                                         ui.set_voice_response(err_msg.into());
                                     }
                                 });
+                                state.finish_starting();
                                 continue;
                             }
                         }
                     }
 
+                    if pipeline.is_none() {
+                        // Audio already failed once this session: nothing is starting.
+                        state.finish_starting();
+                    }
                     if pipeline.is_some() {
                         state.set_mode(VoiceMode::Listening);
                         set_voice_ui(&ui_weak, VoiceMode::Listening, "", "");
@@ -773,7 +804,7 @@ fn set_voice_ui(
     let transcribed = transcribed.to_string();
     let response = response.to_string();
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_voice_active(state >= 0);
             ui.set_voice_state(state.max(0));
@@ -785,7 +816,7 @@ fn set_voice_ui(
 
 fn set_voice_ui_hidden(ui_weak: &slint::Weak<App>) {
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_voice_active(false);
             ui.set_voice_state(0);

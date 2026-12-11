@@ -98,6 +98,10 @@ pub struct TakeBack {
 }
 
 impl TakeBack {
+    #[cfg(test)]
+    pub fn for_test(app: &str, action: &str, args: Value) -> Self {
+        Self { app: app.into(), action: action.into(), args }
+    }
     pub fn app(&self) -> &str {
         &self.app
     }

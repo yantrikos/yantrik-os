@@ -128,7 +128,7 @@ fn check_off_thread(weak: slint::Weak<App>) {
         // broken.
         let status = control_update::read_status().ok();
         let outcome = control_update::check_now(None);
-        let _ = weak.upgrade_in_event_loop(move |ui| {
+        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             if let Some(s) = status {
                 show_status(&ui, &s);
             }
@@ -155,11 +155,11 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         let weak = ui.as_weak();
         std::thread::spawn(move || match control_update::read_status() {
             Ok(status) => {
-                let _ = weak.upgrade_in_event_loop(move |ui| show_status(&ui, &status));
+                let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| show_status(&ui, &status));
             }
             Err(e) => {
                 // Say so rather than showing an empty channel field that looks like a value.
-                let _ = weak.upgrade_in_event_loop(move |ui| {
+                let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
                     ui.set_about_update_channel("unknown".into());
                     ui.set_about_update_state("failed".into());
                     ui.set_about_update_status(format!("Could not read the update settings — {e}").into());
@@ -220,13 +220,13 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
         std::thread::spawn(move || match control_update::set_channel(&channel) {
             Ok(status) => {
                 let outcome = control_update::check_now(None);
-                let _ = weak.upgrade_in_event_loop(move |ui| {
+                let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
                     show_status(&ui, &status);
                     show_outcome(&ui, &outcome);
                 });
             }
             Err(e) => {
-                let _ = weak.upgrade_in_event_loop(move |ui| {
+                let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
                     ui.set_about_update_busy(false);
                     ui.set_about_update_state("failed".into());
                     ui.set_about_update_status(format!("Could not change the channel — {e}").into());

@@ -91,6 +91,7 @@ mod tests {
             suggestion: None,
             typed: None,
             learned: 0,
+            selection: None,
         });
         m
     }

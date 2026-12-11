@@ -61,15 +61,49 @@ pub fn kept(command: &str, hidden: bool, private: bool) -> bool {
         || names_a_secret(command))
 }
 
-/// Whether a command line names a secret, by the OS's own judgements.
+/// Whether a command line names a secret: by the OS's own judgements, and by two rules about the
+/// short secrets those cannot see: a variable named like one is assigned, or a password-like flag
+/// is given a value.
 pub fn names_a_secret(command: &str) -> bool {
     let bare = |w: &str| w.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '(' | ')' | ',' | ';')).to_string();
+    let words: Vec<String> = command.split_whitespace().map(bare).collect();
     yantrik_ipc_contracts::home_paths::title_names_a_secret(command)
-        || command.split_whitespace().any(|w| {
-            let w = bare(w);
-            yantrik_ipc_contracts::mind_desk::word_is_secret(&w)
+        || words.iter().any(|w| {
+            yantrik_ipc_contracts::mind_desk::word_is_secret(w)
                 || w.split_once('=').is_some_and(|(_, v)| yantrik_ipc_contracts::mind_desk::word_is_secret(&bare(v)))
         })
+        || assigns_a_secret_variable(&words)
+        || gives_a_secret_flag_a_value(&words)
+}
+
+/// `NAME=value` where the name holds `PASS`, `PW`, `SECRET`, `TOKEN` or `KEY`, in any case
+/// (`export PW=abc`, `DB_PASSWORD=x make`). `PATH=` is not one.
+fn assigns_a_secret_variable(words: &[String]) -> bool {
+    words.iter().any(|w| {
+        let Some((name, _)) = w.split_once('=') else { return false };
+        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let upper = name.to_ascii_uppercase();
+        plain && ["PASS", "PW", "SECRET", "TOKEN", "KEY"].iter().any(|n| upper.contains(n))
+    })
+}
+
+/// An argument right after `-p`, `--password`, `--token`, `--secret` or `--api-key`, attached
+/// (`-phunter2`, `--token=x`) or separate (`-p hunter2`). A `-p` followed by a number of five
+/// digits or fewer is a port (`ssh -p 2222 host`).
+fn gives_a_secret_flag_a_value(words: &[String]) -> bool {
+    let port = |v: &str| !v.is_empty() && v.len() <= 5 && v.chars().all(|c| c.is_ascii_digit());
+    words.iter().enumerate().any(|(i, w)| {
+        let next = words.get(i + 1).map(String::as_str);
+        if w == "-p" {
+            return next.is_some_and(|v| !port(v));
+        }
+        if let Some(v) = w.strip_prefix("-p").filter(|v| !v.is_empty() && !w.starts_with("--")) {
+            return !port(v);
+        }
+        ["--password", "--token", "--secret", "--api-key"].iter().any(|flag| {
+            w == flag && next.is_some() || w.strip_prefix(flag).is_some_and(|rest| rest.starts_with('=') && rest.len() > 1)
+        })
+    })
 }
 
 impl History {

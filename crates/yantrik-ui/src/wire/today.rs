@@ -53,7 +53,7 @@ pub(super) fn refresh_on_open(ui: &App) {
     let weak = ui.as_weak();
     let spawned = std::thread::Builder::new().name("yos-today-calendar".into()).spawn(move || {
         let answer = fetch_month(today);
-        let _ = weak.upgrade_in_event_loop(move |ui| {
+        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             if OPEN.load(Ordering::SeqCst) != open {
                 return;
             }
@@ -125,6 +125,8 @@ fn days_model(today: NaiveDate, events: &[CalendarEvent], first: WeekStart) -> M
                 is_current_month: c.is_current_month,
                 has_events: c.event_count > 0,
                 event_count: c.event_count,
+                // The compact grid names no events: dots only.
+                lines: Default::default(),
             })
             .collect::<Vec<_>>(),
     ))
@@ -155,7 +157,7 @@ fn when(event: &CalendarEvent) -> String {
 }
 
 // ── The desk's next rows (S18) ─────────────────────────────────────────────────────────────────
-// Today's and tomorrow's events, read once a minute on a worker (the clock's tick starts it), kept
+// Today's events through a week on, read once a minute on a worker (the clock's tick starts it), kept
 // here, and drawn under the sentence by `repaint_desk`. `None` is no calendar: no rows at all.
 
 /// How many rows the desk shows.
@@ -208,7 +210,7 @@ pub(super) fn parse_start(iso: &str) -> Option<NaiveDateTime> {
     NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S").or_else(|_| NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M")).ok()
 }
 
-/// Read today's and tomorrow's events off the UI thread, then draw. At most one read at a time.
+/// Read today's events through a week on, off the UI thread, then draw. At most one read at a time.
 pub(super) fn refresh_desk(ui: &App) {
     if DESK_READING.swap(true, Ordering::SeqCst) {
         return;
@@ -216,7 +218,7 @@ pub(super) fn refresh_desk(ui: &App) {
     let weak = ui.as_weak();
     let spawned = std::thread::Builder::new().name("yos-desk-calendar".into()).spawn(move || {
         let answer = fetch_days(Local::now().date_naive());
-        let _ = weak.upgrade_in_event_loop(move |ui| {
+        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| {
             DESK_READING.store(false, Ordering::SeqCst);
             // A calendar that does not answer is no calendar: no rows and no empty box.
             *DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()) = answer.ok();
@@ -228,13 +230,21 @@ pub(super) fn refresh_desk(ui: &App) {
     }
 }
 
+/// How many days past today the desk's calendar read reaches.
+const AHEAD_DAYS: u64 = 6;
+
+/// The read's `(start_date, end_date)`: today 00:00 through the end of today + 6.
+fn days_range(today: NaiveDate) -> (String, String) {
+    let last = today.checked_add_days(chrono::Days::new(AHEAD_DAYS)).unwrap_or(today);
+    (format!("{}T00:00:00", today.format("%Y-%m-%d")), format!("{}T23:59:59", last.format("%Y-%m-%d")))
+}
+
 fn fetch_days(today: NaiveDate) -> Result<Vec<CalendarEvent>, String> {
-    let tomorrow = today.succ_opt().unwrap_or(today);
+    // Today through today + 6: seven days, so no day read shares today's weekday. `desk_rows`
+    // keeps its own one-day reach.
+    let (start_date, end_date) = days_range(today);
     let client = yantrik_app_runtime::service::client("calendar")?.with_timeout(CALENDAR_TIMEOUT);
-    let params = EventsParams {
-        start_date: format!("{}T00:00:00", today.format("%Y-%m-%d")),
-        end_date: format!("{}T23:59:59", tomorrow.format("%Y-%m-%d")),
-    };
+    let params = EventsParams { start_date, end_date };
     let reply = client.call(method::EVENTS, serde_json::to_value(params).map_err(|e| e.to_string())?).map_err(|e| e.message)?;
     serde_json::from_value(reply).map_err(|e| e.to_string())
 }
@@ -276,13 +286,23 @@ pub(super) fn repaint_desk(ui: &App) {
 }
 
 /// What `describe shell` says about the desk's rows: the words on them, so a check reads text and
-/// not pixels.
-pub(crate) fn describe_desk() -> serde_json::Value {
+/// not pixels. `mind` is whether a mind is asking: every title goes through `notice_title`.
+/// `ahead` is the rows the desk draws (the first `ahead_drawn` of the list); `ahead_read` is the
+/// length of the whole list.
+pub(crate) fn describe_desk(mind: bool, ahead_drawn: usize) -> serde_json::Value {
     let drawn = DESK_DRAWN.lock().unwrap_or_else(|e| e.into_inner());
     let calendar = DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    desk_words(&drawn, calendar, &super::bridge::drawn_ahead(), mind, ahead_drawn)
+}
+
+fn desk_words(drawn: &[DeskRow], calendar: bool, read: &[(String, String)], mind: bool, ahead_drawn: usize) -> serde_json::Value {
+    let ahead_read = read.len();
+    let title = |t: &str| crate::control_window_titles::notice_title(t, mind).0;
     serde_json::json!({
         "calendar": calendar,
-        "next": drawn.iter().map(|r| serde_json::json!({ "title": r.title, "when": r.when, "tomorrow": r.tomorrow, "prepared": r.prepared })).collect::<Vec<_>>(),
+        "ahead": read.iter().take(ahead_drawn).map(|(w, t)| serde_json::json!({ "when": w, "text": title(t) })).collect::<Vec<_>>(),
+        "ahead_read": ahead_read,
+        "next": drawn.iter().map(|r| serde_json::json!({ "title": title(&r.title), "when": r.when, "tomorrow": r.tomorrow, "prepared": r.prepared })).collect::<Vec<_>>(),
     })
 }
 
@@ -407,10 +427,58 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.prepared).collect::<Vec<_>>(), [false, false, true]);
     }
 
+    /// A week in hand changes nothing the desk's rows say: an event three days out is no row.
+    #[test]
+    fn an_event_three_days_out_is_no_desk_row() {
+        let base = desk_rows(&day_events(), at(9, 0), "", "", &HashSet::new());
+        let mut more = day_events();
+        more.push(event("Far", "2026-10-05T09:00:00", "2026-10-05T10:00:00", false));
+        assert_eq!(desk_rows(&more, at(9, 0), "", "", &HashSet::new()), base);
+        let late = desk_rows(&day_events(), at(15, 0), "", "", &HashSet::new());
+        assert_eq!(desk_rows(&more, at(15, 0), "", "", &HashSet::new()), late);
+    }
+
     /// No events: no rows.
     #[test]
     fn no_events_gives_no_rows() {
         assert!(desk_rows(&[], at(9, 0), "", "", &HashSet::new()).is_empty());
+    }
+
+    /// Seven days are read, today through today + 6: nothing on today + 7 is asked for.
+    #[test]
+    fn the_desk_reads_seven_days_not_eight() {
+        let (start, end) = days_range(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap());
+        assert_eq!(start, "2026-12-10T00:00:00");
+        assert_eq!(end, "2026-12-16T23:59:59");
+    }
+
+    fn row(title: &str) -> DeskRow {
+        DeskRow { title: title.into(), when: "09:00".into(), tomorrow: false, prepared: false }
+    }
+
+    /// A mind gets the judged form of a title that names a secret; the person's own `yos` the words.
+    #[test]
+    fn describe_judges_every_title_for_a_mind() {
+        let drawn = [row("Review tokens.json")];
+        let read = [("Fri 11 Dec \u{b7} 11:00".to_string(), "Rotate tokens.json".to_string())];
+        let mind = desk_words(&drawn, true, &read, true, 1);
+        assert_eq!(mind["next"][0]["title"], "a notification");
+        assert_eq!(mind["ahead"][0]["text"], "a notification");
+        let own = desk_words(&drawn, true, &read, false, 1);
+        assert_eq!(own["next"][0]["title"], "Review tokens.json");
+        assert_eq!(own["ahead"][0]["text"], "Rotate tokens.json");
+    }
+
+    /// `ahead` is what is drawn; `ahead_read` is the whole list.
+    #[test]
+    fn describe_reports_the_drawn_rows_and_the_count_read() {
+        let read: Vec<(String, String)> = (0..4).map(|i| (format!("d{i}"), format!("T{i}"))).collect();
+        let got = desk_words(&[], true, &read, false, 2);
+        assert_eq!(got["ahead"].as_array().unwrap().len(), 2);
+        assert_eq!(got["ahead"][1]["text"], "T1");
+        assert_eq!(got["ahead_read"], 4);
+        assert!(desk_words(&[], true, &read, false, 0)["ahead"].as_array().unwrap().is_empty());
+        assert_eq!(desk_words(&[], true, &read, false, 0)["ahead_read"], 4);
     }
 
     /// The calendar is asked on a worker with a timeout, never on the UI thread.
@@ -420,7 +488,7 @@ mod tests {
         let code = src.split("#[cfg(test)]").next().unwrap();
         let open = &code[code.find("pub(super) fn refresh_on_open").unwrap()..code.find("fn fetch_month").unwrap()];
         assert!(open.contains("std::thread::Builder"), "the read runs on a worker");
-        assert!(open.contains("upgrade_in_event_loop"), "and is handed back to the UI thread");
+        assert!(open.contains("timer_census::upgrade("), "and is handed back to the UI thread");
         assert!(open.find("spawn").unwrap() < open.find("fetch_month(today)").unwrap(), "fetched inside the worker, not before it");
         assert!(code.contains("with_timeout(CALENDAR_TIMEOUT)"), "with the short timeout");
         assert!(!code.contains("Timer"), "Today runs no timer");

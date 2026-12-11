@@ -949,7 +949,7 @@ fn wire_rest(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStore>>) {
             let outcome = remove_provider(&ps, &id);
             // The account is gone from the list the gateway reads now, not at the next restart.
             crate::ai_accounts::shared::sharing_changed(accounts_bridge);
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = ui_weak.upgrade() else { return };
                 if let Err(sentence) = &outcome {
                     ui.set_settings_provider_test_result(sentence.clone().into());
@@ -983,7 +983,7 @@ fn wire_rest(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStore>>) {
                     Ok(key) => test_provider_connection(&entry.base_url, key.as_deref(), &entry.auth_type),
                     Err(why) => TestResult { success: false, message: why.to_use(&entry.name), latency_ms: 0, models: Vec::new() },
                 };
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     if let Some(ui) = weak.upgrade() {
                         // Update the provider status in the store
                         if let Ok(mut store) = ps2.lock() {
@@ -1111,7 +1111,7 @@ fn wire_rest(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStore>>) {
                     Ok(key) => key,
                     Err(why) => {
                         let sentence = why.to_use(&provider.name);
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                             if let Some(ui) = weak.upgrade() {
                                 ui.set_settings_provider_test_result(sentence.into());
                             }
@@ -1120,7 +1120,7 @@ fn wire_rest(ui: &App, ctx: &AppContext, providers: Arc<Mutex<ProviderStore>>) {
                     }
                 };
                 let models = fetch_models(&provider.base_url, key.as_deref(), &provider.auth_type, &provider.model);
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     if let Some(ui) = weak.upgrade() {
                         let model_data: Vec<AIModelData> = models
                             .into_iter()
