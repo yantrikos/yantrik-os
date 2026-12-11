@@ -391,8 +391,14 @@ fn invoke_action(weak: &slint::Weak<App>, id: &str, action_id: &str) {
             // names.
             if crate::update_restart::handles(action_id) {
                 // "Restart now" / "Later" on the update notice: the person's press, carried out
-                // here, never a call on a control surface (#1676).
-                crate::update_restart::press(action_id);
+                // here, never a call on a control surface (#1676). Only on a notice the desktop
+                // filed itself: a button of this name on anyone else's is dropped, and not
+                // forwarded to its sender either.
+                if crate::update_restart::allowed(action_id, from_desktop) {
+                    crate::update_restart::press(action_id);
+                } else {
+                    tracing::warn!(id, action_id, "an update button on a notice the desktop did not file was ignored");
+                }
             } else if crate::capture::notice::handles(action_id) {
                 crate::capture::notice::press(&ui, action_id, args.as_ref(), from_desktop);
             } else {

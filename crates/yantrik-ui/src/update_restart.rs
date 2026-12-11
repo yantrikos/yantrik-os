@@ -6,9 +6,12 @@
 //! **Restart now** / **Later**. Nothing here runs on a timer: the file is read when an apply this
 //! shell started finishes, and once after unlock.
 //!
-//! The restart is the person's press and nothing else's. The buttons are notification buttons,
-//! which are pointer-only touch areas, and [`press`] is reached only from the notification
-//! callbacks; no control-surface action calls it (a test below holds that to the source).
+//! The restart is the person's press on the desktop's own notice. The buttons are touch areas, which
+//! the accessibility default action cannot press; [`press`] is reached only from the notification
+//! callbacks, and only for a notice the desktop itself filed ([`allowed`]); no control-surface action
+//! calls it (a test below holds that to the source). A process that runs as the person can still
+//! run `sudo -n yantrik-update apply --restart-now`, which restarts only a restart that is waiting;
+//! that is the power such a process has anyway (it can end the session).
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -29,6 +32,14 @@ pub fn handles(action_id: &str) -> bool {
     matches!(action_id, RESTART | LATER | RESTART_ANYWAY)
 }
 
+/// Whether a press is carried out: one of these buttons, on a notice the desktop filed itself. Any
+/// session client can post a notification with a button of any id and any label, and the
+/// notifications service files it under the desktop's name; only `from_desktop` says the shell made
+/// it. A press that fails this is dropped, and never forwarded to the sender.
+pub fn allowed(action_id: &str, from_desktop: bool) -> bool {
+    from_desktop && handles(action_id)
+}
+
 static STARTED: OnceLock<SystemTime> = OnceLock::new();
 
 /// Remember when this shell started. A waiting file older than that was written for a build this
@@ -37,15 +48,30 @@ pub fn note_start() {
     let _ = STARTED.set(SystemTime::now());
 }
 
+/// One window the updater saw: the app's id and the title it shows.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct Window {
+    pub app: String,
+    pub title: String,
+}
+
 /// What the file says.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Waiting {
     pub build: String,
-    pub windows: Vec<String>,
+    /// False when the updater could not count the open windows (the screen was locked, the shell
+    /// did not answer): the notice then says so, and the restart still waits for the person.
+    pub counted: bool,
+    pub windows: Vec<Window>,
+}
+
+fn plain(text: &str, cap: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(cap).collect::<String>().trim().to_string()
 }
 
 pub fn parse(text: &str) -> Option<Waiting> {
     let mut build = None;
+    let mut counted = true;
     let mut windows = Vec::new();
     for line in text.lines() {
         if let Some(b) = line.strip_prefix("build=") {
@@ -53,25 +79,28 @@ pub fn parse(text: &str) -> Option<Waiting> {
             if !b.is_empty() && b.len() <= 64 && b.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
                 build = Some(b.to_string());
             }
+        } else if line.trim() == "counted=no" {
+            counted = false;
         } else if let Some(w) = line.strip_prefix("window=") {
-            // A window's title is somebody's text: one plain capped line, a few of them.
-            let w: String = w.chars().filter(|c| !c.is_control()).take(60).collect();
-            let w = w.trim();
-            if !w.is_empty() && windows.len() < 12 {
-                windows.push(w.to_string());
+            // `app|title`: somebody's text, so one plain capped line each, and a few of them.
+            let (app, title) = w.split_once('|').unwrap_or(("", w));
+            let (app, title) = (plain(app, 40).to_lowercase(), plain(title, 60));
+            if (!app.is_empty() || !title.is_empty()) && windows.len() < 12 {
+                let title = if title.is_empty() { app.clone() } else { title };
+                windows.push(Window { app, title });
             }
         }
     }
-    Some(Waiting { build: build?, windows })
+    Some(Waiting { build: build?, counted, windows })
 }
 
 /// "Terminal (2 windows), Notes": the same title once, with how many.
-pub fn names(windows: &[String]) -> String {
+pub fn names(windows: &[Window]) -> String {
     let mut seen: Vec<(&str, usize)> = Vec::new();
     for w in windows {
-        match seen.iter_mut().find(|(t, _)| *t == w.as_str()) {
+        match seen.iter_mut().find(|(t, _)| *t == w.title.as_str()) {
             Some((_, n)) => *n += 1,
-            None => seen.push((w.as_str(), 1)),
+            None => seen.push((w.title.as_str(), 1)),
         }
     }
     seen.iter()
@@ -81,20 +110,26 @@ pub fn names(windows: &[String]) -> String {
 }
 
 /// The sentence the notice carries.
-pub fn sentence(windows: &[String]) -> String {
-    if windows.is_empty() {
+pub fn sentence(w: &Waiting) -> String {
+    if !w.counted {
+        return "Yantrik OS is updated. Restarting the desktop may close windows you have open; they could not be counted just now.".to_string();
+    }
+    if w.windows.is_empty() {
         return "Yantrik OS is updated. Restarting the desktop starts the new build.".to_string();
     }
-    format!("Yantrik OS is updated. Restarting the desktop closes your open windows: {}.", names(windows))
+    format!("Yantrik OS is updated. Restarting the desktop closes your open windows: {}.", names(&w.windows))
 }
 
-/// Whether a window cannot keep what it holds across the restart. The Terminal cannot keep its
-/// shells, so it always counts; Notes and the editor save as they go.
-pub fn holds_unsaved_work(windows: &[String]) -> bool {
-    windows.iter().any(|w| {
-        let w = w.to_lowercase();
-        w.contains("terminal") || w.contains("shell") || w.contains("konsole") || w.contains("xterm")
-    })
+/// Whether the restart ends something that cannot be kept. The Terminal cannot keep its shells, so
+/// it always counts; Notes and the editor save as they go. Matched on the APP, not the title: a
+/// terminal's title is its working directory or whatever runs in it. A window count that is unknown
+/// is asked about too.
+pub fn holds_unsaved_work(w: &Waiting) -> bool {
+    !w.counted
+        || w.windows.iter().any(|x| {
+            let (a, t) = (x.app.as_str(), x.title.to_lowercase());
+            a.contains("terminal") || a == "term" || a.contains("konsole") || a.contains("xterm") || a.contains("shell") || t.contains("terminal")
+        })
 }
 
 /// The file, when it is root's own plain file and was written after this shell started.
@@ -116,32 +151,41 @@ fn read_waiting(path: &Path, started: Option<SystemTime>) -> Option<Waiting> {
     parse(&std::fs::read_to_string(path).ok()?)
 }
 
+fn waiting_now() -> Option<Waiting> {
+    read_waiting(Path::new(WAITING), STARTED.get().copied())
+}
+
 /// Ask the person, if a restart is waiting. Called when an apply this shell started has ended,
 /// and once after unlock; never on a timer.
 pub fn ask_if_waiting() {
-    let Some(w) = read_waiting(Path::new(WAITING), STARTED.get().copied()) else { return };
+    let Some(w) = waiting_now() else { return };
     notify::send(
         Notification::new("Yantrik", "Yantrik OS is updated")
             .body(format!(
-                "{} Later restarts nothing: the new build runs from your next login.",
-                sentence(&w.windows).trim_start_matches("Yantrik OS is updated. ")
+                "{} Later restarts nothing: the new build runs from your next login, and is checked then.",
+                sentence(&w).trim_start_matches("Yantrik OS is updated. ")
             ))
             .action(RESTART, "Restart now")
             .action(LATER, "Later")
             .urgency(Level::Normal),
     );
-    tracing::info!(build = %w.build, windows = w.windows.len(), "told the person a restart is waiting");
+    tracing::info!(build = %w.build, windows = w.windows.len(), counted = w.counted, "told the person a restart is waiting");
 }
 
-/// One of the buttons, pressed. UI thread, from `wire::notifications::invoke_action` only.
+/// One of the buttons, pressed. UI thread, from `wire::notifications::invoke_action` only, after
+/// [`allowed`]. Both restart buttons read the file again: with no restart waiting (an old notice,
+/// a forged one) they do nothing.
 pub fn press(action_id: &str) {
     match action_id {
-        RESTART => {
-            let windows = read_waiting(Path::new(WAITING), STARTED.get().copied()).map(|w| w.windows).unwrap_or_default();
-            if holds_unsaved_work(&windows) {
+        RESTART | RESTART_ANYWAY => {
+            let Some(w) = waiting_now() else {
+                tracing::info!(action_id, "no restart is waiting; the press did nothing");
+                return;
+            };
+            if action_id == RESTART && holds_unsaved_work(&w) {
                 // One more line, since something here cannot be kept.
                 notify::send(
-                    Notification::new("Yantrik", "Restart and end your terminal sessions?")
+                    Notification::new("Yantrik", "Restart and end what cannot be kept?")
                         .body("The Terminal cannot keep its running shells; they end when the desktop restarts.")
                         .action(RESTART_ANYWAY, "Restart anyway")
                         .action(LATER, "Not now")
@@ -151,7 +195,6 @@ pub fn press(action_id: &str) {
                 restart();
             }
         }
-        RESTART_ANYWAY => restart(),
         _ => tracing::info!("the restart was left for later; the new build runs from the next login"),
     }
 }
@@ -167,33 +210,47 @@ fn restart() {
 mod tests {
     use super::*;
 
-    fn v(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
+    fn win(app: &str, title: &str) -> Window {
+        Window { app: app.into(), title: title.into() }
+    }
+    fn waiting(windows: Vec<Window>) -> Waiting {
+        Waiting { build: "abc".into(), counted: true, windows }
     }
 
     #[test]
     fn the_sentence_names_the_open_windows_once_each() {
+        let w = waiting(vec![win("terminal", "Terminal"), win("notes", "Notes"), win("terminal", "Terminal")]);
         assert_eq!(
-            sentence(&v(&["Terminal", "Notes", "Terminal"])),
+            sentence(&w),
             "Yantrik OS is updated. Restarting the desktop closes your open windows: Terminal (2 windows), Notes."
         );
-        assert!(sentence(&[]).contains("starts the new build"));
+        assert!(sentence(&waiting(vec![])).contains("starts the new build"));
+    }
+
+    #[test]
+    fn windows_that_could_not_be_counted_are_said_so() {
+        let w = parse("build=abc\ncounted=no\n").unwrap();
+        assert!(!w.counted);
+        assert!(sentence(&w).contains("could not be counted"));
+        assert!(holds_unsaved_work(&w), "an unknown count is asked about");
     }
 
     #[test]
     fn the_file_is_read_as_text_and_capped() {
-        let w = parse("build=bffacd6e\nwindow=Terminal\nwindow=No\u{7}tes\nwindow=\n").unwrap();
-        assert_eq!(w, Waiting { build: "bffacd6e".into(), windows: v(&["Terminal", "Notes"]) });
+        let w = parse("build=bffacd6e\nwindow=terminal|~/src\nwindow=notes|No\u{7}tes\nwindow=\n").unwrap();
+        assert_eq!(w, Waiting { build: "bffacd6e".into(), counted: true, windows: vec![win("terminal", "~/src"), win("notes", "Notes")] });
         assert_eq!(parse("window=Terminal\n"), None, "no build, no notice");
         assert_eq!(parse("build=a b\n"), None, "a build is one word");
-        let many: String = (0..40).map(|i| format!("window=W{i}\n")).collect();
+        let many: String = (0..40).map(|i| format!("window=a|W{i}\n")).collect();
         assert_eq!(parse(&format!("build=x\n{many}")).unwrap().windows.len(), 12);
     }
 
+    /// A Terminal titled with its directory is still a Terminal: the check is on the app.
     #[test]
-    fn a_terminal_is_unsaved_work_and_notes_is_not() {
-        assert!(holds_unsaved_work(&v(&["Notes", "Terminal"])));
-        assert!(!holds_unsaved_work(&v(&["Notes", "Files"])));
+    fn a_terminal_is_unsaved_work_whatever_its_title_and_notes_is_not() {
+        assert!(holds_unsaved_work(&waiting(vec![win("notes", "Notes"), win("terminal", "~/src")])));
+        assert!(holds_unsaved_work(&waiting(vec![win("terminal", "vim foo")])));
+        assert!(!holds_unsaved_work(&waiting(vec![win("notes", "Notes"), win("files", "Files")])));
     }
 
     #[test]
@@ -201,18 +258,37 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yantrik-restart-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("restart-waiting");
-        std::fs::write(&f, "build=abc\nwindow=Notes\n").unwrap();
+        std::fs::write(&f, "build=abc\nwindow=notes|Notes\n").unwrap();
         let before = SystemTime::now() - std::time::Duration::from_secs(60);
         let after = SystemTime::now() + std::time::Duration::from_secs(60);
         assert!(read_waiting(&f, Some(before)).is_some());
         assert!(read_waiting(&f, Some(after)).is_none(), "the person already runs the new build");
         std::fs::remove_file(&f).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", &f).unwrap();
-        assert!(read_waiting(&f, None).is_none(), "a link is not the updater's file");
+        assert!(read_waiting(&f, None).is_none(), "nothing waiting");
+        let real = dir.join("real");
+        std::fs::write(&real, "build=abc\n").unwrap();
+        std::os::unix::fs::symlink(&real, &f).unwrap();
+        assert!(read_waiting(&f, None).is_none(), "a link is not the updater's file, even to a file that parses");
+    }
+
+    /// Any session client can post a notification with a button called `update:restart`; only the
+    /// desktop's own notice may restart anything, and a press from anyone else is dropped.
+    #[test]
+    fn only_the_desktops_own_notice_can_restart() {
+        for id in [RESTART, RESTART_ANYWAY, LATER] {
+            assert!(allowed(id, true), "{id}");
+            assert!(!allowed(id, false), "{id} from a notice somebody else filed");
+        }
+        assert!(!allowed("open", true), "another button is not this module's");
+        let notifications = include_str!("wire/notifications.rs");
+        let at = notifications.find("update_restart::allowed(action_id, from_desktop)").expect("invoke_action checks who filed it");
+        let after = &notifications[at..];
+        let branch = &after[..after.find("capture::notice::handles").unwrap()];
+        assert!(!branch.contains("forward_to_app"), "a refused press is never forwarded to its sender");
     }
 
     /// The restart is the person's press. Only the notification callbacks reach `press`; no
-    /// control-surface file (what a mind can call) names this module or its buttons, and the
+    /// control-surface file (what a mind can call) names this module or its starter, and the
     /// buttons are touch areas, which the accessibility default action cannot press.
     #[test]
     fn the_restart_is_pointer_only() {
@@ -229,8 +305,6 @@ mod tests {
         let own = include_str!("update_restart.rs");
         let own = &own[..own.find("#[cfg(test)]").unwrap()];
         assert_eq!(own.matches("spawn_restart()").count(), 1, "the one place that starts the restart");
-        let notifications = include_str!("wire/notifications.rs");
-        assert!(notifications.contains("update_restart::handles(action_id)"));
         let toast = include_str!("../../yantrik-ui-kit/slint/toast_banner.slint");
         assert!(toast.contains("action-ta := TouchArea") && !toast.contains("accessible-action-default"));
     }

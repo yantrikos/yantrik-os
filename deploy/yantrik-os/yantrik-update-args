@@ -19,6 +19,7 @@ args_table() {
 check|--porcelain --channel=|
 apply|--channel= --force --allow-downgrade --reboot --no-restart --restart-now|
 rollback||
+verify-pending||
 status|--porcelain|
 set-channel||nightly/beta/stable
 reconcile||
@@ -177,7 +178,7 @@ selftest_args() {
   # Every way the callers in the repo call it still passes the check. Not run: checked.
   for words in "set-channel stable" "set_channel beta" "package-list /abs/packages.list" \
                "check --porcelain" "check --porcelain --channel nightly" "check --channel beta" \
-               "apply" "apply --channel nightly --force --allow-downgrade" "apply --reboot --no-restart" "apply --restart-now" \
+               "apply" "apply --channel nightly --force --allow-downgrade" "apply --reboot --no-restart" "apply --restart-now" "verify-pending" \
                "migrate-ownership" "migrate-minds" "mind-egress apply" "status --porcelain" \
                "reconcile" "rollback" "selftest" "install-mind /b/x.tar.zst abc"; do
     # shellcheck disable=SC2086
