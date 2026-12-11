@@ -83,6 +83,11 @@ export component NotePage inherits Rectangle {
                 property <length> gutter: (b.kind == 4 || b.kind == 5 || b.kind == 6) ? 28px : b.kind == 3 ? 16px : b.kind == 2 ? 14px : 0px;
                 height: self.above + (b.kind == 7 ? 1px : body.preferred-height + (b.kind == 2 ? 20px : 0px));
 
+                // A double press on a block goes to Write with the caret on that block's line.
+                // (Declared from the start, wired on 11 Dec 2026 after the test machine showed a
+                // double press doing nothing.) Under the tick box, which keeps its own press.
+                TouchArea { double-clicked => { root.write-at(b.line); } }
+
                 if b.kind == 2 : Rectangle { y: parent.above; width: 100%; height: parent.height - parent.above; border-radius: 8px; background: Theme.bg-surface; }
                 if b.kind == 3 : Rectangle { y: parent.above; width: 3px; height: parent.height - parent.above; border-radius: 1.5px; background: Theme.text-dim; }
                 if b.kind == 7 : Rectangle { y: parent.above; width: 100%; height: 1px; background: Theme.seam; }
