@@ -130,10 +130,29 @@ pub fn note(percent: i64, alpha_now: bool, app: &str) -> String {
 
 // ── What is kept ────────────────────────────────────────────────────────────────────────────
 
-/// The percent in a file, or none for a file that is missing, unreadable, or not `{"percent": n}`
-/// with n a whole number from 1 to 100. A file is never trusted past its shape.
+/// The most a see-through file is read to: `{"percent": 100}` is a dozen bytes.
+pub const MAX_FILE: u64 = 4096;
+
+/// The percent in a file, or none for a file that is missing, a link (never followed), not a plain
+/// file, larger than [`MAX_FILE`], unreadable, or not `{"percent": n}` with n a whole number from 1
+/// to 100. A file is never trusted past its shape.
 pub fn read_file(path: &Path) -> Option<i64> {
-    let text = std::fs::read_to_string(path).ok()?;
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_FILE + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_FILE {
+        return None;
+    }
     parse(&text)
 }
 
@@ -143,14 +162,52 @@ pub fn parse(text: &str) -> Option<i64> {
     (1..=FULL).contains(&p).then_some(p)
 }
 
-/// Keep a percent. Written beside the target and renamed over it, so a crash leaves the old one.
+fn writes() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, u32>> {
+    static W: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u32>>> = std::sync::OnceLock::new();
+    W.get_or_init(Default::default)
+}
+
+fn count_write(path: &Path) {
+    *writes().lock().unwrap_or_else(|p| p.into_inner()).entry(path.to_path_buf()).or_insert(0) += 1;
+}
+
+/// How many times this process has written `path`: what the tests count a drag's writes with.
+pub fn writes_to(path: &Path) -> u32 {
+    writes().lock().unwrap_or_else(|p| p.into_inner()).get(path).copied().unwrap_or(0)
+}
+
+/// Keep a percent: mode 0600, written to a temporary name of its own (`create_new`, so nothing
+/// already there, a link included, is written through) in the same folder, then renamed over the
+/// file. A crash leaves the old one.
 pub fn write_file(path: &Path, percent: i64) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = format!(
+        ".{}.{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("see-through"),
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let tmp = dir.join(unique);
+    count_write(path);
+    let result = (|| {
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp)?;
+        out.write_all(serde_json::json!({ "percent": percent }).to_string().as_bytes())?;
+        out.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::json!({ "percent": percent }).to_string())?;
-    std::fs::rename(&tmp, path)
+    result
 }
 
 /// Where an app keeps its own setting.
@@ -212,6 +269,10 @@ pub struct State {
     pub alpha_now: bool,
     /// The session draws on the processor.
     pub processor: bool,
+    /// This window is a Mind's (Mind View): never see-through, and never touches the person's setting.
+    pub for_mind: bool,
+    /// Where the slider is being dragged to, before the hand lets go: drawn, not kept.
+    pub preview: Option<i64>,
     /// Where the app's own file is. `None`: nothing is written (a test, or an app that keeps it in
     /// its own settings).
     pub file: Option<PathBuf>,
@@ -221,7 +282,7 @@ impl State {
     /// What an app starts with: its own file, else what it kept in its settings before, else the
     /// default for all. Whether the renderer has alpha and whether the processor draws are the
     /// session's, noted by the runner (`note_session`) and read here.
-    pub fn start<A: crate::app::App>(paths: &crate::paths::Paths, settings: &A::Settings, files: Files) -> State {
+    pub fn start<A: crate::app::App>(paths: &crate::paths::Paths, settings: &A::Settings, files: Files, for_mind: bool) -> State {
         State {
             name: A::SEE_THROUGH_NAME.to_string(),
             min: A::SEE_THROUGH_MIN,
@@ -229,22 +290,38 @@ impl State {
             default: files.default,
             alpha_now: backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default()),
             processor: SESSION_PROCESSOR.with(std::cell::Cell::get),
+            for_mind,
+            preview: None,
             file: Some(app_file(paths.config_file())),
         }
     }
 
     /// [`State::start`] from a boot, for an app that wants the number before it has a window.
     pub fn for_boot<A: crate::app::App>(boot: &crate::app::Boot<A::Settings>) -> State {
-        State::start::<A>(&boot.paths, &boot.settings, boot.see_through.clone())
+        State::start::<A>(&boot.paths, &boot.settings, boot.see_through.clone(), boot.for_mind)
     }
 
     /// The setting that applies now.
     pub fn percent(&self) -> i64 {
+        if self.for_mind {
+            return FULL;
+        }
         resolve(self.kept, self.default, self.min)
     }
 
+    /// The window as it is drawn: the preview while the slider is held.
+    pub fn shown(&self) -> i64 {
+        match self.preview {
+            Some(p) if !self.for_mind => p.clamp(self.min, FULL),
+            _ => self.percent(),
+        }
+    }
+
     pub fn view(&self) -> View {
-        let p = self.percent();
+        if self.for_mind {
+            return View::none();
+        }
+        let p = self.shown();
         let mut note = note(p, self.alpha_now, &self.name);
         if self.processor {
             if !note.is_empty() {
@@ -263,6 +340,10 @@ impl State {
 
     /// The person (or a Mind) set it for this app. Kept; returns whether anything changed.
     pub fn set(&mut self, percent: i64) -> bool {
+        if self.for_mind {
+            return false;
+        }
+        self.preview = None;
         let p = percent.clamp(self.min, FULL);
         if self.kept == Some(p) {
             return false;

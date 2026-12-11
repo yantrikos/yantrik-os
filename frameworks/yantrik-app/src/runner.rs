@@ -189,6 +189,7 @@ pub fn run<A: App>() -> ExitCode {
             settings: store,
             paths: boot.paths.clone(),
             wake,
+            for_mind: boot.for_mind,
         },
     );
     install(&core);

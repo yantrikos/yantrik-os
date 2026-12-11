@@ -252,6 +252,7 @@ impl<A: App> TestApp<A> {
                     settings: store,
                     paths: paths.clone(),
                     wake: Arc::new(|| {}),
+                    for_mind,
                 },
             );
             let clock = made.borrow().clone().expect("the timers were made");
@@ -263,6 +264,7 @@ impl<A: App> TestApp<A> {
             // Hermetic: a window opened in a test wears the default theme, not this machine's.
             core.set_theme(yantrik_app::theme::ThemeSettings::default());
             core.flush_settings();
+            core.hear_primary_see_through();
             yantrik_app::runner::wire_first_window(&core);
             core.render_all();
             if boot.service {

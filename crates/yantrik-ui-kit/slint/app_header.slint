@@ -591,7 +591,9 @@ export component AppHeader inherits Rectangle {
                         label: root.slider-label;
                         value: root.slider-value;
                         max: root.slider-max;
+                        value-text: root.window-slider ? root.slider-readout : "";
                         changed(v) => { if (root.window-slider) { WindowChrome.see-through-set(v); } else { root.menu-slider(v); } }
+                        released(v) => { if (root.window-slider) { WindowChrome.see-through-commit(v); } }
                     }
                     if root.slider-note != "" && root.slider-label != "" : Text { text: root.slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
                 }

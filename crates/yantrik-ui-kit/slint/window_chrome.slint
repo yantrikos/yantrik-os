@@ -28,7 +28,10 @@ export global WindowChrome {
     in-out property <int> see-through-max: 0;
     in-out property <string> see-through-readout: "";
     in-out property <string> see-through-note: "";
+    // `see-through-set` is the drag (one per step: a redraw, never a write); `see-through-commit` is
+    // the hand let go, or one key press (kept once).
     callback see-through-set(int);
+    callback see-through-commit(int);
     callback drag();
     callback minimize();
     callback toggle-maximize();

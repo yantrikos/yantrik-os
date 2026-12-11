@@ -48,3 +48,33 @@ fn the_list_then_the_row_in_one_column_with_nothing_placed_over_anything() {
     assert!(!src[list..row].contains("height: parent.height"), "the list takes what is left by stretching, not by subtraction");
     assert!(src[list..items].contains("vertical-stretch: 1;"), "the list takes the room the row leaves");
 }
+
+const WINDOW: &str = include_str!("../slint/app_window.slint");
+const SLIDER: &str = include_str!("../slint/y_slider.slint");
+
+#[test]
+fn the_windows_see_through_slider_is_the_headers_one_row_and_keeps_once_per_change() {
+    let c = compact();
+    // One component, one row: the header's own slider row serves the window's setting; no second slider.
+    assert_eq!(c.matches("YSlider {").count(), 1, "the header has the one slider");
+    assert!(c.contains("changed(v) => { if (root.window-slider) { WindowChrome.see-through-set(v); }"), "a step of a drag is a redraw");
+    assert!(c.contains("released(v) => { if (root.window-slider) { WindowChrome.see-through-commit(v); } }"), "the let go is the one keep");
+    // A screen reader says the percent the readout shows, not the step.
+    assert!(c.contains("value-text: root.window-slider ? root.slider-readout : \"\";"));
+    let s = strip(SLIDER).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(s.contains("accessible-value: root.value-text != \"\" ? root.value-text : root.shown;"));
+    // The slider's release: after a pointer drag (up or cancel), and for each key, wheel click or
+    // assistive-technology change (`commit` outside a drag).
+    assert!(s.contains("if (!root.dragging) { root.released(next); }"));
+    assert!(s.contains("PointerEventKind.up && root.dragging"));
+}
+
+#[test]
+fn the_see_through_ground_is_under_everything_below_the_bar() {
+    // Text drawn on the window's ground has the ground (at least the app's floor) under it: the
+    // ground rectangle covers the whole of the content area, and the content is its sibling after it.
+    let w = strip(WINDOW).split_whitespace().collect::<Vec<_>>().join(" ");
+    let ground = w.find("if root.see-through < 1.0 : Rectangle { x: 0px; y: root.show-bar ? Theme.h-app-header : 0px; width: root.width; height: root.height - self.y;").expect("the ground covers the content area");
+    let content = w.find("@children").expect("the content");
+    assert!(ground < content, "the ground is drawn before (under) the app");
+}

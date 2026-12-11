@@ -32,6 +32,8 @@ pub trait Window: slint::ComponentHandle + Sized + 'static {
     fn apply_see_through(&self, _view: &crate::see_through::View) {}
     /// The slider's callback, with the step it was moved to.
     fn on_see_through_set(&self, _f: Box<dyn Fn(i32)>) {}
+    /// The slider let go (or one key press): the step to keep.
+    fn on_see_through_commit(&self, _f: Box<dyn Fn(i32)>) {}
 }
 
 /// Implements [`Window`] for a generated root component. The root `.slint` must export the
@@ -64,6 +66,10 @@ macro_rules! window {
             fn on_see_through_set(&self, f: ::std::boxed::Box<dyn Fn(i32)>) {
                 use $crate::slint::ComponentHandle as _;
                 self.global::<WindowChrome>().on_see_through_set(f);
+            }
+            fn on_see_through_commit(&self, f: ::std::boxed::Box<dyn Fn(i32)>) {
+                use $crate::slint::ComponentHandle as _;
+                self.global::<WindowChrome>().on_see_through_commit(f);
             }
             fn apply_reveal(&self, on: bool, ids: &[String]) {
                 use $crate::slint::ComponentHandle as _;

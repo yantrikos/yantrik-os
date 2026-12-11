@@ -97,7 +97,7 @@ fn the_default_applies_to_an_app_not_set_by_hand_and_the_app_wins() {
 }
 
 fn state(kept: Option<i64>, default: Option<i64>, file: Option<PathBuf>) -> State {
-    State { name: "Notes".into(), min: UNBACKED_LOWEST, kept, default, alpha_now: true, processor: false, file }
+    State { name: "Notes".into(), min: UNBACKED_LOWEST, kept, default, alpha_now: true, processor: false, for_mind: false, preview: None, file }
 }
 
 #[test]
@@ -193,5 +193,84 @@ fn an_app_at_a_hundred_starts_on_the_session_renderer_and_one_below_on_femtovg()
         (100, "", None),
     ] {
         assert_eq!(alpha_backend(wants_alpha(percent), current), expect, "{percent} on {current:?}");
+    }
+}
+
+#[test]
+fn a_minds_window_is_never_see_through_and_never_writes_the_persons_setting() {
+    let dir = TempDir::new();
+    let file = dir.path().join(FILE);
+    write_file(&file, 70).unwrap();
+    let mut s = state(read_file(&file), Some(90), Some(file.clone()));
+    s.for_mind = true;
+    assert_eq!(s.percent(), FULL);
+    assert_eq!(s.view(), View::none());
+    assert!(!s.set(100), "nothing is kept for a Mind's window");
+    assert!(!s.set(85));
+    assert_eq!(read_file(&file), Some(70), "the person's setting is as they left it");
+}
+
+#[test]
+fn a_drag_is_a_preview_and_a_let_go_is_one_write() {
+    let dir = TempDir::new();
+    let file = dir.path().join(FILE);
+    let mut s = state(None, None, Some(file.clone()));
+    for step in 0..=20 {
+        s.preview = Some(percent_of(step, s.min));
+        assert_eq!(s.shown(), UNBACKED_LOWEST + i64::from(step), "the window follows the hand");
+        assert_eq!(s.percent(), 100, "and nothing is kept");
+    }
+    assert_eq!(writes_to(&file), 0, "no write for any step of the drag");
+    assert!(s.set(percent_of(7, s.min)));
+    assert_eq!(writes_to(&file), 1, "one write, at the let go");
+    assert_eq!(s.preview, None);
+    assert!(!s.set(percent_of(7, s.min)));
+    assert_eq!(writes_to(&file), 1, "the same level again writes nothing");
+}
+
+#[test]
+fn a_huge_file_a_link_and_a_directory_read_as_nothing() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    let dir = TempDir::new();
+    let good = dir.path().join("good.json");
+    write_file(&good, 70).unwrap();
+    assert_eq!(read_file(&good), Some(70));
+    assert_eq!(std::fs::metadata(&good).unwrap().permissions().mode() & 0o777, 0o600, "written 0600");
+    let huge = dir.path().join("huge.json");
+    std::fs::write(&huge, format!("{{\"percent\": 70, \"pad\": \"{}\"}}", "x".repeat(MAX_FILE as usize))).unwrap();
+    assert_eq!(read_file(&huge), None, "over the cap");
+    let link = dir.path().join("link.json");
+    symlink(&good, &link).unwrap();
+    assert_eq!(read_file(&link), None, "a link in its place is nothing");
+    assert_eq!(read_file(dir.path()), None, "a directory is nothing");
+}
+
+#[test]
+fn a_write_never_goes_through_a_link_left_where_the_file_goes() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let target = dir.path().join("precious");
+    std::fs::write(&target, "keep").unwrap();
+    let file = dir.path().join(FILE);
+    symlink(&target, &file).unwrap();
+    write_file(&file, 55).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep", "the link's target is untouched");
+    assert_eq!(read_file(&file), Some(55), "the link is replaced by the file");
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+    assert!(leftovers.is_empty(), "no temporary file is left");
+}
+
+#[test]
+fn a_level_below_the_apps_floor_can_never_be_applied() {
+    for (min, asked) in [(UNBACKED_LOWEST, 1), (UNBACKED_LOWEST, 79), (LOWEST, 1), (LOWEST, 29)] {
+        let mut s = state(Some(asked), Some(asked), None);
+        s.min = min;
+        assert_eq!(s.percent(), min, "kept {asked} under a floor of {min}");
+        assert_eq!(s.view().alpha, min as f32 / 100.0);
+        s.preview = Some(asked);
+        assert_eq!(s.shown(), min, "a preview is held too");
+        s.kept = None;
+        assert!(s.set(asked));
+        assert_eq!(s.percent(), min);
     }
 }

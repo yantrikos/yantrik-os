@@ -182,3 +182,88 @@ fn describe_says_whether_the_setting_shows_now_or_at_the_next_open() {
     assert_eq!(f.state()["see_through_shows"], json!("now"));
     f.app.model(|_| ());
 }
+
+#[test]
+fn a_window_started_for_a_mind_never_touches_the_persons_setting() {
+    use yantrik_app::see_through::{app_file, read_file, write_file};
+    environment();
+    let paths = Paths::temporary(Terminal::ID);
+    let file = app_file(paths.config_file());
+    write_file(&file, 70).unwrap();
+    let mind = std::sync::Arc::new(yantrik_mind::fake::FakeMind::new());
+    let app = TestApp::<Terminal>::start_for_mind(paths.clone(), Vec::new(), mind);
+    assert_eq!(app.model(|m| m.see_through), 100, "a Mind's window is opaque whatever the file says");
+    app.run(Command::SetSeeThrough(Some(50)));
+    for _ in 0..5 {
+        app.tick();
+    }
+    app.run_writes();
+    assert_eq!(read_file(&file), Some(70), "the person's 70 is as they left it");
+    let alpha = app.ui(|ui| {
+        use slint::ComponentHandle as _;
+        ui.global::<crate::WindowChrome>().get_see_through()
+    });
+    assert_eq!(alpha, 1.0, "and it is drawn opaque");
+}
+
+#[test]
+fn a_drag_of_forty_steps_writes_once_and_the_terminal_gets_one_command() {
+    use yantrik_app::see_through::{app_file, read_file, writes_to};
+    let f = open();
+    let file = app_file(f.paths.config_file());
+    let before = writes_to(&file);
+    f.app.ui(|ui| {
+        use slint::ComponentHandle as _;
+        let chrome = ui.global::<crate::WindowChrome>();
+        for step in 1..=40 {
+            chrome.invoke_see_through_set(step);
+        }
+    });
+    for _ in 0..3 {
+        f.app.tick();
+    }
+    assert_eq!(percent(&f), 100, "the model has heard nothing during the drag");
+    assert!((f.app.ui(|ui| { use slint::ComponentHandle as _; ui.global::<crate::WindowChrome>().get_see_through() }) - 0.70).abs() < 1e-6, "the window follows the hand");
+    f.app.ui(|ui| {
+        use slint::ComponentHandle as _;
+        ui.global::<crate::WindowChrome>().invoke_see_through_commit(40);
+    });
+    for _ in 0..3 {
+        f.app.tick();
+    }
+    assert_eq!(percent(&f), 70);
+    assert_eq!(writes_to(&file) - before, 1, "one write, at the let go");
+    assert_eq!(read_file(&file), Some(70));
+}
+
+#[test]
+fn the_selection_the_cursor_and_a_find_row_keep_text_readable_over_the_backing_at_the_lowest_setting() {
+    // The backing is under the text; the selection highlight (#1657), the cursor block and the find
+    // row are drawn over it with the accent glows (`terminal_panes.slint`). Dark mode, each accent,
+    // the worst wallpaper (white), the lowest setting, the terminal's default text.
+    let lum = |c: [f32; 3]| {
+        let l = |v: f32| {
+            let v = v / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * l(c[0]) + 0.7152 * l(c[1]) + 0.0722 * l(c[2])
+    };
+    let ground = ground_alpha(MIN, MIN);
+    let backing = f32::from(yantrik_app::see_through::backing_alpha_u8(ground)) / 255.0;
+    let drawn = 1.0 - (1.0 - ground) * (1.0 - backing);
+    let g = crate::see_through::GROUND;
+    let under = [g.0, g.1, g.2].map(|c| drawn * c as f32 + (1.0 - drawn) * 255.0);
+    let text = lum([222.0, 230.0, 239.0]);
+    // (the glow colour, its alpha): accent-glow-strong for the selection and the cursor, dark mode.
+    for (name, rgb, alpha) in [("soft blue", [0x74, 0xaa, 0xf5], 0x70), ("violet", [0xb9, 0x8a, 0xef], 0x70), ("pink", [0xf2, 0x7a, 0xa0], 0x70)] {
+        let a = alpha as f32 / 255.0;
+        let over = [0, 1, 2].map(|i| a * rgb[i] as f32 + (1.0 - a) * under[i]);
+        let ratio = (text + 0.05) / (lum(over) + 0.05);
+        assert!(ratio >= 3.0, "selected or cursor text over the {name} glow at the lowest setting is {ratio:.2}:1");
+    }
+    // Plain text over the backing alone is the 4.5:1 the rule asks for.
+    assert!((text + 0.05) / (lum(under) + 0.05) >= 4.5);
+    // A full-screen program paints its own cell colours: only a cell in the ground's own colour is
+    // given the backing, and every other cell is drawn opaque as the program asked.
+    assert!(crate::see_through::GROUND == (16, 23, 30));
+}

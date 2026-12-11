@@ -177,6 +177,8 @@ pub struct Parts<A: App> {
     pub paths: crate::paths::Paths,
     /// How a post from another thread gets the UI thread to call [`Core::drain`].
     pub wake: Wake,
+    /// The app is drawn for a Mind (`Boot::for_mind`): its windows are never see-through.
+    pub for_mind: bool,
 }
 
 impl<A: App> Core<A> {
@@ -195,6 +197,7 @@ impl<A: App> Core<A> {
                 &parts.paths,
                 parts.settings.get(),
                 crate::see_through::Files::read(&parts.paths),
+                parts.for_mind,
             );
             Core {
                 id: A::ID,
