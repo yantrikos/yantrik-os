@@ -77,7 +77,7 @@ mod tests {
     fn model(for_mind: bool, owner: Option<crate::owner::Owner>, data: &std::path::Path) -> Model {
         let mind = Arc::new(yantrik_mind::fake::FakeMind::new());
         let mut m = Model::new(crate::hub::Hub::default(), mind, for_mind);
-        m.history = crate::history::History::load(data, None);
+        m.history = crate::history::History::load(data);
         m.specs = suggest::Specs::load(None);
         let session = Session::spawn_shell("/bin/bash", &["--rcfile", &script(), "-i"], std::path::Path::new("/tmp"), 24, 100, Arc::new(|| {})).unwrap();
         let revision = session.revision();
@@ -163,6 +163,7 @@ mod tests {
         until(&mut m, "subcommands", |m| m.tabs[0].suggestion.as_ref().is_some_and(|s| s.rows.iter().any(|r| r.label == "checkout")));
         // The kept file is the person's alone.
         use std::os::unix::fs::PermissionsExt;
+        m.history.flush();
         assert_eq!(std::fs::metadata(d.join("history.jsonl")).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -246,6 +247,7 @@ mod tests {
         // line whose echo looks off by then is taken for a password (the safe way to be wrong).
         let all: Vec<&str> = all.into_iter().filter(|c| *c != "read -s x").collect();
         assert_eq!(all, ["read y", "python3 -q", "echo marker-end"], "{all:?}");
+        m.history.flush();
         let file = std::fs::read_to_string(d.join("history.jsonl")).unwrap();
         assert!(!file.contains("hunter"), "{file}");
         let _ = std::fs::remove_dir_all(&d);

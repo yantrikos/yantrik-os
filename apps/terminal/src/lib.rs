@@ -60,6 +60,7 @@ mod owner;
 mod panes;
 mod probe;
 mod saved;
+mod secrets;
 mod shell_marks;
 mod selection;
 pub mod see_through;
@@ -108,8 +109,7 @@ impl App for Terminal {
             // What was run before, and the tools known, from this machine's own files; a Mind's
             // copy keeps and reads none of it.
             let data = boot.paths.data_dir();
-            let seed = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".bash_history"));
-            m.history = history::History::load(data, seed.as_deref());
+            m.history = history::History::load(data);
             m.specs = suggest::Specs::load(Some(&data.join("suggest")));
         }
         Ok(m)
