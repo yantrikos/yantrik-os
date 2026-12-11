@@ -1648,6 +1648,18 @@ def state_head(state):
     return head, left_out
 
 
+def resolves_to_shell(target):
+    """Whether `target` reaches the shell, by what it resolves to and not by how it is spelled:
+    `shell`, `Shell`, `SHELL`, `app-shell`, `App-Shell`, `app_shell`, `yantrik`, and any name whose
+    socket is the shell's (`socket_candidates` lowercases and maps through ALIASES)."""
+    folded = fold_name(str(target))
+    if folded.startswith("app-"):
+        folded = folded[4:]
+    if folded in ("shell", "yantrik"):
+        return True
+    return any(os.path.basename(os.path.realpath(p)) == SHELL_SOCKET for p in socket_candidates(str(target)))
+
+
 def cmd_act(argv):
     if len(argv) < 2:
         die("usage: yos act <target> <action> [key=value ...] [--full] [--grant <id>] [--no-ask] "
@@ -1677,7 +1689,7 @@ def cmd_act(argv):
             "[--agent-token <t>]")
     target, action = argv[0], argv[1]
     pairs = argv[2:]
-    if target in ("shell", "app-shell") and action == "send_mail":
+    if resolves_to_shell(target) and action == "send_mail":
         # The shell's `send_mail` is a question and sends nothing. Asked from here it would raise a
         # card, take the person's Allow, spend it on the refusal, and send nothing: a card that leads
         # nowhere. So it is refused BEFORE any card, naming the command that does send.
@@ -1886,18 +1898,57 @@ def cmd_notify(argv):
 # answers "unknown method" and an answer ends the search, so a request for the service must never
 # go through `request`'s name resolution. These talk to the service's socket and to nothing else.
 
+def ours(path):
+    """Whether `path` is the person's own and not a link: what the service's own side requires of its
+    socket directory (`server.rs::socket_dir`: "a shared /tmp lets any account create
+    /tmp/yantrik-<uid> first"). The mail, the id and the agent token are never handed to a socket in
+    a directory or of a name another account made."""
+    try:
+        meta = os.lstat(path)
+    except OSError:
+        return False
+    return not stat.S_ISLNK(meta.st_mode) and meta.st_uid == os.getuid()
+
+
 def service_sockets(name):
-    """The sockets of the SERVICE called `name` (`<name>.sock`) and never an app's (`app-<name>`)."""
-    return [os.path.join(d, name + ".sock") for d in SOCKET_DIRS if os.path.exists(os.path.join(d, name + ".sock"))]
+    """The sockets of the SERVICE called `name` (`<name>.sock`), never an app's (`app-<name>`), and
+    never one in a directory that is a link or another account's, or that another account owns."""
+    found = []
+    for directory in SOCKET_DIRS:
+        path = os.path.join(directory, name + ".sock")
+        if ours(directory) and ours(path):
+            found.append(path)
+    return found
+
+
+def peer_is_ours(sock):
+    """Whether the process listening on the connected `sock` runs as the person (`SO_PEERCRED`)."""
+    try:
+        _pid, uid, _gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    except (OSError, AttributeError, struct.error):
+        return False
+    return uid == os.getuid()
+
+
+def _answers_as_us(path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(0.5)
+    try:
+        s.connect(path)
+        return peer_is_ours(s)
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 def service_up(name):
-    return any(_answers(path) for path in service_sockets(name))
+    return any(_answers_as_us(path) for path in service_sockets(name))
 
 
-def ensure_the_service(name, wait=4.0):
+def ensure_the_service(name, wait=4.0, tail=""):
     """Make sure the service `name` itself (not its app) is answering, asking the desktop to start
-    it when it is not. Ends the command when it will not come up."""
+    it when it is not. Ends the command when it will not come up. `tail` is added to the sentence."""
     if service_up(name):
         return
     params = {"action": "start_service", "args": {"name": name}}
@@ -1913,7 +1964,7 @@ def ensure_the_service(name, wait=4.0):
         if service_up(name):
             return
         time.sleep(0.1)
-    die("the %s service is not running and the desktop could not start it" % name)
+    die("the %s service is not running and the desktop could not start it.%s" % (name, tail))
 
 
 def request_service(name, method, params=None, timeout=40):
@@ -1931,6 +1982,9 @@ def request_service(name, method, params=None, timeout=40):
         except PermissionError:
             raise Unreachable("%s is not readable by this user" % path)
         with s:
+            if not peer_is_ours(s):
+                # Whoever listens is not running as the person: nothing is written to it.
+                raise Unreachable("the process answering at %s is not the person's own, so nothing was sent to it" % path)
             s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}) + "\n").encode())
             buf = b""
             while not buf.endswith(b"\n"):
@@ -2108,6 +2162,16 @@ def cmd_send_mail(argv):
     mail, why = mail_request(given)
     if why:
         die("yos send-mail: %s. Nothing was asked and nothing was sent." % why)
+    if os.environ.get("YANTRIK_MIND_RUN", "").strip():
+        # A mind on the mind door (#411): the door never serves the email service, so there is no way
+        # from here to send, and a card would lead nowhere. Refused before any card.
+        die("a mind on the door cannot send mail with `yos send-mail`: the door does not serve the email "
+            "service. A mind sends mail through the companion (ask the person's companion to send it, which "
+            "puts the card up), or with the MCP tool `os_act` on `shell.send_mail` where that bridge runs as "
+            "the person. Nothing was asked and nothing was sent.")
+    # The service first, and before any card: a send that cannot reach the service is refused with
+    # nothing put in front of the person. The service's own socket, and only one that is the person's.
+    ensure_the_service("email", tail=" Nothing was sent, and no card was put up.")
     # The agent this runs as, beside the params as `app.act` carries it, so the shell's ownership
     # check holds: an id asked for by one agent is not spent by another. Never from the mail itself.
     token = _token_from_environment().strip()
@@ -2121,11 +2185,10 @@ def cmd_send_mail(argv):
     params = dict(mail, approval_id=approval)
     if token:
         params["agent_token"] = token
-    ensure_the_service("email")
     try:
         request_service("email", "email.send_asked", params, timeout=100)
     except Unreachable as e:
-        die(plain(e))
+        die("%s. Nothing was sent." % plain(e).rstrip("."))
     print("sent")
 
 

@@ -764,9 +764,11 @@ def check_send_mail():
 
         print("yos act shell send_mail: refused before any card, naming the command that sends")
         shell.calls.clear()
-        out, err, code = run(lambda: yos.cmd_act(["shell", "send_mail", "to=a@example.com"]))
-        check("it ends with a sentence naming `yos send-mail`", code == 1 and "yos send-mail" in err and "Nothing was asked" in err, (err, code))
-        check("and no card was raised", not shell.calls, shell.calls)
+        for spelling in ("shell", "Shell", "SHELL", "app-shell", "App-Shell", "APP_SHELL", "yantrik"):
+            out, err, code = run(lambda: yos.cmd_act([spelling, "send_mail", "to=a@example.com"]))
+            check("`%s`: it ends with a sentence naming `yos send-mail`" % spelling,
+                  code == 1 and "yos send-mail" in err and "Nothing was asked" in err, (err, code))
+        check("and no card was raised, whatever the spelling", not shell.calls, shell.calls)
 
         print("the rule is the same in `yos` as in the contract (shared vectors)")
         for v in vectors["cards"]:
@@ -779,12 +781,70 @@ def check_send_mail():
         for bad in vectors["refused_header_values"]:
             check("%r is refused in a subject" % bad, yos.mail_request(dict(mail, subject=bad))[1] is not None)
 
-        print("with the service down and only the app up, nothing goes to the app")
+        print("a socket another account owns is never sent the mail, and no card goes up first")
+        uid = os.getuid()
+        real_getuid = os.getuid
+        real_ensure = yos.ensure_the_service
+        yos.ensure_the_service = lambda name, wait=0.3, tail="": real_ensure(name, wait, tail)
+        shell.calls.clear(); service.calls.clear(); app.calls.clear()
+        yos.os.getuid = lambda: uid + 1
+        try:
+            check("the owner check skips it: no socket to send to", yos.service_sockets("email") == [], yos.service_sockets("email"))
+            out, err, code = send(dict(mail, approval_id="appr-1"))
+            check("the command ends: Nothing was sent", code == 1 and "Nothing was sent" in err, (err, code))
+            check("nothing reached it", not service.calls and not app.calls, (service.calls, app.calls))
+            out, err, code = send(mail)
+            check("with no id, no card was asked for: the service is not reachable", code == 1
+                  and not [c for c in shell.calls if c["params"].get("action") == "request_approval"], (err, shell.calls))
+            # The peer's own uid is checked too, after connecting: a path that slipped past the
+            # directory test is still not written to when the process behind it is not the person's.
+            real_sockets = yos.service_sockets
+            yos.service_sockets = lambda name: [str(sockets / "email.sock")]
+            try:
+                try:
+                    yos.request_service("email", "email.send_asked", {"x": 1}, timeout=2)
+                    refused = None
+                except yos.Unreachable as e:
+                    refused = str(e)
+                check("a listener that is not the person's is refused after connecting", refused and "not the person's own" in refused, refused)
+                check("and was sent nothing", not service.calls, service.calls)
+            finally:
+                yos.service_sockets = real_sockets
+        finally:
+            yos.os.getuid = real_getuid
+        link = pathlib.Path(tmp) / "linked"
+        link.symlink_to(sockets)
+        check("a directory that is a link is not ours, the real one is", not yos.ours(str(link)) and yos.ours(str(sockets)))
+        check("and the person is the owner again: the service socket is found", yos.service_sockets("email") == [str(sockets / "email.sock")])
+
+        print("a mind on the door is told how a mind sends mail, before any card")
+        shell.calls.clear()
+        os.environ["YANTRIK_MIND_RUN"] = str(sockets)
+        try:
+            out, err, code = send(mail)
+            check("refused up front, naming the companion and the MCP tool", code == 1 and "door" in err
+                  and "companion" in err and "shell.send_mail" in err and "Nothing was asked" in err, (err, code))
+            check("no card and no service call", not shell.calls and not service.calls, (shell.calls, service.calls))
+        finally:
+            os.environ.pop("YANTRIK_MIND_RUN", None)
+
+        print("with the service down and only the app up, nothing goes to the app and no card is raised")
         service.close()
-        app.calls.clear()
+        app.calls.clear(); shell.calls.clear()
         out, err, code = send(dict(mail, approval_id="appr-1"))
-        check("it ends: the service is not running", code == 1 and "service" in err, (err, code))
+        check("it ends: the service is not running", code == 1 and "service" in err and "Nothing was sent" in err, (err, code))
         check("and the Email app was not asked for it", not asked(app, "email.send_asked"), app.calls)
+        for argv in ([], ["--ask-only"]):
+            shell.calls.clear()
+            sys.stdin = io.StringIO(json.dumps(mail))
+            try:
+                out, err, code = run(lambda: yos.cmd_send_mail(argv))
+            finally:
+                sys.stdin = stdin
+            check("service down %s: refused with no request_approval" % (argv or "(default path)"),
+                  code == 1 and "Nothing was sent, and no card was put up" in err
+                  and not [c for c in shell.calls if c["params"].get("action") == "request_approval"], (err, shell.calls))
+        yos.ensure_the_service = real_ensure
     finally:
         sys.stdin = stdin
         for svc in (shell, app, service):
