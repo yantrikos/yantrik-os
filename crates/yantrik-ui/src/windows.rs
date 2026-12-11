@@ -504,6 +504,15 @@ pub fn present_app(app_id: &str) -> bool {
 /// minimised by anything would otherwise stay down with every card in it (second review of the
 /// card fix). Not finding a minimised shell is the usual case and not an error.
 pub fn raise_shell() -> Result<(), String> {
+    // On purpose: a card or the Lens or a screen is meant to be over the apps, so the stack does
+    // not put them back over it (#1653). Anything that changes the stack lifts this.
+    crate::window_stack_live::shell_raised_on_purpose();
+    raise_shell_as_stack()
+}
+
+/// The shell raised because the stack says it is in front (a screen on top, or nothing visible),
+/// not because anything asked for it: the stack stays as it is.
+pub fn raise_shell_as_stack() -> Result<(), String> {
     if let Err(why) = ask_compositor(vec![restore_args(SHELL_WINDOW_TITLE)]) {
         tracing::debug!(reason = %why, "nothing to un-minimize before raising the shell");
     }
@@ -757,6 +766,11 @@ fn activated_title(text: &str) -> Option<String> {
 /// The taskbar lights its first entry as the active one, and a screen of the shell (Files …) is
 /// only first when the shell is what the person is looking at (#467).
 pub fn shell_in_front() -> Option<bool> {
+    // The shell's own stack says what is in front (#1653); the compositor's reading is the
+    // fallback while its stream has not been followed.
+    if let Some(front) = crate::window_stack_live::shell_in_front() {
+        return Some(front);
+    }
     match SHELL_FRONT.load(std::sync::atomic::Ordering::Relaxed) {
         1 => Some(true),
         2 => Some(false),
@@ -773,7 +787,7 @@ pub fn shell_in_front() -> Option<bool> {
 pub fn in_front() -> Option<String> {
     match shell_in_front()? {
         true => None,
-        false => compositor_snapshot().1,
+        false => crate::window_stack_live::front_app_title().or_else(|| compositor_snapshot().1),
     }
 }
 
@@ -781,6 +795,7 @@ pub fn in_front() -> Option<String> {
 /// the next reading. The mind panel folds to its strip while an app window is in front
 /// (`mind_panel_room`), and a click on the strip must open it at once, not seconds later.
 pub fn note_shell_clicked() {
+    crate::window_stack_live::shell_raised_on_purpose();
     SHELL_FRONT.store(1, std::sync::atomic::Ordering::Relaxed);
 }
 

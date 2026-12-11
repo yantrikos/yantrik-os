@@ -91,6 +91,7 @@ pub fn refresh(ui: &App, event: bool) {
     let installed = catalogue.get();
     let wins = crate::windows::list_windows_throttled();
     super::pins::publish(ui, &installed);
+    super::open_screens::feed_stack(ui.get_current_screen());
     let front = crate::windows::shell_in_front();
     let open = super::open_screens::observe(ui.get_current_screen(), front);
     let items = super::system_poll::window_items(&open, &wins, front);

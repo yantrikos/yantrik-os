@@ -394,6 +394,25 @@ impl Watch {
     fn front(&self) -> Option<(ObjectId, String)> {
         self.windows.iter().find(|(_, w)| w.activated).map(|(k, w)| (k.clone(), w.title.clone()))
     }
+
+    /// Tell the shell's stack (#1653) what the compositor has: every app window with whether it is
+    /// minimised, and what is in front. The shell's own window is not an app window.
+    fn feed_stack(&self) {
+        use yantrik_shell_core::window_stack::Compositor;
+        let apps: Vec<(u64, bool)> = self
+            .windows
+            .iter()
+            .filter(|(_, w)| !w.title.is_empty() && !crate::windows::is_shell_surface(w.title.trim()))
+            .map(|(k, w)| (id_of(k), w.minimized))
+            .collect();
+        let front = match self.front() {
+            Some((_, title)) if title == SHELL_WINDOW_TITLE => Compositor::Shell,
+            Some((k, _)) => Compositor::App(id_of(&k)),
+            // Nothing activated: every window is put away, or the compositor is between two.
+            None => Compositor::Shell,
+        };
+        crate::window_stack_live::stream(&apps, front);
+    }
 }
 
 fn follow() -> Result<(), String> {
@@ -532,6 +551,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                     }
                 }
                 send_rectangles();
+                watch.feed_stack();
                 crate::wire::dock_live::stream_changed();
             }
             handle::Event::Closed => {
@@ -544,16 +564,13 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                 // left the count at two, and the shell coming forward then read as a cover.
                 watch.count_shell_titled();
                 // The front window went: labwc may lift the desktop over the rest (#1419); name the next.
-                let was_front = LOG.lock().is_ok_and(|mut log| {
-                    let front = log.current.as_ref().is_some_and(|(k, _)| *k == id);
+                if let Ok(mut log) = LOG.lock() {
                     log.closed(&id);
-                    front
-                });
-                let next = was_front.then(|| crate::toplevel_stack::next_after_close(&recency_ids(), &recency(), SHELL_WINDOW_TITLE)).flatten();
-                toplevel.destroy();
-                if let Some(next) = next {
-                    activate(next);
                 }
+                // What comes forward is the stack's to say (#1653): the next entry down, which may
+                // be a shell screen and not the most recently used app window.
+                toplevel.destroy();
+                watch.feed_stack();
                 crate::wire::dock_live::stream_changed();
             }
             _ => {}
