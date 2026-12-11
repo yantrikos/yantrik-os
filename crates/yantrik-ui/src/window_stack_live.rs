@@ -350,6 +350,43 @@ pub fn chose_window(title: &str) {
     }
 }
 
+/// The app window of this shell id (`notes`, `files` …), found in what the stream knows: no
+/// subprocess. The launcher's choice reaches the stack before its close hook.
+pub fn chose_app(app_id: &str) {
+    let Some(windows) = crate::toplevel_watch::windows() else { return };
+    let found = windows.into_iter().find(|w| {
+        let id = crate::windows::shell_app_id(w.app_id.trim(), w.title.trim());
+        id == app_id || crate::dock_model::dock_id(&id) == app_id
+    });
+    if let Some(w) = found {
+        chose_window(&w.title);
+    }
+}
+
+/// `titles` from the bottom of the stack to the top (windows the stack does not know first, in the
+/// order given), so that presenting them in turn leaves the top one in front.
+pub fn bottom_first(titles: Vec<String>) -> Vec<String> {
+    let pos: Vec<(String, Option<usize>)> = titles
+        .iter()
+        .map(|t| {
+            let at = app_id_of_title(t).and_then(|id| with(|l| position_of(l, id)));
+            (t.clone(), at)
+        })
+        .collect();
+    order_bottom_first(&pos)
+}
+
+fn position_of(l: &Live, id: u64) -> Option<usize> {
+    l.stack.entries().iter().position(|(k, _)| *k == Key::App(id))
+}
+
+/// Stable: unknown (`None`) first, then by position in the stack.
+fn order_bottom_first(titles: &[(String, Option<usize>)]) -> Vec<String> {
+    let mut sorted = titles.to_vec();
+    sorted.sort_by_key(|(_, at)| *at);
+    sorted.into_iter().map(|(t, _)| t).collect()
+}
+
 /// The shell was raised on purpose (a card, the Lens, a click on the desktop): leave it on top
 /// until the person acts.
 pub fn shell_raised_on_purpose() {
@@ -705,7 +742,11 @@ mod tests {
         let present = &present[..present.find("\n}\n").unwrap()];
         assert!(present.contains("chose_window("));
         let open = include_str!("wire/already_open.rs");
-        assert!(open.contains("chose_window") || open.contains("windows::present"), "the focus branch presents through `present`");
+        let focus = &open[open.find("pub(crate) fn focus_or_start").unwrap()..];
+        assert!(
+            focus.find("chose_app(").expect("the launcher tells the stack") < focus.find("thread::Builder").unwrap(),
+            "before the worker is spawned, on the UI thread"
+        );
     }
 
     /// Show desktop could not minimise Terminal: it is shown again in the stack and the compositor
@@ -722,5 +763,55 @@ mod tests {
         // The compositor still says Terminal is not minimised, and that stands.
         take_stream(&mut l, &[(NOTES, true), (TERM, false)], Compositor::App(TERM), false);
         assert_eq!(l.stack.front(), Some(Key::App(TERM)));
+    }
+
+    /// Fault A: three apps, C in front. Show desktop puts them away (the one in front first) and
+    /// the second press restores them: bottom first, so C is in front and the order is A, B, C.
+    #[test]
+    fn a_restore_goes_from_the_bottom_of_the_stack_to_the_top() {
+        const A: u64 = 10;
+        const B: u64 = 11;
+        const C: u64 = 12;
+        let mut l = Live::new();
+        take_stream(&mut l, &[(A, false), (B, false), (C, false)], Compositor::App(C), false);
+        let titles = vec!["C".to_string(), "B".to_string(), "A".to_string(), "Stranger".to_string()];
+        let ids = [("A", A), ("B", B), ("C", C)];
+        let pos: Vec<(String, Option<usize>)> = titles
+            .iter()
+            .map(|t| (t.clone(), ids.iter().find(|(n, _)| n == t).and_then(|(_, id)| position_of(&l, *id))))
+            .collect();
+        let order = order_bottom_first(&pos);
+        assert_eq!(order, ["Stranger", "A", "B", "C"], "unknown first, then bottom to top");
+        // Presenting them in that order, each to the top in turn, ends with C in front.
+        for t in &order {
+            if let Some((_, id)) = ids.iter().find(|(n, _)| n == t) {
+                l.stack.bring_to_top(Key::App(*id));
+            }
+        }
+        let stack: Vec<Key> = l.stack.entries().iter().map(|(k, _)| *k).collect();
+        assert_eq!(stack, [Key::App(A), Key::App(B), Key::App(C)]);
+        assert_eq!(l.stack.front(), Some(Key::App(C)));
+    }
+
+    /// The close hook runs one turn after the close, so a handler that closes the Lens and shows a
+    /// screen in the same turn has fed the screen first and no app is asked for.
+    #[test]
+    fn a_close_followed_by_a_screen_in_the_same_turn_asks_for_no_app() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+        l.stack.cover();
+        l.front = Compositor::Shell;
+        // The handler's turn: the screen is fed, then the deferred close hook runs.
+        note_screen(&mut l, Some(7), true);
+        end_cover(&mut l);
+        let plan = due(&mut l, false);
+        assert!(!plan.iter().any(|r| matches!(r, Request::Activate(_))), "{plan:?}");
+        // The other order is why the hook is deferred: the apps come up first.
+        let mut m = Live::new();
+        take_stream(&mut m, &[(NOTES, false)], Compositor::App(NOTES), false);
+        m.stack.cover();
+        m.front = Compositor::Shell;
+        end_cover(&mut m);
+        assert!(due(&mut m, false).iter().any(|r| matches!(r, Request::Activate(_))));
     }
 }

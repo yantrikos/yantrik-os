@@ -37,9 +37,9 @@ impl Coalesce {
     }
 }
 
-/// Called by the stream thread after it has taken in a `done` or a close: the shell's own account
-/// of the windows has changed, so the dock must be drawn again from it.
-pub fn stream_changed() {
+/// Called after the shell's own account of the windows has changed (the stream thread took in a
+/// `done` or a close, or a screen was shown): the dock must be drawn again from it. Coalesced.
+pub fn changed() {
     if let Some(hook) = HOOK.get() {
         hook();
     }
@@ -170,9 +170,9 @@ mod tests {
         let watch = include_str!("../toplevel_watch.rs");
         let done = &watch[watch.find("handle::Event::Done").unwrap()..];
         let done = &done[..done.find("handle::Event::Closed").unwrap()];
-        assert!(done.contains("dock_live::stream_changed()"), "`done` must refresh the dock after the focus log has moved");
+        assert!(done.contains("dock_live::changed()"), "`done` must refresh the dock after the focus log has moved");
         let closed = &watch[watch.find("handle::Event::Closed").unwrap()..];
-        assert!(closed.contains("dock_live::stream_changed()"), "a close must too");
+        assert!(closed.contains("dock_live::changed()"), "a close must too");
         let bar: String = include_str!("dock_bar.rs").split("#[cfg(test)]").next().unwrap().to_string();
         let describe = &bar[bar.find("pub fn for_describe").unwrap()..];
         assert!(describe.contains("dock_live::refresh(ui, false)"), "describe reads the dock after drawing it again");

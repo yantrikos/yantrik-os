@@ -83,6 +83,9 @@ pub fn install(ui: &App) {
             // The shell's window stack hears a screen put away or shown at once, from here, and
             // not only on the dock's next refresh (#1653).
             crate::wire::open_screens::feed_stack(shown);
+            // And the dock draws its tile for a screen shown for the first time at once, in the
+            // same turn, and does not wait for the next tick or window event (#1653).
+            crate::wire::dock_live::changed();
             SCREENS.with(|s| {
                 for (screen, f) in s.borrow().iter() {
                     if *screen == shown {
@@ -106,6 +109,17 @@ pub fn on_screen(ui: &App, screen: i32, f: impl Fn() + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The handler that feeds the stack a screen also asks the dock to refresh, in the same turn.
+    #[test]
+    fn a_shown_screen_feeds_the_stack_and_asks_the_dock_to_refresh() {
+        let src = include_str!("at_rest.rs");
+        let body = &src[src.find("pub fn install").unwrap()..];
+        let body = &body[..body.find("pub fn on_screen").unwrap()];
+        let fed = body.find("feed_stack(shown)").expect("feeds the stack");
+        let refresh = body.find("dock_live::changed()").expect("asks the dock to refresh");
+        assert!(fed < refresh);
+    }
 
     #[test]
     fn nothing_shown_and_nothing_pending_is_stopped() {

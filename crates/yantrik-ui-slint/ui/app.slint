@@ -549,7 +549,9 @@ export component App inherits Window {
         if (self.app-grid-open) { self.app-grid-opened(); } else { self.shell-overlay-closed(); }
     }
     // The palette closed, whether it was put away or a command ran: the apps that were visible are
-    // visible again (#1653). A command that opens a screen or an app tells the stack as it runs.
+    // visible again (#1653). The shell acts on it one event-loop turn later, so a command that closes
+    // the palette and shows a screen in the same turn has fed the screen to the stack first, and a
+    // command that opens an app tells the stack before that.
     changed command-palette-open => {
         if (!self.command-palette-open) { self.shell-overlay-closed(); }
     }

@@ -39,6 +39,12 @@ fn any_overlay_open(ui: &App) -> bool {
 
 #[cfg(test)]
 mod close_hook_tests {
+    fn src_of_wire() -> String {
+        let src = include_str!("shell_overlays.rs");
+        let at = src.find("let ended = move ||").expect("the close handler");
+        src[at..].chars().take(600).collect()
+    }
+
     /// `any_overlay_open` names every property `mind-panel-covered` names: an overlay added to one
     /// and not the other would let the apps come back over it.
     #[test]
@@ -53,6 +59,8 @@ mod close_hook_tests {
             .filter(|n| n.ends_with("-open"))
             .collect();
         assert!(names.len() >= 11, "read the set: {names:?}");
+        let wire = &src_of_wire();
+        assert!(wire.contains("timer_census::upgrade"), "the close hook runs one turn after the close");
         let src = include_str!("shell_overlays.rs");
         let body = &src[src.find("fn any_overlay_open").unwrap()..];
         let body = &body[..body.find("#[cfg(test)]").unwrap()];
@@ -71,12 +79,15 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     // not while a card waits (`window_stack_live` leaves that to the card).
     {
         let weak = ui.as_weak();
+        // One event-loop turn after the close (as `dock_live` does for the ×): a handler that
+        // closes an overlay and shows a screen in the same turn has fed the screen to the stack by
+        // then, so the apps are not put back over a screen that is about to be shown.
         let ended = move || {
-            if let Some(ui) = weak.upgrade() {
+            let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), |ui| {
                 if !any_overlay_open(&ui) {
                     crate::window_stack_live::cover_ended();
                 }
-            }
+            });
         };
         let again = ended.clone();
         ui.on_shell_overlay_closed(move || ended());

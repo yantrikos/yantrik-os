@@ -587,7 +587,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                 send_rectangles();
                 // Fed once the batch is drained, in `follow`: a burst of `done`s is one reading.
                 watch.stack_due = true;
-                crate::wire::dock_live::stream_changed();
+                crate::wire::dock_live::changed();
             }
             handle::Event::Closed => {
                 watch.windows.retain(|(k, _)| *k != id);
@@ -606,7 +606,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                 // be a shell screen and not the most recently used app window.
                 toplevel.destroy();
                 watch.stack_due = true;
-                crate::wire::dock_live::stream_changed();
+                crate::wire::dock_live::changed();
             }
             _ => {}
         }

@@ -102,6 +102,9 @@ pub fn press(ui: &App, may_restore: impl FnOnce() -> Result<(), String>) -> Resu
         }
         Press::Restore(titles) => {
             may_restore()?;
+            // From the bottom of the stack to the top, so each `present` leaves the one that was in
+            // front in front again, and the order is the order before (#1653).
+            let titles = crate::window_stack_live::bottom_first(titles);
             let restored: Vec<String> = titles.into_iter().filter(|t| crate::windows::present(t)).collect();
             LAST.with(|l| *l.borrow_mut() = None);
             Ok(serde_json::json!({"did": "restore_windows", "restored": restored}))
