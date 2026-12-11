@@ -33,7 +33,7 @@ mod tests_small;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use yantrik_harness::protocol::{Attachment, TurnOptions};
@@ -125,7 +125,29 @@ pub(crate) fn minds_on_gateway() -> Vec<(String, String)> {
     minds_seen().into_iter().filter(|m| m.on_gateway).map(|m| (m.id, m.name)).collect()
 }
 
+/// For the callers that ask in passing (a card, a label, `mind_seen`): a unit's state up to
+/// `UNITS_AT_REST` old, so they never cost a `systemctl show` more often than the design says (#1615).
+/// A press that decides something asks `minds_seen_fresh`.
 fn minds_seen() -> Vec<MindSeen> {
+    minds_seen_within(units_age(false))
+}
+
+/// [`minds_seen`] with the two-second unit state Settings uses, for a press.
+fn minds_seen_fresh() -> Vec<MindSeen> {
+    minds_seen_within(units_age(true))
+}
+
+/// How old a unit's state may be: Settings' two seconds for a press, the rest age otherwise.
+fn units_age(press: bool) -> Duration {
+    if press {
+        crate::harness_catalogue::CACHE
+    } else {
+        UNITS_AT_REST
+    }
+}
+
+/// [`minds_seen`] with unit state up to `units_age` old.
+fn minds_seen_within(units_age: Duration) -> Vec<MindSeen> {
     let home = home();
     let entries = crate::wire::harness::host().map(|h| h.list()).unwrap_or_default();
     let seen = |id: &str, name: &str, attached: bool, active: bool, state: String, builtin: bool| MindSeen {
@@ -140,7 +162,7 @@ fn minds_seen() -> Vec<MindSeen> {
         request_need: crate::harness_request::request_need(id),
     };
     let mut out: Vec<MindSeen> = entries.iter().map(|e| seen(&e.id, &e.name, true, e.active, String::new(), e.builtin)).collect();
-    for row in crate::wire::harness::catalogue_for_describe().as_array().into_iter().flatten() {
+    for row in crate::wire::harness::catalogue_within(units_age).as_array().into_iter().flatten() {
         let id = row["id"].as_str().unwrap_or_default();
         if id.is_empty() || out.iter().any(|m| m.id == id) {
             continue;
@@ -221,15 +243,34 @@ fn add_file(path: &std::path::Path) -> Result<(), String> {
 
 /// The status of the mind answering now.
 fn status_now(minds: &[MindSeen]) -> status::Status {
+    status_now_with(minds, false)
+}
+
+/// [`status_now`] for a press (`on_fix` chooses its action from `fix`): what the mind's config asks
+/// for is read from the file now, not from a kept copy.
+fn status_now_fresh(minds: &[MindSeen]) -> status::Status {
+    status_now_with(minds, true)
+}
+
+fn status_now_with(minds: &[MindSeen], fresh: bool) -> status::Status {
     let Some(mind) = active(minds) else {
         return status::Status { state: "not-set-up", words: "no mind is answering".into(), fix: Fix::None };
     };
-    status_for(mind, crate::gateway::state().err())
+    status_for_with(mind, crate::gateway::state().err(), fresh)
 }
 
 /// The status for `mind`, with the gateway's own listening (`gateway_down`) handed in.
 pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> status::Status {
-    let (answer, refusal) = match mind.on_gateway.then(|| crate::answering::answering(&mind.id)) {
+    status_for_with(mind, gateway_down, false)
+}
+
+/// Which way to read what the mind's config asks for: the kept copy to draw, the file to decide.
+fn answering_of(mind: &str, fresh: bool) -> Result<crate::answering::Answer, yantrik_gateway::Refusal> {
+    if fresh { crate::answering::answering_fresh(mind) } else { crate::answering::answering(mind) }
+}
+
+fn status_for_with(mind: &MindSeen, gateway_down: Option<String>, fresh: bool) -> status::Status {
+    let (answer, refusal) = match mind.on_gateway.then(|| answering_of(&mind.id, fresh)) {
         Some(Ok(a)) => (Some(a), None),
         Some(Err(r)) => (None, Some(r)),
         None => (None, None),
@@ -245,7 +286,7 @@ pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> statu
         on_gateway: mind.on_gateway,
         answer,
         refusal,
-        fallback: fallback_words(mind),
+        fallback: fallback_words_with(mind, fresh),
         last_call: crate::gateway::log().last_for(&mind.id),
         probe: probe::found(&account),
         withdrawn: ai_accounts::shared::refusal_for_id(&account).map(|r| r.code),
@@ -269,10 +310,16 @@ pub(crate) fn status_for(mind: &MindSeen, gateway_down: Option<String>) -> statu
 
 /// The sentence for a pick that has gone, while the default pick answers in its place.
 fn fallback_words(mind: &MindSeen) -> Option<String> {
+    fallback_words_with(mind, false)
+}
+
+fn fallback_words_with(mind: &MindSeen, fresh: bool) -> Option<String> {
     use crate::wire::harness_provider::{starting_model, Start};
     // A pick that has gone is only the story of a mind that asks for `picked`: one whose config
     // names a model is answered by that model, whatever the pick is.
-    let asks_picked = crate::answering::asked_for(&crate::wire::harness_provider::home_dir(), &mind.id) == yantrik_gateway::PICKED;
+    let home = crate::wire::harness_provider::home_dir();
+    let asked = if fresh { crate::answering::asked_for_fresh(&home, &mind.id) } else { crate::answering::asked_for(&home, &mind.id) };
+    let asks_picked = asked == yantrik_gateway::PICKED;
     match (mind.on_gateway && asks_picked).then(|| starting_model(&mind.id)) {
         Some(Ok(Start::Fallback { asked, using })) => Some(crate::answering::gone_words(&mind.name, &asked, Some(&using))),
         Some(Ok(Start::TooSmall { using, why, .. })) => Some(format!("{why} {} is using {} instead.", mind.name, crate::answering::display_model(&using))),
@@ -282,7 +329,8 @@ fn fallback_words(mind: &MindSeen) -> Option<String> {
 
 /// The status for the mind panel's Now line: (state, words).
 pub fn panel_status() -> (String, String) {
-    let s = status_now(&minds_seen());
+    // Called from the panel's worker, a second apart: the shared snapshot, not a pass of its own.
+    let s = status_now(&minds_snapshot(SEEN_AT_REST, true));
     (s.state.to_string(), s.words)
 }
 
@@ -293,10 +341,72 @@ fn files_rows() -> Vec<PickerFile> {
         .collect()
 }
 
-/// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing.
+/// The minds as the last pass of the one gatherer saw them, and when.
+static SEEN: Mutex<Option<(Instant, Vec<MindSeen>)>> = Mutex::new(None);
+static GATHERING: crate::one_pass::OnePass = crate::one_pass::OnePass::new();
+/// What to draw again when a pass finds the minds changed: the window and the bridge `render` takes.
+static REDRAW: Mutex<Option<(slint::Weak<App>, Arc<CompanionBridge>)>> = Mutex::new(None);
+/// A snapshot younger than this is not gathered again for a draw, so a burst of draws is one pass.
+const SEEN_FRESH: Duration = Duration::from_millis(300);
+/// The panel's tick, a second apart, takes a snapshot this old: nothing it shows moves faster.
+pub const SEEN_AT_REST: Duration = Duration::from_secs(5);
+/// How old a unit's state may be in a pass at rest. A unit's state is the one thing the pass reads
+/// with no cheap change check (it is a `systemctl show`), so at rest it is asked this rarely; the
+/// Settings page, which a person is looking at, asks every two seconds.
+const UNITS_AT_REST: Duration = Duration::from_secs(15);
+
+/// The minds, from the one gatherer's last pass, at once and without reading anything: a pass
+/// older than `max_age` is started on a worker (one at a time) and the next caller gets its answer.
+/// `minds_seen` reads the harness manifests, systemd unit state and a marker file per mind, none of
+/// which belongs on the UI thread (#1615), and the panel and the picker share this one pass and
+/// this one snapshot, so the work is done once. With `first_inline` a caller that is itself a
+/// worker takes the very first pass on its own thread, so it never sees an empty list.
+fn minds_snapshot(max_age: Duration, first_inline: bool) -> Vec<MindSeen> {
+    let (age, kept) = {
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.as_ref() {
+            Some((at, minds)) => (Some(at.elapsed()), minds.clone()),
+            None => (None, Vec::new()),
+        }
+    };
+    if age.is_none() && first_inline {
+        let minds = minds_seen_within(UNITS_AT_REST);
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds.clone()));
+        return minds;
+    }
+    // A periodic request: one that arrives while a pass runs does not ask for another.
+    if age.map_or(true, |a| a >= max_age) && GATHERING.claim_quietly() {
+        let before = kept.clone();
+        let spawned = std::thread::Builder::new().name("picker-minds".into()).spawn(move || {
+            // A pass that panics releases the claim, so the next pass still runs.
+            GATHERING.run(|| {
+                let minds = minds_seen_within(UNITS_AT_REST);
+                let changed = minds != before;
+                *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), minds));
+                if changed {
+                    let hook = REDRAW.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if let Some((weak, bridge)) = hook {
+                        let _ = crate::timer_census::upgrade(&weak, concat!(file!(), ":", line!()), move |ui| render(&ui, &bridge));
+                    }
+                }
+            });
+        });
+        if spawned.is_err() {
+            GATHERING.release();
+        }
+    }
+    kept
+}
+
+fn minds_for_render() -> Vec<MindSeen> {
+    minds_snapshot(SEEN_FRESH, false)
+}
+
+/// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing,
+/// and the minds come from a snapshot gathered on a worker ([`minds_for_render`]).
 fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     let g = ui.global::<PickerState>();
-    let minds = minds_seen();
+    let minds = minds_for_render();
     let rows: Vec<PickerMind> = menu::mind_rows(&minds)
         .into_iter()
         .map(|r| PickerMind { id: r.id.into(), name: r.name.into(), words: r.words.into(), selectable: r.selectable, current: r.current })
@@ -311,7 +421,7 @@ fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     g.set_mind_label(mind.name.as_str().into());
     let catalogue = ai_accounts::catalogue();
     let accounts = ai_accounts::accounts();
-    let consent = ai_accounts::consent::load(&ai_accounts::consent::path());
+    let consent = ai_accounts::consent::load_shown(&ai_accounts::consent::path());
     let choice = lock(&CHOICES).of(&mind.id);
     let picked = catalogue.find(&choice.model).filter(|_| mind.on_gateway);
     g.set_model_label(match (mind.on_gateway, picked) {
@@ -491,7 +601,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     g.on_fix(move || {
         let Some(ui) = w.upgrade() else { return };
-        let s = status_now(&minds_seen());
+        let s = status_now_fresh(&minds_seen_fresh());
         match s.fix {
             Fix::SetUp => {
                 let mind = crate::wire::harness::host().map(|h| h.active_id()).unwrap_or_default();
@@ -543,6 +653,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let (w, b) = (ui.as_weak(), bridge.clone());
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         if let Some(ui) = w.upgrade() {
             render(&ui, &b);
         }
@@ -552,12 +663,41 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     ai_accounts::on_change(move || {
         let w = w.clone();
         let b = bridge.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = w.upgrade() {
                 render(&ui, &b);
             }
         });
     });
+    *REDRAW.lock().unwrap_or_else(|e| e.into_inner()) = Some((ui.as_weak(), ctx.bridge.clone()));
     browse(ui, "");
     render(ui, &ctx.bridge);
+}
+
+#[cfg(test)]
+mod at_rest_tests {
+    use super::*;
+
+    /// Unit state at rest is asked for at most once in 15 s (the design's rule, #1615), and a
+    /// passing caller (`minds_seen`) takes that age, not Settings' two seconds.
+    #[test]
+    fn a_passing_caller_takes_the_rest_age_for_units_and_a_press_takes_settings_two_seconds() {
+        assert!(UNITS_AT_REST >= Duration::from_secs(15));
+        assert_eq!(units_age(false), UNITS_AT_REST);
+        assert_eq!(units_age(true), crate::harness_catalogue::CACHE);
+        assert!(units_age(false) > units_age(true));
+    }
+
+    /// What a press does is chosen from the file, what is drawn may be a kept copy (#1615): the
+    /// press path takes the fresh status and the fresh units, and only the draw path takes the kept one.
+    #[test]
+    fn the_fix_press_reads_the_config_fresh_and_the_draw_does_not() {
+        let src = include_str!("mod.rs");
+        let src = src.split("#[cfg(test)]\nmod at_rest_tests").next().unwrap();
+        let press = &src[src.find("g.on_fix(").unwrap()..];
+        let press = &press[..press.find("Fix::SetUp").unwrap()];
+        assert!(press.contains("status_now_fresh(&minds_seen_fresh())"));
+        assert!(!press.contains("status_now(") && !press.contains("minds_seen()"));
+        assert!(src.contains("fn status_now(minds: &[MindSeen]) -> status::Status {\n    status_now_with(minds, false)"));
+    }
 }

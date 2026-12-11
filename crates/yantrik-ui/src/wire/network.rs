@@ -196,7 +196,7 @@ pub fn wire(ui: &App) {
     let weak = ui.as_weak();
     yantrik_os::network::subscribe(move |snapshot| {
         let weak = weak.clone();
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
                 publish(&ui, &snapshot);
             }
@@ -240,7 +240,7 @@ pub(crate) fn start_join(weak: slint::Weak<App>, request: ConnectRequest) -> Res
             // The reason is words for a person and never contains the password.
             Err(why) => tracing::info!(%ssid, %why, "Wi-Fi join did not complete"),
         }
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             let Some(ui) = weak.upgrade() else { return };
             let state = ui.global::<NetworkState>();
             state.set_joining_ssid(SharedString::default());

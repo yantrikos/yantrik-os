@@ -70,6 +70,8 @@ export struct AppAction {
     // What the button says on hover, under the header; on a disabled one, why it is off. It hangs
     // below the bar, so an owner whose next row is opaque raises the header with `z: 1`.
     tooltip: string,
+    // The keys that do the same, said at the end of the row in the overflow menu: "Ctrl+Shift+C".
+    shortcut: string,
 }
 
 // ── The header ──────────────────────────────────────────────────────────────────────────
@@ -552,6 +554,7 @@ export component AppHeader inherits Rectangle {
                                 opacity: a.disabled || a.loading ? 0.4 : 1;
                                 Icon { commands: a.icon; size: 16px; y: (parent.height - self.height) / 2; tint: a.emphasis == 3 ? Theme.color-danger : Theme.text-secondary; }
                                 Text { text: a.label != "" ? a.label : a.id; color: a.emphasis == 3 ? Theme.color-danger : Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                if a.shortcut != "" : Text { text: a.shortcut; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
                                 if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
                             }
                             row-touch := TouchArea {

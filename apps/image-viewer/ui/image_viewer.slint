@@ -151,6 +151,8 @@ export component ImageViewer inherits Rectangle {
     in-out property <float> viewer-slideshow-progress: 0.0;   // 0.0 to 1.0
     callback viewer-slideshow-toggle();
     callback viewer-slideshow-stop();
+    // Back to the library (the wall of every picture).
+    callback viewer-library();
 
     // Crop and batch operations were here: a toolbar button each, a crop overlay reading
     // "scaffold — full crop selection coming soon", and a batch panel whose progress bar counted
@@ -264,6 +266,7 @@ export component ImageViewer inherits Rectangle {
                   disabled: !root.has-picture, tooltip: root.has-picture ? "" : root.no-picture },
                 { id: "info",  icon: Icons.eye,   label: "Info",  active: root.has-picture && root.viewer-info-open,
                   disabled: !root.has-picture, tooltip: root.has-picture ? "" : root.no-picture },
+                { id: "library", icon: Icons.image, label: "Library" },
             ];
             action(id) => {
                 if (id == "slideshow") {
@@ -287,6 +290,8 @@ export component ImageViewer inherits Rectangle {
                 } else if (id == "info") {
                     root.viewer-info-open = !root.viewer-info-open;
                     root.viewer-toggle-info();
+                } else if (id == "library") {
+                    root.viewer-library();
                 }
             }
         }

@@ -1966,6 +1966,105 @@ def shown_url(url):
     return url if url.isascii() and url.isprintable() and not any(c.isspace() for c in url) else json.dumps(url)
 
 
+MAIL_KEYS = ("account", "to", "cc", "bcc", "subject", "body", "in_reply_to")
+
+
+ADDRESS_ATEXT = "!#$%&'*+/=?^_`{|}~-"
+
+
+def has_header_control(value):
+    """A C0 control character but tab, or DEL: never in a value that reaches a header."""
+    return any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in value)
+
+
+def bare_address(address):
+    """`None` for a bare address (`name@domain`, ASCII), else why it is not one. The same rule as
+    `bare_address` in `yantrik-ipc-contracts`, held equal by the shared vectors file: no display
+    name, quoted part, group, comment, domain literal or non-ASCII name."""
+    if not address or len(address) > 254:
+        return "an address is 1 to 254 characters"
+    if not address.isascii():
+        return "an address is plain ASCII: other scripts are refused, not converted"
+    local, at, domain = address.partition("@")
+    if not at or "@" in domain:
+        return "an address has one @: a display name, quoting or group syntax is not an address"
+    atext = lambda c: c.isascii() and (c.isalnum() or c in ADDRESS_ATEXT)
+    if not local or len(local) > 64 or not all(part and all(atext(c) for c in part) for part in local.split(".")):
+        return "the part before @ is plain letters, digits and a few signs only (no name, quotes, spaces or brackets)"
+    labels = domain.split(".")
+    if not domain or len(domain) > 253 or not all(
+            label and len(label) <= 63 and not label.startswith("-") and not label.endswith("-")
+            and all(c.isascii() and (c.isalnum() or c == "-") for c in label) for label in labels):
+        return "the domain is letters, digits and hyphens in dot-separated names"
+    return None
+
+
+def mail_request(given):
+    """The mail an agent asks to send as `shell.send_mail`, checked: `(mail, refusal)`.
+
+    `mail` is the `email.send_asked` request without its approval id. A line break in an address,
+    the subject or the account is refused here and again by the service, never cleaned. `to`, `cc`
+    and `bcc` may be a string or a list.
+    """
+    if isinstance(given, str):
+        try:
+            given = json.loads(given)
+        except ValueError:
+            given = None
+    if not isinstance(given, dict):
+        return None, "send_mail takes account, to, subject and body (and optionally cc, bcc): nothing was sent."
+    mail = {}
+    for key in ("to", "cc", "bcc"):
+        value = given.get(key) or []
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None, "`%s` must be an address or a list of addresses: nothing was sent." % key
+        mail[key] = value
+    for key in ("account", "subject", "body"):
+        value = given.get(key)
+        if not isinstance(value, str) or (key != "body" and not value):
+            return None, "`%s` is needed, as text: nothing was sent." % key
+        mail[key] = value
+    if not mail["to"]:
+        return None, "a mail needs at least one recipient in `to`: nothing was sent."
+    reply = given.get("in_reply_to")
+    if reply is not None:
+        if not isinstance(reply, str):
+            return None, "`in_reply_to` is a Message-ID as text: nothing was sent."
+        mail["in_reply_to"] = reply
+    unknown = sorted(set(given) - set(MAIL_KEYS))
+    if unknown:
+        return None, "send_mail has no field called %s: nothing was sent." % ", ".join("`%s`" % k for k in unknown)
+    for key in ("account", "subject", "in_reply_to"):
+        if has_header_control(str(mail.get(key, ""))):
+            return None, "`%s` has a line break or another control character in it, which a header never has: nothing was sent." % key
+    for key in ("to", "cc", "bcc"):
+        for address in mail[key]:
+            if has_header_control(address):
+                return None, "`%s` has a control character in an address: nothing was sent." % key
+            why = bare_address(address)
+            if why:
+                return None, "`%s` has an entry that is not a bare address (name@domain): %s. Nothing was sent." % (key, why)
+    return mail, None
+
+
+def mail_card(mail):
+    """What the card shows and the grant is bound to for `mail`: the same arguments, character for
+    character, as the contract's `send_mail_card_args` (`yantrik-ipc-contracts`), which the email
+    service spends the grant against. A free-text value is a JSON string inside a string."""
+    def quoted(text):
+        return json.dumps(text, ensure_ascii=False)
+    card = {"account": mail["account"], "to": quoted(", ".join(mail["to"])),
+            "subject": quoted(mail["subject"]), "body": quoted(mail["body"])}
+    for key in ("cc", "bcc"):
+        if mail[key]:
+            card[key] = quoted(", ".join(mail[key]))
+    if mail.get("in_reply_to"):
+        card["in_reply_to"] = quoted(mail["in_reply_to"])
+    return card
+
+
 def address_for_card(args, param=None):
     """For an os_act `go` from a tainted conversation: the call with its address replaced by
     `wire_address`'s form, so that what is asked about, bound and opened are one string.
@@ -3260,6 +3359,8 @@ def run_tool(tool, args, present=None):
     # Set when a command is going to the agent's own terminal: no window is raised for it.
     agent_call = False
 
+    mail_input = None
+    mail = None
     if tool["name"] == "os_act":
         # os_describe lists actions as `act: new_note()`, and a model copying that sends
         # "new_note()". The name is the part before the parenthesis; refusing the call over the
@@ -3280,6 +3381,13 @@ def run_tool(tool, args, present=None):
             present = present or routed_text
         agent_call = agent_call or (str(args.get("app")) in ("shell", "app-shell")
                                     and args.get("action", "").startswith("agent_"))
+        if args["app"] in ("shell", "app-shell") and args["action"] == "send_mail":
+            # A mail is asked about as the card will show it, and sent by the email service, which
+            # spends the grant itself (#1348): the shell's own `send_mail` only refuses.
+            mail, refusal = mail_request(args.get("args"))
+            if refusal is not None:
+                return policy_answer(refusal), False
+            args = dict(args, args=mail_card(mail))
         args, refusal = address_for_card(args)
         if refusal is not None:
             return policy_answer(refusal), False
@@ -3312,7 +3420,14 @@ def run_tool(tool, args, present=None):
         argv = [YOS] + tool["argv"](args)
     except ValueError as e:
         return "refused: %s" % e, True
-    if tool["name"] == "os_act":
+    if tool["name"] == "os_act" and mail is not None:
+        # Hand the mail and the UNSPENT id to the email service through `yos send-mail`. Not
+        # `yos act --grant`: the shell's dispatch would spend the grant and the service could not.
+        # On the child's STDIN, never in its argv or environment: the mail and the id are not for
+        # any other process of the person's to read off a command line.
+        argv = [YOS, "send-mail"]
+        mail_input = json.dumps(dict(mail, approval_id=grant))
+    elif tool["name"] == "os_act":
         # This bridge has already asked, or decided nobody needed asking. `yos act` would
         # otherwise raise a card of its own on a refusal — the same card, but with nobody's name
         # on it and a wait longer than this call's budget — so it is told not to, and the
@@ -3345,7 +3460,8 @@ def run_tool(tool, args, present=None):
         # the client's JSON-RPC stream and nothing else may read from it. The environment is
         # `yos_env`'s: the desktop's session, and the agent token when this bridge has one.
         p = (in_process(argv[1:]) if tool["name"] in IN_PROCESS else None) or run_yos(
-            argv, timeout, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            argv, timeout, capture_output=True, text=True,
+            **({"input": mail_input} if mail_input is not None else {"stdin": subprocess.DEVNULL}))
     except subprocess.TimeoutExpired:
         note = join(note, report_unasked(audit, "timed out"))
         return (prefix(note, "timed out after %ss — the desktop did not answer. It may be busy "

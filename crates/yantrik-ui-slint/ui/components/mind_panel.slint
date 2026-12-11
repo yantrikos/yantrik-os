@@ -49,6 +49,17 @@ export struct MindPanelAgent {
     since: string,     // "2m"
 }
 
+// The same agent as a desk draws it (the Bridge's Minds station): no `since`. Its own list,
+// because `since` is worded in seconds for the first minute, so the list above is a new model
+// every second and anything bound to it is made again every second, drawn or not.
+export struct MindPanelAgentAtWork {
+    id: string,
+    mind: string,
+    title: string,
+    state: string,
+    label: string,
+}
+
 // A recipe in flight, one line.
 export struct MindPanelRecipe {
     id: string,
@@ -98,6 +109,8 @@ export global MindPanelState {
     in-out property <bool> peek: false;
     in-out property <MindPanelNow> now;
     in-out property <[MindPanelAgent]> agents;
+    // Set only when an agent starts, stops or changes state.
+    in property <[MindPanelAgentAtWork]> agents-at-work;
     in-out property <[MindPanelRecipe]> recipes;
     in-out property <[MindPanelAct]> acts;
     // The person pinned it open (true) or folded it to the strip (false), at "desktop" or "elsewhere".
@@ -177,7 +190,8 @@ component MindMark inherits Rectangle {
     }
 }
 
-component StateDot inherits Rectangle {
+// Exported: the Bridge's Minds station draws the same dot (desk_bridge.slint).
+export component StateDot inherits Rectangle {
     in property <string> state;
     width: 7px;
     height: 7px;

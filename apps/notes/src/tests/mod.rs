@@ -29,6 +29,7 @@ mod mind_view;
 mod leaving;
 mod moved;
 mod outside;
+mod page;
 mod parity;
 mod private_mode;
 mod prompts;

@@ -18,7 +18,6 @@ pub enum Pressed {
     Command(Stroke),
     /// Find opens or closes; the window owns whether it is open.
     Find(bool),
-    CopyScreen,
     PasteClipboard,
 }
 
@@ -91,7 +90,7 @@ pub fn shortcut(event: &KeyEvent, window: &Window) -> Option<Pressed> {
             "t" | "\x14" => Pressed::Command(Stroke::Do(Do::New)),
             "w" | "\x17" => Pressed::Command(Stroke::Do(Do::Close)),
             "f" | "\x06" => Pressed::Find(!window.finding),
-            "c" | "\x03" => Pressed::CopyScreen,
+            "c" | "\x03" => Pressed::Command(Stroke::Do(Do::Copy)),
             "v" | "\x16" => Pressed::PasteClipboard,
             // Every pane the same size; in a tab of one pane, as ever, larger text.
             "+" | "=" if window.panes > 1 => Pressed::Command(Stroke::Do(Do::Equalize)),
@@ -298,6 +297,10 @@ mod tests {
         assert_eq!(shortcut(&e, &window()), Some(Pressed::Find(true)));
         let finding = Window { finding: true, ..window() };
         assert_eq!(shortcut(&e, &finding), Some(Pressed::Find(false)));
+        e.text = "c".into();
+        assert_eq!(shortcut(&e, &window()), Some(Pressed::Command(Stroke::Do(Do::Copy))), "copy the selection, else the screen");
+        e.text = "v".into();
+        assert_eq!(shortcut(&e, &window()), Some(Pressed::PasteClipboard));
         e.modifiers.shift = false;
         e.text = Key::PageDown.into();
         assert_eq!(shortcut(&e, &window()), Some(Pressed::Command(Stroke::Do(Do::NextTab))));

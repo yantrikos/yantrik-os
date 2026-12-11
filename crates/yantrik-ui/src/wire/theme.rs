@@ -301,6 +301,7 @@ fn cards() -> Vec<ThemeCardData> {
             id: t.id.clone().into(),
             name: t.name.clone().into(),
             description: t.description.clone().into(),
+            desk: t.desk.clone().into(),
             preview: crate::lock_wallpaper::preview_image(&t.wallpaper).unwrap_or_default(),
             ground: colour(&t.palette.bg_deep),
             surface: colour(&t.palette.bg_surface),

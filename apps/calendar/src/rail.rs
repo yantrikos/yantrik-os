@@ -1,10 +1,6 @@
-//! What the agent rail knows and offers here: the events on the day on screen, the one question
-//! worth asking about a day, and the way back to today.
-//!
-//! Events come off the model the app already renders; nothing is added to fill the column -- a day
-//! with nothing on it and no shell behind it gets an empty rail, and the calendar is wider for it.
-//! A row is not a button: it is an event on the day already on screen, so there is nowhere for a
-//! click to go (`context-opens` stays false on the screen).
+//! What the agent rail offers here: the one question worth asking about a day, and the way back to
+//! today. They are lines under the day's ledger, not a column of their own; the day's events are
+//! the ledger's rows, so the rail lists none (it used to list them a second time).
 
 use yantrik_app::mind::Reach;
 use yantrik_app::rail::{ContextItem, HasRail, Prompt, Proposal, Rail, Source, Suggestion};
@@ -38,17 +34,10 @@ pub fn day_question(m: &Model) -> String {
 }
 
 impl Source for Model {
+    /// None: the day's events are the ledger's rows, and the rail's CONTEXT list drew them a
+    /// second time. The suggestions are what the rail is for here.
     fn context(&self) -> Vec<ContextItem> {
-        self.on_selected_day()
-            .into_iter()
-            .enumerate()
-            .map(|(row, e)| ContextItem {
-                id: format!("event:{row}"),
-                label: e.title.clone(),
-                detail: events::time_text(e),
-                source: "calendar".into(),
-            })
-            .collect()
+        Vec::new()
     }
 
     fn suggestions(&self, reach: Reach) -> Vec<Suggestion> {

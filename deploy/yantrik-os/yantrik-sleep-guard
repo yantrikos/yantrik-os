@@ -48,6 +48,9 @@
 # it is started as that user, never as root. This script is root's, in /usr/lib/yantrik.
 
 set -u
+# A root helper takes its file modes from itself, not from the caller: sudo keeps the stricter of the
+# two umasks, and under 077 the files it writes would be root-only (#1641).
+umask 022
 # Root runs this: nothing from a PATH the unit or a user could have shaped.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH

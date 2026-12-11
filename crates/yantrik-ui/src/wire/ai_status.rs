@@ -379,7 +379,7 @@ pub(crate) fn refresh(ui: &App, store: &ProviderStore) {
             // A shut vault is said, and nothing is asked of the provider.
             Err(why) => Health::Unverified(why.to_use(&target.name)),
         };
-        let _ = slint::invoke_from_event_loop(move || {
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if GENERATION.load(Ordering::SeqCst) != generation {
                 return; // a newer question was asked; its answer is the one to show
             }

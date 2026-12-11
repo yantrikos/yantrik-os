@@ -90,7 +90,7 @@ pub fn present(osd: Osd, may_cover: bool) {
         return;
     }
     let restore = crate::windows::focus_to_restore();
-    let _ = slint::invoke_from_event_loop(move || show_on_ui_thread(osd, restore));
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || show_on_ui_thread(osd, restore));
 }
 
 fn show_on_ui_thread(osd: Osd, restore: Option<String>) {

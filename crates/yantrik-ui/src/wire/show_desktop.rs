@@ -64,6 +64,13 @@ pub fn press(ui: &App, may_restore: impl FnOnce() -> Result<(), String>) -> Resu
     match decide(&open, last.as_ref()) {
         Press::Show(titles) => {
             let (mut minimised, mut refused) = (Vec::new(), Vec::new());
+            // Tell the stack first that these are being put away, so the focus labwc hands to the
+            // shell between two of them is not read as "the front window went: bring the next one
+            // up" (a late activation would un-minimise a window just minimised) (#1653).
+            let by_title: Vec<(String, u64)> =
+                titles.iter().filter_map(|t| crate::window_stack_live::app_id_of_title(t).map(|id| (t.clone(), id))).collect();
+            let ids: Vec<u64> = by_title.iter().map(|(_, id)| *id).collect();
+            crate::window_stack_live::all_put_away(&ids);
             for title in titles {
                 match crate::windows::minimise(&title) {
                     Ok(()) => minimised.push(title),
@@ -73,6 +80,9 @@ pub fn press(ui: &App, may_restore: impl FnOnce() -> Result<(), String>) -> Resu
                     }
                 }
             }
+            // The ones the compositor refused are not put away after all (#1653).
+            let refused_ids: Vec<u64> = refused.iter().filter_map(|t| by_title.iter().find(|(b, _)| b == t).map(|(_, id)| *id)).collect();
+            crate::window_stack_live::not_put_away(&refused_ids);
             ui.set_app_grid_open(false);
             if ui.get_current_screen() != 1 {
                 ui.set_current_screen(1);
@@ -92,6 +102,9 @@ pub fn press(ui: &App, may_restore: impl FnOnce() -> Result<(), String>) -> Resu
         }
         Press::Restore(titles) => {
             may_restore()?;
+            // From the bottom of the stack to the top, so each `present` leaves the one that was in
+            // front in front again, and the order is the order before (#1653).
+            let titles = crate::window_stack_live::bottom_first(titles);
             let restored: Vec<String> = titles.into_iter().filter(|t| crate::windows::present(t)).collect();
             LAST.with(|l| *l.borrow_mut() = None);
             Ok(serde_json::json!({"did": "restore_windows", "restored": restored}))

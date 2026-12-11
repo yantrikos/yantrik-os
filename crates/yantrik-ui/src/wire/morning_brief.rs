@@ -176,6 +176,7 @@ fn wire_brief_card(ui: &App, ctx: &AppContext) {
         let poll_count: Rc<RefCell<u32>> = Rc::new(RefCell::new(0));
 
         poll_timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
+            crate::timer_census::tick(concat!(file!(), ":", line!()));
             *poll_count.borrow_mut() += 1;
 
             // Give up after 30 seconds (150 polls × 200ms)
@@ -218,7 +219,7 @@ fn populate_brief_card(ui_weak: &slint::Weak<App>, snapshot: &MorningBriefSnapsh
         .collect();
 
     let weak = ui_weak.clone();
-    let _ = slint::invoke_from_event_loop(move || {
+    let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_morning_brief_greeting(SharedString::from(&greeting));
             ui.set_morning_brief_sections(ModelRc::new(VecModel::from(sections)));

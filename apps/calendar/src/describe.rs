@@ -95,10 +95,26 @@ pub fn view(m: &Model) -> View {
     // grade and the purpose from. Every event in hand, not just the selected day's, and bounded:
     // only the loaded visible range, never the whole store, and at most `views::NAMING_CAP`
     // entries, oldest dropped (see `views::naming_index`).
-    let naming: serde_json::Map<String, Value> = views::naming_index(&events::event_refs(events))
+    // Cut to the range on screen: the 31-day tail held for "Ahead" must not push the selected
+    // month out of the cap.
+    let (shown_from, shown_to) = m.shown_range();
+    // By overlap, not by start: an event that began the evening before the range still runs into it.
+    let shown: Vec<CalEvent> = views::touching(events, shown_from, shown_to);
+    let naming: serde_json::Map<String, Value> = views::naming_index(&events::event_refs(&shown))
         .into_iter()
         .map(|(id, name)| (id, Value::String(name)))
         .collect();
+
+    // The selected day's free time and overlaps, from the code that draws the ledger. Ids and
+    // times only: what `events_on_selected_day` and `naming` already name, and nothing more.
+    let ledger = m.ledger_of(events, m.machine.clock.now());
+    let free: Vec<Value> = ledger
+        .free
+        .iter()
+        .map(|g| json!({ "from": g.from, "to": g.to, "minutes": g.minutes }))
+        .collect();
+    let overlaps: Vec<Value> =
+        ledger.overlaps.iter().map(|c| json!({ "a": c.a, "b": c.b, "minutes": c.minutes })).collect();
 
     let out = View::new(summary)
         .with("month", month)
@@ -116,6 +132,8 @@ pub fn view(m: &Model) -> View {
         // caring, use `events_between`.
         .with("week_starts_on", m.week_start.as_str())
         .with("events_on_selected_day", Value::Array(on_day))
+        .with("free", Value::Array(free))
+        .with("overlaps", Value::Array(overlaps))
         .with("naming", Value::Object(naming))
         .with("days_with_events", Value::Array(busy))
         .with("events_this_month", events::events_in_month(events, m.year, m.month) as i64)

@@ -124,7 +124,7 @@ pub(crate) fn watch(ui: &App, bridge: Arc<CompanionBridge>, store: Arc<Mutex<Pro
             continue;
         }
         let (weak, store, bridge) = (weak.clone(), store.clone(), bridge.clone());
-        let sent = slint::invoke_from_event_loop(move || {
+        let sent = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
             if let Some(ui) = weak.upgrade() {
                 applied(&ui, &store, &bridge);
             }

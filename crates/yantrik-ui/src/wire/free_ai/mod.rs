@@ -161,7 +161,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     let x = w.clone();
     let redraw: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         let y = x.clone();
-        let _ = slint::invoke_from_event_loop(move || y.render());
+        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || y.render());
     });
     watch_vault(redraw.clone());
     let _ = REDRAW.set(redraw);
@@ -226,7 +226,7 @@ impl Wiring {
                 note_kept(tails, began);
             }
             let y = x.clone();
-            let _ = slint::invoke_from_event_loop(move || y.render());
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || y.render());
         });
     }
 

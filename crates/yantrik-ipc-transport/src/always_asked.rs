@@ -52,6 +52,20 @@ pub const ALWAYS_ASKED: [(&str, &str); 11] = [
     ("shell", "send_mail"),
 ];
 
+/// `(app, action)`: the actions whose grant an agent asked for is spent only by a call that names
+/// that agent (`gate::grant_belongs`): a call that leaves the token out cannot pass as the
+/// companion, which asks for no agent. A LIST and not the rule, for now: the Python surfaces (the
+/// Browser's service, the Blender add-on) spend every grant with no token, because the shell cannot
+/// yet tell a surface it launched from anything else on the socket (#466), so a universal rule
+/// would stop every agent's card-gated act on them. When #466 lands this list goes and the arm is
+/// universal (#1640). Every entry is in [`ALWAYS_ASKED`] (a test keeps it so).
+pub const STRICT_ABOUT_AGENTS: [(&str, &str); 1] = [("shell", "send_mail")];
+
+/// Is this action one whose agent-asked grant a call with no agent cannot spend?
+pub fn strict_about_agents(app: &str, action: &str) -> bool {
+    STRICT_ABOUT_AGENTS.contains(&(app, action))
+}
+
 /// The names the browser surface answers to, as the bridge's `BROWSER_NAMES` and the app's id.
 const BROWSER_APPS: [&str; 3] = ["browser", "chromium", "app-browser"];
 
@@ -81,6 +95,19 @@ mod tests {
 
     /// Full bypass asks nothing (#1353, decision D): the listed actions run there. Every other mode
     /// asks, and a person's Allow runs them anywhere.
+    /// The strict list is a part of what is always asked: an action only an agent's own call may
+    /// spend is one a person must have allowed, in every mode but full bypass.
+    #[test]
+    fn every_strict_action_is_always_asked() {
+        for (app, action) in STRICT_ABOUT_AGENTS {
+            assert!(always_asked(app, action), "{app}.{action} is strict about agents but is not always asked");
+            assert!(strict_about_agents(app, action));
+        }
+        assert!(strict_about_agents("shell", "send_mail"));
+        assert!(!strict_about_agents("browser", "go"), "the Python surfaces spend with no token until #466 (#1640)");
+        assert!(!strict_about_agents("blender", "render"));
+    }
+
     #[test]
     fn the_listed_actions_ask_in_every_mode_but_full_bypass() {
         for (app, action) in ALWAYS_ASKED {

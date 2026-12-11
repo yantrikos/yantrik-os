@@ -20,6 +20,9 @@
 # longer used. The notice names keys, never values. Safe to run again: it rewrites the root files
 # from the shipped copies and carries nothing from the home a second time.
 set -eu
+# A root helper takes its file modes from itself, not from the caller: sudo keeps the stricter of the
+# two umasks, and under 077 the files it writes would be root-only (#1641).
+umask 022
 
 # sha256 of every ~/.bash_profile the three writers (installer.rs, build-debian-iso.sh,
 # yantrik-install.sh) wrote at 6279ba6f. Taken over the exact text each one wrote.

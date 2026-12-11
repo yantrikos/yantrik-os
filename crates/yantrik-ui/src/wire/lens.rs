@@ -131,6 +131,7 @@ fn wire_query(ui: &App, ctx: &AppContext) {
                 let t_poll = memory_timer_poll.clone();
 
                 timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
                     let rx_ref = rx_poll.borrow();
                     if let Some(ref rx) = *rx_ref {
                         if let Ok(hits) = rx.try_recv() {
@@ -342,7 +343,7 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                     Err(e) => tracing::error!(error = %e, "Failed to copy to clipboard"),
                     Ok(()) => {
                         tracing::info!("Calculator result copied to clipboard");
-                        let _ = slint::invoke_from_event_loop(move || {
+                        let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                             if let Some(ui) = ui_weak.upgrade() {
                                 ui.set_lens_open(false);
                             }
