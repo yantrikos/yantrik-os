@@ -87,6 +87,15 @@ impl Streams {
     /// the UI thread woke 4 to 5 times a second in a fresh session and 58 times a second from the
     /// first Lens answer on, with nothing on screen changing (#1615). Dropping a `Timer` inside
     /// its own callback is what the other waits in `wire/` already do.
+    /// A pump's end: mark it finished, say whether nothing else is arriving (the panel's spinner
+    /// stops only then), and let go of every finished pump's timer, this one's included.
+    fn finish(&self, done: &Cell<bool>) -> bool {
+        done.set(true);
+        let idle = self.active() == 0;
+        self.let_go();
+        idle
+    }
+
     fn let_go(&self) {
         // Taken out first and dropped after the borrow ends: a driver's drop must never find the
         // list borrowed.
@@ -377,6 +386,27 @@ fn open_bubbles(ui_weak: &slint::Weak<App>, asked: Option<&str>, speaker: &Speak
 /// A token naming the run a reply was (`mind:main#n`), sent just before `__DONE__`.
 pub const RUN_MARK: &str = "__RUN__:";
 
+/// Take every token that has arrived. `one` takes a token and says whether the answer goes on.
+///
+/// A sender that is gone ends the answer. It will never say `__DONE__`, and `while let Ok(..)`
+/// read "gone" as "nothing yet": the pump then polled every 16 ms for ever, its bubble still
+/// streaming and the panel still thinking (a harness whose channel is dropped mid-answer; the
+/// 180 s ceiling in `wire/notifications.rs` is for the same case).
+fn drain(rx: &crossbeam_channel::Receiver<String>, mut one: impl FnMut(String) -> Took) -> Took {
+    loop {
+        match rx.try_recv() {
+            Ok(token) => {
+                let took = one(token);
+                if took != Took::More {
+                    return took;
+                }
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => return Took::More,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => return Took::Done,
+        }
+    }
+}
+
 /// Poll one answer at 60fps and append it to its own bubble.
 fn pump(
     ui_weak: slint::Weak<App>,
@@ -403,16 +433,11 @@ fn pump(
         let mut took = if reply.borrow().bubble.here() { Took::More } else { Took::Gone };
         if took == Took::More {
             if let Some(rx) = receiver.borrow().as_ref() {
-                while let Ok(token) = rx.try_recv() {
-                    took = match model {
-                        Some(model) => reply.borrow_mut().take(model, token),
-                        None if token == "__DONE__" => Took::Done,
-                        None => Took::More,
-                    };
-                    if took != Took::More {
-                        break;
-                    }
-                }
+                took = drain(rx, |token| match model {
+                    Some(model) => reply.borrow_mut().take(model, token),
+                    None if token == "__DONE__" => Took::Done,
+                    None => Took::More,
+                });
             }
         }
         match took {
@@ -426,17 +451,17 @@ fn pump(
             // listening on would only keep the host from knowing the person left it.
             Took::Gone => drop(receiver.borrow_mut().take()),
         }
-        finished.set(true);
+        // The pump's end. Its timer stops here, not when the next answer begins: this closure is
+        // running out of a timer that is already let go of, and touches only its own locals below.
+        let idle = mine.finish(&finished);
         crate::wire::notifications::note_answer_ended();
         // Still thinking, if something else is. The spinner belongs to the panel, not to one
         // answer, and turning it off here would hide work that is still running.
-        if let Some(ui) = ui.as_ref().filter(|_| mine.active() == 0) {
+        if let Some(ui) = ui.as_ref().filter(|_| idle) {
             ui.set_is_generating(false);
             ui.set_is_thinking(false);
             ui.set_companion_status("idle".into());
         }
-        // The last thing this pump does: its timer stops here, not when the next answer begins.
-        mine.let_go();
     });
     streams.remember(done_flag, timer);
 }
@@ -705,14 +730,67 @@ mod tests {
         assert!(streams.0.borrow().is_empty(), "at rest the shell holds no answer timer at all");
     }
 
-    /// The pump itself lets go on its last tick: the bookkeeping above is only worth something if
-    /// the pump calls it.
+    /// The pump's end, as the pump calls it: with two answers arriving, the first to end stops its
+    /// own timer and nobody else's, and the panel goes on thinking until the last one ends.
     #[test]
-    fn the_pump_lets_go_on_its_last_tick() {
-        let source = include_str!("streaming.rs");
-        let pump = source.split("fn pump(").nth(1).and_then(|rest| rest.split("\n}\n").next()).expect("the pump");
-        let ended = pump.find("finished.set(true);").expect("the pump marks its end");
-        assert!(pump[ended..].contains("mine.let_go();"), "after it has finished, the pump drops its own timer");
+    fn a_pump_that_ends_stops_its_own_timer_and_the_panel_thinks_until_the_last() {
+        struct Driver(Rc<Cell<bool>>);
+        impl Drop for Driver {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        let streams = Streams::new();
+        let (first, second) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (first_dropped, second_dropped) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        streams.keep(first.clone(), Box::new(Driver(first_dropped.clone())));
+        streams.keep(second.clone(), Box::new(Driver(second_dropped.clone())));
+
+        assert!(!first.get(), "not ended until its pump says so");
+        assert!(!streams.finish(&first), "another answer is still arriving: the panel is not idle");
+        assert!(first.get());
+        assert!(first_dropped.get(), "the pump that ended has let go of its own timer");
+        assert!(!second_dropped.get(), "and of nobody else's");
+
+        assert!(streams.finish(&second), "the last answer has ended: now the panel is idle");
+        assert!(second_dropped.get());
+        assert!(streams.0.borrow().is_empty());
+    }
+
+    /// A harness whose channel is dropped mid-answer never says `__DONE__`. That is the end of the
+    /// answer, not "nothing yet": the pump used to poll such a channel every 16 ms for ever.
+    #[test]
+    fn a_sender_that_is_gone_ends_the_answer() {
+        let (tx, rx) = crossbeam_channel::unbounded::<String>();
+        assert!(drain(&rx, |_| Took::More) == Took::More, "nothing has arrived, and the sender is still there");
+
+        tx.send("2 plus 2".into()).unwrap();
+        tx.send(" is 4.".into()).unwrap();
+        let mut heard = String::new();
+        assert!(drain(&rx, |t| { heard.push_str(&t); Took::More }) == Took::More, "words, and more may come");
+        assert_eq!(heard, "2 plus 2 is 4.");
+
+        tx.send(" Really.".into()).unwrap();
+        drop(tx);
+        let took = drain(&rx, |t| { heard.push_str(&t); Took::More });
+        assert_eq!(heard, "2 plus 2 is 4. Really.", "what was sent before the sender went is still drawn");
+        assert!(took == Took::Done, "and then the answer is over");
+    }
+
+    /// `__DONE__` ends the answer where it stands: nothing after it is taken in that tick.
+    #[test]
+    fn the_end_mark_stops_the_drain() {
+        let (tx, rx) = crossbeam_channel::unbounded::<String>();
+        for t in ["a", "__DONE__", "late"] {
+            tx.send(t.into()).unwrap();
+        }
+        let mut seen = Vec::new();
+        let took = drain(&rx, |t| {
+            seen.push(t.clone());
+            if t == "__DONE__" { Took::Done } else { Took::More }
+        });
+        assert!(took == Took::Done);
+        assert_eq!(seen, ["a", "__DONE__"]);
     }
 
     /// The spinner belongs to the panel: it stops when nothing is arriving, not when any one
