@@ -8,6 +8,8 @@
 //       state: "done";                     // as #1550 publishes it: "done" | "sent" | "taken_back"
 //       can-take-back: true;               // the receipt's own `can_take_back`
 //       taken-back-at: "09:24";            // "taken_back" only
+//       can-open: true;                    // the record names something that can be shown: `Open`
+//       open => { ... }
 //       take-back => { ... }
 //   }
 //
@@ -32,7 +34,9 @@ export component YReceiptRow inherits Rectangle {
     in property <string> state: "done";
     in property <bool> can-take-back: true;
     in property <string> taken-back-at: "";
+    in property <bool> can-open: false;
     callback take-back();
+    callback open();
 
     property <bool> back: root.state == "taken_back";
     // What follows the app: the row's state in words, when it has one to say.
@@ -83,6 +87,12 @@ export component YReceiptRow inherits Rectangle {
                 font-size: Theme.fs-caption;
                 overflow: elide;
             }
+        }
+        if root.can-open && !root.back : YButton {
+            label: "Open";
+            size: 0;
+            horizontal-stretch: 0;
+            clicked => { root.open(); }
         }
         if root.state == "done" && root.can-take-back : YButton {
             label: "Take back";

@@ -307,6 +307,26 @@ pub fn fold(row: usize) -> Vec<Entry> {
     })
 }
 
+/// Who ran the turn that the reply at `row` was, and when: what the OS's record is matched against
+/// (`lens_deeds`). The names are the ones a record's maker can carry for this agent: its mind as a
+/// person reads it, its harness, its id, and "the companion" for the built-in one. None when the
+/// Lens did not follow that bubble.
+pub fn window(row: usize) -> Option<yantrik_ui_kit::deeds::Window> {
+    FOLLOWING.with(|following| {
+        let f = following.borrow();
+        let (id, n) = f.tracker.turn().cloned().filter(|_| f.row == Some(row))?;
+        crate::agents::store().read(|s| {
+            let a = s.agent(&id)?;
+            let t = a.turns.iter().find(|t| t.n == n)?;
+            let mut names = vec![a.meta.mind.clone(), id.harness().to_string(), id.to_string()];
+            if id.harness() == "companion" {
+                names.push("the companion".into());
+            }
+            Some(yantrik_ui_kit::deeds::Window { names, started: t.started, ended: t.ended })
+        })
+    })
+}
+
 /// Whether `agent`'s question `request` is drawn in the reply the Lens is following, so the panel
 /// does not pin a second card for it.
 pub fn in_reply(agent: &AgentId, request: &str) -> bool {

@@ -19,6 +19,7 @@ pub mod agents;
 mod lens_card_layout;
 pub mod lens_work;
 pub mod lens_steps;
+pub mod lens_deeds;
 pub mod lens_timeline;
 pub mod lens_stopped;
 pub mod lens_retry;
@@ -172,6 +173,7 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     wifi_reconnect::wire(ui);
     lens::wire(ui, ctx);
     reply_actions::wire(ui);
+    lens_deeds::wire(ui);
     navigate::wire(ui, ctx);
     // The letter on the tile of an app there is no art and no theme icon for (AppTile).
     ui.global::<crate::AppInitial>().on_of(|id| yantrik_ui_kit::app_tile::initial(&id).into());

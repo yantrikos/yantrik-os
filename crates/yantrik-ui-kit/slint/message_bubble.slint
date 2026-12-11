@@ -10,10 +10,24 @@ export struct TableRow {
     cells: [styled-text],
 }
 
+// A "deed" block: one thing the OS's own record says the Mind made in this turn. Never made from
+// the Mind's words (wire/lens_deeds.rs). `id` is the record's id, what Take back and Open are given.
+export struct DeedData {
+    id: string,
+    time: string,
+    sentence: string,
+    app: string,
+    // "done" | "sent" | "taken_back"
+    state: string,
+    can-take-back: bool,
+    can-open: bool,
+    taken-back-at: string,
+}
+
 // A single rendered block in a message (parsed from markdown).
 export struct ContentBlock {
     // "text", "item" (one entry of a list), "heading", "code", "quote", "rule", "table", "tool";
-    // a reply's timeline adds "thinking", "step", "question" and "status".
+    // a reply's timeline adds "thinking", "step", "question" and "status"; the OS's record adds "deed".
     block-type: string,
     // The block as plain text, inline markers stripped.
     text: string,
@@ -31,6 +45,8 @@ export struct ContentBlock {
     // A "tool" block's call — name, arguments, status, output — drawn by ToolCallCard. Empty
     // for every other kind of block.
     call: ToolCallData,
+    // A "deed" block's thing; empty for every other kind of block.
+    deed: DeedData,
 }
 
 export struct MessageData {

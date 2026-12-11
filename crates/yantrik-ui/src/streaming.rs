@@ -193,7 +193,9 @@ impl Reply {
             bubble.content = SharedString::from(self.whole.as_str());
         }
         let blocks = parse_content_blocks(&bubble.content);
-        bubble.blocks = with_timeline(blocks, &crate::wire::lens_stopped::fold(row, &bubble.mind, &bubble.content));
+        let blocks = with_timeline(blocks, &crate::wire::lens_stopped::fold(row, &bubble.mind, &bubble.content));
+        // What the OS's record says this turn made sits between its steps and its words.
+        bubble.blocks = with_deeds(blocks, crate::wire::lens_deeds::for_reply(row));
         model.set_row_data(row, bubble);
     }
 }
@@ -436,6 +438,17 @@ fn with_timeline(blocks: ModelRc<ContentBlock>, entries: &[crate::wire::lens_tim
         return blocks;
     }
     all.extend(blocks.iter().filter(|b| b.block_type != "tool"));
+    ModelRc::new(VecModel::from(all))
+}
+
+/// `deeds` (from the OS's record, never from the words) placed after the timeline's lines and before the words.
+fn with_deeds(blocks: ModelRc<ContentBlock>, deeds: Vec<ContentBlock>) -> ModelRc<ContentBlock> {
+    if deeds.is_empty() {
+        return blocks;
+    }
+    let mut all: Vec<ContentBlock> = blocks.iter().collect();
+    let at = all.iter().position(|b| !crate::wire::lens_timeline::is_timeline(&b.block_type)).unwrap_or(all.len());
+    all.splice(at..at, deeds);
     ModelRc::new(VecModel::from(all))
 }
 
