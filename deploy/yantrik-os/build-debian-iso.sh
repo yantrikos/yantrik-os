@@ -64,6 +64,7 @@ export YANTRIK_VERSION="${YANTRIK_VERSION:-$(git -C "$PROJECT_ROOT" describe --t
 [ -n "$YANTRIK_VERSION" ] || export YANTRIK_VERSION="0.0.0-unknown"
 DEBIAN_SUITE="trixie"
 DEBIAN_MIRROR="http://deb.debian.org/debian"
+DEBIAN_SECURITY_MIRROR="http://deb.debian.org/debian-security"
 ARCH="amd64"
 
 WORK_DIR="/tmp/yantrik-debian-iso"
@@ -190,9 +191,41 @@ sudo cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
 # ═══════════════════════════════════════════════════════════════
 step "[2/10] Installing system packages (all cached for offline)..."
 
-# Full sources.list with contrib + non-free for firmware
-sudo tee "$ROOTFS/etc/apt/sources.list" > /dev/null <<APT
-deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE} main contrib non-free non-free-firmware
+# Sources in the deb822 form Debian 13 uses, with contrib + non-free for firmware, and the
+# security and updates suites (#1681): without them an installed machine never gets a Debian
+# security fix. yantrik-update reconcile adds the same two suites to a machine installed before.
+sudo mkdir -p "$ROOTFS/etc/apt/sources.list.d"
+sudo rm -f "$ROOTFS/etc/apt/sources.list"
+sudo tee "$ROOTFS/etc/apt/sources.list.d/debian.sources" > /dev/null <<APT
+Types: deb
+URIs: ${DEBIAN_MIRROR}
+Suites: ${DEBIAN_SUITE} ${DEBIAN_SUITE}-updates
+Components: main contrib non-free non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: ${DEBIAN_SECURITY_MIRROR}
+Suites: ${DEBIAN_SUITE}-security
+Components: main contrib non-free non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+APT
+
+# Security fixes arrive on their own: unattended-upgrades (in packages.list) limited to the
+# security origin, never rebooting and never removing anything. The reboot a kernel or libc fix
+# needs is told to the person (/var/run/reboot-required; yantrik-update status says it).
+sudo mkdir -p "$ROOTFS/etc/apt/apt.conf.d"
+sudo tee "$ROOTFS/etc/apt/apt.conf.d/20auto-upgrades" > /dev/null <<'APT'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT
+sudo tee "$ROOTFS/etc/apt/apt.conf.d/52yantrik-unattended-upgrades" > /dev/null <<'APT'
+Unattended-Upgrade::Origins-Pattern {
+    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "false";
 APT
 
 # The packages every Yantrik machine has (#854): one list, read here and by yantrik-update. The

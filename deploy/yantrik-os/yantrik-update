@@ -891,6 +891,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     # machine can still be missing — a 520 has every current Yantrik file and no `ip` —
     # so a run that found no new build is exactly the moment to look (#210).
     seal_share || true
+    reconcile_security_sources || true
     reconcile_packages || true
     reconcile_pinned_debs || true
     reconcile_subids || true
@@ -1206,6 +1207,7 @@ EOF
     # This apply refreshes the keys itself, after the new build answered (refresh_session_chrome).
     YANTRIK_PREFIX="$PREFIX" YANTRIK_ALLOW_DOWNGRADE="$allow_downgrade" YANTRIK_APPLY_REFRESHES_KEYS=1 YANTRIK_APPLY_ENDS_SWITCHER=1 "$BIN_DIR/yantrik-update" reconcile || true
   else
+    reconcile_security_sources || true
     reconcile_packages || true
     YANTRIK_ALLOW_DOWNGRADE="$allow_downgrade" reconcile_pinned_debs || true
   fi
@@ -1849,6 +1851,9 @@ cmd_status() {
     printf 'name=%s\n' "$(build_field name)"
     printf 'installed=%s\n' "$(build_field installed)"
     printf 'backups=%s\n' "$(find "$BACKUP_DIR" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+    # Debian's own security fixes (#1681), after the fields above.
+    printf 'security_last_run=%s\nsecurity_pending=%s\nreboot_required=%s\n' \
+      "$(security_last_run)" "$(security_pending)" "$(security_reboot_required)"
     # Added after the fields above, which keep their order: the mind's bridge is current, or the
     # update that installed it is not done, and why.
     if why="$(harness_bridge_verdict)"; then
@@ -1881,6 +1886,10 @@ cmd_status() {
   # bridge= and bridge_reason=.
   say "Bridge"
   info "$(harness_bridge_state)"
+  say "Security updates"
+  info "security updates: last run $(security_last_run), $(security_pending) pending"
+  [ "$(security_reboot_required)" = yes ] && info "a reboot is needed to finish an update (nothing reboots on its own)"
+  return 0
 }
 
 # ── set-channel ─────────────────────────────────────────────────────────────────────────
@@ -2058,6 +2067,111 @@ missing_packages() { # <status-command> <name>...
     [ "$("$status" "$pkg")" = "installed" ] || missing="$missing $pkg"
   done
   printf '%s' "${missing# }"
+}
+
+# ── Debian security updates (#1681) ──
+#
+# An image from before #1681 had one apt line, the release itself: no `-security`, no `-updates`,
+# and nothing to install a fix on its own. `reconcile` puts the two suites in a file of its own,
+# /etc/apt/sources.list.d/yantrik-security.sources, and only the ones no source file on the
+# machine names already. It never edits or removes a line a person wrote, and the file it owns is
+# rewritten only when what it should say changes (nothing on a second run). The apt directory and
+# the release are variables only so the selftest can use scratch ones.
+SECURITY_SOURCES_NAME="yantrik-security.sources"
+security_apt_dir() { apt_setting APT_ETC /etc/apt; }
+security_codename() {
+  local c; c="$(apt_setting CODENAME "")"
+  [ -n "$c" ] || c="$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_CODENAME:-}")"
+  printf '%s' "$c"
+}
+security_is_debian() {
+  [ -n "$(apt_setting CODENAME "")" ] && return 0
+  [ "$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")" = debian ]
+}
+# Is <suite> named by any apt source this machine has, other than the file this updater owns?
+security_suite_present() { # <apt dir> <suite>
+  local d="$1" suite="$2" f
+  for f in "$d/sources.list" "$d"/sources.list.d/*.list "$d"/sources.list.d/*.sources; do
+    [ -f "$f" ] || continue
+    [ "$(basename "$f")" = "$SECURITY_SOURCES_NAME" ] && continue
+    # deb lines name the suite as a word of their own; deb822 files on a `Suites:` line.
+    grep -vE '^[[:space:]]*#' "$f" | grep -E '^[[:space:]]*(deb(-src)?[[:space:]]|Suites:)' \
+      | grep -qE "(^|[[:space:]])${suite}([[:space:]]|$)" && return 0
+  done
+  return 1
+}
+# What yantrik-security.sources should say for this machine: nothing when both suites are there.
+security_sources_body() { # <apt dir> <codename>
+  local d="$1" cn="$2" suites=""
+  security_suite_present "$d" "$cn-updates" || suites="$cn-updates"
+  if ! security_suite_present "$d" "$cn-security"; then
+    printf 'Types: deb\nURIs: http://deb.debian.org/debian-security\nSuites: %s-security\nComponents: main contrib non-free non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' "$cn"
+    [ -z "$suites" ] || printf '\n'
+  fi
+  [ -z "$suites" ] || printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: %s\nComponents: main contrib non-free non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' "$suites"
+}
+security_write() { # <dest> <body file>
+  if [ "$(id -u)" = 0 ] || selftest_standins; then install -m 0644 "$2" "$1"
+  else sudo -n install -m 0644 -o root -g root "$2" "$1" 2>/dev/null; fi
+}
+reconcile_security_sources() {
+  security_is_debian || return 0
+  local d cn; d="$(security_apt_dir)"; cn="$(security_codename)"
+  [ -d "$d" ] && [ -n "$cn" ] || return 0
+  say "Debian security updates"
+  local body dest="$d/sources.list.d/$SECURITY_SOURCES_NAME" tmp
+  body="$(security_sources_body "$d" "$cn")"
+  tmp="$(mktemp)"
+  if [ -z "$body" ]; then
+    # Everything is there. A file of ours that has become redundant would only make apt warn of
+    # a duplicate; it is ours, so it goes.
+    if [ -f "$dest" ]; then
+      if { [ "$(id -u)" = 0 ] || selftest_standins; } && rm -f "$dest" || sudo -n rm -f "$dest" 2>/dev/null; then
+        info "the security suites are in this machine's own sources now; $dest removed"
+      fi
+    else
+      info "$cn-security and $cn-updates are already in this machine's sources"
+    fi
+  else
+    mkdir -p "$d/sources.list.d" 2>/dev/null || true
+    printf '%s\n' "$body" > "$tmp"
+    if cmp -s "$tmp" "$dest" 2>/dev/null; then
+      info "$dest is as it should be"
+    elif security_write "$dest" "$tmp"; then
+      info "added the missing Debian suites in $dest; no line of yours was touched"
+    else
+      warn "could not write $dest (apt needs root here). Finish with: sudo yantrik-update reconcile"
+    fi
+  fi
+  # Unattended upgrades: the security origin alone, no automatic reboot, nothing removed. Ours are
+  # files of their own name; Debian's 20auto-upgrades is only written when there is none.
+  local ac="$d/apt.conf.d"
+  if [ -d "$ac" ]; then
+    printf 'Unattended-Upgrade::Origins-Pattern {\n    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";\n};\nUnattended-Upgrade::Automatic-Reboot "false";\nUnattended-Upgrade::Remove-Unused-Kernel-Packages "false";\nUnattended-Upgrade::Remove-New-Unused-Dependencies "false";\nUnattended-Upgrade::Remove-Unused-Dependencies "false";\n' > "$tmp"
+    cmp -s "$tmp" "$ac/52yantrik-unattended-upgrades" 2>/dev/null || security_write "$ac/52yantrik-unattended-upgrades" "$tmp" || true
+    if [ ! -e "$ac/20auto-upgrades" ]; then
+      printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$tmp"
+      security_write "$ac/20auto-upgrades" "$tmp" || true
+    fi
+  fi
+  rm -f "$tmp"
+}
+
+# When security updates last ran (unattended-upgrades' own stamp), how many are waiting (from what
+# apt already has: a simulation, no network), and whether a reboot is needed. Words for `status`.
+security_last_run() {
+  local f; f="$(apt_setting UU_STAMP /var/lib/apt/periodic/unattended-upgrades-stamp)"
+  if [ -e "$f" ]; then date -d "@$(stat -c %Y "$f")" '+%Y-%m-%d %H:%M'; else printf 'never'; fi
+}
+security_pending() {
+  local sim
+  if selftest_standins && [ -n "${YANTRIK_SECURITY_SIM:-}" ]; then sim="$(cat "$YANTRIK_SECURITY_SIM" 2>/dev/null)"
+  elif command -v apt-get >/dev/null 2>&1; then sim="$(timeout 20 apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null || true)"
+  else printf 'unknown'; return 0; fi
+  printf '%s\n' "$sim" | grep -E '^Inst ' | grep -c -- '-security' || true
+}
+security_reboot_required() {
+  [ -e "$(apt_setting REBOOT_REQUIRED /var/run/reboot-required)" ] && printf yes || printf no
 }
 
 # ── Running apt ──
@@ -4968,6 +5082,7 @@ cmd_reconcile() {
   remove_blanket_sudo
   seal_share
   say "Reconciling the base system against what the image ships"
+  reconcile_security_sources
   reconcile_packages
   reconcile_pinned_debs
   reconcile_subids
@@ -6096,6 +6211,55 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
       fails=$((fails + 1))
     fi
   fi
+
+  # 10b. Debian security updates (#1681): the sources the image build writes, and reconcile
+  #      adding the missing suites to a machine without them.
+  local sb="$root/security" bd; bd="$(dirname "$SELF_PATH")/build-debian-iso.sh"
+  if [ -f "$bd" ]; then
+    local DEBIAN_SUITE DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR built
+    eval "$(grep -E '^DEBIAN_(SUITE|MIRROR|SECURITY_MIRROR)=' "$bd")"
+    built="$(sed -n '/debian\.sources" > \/dev\/null <<APT$/,/^APT$/p' "$bd" | sed '1d;$d')"
+    built="$(eval "cat <<APT
+$built
+APT")"
+    t "the image's sources name trixie" "Suites: trixie trixie-updates" "$built"
+    t "and trixie-security from the security mirror" "URIs: http://deb.debian.org/debian-security" "$built"
+    t "which carries trixie-security" "Suites: trixie-security" "$built"
+    t "with firmware components" "non-free-firmware" "$built"
+    is "the image keeps no one-line sources.list" "" "$(grep -E 'tee "\$ROOTFS/etc/apt/sources\.list"' "$bd" || true)"
+    t "the image limits unattended upgrades to the security origin" 'codename=${distro_codename}-security' "$(grep -F 'distro_codename' "$bd")"
+    t "and never reboots by itself" 'Automatic-Reboot "false"' "$(grep -F 'Automatic-Reboot' "$bd")"
+  fi
+  if [ -n "${pkgs:-}" ]; then
+    t "unattended-upgrades is in the package list" "unattended-upgrades" "$(printf '%s\n' "${shipped[@]}" | grep -x unattended-upgrades)"
+  fi
+  mkdir -p "$sb/apt/sources.list.d" "$sb/apt/apt.conf.d"
+  printf '# mine\ndeb http://mirror.example.invalid/debian trixie main\n' > "$sb/apt/sources.list"
+  printf 'deb http://ppa.example.invalid/x stable main\n' > "$sb/apt/sources.list.d/mine.list"
+  local before; before="$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list")"
+  local sec_env=(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb/apt" YANTRIK_CODENAME=trixie "YANTRIK_PREFIX=$sb/prefix")
+  "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  out="$(cat "$sb/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
+  t "reconcile adds trixie-security to a machine that lacks it" "Suites: trixie-security" "$out"
+  t "and trixie-updates" "Suites: trixie-updates" "$out"
+  is "it leaves a person's own lines alone" "$before" "$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list")"
+  local sum1; sum1="$(find "$sb/apt" -type f -exec sha256sum {} + | sort)"
+  "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  is "a second run changes nothing" "$sum1" "$(find "$sb/apt" -type f -exec sha256sum {} + | sort)"
+  t "unattended-upgrades is held to the security origin" 'codename=${distro_codename}-security' "$(cat "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades")"
+  t "and never reboots" 'Automatic-Reboot "false"' "$(cat "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades")"
+  # A person who already has the security suite (in their own file) gets nothing added.
+  local sb2="$root/security2"; mkdir -p "$sb2/apt/sources.list.d"
+  printf 'deb http://deb.debian.org/debian-security trixie-security main\ndeb http://deb.debian.org/debian trixie-updates main\n' > "$sb2/apt/sources.list"
+  env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb2/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security >/dev/null 2>&1
+  is "a machine that has both suites gets no file" "none" "$(ls "$sb2/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
+  # status: pending and last run, from stand-ins.
+  printf 'Inst libc6 [1] (2 Debian-Security:13/stable-security [amd64])\nInst foo [1] (2 Debian:13/stable [amd64])\nInst openssl [1] (2 Debian-Security:13/trixie-security [amd64])\n' > "$sb/sim"
+  : > "$sb/stamp"; : > "$sb/reboot"
+  out="$(env YANTRIK_SELFTEST=1 YANTRIK_PREFIX="$sb/prefix" "YANTRIK_SECURITY_SIM=$sb/sim" "YANTRIK_UU_STAMP=$sb/stamp" "YANTRIK_REBOOT_REQUIRED=$sb/reboot" "$0" status --porcelain)"
+  t "status counts the pending security updates" "security_pending=2" "$out"
+  t "says when they last ran" "security_last_run=20" "$out"
+  t "and says a reboot is needed" "reboot_required=yes" "$out"
 
   # N. install-mind: a bundle is checked whole before anything moves, and a Mind that does not
   #    attach is taken back out. Bundles built here, in the package.sh layout. Never as root: its
@@ -7828,6 +7992,7 @@ case "$CMD" in
   migrate-harnesses) type cmd_migrate_harnesses >/dev/null 2>&1 || fail "this updater has no harness-isolation.sh beside it"; cmd_migrate_harnesses "$@" ;;
   migrate-ownership) cmd_migrate_ownership ;;
   selftest) cmd_selftest ;;
+  reconcile-security) selftest_standins && reconcile_security_sources || fail "reconcile-security is a selftest hook" ;;
   # Printed from a function rather than `sed -n '20,30p' "$0"`, which quietly printed whatever
   # happened to be on those lines after anyone edited the header.
   -h|--help|help) usage ;;
