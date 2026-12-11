@@ -41,7 +41,8 @@ pub fn actions(surface: ControlSurface) -> ControlSurface {
             .arg(Param::text("cc").describe("Copied recipients, in full").optional())
             .arg(Param::text("bcc").describe("Blind-copied recipients, in full").optional())
             .arg(Param::text("subject").describe("The whole subject, quoted").optional())
-            .arg(Param::text("body").describe("The whole body, quoted").optional()),
+            .arg(Param::text("body").describe("The whole body, quoted").optional())
+            .arg(Param::text("in_reply_to").describe("The Message-ID of the mail this answers, quoted: the thread it is filed into").optional()),
         |_| {
             Err("send_mail is a question and not a way to send: the mind asks it, waits for the person's \
                  Allow, and sends the mail itself. Nothing was sent."

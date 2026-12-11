@@ -27,7 +27,9 @@ mod command;
 mod describe;
 mod intents;
 mod mind_view;
+mod kept;
 mod model;
+mod names;
 mod note;
 mod notice;
 mod pane;
@@ -74,7 +76,7 @@ impl App for Notes {
     type Ui = NotesApp;
     type Model = Model;
     type Command = Command;
-    type Settings = ();
+    type Settings = kept::Kept;
     const ID: &'static str = "notes";
 
     /// The model, once this copy holds the library (`claim`). A copy that does not is the second
@@ -83,7 +85,7 @@ impl App for Notes {
     ///
     /// A library a newer Notes wrote is refused first, before the claim makes its lock: nothing
     /// in that vault is touched by a build that does not know its format.
-    fn model(boot: &Boot) -> Result<Model, Startup> {
+    fn model(boot: &Boot<kept::Kept>) -> Result<Model, Startup> {
         let vault = store::Vault::real(vault_dir(&boot.paths));
         if let Format::Newer(found) = vault.format() {
             return Err(Startup::new(store::version::newer_at_start(found)));
@@ -103,6 +105,7 @@ impl App for Notes {
         let recovery = recovery::Recovery::read(&boot.drafts, vault.dir(), boot.paths.state_dir());
         let mut m = Model::new(vault, claim, recovery);
         m.for_mind = boot.for_mind;
+        m.kept = boot.settings.clone();
         Ok(m)
     }
 
@@ -139,7 +142,7 @@ impl App for Notes {
         intents::table(table);
     }
 
-    fn event(event: Event<()>, _: &Model) -> Option<Command> {
+    fn event(event: Event<kept::Kept>, _: &Model) -> Option<Command> {
         match event {
             Event::CloseRequested(window) => Some(Command::CloseRequested(window)),
             Event::Activated(window) => Some(Command::From { window, command: Box::new(Command::Activated) }),

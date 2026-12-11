@@ -232,11 +232,21 @@ pub fn refused(m: &mut Model, fx: &mut Effects<Notes>, command: &Command) -> boo
     let changes = match command {
         Command::Edit(_) | Command::Metadata { .. } => true,
         Command::Window(action) => {
-            matches!(action, WindowAction::Pin | WindowAction::Undo | WindowAction::Redo | WindowAction::Save)
+            matches!(
+                action,
+                WindowAction::Pin | WindowAction::Undo | WindowAction::Redo | WindowAction::Save | WindowAction::Tick(_)
+            )
         }
         Command::Surface(act) => matches!(
             act,
-            Act::SetTitle(_) | Act::Append(_) | Act::SetContent(_) | Act::Notebook(_) | Act::Tags(_) | Act::Undo | Act::Redo
+            Act::SetTitle(_)
+                | Act::Append(_)
+                | Act::SetContent(_)
+                | Act::Tick { .. }
+                | Act::Notebook(_)
+                | Act::Tags(_)
+                | Act::Undo
+                | Act::Redo
         ),
         _ => false,
     };

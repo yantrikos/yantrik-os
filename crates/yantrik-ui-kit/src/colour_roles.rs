@@ -745,7 +745,7 @@ fn the_approval_card_has_its_own_ground() {
 fn a_days_events_are_not_told_by_colour_alone() {
     let grid = read(&format!("{UI}components/month_grid.slint"));
     let dots = &grid[grid
-        .find("if cell-day.has-events : HorizontalLayout {")
+        .find("if cell-day.has-events && (root.compact || cell-day.lines.length == 0) : HorizontalLayout {")
         .expect("the dots")..];
     for hue in ["Theme.amber", "Theme.color-purple"] {
         assert!(!dots.contains(hue), "a dot is {hue}");

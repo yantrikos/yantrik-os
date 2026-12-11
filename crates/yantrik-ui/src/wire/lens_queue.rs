@@ -307,6 +307,24 @@ pub fn hold(ui: &App, text: &str, composer: &Composer) {
     });
     ui.set_lens_chat_mode(true);
     publish(ui, replaced);
+    if let Some(t) = TICKER.with(|t| t.borrow().clone()) {
+        t.wake();
+    }
+}
+
+thread_local! {
+    /// The check that sends a held message once its mind has finished: runs only while one is held (#1615).
+    static TICKER: RefCell<Option<crate::at_rest::Ticker>> = const { RefCell::new(None) };
+}
+
+/// Keep the ticker `hold` wakes.
+pub fn set_ticker(t: crate::at_rest::Ticker) {
+    TICKER.with(|c| *c.borrow_mut() = Some(t));
+}
+
+/// Whether a message is held, waiting for its mind to finish.
+pub fn pending() -> bool {
+    QUEUE.with(|q| q.borrow().held().is_some())
 }
 
 /// The × on the queued bubble: it is taken back and never sent.
@@ -515,5 +533,16 @@ mod tests {
         let arm = arm.lines().next().unwrap();
         assert!(arm.contains("lens_stop::press("), "{arm}");
         assert!(!arm.contains("dispatch(") && !arm.contains("hold(") && !arm.contains("send"), "{arm}");
+    }
+}
+
+#[cfg(test)]
+mod at_rest_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_held_means_nothing_to_check() {
+        assert!(!pending());
+        assert!(!crate::at_rest::needed(false, pending()));
     }
 }

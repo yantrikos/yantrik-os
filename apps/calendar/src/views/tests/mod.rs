@@ -6,6 +6,8 @@ use chrono::NaiveDate;
 use super::SourceEvent;
 
 mod grid;
+mod lanes;
+mod ledger;
 mod naming;
 mod times;
 
@@ -22,7 +24,6 @@ pub(super) fn event(title: &str, start: &str, end: &str) -> SourceEvent {
         start: start.into(),
         end: end.into(),
         is_all_day: false,
-        color_index: 0,
     }
 }
 
@@ -33,6 +34,5 @@ pub(super) fn all_day(title: &str, day: &str) -> SourceEvent {
         start: format!("{day}T00:00:00"),
         end: format!("{day}T23:59:59"),
         is_all_day: true,
-        color_index: 0,
     }
 }

@@ -55,7 +55,8 @@ pub(crate) fn classify(destination: &str) -> Model {
 
 /// The model answering the person's turns now.
 pub(crate) fn model_live() -> Model {
-    let rows = crate::wire::runs_on_card::current();
+    // A decision (does the window's text go online without asking?): every file read now.
+    let rows = crate::wire::runs_on_card::current_fresh();
     match rows.iter().find(|r| r.answering) {
         Some(row) if row.stays_here() => Model::Local,
         Some(row) => classify(&row.destination()),

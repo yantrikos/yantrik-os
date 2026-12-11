@@ -142,6 +142,9 @@ const HANDLED_IN_THE_WINDOW: &[(&str, &str)] = &[
     ("ui/terminal_workbench.slint", "ctrl+shift+t"),
     ("ui/terminal_workbench.slint", "ctrl+shift+d"),
     ("ui/terminal_workbench.slint", "ctrl+shift+f"),
+    // Copy and paste, shown beside the menu rows and read by the terminal widget (#1652).
+    ("ui/terminal_workbench.slint", "ctrl+shift+c"),
+    ("ui/terminal_workbench.slint", "ctrl+shift+v"),
     // Cancels a recording while the voice overlay has the keyboard.
     ("ui/voice_overlay.slint", "ctrl+space"),
     // ySheets' file and history keys, read by the formula bar's capture-key-pressed: the

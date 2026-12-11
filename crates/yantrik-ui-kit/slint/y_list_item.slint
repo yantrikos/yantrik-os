@@ -5,7 +5,7 @@
 // glyph is a stroke icon (`icon-path`) in a rounded square;
 // `icon-char` remains as a fallback for rows that genuinely are initials (a person, a drive
 // letter), which is the one case where a character is the right icon.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon } from "icon.slint";
 import { Reveal } from "reveal.slint";
 
@@ -43,16 +43,18 @@ export component YListItem inherits Rectangle {
     opacity: (root.disabled ? 0.5 : 1.0) * ((Reveal.by-row && Reveal.on && !root.inked) ? Reveal.rest : 1.0);
     clip: true;
 
-    animate background { duration: Theme.dur-fast; }
+    animate background { duration: Motion.press; }
 
     // Selection bar
     Rectangle {
         x: 0;
         width: 2px;
-        height: parent.height - 12px;
-        y: 6px;
+        // Grows from its centre in `pop` (#1618).
+        height: root.selected ? parent.height - 12px : 0px;
+        y: (parent.height - self.height) / 2;
         border-radius: 1px;
-        background: root.selected ? Theme.focus-ring : transparent;
+        background: Theme.focus-ring;
+        animate height { duration: Motion.pop; easing: Motion.arrive; }
     }
 
     ta := TouchArea {

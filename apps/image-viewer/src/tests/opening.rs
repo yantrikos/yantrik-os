@@ -15,7 +15,7 @@ use crate::{Command, NO_PICTURE};
 fn nothing_open_is_said_as_it_always_was_and_the_view_controls_refuse() {
     let (app, _) = start();
     let d = app.describe();
-    assert_eq!(d["summary"], json!("Images — nothing open"));
+    assert_eq!(d["summary"], json!("Photos — nothing open"));
     let s = &d["state"];
     assert_eq!(s["file"], json!(""));
     assert_eq!(s["path"], json!(null));
@@ -66,7 +66,7 @@ fn open_shows_the_picture_and_the_folder_it_is_in_once_it_has_loaded() {
     assert_eq!(pending.settle().unwrap(), json!({ "showing": "b.png", "of": 3 }));
 
     let d = app.describe();
-    assert_eq!(d["summary"], json!("Images — b.png, 2 of 3"));
+    assert_eq!(d["summary"], json!("Photos — b.png, 2 of 3"));
     let s = &d["state"];
     assert_eq!(s["file"], json!("b.png"));
     assert_eq!(s["path"], json!(folder.text("b.png")));
@@ -136,7 +136,7 @@ fn next_and_previous_step_through_the_folder_wrapping_at_its_ends() {
         app.run_jobs();
         p.settle().unwrap();
     }
-    assert_eq!(app.describe()["summary"], json!("Images — notes.png, 3 of 3"), "wrapped from the first to the last");
+    assert_eq!(app.describe()["summary"], json!("Photos — notes.png, 3 of 3"), "wrapped from the first to the last");
 
     // The window's own arrows are the same commands.
     app.ui(|ui| ui.invoke_nav_next());
@@ -187,7 +187,7 @@ fn the_first_launch_opens_its_file_and_a_second_launch_opens_in_the_same_window(
     let folder = Folder::new("launch");
     let (app, _) = start_with(Default::default(), vec![folder.path("b.png").into()]);
     app.run_jobs();
-    assert_eq!(app.describe()["summary"], json!("Images — b.png, 2 of 3"));
+    assert_eq!(app.describe()["summary"], json!("Photos — b.png, 2 of 3"));
     assert_eq!(app.model(|m| m.raises), 0, "a window just made is not raised again");
 
     // A second launch hands its file over; a retry of the same hand-over opens nothing twice.
@@ -226,7 +226,7 @@ fn a_decoder_that_panics_and_a_shutdown_mid_load_are_each_held() {
     app.run_jobs();
     let e = pending.settle().unwrap_err();
     assert!(e.contains("the work failed"), "{e}");
-    assert_eq!(app.describe()["summary"], json!("Images — nothing open"));
+    assert_eq!(app.describe()["summary"], json!("Photos — nothing open"));
     // A step onto it: named on screen as a file that cannot be shown, and the app keeps going.
     // (The folder: a.png, b.png, decoder-panics.png, notes.png.)
     open(&app, &folder.path("notes.png")).unwrap();

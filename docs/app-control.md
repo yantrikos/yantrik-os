@@ -475,7 +475,7 @@ content, and a content action a paired action takes back stays `standard` (`add_
 | download-manager | `add`, `cancel` | sensitive | `add` fetches a URL the caller chose and writes the result as the person, and an agent saves only where it may write a file at all; `cancel` ends a transfer in flight and deletes the partial file |
 | email | `open_message`, `select_folder`, `search`, `mark_read`, `flag`, `compose` | standard | reads and a draft; `send` is deliberately not published — mail that has gone cannot be taken back |
 | email | `begin_google_sign_in` | sensitive | puts a full-access consent screen in front of the person, unasked |
-| image-viewer | `open`, `show`, `next`, `previous`, `rotate`, `flip`, `fit`, `toggle_info` | standard | showing pictures; `rotate` and `flip` turn and mirror what is on screen (the toolbar's own path), the file is unchanged and the next picture is shown as stored; `fit` is the fit button, back to the whole picture from a zoom |
+| image-viewer | `open`, `show`, `next`, `previous`, `rotate`, `flip`, `fit`, `toggle_info`, `library`, `search`, `select` | standard | Photos. `library` shows the wall of all pictures, `search` asks it (a name, a folder, a day) and `select` chooses one; a mind is told only of pictures it may already read, and one refusal covers "not there" and "not shown". Showing pictures: `rotate` and `flip` turn and mirror what is on screen (the toolbar's own path), the file is unchanged and the next picture is shown as stored; `fit` is the fit button, back to the whole picture from a zoom |
 | music | `play`, `pause`, `next`, `previous`, `seek`, `set_volume`, `play_file`, `rescan` | standard | playback through mpv, answered with mpv's own report once it has done it; `play_file` takes an agent's path only in the person's home outside its protected places, and an agent is told no path it could not read |
 | network | `refresh`, `wifi_scan` | standard | reads that trigger a radio scan |
 | network | `wifi_connect`, `wifi_forget` | sensitive | changes what the machine joins; forgetting deletes a stored credential |
@@ -635,6 +635,7 @@ calls `a11y.act`.
 | email | `email.oauth_begin` | change | `begin_google_sign_in` (app) — sensitive | starts the OAuth dance: a browser opens on a full-access consent screen |
 | email | `email.oauth_cancel` | change | none | abandons a sign-in in flight |
 | email | `email.send_message` | change | none | **sends mail.** The app publishes `compose` and deliberately never `send` — mail that has gone cannot be taken back — but the method sends |
+| email | `email.send_asked` | change | `send_mail` (shell) — sensitive, asked in every mode but full bypass | **sends mail an agent asked about.** The caller hands over the id of the card's Allow; the service spends it itself, bound to the exact mail (account, to, cc, bcc, subject, body), and delivers only if the shell accepts. No peer rule: the grant is the gate (#1348) |
 | email | `email.mark_read` | change | `mark_read` (app) — standard | sets the read flag on the server |
 | email | `email.mark_starred` | change | `flag` (app) — standard | sets the star |
 | email | `email.move_message` | change | none | moves a message between folders on the server |
@@ -792,7 +793,7 @@ publishes right now is `yos describe <name>`; whether it keeps the protocol, `yo
 | `download-manager` | `app-download-manager.sock` | `downloads` | fetch a URL to a file, with progress |
 | `editor` | `app-editor.sock` | `text-editor` | write a new text or code file (new with its text, then save_as a path), or open and edit one by path |
 | `email` | `app-email.sock` | — | read and send mail |
-| `image-viewer` | `app-image-viewer.sock` | `images`, `image` | view pictures |
+| `image-viewer` | `app-image-viewer.sock` | `images`, `image`, `photos` | your pictures: find one by its name, folder or day, and view it |
 | `music` | `app-music.sock` | `music-player` | play the music in your library folders, or one sound file, through mpv |
 | `network` | `app-network.sock` | `network-manager` | this machine's connections, Wi-Fi and firewall state |
 | `notes` | `app-notes.sock` | — | quick markdown notes kept in the notes library, not files you name |

@@ -39,7 +39,7 @@ fn every_callback_the_window_declares_is_wired() {
         .filter_map(|l| l.trim().strip_prefix("callback "))
         .map(|rest| rest.split(|c: char| c == ' ' || c == '(' || c == ';').next().unwrap_or_default())
         .collect();
-    assert_eq!(declared.len(), 13, "read {declared:?} from ui/app.slint");
+    assert_eq!(declared.len(), 14, "read {declared:?} from ui/app.slint");
     for name in declared {
         let wired = format!("on_{}(", name.replace('-', "_"));
         assert!(VIEW.contains(&wired), "`{name}` is declared and never wired ({wired})");

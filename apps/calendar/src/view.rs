@@ -1,7 +1,7 @@
 //! The window: its callbacks bound to commands, and the model drawn for the parts that changed.
 //! The only code that touches Slint.
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model as _, ModelRc, SharedString, VecModel};
 use yantrik_app::app::Changed;
 use yantrik_app::cx::Cx;
 use yantrik_app::rail::{self, Proposal, RailView as _};
@@ -10,21 +10,7 @@ use crate::command::Command;
 use crate::events::{self, CalEvent};
 use crate::model::*;
 use crate::views::{self, WeekStart};
-use crate::{AgentProposal, Calendar, CalendarApp, CalendarDay, CalendarEvent, CalendarTimeEvent};
-
-/// The colours an event is drawn in, by its position in what the store returned.
-const PALETTE: [(u8, u8, u8); 5] = [
-    (0x4E, 0x79, 0xA7),
-    (0xF2, 0x8E, 0x2C),
-    (0xE1, 0x57, 0x59),
-    (0x76, 0xB7, 0xB2),
-    (0x59, 0xA1, 0x4F),
-];
-
-fn palette(index: usize) -> slint::Color {
-    let (r, g, b) = PALETTE[index % PALETTE.len()];
-    slint::Color::from_rgb_u8(r, g, b)
-}
+use crate::{AgentProposal, Calendar, CalendarApp, CalendarDay, CalendarDayLine, CalendarTimeEvent, DayAhead, DayRow};
 
 pub fn wire(cx: &Cx<Calendar>) {
     let ui = cx.ui();
@@ -52,11 +38,8 @@ pub fn wire(cx: &Cx<Calendar>) {
     ui.on_delete_event(cx.cmd1(Command::DeleteRow));
     ui.on_dismiss_notice(cx.cmd(|| Command::DismissNotice));
     ui.on_open_notice_event(cx.cmd(|| Command::OpenNoticeEvent));
-    ui.on_ai_explain_pressed(cx.cmd(|| Command::Explain));
-    ui.on_ai_dismiss(cx.cmd(|| Command::DismissAi));
     drop(ui);
-    // The rail's suggestions and the card's buttons. No `agent-context-activated` handler: a row in
-    // the rail is an event on the day already on screen, so there is nowhere for a click to go.
+    // The rail's suggestions and the card's buttons.
     rail::wire(cx);
     // `describe` hands a read it had to make back through this (`follow.rs`).
     cx.run(Command::Attach(Inbox(cx.post())));
@@ -73,6 +56,10 @@ pub fn render(ui: &CalendarApp, m: &Model, changed: &Changed) {
         calendar(ui, m);
     }
     if changed.has(PART_CALENDAR) || changed.has(PART_CLOCK) {
+        // The ledger and the hour the grids open on follow the minute: "now" is a row in one and
+        // the earliest thing in the other. One timer drives them, the one the clock already has.
+        day_column(ui, m);
+        ui.set_open_hour(m.open_hour);
         ui.set_current_hour(chrono::Timelike::hour(&m.now) as i32);
         ui.set_current_minute(chrono::Timelike::minute(&m.now) as i32);
         // The offset is all `chrono::Local` carries -- there is no zone database in this
@@ -93,7 +80,6 @@ pub fn render(ui: &CalendarApp, m: &Model, changed: &Changed) {
         ui.set_event_notes(m.form.notes.as_str().into());
     }
     if changed.has(PART_AI) || changed.has(rail::PART) {
-        ui.set_ai_is_working(m.ai.working);
         ui.render_rail(&m.rail);
         // The header's own card, when the rail could not ask and has none of its own up.
         if m.rail.proposal().is_none() {
@@ -115,7 +101,6 @@ fn calendar(ui: &CalendarApp, m: &Model) {
     ui.set_week_starts_monday(m.week_start == WeekStart::Monday);
     ui.set_selected_day(m.selected_day);
     ui.set_view_mode(m.view.index());
-    ui.set_events_today(rows(agenda(&m.events, m.year, m.month, m.selected_day)));
 
     // The same events, placed on the hour grids. `views` decides where each one goes; this side
     // only turns the answer into Slint rows.
@@ -124,6 +109,10 @@ fn calendar(ui: &CalendarApp, m: &Model) {
     let week = views::week_view(&source, selected, m.week_start);
     let labels: Vec<SharedString> = week.labels.iter().map(|l| SharedString::from(l.as_str())).collect();
     ui.set_week_day_labels(rows(labels));
+    // "Now" belongs to today: the week grid draws it in today's column, the day grid on today.
+    let today = m.today.date();
+    ui.set_week_today_column(views::today_column(week.start, today));
+    ui.set_day_is_today(selected == today);
     ui.set_week_events(rows(time_events(&week.events)));
     let day = views::day_view(&source, selected);
     ui.set_day_events(rows(time_events(&day.events)));
@@ -134,7 +123,7 @@ fn rows<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(rows))
 }
 
-/// The month grid's cells, as the screen draws them.
+/// The month grid's cells, as the screen draws them: the day's events by name in a roomy cell.
 pub fn month_grid(
     year: i32,
     month: u32,
@@ -144,38 +133,82 @@ pub fn month_grid(
 ) -> Vec<CalendarDay> {
     events::month_cells(year, month, events, today_day, week_start)
         .into_iter()
-        .map(|c| CalendarDay {
-            day_number: c.day as i32,
-            is_today: c.is_today,
-            is_selected: false,
-            is_current_month: c.is_current_month,
-            has_events: c.event_count > 0,
-            event_count: c.event_count,
+        .map(|c| {
+            // A day spilling in from a neighbouring month is not read: its count is not either.
+            let on = c.is_current_month.then(|| chrono::NaiveDate::from_ymd_opt(year, month, c.day)).flatten();
+            let lines = on.map(|d| views::month_lines(events, d)).unwrap_or_default();
+            CalendarDay {
+                day_number: c.day as i32,
+                is_today: c.is_today,
+                is_selected: false,
+                is_current_month: c.is_current_month,
+                has_events: c.event_count > 0,
+                event_count: c.event_count,
+                lines: rows(
+                    lines
+                        .into_iter()
+                        .map(|l| CalendarDayLine { time: l.time.into(), title: l.title.into() })
+                        .collect(),
+                ),
+            }
         })
         .collect()
 }
 
-/// The agenda in the sidebar.
-///
-/// The row's `id` is its position in this list, because that is what `delete-event` hands back
-/// and what `Command::DeleteRow` indexes with. It was the literal 0 on every row, so the trash
-/// icon on any row of a day deleted the first one. The store's own id is not on the row because
-/// the Slint struct has no field for one; the command resolves the index against
-/// `events_on_day`, which is the same list these rows were built from.
-fn agenda(events: &[CalEvent], year: i32, month: u32, day: i32) -> Vec<CalendarEvent> {
-    let prefix = format!("{:04}-{:02}-{:02}", year, month, day);
-    events::events_on_day(events, year, month, day)
+/// The selected day as a ledger, and what comes after it.
+fn day_column(ui: &CalendarApp, m: &Model) {
+    let ledger = m.ledger();
+    ui.set_day_title(ledger.title.as_str().into());
+    ui.set_day_from_now(ledger.from_now.as_str().into());
+    ui.set_day_sum(ledger.sum.as_str().into());
+    // A model is replaced only when it differs: a minute that changes nothing on screen must not
+    // draw (the kit's rule that nothing redraws at rest).
+    let day_rows: Vec<DayRow> = ledger.rows.iter().map(day_row).collect();
+    if ui.get_day_rows().iter().ne(day_rows.iter().cloned()) {
+        ui.set_day_rows(rows(day_rows));
+    }
+    let coming: Vec<DayAhead> = views::ahead(&m.events, m.ledger_day(), m.now.date(), AHEAD_SHOWN)
         .into_iter()
-        .enumerate()
-        .map(|(row, e)| CalendarEvent {
-            id: row as i32,
-            title: e.title.as_str().into(),
-            date_text: prefix.as_str().into(),
-            time_text: events::time_text(e).into(),
-            color: palette(e.color_index),
-            is_all_day: e.is_all_day,
-        })
-        .collect()
+        .map(|a| DayAhead { day: a.day.into(), time: a.time.into(), title: a.title.into() })
+        .collect();
+    if ui.get_day_ahead().iter().ne(coming.iter().cloned()) {
+        ui.set_day_ahead(rows(coming));
+    }
+}
+
+/// How many of the events after the day shown "Ahead" lists.
+const AHEAD_SHOWN: usize = 6;
+
+fn day_row(r: &views::Row) -> DayRow {
+    DayRow {
+        kind: r.kind as i32,
+        id: r.index,
+        start: r.start.as_str().into(),
+        end: r.end.as_str().into(),
+        length: r.length.as_str().into(),
+        title: r.title.as_str().into(),
+        r#where: r.place.as_str().into(),
+        note: r.note.as_str().into(),
+        overlap: r.overlap.as_str().into(),
+        by_y: r.by_y.as_str().into(),
+        past: r.past,
+    }
+}
+
+/// The hour the grid on screen opens on.
+pub(crate) fn open_hour(m: &Model) -> i32 {
+    let source = events::source_events(&m.events);
+    let selected = m.selected_date();
+    let today = m.now.date();
+    let (blocks, today_in_view) = match m.view {
+        views::ViewMode::Week => {
+            let week = views::week_view(&source, selected, m.week_start);
+            let in_view = (week.start..=week.end).contains(&today);
+            (week.events, in_view)
+        }
+        _ => (views::day_view(&source, selected).events, selected == today),
+    };
+    views::open_hour(&blocks, today_in_view.then(|| m.now.time()))
 }
 
 /// Derived blocks, turned into the rows the two time grids draw.
@@ -191,7 +224,8 @@ fn time_events(blocks: &[views::TimeEvent]) -> Vec<CalendarTimeEvent> {
             start_min: b.start_min,
             duration_min: b.duration_min,
             day_index: b.day_index,
-            color: palette(b.color_index),
+            lane: b.lane,
+            lanes: b.lanes,
         })
         .collect()
 }

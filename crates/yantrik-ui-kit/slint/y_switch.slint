@@ -12,7 +12,7 @@
 //
 // Sized for a header or toolbar row (Theme.h-compact). Space or Enter toggles it with focus;
 // the focus ring is the same 2px ring YButton draws. Accessible role switch, with checked state.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 
 export component YSwitch inherits Rectangle {
     in property <string> label;
@@ -75,7 +75,7 @@ export component YSwitch inherits Rectangle {
             background: root.on ? Theme.accent : transparent;
             border-width: root.on ? 0px : 1px;
             border-color: Theme.outline-border;
-            animate background { duration: Theme.dur-fast; }
+            animate background { duration: Motion.pop; }
 
             Rectangle {
                 width: 12px;
@@ -84,7 +84,7 @@ export component YSwitch inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 border-radius: self.height / 2;
                 background: root.on ? Theme.text-on-accent : Theme.text-secondary;
-                animate x { duration: Theme.dur-fast; easing: ease-in-out; }
+                animate x { duration: Motion.pop; easing: Motion.spring; }
             }
         }
     }

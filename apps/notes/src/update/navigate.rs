@@ -86,6 +86,9 @@ pub fn open(m: &mut Model, fx: &mut Effects<Notes>, id: &str, trash: bool) {
     let found = m.library.iter().find(|n| n.id == id && n.trash == trash).cloned();
     if found.is_some() {
         show_note(m, fx, found);
+        // A note opens as the page it is; a new note opens for writing (`new_note`).
+        m.pane.preview = true;
+        fx.changed(CHROME);
         show(m, fx);
     }
 }

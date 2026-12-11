@@ -6,25 +6,17 @@ import { ScrollView } from "std-widgets.slint";
 import { YButton, YIconButton } from "components/y_button.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { AppHeader } from "components/app_header.slint";
-import { AgentRail, AgentContextItem, AgentSuggestion } from "components/agent_rail.slint";
+import { AgentContextItem, AgentSuggestion } from "components/agent_rail.slint";
 import { AgentProposalCard, AgentProposal } from "components/agent_proposal.slint";
 import { AppColor, AppIdentity } from "components/app_color.slint";
 import { YNoticeBar } from "components/notice_bar.slint";
-import { MonthGrid, CalendarDay } from "components/month_grid.slint";
+import { MonthGrid, CalendarDay, CalendarDayLine } from "components/month_grid.slint";
+import { DayLedger, DayRow, DayAhead } from "components/day_ledger.slint";
 
 // The struct moved with the grid that draws it; the app's Rust still names it from here.
-export { CalendarDay }
+export { CalendarDay, CalendarDayLine, DayRow, DayAhead }
 
 // ── Data Structures ──
-
-export struct CalendarEvent {
-    id: int,
-    title: string,
-    date-text: string,       // "Mar 5, 2026"
-    time-text: string,       // "2:00 PM - 3:00 PM" or "All day"
-    color: color,            // category color
-    is-all-day: bool,
-}
 
 export struct CalendarTimeEvent {
     title: string,
@@ -32,7 +24,10 @@ export struct CalendarTimeEvent {
     start-min: int,     // 0-59
     duration-min: int,  // in minutes
     day-index: int,     // 0-6 (column)
-    color: color,
+    // Events that overlap stand side by side: this one's lane, and how many lanes its group has.
+    // An event alone in its time is lane 0 of 1. (They were drawn on top of each other.)
+    lane: int,
+    lanes: int,
 }
 
 // CalendarAttendee was here, with an attendee chip list and an add-attendee field in the event
@@ -51,6 +46,40 @@ export struct CalendarTemplate {
     icon: string,
 }
 
+// One event on an hour grid, the week's and the day's: a tinted block with the accent on its
+// edge and the title in the page's own ink. The blocks were five saturated fills chosen by the
+// event's position in the store's reply, which said nothing and put dark text on bright blue; and
+// a half-hour block cut its own time line in half. The time shows when the block has room for it.
+component HourBlock inherits Rectangle {
+    in property <string> title;
+    in property <string> time;
+    // The day view's wide block: a body-size title.
+    in property <bool> roomy: false;
+    property <length> title-size: root.roomy ? Theme.fs-body : Theme.fs-micro;
+    border-radius: Theme.r-sm;
+    background: Theme.tint-accent;
+    clip: true;
+
+    Rectangle { x: 0px; width: 3px; height: 100%; background: Theme.accent; }
+    Text {
+        x: 9px; y: 3px;
+        width: parent.width - 13px;
+        text: root.title;
+        color: Theme.text-primary;
+        font-size: root.title-size;
+        font-weight: 600;
+        overflow: elide;
+    }
+    if root.height >= 6px + root.title-size * 1.4 + Theme.fs-micro * 1.4 : Text {
+        x: 9px; y: 3px + root.title-size * 1.4;
+        width: parent.width - 13px;
+        text: root.time;
+        color: Theme.text-secondary;
+        font-size: Theme.fs-micro;
+        overflow: elide;
+    }
+}
+
 // ── Calendar Component ──
 
 export component CalendarScreen inherits Rectangle {
@@ -65,18 +94,28 @@ export component CalendarScreen inherits Rectangle {
     //
     // Same rule as everywhere: every row is something this app or the companion actually
     // holds, and says where it came from. See agent_rail.slint.
+    // The framework's rail fills this in every app that has one. Nothing here draws it: the
+    // rail's CONTEXT rows were the day's events a second time, and the ledger is those events.
     in property <[AgentContextItem]> agent-context: [];
     in property <[AgentSuggestion]> agent-suggestions: [];
     in property <string> agent-unavailable: "";
-    callback agent-context-activated(string);
     callback agent-suggestion-activated(string);
     in property <AgentProposal> proposal;
     in property <bool> proposal-working: false;
     callback proposal-dismissed();
 
     in property <[CalendarDay]> days: [];
-    in property <[CalendarEvent]> events-today: [];
     in property <int> selected-day: 0;
+
+    // ── The day, laid out (the right-hand column) ──
+    //
+    // The selected day in time order: its events, the free time between them, "now", and what
+    // overlaps. All of it computed by the app from the events it holds. See day_ledger.slint.
+    in property <string> day-title: "";
+    in property <string> day-from-now: "";
+    in property <string> day-sum: "";
+    in property <[DayRow]> day-rows: [];
+    in property <[DayAhead]> day-ahead: [];
 
     // `is-loading` was here and nothing read it -- not one element in this file -- and nothing
     // set it. It could not have been read usefully either: every fetch the app makes is a
@@ -102,6 +141,10 @@ export component CalendarScreen inherits Rectangle {
     // Week view data
     in property <[CalendarTimeEvent]> week-events: [];
     in property <[string]> week-day-labels: [];
+    // Which of the week's seven columns is today, or -1 when today is not in the week shown; and
+    // whether the day view's day is today. "Now" is drawn only where it is true.
+    in property <int> week-today-column: -1;
+    in property <bool> day-is-today: false;
     // Whether the month grid's first column is Monday; the week view's own labels come from Rust.
     in property <bool> week-starts-monday: false;
 
@@ -113,6 +156,9 @@ export component CalendarScreen inherits Rectangle {
     // Both were zero until today, so the line sat on midnight in every session.
     in property <int> current-hour: 0;
     in property <int> current-minute: 0;
+    // The hour the week and day grids open at: an hour before the earliest thing in view (an
+    // event, or now when today is in view), and never later than 08:00.
+    in property <int> open-hour: 8;
 
     // Day view data
     in property <[CalendarTimeEvent]> day-events: [];
@@ -139,12 +185,8 @@ export component CalendarScreen inherits Rectangle {
     callback cancel-event-form();
     callback today-pressed();
 
-    // AI Assist
-    in property <bool> ai-is-working: false;
-    in-out property <bool> ai-panel-open: false;
-    callback ai-explain-pressed();
-    callback ai-dismiss();
-
+    // AI Assist: the question about a day is the ledger's suggestion line, and its answer is the
+    // card (`proposal`). The header's button and its second panel are gone.
     // `ai-response` and the panel that drew it were here. The companion's answer arrives in
     // `proposal` and is drawn by AgentProposalCard over the grid, the way every app shows one;
     // this second panel was never given a line of text by anything, so `ai-panel-open` opened an
@@ -199,12 +241,12 @@ export component CalendarScreen inherits Rectangle {
                 { id: "view-2", label: "Day",   active: root.view-mode == 2 },
             ];
             actions: [
+                // "New Event" and "AI" were here too. New is in the day column, beside the day it
+                // adds to; the question about the day is the line under that day. Two of each, a
+                // row apart, pushed the arrows into "More" at 1280.
                 { id: "prev",  icon: Icons.chevron-left },
                 { id: "today", label: "Today" },
                 { id: "next",  icon: Icons.chevron-right },
-                { id: "ai",    icon: Icons.spark, label: root.ai-is-working ? "Working" : "AI",
-                  emphasis: 1, loading: root.ai-is-working, active: root.ai-panel-open },
-                { id: "new",   icon: Icons.plus, label: "New Event", emphasis: 2 },
                 { id: "templates", icon: Icons.menu, active: root.cal-template-panel-open },
             ];
             action(id) => {
@@ -214,11 +256,6 @@ export component CalendarScreen inherits Rectangle {
                 else if (id == "prev") { root.prev-month(); }
                 else if (id == "today") { root.today-pressed(); }
                 else if (id == "next") { root.next-month(); }
-                else if (id == "ai") {
-                    if (root.ai-panel-open) { root.ai-dismiss(); root.ai-panel-open = false; }
-                    else { root.ai-explain-pressed(); root.ai-panel-open = true; }
-                }
-                else if (id == "new") { root.add-event(); }
                 else if (id == "templates") { root.cal-template-panel-open = !root.cal-template-panel-open; }
             }
         }
@@ -227,8 +264,11 @@ export component CalendarScreen inherits Rectangle {
         spacing: 0px;
 
         // ── Left: Calendar grid / week / day ──
+        //
+        // The page, with the month's days as surfaces on it. It was bg-surface under cells that
+        // are bg-surface, so the month had no grid to read: dates floating on one colour.
         Rectangle {
-            background: Theme.bg-surface;
+            background: root.view-mode == 0 ? Theme.bg-deep : Theme.bg-surface;
             min-width: 480px;
 
             VerticalLayout {
@@ -340,8 +380,9 @@ export component CalendarScreen inherits Rectangle {
                     month-title: root.month-title;
                     monday-first: root.week-starts-monday;
                     cell-min-height: 56px;
-                    accent: AppIdentity.accent;
-                    tint: AppIdentity.tint;
+                    // The selected day wears the system accent (the grid's default), as today's
+                    // disc does: the app's identity colour is red, and a red-tinted cell with a red
+                    // numeral read as something wrong with that day.
                     day-clicked(day) => { root.day-clicked(day); }
                 }
 
@@ -375,7 +416,7 @@ export component CalendarScreen inherits Rectangle {
                                 width: 100%;
                                 overflow: elide;
                                 text: root.week-day-labels.length > idx ? root.week-day-labels[idx] : "";
-                                color: Theme.text-secondary;
+                                color: idx == root.week-today-column ? Theme.accent : Theme.text-secondary;
                                 font-size: Theme.fs-micro;
                                 font-weight: 600;
                                 horizontal-alignment: center;
@@ -387,6 +428,14 @@ export component CalendarScreen inherits Rectangle {
                     // Scrollable time grid
                     Flickable {
                         viewport-height: 1440px; // 24 hours * 60px
+                        // Open on the day, not on midnight: nine empty hours were the first thing
+                        // both hour grids showed. And follow the hour when it changes: this
+                        // Flickable lives as long as the view does, so stepping to a day with a
+                        // 06:00 event has to bring 05:00 to the top, not leave the event above it.
+                        property <int> opens-at: root.open-hour;
+                        // Twelve pixels above the hour, so the label on its line is whole.
+                        init => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
+                        changed opens-at => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
 
                         Rectangle {
                             width: 100%;
@@ -405,12 +454,20 @@ export component CalendarScreen inherits Rectangle {
                                     width: 50px;
                                     height: 60px;
 
-                                    Text {
+                                    // The label sits ON its hour's line, as in a paper diary.
+                                    // It used to stand in the middle of the hour's row (a Text
+                                    // with no height is centred in its parent, whatever its
+                                    // `vertical-alignment` says), so "10" stood at half past ten
+                                    // and a 10:00 event looked as if it began half an hour early
+                                    // (seen on the test machine, 11 Dec 2026). Midnight has no
+                                    // label: the top of the grid would cut it in half.
+                                    if hour > 0 : Text {
+                                        y: -self.height / 2;
+                                        width: 100%;
                                         text: hour < 10 ? "0" + hour : hour;
                                         color: Theme.text-dim;
                                         font-size: Theme.fs-micro;
                                         horizontal-alignment: center;
-                                        vertical-alignment: top;
                                     }
                                 }
 
@@ -433,52 +490,45 @@ export component CalendarScreen inherits Rectangle {
                                 }
                             }
 
-                            // Current hour indicator line
-                            Rectangle {
-                                x: 50px;
-                                y: (root.current-hour * 60 + root.current-minute) * 1px;
-                                width: parent.width - 50px;
-                                height: 2px;
-                                background: Theme.accent;
-                            }
-                            // Current hour dot
-                            Rectangle {
-                                x: 44px;
-                                y: (root.current-hour * 60 + root.current-minute) * 1px - 4px;
-                                width: 10px;
-                                height: 10px;
-                                border-radius: 5px;
-                                background: Theme.accent;
+                            // Today's column, and "now" in it. The line used to cross all
+                            // seven days of whatever week was shown, so last week had a "now"
+                            // too. It is drawn in today's column only, and not at all when
+                            // today is not in the week.
+                            if root.week-today-column >= 0 : Rectangle {
+                                property <length> col-width: (parent.width - 50px) / 7;
+                                x: 50px + root.week-today-column * col-width;
+                                y: 0;
+                                width: col-width;
+                                height: 1440px;
+                                background: Theme.accent.transparentize(94%);
+
+                                Rectangle {
+                                    x: 0;
+                                    y: (root.current-hour * 60 + root.current-minute) * 1px;
+                                    width: parent.width;
+                                    height: 2px;
+                                    background: Theme.accent;
+                                }
+                                Rectangle {
+                                    x: -5px;
+                                    y: (root.current-hour * 60 + root.current-minute) * 1px - 4px;
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    background: Theme.accent;
+                                }
                             }
 
                             // Week events
-                            for ev in root.week-events : Rectangle {
+                            for ev in root.week-events : HourBlock {
                                 property <length> col-width: (parent.width - 50px) / 7;
-                                x: 50px + ev.day-index * col-width + 2px;
+                                property <length> lane-width: (col-width - 4px) / max(1, ev.lanes);
+                                x: 50px + ev.day-index * col-width + 2px + ev.lane * lane-width;
                                 y: ev.start-hour * 60px + ev.start-min * 1px;
-                                width: col-width - 4px;
-                                height: Math.max(ev.duration-min * 1px, 20px);
-                                border-radius: 4px;
-                                background: ev.color.with-alpha(0.85);
-                                clip: true;
-
-                                VerticalLayout {
-                                    padding: 4px;
-                                    spacing: 1px;
-
-                                    Text {
-                                        text: ev.title;
-                                        color: Theme.text-on-accent;
-                                        font-size: Theme.fs-micro;
-                                        font-weight: 600;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: (ev.start-hour < 10 ? "0" : "") + ev.start-hour + ":" + (ev.start-min < 10 ? "0" : "") + ev.start-min;
-                                        color: Theme.text-on-accent;
-                                        font-size: Theme.fs-micro;
-                                    }
-                                }
+                                width: lane-width - (ev.lanes > 1 ? 1px : 0px);
+                                height: Math.max(ev.duration-min * 1px, 22px) - 1px;
+                                title: ev.title;
+                                time: (ev.start-hour < 10 ? "0" : "") + ev.start-hour + ":" + (ev.start-min < 10 ? "0" : "") + ev.start-min;
                             }
                         }
                     }
@@ -525,6 +575,14 @@ export component CalendarScreen inherits Rectangle {
                     // Scrollable time grid — single day
                     Flickable {
                         viewport-height: 1440px; // 24 hours * 60px
+                        // Open on the day, not on midnight: nine empty hours were the first thing
+                        // both hour grids showed. And follow the hour when it changes: this
+                        // Flickable lives as long as the view does, so stepping to a day with a
+                        // 06:00 event has to bring 05:00 to the top, not leave the event above it.
+                        property <int> opens-at: root.open-hour;
+                        // Twelve pixels above the hour, so the label on its line is whole.
+                        init => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
+                        changed opens-at => { self.viewport-y = -max(0px, self.opens-at * 60px - 12px); }
 
                         Rectangle {
                             width: 100%;
@@ -543,12 +601,20 @@ export component CalendarScreen inherits Rectangle {
                                     width: 50px;
                                     height: 60px;
 
-                                    Text {
+                                    // The label sits ON its hour's line, as in a paper diary.
+                                    // It used to stand in the middle of the hour's row (a Text
+                                    // with no height is centred in its parent, whatever its
+                                    // `vertical-alignment` says), so "10" stood at half past ten
+                                    // and a 10:00 event looked as if it began half an hour early
+                                    // (seen on the test machine, 11 Dec 2026). Midnight has no
+                                    // label: the top of the grid would cut it in half.
+                                    if hour > 0 : Text {
+                                        y: -self.height / 2;
+                                        width: 100%;
                                         text: hour < 10 ? "0" + hour : hour;
                                         color: Theme.text-dim;
                                         font-size: Theme.fs-micro;
                                         horizontal-alignment: center;
-                                        vertical-alignment: top;
                                     }
                                 }
 
@@ -567,20 +633,21 @@ export component CalendarScreen inherits Rectangle {
                                     y: 30px;
                                     width: parent.width - 50px;
                                     height: 1px;
-                                    background: Theme.hover-fill.with-alpha(0.5);
+                                    // `with-alpha(0.5)` SET the alpha to a half, which made
+                                    // this line several times brighter than the hour line above.
+                                    background: Theme.hover-fill.transparentize(50%);
                                 }
                             }
 
-                            // Current hour indicator line
-                            Rectangle {
+                            // "Now", on today only: another day has no now.
+                            if root.day-is-today : Rectangle {
                                 x: 50px;
                                 y: (root.current-hour * 60 + root.current-minute) * 1px;
                                 width: parent.width - 50px;
                                 height: 2px;
                                 background: Theme.accent;
                             }
-                            // Current hour dot
-                            Rectangle {
+                            if root.day-is-today : Rectangle {
                                 x: 44px;
                                 y: (root.current-hour * 60 + root.current-minute) * 1px - 4px;
                                 width: 10px;
@@ -590,46 +657,15 @@ export component CalendarScreen inherits Rectangle {
                             }
 
                             // Day events (only day-index == 0)
-                            for ev in root.day-events : Rectangle {
-                                x: 54px;
+                            for ev in root.day-events : HourBlock {
+                                property <length> lane-width: (parent.width - 58px) / max(1, ev.lanes);
+                                x: 54px + ev.lane * lane-width;
                                 y: ev.start-hour * 60px + ev.start-min * 1px;
-                                width: parent.width - 58px;
-                                height: Math.max(ev.duration-min * 1px, 24px);
-                                border-radius: 6px;
-                                background: ev.color.with-alpha(0.85);
-                                clip: true;
-
-                                HorizontalLayout {
-                                    padding: 8px;
-                                    spacing: 12px;
-                                    alignment: start;
-
-                                    // Color accent strip
-                                    Rectangle {
-                                        width: 3px;
-                                        height: parent.height - 8px;
-                                        border-radius: 1.5px;
-                                        background: Theme.text-secondary;
-                                    }
-
-                                    VerticalLayout {
-                                        spacing: 2px;
-                                        alignment: center;
-
-                                        Text {
-                                            text: ev.title;
-                                            color: Theme.text-on-accent;
-                                            font-size: Theme.fs-body;
-                                            font-weight: 600;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            text: (ev.start-hour < 10 ? "0" : "") + ev.start-hour + ":" + (ev.start-min < 10 ? "0" : "") + ev.start-min;
-                                            color: Theme.text-on-accent;
-                                            font-size: Theme.fs-micro;
-                                        }
-                                    }
-                                }
+                                width: lane-width - (ev.lanes > 1 ? 2px : 0px);
+                                height: Math.max(ev.duration-min * 1px, 26px) - 1px;
+                                roomy: true;
+                                title: ev.title;
+                                time: (ev.start-hour < 10 ? "0" : "") + ev.start-hour + ":" + (ev.start-min < 10 ? "0" : "") + ev.start-min;
                             }
                         }
                     }
@@ -637,9 +673,12 @@ export component CalendarScreen inherits Rectangle {
             }
         }
 
-        // ── Right: Events sidebar ──
+        // ── Right: the day ──
+        //
+        // A third of the window, not a 300 px strip beside a second 300 px rail: the day is half
+        // of what a calendar is for.
         Rectangle {
-            width: 300px;
+            width: max(320px, min(460px, root.width * 0.36));
             background: Theme.bg-surface;
 
             // Left separator
@@ -841,157 +880,25 @@ export component CalendarScreen inherits Rectangle {
                         }
                     }
 
-                    // Events list (when form is hidden)
-                    if !root.show-event-form : VerticalLayout {
-                        padding: 20px;
-                        spacing: 12px;
-
-                        // Agenda header: the day, and how full it is
-                        HorizontalLayout {
-                            spacing: Theme.sp-2;
-
-                            VerticalLayout {
-                                spacing: 2px;
-                                horizontal-stretch: 1;
-
-                                Text {
-                                    text: root.selected-day > 0 ? "DAY \{root.selected-day}" : "TODAY";
-                                    color: Theme.text-dim;
-                                    font-size: Theme.fs-micro;
-                                    font-weight: Theme.fw-micro;
-                                    letter-spacing: 1px;
-                                }
-                                Text {
-                                    text: root.events-today.length == 0 ? "Nothing scheduled"
-                                        : root.events-today.length == 1 ? "1 event"
-                                        : "\{root.events-today.length} events";
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-title-2;
-                                    font-weight: Theme.fw-title-2;
-                                    letter-spacing: -0.2px;
-                                }
-                            }
-
-                            YButton {
-                                label: "New";
-                                icon-path: Icons.plus;
-                                variant: 0;
-                                size: 0;
-                                y: (parent.height - self.height) / 2;
-                                clicked => { root.add-event(); }
-                            }
-                        }
-
-                        Rectangle { height: 1px; background: Theme.separator; }
-
-                        if root.events-today.length == 0 : Rectangle {
-                            height: 160px;
-
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 8px;
-
-                                HorizontalLayout {
-                                    alignment: center;
-                                    Icon {
-                                        commands: Icons.calendar;
-                                        size: 26px;
-                                        tint: AppIdentity.accent.transparentize(55%);
-                                    }
-                                }
-                                Text {
-                                    text: "A clear day";
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.fs-body;
-                                    horizontal-alignment: center;
-                                }
-                                Text {
-                                    text: "Press New to put something in it.";
-                                    color: Theme.text-dim;
-                                    font-size: Theme.fs-caption;
-                                    horizontal-alignment: center;
-                                }
-                            }
-                        }
-
-                        ScrollView {
-                            VerticalLayout {
-                                alignment: start;
-                                spacing: 8px;
-
-                                for event in root.events-today : Rectangle {
-                                    height: event-content.preferred-height + 20px;
-                                    border-radius: 10px;
-                                    background: Theme.bg-card;
-                                    border-width: 1px;
-                                    border-color: Theme.border-subtle;
-
-                                    // Color accent bar
-                                    Rectangle {
-                                        x: 0;
-                                        y: 8px;
-                                        width: 3px;
-                                        height: parent.height - 16px;
-                                        border-radius: 1.5px;
-                                        background: event.color;
-                                    }
-
-                                    event-content := VerticalLayout {
-                                        padding: 10px;
-                                        padding-left: 14px;
-                                        spacing: 4px;
-
-                                        Text {
-                                            text: event.title;
-                                            color: Theme.text-primary;
-                                            font-size: Theme.fs-body;
-                                            font-weight: 600;
-                                            overflow: elide;
-                                        }
-
-                                        Text {
-                                            text: event.time-text;
-                                            color: Theme.text-secondary;
-                                            font-size: Theme.fs-micro;
-                                        }
-                                    }
-
-                                    // Delete
-                                    del-ta := TouchArea {
-                                        x: parent.width - 32px;
-                                        y: 6px;
-                                        width: 26px;
-                                        height: 26px;
-                                        mouse-cursor: pointer;
-                                        clicked => { root.delete-event(event.id); }
-
-                                        Rectangle {
-                                            border-radius: Theme.r-sm;
-                                            background: del-ta.has-hover ? Theme.color-danger-dim : transparent;
-                                            Icon {
-                                                commands: Icons.trash;
-                                                size: 12px;
-                                                tint: del-ta.has-hover ? Theme.color-danger : Theme.text-dim;
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    // The day, laid out (when the form is hidden)
+                    if !root.show-event-form : DayLedger {
+                        day-title: root.day-title;
+                        day-from-now: root.day-from-now;
+                        day-sum: root.day-sum;
+                        rows: root.day-rows;
+                        ahead: root.day-ahead;
+                        asks-unavailable: root.agent-unavailable;
+                        window-width: root.width;
+                        window-height: root.height;
+                        add-event => { root.add-event(); }
+                        delete-event(id) => { root.delete-event(id); }
+                        ask(id) => { root.agent-suggestion-activated(id); }
+                        // The rail's suggestions, as quiet lines under the day. The rail's CONTEXT
+                        // rows were the day's events a second time; the ledger is those events.
+                        asks: root.agent-suggestions;
                     }
                 }
             }
-        }
-
-        // ── What Yantrik knows about this day ──
-        AgentRail {
-            context-items: root.agent-context;
-            suggestions: root.agent-suggestions;
-            unavailable: root.agent-unavailable;
-            context-activated(id) => { root.agent-context-activated(id); }
-            suggestion-activated(id) => { root.agent-suggestion-activated(id); }
         }
     }
     }

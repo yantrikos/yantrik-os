@@ -1,0 +1,101 @@
+{
+ "command": "apt",
+ "subcommands": [
+  {
+   "name": "list",
+   "about": "List packages based on package names",
+   "flags": [
+    {
+     "name": "--installed",
+     "about": "Only the installed ones"
+    },
+    {
+     "name": "--upgradable",
+     "about": "Only the ones that can be upgraded"
+    }
+   ]
+  },
+  {
+   "name": "search",
+   "about": "Search in package descriptions"
+  },
+  {
+   "name": "show",
+   "about": "Show package details"
+  },
+  {
+   "name": "install",
+   "about": "Install packages",
+   "flags": [
+    {
+     "name": "-y",
+     "about": "Answer yes to every question"
+    },
+    {
+     "name": "--no-install-recommends",
+     "about": "Skip the recommended packages"
+    }
+   ]
+  },
+  {
+   "name": "reinstall",
+   "about": "Reinstall packages"
+  },
+  {
+   "name": "remove",
+   "about": "Remove packages",
+   "flags": [
+    {
+     "name": "-y",
+     "about": "Answer yes to every question"
+    }
+   ]
+  },
+  {
+   "name": "purge",
+   "about": "Remove packages and their configuration"
+  },
+  {
+   "name": "autoremove",
+   "about": "Automatically remove all unused packages"
+  },
+  {
+   "name": "update",
+   "about": "Update the list of available packages"
+  },
+  {
+   "name": "upgrade",
+   "about": "Upgrade the system by installing and upgrading packages"
+  },
+  {
+   "name": "full-upgrade",
+   "about": "Upgrade the system by removing, installing and upgrading packages"
+  },
+  {
+   "name": "edit-sources",
+   "about": "Edit the source information file"
+  },
+  {
+   "name": "satisfy",
+   "about": "Satisfy dependency strings"
+  }
+ ],
+ "flags": [
+  {
+   "name": "--version",
+   "about": "Print the apt version"
+  },
+  {
+   "name": "--help",
+   "about": "Show the help"
+  },
+  {
+   "name": "-y",
+   "about": "Answer yes to every question"
+  },
+  {
+   "name": "-s",
+   "about": "Simulate: show what would happen"
+  }
+ ]
+}

@@ -12,14 +12,14 @@
 // It is a pill, not a window: it takes no focus and no pointer (there is no TouchArea or
 // FocusScope in it), so a key or click that lands where it is drawn goes to what is under it.
 //
-// Idle cost: nothing runs while it is hidden. `show` fades it in over `Theme.dur-pop` and starts
+// Idle cost: nothing runs while it is hidden. `show` fades it in over `Motion.pop` and starts
 // the hold, which is ONE single-shot timer that stops itself on its tick; pressing the key again
 // restarts that same timer, so a held key keeps the pill up and it goes 1.2 s after the last
 // press. The 1200ms is written here as a literal and not read from a token, because the kit's
 // `an_idle_window_stops_drawing` test reads every Timer's interval from its text and cannot
 // follow a token into another file. The fade out is the same animation as the fade in and ends
 // by itself.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon } from "icon.slint";
 
 export component YOsd inherits Rectangle {
@@ -51,7 +51,7 @@ export component YOsd inherits Rectangle {
     opacity: root.shown ? 1 : 0;
     // Hidden means not drawn at all, not drawn transparent.
     visible: root.shown || self.opacity > 0;
-    animate opacity { duration: Theme.dur-pop; easing: Theme.ease-standard; }
+    animate opacity { duration: root.shown ? Motion.pop : Motion.leave; easing: root.shown ? Motion.arrive : Motion.depart; }
     accessible-role: text;
     accessible-label: root.words;
 
@@ -66,6 +66,9 @@ export component YOsd inherits Rectangle {
     property <length> icon-size: 22px;
 
     HorizontalLayout {
+        // Arrives 6px toward the screen edge it hangs over and settles to 0 as it fades in
+        // (twice, because the content is centred); leaving is opacity alone.
+        padding-top: root.shown ? (1 - root.opacity) * 12px : 0px;
         padding-left: Theme.sp-4;
         padding-right: Theme.sp-4;
         spacing: Theme.sp-3;

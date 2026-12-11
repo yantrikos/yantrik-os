@@ -1,0 +1,50 @@
+{
+ "command": "python",
+ "flags": [
+  {
+   "name": "-m",
+   "about": "Run a library module as a script"
+  },
+  {
+   "name": "-c",
+   "about": "Run the program given as a string"
+  },
+  {
+   "name": "-i",
+   "about": "Inspect interactively after running"
+  },
+  {
+   "name": "-u",
+   "about": "Do not buffer output"
+  },
+  {
+   "name": "-V",
+   "about": "Print the Python version"
+  },
+  {
+   "name": "--version",
+   "about": "Print the Python version"
+  },
+  {
+   "name": "-O",
+   "about": "Remove assert statements"
+  },
+  {
+   "name": "-B",
+   "about": "Do not write .pyc files"
+  },
+  {
+   "name": "-W",
+   "about": "Control the warnings shown"
+  },
+  {
+   "name": "-I",
+   "about": "Isolated mode: ignore the environment and the current folder"
+  },
+  {
+   "name": "-h",
+   "about": "Show the help"
+  }
+ ],
+ "subcommands": []
+}

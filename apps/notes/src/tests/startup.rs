@@ -15,8 +15,8 @@ use crate::claim::{ALREADY_RUNNING, LEGACY_NAME, VAULT_NAME};
 use crate::store::version::MARKER;
 use crate::Notes;
 
-fn boot(paths: &Paths) -> Boot {
-    Boot::<()>::open(paths.clone(), Vec::new(), Arc::new(FakeMind::new()), Services::fakes())
+fn boot(paths: &Paths) -> Boot<crate::kept::Kept> {
+    Boot::<crate::kept::Kept>::open(paths.clone(), Vec::new(), Arc::new(FakeMind::new()), Services::fakes())
         .expect("a launch with no arguments")
         .0
 }

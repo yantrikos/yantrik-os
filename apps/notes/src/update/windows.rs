@@ -23,8 +23,7 @@ use crate::command::Command;
 use crate::model::Model;
 use crate::note::Note;
 use crate::pane::Pane;
-use crate::view::preview;
-use crate::view::render::{FIELDS, PREVIEW, STATUS};
+use crate::view::render::{CHROME, FIELDS, PREVIEW, STATUS};
 use crate::Notes;
 
 /// A command as it arrives: one from a window focuses that window, the one the person is in now.
@@ -77,6 +76,9 @@ pub fn open(m: &mut Model, fx: &mut Effects<Notes>, note: Option<Note>) -> Resul
     let window = fx.open_window();
     m.add_pane(Pane::new(window));
     show_note(m, fx, Some(note));
+    // The window shows the note as a page, as every note opens.
+    m.pane.preview = true;
+    fx.changed(CHROME);
     show(m, fx);
     Ok(window)
 }
@@ -123,12 +125,14 @@ pub fn follow_to(m: &mut Model, fx: &mut Effects<Notes>, doc: DocumentId, note: 
 pub fn follow(m: &mut Model, fx: &mut Effects<Notes>, afresh: bool) {
     let others = m.others_showing();
     let Some(shown) = m.shown().cloned() else { return };
+    let reading = others.iter().any(|w| m.parked.get(w).is_some_and(|p| p.preview));
+    let page = if reading { super::reading::make(m) } else { None };
     for window in &others {
         let Some(pane) = m.parked.get_mut(window) else { continue };
         pane.notebook = shown.field("notebook");
         pane.tags = shown.field("tags");
-        if pane.preview {
-            pane.blocks = preview::blocks(&shown.text);
+        if let Some(page) = page.as_ref().filter(|_| pane.preview) {
+            pane.page = page.clone();
             fx.changed(PREVIEW);
         }
         if afresh {

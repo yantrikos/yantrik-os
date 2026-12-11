@@ -93,6 +93,10 @@ pub(crate) fn write(
     if created {
         let _ = fs::remove_file(&temp);
     }
+    // The shell wrote this path: whatever a draw kept of it is stale, whatever the timestamp says.
+    if result.is_ok() {
+        crate::file_cache::forget(path);
+    }
     result
 }
 

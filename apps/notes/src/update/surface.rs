@@ -16,6 +16,7 @@ use crate::command::{Act, Step, WindowAction};
 use crate::describe::{listed, read_notes};
 use crate::model::{Asked, Expect, Model, Pending};
 use crate::note::Note;
+use crate::view::page;
 use crate::store::{expand_home, validate};
 use crate::view::render::{CHROME, CONTENT, FIELDS, STATUS};
 use crate::Notes;
@@ -46,6 +47,13 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
         Act::SetContent(text) => {
             if open_text(m, fx).is_some() {
                 commit(m, fx, text);
+            }
+        }
+        Act::Tick { line } => {
+            let Some(text) = open_text(m, fx) else { return };
+            match page::ticked(&text, line.saturating_sub(1)) {
+                page::Ticked::To { text, .. } if line > 0 => commit(m, fx, text),
+                _ => refuse(m, fx, said::NOT_A_TASK.into()),
             }
         }
         Act::Search(query) => {
@@ -107,7 +115,7 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, act: Act) {
             window::act(m, fx, WindowAction::Preview);
             m.answer = json!({
                 "preview": m.pane.preview,
-                "blocks": m.pane.blocks.len(),
+                "blocks": m.pane.page.blocks.len(),
                 "title": m.current().map(|c| c.title()),
             });
         }
@@ -262,10 +270,9 @@ fn save_then(m: &mut Model, fx: &mut Effects<Notes>, step: Step) {
 /// "no note is open" and "that note is in the Trash", for every editing call.
 fn open_text(m: &mut Model, fx: &mut Effects<Notes>) -> Option<String> {
     let refusal = match m.current() {
-        None => "No note is open. Open one with `open_note`, or make one with `new_note`.",
-        // Not "restore it first": a model told that restores and edits in one turn, taking a note
-        // out of the Trash the person put it in without asking them.
-        Some(c) if c.trash() => "The open note is in the Trash and cannot be edited. Ask the person before restoring it.",
+        None => said::NO_NOTE,
+        // Not "restore it first" (said.rs).
+        Some(c) if c.trash() => said::IN_TRASH,
         Some(c) => return Some(c.text().to_string()),
     };
     refuse(m, fx, refusal.into());
