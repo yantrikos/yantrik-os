@@ -153,6 +153,9 @@ pub enum Command {
     /// A key took some of the grey suggestion (#1661): it is typed into the line as the person's
     /// own text, and nothing is run. Checked again when it lands, against the screen as it is.
     TakeGhost(crate::ghost::Take),
+    /// Private mode was turned on or off: what is held for the line is let go of now (`learn.rs`),
+    /// at a quiet prompt too.
+    Privacy,
     /// Esc on a line with a grey suggestion: hidden until the line changes.
     HideGhost,
     /// The room the panes have, and the size of a cell, as the window measured them.

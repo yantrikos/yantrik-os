@@ -33,6 +33,20 @@ pub fn base_of(query: &PathQuery, dir: &Path, home: Option<&Path>) -> Option<Pat
     }
 }
 
+/// A name as bash's own completion writes it: a backslash before every character the shell would
+/// read as more than a name (space, `;` `|` `&` `$` backticks, quotes, `<` `>` `(` `)` `*` `?` `[` `]`
+/// `#` `~` `!` `{` `}` and the backslash itself), so taking a row can only name that file.
+pub fn escape(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if " ;|&$`'\"<>()*?[]#~!{}\\".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Rows for the query's word in the folder `real`, each the whole line with the word completed.
 /// Folders first, and a folder ends in `/`.
 pub fn rows(query: &PathQuery, real: &Path) -> Vec<Row> {
@@ -60,7 +74,7 @@ pub fn rows(query: &PathQuery, real: &Path) -> Vec<Row> {
         .into_iter()
         .map(|(is_dir, is_link, name)| {
             let shown = format!("{name}{}", if is_dir { "/" } else { "" });
-            let escaped = format!("{}{shown}", query.folder_part()).replace(' ', "\\ ");
+            let escaped = format!("{}{}", query.folder_part().replace(' ', "\\ "), escape(&shown));
             let note = if is_dir { "folder" } else if is_link { "link" } else { "file" };
             Row { label: shown, line: format!("{}{escaped}", query.before), kind: Kind::File, note: note.into() }
         })

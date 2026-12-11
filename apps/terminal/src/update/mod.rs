@@ -149,6 +149,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         Command::CheckLost { ticket } => life::check_lost(m, fx, ticket),
         Command::Explained { generation, answer } => explain::landed(m, fx, generation, answer),
         Command::TakeGhost(how) => crate::ghost::take(m, fx, how),
+        Command::Privacy => {
+            crate::learn::learn(m);
+            crate::ghost::refresh(m, fx);
+        }
         Command::HideGhost => crate::ghost::hide(m, fx),
         Command::Output => frame::output(m, fx),
         Command::Frame => frame::frame(m, fx),

@@ -148,6 +148,7 @@ impl App for Terminal {
         match event {
             // The person closed the window: with a job running in a shell it asks first.
             Event::CloseRequested(window) => Some(Command::CloseRequested(window)),
+            Event::PrivacyChanged(_) => Some(Command::Privacy),
             // A second launch opened the window again while a close waited for the shells.
             Event::Presented(_) if m.closing => Some(Command::Reopened),
             // A person's quit asks as a close does; a logout (a signal, the display going) asks

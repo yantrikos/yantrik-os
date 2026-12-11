@@ -65,20 +65,26 @@ pub fn wire(cx: &Cx<Terminal>) {
     ui.on_shortcut(move |event| key(&keyed, &event, false));
 }
 
-/// A key: the Terminal's own shortcut, a scroll, or bytes for the shell. `typed` is the terminal
-/// canvas asking; the shortcut callback answers only for shortcuts.
-fn key(cx: &Cx<Terminal>, event: &KeyEvent, typed: bool) -> EventResult {
-    let finding = cx.ui().get_show_search();
-    let window = cx.read(|m| keys::Window {
+/// What a key is decided from. Only a suggestion the screen still agrees with is a key's: the same
+/// check the draw makes, made again now, so a key that comes between a change of the line and the
+/// next frame goes to the shell.
+pub(crate) fn window_of(m: &Model, finding: bool) -> keys::Window {
+    keys::Window {
         asking: m.asking(),
         finding,
         application: m.session().is_some_and(|s| s.application_cursor()),
         rows: m.rows,
         has_shell: m.session().is_some(),
         panes: m.pane_count(),
-        // Only a suggestion the screen still agrees with is a key's: the same check the draw makes.
         ghost: m.tab().is_some_and(|t| crate::ghost::shown(m, t).is_some()),
-    });
+    }
+}
+
+/// A key: the Terminal's own shortcut, a scroll, or bytes for the shell. `typed` is the terminal
+/// canvas asking; the shortcut callback answers only for shortcuts.
+fn key(cx: &Cx<Terminal>, event: &KeyEvent, typed: bool) -> EventResult {
+    let finding = cx.ui().get_show_search();
+    let window = cx.read(|m| window_of(m, finding));
     let pressed = if typed { keys::pressed(event, &window) } else { keys::shortcut(event, &window).unwrap_or(Pressed::Ignored) };
     match pressed {
         Pressed::Ignored => return EventResult::Reject,

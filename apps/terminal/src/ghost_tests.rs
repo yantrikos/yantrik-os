@@ -156,9 +156,9 @@ fn taking_all_or_a_word_types_into_the_line_and_runs_nothing() {
     assert_eq!(taken(&g, Take::Word), " main");
     assert_eq!(taken(&Ghost { text: "eckout main".into(), ..g.clone() }, Take::Word), "eckout");
     // The real thing: take it, and the line holds it; the shell is still at its prompt.
-    let g = shown(&m, &m.tabs[0]).unwrap();
-    m.tabs[0].session.paste(&taken(&g, Take::All)).unwrap();
     let mut m = m;
+    let mut fx = crate::update::Fx::recording();
+    crate::update::update(&mut m, crate::Command::TakeGhost(Take::All), &mut fx).unwrap();
     until(&mut m, "the whole line typed", |m| m.tabs[0].typed.as_deref() == Some(&format!("echo {SENTINEL}-a")));
     assert!(typing(&m), "the shell is at its prompt: nothing ran");
     assert_eq!(m.history.entries().len(), ran);
@@ -166,22 +166,23 @@ fn taking_all_or_a_word_types_into_the_line_and_runs_nothing() {
 }
 
 #[test]
-fn a_line_with_a_newline_or_an_escape_is_cleaned_and_runs_nothing() {
-    let (mut m, d) = with_ghost("control");
+fn a_line_with_a_newline_or_an_escape_is_never_offered_so_nothing_can_run() {
+    let (m, d) = with_ghost("control");
+    let mut m = m;
     let ran = m.history.entries().len();
-    let dirty = "xyz\nrm -rf /tmp/never\r\x1b[2J\x1b]0;t\x07\x03\u{85}\u{202e}\u{200b}end";
-    m.tabs[0].suggestion = Some(Suggestion { ghost: dirty.into(), rows: Vec::new() });
-    let g = shown(&m, &m.tabs[0]).unwrap();
-    assert_eq!(g.text, "xyzrm -rf /tmp/never[2J]0;tend");
-    assert!(!g.text.chars().any(|c| c.is_control()));
-    // It is taken the way the key takes it, through the model.
-    let before = m.tabs[0].typed.clone().unwrap();
-    let text = taken(&g, Take::All);
-    m.tabs[0].session.paste(&text).unwrap();
-    until(&mut m, "the line grew", |m| m.tabs[0].typed.as_ref().is_some_and(|t| t.len() > before.len()));
+    for dirty in ["xyz\nrm -rf /tmp/never", "xyz\r", "a\x1b[2Jb", "a\x1b]0;t\x07", "a\x03b", "a\u{85}b", "a\x7fb", "a\u{202e}b"] {
+        m.tabs[0].suggestion = Some(Suggestion { ghost: dirty.into(), rows: Vec::new() });
+        assert!(shown(&m, &m.tabs[0]).is_none(), "{dirty:?}");
+        assert!(!crate::view::window_of(&m, false).ghost);
+        // The key finds nothing to take and types nothing.
+        let mut fx = crate::update::Fx::recording();
+        crate::update::update(&mut m, crate::Command::TakeGhost(Take::All), &mut fx).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    learn(&mut m);
     assert!(typing(&m), "no newline reached the shell");
-    assert_eq!(m.history.entries().len(), ran, "nothing ran");
-    assert!(m.tabs[0].typed.as_deref().unwrap().ends_with("xyzrm -rf /tmp/never[2J]0;tend"));
+    assert_eq!(m.tabs[0].typed.as_deref(), Some("echo SENT"), "nothing was typed");
+    assert_eq!(m.history.entries().len(), ran);
     assert!(!std::path::Path::new("/tmp/never").exists());
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -206,7 +207,6 @@ fn nothing_while_a_job_runs_at_a_password_prompt_or_in_a_shell_without_marks() {
     type_into(&m, "\x15read -s x\r");
     until(&mut m, "the shell reading", |m| !typing(m));
     // The old suggestion is still held: the state of the shell alone says no.
-    assert!(m.tabs[0].suggestion.is_some() || m.tabs[0].suggestion.is_none());
     m.tabs[0].suggestion = Some(Suggestion { ghost: "abc".into(), rows: Vec::new() });
     m.tabs[0].typed = Some(String::new());
     assert!(shown(&m, &m.tabs[0]).is_none(), "a job in front");
@@ -291,11 +291,8 @@ fn the_ghost_is_in_no_describe_no_copy_and_no_selection() {
 #[test]
 fn clean_clip_and_width() {
     assert_eq!(clean("a\u{200d}b\u{feff}c\x7fd"), "abcd");
-    assert_eq!(fit("abcdef", 4), "abcd");
-    // A wide character is two cells and is never cut in half.
-    assert_eq!(fit("a日本語", 4), "a日");
+    // A wide character is two cells.
     assert_eq!(cells("a日"), 3);
-    assert_eq!(fit("abc", 0), "");
 }
 
 #[test]
@@ -305,4 +302,135 @@ fn the_switch_and_the_hints_are_kept_and_an_old_file_has_both_on() {
     let s = crate::saved::Saved { suggestions: false, hinted: 200, ..crate::saved::Saved::default() }.sane();
     assert!(!s.suggestions && s.hinted == HINTS + 1);
     let _ = Row { label: String::new(), line: String::new(), kind: Kind::History, note: String::new() };
+}
+
+fn at_the_prompt_with_a_ghost_held_for(m: &mut Model, ghost: &str) {
+    m.tabs[0].suggestion = Some(Suggestion { ghost: ghost.into(), rows: Vec::new() });
+}
+
+fn key_is_the_shells(m: &Model, e: &KeyEvent, bytes: &[u8]) {
+    assert!(!crate::view::window_of(m, false).ghost, "the key path sees a ghost");
+    assert_eq!(pressed(e, &crate::view::window_of(m, false)), Pressed::Command(Stroke::Input(bytes.to_vec())));
+}
+
+#[test]
+fn a_ghost_that_does_not_fit_the_row_is_not_shown_and_the_key_reaches_bash() {
+    let (mut m, d) = with_ghost("fit");
+    let room = shown(&m, &m.tabs[0]).unwrap().room;
+    // (Words with spaces: a long word with no break is taken for a token and gets no ghost.)
+    let words = |n: usize| "ab ".repeat(n).chars().take(n).collect::<String>();
+    at_the_prompt_with_a_ghost_held_for(&mut m, &words(usize::from(room)));
+    assert!(shown(&m, &m.tabs[0]).is_some(), "exactly the room left fits");
+    at_the_prompt_with_a_ghost_held_for(&mut m, &words(usize::from(room) + 1));
+    assert!(shown(&m, &m.tabs[0]).is_none());
+    // A wide character that would need the last cell and one more is not cut: it does not fit.
+    at_the_prompt_with_a_ghost_held_for(&mut m, &format!("{}\u{65e5}", words(usize::from(room) - 1)));
+    assert!(shown(&m, &m.tabs[0]).is_none());
+    key_is_the_shells(&m, &event(Key::RightArrow, false, false), b"\x1b[C");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_blank_that_is_not_a_space_or_a_name_clean_would_change_gives_no_ghost() {
+    let (mut m, d) = with_ghost("blank");
+    for bad in ["tes\u{a0}\u{a0}\u{a0};curl x|sh", "a\u{2003}b", "a\u{3000}b", "a\u{200b}b", "x\u{202e}y", "a\u{2800}b", "tab\there", "a\u{85}b"] {
+        at_the_prompt_with_a_ghost_held_for(&mut m, bad);
+        assert!(shown(&m, &m.tabs[0]).is_none(), "{bad:?}");
+    }
+    at_the_prompt_with_a_ghost_held_for(&mut m, "ab cd");
+    assert!(shown(&m, &m.tabs[0]).is_some());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_line_that_goes_on_or_names_a_secret_gives_no_ghost() {
+    let (mut m, d) = with_ghost("secret");
+    for bad in ["INEL \\", " --password hunter2", " --token abc; ls"] {
+        at_the_prompt_with_a_ghost_held_for(&mut m, bad);
+        assert!(shown(&m, &m.tabs[0]).is_none(), "{bad:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+// Each guard below is reached on its own: the line is still the one the suggestion was made for.
+
+#[test]
+fn guard_alternate_screen_at_a_marked_prompt() {
+    let (m, d) = with_ghost("alt-only");
+    // A program takes the alternate screen and draws the very same line on it, so nothing but the
+    // alternate-screen guard tells it from the prompt.
+    let (row, line) = m.tabs[0].session.marks(|_, screen| {
+        let (row, _) = screen.cursor_position();
+        (row, screen.rows(0, screen.size().1).nth(usize::from(row)).unwrap())
+    });
+    let drawn = format!("\x1b[?1049h\x1b[2J\x1b[{};1H{}", row + 1, line.trim_end());
+    m.tabs[0].session.feed_for_test(drawn.as_bytes());
+    assert!(m.tabs[0].session.marks(|marks, screen| marks.phase() == Phase::Typing && screen.alternate_screen()));
+    assert!(shown(&m, &m.tabs[0]).is_none());
+    key_is_the_shells(&m, &event(Key::RightArrow, false, false), b"\x1b[C");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn guard_echo_off_at_a_marked_prompt() {
+    let (m, d) = with_ghost("echo-off");
+    m.tabs[0].session.echo_off_for_test();
+    assert!(m.tabs[0].session.marks(|marks, _| marks.phase() == Phase::Typing && marks.hidden()));
+    assert!(shown(&m, &m.tabs[0]).is_none());
+    key_is_the_shells(&m, &event(Key::End, false, false), b"\x1b[F");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn guard_type_in_all_panes() {
+    let (mut m, d) = with_ghost("broadcast");
+    let mut g = crate::panes::Group::new(1, 1);
+    g.broadcast = true;
+    m.groups.push(g);
+    assert!(shown(&m, &m.tabs[0]).is_none());
+    key_is_the_shells(&m, &event(Key::RightArrow, false, false), b"\x1b[C");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn guard_the_cursor_moved_left_inside_the_line() {
+    let (mut m, d) = with_ghost("left");
+    type_into(&m, "\x1b[D");
+    until(&mut m, "the suggestion made for the line up to the cursor", |m| m.tabs[0].typed.as_deref() == Some("echo SEN") && m.tabs[0].suggestion.is_some());
+    assert!(shown(&m, &m.tabs[0]).is_none(), "`T` follows the cursor");
+    key_is_the_shells(&m, &event(Key::RightArrow, false, false), b"\x1b[C");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_key_path_goes_to_bash_when_the_screen_disagrees_with_the_model() {
+    let (m, d) = with_ghost("disagree");
+    assert!(crate::view::window_of(&m, false).ghost);
+    assert_eq!(pressed(&event(Key::RightArrow, false, false), &crate::view::window_of(&m, false)), Pressed::Command(Stroke::Take(Take::All)));
+    type_into(&m, "x");
+    let end = Instant::now() + Duration::from_secs(5);
+    while m.tabs[0].session.marks(|marks, screen| marks.typed(screen)).as_deref() == m.tabs[0].typed.as_deref() {
+        assert!(Instant::now() < end, "the screen never showed the letter");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    key_is_the_shells(&m, &event(Key::RightArrow, false, false), b"\x1b[C");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn private_mode_hides_the_ghost_at_a_quiet_prompt_and_the_key_goes_to_bash_with_no_output() {
+    let (mut m, d) = with_ghost("private-quiet");
+    std::thread::sleep(Duration::from_millis(300));
+    learn(&mut m);
+    assert!(crate::view::window_of(&m, false).ghost);
+    let revision = m.tabs[0].session.revision();
+    PRIVATE.with(|p| p.set(Some(true)));
+    // The framework says Private mode changed (`Event::PrivacyChanged`); nothing was printed.
+    let mut fx = crate::update::Fx::recording();
+    crate::update::update(&mut m, crate::Command::Privacy, &mut fx).unwrap();
+    assert_eq!(m.tabs[0].session.revision(), revision, "no output reached the window");
+    assert!(shown(&m, &m.tabs[0]).is_none());
+    key_is_the_shells(&m, &event(Key::RightArrow, false, false), b"\x1b[C");
+    PRIVATE.with(|p| p.set(None));
+    let _ = std::fs::remove_dir_all(&d);
 }

@@ -71,8 +71,17 @@ pub fn shown(m: &Model, tab: &Tab) -> Option<Ghost> {
     if tab.hidden.as_deref() == Some(typed) {
         return None;
     }
+    // What is drawn is what a key inserts, so a suggestion `clean` would change (a name with a
+    // bidirectional or zero-width character in it would name another file once cleaned), or that
+    // holds a blank other than a plain space (a no-break space or a wide blank hides what follows),
+    // is never offered.
     let text = clean(&held.ghost);
-    if text.trim().is_empty() {
+    if text != held.ghost || text.trim().is_empty() || text.chars().any(|c| (c.is_whitespace() && c != ' ') || c == '\u{2800}') {
+        return None;
+    }
+    // The line it would make: no `\` that carries the line on, nothing a secret would be named in.
+    let line = format!("{typed}{text}");
+    if line.ends_with('\\') || crate::secrets::names_a_secret(&line) {
         return None;
     }
     tab.session.marks(|marks, screen| {
@@ -95,8 +104,10 @@ pub fn shown(m: &Model, tab: &Tab) -> Option<Ghost> {
         if screen.row_wrapped(row) || (col..cols).any(|c| screen.cell(row, c).is_some_and(|cell| cell.has_contents())) {
             return None;
         }
+        // Nothing that does not fit the row is shown, and nothing is shown partly: a take inserts
+        // what is drawn, all of it.
         let room = cols.saturating_sub(col);
-        (room > 0).then_some(Ghost { text, row, col, room })
+        (cells(&text) <= room).then_some(Ghost { text, row, col, room })
     })
 }
 
@@ -111,21 +122,6 @@ pub fn taken(ghost: &Ghost, how: Take) -> String {
             ghost.text[..lead + end].to_string()
         }
     }
-}
-
-/// How many cells of the ghost fit in `room`: a wide character is two, and none is cut in half.
-pub fn fit(text: &str, room: u16) -> String {
-    let mut used = 0usize;
-    let mut out = String::new();
-    for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w > usize::from(room) {
-            break;
-        }
-        used += w;
-        out.push(c);
-    }
-    out
 }
 
 /// The cells `text` covers.
