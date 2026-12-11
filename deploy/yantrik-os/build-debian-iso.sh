@@ -218,7 +218,11 @@ sudo tee "$ROOTFS/etc/apt/apt.conf.d/20auto-upgrades" > /dev/null <<'APT'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT
+# The two #clear lines empty Debian's own lists (50unattended-upgrades names the main archive too)
+# before ours is added, so only the security suite is left. Same text as yantrik-update writes.
 sudo tee "$ROOTFS/etc/apt/apt.conf.d/52yantrik-unattended-upgrades" > /dev/null <<'APT'
+#clear Unattended-Upgrade::Origins-Pattern;
+#clear Unattended-Upgrade::Allowed-Origins;
 Unattended-Upgrade::Origins-Pattern {
     "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
 };

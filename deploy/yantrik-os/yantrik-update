@@ -2110,9 +2110,11 @@ missing_packages() { # <status-command> <name>...
 # An image from before #1681 had one apt line, the release itself: no `-security`, no `-updates`,
 # and nothing to install a fix on its own. `reconcile` puts the two suites in a file of its own,
 # /etc/apt/sources.list.d/yantrik-security.sources, and only the ones no source file on the
-# machine names already. It never edits or removes a line a person wrote, and the file it owns is
-# rewritten only when what it should say changes (nothing on a second run). The apt directory and
-# the release are variables only so the selftest can use scratch ones.
+# machine names already (a `deb-src` line, or a stanza that is `Enabled: no`, does not count).
+# It takes the mirror from the machine's own main Debian source, and never edits or removes a line
+# a person wrote. The file it owns is rewritten only when what it should say changes (nothing on
+# a second run), and every file it writes is made beside its target and renamed into place. The
+# apt directory and the release are variables only so the selftest can use scratch ones.
 SECURITY_SOURCES_NAME="yantrik-security.sources"
 security_apt_dir() { apt_setting APT_ETC /etc/apt; }
 security_codename() {
@@ -2124,31 +2126,109 @@ security_is_debian() {
   [ -n "$(apt_setting CODENAME "")" ] && return 0
   [ "$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")" = debian ]
 }
-# Is <suite> named by any apt source this machine has, other than the file this updater owns?
-security_suite_present() { # <apt dir> <suite>
-  local d="$1" suite="$2" f
-  for f in "$d/sources.list" "$d"/sources.list.d/*.list "$d"/sources.list.d/*.sources; do
-    [ -f "$f" ] || continue
-    [ "$(basename "$f")" = "$SECURITY_SOURCES_NAME" ] && continue
-    # deb lines name the suite as a word of their own; deb822 files on a `Suites:` line.
-    grep -vE '^[[:space:]]*#' "$f" | grep -E '^[[:space:]]*(deb(-src)?[[:space:]]|Suites:)' \
-      | grep -qE "(^|[[:space:]])${suite}([[:space:]]|$)" && return 0
-  done
-  return 1
+# What this machine's own sources say, read only: one line per fact, `has <suite>` for each of
+# <codename>-updates and <codename>-security an enabled `deb` source names, and `uri <uri>` for
+# the first enabled `deb` source of the release itself.
+security_scan() { # <apt dir> <codename>
+  python3 -I - "$1" "$2" "$SECURITY_SOURCES_NAME" <<'PY'
+import glob, os, re, sys
+d, cn, own = sys.argv[1:4]
+files = [os.path.join(d, "sources.list")] + sorted(glob.glob(os.path.join(d, "sources.list.d", "*.list"))) \
+      + sorted(glob.glob(os.path.join(d, "sources.list.d", "*.sources")))
+has, uri = set(), None
+def note(uris, suites):
+    global uri
+    for s in suites:
+        if s in (cn + "-updates", cn + "-security"):
+            has.add(s)
+        if s == cn and uri is None and uris:
+            uri = uris[0]
+for f in files:
+    if os.path.basename(f) == own or not os.path.isfile(f):
+        continue
+    try:
+        text = open(f, errors="replace").read()
+    except OSError:
+        continue
+    if f.endswith(".sources"):
+        for stanza in re.split(r"\n\s*\n", text):
+            fields = {}
+            for line in stanza.splitlines():
+                if line.lstrip().startswith("#") or ":" not in line or line[0] in " \t":
+                    continue
+                k, v = line.split(":", 1)
+                fields[k.strip().lower()] = v.strip()
+            if fields.get("enabled", "yes").lower() in ("no", "false", "0"):
+                continue
+            if "deb" not in fields.get("types", "").split():
+                continue
+            note(fields.get("uris", "").split(), fields.get("suites", "").split())
+    else:
+        for line in text.splitlines():
+            line = line.split("#", 1)[0]
+            m = re.match(r"\s*deb\s+(\[[^\]]*\]\s*)?(\S+)\s+(\S+)", line)
+            if m:
+                note([m.group(2)], [m.group(3)])
+for s in sorted(has):
+    print("has", s)
+if uri:
+    print("uri", uri)
+PY
 }
 # What yantrik-security.sources should say for this machine: nothing when both suites are there.
+# The URI is the machine's own main source (a local mirror stays a local mirror); the security
+# archive sits beside it as `debian-security`.
 security_sources_body() { # <apt dir> <codename>
-  local d="$1" cn="$2" suites=""
-  security_suite_present "$d" "$cn-updates" || suites="$cn-updates"
-  if ! security_suite_present "$d" "$cn-security"; then
-    printf 'Types: deb\nURIs: http://deb.debian.org/debian-security\nSuites: %s-security\nComponents: main contrib non-free non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' "$cn"
-    [ -z "$suites" ] || printf '\n'
+  local d="$1" cn="$2" scan uri sec_uri="" need_sec=1 need_upd=1 stanza=""
+  scan="$(security_scan "$d" "$cn")" || return 1
+  printf '%s\n' "$scan" | grep -qx "has $cn-security" && need_sec=0
+  printf '%s\n' "$scan" | grep -qx "has $cn-updates" && need_upd=0
+  uri="$(printf '%s\n' "$scan" | sed -n 's/^uri //p' | head -1)"
+  if [ -z "$uri" ]; then
+    uri="http://deb.debian.org/debian"
+    info "no main Debian source found in $d; using $uri for the missing suites" >&2
   fi
-  [ -z "$suites" ] || printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: %s\nComponents: main contrib non-free non-free-firmware\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' "$suites"
+  case "$uri" in
+    */debian/|*/debian) sec_uri="${uri%/}-security" ;;
+    *) sec_uri="http://deb.debian.org/debian-security"
+       info "the main source ($uri) has no debian-security beside it; using $sec_uri" >&2 ;;
+  esac
+  local comps="main contrib non-free non-free-firmware" key="/usr/share/keyrings/debian-archive-keyring.gpg"
+  if [ "$need_sec" = 1 ]; then
+    printf 'Types: deb\nURIs: %s\nSuites: %s-security\nComponents: %s\nSigned-By: %s\n' "$sec_uri" "$cn" "$comps" "$key"
+    stanza=1
+  fi
+  if [ "$need_upd" = 1 ]; then
+    [ -z "$stanza" ] || printf '\n'
+    printf 'Types: deb\nURIs: %s\nSuites: %s-updates\nComponents: %s\nSigned-By: %s\n' "$uri" "$cn" "$comps" "$key"
+  fi
 }
+# Written beside the target and renamed into place, mode 0644 root:root. A rename replaces a
+# symlink standing at the target instead of following it.
 security_write() { # <dest> <body file>
-  if [ "$(id -u)" = 0 ] || selftest_standins; then install -m 0644 "$2" "$1"
-  else sudo -n install -m 0644 -o root -g root "$2" "$1" 2>/dev/null; fi
+  local dest="$1" tmp="$(dirname "$1")/.$(basename "$1").new.$$" as=()
+  if [ "$(id -u)" != 0 ] && ! selftest_standins; then as=(sudo -n); fi
+  if selftest_standins; then
+    install -m 0644 "$2" "$tmp" && mv -T -f "$tmp" "$dest"
+  else
+    "${as[@]}" install -m 0644 -o root -g root "$2" "$tmp" 2>/dev/null && "${as[@]}" mv -T -f "$tmp" "$dest" 2>/dev/null \
+      || { "${as[@]}" rm -f "$tmp" 2>/dev/null; return 1; }
+  fi
+}
+# Debian's own 50unattended-upgrades lists the main archive as well as the security one. The two
+# `#clear` lines empty both lists before ours is added, so what is left is the security suite
+# alone. Never reboots, never removes anything. The image build writes the same text.
+security_uu_body() {
+  printf '%s\n' \
+    '#clear Unattended-Upgrade::Origins-Pattern;' \
+    '#clear Unattended-Upgrade::Allowed-Origins;' \
+    'Unattended-Upgrade::Origins-Pattern {' \
+    '    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' \
+    '};' \
+    'Unattended-Upgrade::Automatic-Reboot "false";' \
+    'Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";' \
+    'Unattended-Upgrade::Remove-New-Unused-Dependencies "false";' \
+    'Unattended-Upgrade::Remove-Unused-Dependencies "false";'
 }
 reconcile_security_sources() {
   security_is_debian || return 0
@@ -2156,12 +2236,12 @@ reconcile_security_sources() {
   [ -d "$d" ] && [ -n "$cn" ] || return 0
   say "Debian security updates"
   local body dest="$d/sources.list.d/$SECURITY_SOURCES_NAME" tmp
-  body="$(security_sources_body "$d" "$cn")"
+  body="$(security_sources_body "$d" "$cn")" || { warn "could not read the apt sources in $d"; return 0; }
   tmp="$(mktemp)"
   if [ -z "$body" ]; then
     # Everything is there. A file of ours that has become redundant would only make apt warn of
     # a duplicate; it is ours, so it goes.
-    if [ -f "$dest" ]; then
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
       if { [ "$(id -u)" = 0 ] || selftest_standins; } && rm -f "$dest" || sudo -n rm -f "$dest" 2>/dev/null; then
         info "the security suites are in this machine's own sources now; $dest removed"
       fi
@@ -2171,7 +2251,7 @@ reconcile_security_sources() {
   else
     mkdir -p "$d/sources.list.d" 2>/dev/null || true
     printf '%s\n' "$body" > "$tmp"
-    if cmp -s "$tmp" "$dest" 2>/dev/null; then
+    if [ ! -L "$dest" ] && cmp -s "$tmp" "$dest" 2>/dev/null; then
       info "$dest is as it should be"
     elif security_write "$dest" "$tmp"; then
       info "added the missing Debian suites in $dest; no line of yours was touched"
@@ -2183,8 +2263,10 @@ reconcile_security_sources() {
   # files of their own name; Debian's 20auto-upgrades is only written when there is none.
   local ac="$d/apt.conf.d"
   if [ -d "$ac" ]; then
-    printf 'Unattended-Upgrade::Origins-Pattern {\n    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";\n};\nUnattended-Upgrade::Automatic-Reboot "false";\nUnattended-Upgrade::Remove-Unused-Kernel-Packages "false";\nUnattended-Upgrade::Remove-New-Unused-Dependencies "false";\nUnattended-Upgrade::Remove-Unused-Dependencies "false";\n' > "$tmp"
-    cmp -s "$tmp" "$ac/52yantrik-unattended-upgrades" 2>/dev/null || security_write "$ac/52yantrik-unattended-upgrades" "$tmp" || true
+    security_uu_body > "$tmp"
+    if [ -L "$ac/52yantrik-unattended-upgrades" ] || ! cmp -s "$tmp" "$ac/52yantrik-unattended-upgrades" 2>/dev/null; then
+      security_write "$ac/52yantrik-unattended-upgrades" "$tmp" || true
+    fi
     if [ ! -e "$ac/20auto-upgrades" ]; then
       printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$tmp"
       security_write "$ac/20auto-upgrades" "$tmp" || true
@@ -2193,18 +2275,48 @@ reconcile_security_sources() {
   rm -f "$tmp"
 }
 
-# When security updates last ran (unattended-upgrades' own stamp), how many are waiting (from what
-# apt already has: a simulation, no network), and whether a reboot is needed. Words for `status`.
+# When security updates last ran (unattended-upgrades' own stamp), how many are waiting, and
+# whether a reboot is needed. Words for `status`.
 security_last_run() {
   local f; f="$(apt_setting UU_STAMP /var/lib/apt/periodic/unattended-upgrades-stamp)"
   if [ -e "$f" ]; then date -d "@$(stat -c %Y "$f")" '+%Y-%m-%d %H:%M'; else printf 'never'; fi
 }
-security_pending() {
+# The count is a simulated full upgrade (a kernel's new ABI package is only in a full-upgrade),
+# which is an apt solve: so it is kept in a root-owned file and made again only when apt's lists
+# are newer than it or it is over six hours old. No network, nothing installed.
+security_cache_file() { apt_setting SECURITY_CACHE /var/lib/yantrik/security-pending; }
+security_pending_compute() {
   local sim
   if selftest_standins && [ -n "${YANTRIK_SECURITY_SIM:-}" ]; then sim="$(cat "$YANTRIK_SECURITY_SIM" 2>/dev/null)"
-  elif command -v apt-get >/dev/null 2>&1; then sim="$(timeout 20 apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null || true)"
+  elif command -v apt-get >/dev/null 2>&1; then sim="$(timeout 20 apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null || true)"
   else printf 'unknown'; return 0; fi
   printf '%s\n' "$sim" | grep -E '^Inst ' | grep -c -- '-security' || true
+}
+security_pending() {
+  local cache lists now age cached n
+  cache="$(security_cache_file)"; lists="$(apt_setting APT_LISTS /var/lib/apt/lists)"; now="$(date +%s)"
+  if [ -f "$cache" ] && [ ! -L "$cache" ] && { [ "$(stat -c %u "$cache" 2>/dev/null)" = 0 ] || selftest_standins; }; then
+    read -r age cached < "$cache" 2>/dev/null || true
+    if [ -n "${age:-}" ] && [ -n "${cached:-}" ] && [ "$age" -le "$now" ] 2>/dev/null \
+       && [ $((now - age)) -lt "$(apt_setting SECURITY_CACHE_SECS 21600)" ] \
+       && [ ! "$lists" -nt "$cache" ]; then
+      printf '%s' "$cached"; return 0
+    fi
+  fi
+  n="$(security_pending_compute)"
+  # Only root (or sudo without a prompt) can write the root-owned file; a failure just means the
+  # next call computes again.
+  if [ "$n" != unknown ]; then
+    local t; t="$(mktemp)"; printf '%s %s\n' "$now" "$n" > "$t"
+    if [ "$(id -u)" = 0 ] || selftest_standins; then
+      mkdir -p "$(dirname "$cache")" 2>/dev/null; install -m 0644 "$t" "$cache.new.$$" 2>/dev/null && mv -T -f "$cache.new.$$" "$cache" 2>/dev/null
+    else
+      sudo -n mkdir -p "$(dirname "$cache")" 2>/dev/null
+      sudo -n install -m 0644 -o root -g root "$t" "$cache.new.$$" 2>/dev/null && sudo -n mv -T -f "$cache.new.$$" "$cache" 2>/dev/null
+    fi
+    rm -f "$t"
+  fi
+  printf '%s' "$n"
 }
 security_reboot_required() {
   [ -e "$(apt_setting REBOOT_REQUIRED /var/run/reboot-required)" ] && printf yes || printf no
@@ -6251,51 +6363,122 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   # 10b. Debian security updates (#1681): the sources the image build writes, and reconcile
   #      adding the missing suites to a machine without them.
   local sb="$root/security" bd; bd="$(dirname "$SELF_PATH")/build-debian-iso.sh"
+  local want_uu; want_uu="$(security_uu_body)"
+  # Every rule of the unattended-upgrades drop-in, asserted on the text itself.
+  local rule
+  for rule in '#clear Unattended-Upgrade::Origins-Pattern;' '#clear Unattended-Upgrade::Allowed-Origins;' \
+              'codename=${distro_codename}-security' 'Automatic-Reboot "false"' \
+              'Remove-Unused-Kernel-Packages "false"' 'Remove-New-Unused-Dependencies "false"' 'Remove-Unused-Dependencies "false"'; do
+    t "the updater's drop-in has: $rule" "$rule" "$want_uu"
+  done
+  is "the updater's drop-in starts by clearing both of Debian's origin lists" \
+    '#clear Unattended-Upgrade::Origins-Pattern; #clear Unattended-Upgrade::Allowed-Origins;' \
+    "$(printf '%s\n' "$want_uu" | head -2 | tr '\n' ' ' | sed 's/ $//')"
   if [ -f "$bd" ]; then
-    local DEBIAN_SUITE DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR built
+    local DEBIAN_SUITE DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR built built_uu
     eval "$(grep -E '^DEBIAN_(SUITE|MIRROR|SECURITY_MIRROR)=' "$bd")"
     built="$(sed -n '/debian\.sources" > \/dev\/null <<APT$/,/^APT$/p' "$bd" | sed '1d;$d')"
     built="$(eval "cat <<APT
 $built
 APT")"
-    t "the image's sources name trixie" "Suites: trixie trixie-updates" "$built"
+    t "the image's sources name trixie and trixie-updates" "Suites: trixie trixie-updates" "$built"
     t "and trixie-security from the security mirror" "URIs: http://deb.debian.org/debian-security" "$built"
     t "which carries trixie-security" "Suites: trixie-security" "$built"
     t "with firmware components" "non-free-firmware" "$built"
+    t "signed by Debian's archive keyring" "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg" "$built"
+    is "and never trusted=yes" "" "$(printf '%s' "$built" | grep -i 'trusted' || true)"
     is "the image keeps no one-line sources.list" "" "$(grep -E 'tee "\$ROOTFS/etc/apt/sources\.list"' "$bd" || true)"
-    t "the image limits unattended upgrades to the security origin" 'codename=${distro_codename}-security' "$(grep -F 'distro_codename' "$bd")"
-    t "and never reboots by itself" 'Automatic-Reboot "false"' "$(grep -F 'Automatic-Reboot' "$bd")"
+    built_uu="$(sed -n "/52yantrik-unattended-upgrades\" > \/dev\/null <<'APT'\$/,/^APT\$/p" "$bd" | sed '1d;$d')"
+    is "the image's drop-in is the one the updater writes" "$want_uu" "$built_uu"
   fi
   if [ -n "${pkgs:-}" ]; then
     t "unattended-upgrades is in the package list" "unattended-upgrades" "$(printf '%s\n' "${shipped[@]}" | grep -x unattended-upgrades)"
   fi
+  # The origins that are left once Debian's own 50unattended-upgrades and ours are read together.
+  if command -v apt-config >/dev/null 2>&1; then
+    local ac="$root/uu-conf"; mkdir -p "$ac"
+    cat > "$ac/50unattended-upgrades" <<'APT'
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename},label=Debian";
+        "origin=Debian,codename=${distro_codename},label=Debian-Security";
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+APT
+    printf '%s\n' "$want_uu" > "$ac/52yantrik-unattended-upgrades"
+    # apt-config reads Dir::Etc::parts: a scratch directory holds the two files in apt's own order.
+    local left; left="$(APT_CONFIG=/dev/null apt-config -o "Dir::Etc::parts=$ac" -o "Dir::Etc::main=/dev/null" dump 2>/dev/null | grep -i 'Unattended-Upgrade::Origins-Pattern' || true)"
+    is "only the security origin is left of Debian's three patterns" \
+      'Unattended-Upgrade::Origins-Pattern::  "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' \
+      "$(printf '%s\n' "$left" | grep -E '::' | sed -E 's/^(Unattended-Upgrade::Origins-Pattern::)[^"]*/\1  /' | tr -s ' ')"
+  else
+    info "apt-config is not here: the effective origin list was not checked"
+  fi
+
   mkdir -p "$sb/apt/sources.list.d" "$sb/apt/apt.conf.d"
-  printf '# mine\ndeb http://mirror.example.invalid/debian trixie main\n' > "$sb/apt/sources.list"
+  printf '# mine\ndeb http://mirror.example.invalid/debian trixie main\ndeb-src http://mirror.example.invalid/debian trixie-security main\n' > "$sb/apt/sources.list"
   printf 'deb http://ppa.example.invalid/x stable main\n' > "$sb/apt/sources.list.d/mine.list"
   local before; before="$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list")"
   local sec_env=(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb/apt" YANTRIK_CODENAME=trixie "YANTRIK_PREFIX=$sb/prefix")
   "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
   out="$(cat "$sb/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
-  t "reconcile adds trixie-security to a machine that lacks it" "Suites: trixie-security" "$out"
+  t "reconcile adds trixie-security to a machine that lacks it (a deb-src line does not count)" "Suites: trixie-security" "$out"
   t "and trixie-updates" "Suites: trixie-updates" "$out"
+  t "from the machine's own mirror, not deb.debian.org" "URIs: http://mirror.example.invalid/debian-security" "$out"
+  t "the updates suite from that mirror too" "URIs: http://mirror.example.invalid/debian" "$out"
+  t "signed by Debian's archive keyring" "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg" "$out"
+  is "never trusted=yes" "" "$(printf '%s' "$out" | grep -i trusted || true)"
   is "it leaves a person's own lines alone" "$before" "$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list")"
   local sum1; sum1="$(find "$sb/apt" -type f -exec sha256sum {} + | sort)"
   "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
   is "a second run changes nothing" "$sum1" "$(find "$sb/apt" -type f -exec sha256sum {} + | sort)"
-  t "unattended-upgrades is held to the security origin" 'codename=${distro_codename}-security' "$(cat "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades")"
-  t "and never reboots" 'Automatic-Reboot "false"' "$(cat "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades")"
-  # A person who already has the security suite (in their own file) gets nothing added.
+  is "the drop-in on the machine is the one the image ships" "$want_uu" "$(cat "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades")"
+  # A symlink at a target is replaced, not followed.
+  printf 'elsewhere\n' > "$sb/elsewhere"
+  rm -f "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades"; ln -s "$sb/elsewhere" "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades"
+  "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  is "a symlink where the drop-in goes is replaced by a plain file" "file" \
+    "$([ -f "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades" ] && [ ! -L "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades" ] && echo file || echo link)"
+  is "and the file it pointed at is untouched" "elsewhere" "$(cat "$sb/elsewhere")"
+  is "the new file is mode 0644" "644" "$(stat -c %a "$sb/apt/apt.conf.d/52yantrik-unattended-upgrades")"
+  # Sources that are already deb822, with the security suite: nothing added.
   local sb2="$root/security2"; mkdir -p "$sb2/apt/sources.list.d"
-  printf 'deb http://deb.debian.org/debian-security trixie-security main\ndeb http://deb.debian.org/debian trixie-updates main\n' > "$sb2/apt/sources.list"
+  printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: trixie-security\nComponents: main\n' > "$sb2/apt/sources.list.d/debian.sources"
   env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb2/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security >/dev/null 2>&1
-  is "a machine that has both suites gets no file" "none" "$(ls "$sb2/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
-  # status: pending and last run, from stand-ins.
+  is "a machine whose deb822 sources have both suites gets no file" "none" "$(ls "$sb2/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
+  # Disabled, or source-only, stanzas do not count.
+  local sb3="$root/security3"; mkdir -p "$sb3/apt/sources.list.d"
+  printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: trixie-security\nComponents: main\nEnabled: no\n\nTypes: deb-src\nURIs: http://deb.debian.org/debian\nSuites: trixie-updates\nComponents: main\n' > "$sb3/apt/sources.list.d/debian.sources"
+  env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb3/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security >/dev/null 2>&1
+  out="$(cat "$sb3/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
+  t "an Enabled: no stanza does not count as having trixie-security" "Suites: trixie-security" "$out"
+  t "and a deb-src only stanza does not count as having trixie-updates" "Suites: trixie-updates" "$out"
+  # No main source at all: the Debian default, and it says so.
+  local sb4="$root/security4"; mkdir -p "$sb4/apt/sources.list.d"; : > "$sb4/apt/sources.list"
+  out="$(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb4/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security 2>&1)"
+  t "with no main source it falls back to deb.debian.org and says so" "no main Debian source found" "$out"
+  t "using deb.debian.org" "URIs: http://deb.debian.org/debian-security" "$(cat "$sb4/apt/sources.list.d/yantrik-security.sources")"
+  # The person adds the suites themselves: our file goes, nothing else changes.
+  printf 'deb http://mirror.example.invalid/debian-security trixie-security main\ndeb http://mirror.example.invalid/debian trixie-updates main\n' > "$sb/apt/sources.list.d/theirs.list"
+  local theirs; theirs="$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list" "$sb/apt/sources.list.d/theirs.list")"
+  "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  is "once the person has both suites, our now-redundant file is removed" "none" "$(ls "$sb/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
+  is "and none of their lines changed" "$theirs" "$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list" "$sb/apt/sources.list.d/theirs.list")"
+  # status: pending (a full upgrade's), last run and reboot, from stand-ins; cached.
   printf 'Inst libc6 [1] (2 Debian-Security:13/stable-security [amd64])\nInst foo [1] (2 Debian:13/stable [amd64])\nInst openssl [1] (2 Debian-Security:13/trixie-security [amd64])\n' > "$sb/sim"
-  : > "$sb/stamp"; : > "$sb/reboot"
-  out="$(env YANTRIK_SELFTEST=1 YANTRIK_PREFIX="$sb/prefix" "YANTRIK_SECURITY_SIM=$sb/sim" "YANTRIK_UU_STAMP=$sb/stamp" "YANTRIK_REBOOT_REQUIRED=$sb/reboot" "$0" status --porcelain)"
+  : > "$sb/stamp"; : > "$sb/reboot"; mkdir -p "$sb/lists"
+  local st_env=(env YANTRIK_SELFTEST=1 YANTRIK_PREFIX="$sb/prefix" "YANTRIK_SECURITY_SIM=$sb/sim" "YANTRIK_UU_STAMP=$sb/stamp" "YANTRIK_REBOOT_REQUIRED=$sb/reboot" "YANTRIK_SECURITY_CACHE=$sb/cache" "YANTRIK_APT_LISTS=$sb/lists")
+  out="$("${st_env[@]}" "$0" status --porcelain)"
   t "status counts the pending security updates" "security_pending=2" "$out"
   t "says when they last ran" "security_last_run=20" "$out"
   t "and says a reboot is needed" "reboot_required=yes" "$out"
+  t "the security fields come after the bridge's" "bridge_reason=" "$(printf '%s\n' "$out" | sed -n '/^bridge_reason=/,$p')"
+  rm -f "$sb/sim"
+  t "a second status call reads the cache, not apt" "security_pending=2" "$("${st_env[@]}" "$0" status --porcelain)"
+  sleep 1; touch "$sb/lists"
+  printf 'Inst a [1] (2 x:13/trixie-security [amd64])\n' > "$sb/sim"
+  t "newer apt lists make it count again" "security_pending=1" "$("${st_env[@]}" "$0" status --porcelain)"
+  printf '1 9\n' > "$sb/cache"
+  t "a cache over six hours old is made again" "security_pending=1" "$("${st_env[@]}" "$0" status --porcelain)"
 
   # N. install-mind: a bundle is checked whole before anything moves, and a Mind that does not
   #    attach is taken back out. Bundles built here, in the package.sh layout. Never as root: its
