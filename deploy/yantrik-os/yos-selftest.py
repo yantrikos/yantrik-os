@@ -770,6 +770,21 @@ def check_send_mail():
                   code == 1 and "yos send-mail" in err and "Nothing was asked" in err, (err, code))
         check("and no card was raised, whatever the spelling", not shell.calls, shell.calls)
 
+        print("yos act shell send_mail_asked: the mail is on stdin, never on a command line (#1672)")
+        shell.calls.clear()
+        for spelling in ("shell", "App-Shell", "yantrik"):
+            out, err, code = run(lambda: yos.cmd_act([spelling, "send_mail_asked", "to=a@example.com", "body=hi"]))
+            check("`%s`: key=value arguments are refused before any card" % spelling,
+                  code == 1 and "stdin" in err and "never on a command line" in err and "Nothing was asked" in err, (err, code))
+            out, err, code = run(lambda: yos.cmd_act([spelling, "send_mail_asked", "--args-stdin", "to=a@example.com"]))
+            check("`%s`: nothing may come beside --args-stdin" % spelling, code == 1 and "No key=value" in err, (err, code))
+        out, err, code = run(lambda: yos.cmd_act(["shell", "set_theme", "--args-stdin"]))
+        check("--args-stdin is for send_mail_asked only", code == 1 and "send_mail_asked" in err, (err, code))
+        check("and nothing reached the shell", not shell.calls, shell.calls)
+        check("a Mind's own `wait` does not change how long send_mail_asked is waited for",
+              all(yos.act_timeout("send_mail_asked", {"wait": w}) == 235 for w in (1, 5, 60, 9999)) and yos.act_timeout("send_mail_asked", {}) == 235)
+        check("while other acts still honour it", yos.act_timeout("agent_run", {"wait": 300}) == 320)
+
         print("the rule is the same in `yos` as in the contract (shared vectors)")
         for v in vectors["cards"]:
             got, why = yos.mail_request(dict(v["mail"]))

@@ -24,7 +24,7 @@ loader.exec_module(mcp)
 FAILED = []
 
 
-def check(name, ok):
+def check(name, ok, detail=None):
     print(("ok   " if ok else "FAIL ") + name)
     if not ok:
         FAILED.append(name)
@@ -101,10 +101,18 @@ finally:
         os.environ["YANTRIK_MIND_RUN"] = saved[2]
 check("on the door, the bridge asks for no approval itself", not asked)
 argv, timeout, kw = ran[0] if ran else ([], 0, {})
+import json as _json
 check("on the door, the call is the shell's send_mail_asked and not `yos send-mail`", "send_mail_asked" in argv and "send-mail" not in argv)
-check("on the door, no approval id is taken or given and the mail is not on stdin", "approval_id" not in " ".join(argv) and "input" not in kw and "--grant" not in argv)
+check("on the door, the mail goes by `--args-stdin` and no key=value rides beside it",
+      "--args-stdin" in argv and not [a for a in argv[argv.index("--args-stdin") + 1:] if "=" in a])
+sent = _json.loads(kw.get("input") or "{}")
+check("on the door, the mail is on stdin, whole, as one object", sent.get("body") == base["body"] and sent.get("to") == "a@b.example, c@d.example"
+      and sent.get("subject") == base["subject"] and sent.get("account") == base["account"], sent)
+secrets = [base["body"], base["subject"], "a@b.example", "c@d.example"]
+check("on the door, no field, address or body text is in the child's argv", not any(t in " ".join(argv) for t in secrets), argv)
+check("on the door, none of it is in the child's environment", not any(t in " ".join(map(str, mcp.yos_env().values())) for t in secrets))
+check("on the door, no approval id is taken or given", "approval_id" not in " ".join(argv) and "--grant" not in argv and "approval_id" not in sent)
 check("on the door, the call is given the card's whole life to answer in", timeout >= 200)
-check("on the door, the recipients go as plain text, comma separated", "a@b.example, c@d.example" in " ".join(argv))
 check("on the door, what comes back is the shell's answer", answer == "sent" and not failed)
 check("the bridge's wire form is the mail, whole", mcp.mail_wire(mcp.mail_request(dict(base))[0])["body"] == base["body"])
 

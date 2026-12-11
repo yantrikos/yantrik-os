@@ -3413,7 +3413,7 @@ def run_tool(tool, args, present=None):
                 # which puts up the card for exactly that mail, waits for the person, and after their
                 # Allow sends it as the person. What comes back is `sent` or one sentence.
                 mail_asked = True
-                args = dict(args, action=MAIL_ASKED, args=mail_wire(mail))
+                args = dict(args, action=MAIL_ASKED, args={})   # the mail itself goes on stdin, below
             else:
                 args = dict(args, args=mail_card(mail))
         args, refusal = address_for_card(args)
@@ -3451,7 +3451,12 @@ def run_tool(tool, args, present=None):
         argv = [YOS] + tool["argv"](args)
     except ValueError as e:
         return "refused: %s" % e, True
-    if tool["name"] == "os_act" and mail is not None and not mail_asked:
+    if mail_asked:
+        # The mail goes on the child's STDIN as one JSON object, and nowhere else (#1672): not in its argv,
+        # which every process of the person's can read while it runs, and not in its environment.
+        argv = [YOS, "act", args["app"], MAIL_ASKED, "--args-stdin", "--no-ask"]
+        mail_input = json.dumps(mail_wire(mail))
+    elif tool["name"] == "os_act" and mail is not None:
         # Hand the mail and the UNSPENT id to the email service through `yos send-mail`. Not
         # `yos act --grant`: the shell's dispatch would spend the grant and the service could not.
         # On the child's STDIN, never in its argv or environment: the mail and the id are not for

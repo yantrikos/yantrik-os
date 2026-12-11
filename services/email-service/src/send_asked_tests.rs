@@ -586,3 +586,24 @@ fn the_agents_pid_is_believed_only_from_the_shell() {
     assert_eq!(vouched_pid(Some(10), Some(0), exe), Some(10));
     assert_eq!(vouched_pid(None, Some(77), exe), None);
 }
+
+/// Round 3 (#1672): a mail server that does not take the mail after the Allow is spent comes back with
+/// a code of its own, so the shell can tell it from a service that could not be reached (-32000).
+#[test]
+fn a_provider_failure_after_the_allow_has_a_code_of_its_own() {
+    stand_in_shell();
+    let m = mail();
+    let id = allowed("t-provider", &m);
+    let request = SendAskedRequest { approval_id: Some(id), ..m };
+    let err = gate_and_send(
+        &request,
+        &account(1),
+        authority("ask"),
+        None,
+        &|_| Ok(()),
+        &|_, _| Err(ServiceError { code: -32000, message: "SMTP: 550 mailbox unavailable".into() }),
+    )
+    .expect_err("the provider said no");
+    assert_eq!(err.code, -32013, "{err:?}");
+    assert!(err.message.contains("550"), "{err:?}");
+}

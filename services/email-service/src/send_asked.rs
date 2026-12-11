@@ -27,6 +27,9 @@ use crate::smtp::smtp_send;
 const NO_GRANT: i32 = -32010;
 /// A grant was handed over and the shell would not spend it for this mail.
 const GRANT_REFUSED: i32 = -32011;
+/// The grant was spent and the mail server (or the build of the message) did not take the mail.
+const PROVIDER_FAILED: i32 = -32013;
+
 /// The mail would run unasked and could not be written down first.
 const NOT_RECORDED: i32 = -32012;
 
@@ -130,7 +133,9 @@ pub(crate) fn gate_and_send(
         reply_to_id: request.in_reply_to.clone(),
         signature: None,
     };
-    deliver(account, &compose)
+    // The Allow is spent by now: a failure from here is said with a code of its own, so the shell can tell
+    // "the mail server did not take it" from "the service could not be reached" (both were -32000).
+    deliver(account, &compose).map_err(|e| ServiceError { code: PROVIDER_FAILED, message: e.message })
 }
 
 /// The key beside the params that names the process an agent's call came from, set by the shell

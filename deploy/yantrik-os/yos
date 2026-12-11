@@ -1561,12 +1561,19 @@ AGENT_TOKEN_ENV = "YANTRIK_AGENT_TOKEN"
 ACT_TIMEOUT = 40
 WAIT_MARGIN = 20
 # Actions that wait (for a command, for the proofs), and how long they wait when not told.
+MAIL_ASKED = "send_mail_asked"
 WAITING_ACTIONS = {"agent_run": 120, "agent_job": 120, "prove": 200, "send_mail_asked": 215}
 
 
 def act_timeout(action, args):
     """How long to wait for an act's answer: longer than the act itself was told to wait —
-    `wait` for a command, `wait_seconds` for `hand_off`, which waits for a role's answer."""
+    `wait` for a command, `wait_seconds` for `hand_off`, which waits for a role's answer.
+
+    `send_mail_asked` is the exception (#1672): the whole send takes as long as the card lives and the
+    service answers, whatever a caller puts in `wait`, so a caller cannot shorten it (a send reported as
+    failed after it went) or lengthen it."""
+    if action == MAIL_ASKED:
+        return float(WAITING_ACTIONS[MAIL_ASKED]) + WAIT_MARGIN
     wait = args.get("wait", args.get("wait_seconds", WAITING_ACTIONS.get(action)))
     if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:
         return max(ACT_TIMEOUT, float(wait) + WAIT_MARGIN)
@@ -1682,6 +1689,8 @@ def cmd_act(argv):
         grant = argv[at + 1]
         argv = argv[:at] + argv[at + 2:]
     argv = [a for a in argv if a not in ("--full", "--no-ask")]
+    args_stdin = "--args-stdin" in argv
+    argv = [a for a in argv if a != "--args-stdin"]
     # Beside the arguments, never among them: see the conventions at the top.
     agent_token, argv = take_agent_token(argv)
     if len(argv) < 2:
@@ -1689,12 +1698,22 @@ def cmd_act(argv):
             "[--agent-token <t>]")
     target, action = argv[0], argv[1]
     pairs = argv[2:]
+    if resolves_to_shell(target) and action == MAIL_ASKED:
+        # A mail is never an argument (#1672): every process of the person's can read another's command
+        # line while it runs. `--args-stdin` reads one JSON object, and nothing may come beside it.
+        if not args_stdin or pairs:
+            die("`send_mail_asked` takes the mail as one JSON object on stdin: `yos act shell send_mail_asked "
+                "--args-stdin < mail.json`, with account, to, subject and body (and optionally cc, bcc, in_reply_to). "
+                "No key=value argument goes beside it: the mail is never on a command line. Nothing was asked and "
+                "nothing was sent.")
+    elif args_stdin:
+        die("`--args-stdin` is for `shell send_mail_asked` only. Nothing was asked.")
     if resolves_to_shell(target) and action == "send_mail":
         # The shell's `send_mail` is a question and sends nothing. Asked from here it would raise a
         # card, take the person's Allow, spend it on the refusal, and send nothing: a card that leads
         # nowhere. So it is refused BEFORE any card, naming the command that does send.
         die("`send_mail` is the question the card is made from, and it sends nothing by itself. "
-            "A mind sends with `yos act shell send_mail_asked account=... to=... subject=... body=...`: "
+            "A mind sends with `yos act shell send_mail_asked --args-stdin < mail.json`: "
             "the shell puts up the card with the whole mail, waits for the person, and sends after their "
             "Allow. The person's own mail goes with `yos send-mail < mail.json`, where mail.json is an "
             "object with account, to, subject and body (and optionally cc, bcc, in_reply_to). "
@@ -1705,7 +1724,17 @@ def cmd_act(argv):
         start_framework_app(target, "app.act", agent_token)
     except StartRefused as e:
         die(str(e), e.code)
-    params = {"action": action, "args": parse_args(pairs, declared_types(target, action, pairs))}
+    if args_stdin:
+        try:
+            given = json.loads(sys.stdin.read())
+        except ValueError:
+            die("yos act --args-stdin: stdin is not JSON. Nothing was asked and nothing was sent.")
+        if not isinstance(given, dict):
+            die("yos act --args-stdin: stdin is not one JSON object. Nothing was asked and nothing was sent.")
+        given.pop("agent_token", None)
+        params = {"action": action, "args": given}
+    else:
+        params = {"action": action, "args": parse_args(pairs, declared_types(target, action, pairs))}
     # An `expect_revision` is lifted out of the args, because it guards the call rather
     # than being an argument to the action.
     if "expect_revision" in params["args"]:
@@ -2171,8 +2200,8 @@ def cmd_send_mail(argv):
         # tool `os_act` on `shell.send_mail`, or `yos act shell send_mail_asked`. Refused before any card.
         die("a mind on the door cannot send mail with `yos send-mail`: the email service is not on the door. "
             "Send it through the shell instead, which asks the person and sends after their Allow: the MCP "
-            "tool `os_act` on `shell.send_mail`, or `yos act shell send_mail_asked account=... to=... "
-            "subject=... body=...`. Nothing was asked and nothing was sent.")
+            "tool `os_act` on `shell.send_mail`, or `yos act shell send_mail_asked --args-stdin < mail.json`. "
+            "Nothing was asked and nothing was sent.")
     # The service first, and before any card: a send that cannot reach the service is refused with
     # nothing put in front of the person. The service's own socket, and only one that is the person's.
     ensure_the_service("email", tail=" Nothing was sent, and no card was put up.")

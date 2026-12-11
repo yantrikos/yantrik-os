@@ -81,22 +81,58 @@ const SERVICE_WAIT: Duration = Duration::from_secs(90);
 /// Mind was told it failed. A test and a selftest pin the ordering.
 pub const LONGEST_SEND: Duration = Duration::from_secs(WAIT.as_secs() + SERVICE_WAIT.as_secs());
 
-/// When each agent was last told no. After a no, nothing from that agent is put up for
-/// [`approvals::DENIAL_QUIET`], whatever the mail says: the store's own quiet is for the identical
-/// request, and one changed character would otherwise be a new card, a new screen grab and a new
-/// critical notification (#1672 review).
-static DECLINED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
-
-fn declined(agent: &str, at: Instant) {
-    DECLINED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(agent.to_string(), at);
+/// Why an agent is being left alone, and for how long.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Quiet {
+    /// The person said no: [`approvals::DENIAL_QUIET`].
+    Declined,
+    /// The card expired with no answer: [`UNANSWERED_QUIET`].
+    Unanswered,
 }
 
-/// Seconds of quiet left for `agent` at `now`, if it was declined within [`approvals::DENIAL_QUIET`].
-fn quiet_left(agent: &str, now: Instant) -> Option<u64> {
-    let held = DECLINED.lock().unwrap_or_else(|e| e.into_inner());
-    let at = *held.as_ref()?.get(agent)?;
+/// After a card nobody answered, the same agent puts up no new mail card for this long: the person is away or
+/// busy, and asking again is how a stack of cards and critical notifications builds up.
+pub const UNANSWERED_QUIET: Duration = Duration::from_secs(300);
+
+impl Quiet {
+    fn lasts(self) -> Duration {
+        match self {
+            Quiet::Declined => approvals::DENIAL_QUIET,
+            Quiet::Unanswered => UNANSWERED_QUIET,
+        }
+    }
+}
+
+/// When each agent was last told no, or got no answer. After either, nothing from that agent is put up
+/// for the time that kind lasts, whatever the mail says: the store's own quiet is for the identical
+/// request, and one changed character would otherwise be a new card, a new screen grab and a new
+/// critical notification (#1672 review).
+static LEFT_ALONE: Mutex<Option<HashMap<String, (Instant, Quiet)>>> = Mutex::new(None);
+
+fn left_alone(agent: &str, at: Instant, why: Quiet) {
+    LEFT_ALONE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(agent.to_string(), (at, why));
+}
+
+/// How long `agent` is still left alone at `now`, and why.
+fn quiet_left(agent: &str, now: Instant) -> Option<(u64, Quiet)> {
+    let held = LEFT_ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, why) = *held.as_ref()?.get(agent)?;
     let over = now.checked_duration_since(at)?;
-    approvals::DENIAL_QUIET.checked_sub(over).map(|left| left.as_secs() + 1)
+    why.lasts().checked_sub(over).map(|left| (left.as_secs() + 1, why))
+}
+
+/// The sentence for an agent that is being left alone.
+fn quiet_sentence(left: u64, why: Quiet) -> String {
+    match why {
+        Quiet::Declined => format!(
+            "the person said no to a mail from you a moment ago, so no mail from you is put in front of them for {left} more seconds, \
+             whatever it says. Do not ask again unless they bring it up. Nothing was sent."
+        ),
+        Quiet::Unanswered => format!(
+            "the last card for a mail from you was not answered, so no mail from you is put in front of the person for {left} more seconds, \
+             whatever it says. They are away or busy; do not ask again until they are back. Nothing was sent."
+        ),
+    }
 }
 
 /// Whether the email service answers on its socket, asked before any card: a card for a mail that
@@ -186,21 +222,33 @@ fn outcome(status: Option<Status>) -> Option<&'static str> {
     }
 }
 
-/// What came of the hand-off to the email service, in a sentence. The service's own words when it
-/// says nothing was sent; a transport failure (no answer, a peer that is not the installed service,
-/// a timeout) when it is not known whether the mail went; and otherwise that the Allow is used up (the
-/// service spends it before the mail goes to the provider).
-fn refusal_after_allow(code: i32, said: &str) -> String {
+/// The email service's codes for what happened to a mail it was handed, as `send_asked.rs` sets them.
+const NO_GRANT: i32 = -32010;
+const PROVIDER_FAILED: i32 = -32013;
+/// A failure to talk to the service at all (no answer, a peer that is not the installed service, a timeout).
+const TRANSPORT: i32 = -32000;
+
+/// What came of the hand-off to the email service, in a sentence. `allowed` is whether a pressed Allow
+/// stands behind it (false in full bypass, where nothing is asked).
+/// - `PROVIDER_FAILED`: the service spent the grant and the mail server did not take the mail. The Allow is used up.
+/// - `NO_GRANT` with no Allow: the mode changed between the shell's check and the service's, so the
+///   service wanted an Allow nobody was asked for. Said plainly, not in the service's own words.
+/// - a transport failure: not known whether it went.
+/// - anything else: the service's own sentence, which says nothing was sent.
+fn refusal_after_allow(code: i32, said: &str, allowed: bool) -> String {
     let said = said.trim();
-    if code == -32000 {
-        return "the email service did not answer as expected, so it is not known whether the mail went. Do not send it again \
-                unless the person says it did not arrive."
-            .to_string();
+    match code {
+        TRANSPORT => "the email service did not answer as expected, so it is not known whether the mail went. Do not send it again \
+                      unless the person says it did not arrive."
+            .to_string(),
+        NO_GRANT if !allowed => "The person changed the mode while this mail waited; nothing was sent. Ask again.".to_string(),
+        PROVIDER_FAILED if allowed => format!(
+            "the mail server did not take the mail ({}). The person's Allow is used up, so a new card and a new Allow are needed to try again.",
+            said.trim_end_matches('.')
+        ),
+        PROVIDER_FAILED => format!("the mail server did not take the mail ({}). Nothing was asked this time, and it was not sent.", said.trim_end_matches('.')),
+        _ => said.to_string(),
     }
-    if said.to_lowercase().contains("nothing was sent") {
-        return said.to_string();
-    }
-    format!("the mail server did not take the mail ({}). The person's Allow is used up, so a new card and a new Allow are needed to try again.", said.trim_end_matches('.'))
 }
 
 /// `send_mail_asked`: ask the person for exactly this mail, and send it when they allow it.
@@ -222,11 +270,8 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
         }
     };
     let mail = mail_of(args).map_err(|why| if why.to_lowercase().contains("nothing was sent") { why } else { format!("{why} Nothing was sent.") })?;
-    if let Some(left) = quiet_left(&agent, Instant::now()) {
-        return Err(format!(
-            "the person said no to a mail from you a moment ago, so no mail from you is put in front of them for {left} more seconds, \
-             whatever it says. Do not ask again unless they bring it up. Nothing was sent."
-        ));
+    if let Some((left, why)) = quiet_left(&agent, Instant::now()) {
+        return Err(quiet_sentence(left, why));
     }
     if !service_is_up() {
         return Err("the email service is not running, so no card was put up. Nothing was sent.".to_string());
@@ -261,13 +306,16 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
                 std::thread::sleep(Duration::from_millis(250));
             }
             let status = approvals::status(id);
-            if status == Some(Status::Denied) {
-                declined(&agent_name, Instant::now());
+            match status {
+                Some(Status::Denied) => left_alone(&agent_name, Instant::now(), Quiet::Declined),
+                Some(Status::Pending) | Some(Status::Expired) | None => left_alone(&agent_name, Instant::now(), Quiet::Unanswered),
+                _ => {}
             }
             if let Some(why) = outcome(status) {
                 return Err(why.to_string());
             }
         }
+        let has_allow = id.is_some();
         let mut params = serde_json::to_value(SendAskedRequest { approval_id: id, ..mail }).map_err(|_| "the mail could not be put together; nothing was sent.".to_string())?;
         if let Some(token) = token {
             params[yantrik_ipc_transport::gate::AGENT_TOKEN] = serde_json::json!(token);
@@ -280,7 +328,7 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
             .expecting_installed_helper(EMAIL_SERVICE)
             .call(method::SEND_ASKED, params) {
             Ok(_) => Ok(serde_json::json!("sent")),
-            Err(e) => Err(refusal_after_allow(e.code, &e.message)),
+            Err(e) => Err(refusal_after_allow(e.code, &e.message, has_allow)),
         }
     };
     yantrik_app_runtime::control::answer_later(work)
@@ -488,17 +536,29 @@ mod tests {
         assert!(outcome(Some(Status::Denied)).unwrap().contains("do not ask again"));
     }
 
-    /// A refusal from the service is relayed when it says nothing went; when the provider failed
-    /// after the Allow, the sentence says the Allow is used up and a new one is needed.
+    /// Every way the hand-off can come out, in one sentence each, and only a provider failure after an Allow says it is used up.
     #[test]
     fn a_provider_failure_after_the_allow_says_the_allow_is_used_up() {
         let refused = "That approval is bound to a different mail than this one. Nothing was sent.";
-        assert_eq!(refusal_after_allow(-32011, refused), refused);
-        let unknown = refusal_after_allow(-32000, "Service at x is unreachable");
+        assert_eq!(refusal_after_allow(-32011, refused, true), refused);
+        let unknown = refusal_after_allow(TRANSPORT, "Service at x is unreachable", true);
         assert!(unknown.contains("not known whether") && !unknown.contains("used up") && !unknown.contains("Service at"), "{unknown}");
-        let failed = refusal_after_allow(-32603, "SMTP error: 550 mailbox unavailable");
+        let failed = refusal_after_allow(PROVIDER_FAILED, "SMTP error: 550 mailbox unavailable", true);
         assert!(failed.contains("Allow is used up") && failed.contains("new card and a new Allow"), "{failed}");
         assert!(!failed.to_lowercase().contains("nothing was sent"), "it is not known that nothing went: {failed}");
+        let unasked = refusal_after_allow(PROVIDER_FAILED, "SMTP error: 550", false);
+        assert!(!unasked.contains("used up") && unasked.contains("not sent"), "no Allow stood behind it: {unasked}");
+    }
+
+    /// The mode changing between the shell's check and the service's: a plain sentence, not the service's DOOR text.
+    #[test]
+    fn a_mode_that_changed_while_the_mail_waited_is_said_plainly() {
+        let door = "GRANT: an agent's mail goes only with the person's Allow. Ask for `shell.send_mail` (request_approval…) hand the request id over here as `approval_id`";
+        let said = refusal_after_allow(NO_GRANT, door, false);
+        assert_eq!(said, "The person changed the mode while this mail waited; nothing was sent. Ask again.");
+        assert!(!said.contains("approval_id") && !said.contains("GRANT"));
+        // With an Allow, a refusal for want of a grant is the service's own (a ceiling, say).
+        assert_eq!(refusal_after_allow(NO_GRANT, "CEILING: no.", true), "CEILING: no.");
     }
 
     /// Nothing about the person's mail comes back: the refusals name no account, folder or address
@@ -525,22 +585,38 @@ mod tests {
         assert!(body.contains("agent_token()") && body.contains("agent_pid"), "the grant is spent for the agent that asked");
     }
 
-    /// #1672 B: a no silences the agent, not the mail. One changed character is not a new card.
+    /// #1672 B and round 3: a no silences the agent, and so does a card nobody answered, whatever the next mail says.
     #[test]
     fn a_no_silences_the_agent_whatever_the_next_mail_says() {
         let agent = "hermes:test-1672-b";
         let now = Instant::now();
         assert!(quiet_left(agent, now).is_none());
-        declined(agent, now);
-        let left = quiet_left(agent, now + Duration::from_secs(5)).expect("quiet after a no");
-        assert!(left > 100 && left <= approvals::DENIAL_QUIET.as_secs() + 1, "{left}");
+        left_alone(agent, now, Quiet::Declined);
+        let (left, why) = quiet_left(agent, now + Duration::from_secs(5)).expect("quiet after a no");
+        assert!(why == Quiet::Declined && left > 100 && left <= approvals::DENIAL_QUIET.as_secs() + 1, "{left}");
         assert!(quiet_left("hermes:test-1672-other", now).is_none(), "another agent is not silenced");
         assert!(quiet_left(agent, now + approvals::DENIAL_QUIET + Duration::from_secs(1)).is_none(), "and it lapses");
         // The check comes before the card, the service check and the wait.
         let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
         let body = production.split("fn send_asked(").nth(1).unwrap();
         assert!(body.find("quiet_left(").unwrap() < body.find("request_approval(").unwrap());
-        assert!(body.contains("declined(&agent_name"), "a Denied outcome is remembered");
+        assert!(body.contains("Quiet::Declined"), "a Denied outcome is remembered");
+    }
+
+    /// Round 3: a card that expired unanswered quiets the agent for five minutes, with a sentence that says so.
+    #[test]
+    fn an_unanswered_card_quiets_the_agent_for_five_minutes() {
+        let agent = "hermes:test-1672-unanswered";
+        let now = Instant::now();
+        left_alone(agent, now, Quiet::Unanswered);
+        let (left, why) = quiet_left(agent, now + Duration::from_secs(60)).expect("quiet");
+        assert_eq!(why, Quiet::Unanswered);
+        assert!(left > 230 && left <= UNANSWERED_QUIET.as_secs() + 1, "{left}");
+        let said = quiet_sentence(left, why);
+        assert!(said.contains("was not answered") && said.contains("more seconds") && said.contains("Nothing was sent"), "{said}");
+        assert!(quiet_left(agent, now + UNANSWERED_QUIET + Duration::from_secs(1)).is_none());
+        let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(production.contains("Some(Status::Pending) | Some(Status::Expired) | None => left_alone(&agent_name, Instant::now(), Quiet::Unanswered)"));
     }
 
     /// #1672 A: the service is checked before any card, and only the installed service is handed the
