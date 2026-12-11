@@ -93,7 +93,7 @@ class StopMixin:
         self._end_question(turn.session_key)
         error = "Stopped before Hermes answered."
         if turn.dispatched:
-            failed = await self._send_stop(stop_id, turn.turn_id)
+            failed = await self._send_stop(stop_id, turn.turn_id, turn.chat_id)
             if failed:
                 # Said in the turn, so it is read whether or not the turn had said anything yet.
                 error = NOT_STOPPED.format(how=failed)
@@ -109,18 +109,18 @@ class StopMixin:
         """A run began: the chat's unaddressed sends are its, unless it is one the person stopped
         before Hermes picked it up, which is told to stop again now that it can hear."""
         run = event.message_id
+        chat_id = getattr(event.source, "chat_id", None)
         if run in self._stopped:
             logger.warning("[yantrik] turn %s started after the person stopped it; stopping it again", run)
-            self._tasks.append(asyncio.create_task(self._send_stop(f"{run}{STOP_SUFFIX}", run)))
+            self._tasks.append(asyncio.create_task(self._send_stop(f"{run}{STOP_SUFFIX}", run, chat_id)))
             return
-        chat_id = getattr(event.source, "chat_id", None)
         if self._stopping.get(chat_id) != run:
             self._stopping.pop(chat_id, None)
 
-    async def _send_stop(self, stop_id: str, turn_id: str) -> Optional[str]:
+    async def _send_stop(self, stop_id: str, turn_id: str, chat_id: Optional[str] = None) -> Optional[str]:
         """Hermes's own /stop for the run, waited for. None when it took; else what went wrong."""
         try:
-            await asyncio.wait_for(self.handle_message(self._stop_event(stop_id)), STOP_SECONDS)
+            await asyncio.wait_for(self.handle_message(self._stop_event(stop_id, chat_id)), STOP_SECONDS)
         except asyncio.TimeoutError:
             logger.error("[yantrik] Hermes's /stop for turn %s took longer than %ss", turn_id, STOP_SECONDS)
             return f"did not return within {STOP_SECONDS:.0f} seconds"
@@ -129,11 +129,12 @@ class StopMixin:
             return "failed"
         return None
 
-    def _stop_event(self, stop_id: str) -> MessageEvent:
+    def _stop_event(self, stop_id: str, chat_id: Optional[str] = None) -> MessageEvent:
+        # The chat the stopped run is in, so the stop reaches its gateway session and no other (#1684).
         return MessageEvent(
             text="/stop",
             message_type=MessageType.TEXT,
-            source=self._desktop_source(),
+            source=self._desktop_source(chat_id) if chat_id else self._desktop_source(),
             message_id=stop_id,
             timestamp=datetime.now(timezone.utc),
         )

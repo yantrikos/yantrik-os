@@ -324,7 +324,7 @@ impl Role {
                 if one.len() == 1 { "holds" } else { "each hold" }
             ));
         }
-        said.push_str(". What would make it available: attach a mind that holds a conversation per agent (pi, deepseek, openclaw), or a Hermes that does.");
+        said.push_str(". What would make it available: attach a mind that holds a conversation per agent.");
         Err(said)
     }
 

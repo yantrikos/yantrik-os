@@ -163,8 +163,10 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
         # The recent conversation, made up for after a session reset (reset_recall.py).
         # One per chat: the Lens's turns are never quoted into an agent's chat, nor the reverse.
         self._threads = Threads(
-            lambda: Thread(
-                recall=yantrikdb_recall(HARNESS_ID),
+            lambda chat_id: Thread(
+                # Only the Lens reads the person's memory back after a reset: an agent that needs
+                # memory asks the desktop for it under its own identity (#1685), not through here.
+                recall=yantrikdb_recall(HARNESS_ID) if chat_id == CHAT_ID else None,
                 mark=desktop_mark(lambda: self._tokens.token() if self._tokens is not None else None),
                 quote=_quoted,
             )
@@ -448,7 +450,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                         )
             return
 
-        working = [t for t in self._ledger.open_turns() if t.started and t.turn_id != turn.turn_id]
+        working = [t for t in self._ledger.open_turns() if t.started and t.turn_id != turn.turn_id and t.chat_id == turn.chat_id]
         about = working[0].text.strip().splitlines()[0][:80] if working and working[0].text.strip() else ""
         waiting = _approval_pending(session_key)
         lines = [f"Hermes is still working on “{about}”." if about else "Hermes is still working."]

@@ -63,7 +63,7 @@ class ChatsTests(unittest.TestCase):
         self.assertEqual(ledger.route(a, None).turn_id, "t-a")
 
     def test_the_lens_history_is_never_in_an_agents_chat(self):
-        threads = chats.Threads(lambda: rr.Thread())
+        threads = chats.Threads(lambda chat: rr.Thread())
         lens, agent = chats.chat_id_for("main"), chats.chat_id_for("c-aaaa11")
         threads.of(lens).heard("person", "Hii, what is the date?")
         threads.of(lens).heard("hermes", "It is the 11th.")
@@ -77,7 +77,7 @@ class ChatsTests(unittest.TestCase):
         self.assertNotIn("secret brief", threads.of(lens).preface("hi"))
 
     def test_an_ended_conversation_is_let_go_but_the_lens_never_is(self):
-        threads = chats.Threads(lambda: rr.Thread())
+        threads = chats.Threads(lambda chat: rr.Thread())
         agent = chats.chat_id_for("c-aaaa11")
         first = threads.of(agent)
         threads.forget(agent)
