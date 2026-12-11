@@ -308,9 +308,8 @@ pub fn fold(row: usize) -> Vec<Entry> {
 }
 
 /// Who ran the turn that the reply at `row` was, and when: what the OS's record is matched against
-/// (`lens_deeds`). The names are the ones a record's maker can carry for this agent: its mind as a
-/// person reads it, its harness, its id, and "the companion" for the built-in one. None when the
-/// Lens did not follow that bubble.
+/// (`lens_deeds`). The turn's agent is matched by the agent id the OS verified for a record (never a name), and whether it is the built-in companion,
+/// whose own records carry no token. None when the Lens did not follow that bubble.
 pub fn window(row: usize) -> Option<yantrik_ui_kit::deeds::Window> {
     FOLLOWING.with(|following| {
         let f = following.borrow();
@@ -318,11 +317,7 @@ pub fn window(row: usize) -> Option<yantrik_ui_kit::deeds::Window> {
         crate::agents::store().read(|s| {
             let a = s.agent(&id)?;
             let t = a.turns.iter().find(|t| t.n == n)?;
-            let mut names = vec![a.meta.mind.clone(), id.harness().to_string(), id.to_string()];
-            if id.harness() == "companion" {
-                names.push("the companion".into());
-            }
-            Some(yantrik_ui_kit::deeds::Window { names, started: t.started, ended: t.ended })
+            Some(yantrik_ui_kit::deeds::Window { agent: id.to_string(), companion: id.harness() == "companion", started: t.started, ended: t.ended })
         })
     })
 }

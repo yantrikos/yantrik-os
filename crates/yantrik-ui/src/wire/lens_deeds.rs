@@ -1,9 +1,13 @@
 //! What the Mind made in a turn, as rows in the conversation (#1670, slice 1).
 //!
-//! The rows come from the OS's own record (`receipts`), matched to the turn by the agent that made
-//! them and the time the turn ran (`yantrik_ui_kit::deeds`). Nothing here is given the Mind's
-//! words, so nothing the Mind writes can make a row, a button or a link. Take back and Open are the
-//! desk's: `control_receipts::take_back_now` and the app's own window.
+//! The rows come from the OS's own record (`receipts`), matched to the turn by the agent id the OS
+//! verified when it wrote the record, and the time the turn ran (`yantrik_ui_kit::deeds`). Nothing
+//! here is given the Mind's words, so nothing the Mind writes can make a row, a button or a link.
+//! Take back and Open are the desk's: `control_receipts::take_back_now` and the app's own window;
+//! both buttons are pointer-only.
+//!
+//! **When the record is read.** Never on the UI thread, and not at rest: once when a reply ends, once
+//! more when the 3 s grace for a record that lands just after it is over, and after a take back.
 
 use chrono::{Local, TimeZone};
 use slint::{ComponentHandle, Model, VecModel};
@@ -24,8 +28,12 @@ fn standing(s: State) -> Option<Standing> {
     }
 }
 
-fn record(r: &Receipt) -> Option<Record> {
-    Some(Record { id: r.id.clone(), unix: r.unix, maker: r.verified.clone(), standing: standing(r.state)?, can_take_back: r.state == State::Done && r.take_back.is_some() })
+/// The record as the kit matches it. The agent is the one the OS verified when it wrote the record
+/// (empty when it established none); "the companion" is the OS's own sorting of a call made by the
+/// built-in companion, which carries no token, and only a record the shell wrote about it says so.
+pub(crate) fn record(r: &Receipt) -> Option<Record> {
+    let companion = matches!(r.source.as_str(), "made" | "pushed") && r.verified.trim().eq_ignore_ascii_case("the companion");
+    Some(Record { id: r.id.clone(), unix: r.unix, agent: r.agent.clone(), companion, standing: standing(r.state)?, can_take_back: r.state == State::Done && r.take_back.is_some() })
 }
 
 fn clock(unix: u64) -> String {
@@ -37,44 +45,144 @@ fn can_open(r: &Receipt) -> bool {
     r.object.is_some() && matches!(r.app.as_str(), "email" | "notes" | "calendar")
 }
 
-fn block(r: &Receipt, rec: &Record) -> ContentBlock {
+/// One row, as plain words: what is read off the record, and what crosses to the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub time: String,
+    /// The thing by its own name (the app's own label of it; bounded and stripped by `receipts::clean`).
+    pub sentence: String,
+    /// The second line: what was done in the OS's own words, then the app ("Drafted this mail · Email").
+    /// The OS's words always frame a name a Mind chose.
+    pub app: String,
+    /// "done" | "sent" | "taken_back" | "gone"
+    pub state: String,
+    pub can_take_back: bool,
+    pub can_open: bool,
+    pub taken_back_at: String,
+}
+
+fn row_of(r: &Receipt, rec: &Record) -> Row {
     let facts = bridge::facts(r);
-    let (sentence, _) = bridge::made_words(&facts);
+    let (sentence, done) = bridge::made_words(&facts);
+    Row {
+        id: r.id.clone(),
+        time: clock(r.unix),
+        sentence,
+        app: format!("{done} \u{b7} {}", bridge::app_word(&r.app)),
+        state: match rec.standing {
+            Standing::Done => "done",
+            Standing::Sent => "sent",
+            Standing::TakenBack => "taken_back",
+        }
+        .into(),
+        can_take_back: rec.can_take_back,
+        can_open: can_open(r) && rec.standing != Standing::TakenBack,
+        taken_back_at: r.taken_back_unix.map(clock).unwrap_or_default(),
+    }
+}
+
+/// The record is no longer there to read (gone, or from before today): the row stays and says so.
+fn gone(old: &Row) -> Row {
+    Row { state: "gone".into(), can_take_back: false, can_open: false, ..old.clone() }
+}
+
+fn block(row: &Row) -> ContentBlock {
     ContentBlock {
         block_type: "deed".into(),
         deed: DeedData {
-            id: r.id.as_str().into(),
-            time: clock(r.unix).into(),
-            sentence: sentence.into(),
-            app: bridge::app_word(&r.app).into(),
-            state: match rec.standing {
-                Standing::Done => "done",
-                Standing::Sent => "sent",
-                Standing::TakenBack => "taken_back",
-            }
-            .into(),
-            can_take_back: rec.can_take_back,
-            can_open: can_open(r) && rec.standing != Standing::TakenBack,
-            taken_back_at: r.taken_back_unix.map(clock).unwrap_or_default().into(),
+            id: row.id.as_str().into(),
+            time: row.time.as_str().into(),
+            sentence: row.sentence.as_str().into(),
+            app: row.app.as_str().into(),
+            state: row.state.as_str().into(),
+            can_take_back: row.can_take_back,
+            can_open: row.can_open,
+            taken_back_at: row.taken_back_at.as_str().into(),
         },
         ..Default::default()
     }
 }
 
-/// The rows for `turn`, out of `all` (the record, oldest first).
-pub fn rows(all: &[Receipt], turn: &Window) -> Vec<ContentBlock> {
+fn row_from(b: &ContentBlock) -> Row {
+    let d = &b.deed;
+    Row {
+        id: d.id.to_string(),
+        time: d.time.to_string(),
+        sentence: d.sentence.to_string(),
+        app: d.app.to_string(),
+        state: d.state.to_string(),
+        can_take_back: d.can_take_back,
+        can_open: d.can_open,
+        taken_back_at: d.taken_back_at.to_string(),
+    }
+}
+
+/// The rows for `turn`, out of `all` (the day's record, oldest first).
+pub fn rows(all: &[Receipt], turn: &Window) -> Vec<Row> {
     let records: Vec<(Record, &Receipt)> = all.iter().filter_map(|r| record(r).map(|rec| (rec, r))).collect();
     let plain: Vec<Record> = records.iter().map(|(rec, _)| rec.clone()).collect();
-    deeds::for_turn(&plain, turn)
-        .into_iter()
-        .filter_map(|m| records.iter().find(|(rec, _)| rec.id == m.id).map(|(rec, r)| block(r, rec)))
+    deeds::for_turn(&plain, turn).into_iter().filter_map(|m| records.iter().find(|(rec, _)| rec.id == m.id).map(|(rec, r)| row_of(r, rec))).collect()
+}
+
+/// `old` read again from the record, each row by its own id and never by its place: a record that is
+/// gone (or that today's record no longer holds) leaves its row saying so.
+pub fn refreshed(old: &[Row], all: &[Receipt]) -> Vec<Row> {
+    old.iter()
+        .map(|o| all.iter().find(|r| r.id == o.id).and_then(|r| record(r).map(|rec| row_of(r, &rec))).unwrap_or_else(|| gone(o)))
         .collect()
 }
 
-/// The rows of the turn the Lens followed into the reply at `row`: none when it followed none.
-pub fn for_reply(row: usize) -> Vec<ContentBlock> {
-    let Some(turn) = super::lens_timeline::window(row) else { return Vec::new() };
-    rows(&receipts::since(turn.started), &turn)
+/// `blocks` with `deeds` (from the OS's record, never from the words) placed after the timeline's
+/// lines and before the words; deed blocks already there are replaced.
+fn place(blocks: Vec<ContentBlock>, deeds: Vec<ContentBlock>) -> Vec<ContentBlock> {
+    let mut all: Vec<ContentBlock> = blocks.into_iter().filter(|b| b.block_type != "deed").collect();
+    let at = all.iter().position(|b| !super::lens_timeline::is_timeline(&b.block_type)).unwrap_or(all.len());
+    all.splice(at..at, deeds);
+    all
+}
+
+/// Put `rows` into the reply at `row` of the conversation `transcript` (nothing, when that reply is not
+/// there any more or is still arriving).
+fn apply(ui: &App, row: usize, transcript: u64, rows: Vec<Row>) {
+    if transcript != crate::streaming::transcript() {
+        return;
+    }
+    let messages = ui.get_messages();
+    let Some(model) = messages.as_any().downcast_ref::<VecModel<crate::MessageData>>() else { return };
+    let Some(mut m) = model.row_data(row).filter(|m| !m.is_streaming) else { return };
+    let had = m.blocks.iter().any(|b| b.block_type == "deed");
+    if rows.is_empty() && !had {
+        return;
+    }
+    let blocks = place(m.blocks.iter().collect(), rows.iter().map(block).collect());
+    m.blocks = slint::ModelRc::new(VecModel::from(blocks));
+    model.set_row_data(row, m);
+}
+
+/// The reply at `row` has ended: read the day's record off the UI thread, show what this turn made,
+/// and look once more when the grace for a record that lands just after the turn is over. After
+/// that, nothing runs until a take back.
+pub fn follow(ui: &App, row: usize, transcript: u64) {
+    let Some(mut turn) = super::lens_timeline::window(row) else { return };
+    // A turn the store has not closed yet is closed here, so the second look cannot take the next turn's records.
+    turn.ended.get_or_insert_with(crate::mind_mode::unix_now);
+    let weak = ui.as_weak();
+    let spawned = std::thread::Builder::new().name("yos-lens-deeds".into()).spawn(move || {
+        for pass in 0..2 {
+            if pass == 1 {
+                std::thread::sleep(std::time::Duration::from_secs(deeds::GRACE_SECS + 1));
+            }
+            let found = rows(&receipts::since(crate::control_receipts::day_start()), &turn);
+            let sent = weak.upgrade_in_event_loop(move |ui| apply(&ui, row, transcript, found));
+            if sent.is_err() {
+                return;
+            }
+        }
+    });
+    if let Err(why) = spawned {
+        tracing::warn!(%why, "The conversation could not start reading what this turn made");
+    }
 }
 
 /// Take back and Open from a deed row.
@@ -93,11 +201,12 @@ pub fn wire(ui: &App) {
                 tracing::warn!(%why, "Take back from the conversation was refused");
             }
             let (summary, body) = bridge::take_back_words(&outcome);
+            let all = receipts::since(crate::control_receipts::day_start());
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 super::toast::local(&ui.as_weak(), "Desktop", &summary, &body, 1);
                 // Both places read the one record: the desk's rows, and this row.
                 bridge::refresh_lines(&ui);
-                refresh_rows(&ui);
+                refresh_rows(&ui, &all);
             });
         });
     });
@@ -112,9 +221,9 @@ pub fn wire(ui: &App) {
     });
 }
 
-/// After a take back: every deed row in the conversation is built again from the record.
-fn refresh_rows(ui: &App) {
-    let all = receipts::since(crate::control_receipts::day_start());
+/// After a take back: every deed row in the conversation is read again from `all` (the day's record,
+/// read by the worker that took it back), each by its own id.
+fn refresh_rows(ui: &App, all: &[Receipt]) {
     let messages = ui.get_messages();
     let Some(model) = messages.as_any().downcast_ref::<VecModel<crate::MessageData>>() else { return };
     for i in 0..model.row_count() {
@@ -123,15 +232,62 @@ fn refresh_rows(ui: &App) {
         if !kept.iter().any(|b| b.block_type == "deed") {
             continue;
         }
-        let ids: Vec<String> = kept.iter().filter(|b| b.block_type == "deed").map(|b| b.deed.id.to_string()).collect();
-        let fresh: Vec<ContentBlock> = ids
-            .iter()
-            .filter_map(|id| all.iter().find(|r| &r.id == id))
-            .filter_map(|r| record(r).map(|rec| block(r, &rec)))
-            .collect();
-        let mut again = fresh.into_iter();
-        let rebuilt: Vec<ContentBlock> = kept.into_iter().map(|b| if b.block_type == "deed" { again.next().unwrap_or(b) } else { b }).collect();
-        m.blocks = slint::ModelRc::new(slint::VecModel::from(rebuilt));
+        let rebuilt: Vec<ContentBlock> = kept.into_iter().map(|b| if b.block_type == "deed" { block(&refreshed(&[row_from(&b)], all).remove(0)) } else { b }).collect();
+        m.blocks = slint::ModelRc::new(VecModel::from(rebuilt));
         model.set_row_data(i, m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, state: &str) -> Row {
+        Row { id: id.into(), time: "09:00".into(), sentence: format!("name of {id}"), app: "Wrote this note \u{b7} Notes".into(), state: state.into(), can_take_back: state == "done", can_open: true, taken_back_at: String::new() }
+    }
+
+    /// Two deeds in a conversation, the first one's record gone: the second keeps its own id, its own words and
+    /// its own buttons (it is not handed the first's place), and the first says it is gone.
+    #[test]
+    fn a_gone_first_deed_leaves_the_second_with_its_own_row() {
+        let (first, second) = (row("first", "done"), row("second", "done"));
+        let still_there = [Receipt::for_test("second", "notes", "new_note", State::TakenBack)];
+        let got = refreshed(&[first.clone(), second.clone()], &still_there);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].id.as_str(), got[0].state.as_str(), got[0].can_take_back, got[0].can_open), ("first", "gone", false, false));
+        assert_eq!(got[0].sentence, first.sentence, "a gone row keeps what it said");
+        assert_eq!((got[1].id.as_str(), got[1].state.as_str()), ("second", "taken_back"));
+        assert_ne!(got[1].sentence, first.sentence);
+    }
+
+    #[test]
+    fn a_row_whose_record_is_gone_by_state_says_so_too() {
+        let all = [Receipt::for_test("a", "notes", "new_note", State::Gone), Receipt::for_test("b", "notes", "new_note", State::Done)];
+        let got = refreshed(&[row("a", "done"), row("b", "done")], &all);
+        assert_eq!((got[0].state.as_str(), got[1].state.as_str()), ("gone", "done"));
+    }
+
+    #[test]
+    fn the_second_line_is_the_os_words_then_the_app() {
+        let all = [Receipt::for_test("a", "email", "compose", State::Done)];
+        let w = Window { agent: "pi:c-1".into(), companion: false, started: 0, ended: None };
+        let got = rows(&all, &w);
+        assert!(got.is_empty(), "no verified agent: no row");
+        let mut r = Receipt::for_test("a", "email", "compose", State::Done);
+        r.agent = "pi:c-1".into();
+        let got = rows(&[r], &w);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].app, "Drafted this mail \u{b7} Email");
+    }
+
+    /// Open is pressed only by the person, like Take back: the button sets `pointer-only`.
+    #[test]
+    fn open_and_take_back_are_both_pointer_only() {
+        let src = include_str!("../../../yantrik-ui-kit/slint/y_receipt_row.slint");
+        for label in ["Open", "Take back"] {
+            let at = src.find(&format!("label: \"{label}\"")).unwrap();
+            let button = &src[at..src[at..].find("clicked =>").map(|i| at + i).unwrap()];
+            assert!(button.contains("pointer-only: true"), "{label} can be pressed over the accessibility bus");
+        }
     }
 }

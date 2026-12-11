@@ -18,7 +18,7 @@ fn event(id: &str) -> Value {
 }
 
 fn said(f: &Path, app: &str, action: &str, answer: &Value) -> bool {
-    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent", verified: "an agent", args_sha: "", grant: "" }))
+    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent", verified: "an agent", agent: "", args_sha: "", grant: "" }))
 }
 
 /// The take-back action `take_back_for` presses for `app.action`, whatever kind of object it made.
@@ -73,8 +73,8 @@ fn an_exempt_make_leaves_a_receipt_with_a_take_back_and_one_with_no_key_leaves_n
 #[test]
 fn a_receipt_for_a_make_with_no_take_back_says_why() {
     let f = file("make-words");
-    write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", app: "notes", action: "new_note", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
-    write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", app: "shell", action: "set_theme", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
+    write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", agent: "", app: "notes", action: "new_note", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
+    write_at(&f, Draft { source: "unasked", claimed: "an agent", verified: "an agent", agent: "", app: "shell", action: "set_theme", card: None, args_sha: None, sent: false, object: None, recipients: vec![] }).unwrap();
     let shown: Vec<_> = fold(&f).iter().map(|r| (r.app.clone(), r.to_json()["take_back"].clone())).collect();
     assert!(shown.contains(&("notes".into(), json!(yantrik_ipc_transport::make_list::RECEIPT_NO_TAKE_BACK))), "{shown:?}");
     assert!(shown.contains(&("shell".into(), json!("cannot"))), "{shown:?}");

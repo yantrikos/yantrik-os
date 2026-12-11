@@ -122,6 +122,10 @@ pub struct Receipt {
     pub source: String,
     pub claimed: String,
     pub verified: String,
+    /// The agent the shell verified made the call (`pi:c-7f3a91`: from the agent token and the kernel's
+    /// ancestry, `approvals::Verified.agent`), written by the shell and never from a caller's words. Empty
+    /// when none was established; then no conversation shows the receipt as an agent's.
+    pub agent: String,
     pub app: String,
     pub action: String,
     pub object: Option<Object>,
@@ -136,6 +140,12 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    /// A receipt of `id` in `state`, with no maker and no object: for tests of what reads receipts.
+    #[cfg(test)]
+    pub fn for_test(id: &str, app: &str, action: &str, state: State) -> Self {
+        Receipt { id: id.into(), unix: 100, at: "09:00".into(), source: "unasked".into(), claimed: String::new(), verified: String::new(), agent: String::new(), app: app.into(), action: action.into(), object: None, card: None, take_back: None, key: None, state, taken_back_unix: (state == State::TakenBack).then_some(200), args_sha: None, recipients: Vec::new() }
+    }
+
     /// What `describe shell` and the hand show for it. The id is what `take_back` takes.
     pub fn to_json(&self) -> Value {
         json!({
@@ -155,6 +165,8 @@ pub struct Draft<'a> {
     pub source: &'a str,
     pub claimed: &'a str,
     pub verified: &'a str,
+    /// The verified agent id, or empty (see [`Receipt::agent`]).
+    pub agent: &'a str,
     pub app: &'a str,
     pub action: &'a str,
     pub card: Option<&'a str>,
@@ -221,6 +233,7 @@ fn receipt_of(v: &Value) -> Option<Receipt> {
         source: text("source")?,
         claimed: text("claimed")?,
         verified: text("verified")?,
+        agent: text("agent").unwrap_or_default(),
         app: text("app")?,
         action: text("action")?,
         object,
@@ -380,7 +393,7 @@ fn write_unlocked(path: &Path, d: Draft<'_>) -> Option<String> {
     let recipients: Vec<&String> = d.recipients.iter().take(RECIPIENTS_MAX).collect();
     let line = json!({
         "kind": "receipt", "id": id, "unix": crate::mind_mode::unix_now(), "at": crate::app_context::current_time_hhmm(),
-        "source": d.source, "claimed": d.claimed, "verified": d.verified, "app": d.app, "action": d.action,
+        "source": d.source, "claimed": d.claimed, "verified": d.verified, "agent": d.agent, "app": d.app, "action": d.action,
         "object": object.as_ref().map(|o| json!({ "kind": o.kind, "id": o.id, "label": o.label })),
         "card": d.card, "args_sha": d.args_sha, "recipients": recipients,
         "state": if d.sent { "sent" } else { "done" },
@@ -404,25 +417,25 @@ pub fn write(d: Draft<'_>) -> Option<String> {
 pub fn unasked(entry: &crate::mind_mode::AuditEntry, args: &Value) {
     let sent = is_send(&entry.app, &entry.action);
     let recipients = if sent { recipients_of(args) } else { Vec::new() };
-    write(Draft { source: "unasked", claimed: &entry.requester, verified: &entry.verified.line, app: &entry.app, action: &entry.action, card: None, args_sha: Some(&entry.args_sha), sent, object: None, recipients });
+    write(Draft { source: "unasked", claimed: &entry.requester, verified: &entry.verified.line, agent: &entry.verified.agent, app: &entry.app, action: &entry.action, card: None, args_sha: Some(&entry.args_sha), sent, object: None, recipients });
 }
 
 /// A grant was spent (beside `approvals::record_line`). A mail or a chat message is a send; everything
 /// else is done.
 pub fn grant_spent(id: &str, app: &str, action: &str, args: &Value) {
     let card = crate::approvals::card(id);
-    let (claimed, verified) = card.as_ref().map(|c| (c.requester.as_str(), c.verified.line.as_str())).unwrap_or(("", ""));
+    let (claimed, verified, agent) = card.as_ref().map(|c| (c.requester.as_str(), c.verified.line.as_str(), c.verified.agent.as_str())).unwrap_or(("", "", ""));
     let sent = is_send(app, action);
     let recipients = if sent { recipients_of(args) } else { Vec::new() };
     let sha = crate::unasked_audit::sha_of(args);
-    write(Draft { source: "grant", claimed, verified, app, action, card: Some(id), args_sha: Some(&sha), sent, object: None, recipients });
+    write(Draft { source: "grant", claimed, verified, agent, app, action, card: Some(id), args_sha: Some(&sha), sent, object: None, recipients });
 }
 
 /// A prepare job ended having written something (`prepare_work`): one receipt per folder, no
 /// take-back (the folder's own Discard is the card's button).
 pub fn prepared(title: &str, folder: &str) {
     let label = clean(title).unwrap_or_default();
-    write(Draft { source: "prepared", claimed: "prepare for me", verified: "the shell's own job", app: "prepare", action: "prepare_for_me", card: None, args_sha: None, sent: false, object: Some(Object { kind: "folder".into(), id: clean(folder).unwrap_or_default(), label }), recipients: Vec::new() });
+    write(Draft { source: "prepared", claimed: "prepare for me", verified: "the shell's own job", agent: "", app: "prepare", action: "prepare_for_me", card: None, args_sha: None, sent: false, object: Some(Object { kind: "folder".into(), id: clean(folder).unwrap_or_default(), label }), recipients: Vec::new() });
 }
 
 /// The first names of whom a `send_mail` was for: `to`, `cc` and `bcc`, each a text or the JSON text

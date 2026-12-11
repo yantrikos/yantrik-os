@@ -214,7 +214,7 @@ fn made(args: &Value) -> Result<Value, String> {
     // Named as the app recorded the maker ("agent mind:7") when it said; else as the app saw the caller.
     let claimed = receipts::clean(&field("made_by")).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
     let grant = field("grant");
-    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, args_sha: &sha, grant: &grant };
+    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, agent: "", args_sha: &sha, grant: &grant };
     let kept = app.is_some_and(|app| receipts::made(app, object, &field("key"), &said));
     if kept { Ok(json!({ "recorded": true, "receipt": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
 }

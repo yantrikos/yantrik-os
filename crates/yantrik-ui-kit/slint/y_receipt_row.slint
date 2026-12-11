@@ -5,7 +5,7 @@
 //       time: "09:19";
 //       sentence: "Noted a promise to Priya";
 //       app: "Notes and Memory";           // the app as a word
-//       state: "done";                     // as #1550 publishes it: "done" | "sent" | "taken_back"
+//       state: "done";                     // as #1550 publishes it: "done" | "sent" | "taken_back" | "gone"
 //       can-take-back: true;               // the receipt's own `can_take_back`
 //       taken-back-at: "09:24";            // "taken_back" only
 //       can-open: true;                    // the record names something that can be shown: `Open`
@@ -20,6 +20,7 @@
 //               ("Cannot" is not a state: it is a done receipt that has no take-back.)
 //   sent        the gold edge; no button; "left this machine" in words. It cannot be taken back.
 //   taken_back  the line stays, loses its edge, and says when.
+//   gone        the record is no longer there to read: the line stays, loses its edge, and says so.
 // Reminders, things Y said and things it only read are not receipts (a receipt is something
 // written, changed or sent). The last line of the hand, what left this machine, is a fact of the
 // machine and has no edge: it is not drawn by this row.
@@ -39,8 +40,11 @@ export component YReceiptRow inherits Rectangle {
     callback open();
 
     property <bool> back: root.state == "taken_back";
+    // Nothing left to act on: no edge, no buttons.
+    property <bool> quiet: root.back || root.state == "gone";
     // What follows the app: the row's state in words, when it has one to say.
     property <string> tail: root.back ? "taken back at " + root.taken-back-at
+        : root.state == "gone" ? "no longer there"
         : root.state == "sent" ? "left this machine"
         : !root.can-take-back ? "cannot be taken back"
         : "";
@@ -51,7 +55,7 @@ export component YReceiptRow inherits Rectangle {
     accessible-role: text;
     accessible-label: root.time + " " + root.sentence + ", " + root.second;
 
-    if !root.back : Rectangle {
+    if !root.quiet : Rectangle {
         x: 0px; y: Theme.sp-2; width: InkTokens.edge; height: parent.height - 2 * Theme.sp-2;
         background: Theme.presence;
     }
@@ -77,7 +81,7 @@ export component YReceiptRow inherits Rectangle {
             horizontal-stretch: 1;
             Text {
                 text: root.sentence;
-                color: root.back ? Theme.text-secondary : Theme.text-primary;
+                color: root.quiet ? Theme.text-secondary : Theme.text-primary;
                 font-size: Theme.fs-body;
                 overflow: elide;
             }
@@ -88,9 +92,12 @@ export component YReceiptRow inherits Rectangle {
                 overflow: elide;
             }
         }
-        if root.can-open && !root.back : YButton {
+        if root.can-open && !root.quiet : YButton {
             label: "Open";
             size: 0;
+            // Only the person brings an app forward from here: nothing sent over the accessibility bus
+            // presses this, as with Take back (a mind's `window_action` is no way in).
+            pointer-only: true;
             horizontal-stretch: 0;
             clicked => { root.open(); }
         }

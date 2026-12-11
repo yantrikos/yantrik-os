@@ -8,7 +8,7 @@ fn file(name: &str) -> PathBuf {
 }
 
 fn draft<'a>(app: &'a str, action: &'a str, sha: Option<&'a str>) -> Draft<'a> {
-    Draft { source: "unasked", claimed: "a helper", verified: "the program the kernel names", app, action, card: None, args_sha: sha, sent: false, object: None, recipients: vec![] }
+    Draft { source: "unasked", claimed: "a helper", verified: "the program the kernel names", agent: "", app, action, card: None, args_sha: sha, sent: false, object: None, recipients: vec![] }
 }
 
 /// The key the app made: 64 hex characters.
@@ -27,7 +27,7 @@ fn said(f: &Path, app: &str, action: &str, answer: &Value) -> bool {
 
 /// [`said`] with the hash of the act's arguments the app sent, and who the shell sorted the caller as.
 fn said_with(f: &Path, app: &str, action: &str, answer: &Value, sha: &str, verified: &str) -> bool {
-    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent via yos-mcp", verified, args_sha: sha, grant: "" }))
+    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent via yos-mcp", verified, agent: "", args_sha: sha, grant: "" }))
 }
 
 /// A receipt for an event a helper added (a line written for the act), completed by the app's word.
@@ -477,7 +477,7 @@ fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_t
     // Two grants spent for the same act with the same arguments: each report joins its own card.
     let card = |c: &str| write_at(&f, Draft { card: Some(c), ..draft("calendar", "add_event", Some("same")) }).unwrap();
     let (a, b) = (card("card-a"), card("card-b"));
-    let report = |id: &str, grant: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: "Hermes", args_sha: "same", grant }));
+    let report = |id: &str, grant: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: "Hermes", agent: "", args_sha: "same", grant }));
     assert!(report("ev-b", "card-b") && report("ev-a", "card-a"));
     let all = fold(&f);
     let on = |id: &str| all.iter().find(|r| r.id == id).and_then(|r| r.object.as_ref()).map(|o| o.id.clone());
@@ -486,7 +486,7 @@ fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_t
     let g = file("unasked-two");
     let unasked = |who: &str| write_at(&g, Draft { claimed: who, ..draft("calendar", "add_event", Some("same")) }).unwrap();
     let (hermes, companion) = (unasked("Hermes"), unasked("the companion"));
-    let tell = |id: &str, who: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: who, verified: who, args_sha: "same", grant: "" }));
+    let tell = |id: &str, who: &str| object_of(&event(id)).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: who, verified: who, agent: "", args_sha: "same", grant: "" }));
     assert!(tell("ev-1", "Hermes") && tell("ev-2", "the companion"));
     let all = fold(&g);
     let on = |id: &str| all.iter().find(|r| r.id == id).and_then(|r| r.object.as_ref()).map(|o| o.id.clone());
@@ -495,7 +495,7 @@ fn an_asked_act_joins_its_own_card_and_two_helpers_with_the_same_arguments_are_t
     let h = file("unasked-ambiguous");
     write_at(&h, Draft { claimed: "A", ..draft("calendar", "add_event", Some("same")) }).unwrap();
     write_at(&h, Draft { claimed: "B", ..draft("calendar", "add_event", Some("same")) }).unwrap();
-    assert!(object_of(&event("ev-9")).is_some_and(|(o, k)| made_at(&h, "calendar", o, &k, &Said { action: "add_event", claimed: "C", verified: "C", args_sha: "same", grant: "" })));
+    assert!(object_of(&event("ev-9")).is_some_and(|(o, k)| made_at(&h, "calendar", o, &k, &Said { action: "add_event", claimed: "C", verified: "C", agent: "", args_sha: "same", grant: "" })));
     assert_eq!(fold(&h).len(), 3, "a receipt of its own, beside the two");
 }
 
@@ -576,16 +576,16 @@ fn a_lone_open_receipt_of_another_helper_is_not_taken_by_a_report() {
     let f = file("lone");
     let a = write_at(&f, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("same")) }).unwrap();
     // B makes the same act with the same arguments and has no receipt of its own: B's report is its own receipt.
-    assert!(object_of(&event("ev-b")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "the companion", verified: "the companion", args_sha: "same", grant: "" })));
+    assert!(object_of(&event("ev-b")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "the companion", verified: "the companion", agent: "", args_sha: "same", grant: "" })));
     let all = fold(&f);
     assert!(all.iter().find(|r| r.id == a).unwrap().object.is_none(), "A's receipt is still A's, open");
     assert_eq!(all.len(), 2);
     // A's own report then joins A's receipt.
-    assert!(object_of(&event("ev-a")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "Hermes", verified: "Hermes", args_sha: "same", grant: "" })));
+    assert!(object_of(&event("ev-a")).is_some_and(|(o, k)| made_at(&f, "calendar", o, &k, &Said { action: "add_event", claimed: "Hermes", verified: "Hermes", agent: "", args_sha: "same", grant: "" })));
     assert_eq!(fold(&f).into_iter().find(|r| r.id == a).unwrap().object.unwrap().id, "ev-a");
     // A caller the shell could not identify joins the only candidate, as before.
     let g = file("lone-unknown");
     let only = write_at(&g, Draft { claimed: "Hermes", ..draft("calendar", "add_event", Some("same")) }).unwrap();
-    assert!(object_of(&event("ev-x")).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: UNIDENTIFIED, args_sha: "same", grant: "" })));
+    assert!(object_of(&event("ev-x")).is_some_and(|(o, k)| made_at(&g, "calendar", o, &k, &Said { action: "add_event", claimed: "x", verified: UNIDENTIFIED, agent: "", args_sha: "same", grant: "" })));
     assert_eq!(fold(&g).into_iter().find(|r| r.id == only).unwrap().object.unwrap().id, "ev-x");
 }
