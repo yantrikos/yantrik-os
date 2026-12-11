@@ -46,6 +46,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                         ui.set_current_screen(1);
                         ui.invoke_navigate(1);
                         super::dock_live::refresh(&ui, true);
+                        // Whatever the screen showed before, the apps the stack keeps above it
+                        // come over the desktop now, so the click is visible.
+                        crate::window_stack_live::reapply();
                     }
                     Some(super::open_screens::Click::Show) => {
                         super::open_screens::show(screen);

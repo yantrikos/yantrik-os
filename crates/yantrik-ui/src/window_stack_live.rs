@@ -126,6 +126,14 @@ pub fn shell_raised_on_purpose() {
     });
 }
 
+/// Apply the stack now, whatever the compositor's front was last said to be: after a dock click the
+/// entry must be visibly on top or visibly minimised, also when the report and the screen had
+/// disagreed before the click (#1653). Not held back by the gate.
+pub fn reapply() {
+    let plan = with(|l| if l.applies { l.stack.plan() } else { Vec::new() });
+    carry_out(plan);
+}
+
 /// The dock's click rule for an app window, from the stack. `None` while the compositor's stream
 /// has not been seen, so the caller can fall back.
 pub fn click_app(id: u64) -> Option<Click> {
