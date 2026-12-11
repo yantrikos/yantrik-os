@@ -160,6 +160,9 @@ pub fn set_show(hook: Box<dyn Fn(i32) + Send + Sync>) {
 /// thread: the screen switch is queued to it, and the raise is bounded by the compositor ask.
 pub fn show(screen: i32) -> bool {
     let Some(hook) = SHOW.get() else { return false };
+    // The person asked for it: on top of the stack even when the shell is already on this screen
+    // under an app window (#1653).
+    crate::window_stack_live::screen_brought_forward(screen);
     hook(screen);
     crate::windows::raise_shell().is_ok()
 }

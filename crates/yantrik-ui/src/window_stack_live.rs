@@ -24,6 +24,11 @@ struct Live {
     /// The shell shows the desktop or a window screen (not boot, lock, login): only then is the
     /// stack the screen.
     applies: bool,
+    /// The screen the shell showed at the last reading. The stack is told only when it CHANGES:
+    /// every dock refresh reads the same screen again, and treating each reading as "this screen
+    /// was just brought forward" put Settings back above an app the person had just clicked
+    /// (VM 541, round 2).
+    last_screen: Option<Option<i32>>,
     /// An app window has been seen: until then the stack knows nothing of the compositor.
     seen: bool,
 }
@@ -33,7 +38,7 @@ static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 fn with<R>(f: impl FnOnce(&mut Live) -> R) -> R {
     let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let live = g.get_or_insert_with(|| Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, seen: false });
+    let live = g.get_or_insert_with(|| Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, seen: false });
     f(live)
 }
 
@@ -99,13 +104,28 @@ pub fn stream(apps: &[(u64, bool)], front: Compositor) {
 /// or a window, `applies` is false.
 pub fn screen_shown(screen: Option<i32>, applies: bool) {
     let plan = with(|l| {
-        l.applies = applies;
-        if applies {
-            l.stack.shell_shows(screen);
-        }
+        note_screen(l, screen, applies);
         due(l)
     });
     carry_out(plan);
+}
+
+fn note_screen(l: &mut Live, screen: Option<i32>, applies: bool) {
+    l.applies = applies;
+    if applies && l.last_screen != Some(screen) {
+        l.stack.shell_shows(screen);
+    }
+    l.last_screen = Some(screen);
+}
+
+/// The person asked for this screen (the dock, the switcher): it comes to the top even when the
+/// shell was already on it, under an app window.
+pub fn screen_brought_forward(screen: i32) {
+    with(|l| {
+        l.stack.bring_to_top(Key::Screen(screen));
+        l.last_screen = Some(Some(screen));
+        l.front = Compositor::Unknown;
+    });
 }
 
 /// A screen was closed.
@@ -192,7 +212,7 @@ mod tests {
     /// front differs from it.
     #[test]
     fn a_plan_is_asked_for_only_while_the_front_differs() {
-        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: true, seen: true };
+        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: true, last_screen: None, seen: true };
         l.stack.sync_apps(&[(1, false)]);
         l.stack.app_focused(1);
         l.stack.shell_shows(Some(7));
@@ -206,8 +226,27 @@ mod tests {
 
     #[test]
     fn nothing_is_asked_off_the_desktop_and_its_windows() {
-        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: false, seen: true };
+        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: false, last_screen: None, seen: true };
         l.stack.sync_apps(&[(1, false)]);
         assert!(due(&mut l).is_empty(), "a lock screen is not covered by the stack");
+    }
+
+    /// Round 2 (VM 541): Settings is shown, Notes is clicked and gets the focus. The dock refreshes
+    /// and reads "the shell shows Settings" again. That reading is not a new request for Settings,
+    /// so Notes stays on top and nothing is asked.
+    #[test]
+    fn reading_the_same_screen_again_does_not_put_it_over_the_app_just_clicked() {
+        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: true, last_screen: None, seen: true };
+        l.stack.sync_apps(&[(1, false)]);
+        note_screen(&mut l, Some(7), true);
+        assert_eq!(l.stack.click(Key::App(1)), Click::BringToTop, "Notes is under Settings");
+        l.stack.app_focused(1);
+        l.front = Compositor::App(1);
+        note_screen(&mut l, Some(7), true);
+        assert_eq!(l.stack.front(), Some(Key::App(1)));
+        assert!(due(&mut l).is_empty());
+        // And a screen asked for by the person does come over the app.
+        l.stack.bring_to_top(Key::Screen(7));
+        assert_eq!(l.stack.front(), Some(Key::Screen(7)));
     }
 }

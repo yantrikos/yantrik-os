@@ -253,3 +253,27 @@ fn bring(s: &mut Stack, k: Key) {
         Key::Screen(sc) => s.shell_shows(Some(sc)),
     }
 }
+
+/// Round 2 (VM 541): `[notes, settings]` with Settings on top. A click on Notes brings Notes to the
+/// top and the plan activates Notes, shell screen below it; the compositor already shows that.
+#[test]
+fn an_app_under_the_top_screen_is_brought_over_it() {
+    let mut s = with_apps(&[NOTES]);
+    s.shell_shows(Some(SETTINGS));
+    assert_eq!(s.click(app(NOTES)), Click::BringToTop);
+    s.app_focused(NOTES);
+    assert_eq!(s.front(), Some(app(NOTES)));
+    assert_eq!(s.plan(), [Request::ShowScreen(SETTINGS), Request::RaiseShell, Request::Activate(NOTES)]);
+    assert!(s.matches(Compositor::App(NOTES)));
+    // Raised on purpose a moment before: the click still wins (a change lifts the mark).
+    let mut s = with_apps(&[NOTES]);
+    s.shell_shows(Some(SETTINGS));
+    s.cover();
+    s.app_focused(NOTES);
+    assert!(!s.covers());
+    assert_eq!(s.front(), Some(app(NOTES)));
+    // The screen's own icon brings it back over Notes.
+    assert_eq!(s.click(screen(SETTINGS)), Click::BringToTop);
+    s.bring_to_top(screen(SETTINGS));
+    assert_eq!(s.plan(), [Request::ShowScreen(SETTINGS), Request::RaiseShell]);
+}
