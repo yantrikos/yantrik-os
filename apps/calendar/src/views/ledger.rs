@@ -135,6 +135,25 @@ pub(super) fn on_day(events: &[CalEvent], day: NaiveDate) -> Vec<Placed<'_>> {
     items
 }
 
+/// The events that touch any of `from..=to`: they start before the end of `to` and end after the
+/// start of `from` (an all-day one by its days), whichever day they start on. An event whose start
+/// cannot be read is not among them, as it is on no day's ledger.
+pub fn touching(events: &[CalEvent], from: NaiveDate, to: NaiveDate) -> Vec<CalEvent> {
+    let (begin, finish) = (midnight(from), midnight(to + Duration::days(1)));
+    events
+        .iter()
+        .filter(|e| {
+            let Some(p) = place(e) else { return false };
+            if e.is_all_day {
+                p.start.date() <= to && from <= p.end.date()
+            } else {
+                p.start < finish && (p.end > begin || (p.start == p.end && p.start >= begin))
+            }
+        })
+        .cloned()
+        .collect()
+}
+
 /// The ids of the events on `day`, in the order the ledger shows them.
 pub fn ids_on(events: &[CalEvent], day: NaiveDate) -> Vec<String> {
     on_day(events, day).into_iter().map(|p| p.event.id.clone()).collect()

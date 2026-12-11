@@ -131,6 +131,11 @@ pub struct Model {
     pub now: NaiveDateTime,
     pub utc_offset: i32,
     pub events: Vec<CalEvent>,
+    /// The hour the grids opened at, and what it was worked out for (the view, and the selected
+    /// day, or the week's first day in the Week view). Worked out again only when that changes,
+    /// never on the minute or when events land, so the grid does not move under the person.
+    pub opening: Option<(ViewMode, NaiveDate)>,
+    pub open_hour: i32,
     /// The date range `events` was read for, or `None` when the last read failed and the next
     /// redraw should ask again rather than show an empty calendar for the life of the process.
     pub range: Option<Range>,
@@ -182,6 +187,8 @@ impl Model {
             now,
             utc_offset: machine.clock.utc_offset_seconds(),
             events: Vec::new(),
+            opening: None,
+            open_hour: 0,
             range: None,
             revision: None,
             reads: Reads::default(),
@@ -209,6 +216,15 @@ impl Model {
     /// The dates the views on screen need.
     pub fn visible_range(&self) -> Range {
         views::visible_range(self.year, self.month, self.view, self.selected_day, self.week_start)
+    }
+
+    /// What the opening hour is worked out for: the view and the day (the week, in Week view).
+    pub fn opening_key(&self) -> (ViewMode, NaiveDate) {
+        let day = match self.view {
+            ViewMode::Week => self.week_bounds().0,
+            _ => self.selected_date(),
+        };
+        (self.view, day)
     }
 
     /// The dates on screen proper, without the tail only "Ahead" reads.

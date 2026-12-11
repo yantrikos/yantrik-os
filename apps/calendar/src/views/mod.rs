@@ -38,7 +38,7 @@ mod tests;
 pub use ahead::{ahead, month_lines, Ahead, Line, CELL_LINES};
 pub use grid::{day_view, week_view};
 pub use hours::open_hour;
-pub use ledger::{ids_on, ledger, mind_called, Clash, Gap, Kind, Ledger, Row};
+pub use ledger::{ids_on, touching, ledger, mind_called, Clash, Gap, Kind, Ledger, Row};
 pub use naming::{name_event, named_on, naming_index, NAMING_CAP};
 pub use range::{events_between, parse_range, MAX_RANGE_DAYS};
 pub use times::{added_clock, all_day_bounds, rescheduled, start_and_end};

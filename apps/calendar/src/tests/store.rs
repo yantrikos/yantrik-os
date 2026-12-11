@@ -8,6 +8,7 @@ use serde_json::json;
 use yantrik_app::app::WindowId;
 
 use super::{a_week, open, open_at};
+use crate::backend::fake::FakeCalendar;
 use crate::command::Command;
 use crate::{CLOCK_EVERY, STORE_WATCH_EVERY};
 
@@ -226,4 +227,42 @@ fn a_reading_intent_keeps_the_month_in_hand_while_the_service_is_down() {
     f.quiet();
     assert_eq!(f.agenda(), ["Standup", "Design review"]);
     assert_eq!(f.store.start_attempts(), 0, "nothing asked the service to start");
+}
+
+/// The hour the grid opened at moves when the person does (another day, week or view), never on
+/// the minute and never when an event lands.
+#[test]
+fn the_opening_hour_moves_only_when_the_person_does() {
+    let f = open_at(FakeCalendar::default(), "2026-09-23 05:30:00");
+    f.app.ui(|ui| ui.invoke_switch_view(2));
+    f.quiet();
+    let hour = |f: &super::Fixture| f.app.ui(|ui| ui.get_open_hour());
+    assert_eq!(hour(&f), 4, "an hour before now, today being in view");
+    // A minute tick that crosses an hour.
+    f.clock.advance(3600);
+    f.app.advance(CLOCK_EVERY);
+    assert_eq!(f.app.ui(|ui| ui.get_current_hour()), 6);
+    assert_eq!(hour(&f), 4, "the minute does not move the grid");
+    // An event earlier than anything shown lands.
+    f.store.put("ev-early", "Early", "2026-09-23T01:00:00", "2026-09-23T02:00:00", None);
+    f.app.advance(STORE_WATCH_EVERY);
+    f.quiet();
+    assert_eq!(f.agenda(), ["Early"]);
+    assert_eq!(hour(&f), 4, "an event landing does not move the grid");
+    // The person steps to the next day: worked out again, with the early event in another day.
+    f.app.ui(|ui| ui.invoke_day_clicked(24));
+    f.quiet();
+    assert_eq!(hour(&f), 8, "nothing on the 24th, today not in view");
+    f.app.ui(|ui| ui.invoke_day_clicked(23));
+    f.quiet();
+    assert_eq!(hour(&f), 0, "the 01:00 event is an hour before 01:00");
+    // And the view changing works it out again.
+    f.app.ui(|ui| ui.invoke_switch_view(1));
+    f.quiet();
+    assert_eq!(hour(&f), 0);
+    f.app.ui(|ui| ui.invoke_switch_view(0));
+    f.store.put("ev-earlier", "Earlier", "2026-09-23T00:30:00", "2026-09-23T00:45:00", None);
+    f.app.advance(STORE_WATCH_EVERY);
+    f.quiet();
+    assert_eq!(hour(&f), 0);
 }

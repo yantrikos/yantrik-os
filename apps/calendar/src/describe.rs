@@ -98,13 +98,8 @@ pub fn view(m: &Model) -> View {
     // Cut to the range on screen: the 31-day tail held for "Ahead" must not push the selected
     // month out of the cap.
     let (shown_from, shown_to) = m.shown_range();
-    let shown: Vec<CalEvent> = events
-        .iter()
-        .filter(|e| {
-            views::parse_datetime(&e.start).is_some_and(|s| shown_from <= s.date() && s.date() <= shown_to)
-        })
-        .cloned()
-        .collect();
+    // By overlap, not by start: an event that began the evening before the range still runs into it.
+    let shown: Vec<CalEvent> = views::touching(events, shown_from, shown_to);
     let naming: serde_json::Map<String, Value> = views::naming_index(&events::event_refs(&shown))
         .into_iter()
         .map(|(id, name)| (id, Value::String(name)))

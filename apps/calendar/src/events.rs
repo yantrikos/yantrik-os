@@ -90,14 +90,17 @@ fn shown_start(event: &CalEvent) -> Option<chrono::NaiveDateTime> {
     start
 }
 
-/// What is on one day, in the order the store returned it.
+/// What starts on one day, in the order the store returned it.
 ///
-/// One list, read by three things that must not disagree: the agenda rows the sidebar draws, the
-/// row index the trash icon hands to `delete-event`, and the events `describe` reports for the
-/// selected day. They were derived separately, and the index was the thing that came apart.
+/// One list, read by three things that must not disagree: the rail's titles, `describe`'s
+/// `events_on_selected_day`, and the titles `answers.rs` gives a reading intent. It is not what the
+/// trash icon deletes by: that is `views::ids_on`, the ledger's own order, which also holds what
+/// runs into the day from the day before. An event whose start does not parse is on no day here,
+/// as it is on none in the ledger.
 pub fn events_on_day(events: &[CalEvent], year: i32, month: u32, day: i32) -> Vec<&CalEvent> {
-    let prefix = format!("{:04}-{:02}-{:02}", year, month, day);
-    events.iter().filter(|e| e.start.starts_with(&prefix)).collect()
+    let on = u32::try_from(day).ok().and_then(|d| NaiveDate::from_ymd_opt(year, month, d));
+    let Some(on) = on else { return Vec::new() };
+    events.iter().filter(|e| shown_start(e).is_some_and(|s| s.date() == on)).collect()
 }
 
 /// When an event runs, as a person reads it.

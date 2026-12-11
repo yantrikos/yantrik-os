@@ -59,7 +59,7 @@ pub fn render(ui: &CalendarApp, m: &Model, changed: &Changed) {
         // The ledger and the hour the grids open on follow the minute: "now" is a row in one and
         // the earliest thing in the other. One timer drives them, the one the clock already has.
         day_column(ui, m);
-        ui.set_open_hour(open_hour(m));
+        ui.set_open_hour(m.open_hour);
         ui.set_current_hour(chrono::Timelike::hour(&m.now) as i32);
         ui.set_current_minute(chrono::Timelike::minute(&m.now) as i32);
         // The offset is all `chrono::Local` carries -- there is no zone database in this
@@ -192,7 +192,7 @@ fn day_row(r: &views::Row) -> DayRow {
 }
 
 /// The hour the grid on screen opens on.
-fn open_hour(m: &Model) -> i32 {
+pub(crate) fn open_hour(m: &Model) -> i32 {
     let source = events::source_events(&m.events);
     let selected = m.selected_date();
     let today = m.now.date();

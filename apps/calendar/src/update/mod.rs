@@ -242,6 +242,11 @@ pub(crate) fn apply(m: &mut Model, listing: Listing) -> bool {
 pub(crate) fn redraw(m: &mut Model, fx: &mut Fx) {
     m.now = m.machine.clock.now();
     m.utc_offset = m.machine.clock.utc_offset_seconds();
+    // Only when the person has moved (another day, week or view): not on a read landing here.
+    if m.opening != Some(m.opening_key()) {
+        m.opening = Some(m.opening_key());
+        m.open_hour = crate::view::open_hour(m);
+    }
     fx.changed(PART_CALENDAR);
     fx.changed(PART_CLOCK);
 }

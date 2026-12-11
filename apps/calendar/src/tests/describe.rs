@@ -122,3 +122,35 @@ fn notes_are_cut_on_a_character_not_a_byte() {
     assert_eq!(cut.chars().count(), crate::events::NOTES_SHOWN + 1);
     assert_eq!(crate::events::notes_shown("  short  "), "short");
 }
+
+/// An event that runs into the shown range from before it is named, with whatever overlaps on the
+/// selected day: both ids `overlaps` points at resolve in `naming`.
+#[test]
+fn the_describe_names_what_runs_into_the_day_from_the_day_before() {
+    let store = FakeCalendar::default()
+        .holding("ev-x", "Night shift", "2026-08-31T23:00:00", "2026-09-01T02:00:00")
+        .holding("ev-y", "Call", "2026-09-01T01:00:00", "2026-09-01T02:00:00");
+    let f = open_at(store, "2026-09-01 12:00:00");
+    let state = f.state();
+    let naming = state["naming"].as_object().cloned().unwrap();
+    let overlaps = state["overlaps"].as_array().unwrap();
+    assert_eq!(overlaps.len(), 1);
+    for id in [&overlaps[0]["a"], &overlaps[0]["b"]] {
+        assert!(naming.contains_key(id.as_str().unwrap()), "{id} is not named: {naming:?}");
+    }
+    assert!(naming.contains_key("ev-x") && naming.contains_key("ev-y"));
+}
+
+/// The rail, `describe` and the answers list what the ledger lists: not an event whose start does
+/// not read.
+#[test]
+fn an_event_whose_start_does_not_read_is_listed_by_no_one() {
+    let store = FakeCalendar::default()
+        .holding("ev-ok", "Fine", "2026-09-23T09:00:00", "2026-09-23T10:00:00")
+        .holding("ev-odd", "Odd", "2026-09-23T09:00:00-05:00", "2026-09-23T10:00:00-05:00");
+    let f = open(store);
+    let on_day = f.state()["events_on_selected_day"].as_array().unwrap().len();
+    assert_eq!((on_day, f.agenda()), (1, vec!["Fine".to_string()]));
+    let ids = crate::views::ids_on(&f.app.model(|m| m.events.clone()), chrono::NaiveDate::from_ymd_opt(2026, 9, 23).unwrap());
+    assert_eq!(ids, ["ev-ok"]);
+}
