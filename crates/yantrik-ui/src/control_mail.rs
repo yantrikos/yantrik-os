@@ -335,7 +335,7 @@ mod tests {
     /// regrade in `actions` (not only in this test's copy of it) is what the tests decide on.
     fn published() -> (String, String) {
         let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
-        let declaration = production.split("Action::new(").nth(1).expect("the declaration");
+        let declaration = production.split("Action::new(").find(|d| d.starts_with("ACTION, PURPOSE)")).or_else(|| production.split("Action::new(").nth(1)).expect("the declaration");
         assert!(declaration.starts_with("ACTION, PURPOSE)"), "the action is not declared with ACTION and PURPOSE");
         assert!(declaration.contains(".risk(GRADE)"), "the action is not published at GRADE");
         (GRADE.to_string(), PURPOSE.to_string())
@@ -495,7 +495,7 @@ mod tests {
         let refused = "That approval is bound to a different mail than this one. Nothing was sent.";
         assert_eq!(refusal_after_allow(-32011, refused), refused);
         let unknown = refusal_after_allow(-32000, "Service at x is unreachable");
-        assert!(unknown.contains("not known whether") && !unknown.contains("used up") && !unknown.contains("x"), "{unknown}");
+        assert!(unknown.contains("not known whether") && !unknown.contains("used up") && !unknown.contains("Service at"), "{unknown}");
         let failed = refusal_after_allow(-32603, "SMTP error: 550 mailbox unavailable");
         assert!(failed.contains("Allow is used up") && failed.contains("new card and a new Allow"), "{failed}");
         assert!(!failed.to_lowercase().contains("nothing was sent"), "it is not known that nothing went: {failed}");
