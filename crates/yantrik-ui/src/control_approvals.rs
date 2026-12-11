@@ -2043,7 +2043,7 @@ fn audit_actor(e: &crate::mind_mode::AuditEntry) -> String {
         return format!("name matches {} (not verified)", v.attached_mind);
     }
     if !v.agent.is_empty() {
-        return format!("agent {}", v.agent);
+        return yantrik_ipc_transport::identity::Identity::agent(&v.agent).render();
     }
     if e.requester.is_empty() {
         return String::new();
