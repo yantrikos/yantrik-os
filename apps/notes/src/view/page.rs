@@ -274,6 +274,57 @@ pub fn runs_of(text: &str, code: &[std::ops::Range<usize>], resolve: &dyn Fn(&st
     runs
 }
 
+/// `line` with each `[[Title]]` as `Title` and each `[[Title|words]]` as `words` (the page's rule,
+/// for a place that does not know which names are notes). An empty name, an unclosed `[[` and
+/// the rest of the line are left as written. Only the first 2,000 characters are read.
+pub fn names_shown(line: &str) -> String {
+    let reach = line.char_indices().nth(2000).map_or(line.len(), |(i, _)| i);
+    let head = &line[..reach];
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(found) = head[at..].find("[[") {
+        let open = at + found;
+        let Some(close) = head[open + 2..].find("]]").map(|c| open + 2 + c) else { break };
+        let inner = &head[open + 2..close];
+        let (name, words) = match inner.split_once('|') {
+            Some((n, w)) => (n.trim(), w.trim()),
+            None => (inner.trim(), inner.trim()),
+        };
+        if name.is_empty() || words.is_empty() {
+            out.push_str(&head[at..open + 2]);
+            at = open + 2;
+        } else {
+            out.push_str(&head[at..open]);
+            out.push_str(words);
+            at = close + 2;
+        }
+    }
+    out.push_str(&head[at..]);
+    out
+}
+
+/// The line a list row shows of a note: its first lines that are not blank or headings, joined
+/// by one space each (a line break is a space, never nothing), wikilinks as their names, runs of
+/// spaces as one, at most `chars` characters.
+pub fn preview(text: &str, chars: usize) -> String {
+    let mut out = String::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+        for word in names_shown(line).split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        if out.chars().count() >= chars {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return "A fresh page".to_string();
+    }
+    out.chars().take(chars).collect::<String>().trim_end().to_string()
+}
+
 /// Whether a heading says the title: trimmed, without marks, ignoring case.
 fn same(heading: &str, title: &str) -> bool {
     let plain = |s: &str| -> String {
@@ -397,6 +448,17 @@ mod tests {
         let blocks = vec![Block { kind: PARAGRAPH, text: text.clone(), ..Block::default() }; 3];
         let done = linked(blocks, &any);
         assert!(!done[0].runs.is_empty() && done[1].runs.is_empty() && done[2].runs.is_empty());
+    }
+
+    #[test]
+    fn a_list_preview_shows_names_and_keeps_word_breaks() {
+        assert_eq!(names_shown("[[Shopping plan]]  see [[Shopping plan|the list]] [[ ]] [[x"), "Shopping plan  see the list [[ ]] [[x");
+        let note = "# Pump questions\n\n[[Shopping plan]]  see Shopping plan\nask about the warranty\n";
+        assert_eq!(preview(note, 90), "Shopping plan see Shopping plan ask about the warranty");
+        assert_eq!(preview("one\r\ntwo\nthree", 90), "one two three");
+        assert_eq!(preview("# Only a heading\n\n", 90), "A fresh page");
+        assert_eq!(preview(&"word ".repeat(100), 90).chars().count(), 89);
+        assert!(preview(&"[[x ".repeat(100_000), 90).chars().count() <= 90);
     }
 
     #[test]

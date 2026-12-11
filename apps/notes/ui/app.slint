@@ -41,6 +41,9 @@ export component NotesApp inherits AppWindow {
  // A link in the words of a page block was pressed (its address); the page's keys, as Rust moves them.
  callback open-linked(string);
  callback page-scrolled(int, length, length, length) -> length;
+ // Notes opened from the list so far (each hands the page the keyboard); where the page's keys last put it.
+ in-out property <int> page-grab;
+ in-out property <length> page-offset;
  in-out property <string> content;
  in-out property <string> query;
  in-out property <string> notebook;
@@ -259,6 +262,8 @@ export component NotesApp inherits AppWindow {
       open-note(id)=>{root.open-named(id);}
       open-linked(url)=>{root.open-linked(url);}
       scrolled(key,offset,view,content)=>{return root.page-scrolled(key,offset,view,content);}
+      grab:root.page-grab;
+      moved(y)=>{root.page-offset=y;}
       init=>{if(!search.typing){self.take-keys();}}
       edit-meta=>{root.action("preview");}
      }

@@ -25,7 +25,14 @@ pub fn wire(cx: &Cx<Notes>, ui: &NotesApp, window: WindowId) {
             run.run(here(Command::Window(action)));
         }
     });
-    ui.on_choose(cx.cmd1(move |id: SharedString| here(Command::Window(WindowAction::open(&id)))));
+    // A note opened from the list hands the page the keyboard, even from the search field.
+    let (run, weak) = (cx.clone(), ui.as_weak());
+    ui.on_choose(move |id: SharedString| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_page_grab(ui.get_page_grab().wrapping_add(1));
+        }
+        run.run(here(Command::Window(WindowAction::open(&id))));
+    });
     ui.on_tick(cx.cmd1(move |line: i32| here(Command::Window(WindowAction::Tick(line.max(0) as usize)))));
     ui.on_write_at(cx.cmd1(move |line: i32| here(Command::Window(WindowAction::WriteAt(line.max(0) as usize)))));
     ui.on_open_named(cx.cmd1(move |id: SharedString| here(Command::Window(WindowAction::open(&id)))));

@@ -355,3 +355,34 @@ fn one_note_in_two_windows_is_drawn_in_both_and_the_window_manager_moves_the_foc
     });
     assert_eq!(super::state(&app)["focused_window"], 0, "the first window is the focused one");
 }
+
+/// A note opened by a press on a list row gives the page the keyboard, even when the search
+/// field had it: Page Down moves the page, and End goes to its foot, with no second press.
+#[test]
+fn a_note_opened_from_the_list_takes_the_page_keys() {
+    let app = started();
+    let body: String = (0..120).map(|i| format!("Paragraph number {i} of a long note.\n\n")).collect();
+    let answer = super::note(&app, "Page keys test", &body);
+    let id = std::path::PathBuf::from(answer["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().to_string();
+    let other = super::note(&app, "Another", "short");
+    let other = std::path::PathBuf::from(other["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().to_string();
+    // A page is already showing (another note), so the page is not made afresh by the open.
+    app.run(crate::command::Command::Window(crate::command::WindowAction::Open { id: other, trash: false }));
+    settle(&app);
+    ui(&app, |ui| ui.window().set_size(slint::LogicalSize::new(1120.0, 760.0)));
+    // The person has been typing a search: the field holds the keyboard.
+    key(&app, true, "f");
+    key(&app, false, "pa");
+    // Opened by the list row's own callback, as its press calls it.
+    ui(&app, move |ui| ui.invoke_choose(id.into()));
+    settle(&app);
+    assert!(ui(&app, |ui| ui.get_preview() && ui.get_page_blocks().row_count() > 50), "the note is a page");
+    ui(&app, |ui| tap(ui, &SharedString::from(Key::PageDown)));
+    let after_page = ui(&app, |ui| ui.get_page_offset());
+    assert!(after_page > 100.0, "Page Down moved the page: {after_page}");
+    ui(&app, |ui| tap(ui, &SharedString::from(Key::End)));
+    let at_foot = ui(&app, |ui| ui.get_page_offset());
+    assert!(at_foot > after_page, "End went to the foot: {at_foot}");
+    ui(&app, |ui| tap(ui, &SharedString::from(Key::Home)));
+    assert_eq!(ui(&app, |ui| ui.get_page_offset()), 0.0);
+}

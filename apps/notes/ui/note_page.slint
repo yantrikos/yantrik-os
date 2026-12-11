@@ -43,7 +43,11 @@ export component NotePage inherits Rectangle {
     callback tick(int);                 // the source line of a task
     callback write-at(int);             // start writing at a block's line
     callback open-note(string);
-    callback open-linked(string);       // a link in a block's words (its address, from Rust)
+    callback open-linked(string);
+    callback moved(length);             // where the keys put the page (pixels from its top)
+    // Counts the notes opened from the list: each one gives the page the keyboard, whoever had it.
+    in property <int> grab;
+    changed grab => { keys.focus(); }       // a link in a block's words (its address, from Rust)
     callback edit-meta();
     // Where the keys put the page: (key, offset, window height, page height) -> new offset. The
     // arithmetic is Rust's (apps/notes/src/view/scroll.rs); keys: 0 page down, 1 page up,
@@ -60,6 +64,7 @@ export component NotePage inherits Rectangle {
     property <length> column: min(720px, self.width - 56px);
     function go(key: int) {
         scroller.viewport-y = -root.scrolled(key, -scroller.viewport-y, scroller.height, scroller.viewport-height);
+        root.moved(-scroller.viewport-y);
     }
 
     keys := FocusScope {
