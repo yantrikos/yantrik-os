@@ -6396,20 +6396,19 @@ APT")"
   fi
   # The origins that are left once Debian's own 50unattended-upgrades and ours are read together.
   if command -v apt-config >/dev/null 2>&1; then
-    local ac="$root/uu-conf"; mkdir -p "$ac"
-    cat > "$ac/50unattended-upgrades" <<'APT'
+    local ac="$root/uu-conf"; mkdir -p "$ac/apt.conf.d"
+    cat > "$ac/apt.conf.d/50unattended-upgrades" <<'APT'
 Unattended-Upgrade::Origins-Pattern {
         "origin=Debian,codename=${distro_codename},label=Debian";
         "origin=Debian,codename=${distro_codename},label=Debian-Security";
         "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
 };
 APT
-    printf '%s\n' "$want_uu" > "$ac/52yantrik-unattended-upgrades"
-    # apt-config reads Dir::Etc::parts: a scratch directory holds the two files in apt's own order.
-    local left; left="$(APT_CONFIG=/dev/null apt-config -o "Dir::Etc::parts=$ac" -o "Dir::Etc::main=/dev/null" dump 2>/dev/null | grep -i 'Unattended-Upgrade::Origins-Pattern' || true)"
+    printf '%s\n' "$want_uu" > "$ac/apt.conf.d/52yantrik-unattended-upgrades"
+    printf 'Dir::Etc::parts "%s/apt.conf.d";\nDir::Etc::main "/nonexistent";\n' "$ac" > "$ac/main.conf"
     is "only the security origin is left of Debian's three patterns" \
-      'Unattended-Upgrade::Origins-Pattern::  "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' \
-      "$(printf '%s\n' "$left" | grep -E '::' | sed -E 's/^(Unattended-Upgrade::Origins-Pattern::)[^"]*/\1  /' | tr -s ' ')"
+      'Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";' \
+      "$(APT_CONFIG="$ac/main.conf" apt-config dump 2>/dev/null | grep -E '^Unattended-Upgrade::(Origins-Pattern|Allowed-Origins)::')"
   else
     info "apt-config is not here: the effective origin list was not checked"
   fi
