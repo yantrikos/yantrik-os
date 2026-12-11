@@ -986,10 +986,17 @@ can_sysrun() {
 # `--wait --pipe` keeps a caller that outlives the restart (a terminal) reading the same output.
 restart_session_verified() {
   if [ -z "${YANTRIK_RESTART_DETACHED:-}" ] && can_sysrun; then
+    # The build is checked whatever happens next: with the waiting file in place, a unit that
+    # could not be started still leaves the next login's verify-pending to check the new build.
+    # The unit clears it when the new build has answered.
+    local g; g="$(installed_git)"
+    restart_is_waiting "$g" || write_restart_waiting "$g" ""
+    local rc=0
     sysrun --unit=yantrik-update-restart --collect --wait --pipe --quiet \
       --setenv=YANTRIK_RESTART_DETACHED=1 ${YANTRIK_PREFIX:+--setenv=YANTRIK_PREFIX="$YANTRIK_PREFIX"} \
-      "$SELF_PATH" restart-verify
-    return $?
+      "$SELF_PATH" restart-verify || rc=$?
+    [ "$rc" = 0 ] || warn "the restart did not complete (exit $rc); the new build is checked again when the session next starts"
+    return "$rc"
   fi
   restart_verify_here "$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
 }
@@ -1003,9 +1010,31 @@ restart_verify_here() { # <backup>
 
 # `restart-verify`: the unit's own command. Only ever started by restart_session_verified (it
 # refuses any other caller), and it takes no argument: the backup is the one the install took.
+# Who may run `restart-verify`: only apply's transient unit. Nothing here can be set by the person
+# (sudo resets the environment), but the environment alone is a flag, so the unit's own cgroup is
+# checked as well (a `sudo` run lands in the person's session scope), and so is that something is
+# waiting on a restart, or an install just happened. Prints why not; empty when allowed.
+RESTART_UNIT_CGROUP="0::/system.slice/yantrik-update-restart.service"
+restart_uid() { if selftest_standins && [ -n "${YANTRIK_UID:-}" ]; then printf '%s' "$YANTRIK_UID"; else id -u; fi; }
+restart_verify_gate() {
+  [ "${YANTRIK_RESTART_DETACHED:-}" = 1 ] || { echo "it is not apply's own unit (environment)"; return 1; }
+  [ "$(restart_uid)" = 0 ] || { echo "it does not run as root"; return 1; }
+  local cg=/proc/self/cgroup
+  selftest_standins && [ -n "${YANTRIK_CGROUP_FILE:-}" ] && cg="$YANTRIK_CGROUP_FILE"
+  [ "$(cat "$cg" 2>/dev/null)" = "$RESTART_UNIT_CGROUP" ] || { echo "it is not running in the yantrik-update-restart unit"; return 1; }
+  { [ -f "$RESTART_WAIT_FILE" ] && [ ! -L "$RESTART_WAIT_FILE" ]; } && return 0
+  [ -n "$(find "$UPDATES_DIR/last-backup" -maxdepth 0 -type f -mmin -10 2>/dev/null)" ] && return 0
+  echo "no restart is waiting and no install finished in the last 10 minutes"; return 1
+}
+
 cmd_restart_verify() {
-  [ "${YANTRIK_RESTART_DETACHED:-}" = 1 ] || fail "restart-verify is started by apply, not by hand. Nothing was changed."
-  [ "$(id -u)" = 0 ] || fail "restart-verify runs as root. Nothing was changed."
+  local why
+  why="$(restart_verify_gate)" || fail "restart-verify is started by apply, not by hand ($why). Nothing was changed."
+  # The verifier's lock (see verify_pending_run): the session this restarts starts verify-pending,
+  # which leaves when it finds this one holding it.
+  mkdir -p "$UPDATE_STATE_DIR" 2>/dev/null || true
+  exec 9>"$UPDATE_STATE_DIR/verify-pending.lock" || true
+  flock -w 150 9 2>/dev/null || true
   local backup; backup="$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
   [ -n "$backup" ] && [ -d "$backup/bin" ] || fail "no backup to fall back on; the desktop was not restarted. Restart it from a login."
   restart_verify_here "$backup"
@@ -1032,7 +1061,7 @@ verify_pending_run() {
   # 120 s: a cold login (disk, the lock screen, the first paint) is slower than a restart's 30.
   if wait_for_shell "$runtime" 120; then
     clear_restart_waiting
-    say "The new build $git answers; nothing to restart."
+    say "Build $git, the one this session started, answers; nothing to restart."
     return 0
   fi
   warn "the new build did not answer; rolling back"
@@ -1042,7 +1071,8 @@ verify_pending_run() {
   restore_backup "$backup" || fail "the new build did not answer and the backup could not be restored"
   clear_restart_waiting
   restart_and_verify "$backup"
-  fail "update rolled back — the new build did not start with the session, the previous one runs again"
+  say "Build $(installed_git) answers again; build $git did not start."
+  fail "update rolled back — build $git did not start with the session, the previous build runs again"
 }
 
 cmd_verify_pending() {
@@ -1543,14 +1573,14 @@ start_shell() {
     # The log is opened by the shell's own user (sh -c below), never by root: logs/ is theirs,
     # and a root `>>` would follow a symlink they put there to any file on the machine.
     setsid "${as[@]}" sh -c 'exec "$@" >> "$0" 2>&1' "$LOG_FILE" env "${SHELL_ENV[@]}" \
-      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" &
+      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" 9>&- &
   else
     # Nothing was running to copy from. SLINT_FULLSCREEN is named here on purpose: a shell
     # without it is a window, and a window is the one thing this is not.
     setsid "${as[@]}" sh -c 'exec "$@" >> "$0" 2>&1' "$LOG_FILE" env \
       XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" \
       SLINT_BACKEND="${SLINT_BACKEND:-winit}" SLINT_FULLSCREEN="${SLINT_FULLSCREEN:-1}" \
-      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" &
+      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" 9>&- &
   fi
 }
 
@@ -6439,6 +6469,46 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   t "and runs restart-verify, with nothing from the caller" 'restart-verify' "$(cat "$rw/sysrun.args")"
   t "the verifier is a named, collected unit" '--unit=yantrik-update-verify-pending --collect' "$(sed -n '/^cmd_verify_pending()/,/^}/p' "$SELF_PATH")"
   is "restart-verify refuses anyone but the unit" "refused" "$( (YANTRIK_RESTART_DETACHED= cmd_restart_verify >/dev/null 2>&1) && echo ran || echo refused)"
+  # The gate: every check is its own test, and each one fails alone.
+  local cgok="$rw/cg.ok" cgbad="$rw/cg.bad"
+  printf '0::/system.slice/yantrik-update-restart.service\n' > "$cgok"
+  printf '0::/user.slice/user-1000.slice/session-3.scope\n' > "$cgbad"
+  gate() { # gate <env flag> <uid> <cgroup file> <waiting yes|no> <last-backup age: new|old|none>
+    (
+      UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/g"
+      rm -rf "$UPDATES_DIR" "$RESTART_WAIT_FILE"; mkdir -p "$UPDATES_DIR"
+      [ "$4" = yes ] && printf 'build=x\n' > "$RESTART_WAIT_FILE"
+      case "$5" in new) : > "$UPDATES_DIR/last-backup" ;; old) : > "$UPDATES_DIR/last-backup"; touch -d '2 hours ago' "$UPDATES_DIR/last-backup" ;; esac
+      YANTRIK_SELFTEST=1 YANTRIK_RESTART_DETACHED="$1" YANTRIK_UID="$2" YANTRIK_CGROUP_FILE="$3" restart_verify_gate >/dev/null && echo allowed || echo refused
+    )
+  }
+  is "gate: all four hold, a restart is waiting: allowed" "allowed" "$(gate 1 0 "$cgok" yes none)"
+  is "gate: all four hold, an install just finished: allowed" "allowed" "$(gate 1 0 "$cgok" no new)"
+  is "gate: without the environment flag: refused" "refused" "$(gate '' 0 "$cgok" yes none)"
+  is "gate: not root: refused" "refused" "$(gate 1 1000 "$cgok" yes none)"
+  is "gate: in a person's session scope, not the unit: refused" "refused" "$(gate 1 0 "$cgbad" yes none)"
+  is "gate: no cgroup file: refused" "refused" "$(gate 1 0 "$rw/none" yes none)"
+  is "gate: nothing waiting and an old backup: refused" "refused" "$(gate 1 0 "$cgok" no old)"
+  is "gate: nothing waiting and no backup: refused" "refused" "$(gate 1 0 "$cgok" no none)"
+  # A unit that cannot be started still leaves the new build to be checked at the next login.
+  local sf="$rw/sysrun.fail"; printf '#!/bin/sh\nexit 1\n' > "$sf"; chmod +x "$sf"
+  is "a restart unit that fails to start: non-zero, and the waiting file is left" "1|yes" "$(
+    ( UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; rm -f "$RESTART_WAIT_FILE"
+      installed_git() { echo bffacd6e; }; warn() { :; }
+      YANTRIK_SELFTEST=1 YANTRIK_SYSTEMD_RUN="$sf" restart_session_verified; rc=$?
+      echo "$rc|$(restart_is_waiting bffacd6e && echo yes || echo no)" ) )"
+  # What the verifier says is true of the build it names.
+  vs() { ( UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
+      rm -f "$RESTART_WAIT_FILE"; echo "$rw/bk" > "$UPDATES_DIR/last-backup"
+      YANTRIK_SELFTEST=1 write_restart_waiting newbuild 'notes|Notes'
+      installed_git() { if [ -f "$rw/rolled" ]; then echo oldbuild; else echo newbuild; fi; }
+      session_runtime_dir() { echo /x; }; wait_for_shell() { [ "$1x" = x ] || [ "$vs_ok" = 1 ]; }
+      restore_backup() { : > "$rw/rolled"; }; restart_and_verify() { :; }
+      say() { echo "$*"; }; warn() { :; }; fail() { echo "FAIL: $*"; exit 1; }
+      verify_pending_run ) 2>&1; rm -f "$rw/rolled"; }
+  t "after a rollback it names the build that answers, and the one that did not" "Build oldbuild answers again; build newbuild did not start." "$(vs_ok=0 vs)"
+  t "and when the new build answers, it says that build did" "Build newbuild, the one this session started, answers" "$(vs_ok=1 vs)"
+
   t "a restore uses a temp name of its own per run" '.$base.rb.$$' "$(sed -n '/^restore_backup()/,/^}/p' "$SELF_PATH")"
   t "the session's start script calls it, only when something waits" 'verify-pending' "$(cat "$(dirname "$SELF_PATH")/yantrik-session")"
   t "and only when the waiting file exists" '[ -f /opt/yantrik/update-state/restart-waiting ]' "$(cat "$(dirname "$SELF_PATH")/yantrik-session")"
