@@ -26,6 +26,19 @@ pub struct Block {
     pub marker: String,
     /// The block's first line in the source, 0-based.
     pub line: i32,
+    /// Byte ranges of `text` that were inline code (a wikilink inside one is text).
+    pub code: Vec<std::ops::Range<usize>>,
+    /// The block's words as text and links, when at least one `[[wikilink]]` names a note; else
+    /// empty, and `text` is drawn as it is.
+    pub runs: Vec<Run>,
+}
+
+/// A piece of a block's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Run {
+    Text(String),
+    /// Words drawn as a link that opens the note `id` (its file name).
+    Link { text: String, id: String },
 }
 
 /// A note this one names, or that names it: where a press goes, and what it is called.
@@ -141,7 +154,13 @@ pub fn blocks(markdown: &str, title: &str) -> Vec<Block> {
                     block.marker.clear();
                 }
             }
-            Event::Text(t) | Event::Code(t) => {
+            Event::Code(t) => {
+                let block = open.get_or_insert_with(|| Block { line: line_of(range.start), ..Block::default() });
+                let from = block.text.len();
+                block.text.push_str(&t);
+                block.code.push(from..block.text.len());
+            }
+            Event::Text(t) => {
                 // Text with no block open (a tight item's own text comes in an item block).
                 let block = open.get_or_insert_with(|| Block { line: line_of(range.start), ..Block::default() });
                 block.text.push_str(&t);
@@ -160,6 +179,63 @@ pub fn blocks(markdown: &str, title: &str) -> Vec<Block> {
     }
     flush(&mut out, &mut open, &mut first_heading);
     out
+}
+
+/// Gives the paragraphs, list items and tasks that hold a `[[wikilink]]` naming a note their
+/// `runs`. `resolve` says which note a name is (its file name) or that it names none; a name that
+/// names none stays as written, brackets and all. Nothing is run: the text is text.
+pub fn linked(mut blocks: Vec<Block>, resolve: &dyn Fn(&str) -> Option<String>) -> Vec<Block> {
+    for b in &mut blocks {
+        if matches!(b.kind, PARAGRAPH | BULLET | NUMBERED | TASK) {
+            let runs = runs_of(&b.text, &b.code, resolve);
+            if runs.iter().any(|r| matches!(r, Run::Link { .. })) {
+                b.runs = runs;
+            }
+        }
+    }
+    blocks
+}
+
+/// The runs of `text`: `[[Title]]` and `[[Title|words]]` that name a note become links (drawn as
+/// the title, or the words); everything else, an unknown name and an unclosed `[[` included, is
+/// text as written. A `[[` touching a `code` range is text.
+pub fn runs_of(text: &str, code: &[std::ops::Range<usize>], resolve: &dyn Fn(&str) -> Option<String>) -> Vec<Run> {
+    let mut runs: Vec<Run> = vec![];
+    let mut plain = String::new();
+    let mut at = 0;
+    while let Some(found) = text[at..].find("[[") {
+        let open = at + found;
+        let Some(close) = text[open + 2..].find("]]").map(|c| open + 2 + c) else { break };
+        let inner = &text[open + 2..close];
+        let (name, words) = match inner.split_once('|') {
+            Some((n, w)) => (n.trim(), w.trim()),
+            None => (inner.trim(), inner.trim()),
+        };
+        let in_code = code.iter().any(|r| r.start < close + 2 && open < r.end);
+        let id = (!in_code && !name.is_empty() && !words.is_empty() && name.chars().count() <= crate::names::TITLE_CHARS && !inner.contains(['\n', '\r']))
+            .then(|| resolve(name))
+            .flatten();
+        match id {
+            Some(id) => {
+                plain.push_str(&text[at..open]);
+                if !plain.is_empty() {
+                    runs.push(Run::Text(std::mem::take(&mut plain)));
+                }
+                runs.push(Run::Link { text: words.to_string(), id });
+                at = close + 2;
+            }
+            None => {
+                // Left as written; the scan goes on after the brackets that opened it.
+                plain.push_str(&text[at..open + 2]);
+                at = open + 2;
+            }
+        }
+    }
+    plain.push_str(&text[at..]);
+    if !plain.is_empty() {
+        runs.push(Run::Text(plain));
+    }
+    runs
 }
 
 /// Whether a heading says the title: trimmed, without marks, ignoring case.
@@ -228,6 +304,81 @@ fn line_starts(text: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn known(name: &str) -> Option<String> {
+        match name.to_lowercase().as_str() {
+            "shopping plan" => Some("shopping.md".into()),
+            "pump quote" => Some("pump.md".into()),
+            _ => None,
+        }
+    }
+    fn t(s: &str) -> Run {
+        Run::Text(s.into())
+    }
+    fn l(s: &str, id: &str) -> Run {
+        Run::Link { text: s.into(), id: id.into() }
+    }
+    fn runs(text: &str) -> Vec<Run> {
+        runs_of(text, &[], &known)
+    }
+
+    #[test]
+    fn no_wikilink_one_text_run() {
+        assert_eq!(runs("plain words"), [t("plain words")]);
+        assert_eq!(runs(""), Vec::<Run>::new());
+    }
+
+    #[test]
+    fn one_wikilink_is_its_name_as_a_link() {
+        assert_eq!(runs("See [[Shopping plan]] today"), [t("See "), l("Shopping plan", "shopping.md"), t(" today")]);
+        assert_eq!(runs("[[shopping PLAN]]"), [l("shopping PLAN", "shopping.md")]);
+        assert_eq!(runs("[[Shopping plan|the list]]!"), [l("the list", "shopping.md"), t("!")]);
+    }
+
+    #[test]
+    fn two_wikilinks() {
+        assert_eq!(
+            runs("[[Shopping plan]] and [[Pump quote]]"),
+            [l("Shopping plan", "shopping.md"), t(" and "), l("Pump quote", "pump.md")]
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_stays_with_its_brackets() {
+        assert_eq!(runs("a [[Nobody]] b"), [t("a [[Nobody]] b")]);
+        assert_eq!(runs("[[Nobody]] [[Pump quote]]"), [t("[[Nobody]] "), l("Pump quote", "pump.md")]);
+    }
+
+    #[test]
+    fn an_unclosed_open_is_text() {
+        assert_eq!(runs("a [[Pump quote"), [t("a [[Pump quote")]);
+        assert_eq!(runs("[[Pump quote]] then [[Shopping"), [l("Pump quote", "pump.md"), t(" then [[Shopping")]);
+        assert_eq!(runs("[[]] [[ ]] [[|x]]"), [t("[[]] [[ ]] [[|x]]")]);
+    }
+
+    #[test]
+    fn no_markup_is_run_in_a_name() {
+        assert_eq!(runs("[[Pump quote]](http://x) **b**"), [l("Pump quote", "pump.md"), t("(http://x) **b**")]);
+    }
+
+    #[test]
+    fn brackets_in_code_are_text() {
+        let b = blocks("Use `[[Shopping plan]]` or [[Pump quote]]\n\n```\n[[Shopping plan]]\n```\n", "");
+        assert_eq!(b[0].code, [4..21]);
+        let b = linked(b, &known);
+        assert_eq!(b[0].runs, [t("Use [[Shopping plan]] or "), l("Pump quote", "pump.md")]);
+        assert_eq!(b[1].kind, CODE);
+        assert!(b[1].runs.is_empty());
+        let only_code = linked(blocks("`[[Shopping plan]]`\n", ""), &known);
+        assert!(only_code[0].runs.is_empty());
+    }
+
+    #[test]
+    fn runs_come_to_paragraphs_list_items_and_ticks_only() {
+        let b = linked(blocks("# [[Pump quote]]\n\npara [[Pump quote]]\n\n- item [[Pump quote]]\n- [ ] tick [[Pump quote]]\n1. n [[Pump quote]]\n\n> q [[Pump quote]]\n", ""), &known);
+        let has: Vec<(i32, bool)> = b.iter().map(|b| (b.kind, !b.runs.is_empty())).collect();
+        assert_eq!(has, [(HEADING, false), (PARAGRAPH, true), (BULLET, true), (TASK, true), (NUMBERED, true), (QUOTE, false)]);
+    }
 
     fn kinds(b: &[Block]) -> Vec<(i32, i32, &str)> {
         b.iter().map(|b| (b.kind, b.level, b.text.as_str())).collect()

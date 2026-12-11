@@ -38,6 +38,9 @@ export component NotesApp inherits AppWindow {
  callback tick(int);
  callback write-at(int);
  callback open-named(string);
+ // A link in the words of a page block was pressed (its address); the page's keys, as Rust moves them.
+ callback open-linked(string);
+ callback page-scrolled(int, length, length, length) -> length;
  in-out property <string> content;
  in-out property <string> query;
  in-out property <string> notebook;
@@ -254,6 +257,9 @@ export component NotesApp inherits AppWindow {
       tick(line)=>{root.tick(line);}
       write-at(line)=>{root.write-at(line);}
       open-note(id)=>{root.open-named(id);}
+      open-linked(url)=>{root.open-linked(url);}
+      scrolled(key,offset,view,content)=>{return root.page-scrolled(key,offset,view,content);}
+      init=>{if(!search.typing){self.take-keys();}}
       edit-meta=>{root.action("preview");}
      }
     }
