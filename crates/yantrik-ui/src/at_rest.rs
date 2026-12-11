@@ -78,6 +78,9 @@ thread_local! {
 pub fn on_screen(ui: &App, screen: i32, f: impl Fn() + 'static) {
     if !INSTALLED.with(|i| i.replace(true)) {
         ui.on_screen_shown(|shown| {
+            // The shell's window stack hears a screen put away or shown at once, from here, and
+            // not only on the dock's next refresh (#1653).
+            crate::wire::open_screens::feed_stack(shown);
             SCREENS.with(|s| {
                 for (screen, f) in s.borrow().iter() {
                     if *screen == shown {

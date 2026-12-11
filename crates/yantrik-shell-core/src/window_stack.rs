@@ -82,10 +82,20 @@ impl Stack {
         self.entries.iter().map(|e| (e.key, e.minimized)).collect()
     }
 
-    /// `key` comes to the top and is no longer minimised. Adds it if it is not in the stack.
-    /// Showing a screen puts every other screen away (one window, one screen).
+    /// The person's own act brought `key` forward (a dock click, a screen asked for): it comes to
+    /// the top, is no longer minimised, and the shell stops covering on purpose. Adds it if it is
+    /// not in the stack. Showing a screen puts every other screen away (one window, one screen).
     pub fn bring_to_top(&mut self, key: Key) {
         self.covers = false;
+        self.put_on_top(key);
+    }
+
+    /// The shell no longer covers the apps on purpose (the person acted, nothing waits on them).
+    pub fn uncover(&mut self) {
+        self.covers = false;
+    }
+
+    fn put_on_top(&mut self, key: Key) {
         if let Some(i) = self.position(key) {
             self.entries.remove(i);
         }
@@ -102,7 +112,6 @@ impl Stack {
     /// `key` is put away: it keeps its place, marked. Not in the stack: nothing.
     pub fn minimize(&mut self, key: Key) {
         if let Some(i) = self.position(key) {
-            self.covers = false;
             self.entries[i].minimized = true;
         }
     }
@@ -110,7 +119,6 @@ impl Stack {
     /// `key` is closed: it leaves the stack, and what was under it is what shows.
     pub fn close(&mut self, key: Key) {
         if let Some(i) = self.position(key) {
-            self.covers = false;
             self.entries.remove(i);
         }
     }
@@ -148,7 +156,6 @@ impl Stack {
     /// Take in the app windows the compositor has: `(id, minimised)`. Windows that are gone leave
     /// the stack; new ones join on top; the minimised mark follows the compositor.
     pub fn sync_apps(&mut self, windows: &[(u64, bool)]) {
-        let before = self.entries.clone();
         self.entries.retain(|e| match e.key {
             Key::App(id) => windows.iter().any(|(w, _)| *w == id),
             Key::Screen(_) => true,
@@ -159,17 +166,15 @@ impl Stack {
                 None => self.entries.push(Entry { key: Key::App(*id), minimized: *down }),
             }
         }
-        if self.entries != before {
-            self.covers = false;
-        }
     }
 
     /// The compositor says this app window has the focus: it is the one the person used last.
+    ///
+    /// This does not lift [`Stack::cover`]: a window that takes focus while a card waits is not the
+    /// person's choice. The shell lifts it with [`Stack::uncover`] when nothing waits.
     pub fn app_focused(&mut self, id: u64) {
         if self.front() != Some(Key::App(id)) {
-            self.bring_to_top(Key::App(id));
-        } else {
-            self.covers = false;
+            self.put_on_top(Key::App(id));
         }
     }
 
@@ -265,8 +270,8 @@ pub enum Compositor {
     Unknown,
 }
 
-/// The stop on repeating: a plan is applied at most once for the same stack and front inside a
-/// short window, however many focus events its own requests cause.
+/// The stop on repeating: one plan at most inside a short window, however many focus events its
+/// own requests cause.
 #[derive(Debug, Default)]
 pub struct Gate {
     last: Option<(Vec<Request>, u64)>,
@@ -276,10 +281,11 @@ impl Gate {
     /// How long, in milliseconds, an applied plan is not applied again.
     pub const HOLD_MS: u64 = 800;
 
-    /// Whether to apply `plan` at `now_ms`; records it when so.
+    /// Whether to apply `plan` at `now_ms`; records it when so. Any plan is held back inside the
+    /// hold, not only an identical one, so two plans cannot alternate faster than it.
     pub fn allow(&mut self, plan: &[Request], now_ms: u64) -> bool {
-        if let Some((p, at)) = &self.last {
-            if p == plan && now_ms.saturating_sub(*at) < Self::HOLD_MS {
+        if let Some((_, at)) = &self.last {
+            if now_ms.saturating_sub(*at) < Self::HOLD_MS {
                 return false;
             }
         }

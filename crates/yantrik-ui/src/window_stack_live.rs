@@ -19,7 +19,7 @@ use yantrik_shell_core::window_stack::{Click, Compositor, Gate, Key, Request, St
 struct Live {
     stack: Stack,
     gate: Gate,
-    /// The compositor's front as of the last event.
+    /// The compositor's front as of the last batch of events.
     front: Compositor,
     /// The shell shows the desktop or a window screen (not boot, lock, login): only then is the
     /// stack the screen.
@@ -29,43 +29,99 @@ struct Live {
     /// was just brought forward" put Settings back above an app the person had just clicked
     /// (VM 541, round 2).
     last_screen: Option<Option<i32>>,
+    /// The stack has changed under the compositor (its front app was minimised or closed, a screen
+    /// was put away, a screen was asked for) and the screen has not been put right yet. Only a
+    /// change like that restacks: a click on the dock or the bar activates the shell and changes
+    /// nothing in the stack, so it asks for nothing.
+    dirty: bool,
     /// An app window has been seen: until then the stack knows nothing of the compositor.
     seen: bool,
 }
 
+impl Live {
+    fn new() -> Self {
+        Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, dirty: false, seen: false }
+    }
+}
+
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// Plans are carried out one at a time: a second waits for the first to finish.
+static RUNNING: Mutex<()> = Mutex::new(());
+/// A plan was held back by the gate and a look is booked for when the hold ends.
+static LOOK_BOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn with<R>(f: impl FnOnce(&mut Live) -> R) -> R {
     let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let live = g.get_or_insert_with(|| Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Unknown, applies: true, last_screen: None, seen: false });
-    f(live)
+    f(g.get_or_insert_with(Live::new))
 }
 
 fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// After a change: the requests to make, when the compositor's front is not what the stack says.
-fn due(l: &mut Live) -> Vec<Request> {
-    if !l.applies || l.front == Compositor::Unknown || l.stack.matches(l.front) {
+/// Whether the shell's own raises are someone else's to make: while an approval card waits,
+/// `card_watch` owns what is in front (it brings the shell back over whatever covers the card, and
+/// `card_front` hands the screen back when the card is answered). The stack asks for nothing then,
+/// so a program that maps, unmaps or minimises its own windows cannot move anything over a card,
+/// and cannot make `card_watch` spend its raises.
+fn blocked() -> bool {
+    crate::card_watch::waiting()
+}
+
+/// After a change: the requests to make now. Nothing unless the stack changed under the compositor
+/// (`dirty`), the compositor's front is known (labwc reports a focus change as a deactivation, a
+/// gap with nothing activated, and an activation: the gap is not a front), and it is not what the
+/// stack says. A plan taken is not asked for again however the compositor answers it: a refused
+/// activation does not fire for ever.
+fn due(l: &mut Live, blocked: bool) -> Vec<Request> {
+    if !l.dirty || !l.applies || blocked || l.front == Compositor::Unknown {
+        return Vec::new();
+    }
+    if l.stack.matches(l.front) {
+        l.dirty = false;
         return Vec::new();
     }
     let plan = l.stack.plan();
     if l.gate.allow(&plan, now_ms()) {
+        l.dirty = false;
         plan
     } else {
         Vec::new()
     }
 }
 
-/// Carry the requests out off the calling thread: raising the shell asks `wlrctl` and waits.
+/// Look again once the gate's hold has ended, for a plan it held back. One look at a time.
+fn book_a_look() {
+    if LOOK_BOOKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("yos-restack-look".to_string()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(Gate::HOLD_MS + 25));
+        LOOK_BOOKED.store(false, std::sync::atomic::Ordering::Release);
+        let plan = with(|l| due(l, blocked()));
+        carry_out(plan);
+    });
+}
+
+/// After a change: take what is due, and book a look if the gate held a plan back.
+fn settle(l: &mut Live) -> Vec<Request> {
+    let plan = due(l, blocked());
+    if plan.is_empty() && l.dirty && l.applies && !blocked() && l.front != Compositor::Unknown && !l.stack.matches(l.front) {
+        book_a_look();
+    }
+    plan
+}
+
+/// Carry the requests out off the calling thread, one plan at a time: raising the shell asks
+/// `wlrctl` and waits.
 fn carry_out(plan: Vec<Request>) {
     if plan.is_empty() {
         return;
     }
     tracing::debug!(?plan, "putting the screen back as the stack says");
     let _ = std::thread::Builder::new().name("yos-restack".to_string()).spawn(move || {
+        let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         for request in plan {
             match request {
                 // The shell's screen is already what the stack says: it is where the stack learns it.
@@ -85,27 +141,31 @@ fn carry_out(plan: Vec<Request>) {
     });
 }
 
-/// The compositor's windows after an event: every app window (the shell's own excluded) with
+/// What one batch of the compositor's events says: every app window (the shell's own excluded) with
 /// whether it is minimised, and what is in front.
-pub fn stream(apps: &[(u64, bool)], front: Compositor) {
-    let plan = with(|l| {
-        l.seen = true;
-        l.front = front;
-        l.stack.sync_apps(apps);
-        if let Compositor::App(id) = front {
-            l.stack.app_focused(id);
+fn take_stream(l: &mut Live, apps: &[(u64, bool)], front: Compositor, blocked: bool) {
+    l.seen = true;
+    l.front = front;
+    let before = l.stack.front();
+    l.stack.sync_apps(apps);
+    if let Compositor::App(id) = front {
+        // Nothing waits on the shell: an app taking the focus is the person's choice, and the
+        // shell stops covering. While a card waits it is not, and the mark stays.
+        if !blocked {
+            l.stack.uncover();
         }
-        due(l)
-    });
-    carry_out(plan);
+        l.stack.app_focused(id);
+    }
+    if l.stack.front() != before && !l.stack.matches(front) {
+        l.dirty = true;
+    }
 }
 
-/// The shell shows `screen` (`None`: the desktop) and, when it is a screen that is not the desktop
-/// or a window, `applies` is false.
-pub fn screen_shown(screen: Option<i32>, applies: bool) {
+/// The compositor's windows after a batch of events (once per batch, not once per `done`).
+pub fn stream(apps: &[(u64, bool)], front: Compositor) {
     let plan = with(|l| {
-        note_screen(l, screen, applies);
-        due(l)
+        take_stream(l, apps, front, blocked());
+        settle(l)
     });
     carry_out(plan);
 }
@@ -114,8 +174,28 @@ fn note_screen(l: &mut Live, screen: Option<i32>, applies: bool) {
     l.applies = applies;
     if applies && l.last_screen != Some(screen) {
         l.stack.shell_shows(screen);
+        l.dirty = true;
     }
     l.last_screen = Some(screen);
+}
+
+/// The shell shows `screen` (`None`: the desktop). `applies` is false for boot, lock and login.
+pub fn screen_shown(screen: Option<i32>, applies: bool) {
+    let plan = with(|l| {
+        note_screen(l, screen, applies);
+        settle(l)
+    });
+    carry_out(plan);
+}
+
+/// A screen was closed.
+pub fn screen_closed(screen: i32) {
+    let plan = with(|l| {
+        l.stack.close(Key::Screen(screen));
+        l.dirty = true;
+        settle(l)
+    });
+    carry_out(plan);
 }
 
 /// The person asked for this screen (the dock, the switcher): it comes to the top even when the
@@ -128,30 +208,19 @@ pub fn screen_brought_forward(screen: i32) {
     });
 }
 
-/// A screen was closed.
-pub fn screen_closed(screen: i32) {
-    let plan = with(|l| {
-        l.stack.close(Key::Screen(screen));
-        due(l)
-    });
-    carry_out(plan);
+/// The person asked for this app window (a dock click): it is the top, and the shell stops
+/// covering.
+pub fn app_brought_forward(id: u64) {
+    with(|l| l.stack.bring_to_top(Key::App(id)));
 }
 
 /// The shell was raised on purpose (a card, the Lens, a click on the desktop): leave it on top
-/// until something else changes the stack.
+/// until the person acts.
 pub fn shell_raised_on_purpose() {
     with(|l| {
         l.stack.cover();
         l.front = Compositor::Shell;
     });
-}
-
-/// Apply the stack now, whatever the compositor's front was last said to be: after a dock click the
-/// entry must be visibly on top or visibly minimised, also when the report and the screen had
-/// disagreed before the click (#1653). Not held back by the gate.
-pub fn reapply() {
-    let plan = with(|l| if l.applies { l.stack.plan() } else { Vec::new() });
-    carry_out(plan);
 }
 
 /// The dock's click rule for an app window, from the stack. `None` while the compositor's stream
@@ -163,6 +232,18 @@ pub fn click_app(id: u64) -> Option<Click> {
 /// The dock's click rule for a screen.
 pub fn click_screen(screen: i32) -> Option<Click> {
     with(|l| l.stack.contains(Key::Screen(screen)).then(|| l.stack.click(Key::Screen(screen))))
+}
+
+/// Minimise only what the person can see: the stack says the entry is the top visible one AND the
+/// compositor agrees that the window it names (the shell's for a screen) is in front. Where they
+/// disagree (Pranab's step 1: a Terminal drawn over Settings while the stack says Settings) the
+/// click brings the entry to the top instead. `followed` is whether the compositor's stream is
+/// being read: when it is not, the stack's answer stands alone.
+pub fn click_agreed(by_stack: Click, followed: bool, compositor_has_it_in_front: bool) -> Click {
+    match by_stack {
+        Click::Minimise if followed && !compositor_has_it_in_front => Click::BringToTop,
+        other => other,
+    }
 }
 
 /// What is in front, from the stack: `None` while the stream has not been seen.
@@ -208,45 +289,151 @@ pub fn app_id_of_title(title: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    /// The three sources agree on one stack, and a plan is asked for only while the compositor's
-    /// front differs from it.
+    const NOTES: u64 = 1;
+    const TERM: u64 = 2;
+
+    /// The compositor's batch after Settings (screen 7) was put away with Notes open: Notes is
+    /// minimised-not, the shell is in front, and the stack has just lost its front screen.
+    fn live_with_notes() -> Live {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+        note_screen(&mut l, Some(7), true);
+        l
+    }
+
     #[test]
-    fn a_plan_is_asked_for_only_while_the_front_differs() {
-        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: true, last_screen: None, seen: true };
-        l.stack.sync_apps(&[(1, false)]);
-        l.stack.app_focused(1);
-        l.stack.shell_shows(Some(7));
-        l.stack.shell_shows(None);
-        assert_eq!(due(&mut l), [Request::ShowDesktop, Request::Activate(1)], "the shell covers Notes");
-        l.front = Compositor::App(1);
-        assert!(due(&mut l).is_empty(), "the focus event the request caused asks for nothing");
+    fn a_screen_put_away_asks_for_the_apps_once_and_a_refused_activation_does_not_repeat() {
+        let mut l = live_with_notes();
         l.front = Compositor::Shell;
-        assert!(due(&mut l).is_empty(), "and a request the compositor ignored is not repeated at once");
+        note_screen(&mut l, None, true);
+        assert_eq!(due(&mut l, false), [Request::ShowDesktop, Request::Activate(NOTES)]);
+        // The compositor refused: the shell is still in front, and every later event says so.
+        for _ in 0..5 {
+            take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+            assert!(due(&mut l, false).is_empty(), "a plan taken is not asked for again");
+        }
+    }
+
+    /// labwc says a focus change as: the old window deactivated (nothing activated), then the new
+    /// one activated. The gap is not a front, and the new front is what the person chose.
+    #[test]
+    fn deactivate_gap_activate_asks_for_nothing() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(NOTES), false);
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::Unknown, false);
+        assert!(due(&mut l, false).is_empty(), "the gap");
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        assert!(due(&mut l, false).is_empty(), "the person clicked the Terminal: the stack learns it");
+        assert_eq!(l.stack.front(), Some(Key::App(TERM)));
+    }
+
+    /// A click on the dock or the bar activates the shell and changes nothing in the stack.
+    #[test]
+    fn the_shell_activated_by_a_click_on_the_dock_asks_for_nothing() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+        take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+        assert!(due(&mut l, false).is_empty());
+    }
+
+    /// The front app is minimised and labwc hands the focus to the shell: the next one comes up.
+    #[test]
+    fn minimising_the_front_app_brings_the_next_one_forward() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
+        assert_eq!(due(&mut l, false), [Request::ShowDesktop, Request::Activate(NOTES)]);
+    }
+
+    /// While a card waits the stack asks for nothing, whatever a program does to its own windows,
+    /// and the cover is not lifted by a window taking focus.
+    #[test]
+    fn a_waiting_card_is_never_covered_by_the_stack() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+        l.stack.cover();
+        l.front = Compositor::Shell;
+        // A program maps a window that takes focus, then minimises it, then closes it.
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), true);
+        assert!(l.stack.covers(), "the mark stays while a card waits");
+        assert!(due(&mut l, true).is_empty());
+        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, true);
+        assert!(due(&mut l, true).is_empty());
+        take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, true);
+        assert!(due(&mut l, true).is_empty(), "nothing is asked while the card waits");
+        // Answered: the next focus on an app is the person's.
+        take_stream(&mut l, &[(NOTES, false)], Compositor::App(NOTES), false);
+        assert!(!l.stack.covers());
+    }
+
+    /// Two different plans cannot alternate past the gate.
+    #[test]
+    fn a_second_plan_inside_the_hold_waits() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
+        assert_eq!(due(&mut l, false).len(), 2, "the first goes");
+        take_stream(&mut l, &[(NOTES, true), (TERM, true)], Compositor::Shell, false);
+        assert!(l.dirty);
+        assert!(due(&mut l, false).is_empty(), "the second is held back, and stays due");
+        assert!(l.dirty);
     }
 
     #[test]
     fn nothing_is_asked_off_the_desktop_and_its_windows() {
-        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: false, last_screen: None, seen: true };
-        l.stack.sync_apps(&[(1, false)]);
-        assert!(due(&mut l).is_empty(), "a lock screen is not covered by the stack");
+        let mut l = Live::new();
+        l.applies = false;
+        l.dirty = true;
+        l.front = Compositor::Shell;
+        l.stack.sync_apps(&[(NOTES, false)]);
+        assert!(due(&mut l, false).is_empty(), "a lock screen is not covered by the stack");
     }
 
     /// Round 2 (VM 541): Settings is shown, Notes is clicked and gets the focus. The dock refreshes
-    /// and reads "the shell shows Settings" again. That reading is not a new request for Settings,
-    /// so Notes stays on top and nothing is asked.
+    /// and reads "the shell shows Settings" again. That reading is not a new request for Settings.
     #[test]
     fn reading_the_same_screen_again_does_not_put_it_over_the_app_just_clicked() {
-        let mut l = Live { stack: Stack::new(), gate: Gate::default(), front: Compositor::Shell, applies: true, last_screen: None, seen: true };
-        l.stack.sync_apps(&[(1, false)]);
+        let mut l = live_with_notes();
+        take_stream(&mut l, &[(NOTES, false)], Compositor::Shell, false);
+        l.stack.bring_to_top(Key::App(NOTES));
+        l.front = Compositor::App(NOTES);
         note_screen(&mut l, Some(7), true);
-        assert_eq!(l.stack.click(Key::App(1)), Click::BringToTop, "Notes is under Settings");
-        l.stack.app_focused(1);
-        l.front = Compositor::App(1);
-        note_screen(&mut l, Some(7), true);
-        assert_eq!(l.stack.front(), Some(Key::App(1)));
-        assert!(due(&mut l).is_empty());
-        // And a screen asked for by the person does come over the app.
-        l.stack.bring_to_top(Key::Screen(7));
-        assert_eq!(l.stack.front(), Some(Key::Screen(7)));
+        assert_eq!(l.stack.front(), Some(Key::App(NOTES)));
+        assert!(due(&mut l, false).is_empty());
+    }
+
+    #[test]
+    fn the_click_rule_never_minimises_what_the_compositor_does_not_have_in_front() {
+        // The stack says Settings is in front; a Terminal is drawn over it.
+        assert_eq!(click_agreed(Click::Minimise, true, false), Click::BringToTop);
+        assert_eq!(click_agreed(Click::Minimise, true, true), Click::Minimise);
+        assert_eq!(click_agreed(Click::BringToTop, true, true), Click::BringToTop);
+        assert_eq!(click_agreed(Click::Minimise, false, false), Click::Minimise, "stream not followed");
+    }
+
+    /// The dock's order is the order things were opened, whatever is in front and however the
+    /// window list is ordered for it (the front window leads that list).
+    #[test]
+    fn the_dock_order_changes_only_when_something_opens_or_closes() {
+        use crate::dock_model::{self, LaunchOrder, Win};
+        let win = |t: &str, a: &str| Win { title: t.into(), app_id: a.into(), subtitle: String::new() };
+        let all = [win("Notes", "notes"), win("Weather", "weather"), win("System Monitor", "sysmonitor")];
+        let mut order = LaunchOrder::default();
+        let ids = |wins: &[Win], front: &str, order: &mut LaunchOrder| -> Vec<String> {
+            dock_model::entries(&[], wins, Some(front), order, |id, _| id.to_string()).iter().map(|e| e.app_id.clone()).collect()
+        };
+        let opened = ids(&all, "notes", &mut order);
+        assert_eq!(opened.len(), 3);
+        // Every front, with the front window leading the list as `window_items` leads it.
+        for (i, front) in all.iter().enumerate() {
+            let mut wins: Vec<Win> = all.to_vec();
+            let lead = wins.remove(i);
+            wins.insert(0, lead);
+            assert_eq!(ids(&wins, &front.app_id, &mut order), opened, "front {}", front.title);
+        }
+        // Something closes: its entry goes and the rest keep their places.
+        let rest: Vec<Win> = all.iter().filter(|w| w.app_id != "weather").cloned().collect();
+        let after: Vec<String> = opened.iter().filter(|a| *a != "weather").cloned().collect();
+        assert_eq!(ids(&rest, "notes", &mut order), after);
     }
 }

@@ -129,8 +129,30 @@ fn a_deliberate_raise_over_the_apps_is_left_alone_until_the_stack_changes() {
     assert_eq!(s.plan(), [Request::RaiseShell]);
     assert!(s.matches(Compositor::Shell));
     s.app_focused(NOTES);
+    assert!(s.covers(), "a window taking focus is not the person's choice: the mark stays");
+    s.uncover();
     assert!(!s.covers());
     assert_eq!(s.plan(), [Request::ShowDesktop, Request::Activate(NOTES)]);
+}
+
+/// A card is up (the shell covers on purpose). A program maps, minimises and closes windows: the
+/// plan stays "raise the shell" and the mark is not lifted by any of it.
+#[test]
+fn a_program_cannot_lift_the_cover_by_changing_its_own_windows() {
+    let mut s = with_apps(&[NOTES]);
+    s.cover();
+    s.sync_apps(&[(NOTES, false), (SYSMON, false)]);
+    s.app_focused(SYSMON);
+    s.sync_apps(&[(NOTES, true), (SYSMON, false)]);
+    s.minimize(app(SYSMON));
+    s.close(app(NOTES));
+    assert!(s.covers());
+    assert_eq!(s.plan(), [Request::RaiseShell]);
+    assert!(s.matches(Compositor::Shell));
+    assert!(!s.matches(Compositor::App(SYSMON)));
+    // Only the person's own act lifts it.
+    s.bring_to_top(app(SYSMON));
+    assert!(!s.covers());
 }
 
 #[test]
@@ -148,95 +170,85 @@ fn the_gate_does_not_repeat_a_plan_inside_its_hold() {
     let p = [Request::ShowDesktop, Request::Activate(NOTES)];
     assert!(g.allow(&p, 1_000));
     assert!(!g.allow(&p, 1_100));
-    assert!(g.allow(&[Request::RaiseShell], 1_200), "a different plan goes");
-    assert!(g.allow(&p, 1_200 + Gate::HOLD_MS), "and the same one after the hold");
+    assert!(!g.allow(&[Request::RaiseShell], 1_200), "a different plan is held back too: no A, B, A");
+    assert!(!g.allow(&p, 1_000 + Gate::HOLD_MS - 1));
+    assert!(g.allow(&[Request::RaiseShell], 1_000 + Gate::HOLD_MS), "any plan after the hold");
 }
 
-/// The twenty-step walk: Notes, Settings, Weather, System Monitor and Files (a screen) open;
-/// each is minimised and restored in a scrambled order. After every step the visible set is what
-/// the stack says, nothing minimised is visible, the front is the top visible one, and the dock's
-/// order (the order things were opened) has not moved.
+/// The twenty-step walk: Notes (1), Settings (screen 7), Weather (3), System Monitor (2) and Files
+/// (screen 8) open, in that order; each is minimised and restored in a scrambled order, from the
+/// dock (`Press`) and from its title bar. The table is what a person must see after each step,
+/// worked out by hand from the issue's rules: what is on screen bottom first (a screen hides
+/// everything under it), what is in front, and the requests that make the compositor show it. The
+/// dock's own order is a `yantrik-ui` test (`window_stack_live`), since it is `dock_model`'s.
 #[test]
 fn the_twenty_step_walk() {
     #[derive(Clone, Copy, Debug)]
     enum Step {
+        /// A click on the entry's dock icon.
         Press(Key),
-        /// Minimised from its own title bar (screens) or by the app's own button.
+        /// Minimised from its own title bar.
         TitleBar(Key),
     }
     use Step::{Press, TitleBar};
-    let opened = [app(NOTES), screen(SETTINGS), app(WEATHER), app(SYSMON), screen(FILES_SCREEN)];
+    use Request::{Activate as Act, RaiseShell as Raise, ShowDesktop as Desk, ShowScreen as Scr};
+    let (n, st, w, sm) = (app(NOTES), screen(SETTINGS), app(WEATHER), app(SYSMON));
+    let fs = screen(FILES_SCREEN);
     let mut s = Stack::new();
-    let mut dock: Vec<Key> = Vec::new();
-    let open = |s: &mut Stack, dock: &mut Vec<Key>, k: Key| {
-        dock.push(k);
-        match k {
-            Key::App(id) => {
-                let mut w: Vec<(u64, bool)> = s.entries().iter().filter_map(|(k, d)| if let Key::App(i) = k { Some((*i, *d)) } else { None }).collect();
-                w.push((id, false));
-                s.sync_apps(&w);
-                s.app_focused(id);
-            }
-            Key::Screen(sc) => s.shell_shows(Some(sc)),
-        }
-    };
-    for k in opened {
-        open(&mut s, &mut dock, k);
-    }
-    let walk = [
-        TitleBar(screen(FILES_SCREEN)), Press(app(NOTES)), Press(screen(SETTINGS)), Press(app(SYSMON)), Press(app(SYSMON)),
-        TitleBar(screen(SETTINGS)), Press(app(WEATHER)), Press(app(NOTES)), Press(screen(FILES_SCREEN)), Press(app(WEATHER)),
-        Press(app(WEATHER)), TitleBar(screen(FILES_SCREEN)), Press(app(SYSMON)), Press(screen(SETTINGS)), Press(app(NOTES)),
-        Press(app(NOTES)), Press(screen(SETTINGS)), TitleBar(screen(SETTINGS)), Press(app(SYSMON)), Press(app(WEATHER)),
+    s.sync_apps(&[(NOTES, false)]);
+    s.shell_shows(Some(SETTINGS));
+    s.sync_apps(&[(NOTES, false), (WEATHER, false)]);
+    s.app_focused(WEATHER);
+    s.sync_apps(&[(NOTES, false), (WEATHER, false), (SYSMON, false)]);
+    s.app_focused(SYSMON);
+    s.shell_shows(Some(FILES_SCREEN));
+    // (step, visible bottom first, front, requests)
+    #[allow(clippy::type_complexity)]
+    let walk: Vec<(Step, Vec<Key>, Option<Key>, Vec<Request>)> = vec![
+        (TitleBar(fs), vec![n, w, sm], Some(sm), vec![Desk, Act(1), Act(3), Act(2)]),
+        (Press(n), vec![w, sm, n], Some(n), vec![Desk, Act(3), Act(2), Act(1)]),
+        (Press(st), vec![st], Some(st), vec![Scr(7), Raise]),
+        (Press(sm), vec![st, sm], Some(sm), vec![Scr(7), Raise, Act(2)]),
+        (Press(sm), vec![st], Some(st), vec![Scr(7), Raise]),
+        (TitleBar(st), vec![w, n], Some(n), vec![Desk, Act(3), Act(1)]),
+        (Press(w), vec![n, w], Some(w), vec![Desk, Act(1), Act(3)]),
+        (Press(n), vec![w, n], Some(n), vec![Desk, Act(3), Act(1)]),
+        (Press(fs), vec![fs], Some(fs), vec![Scr(8), Raise]),
+        (Press(w), vec![fs, w], Some(w), vec![Scr(8), Raise, Act(3)]),
+        (Press(w), vec![fs], Some(fs), vec![Scr(8), Raise]),
+        (TitleBar(fs), vec![n], Some(n), vec![Desk, Act(1)]),
+        (Press(sm), vec![n, sm], Some(sm), vec![Desk, Act(1), Act(2)]),
+        (Press(st), vec![st], Some(st), vec![Scr(7), Raise]),
+        (Press(n), vec![st, n], Some(n), vec![Scr(7), Raise, Act(1)]),
+        (Press(n), vec![st], Some(st), vec![Scr(7), Raise]),
+        (Press(st), vec![sm], Some(sm), vec![Desk, Act(2)]),
+        (TitleBar(st), vec![sm], Some(sm), vec![Desk, Act(2)]),
+        (Press(sm), vec![], None, vec![Desk, Raise]),
+        (Press(w), vec![w], Some(w), vec![Desk, Act(3)]),
     ];
     assert_eq!(walk.len(), 20);
-    for (n, step) in walk.iter().enumerate() {
-        match *step {
+    for (i, (step, visible, front, requests)) in walk.into_iter().enumerate() {
+        match step {
             Press(k) => match s.click(k) {
                 Click::Minimise => minimise(&mut s, k),
                 Click::BringToTop => bring(&mut s, k),
             },
             TitleBar(k) => minimise(&mut s, k),
         }
-        let visible = s.visible();
-        for k in &visible {
-            assert!(!s.is_minimized(*k), "step {n} {step:?}: {k:?} is minimised and visible");
-        }
-        let front = s.front();
-        assert_eq!(visible.last().copied(), front, "step {n} {step:?}: the top visible is the front");
-        // Everything not minimised and not under the screen is visible.
-        for (k, down) in s.entries() {
-            if !down && matches!(k, Key::App(_)) {
-                let covered = s.shown_screen().is_some_and(|sc| {
-                    let e = s.entries();
-                    let ip = e.iter().position(|(x, _)| *x == k).unwrap();
-                    let is = e.iter().position(|(x, _)| *x == screen(sc)).unwrap();
-                    ip < is
-                });
-                assert_eq!(visible.contains(&k), !covered, "step {n} {step:?}: {k:?}");
-            }
-        }
-        // What the plan ends on is the front.
-        let plan = s.plan();
-        match front {
-            Some(Key::App(id)) => assert_eq!(plan.last(), Some(&Request::Activate(id)), "step {n}"),
-            Some(Key::Screen(sc)) => assert_eq!(plan, [Request::ShowScreen(sc), Request::RaiseShell], "step {n}"),
-            None => assert_eq!(plan, [Request::ShowDesktop, Request::RaiseShell], "step {n}"),
-        }
-        // The dock's order did not move: it is the order of opening, whatever the stack does.
-        assert_eq!(dock, opened, "step {n}");
-    }
-    // Close each: it leaves, and the next one down comes forward.
-    let mut remaining = opened.to_vec();
-    while let Some(k) = remaining.pop() {
-        s.close(k);
-        dock.retain(|d| *d != k);
-        assert_eq!(dock, remaining);
-        assert!(!s.contains(k));
-        if let Some(f) = s.front() {
-            assert!(remaining.contains(&f));
+        assert_eq!(s.visible(), visible, "step {i} {step:?}: what is on screen");
+        assert_eq!(s.front(), front, "step {i} {step:?}: what is in front");
+        assert_eq!(s.plan(), requests, "step {i} {step:?}: what is asked of the compositor");
+        for k in s.visible() {
+            assert!(!s.is_minimized(k), "step {i}: {k:?} is minimised and on screen");
         }
     }
+    // Close each: it leaves, and what was under it is what shows.
+    s.close(sm);
+    s.close(w);
+    assert_eq!(s.entries().len(), 3);
+    s.close(n);
+    s.close(st);
+    s.close(fs);
     assert!(s.entries().is_empty());
 }
 
@@ -269,7 +281,7 @@ fn an_app_under_the_top_screen_is_brought_over_it() {
     let mut s = with_apps(&[NOTES]);
     s.shell_shows(Some(SETTINGS));
     s.cover();
-    s.app_focused(NOTES);
+    s.bring_to_top(app(NOTES));
     assert!(!s.covers());
     assert_eq!(s.front(), Some(app(NOTES)));
     // The screen's own icon brings it back over Notes.

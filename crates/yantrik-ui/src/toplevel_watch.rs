@@ -129,6 +129,11 @@ pub struct TopWindow {
     pub app_id: String,
 }
 
+/// Whether the compositor's window stream is being followed.
+pub fn followed() -> bool {
+    LIVE.load(Ordering::Relaxed)
+}
+
 /// What the stream knows now, in the order the compositor announced the windows, or `None` when it
 /// is not being followed. No process is run and nothing waits: this is a copy of what the stream
 /// thread keeps, which is why the switcher reads it instead of asking `wlrctl`.
@@ -347,6 +352,9 @@ struct Watch {
     bound: bool,
     finished: bool,
     windows: Vec<(ObjectId, Toplevel)>,
+    /// Events were taken in since the shell's window stack was last told (`follow` tells it once a
+    /// batch is drained).
+    stack_due: bool,
 }
 
 impl Watch {
@@ -408,8 +416,9 @@ impl Watch {
         let front = match self.front() {
             Some((_, title)) if title == SHELL_WINDOW_TITLE => Compositor::Shell,
             Some((k, _)) => Compositor::App(id_of(&k)),
-            // Nothing activated: every window is put away, or the compositor is between two.
-            None => Compositor::Shell,
+            // Nothing activated: labwc says a focus change as a deactivation, a gap and an
+            // activation, and the gap is not a front (`FocusLog::observe` knows this too).
+            None => Compositor::Unknown,
         };
         crate::window_stack_live::stream(&apps, front);
     }
@@ -435,6 +444,10 @@ fn follow() -> Result<(), String> {
         queue
             .blocking_dispatch(&mut watch)
             .map_err(|e| format!("the compositor's window stream ended: {e}"))?;
+        // The batch is drained: tell the shell's stack once what it has now.
+        if std::mem::take(&mut watch.stack_due) {
+            watch.feed_stack();
+        }
     }
     Err("the compositor stopped sending window updates".to_string())
 }
@@ -551,7 +564,8 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                     }
                 }
                 send_rectangles();
-                watch.feed_stack();
+                // Fed once the batch is drained, in `follow`: a burst of `done`s is one reading.
+                watch.stack_due = true;
                 crate::wire::dock_live::stream_changed();
             }
             handle::Event::Closed => {
@@ -570,7 +584,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                 // What comes forward is the stack's to say (#1653): the next entry down, which may
                 // be a shell screen and not the most recently used app window.
                 toplevel.destroy();
-                watch.feed_stack();
+                watch.stack_due = true;
                 crate::wire::dock_live::stream_changed();
             }
             _ => {}
