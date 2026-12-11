@@ -3,7 +3,6 @@ use super::*;
 const NOTES: u64 = 1;
 const SYSMON: u64 = 2;
 const WEATHER: u64 = 3;
-const FILES: u64 = 4;
 const SETTINGS: i32 = 7;
 const FILES_SCREEN: i32 = 8;
 
