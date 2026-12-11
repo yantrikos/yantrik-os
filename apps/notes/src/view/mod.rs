@@ -1,7 +1,7 @@
 //! The window: its callbacks bound to commands, and how it is drawn.
 
 pub mod listing;
-pub mod preview;
+pub mod page;
 pub mod render;
 
 use slint::{ComponentHandle as _, SharedString};
@@ -25,6 +25,9 @@ pub fn wire(cx: &Cx<Notes>, ui: &NotesApp, window: WindowId) {
         }
     });
     ui.on_choose(cx.cmd1(move |id: SharedString| here(Command::Window(WindowAction::open(&id)))));
+    ui.on_tick(cx.cmd1(move |line: i32| here(Command::Window(WindowAction::Tick(line.max(0) as usize)))));
+    ui.on_write_at(cx.cmd1(move |line: i32| here(Command::Window(WindowAction::WriteAt(line.max(0) as usize)))));
+    ui.on_open_named(cx.cmd1(move |id: SharedString| here(Command::Window(WindowAction::open(&id)))));
     ui.on_edited(cx.cmd1(move |text: SharedString| here(Command::Edit(text.to_string()))));
     ui.on_activated(cx.cmd(move || here(Command::Activated)));
     let (run, weak) = (cx.clone(), ui.as_weak());

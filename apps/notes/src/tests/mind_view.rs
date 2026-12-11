@@ -33,7 +33,8 @@ fn start_for_mind(paths: yantrik_app::Paths) -> TestApp<Notes> {
 fn open_first(app: &TestApp<Notes>) {
     let id = app.ui(|ui| ui.get_notes().row_data(0).unwrap().id.to_string());
     app.run(Command::Window(WindowAction::Open { id, trash: false }));
-    app.run(Command::Window(WindowAction::Preview));
+    // A note opens as a page already.
+    assert!(app.model(|m| m.pane.preview), "a note opens as a page");
     settle(app);
 }
 
@@ -56,7 +57,7 @@ fn window_text(app: &TestApp<Notes>) -> String {
             let r = rows.row_data(i).unwrap();
             all.extend([r.title, r.preview, r.date, r.marker].map(|s| s.to_string()));
         }
-        let blocks = ui.get_blocks();
+        let blocks = ui.get_page_blocks();
         all.extend((0..blocks.row_count()).map(|i| blocks.row_data(i).unwrap().text.to_string()));
         all.join("\n")
     })
@@ -155,6 +156,7 @@ fn every_edit_and_file_path_in_a_mind_view_window_is_refused_before_anything_cha
         WindowAction::Restore,
         WindowAction::Pin,
         WindowAction::Copy,
+        WindowAction::Tick(0),
     ];
     for action in actions {
         app.run(Command::Window(action.clone()));
