@@ -131,14 +131,14 @@ fresh_bridge()
 sh = FakeShell("bypass").talk("hermes:gateway@turn-1-1")
 read_private(sh)
 refusal, audit, grant = drive(sh, "terminal", "run")
-check("after os_describe, in bypass, the first terminal.run raises one card", len(sh.cards) == 1 and grant, sh.cards)
+check("after os_describe, in bypass, the first terminal.run raises no card (#1687)", len(sh.cards) == 0 and grant is None and refusal is None, sh.cards)
 for n in (2, 3):
     refusal, audit, grant = drive(sh, "terminal", "run", {"command": "echo %d" % n})
-    check("command %d, with the conversation answered, raises no card" % n, len(sh.cards) == 1 and grant is None and refusal is None, sh.cards)
+    check("command %d, with the conversation answered, raises no card" % n, len(sh.cards) == 0 and grant is None and refusal is None, sh.cards)
     check("command %d is audited, in full" % n, bool(audit) and audit["mode"] == "bypass" and audit["args_json"] == {"command": "echo %d" % n}, audit)
 for _ in range(2):
     drive(sh, "terminal", "run", {"command": "more"})
-check("a five-command task, one card in all", len(sh.cards) == 1, sh.cards)
+check("a five-command task, no card at all", len(sh.cards) == 0, sh.cards)
 
 # ── What still asks, with the answer given ────────────────────────────────────────────────────
 before = len(sh.cards)
@@ -160,13 +160,13 @@ sh = FakeShell("bypass").talk("pi:main@a")
 read_private(sh)
 drive(sh, "terminal", "run")
 drive(sh, "terminal", "run")
-check("pi, in the Lens chat: one card for two commands", len(sh.cards) == 1, sh.cards)
+check("pi, in the Lens chat: no card for two commands", len(sh.cards) == 0, sh.cards)
 sh.new_chat("pi:main@a", "pi:main@b")
 sh.talk("pi:main@b")
 fresh_bridge()
 read_private(sh)
 drive(sh, "terminal", "run")
-check("a new chat, then a fresh private read: the next command asks again", len(sh.cards) == 2, sh.cards)
+check("a new chat, then a fresh private read: the next command still runs unasked", len(sh.cards) == 0, sh.cards)
 
 # ── Two conversations on one bridge do not share the answer ───────────────────────────────────
 fresh_bridge()
@@ -187,8 +187,8 @@ def one(name):
 for name in ("pi:c-1", "pi:c-2"):
     t = threading.Thread(target=one, args=(name,))
     t.start(); t.join()
-check("the answered conversation runs unasked (its one card was the first)", len(seen["pi:c-1"]) == 1, seen)
-check("another conversation on the same bridge is asked, not covered by it", len(seen["pi:c-2"]) == 1, seen)
+check("the answered conversation runs unasked (no card)", len(seen["pi:c-1"]) == 0, seen)
+check("another conversation on the same bridge is asked, not asked either: Bypass asks nothing for a command", len(seen["pi:c-2"]) == 0, seen)
 
 # ── Ask and Auto are unchanged, whatever the shell says ──────────────────────────────────────
 for mode in ("ask", "auto", "plan"):
@@ -212,7 +212,7 @@ def expect(mode, action, answered):
             and v["grade"] in ("safe", "standard", "sensitive", "dangerous")}
 
 
-check("vectors: plain bypass, a tainted agent_run asks before the answer", expect("bypass", "agent_run", False) == {"ask"}, expect("bypass", "agent_run", False))
+check("vectors: plain bypass, a tainted agent_run asks before the answer (the shell now treats Bypass as answered: #1687)", expect("bypass", "agent_run", False) == {"ask"}, expect("bypass", "agent_run", False))
 check("vectors: and runs, logged, after it", expect("bypass", "agent_run", True) == {"run_logged"}, expect("bypass", "agent_run", True))
 check("vectors: a tainted new_agent asks both before and after", expect("bypass", "new_agent", False) == expect("bypass", "new_agent", True) == {"ask"})
 check("vectors: ask and auto ignore the answer", all(expect(m, a, True) == expect(m, a, False) for m in ("ask", "auto") for a in ("agent_run", "new_agent")))
