@@ -8,19 +8,18 @@
 
 use std::path::PathBuf;
 
-use crate::model::Model;
+use crate::command::Command;
+use crate::history::History;
+use crate::model::{Model, Tab};
 use crate::shell_marks::Phase;
-use crate::suggest::{self, Context};
-
-/// How long a folder listing may take before its rows are dropped (`suggest/files.rs`).
-const PATH_DEADLINE: std::time::Duration = std::time::Duration::from_millis(40);
+use crate::suggest::{self, Context, Row, Specs, Suggestion};
 
 pub fn learn(m: &mut Model) {
     if m.for_mind {
         return;
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let Model { tabs, history, specs, .. } = m;
+    let Model { tabs, history, specs, hub, .. } = m;
     for tab in tabs.iter_mut() {
         let revision = tab.session.revision();
         if revision == tab.learned {
@@ -45,16 +44,39 @@ pub fn learn(m: &mut Model) {
         if typed == tab.typed {
             continue;
         }
-        tab.suggestion = match &typed {
-            Some(text) if !yantrik_ipc_transport::privacy::is_private() => {
-                let dir = dir.unwrap_or_else(|| tab.facts.cwd.clone());
-                let found = suggest::suggest(text, &Context { history: history.entries(), dir: &dir, home: home.as_deref(), specs, path_deadline: PATH_DEADLINE });
-                (!found.is_empty()).then_some(found)
-            }
-            _ => None,
-        };
-        tab.typed = typed;
+        tab.typed = typed.clone();
+        tab.paths = Vec::new();
+        tab.suggestion = None;
+        let Some(text) = typed.filter(|_| !yantrik_ipc_transport::privacy::is_private()) else { continue };
+        let dir = dir.unwrap_or_else(|| tab.facts.cwd.clone());
+        tab.suggestion = made(&text, history, specs, &dir, &tab.paths);
+        // The folder is listed on a worker and the rows come back as a command: typing never waits.
+        if let Some(query) = suggest::path_query(&text, specs) {
+            let (hub, id) = (hub.clone(), tab.id);
+            suggest::listing::start(query, dir, home.clone(), move |rows| hub.post(Command::PathRows { tab: id, typed: text, rows }));
+        }
     }
+}
+
+fn made(text: &str, history: &History, specs: &Specs, dir: &std::path::Path, paths: &[Row]) -> Option<Suggestion> {
+    let found = suggest::suggest(text, &Context { history: history.entries(), dir, specs, paths });
+    (!found.is_empty()).then_some(found)
+}
+
+/// Path rows came back from a worker. They are used only if the line is still the one they were
+/// made for, and only in the person's own copy and tab.
+pub fn paths_arrived(m: &mut Model, id: u64, typed: String, rows: Vec<Row>) {
+    if m.for_mind {
+        return;
+    }
+    let Model { tabs, history, specs, .. } = m;
+    let Some(tab) = tabs.iter_mut().find(|t: &&mut Tab| t.id == id && t.owner.is_none()) else { return };
+    if tab.typed.as_deref() != Some(typed.as_str()) {
+        return;
+    }
+    let dir = tab.session.marks(|marks, _| marks.dir().map(ToOwned::to_owned)).unwrap_or_else(|| tab.facts.cwd.clone());
+    tab.paths = rows;
+    tab.suggestion = made(&typed, history, specs, &dir, &tab.paths);
 }
 
 #[cfg(test)]
@@ -94,6 +116,7 @@ mod tests {
             suggestion: None,
             typed: None,
             learned: 0,
+            paths: Vec::new(),
             selection: None,
         });
         m
@@ -267,6 +290,32 @@ mod tests {
         assert_eq!(all.len(), 2, "{all:?}");
         assert!(all[0].starts_with("cat ") && all[1] == "echo marker-end", "{all:?}");
         assert!(m.tabs[0].session.marks(|marks, _| marks.dir().is_none_or(|d| d != std::path::Path::new("/net/dead"))));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn path_rows_that_come_back_are_used_only_for_the_line_they_were_made_for() {
+        let d = data("paths");
+        let mut m = model(false, None, &d);
+        let row = |label: &str| Row { label: label.into(), line: format!("ls {label}"), kind: suggest::Kind::File, note: "file".into() };
+        m.tabs[0].typed = Some("ls Do".into());
+        // Late rows for an older line: dropped.
+        paths_arrived(&mut m, 1, "ls D".into(), vec![row("Documents/")]);
+        assert!(m.tabs[0].paths.is_empty() && m.tabs[0].suggestion.is_none());
+        // For this line: they join, and the suggestion has them.
+        paths_arrived(&mut m, 1, "ls Do".into(), vec![row("Documents/")]);
+        assert_eq!(m.tabs[0].suggestion.as_ref().unwrap().rows[0].label, "Documents/");
+        // For another tab, or a Mind's copy, or a Mind's tab: nothing.
+        paths_arrived(&mut m, 9, "ls Do".into(), vec![row("elsewhere")]);
+        m.tabs[0].owner = Some(crate::owner::of_token("tok-1661"));
+        m.tabs[0].paths = Vec::new();
+        m.tabs[0].suggestion = None;
+        paths_arrived(&mut m, 1, "ls Do".into(), vec![row("Documents/")]);
+        assert!(m.tabs[0].suggestion.is_none());
+        m.tabs[0].owner = None;
+        m.for_mind = true;
+        paths_arrived(&mut m, 1, "ls Do".into(), vec![row("Documents/")]);
+        assert!(m.tabs[0].suggestion.is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

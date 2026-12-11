@@ -140,6 +140,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         }
         Command::AnswerLost => surface::lost(m, fx),
         Command::Probed { tab, facts } => frame::probed(m, fx, tab, facts),
+        Command::PathRows { tab, typed, rows } => crate::learn::paths_arrived(m, tab, typed, rows),
         Command::ProbeLost { tab } => frame::probe_lost(m, tab),
         Command::Checked { ticket, busy } => life::checked(m, fx, ticket, busy),
         Command::CheckLost { ticket } => life::check_lost(m, fx, ticket),

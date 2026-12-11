@@ -4,13 +4,16 @@
 //!
 //! - `history.rs` ranks what was run before: here first, then recently and often, and what failed
 //!   last time below what worked.
-//! - `files.rs` completes a path from the shell's folder (hidden entries only for a dot), off the
-//!   calling thread, with a deadline, and never on a network or FUSE file system.
+//! - `files.rs` completes a path from the shell's folder (hidden entries only for a dot). It runs
+//!   only on a worker (`listing.rs`), which hands the rows back later; `mounts.rs` decides from the
+//!   mount table, before any call on the path, that the folder is on a local file system.
 //! - `spec.rs` is the format that describes a tool's subcommands and flags, and how a spec is
 //!   added with no code.
 
 mod files;
 mod history;
+pub mod listing;
+pub mod mounts;
 pub mod spec;
 
 use std::path::Path;
@@ -63,10 +66,42 @@ pub struct Context<'a> {
     pub history: &'a [Entry],
     /// The shell's folder, from OSC 7.
     pub dir: &'a Path,
-    pub home: Option<&'a Path>,
     pub specs: &'a Specs,
-    /// How long a folder listing may take before its rows are dropped.
-    pub path_deadline: std::time::Duration,
+    /// The path rows a worker listed for exactly this text, if they have come back.
+    pub paths: &'a [Row],
+}
+
+/// What a worker is asked to list for the cursor's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathQuery {
+    /// The line up to the word.
+    pub before: String,
+    /// The word as typed.
+    pub word: String,
+    /// Only folders count (`cd`).
+    pub folders_only: bool,
+}
+
+impl PathQuery {
+    /// The word's folder part with its escapes kept as typed, up to and including the last `/`.
+    pub fn folder_part(&self) -> &str {
+        self.word.rfind('/').map_or("", |at| &self.word[..=at])
+    }
+
+    /// The word after the last `/`, with escaped blanks as blanks.
+    pub fn name_part(&self) -> &str {
+        self.word.rfind('/').map_or(self.word.as_str(), |at| &self.word[at + 1..])
+    }
+}
+
+/// What to list for `typed`, if its last word is one a path completes. Nothing is read.
+pub fn path_query(typed: &str, specs: &Specs) -> Option<PathQuery> {
+    if typed.trim().is_empty() || typed.contains('\n') {
+        return None;
+    }
+    let (before, word) = split_word(typed);
+    let words: Vec<&str> = before.split_whitespace().collect();
+    files::wants_a_path(&words, word, specs).then(|| PathQuery { before: before.to_string(), word: word.to_string(), folders_only: words.first() == Some(&"cd") })
 }
 
 /// The cursor is at the end of `typed`. An empty line, or one that is only blanks, has nothing
@@ -81,7 +116,7 @@ pub fn suggest(typed: &str, cx: &Context) -> Suggestion {
     // What the tool says first, then what the disk says, then what was run before.
     rows.extend(cx.specs.rows(&words, word, before));
     if files::wants_a_path(&words, word, cx.specs) {
-        rows.extend(files::rows(before, word, cx.dir, cx.home, words.first().copied() == Some("cd"), cx.path_deadline));
+        rows.extend(cx.paths.iter().cloned());
     }
     let ranked = history::rank(typed, cx.history, cx.dir);
     let ghost = ghost_of(typed, &ranked, &rows);
@@ -123,11 +158,6 @@ fn ghost_of(typed: &str, ranked: &[history::Ranked], rows: &[Row]) -> String {
         end -= 1;
     }
     first[typed.len()..end].to_string()
-}
-
-#[cfg(test)]
-fn files_f_type_of_for_tests(p: &Path) -> Option<i64> {
-    files::f_type(p)
 }
 
 #[cfg(test)]

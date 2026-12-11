@@ -86,6 +86,8 @@ pub struct Tab {
     pub suggestion: Option<crate::suggest::Suggestion>,
     /// The text the suggestion is for, so an unchanged line is not worked out again.
     pub typed: Option<String>,
+    /// Path rows a worker listed for exactly `typed` (`learn::paths_arrived`).
+    pub paths: Vec<crate::suggest::Row>,
     /// The session's revision when `learn.rs` last looked.
     pub learned: u64,
     /// What the person selected with the mouse in this pane (`selection.rs`, #1652).

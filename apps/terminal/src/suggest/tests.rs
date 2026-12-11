@@ -1,5 +1,6 @@
 use super::*;
 use crate::history::Entry;
+use mounts::Mounts;
 
 fn e(command: &str, dir: &str, at: u64, status: i32) -> Entry {
     Entry { command: command.into(), dir: dir.into(), at, status: Some(status) }
@@ -9,8 +10,17 @@ fn specs() -> Specs {
     Specs::load(None)
 }
 
+/// What a worker would list for `typed`, with the folder taken to be on a local disk.
+fn paths_for(typed: &str, dir: &Path, specs: &Specs) -> Vec<Row> {
+    let mounts = mounts::Mounts::of(&[("/", "ext4")]);
+    path_query(typed, specs)
+        .and_then(|q| files::base_of(&q, dir, Some(dir)).and_then(|b| mounts::resolve_local(&b, &mounts)).map(|real| files::rows(&q, &real)))
+        .unwrap_or_default()
+}
+
 fn run(typed: &str, history: &[Entry], dir: &Path) -> Suggestion {
-    suggest(typed, &Context { history, dir, home: Some(dir), specs: &specs(), path_deadline: std::time::Duration::from_secs(5) })
+    let specs = specs();
+    suggest(typed, &Context { history, dir, specs: &specs, paths: &paths_for(typed, dir, &specs) })
 }
 
 fn labels(s: &Suggestion) -> Vec<&str> {
@@ -131,7 +141,7 @@ fn a_spec_is_added_with_a_file_and_no_code() {
     // A spec of a shipped tool replaces it.
     std::fs::write(d.join("git.json"), r#"{"command":"git","subcommands":[{"name":"zap","about":"Mine"}]}"#).unwrap();
     let specs = Specs::load(Some(&d));
-    let cx = Context { history: &[], dir: &d, home: None, specs: &specs, path_deadline: std::time::Duration::from_secs(5) };
+    let cx = Context { history: &[], dir: &d, specs: &specs, paths: &[] };
     assert_eq!(suggest("mytool de", &cx).rows[0].line, "mytool deploy");
     assert_eq!(suggest("mytool deploy --d", &cx).rows[0].label, "--dry-run");
     assert_eq!(labels(&suggest("git ", &cx)), ["zap"]);
@@ -160,35 +170,130 @@ fn only_a_command_that_worked_is_ever_offered() {
     assert_eq!(s.ghost, "worked");
 }
 
+fn leaked() -> &'static listing::InFlight {
+    Box::leak(Box::default())
+}
+
+fn query(typed: &str) -> PathQuery {
+    path_query(typed, &specs()).unwrap()
+}
+
 #[test]
-fn a_slow_listing_does_not_hold_typing_and_is_dropped() {
-    let started = std::time::Instant::now();
-    let rows = files::within(std::time::Duration::from_millis(40), || {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        vec![(true, "late".to_string())]
-    });
-    assert!(rows.is_empty());
-    assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
-    // And through `suggest` itself, with a deadline so short nothing is back in time.
-    let d = folder("slow");
+fn starting_a_listing_returns_at_once_and_the_rows_come_later() {
+    let d = folder("later");
     std::fs::create_dir(d.join("Documents")).unwrap();
-    let cx = Context { history: &[], dir: &d, home: None, specs: &specs(), path_deadline: std::time::Duration::ZERO };
-    let found = suggest("ls Doc", &cx);
-    assert!(found.rows.len() <= 1, "late rows are dropped, never waited for");
+    let (send, receive) = std::sync::mpsc::channel();
+    let started = std::time::Instant::now();
+    // The mount table is slow to come: nothing on the calling thread waits for it.
+    let table = Mounts::of(&[("/", "ext4")]);
+    listing::start_in(
+        leaked(),
+        query("ls Doc"),
+        d.clone(),
+        None,
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            table
+        },
+        move |rows| {
+            let _ = send.send(rows);
+        },
+    );
+    assert!(started.elapsed() < std::time::Duration::from_millis(100), "{:?}", started.elapsed());
+    assert!(receive.try_recv().is_err(), "the rows were not there yet");
+    let rows = receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Documents/"]);
+    // And they join what was already offered, for the same text.
+    let specs = specs();
+    let s = suggest("ls Doc", &Context { history: &[], dir: &d, specs: &specs, paths: &rows });
+    assert_eq!(labels(&s), ["Documents/"]);
     let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
-fn a_folder_on_a_network_or_fuse_file_system_is_not_listed() {
-    let d = folder("net");
+fn a_mount_that_is_stuck_is_refused_and_the_others_are_not_with_the_production_numbers() {
+    let now = std::time::Instant::now();
+    let flight = listing::InFlight::default();
+    let old = now - listing::STUCK_AFTER - std::time::Duration::from_millis(1);
+    let (a, b) = (flight.start(old).unwrap(), flight.start(old).unwrap());
+    a.on("/mnt/a".into());
+    b.on("/mnt/a".into());
+    assert!(flight.stuck(Path::new("/mnt/a"), now));
+    assert!(!flight.stuck(Path::new("/"), now), "only that mount");
+    let fresh = flight.start(now).unwrap();
+    fresh.on("/mnt/b".into());
+    assert!(!flight.stuck(Path::new("/mnt/b"), now), "a listing that has just begun is not stuck");
+    // The last stop: eight in flight, no ninth.
+    let held: Vec<_> = (0..listing::IN_FLIGHT_MOST - 3).filter_map(|_| flight.start(now)).collect();
+    assert_eq!(held.len(), listing::IN_FLIGHT_MOST - 3);
+    assert_eq!(flight.count(), listing::IN_FLIGHT_MOST);
+    assert!(flight.start(now).is_none());
+    drop(held);
+    assert!(flight.start(now).is_some(), "room again once they end");
+    // Through `start_in`: two stuck on one mount, a folder on another still lists.
+    let d = folder("stuck");
     std::fs::create_dir(d.join("Documents")).unwrap();
-    let local = |_: &Path| Some(0xEF53); // ext4
-    assert_eq!(files::list(&d, "Doc", false, &local), [(true, "Documents".to_string())]);
-    for network in [0x6969, 0x517B, 0xFF534D42, 0xFE534D42, 0x65735546, 0x0187, 0x01021997] {
-        assert!(files::list(&d, "Doc", false, &|_| Some(network)).is_empty(), "{network:#x}");
+    let table = |p: &Path| Mounts::of(&[("/", "ext4"), (p.to_str().unwrap(), "ext4")]);
+    let flight: &'static listing::InFlight = leaked();
+    let (s1, s2) = (flight.start(old).unwrap(), flight.start(old).unwrap());
+    s1.on("/".into());
+    s2.on("/".into());
+    std::mem::forget((s1, s2));
+    let (send, receive) = std::sync::mpsc::channel();
+    let tx = send.clone();
+    listing::start_in(flight, query("ls Doc"), d.clone(), None, { let t = table(&d); move || t }, move |rows| { let _ = tx.send(rows); });
+    assert_eq!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().len(), 1, "its own mount is not the stuck one");
+    // A folder on the stuck mount is refused.
+    listing::start_in(flight, query("ls Doc"), d.clone(), None, || Mounts::of(&[("/", "ext4")]), move |rows| { let _ = send.send(rows); });
+    assert!(receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn only_a_type_on_the_local_list_is_listed_and_the_mount_table_places_a_folder() {
+    let d = folder("local");
+    std::fs::create_dir(d.join("Documents")).unwrap();
+    let on = |t: &str| Mounts::of(&[("/", "ext4"), (d.to_str().unwrap(), t)]);
+    for local in ["ext4", "btrfs", "xfs", "tmpfs", "overlay", "vfat", "zfs", "exfat", "squashfs"] {
+        assert!(mounts::resolve_local(&d.join("Documents"), &on(local)).is_some(), "{local}");
     }
-    assert!(files::list(&d, "Doc", false, &|_| None).is_empty(), "a file system that does not answer is not listed");
-    // A folder on this machine's own disk is not mistaken for one.
-    assert!(!files::is_network_type(super::files_f_type_of_for_tests(&d).unwrap()));
+    for refused in ["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuseblk", "fuse", "autofs", "9p", "virtiofs", "vboxsf", "lustre", "gpfs", "beegfs", "weirdfs", ""] {
+        assert!(mounts::resolve_local(&d.join("Documents"), &on(refused)).is_none(), "{refused:?}");
+    }
+    assert!(mounts::resolve_local(&d.join("Documents"), &Mounts::default()).is_none(), "no table, nothing listed");
+    let parsed = Mounts::parse(
+        "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n40 22 0:35 / /mnt/my\\040nas rw - nfs4 srv:/x rw\n41 22 0:36 / /net rw - autofs systemd-1 rw\n",
+    );
+    assert!(parsed.local(Path::new("/home/a")));
+    assert!(!parsed.local(Path::new("/mnt/my nas/docs")), "the escaped space is a space");
+    assert!(!parsed.local(Path::new("/net/host/share")));
+    assert_eq!(parsed.holder(Path::new("/home/a")).unwrap().1, "ext4");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_link_is_refused_where_it_points_and_is_never_followed_by_the_listing() {
+    use std::os::unix::fs::symlink;
+    let d = folder("links");
+    std::fs::create_dir_all(d.join("share/deep")).unwrap();
+    std::fs::create_dir(d.join("Documents")).unwrap();
+    symlink(d.join("share"), d.join("nas")).unwrap();
+    symlink("Documents", d.join("docs")).unwrap();
+    symlink(d.join("nas"), d.join("hop")).unwrap();
+    // `share` is a network mount; the links sit on the local disk.
+    let mounts = Mounts::of(&[("/", "ext4"), (d.join("share").to_str().unwrap(), "nfs")]);
+    assert!(mounts::resolve_local(&d.join("nas"), &mounts).is_none(), "a link to a network mount");
+    assert!(mounts::resolve_local(&d.join("hop/deep"), &mounts).is_none(), "a link to a link to it");
+    assert!(mounts::resolve_local(&d.join("share/deep"), &mounts).is_none());
+    assert_eq!(mounts::resolve_local(&d.join("docs"), &mounts), Some(d.join("Documents")), "a relative link to a local folder is followed by hand");
+    assert!(mounts::resolve_local(&d.join("Documents/../share"), &mounts).is_none(), "`..` does not get around it");
+    assert!(mounts::resolve_local(&d.join("nothing"), &mounts).is_none());
+    // An entry that is a link is shown as one, with no `/`, and `cd` is not offered it.
+    let local = Mounts::of(&[("/", "ext4")]);
+    let real = mounts::resolve_local(&d, &local).unwrap();
+    let q = query("ls n");
+    let rows = files::rows(&q, &real);
+    assert_eq!((rows[0].label.as_str(), rows[0].note.as_str()), ("nas", "link"));
+    assert!(files::rows(&query("cd n"), &real).is_empty(), "a link is not known to be a folder");
     let _ = std::fs::remove_dir_all(&d);
 }
