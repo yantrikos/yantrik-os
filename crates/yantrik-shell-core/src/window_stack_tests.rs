@@ -266,6 +266,16 @@ fn bring(s: &mut Stack, k: Key) {
     }
 }
 
+#[test]
+fn a_window_that_was_not_minimised_after_all_is_visible_where_it_was() {
+    let mut s = with_apps(&[NOTES, SYSMON]);
+    s.minimize(app(SYSMON));
+    assert_eq!(s.front(), Some(app(NOTES)));
+    s.unminimize(app(SYSMON));
+    assert_eq!(s.front(), Some(app(SYSMON)));
+    assert_eq!(s.visible(), [app(NOTES), app(SYSMON)]);
+}
+
 /// Round 2 (VM 541): `[notes, settings]` with Settings on top. A click on Notes brings Notes to the
 /// top and the plan activates Notes, shell screen below it; the compositor already shows that.
 #[test]

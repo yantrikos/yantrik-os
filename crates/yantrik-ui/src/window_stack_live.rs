@@ -134,7 +134,14 @@ fn carry_out(plan: Vec<Request>) {
         let _one_at_a_time = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         // Read again now that this plan's turn has come: a slow raise ahead of it may have outlived
         // what the plan was for. A card that has come up since is not covered either.
-        if !still_wanted(&plan) {
+        if blocked() {
+            return;
+        }
+        if !with(|l| l.applies && l.stack.plan() == plan) {
+            // Not dropped: the stack still owes the screen whatever it now says. Plan it again;
+            // the gate holds it and books a look if it is too soon.
+            let again = with(replan);
+            carry_out(again);
             return;
         }
         for request in plan {
@@ -156,9 +163,13 @@ fn carry_out(plan: Vec<Request>) {
     });
 }
 
-/// Whether `plan` is still what the stack asks for, and nothing waits on the shell.
-fn still_wanted(plan: &[Request]) -> bool {
-    !blocked() && with(|l| l.applies && l.stack.plan() == plan)
+/// A queued plan was not wanted any more by the time its turn came: owe the screen again.
+fn replan(l: &mut Live) -> Vec<Request> {
+    if !l.applies {
+        return Vec::new();
+    }
+    l.dirty = true;
+    settle(l)
 }
 
 /// What one batch of the compositor's events says: every app window (the shell's own excluded) with
@@ -246,6 +257,19 @@ fn put_away(l: &mut Live, ids: &[u64]) {
     for id in ids {
         l.stack.minimize(Key::App(*id));
         l.putting_away.push((*id, until));
+    }
+}
+
+/// Windows that show desktop could not minimise: they are not put away after all, so the stack
+/// does not hold them as minimised and the compositor's reading is believed again.
+pub fn not_put_away(ids: &[u64]) {
+    with(|l| unput(l, ids));
+}
+
+fn unput(l: &mut Live, ids: &[u64]) {
+    l.putting_away.retain(|(id, _)| !ids.contains(id));
+    for id in ids {
+        l.stack.unminimize(Key::App(*id));
     }
 }
 
@@ -562,5 +586,49 @@ mod tests {
         take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
         assert!(!l.dirty, "nothing is visible, and the shell in front is right");
         assert!(due(&mut l, false).is_empty());
+    }
+
+    /// A queued plan that is not wanted any more is planned again, not dropped.
+    #[test]
+    fn a_stale_queued_plan_is_planned_again_not_dropped() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        take_stream(&mut l, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
+        let first = due(&mut l, false);
+        assert_eq!(first, [Request::ShowDesktop, Request::Activate(NOTES)]);
+        // While it waited its turn, Notes was put away too: that plan is stale.
+        take_stream(&mut l, &[(NOTES, true), (TERM, true)], Compositor::Shell, false);
+        assert_ne!(l.stack.plan(), first);
+        // Nothing is visible and the shell in front is right, so there is nothing to ask. With a
+        // window still visible the stack asks again.
+        assert!(replan(&mut l).is_empty());
+        let mut m = Live::new();
+        take_stream(&mut m, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        take_stream(&mut m, &[(NOTES, false), (TERM, true)], Compositor::Shell, false);
+        let stale = due(&mut m, false);
+        m.gate = Gate::default();
+        m.stack.bring_to_top(Key::App(NOTES));
+        let again = replan(&mut m);
+        assert_eq!(again, [Request::ShowDesktop, Request::Activate(NOTES)]);
+        assert_eq!(again, stale);
+        // Too soon after another plan: held, and still owed.
+        assert!(replan(&mut m).is_empty());
+        assert!(m.dirty);
+    }
+
+    /// Show desktop could not minimise Terminal: it is shown again in the stack and the compositor
+    /// is believed about it.
+    #[test]
+    fn a_window_the_compositor_refused_to_minimise_is_not_held_as_minimised() {
+        let mut l = Live::new();
+        take_stream(&mut l, &[(NOTES, false), (TERM, false)], Compositor::App(TERM), false);
+        put_away(&mut l, &[NOTES, TERM]);
+        assert_eq!(l.stack.front(), None);
+        unput(&mut l, &[TERM]);
+        assert_eq!(l.stack.front(), Some(Key::App(TERM)));
+        assert!(!l.putting_away.iter().any(|(id, _)| *id == TERM));
+        // The compositor still says Terminal is not minimised, and that stands.
+        take_stream(&mut l, &[(NOTES, true), (TERM, false)], Compositor::App(TERM), false);
+        assert_eq!(l.stack.front(), Some(Key::App(TERM)));
     }
 }

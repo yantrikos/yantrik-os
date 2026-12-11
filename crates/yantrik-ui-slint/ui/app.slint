@@ -545,7 +545,11 @@ export component App inherits Window {
     // of them are pure Slint, so watching the property is the only hook that catches all three.
     callback app-grid-opened();
     changed app-grid-open => {
-        if (self.app-grid-open) { self.app-grid-opened(); }
+        if (self.app-grid-open) { self.app-grid-opened(); } else { self.shell-overlay-closed(); }
+    }
+    // The palette put away with nothing chosen: the apps that were visible are visible again (#1653).
+    changed command-palette-open => {
+        if (!self.command-palette-open) { self.shell-overlay-closed(); }
     }
     in property <[AppGridItem]> grid-apps: [];
     // The launcher's Running section: the dock's rows for apps that have a window, filtered by
@@ -3726,7 +3730,7 @@ export component App inherits Window {
 
     /// Same for the switcher: its own scope held the keys and goes away with it.
     changed alt-tab-open => {
-        if (!root.alt-tab-open) { global-keys.focus(); }
+        if (!root.alt-tab-open) { global-keys.focus(); root.shell-overlay-closed(); }
     }
 
     /// Give the shell's shortcut scope the keyboard, so there is a focus chain to deliver to.

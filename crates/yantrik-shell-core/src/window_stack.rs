@@ -116,6 +116,13 @@ impl Stack {
         }
     }
 
+    /// `key` is shown again where it is (a minimise that did not happen): not minimised, same place.
+    pub fn unminimize(&mut self, key: Key) {
+        if let Some(i) = self.position(key) {
+            self.entries[i].minimized = false;
+        }
+    }
+
     /// `key` is closed: it leaves the stack, and what was under it is what shows.
     pub fn close(&mut self, key: Key) {
         if let Some(i) = self.position(key) {

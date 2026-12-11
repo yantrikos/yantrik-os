@@ -24,6 +24,35 @@ fn any_overlay_open(ui: &App) -> bool {
         || ui.get_power_menu_open()
         || ui.get_clip_panel_open()
         || ui.get_cheat_sheet_open()
+        || ui.get_app_grid_open()
+        || ui.get_alt_tab_open()
+        || ui.get_command_palette_open()
+}
+
+#[cfg(test)]
+mod close_hook_tests {
+    /// `any_overlay_open` names every property `mind-panel-covered` names: an overlay added to one
+    /// and not the other would let the apps come back over it.
+    #[test]
+    fn any_overlay_open_names_every_property_the_mind_panel_treats_as_covering() {
+        let app = include_str!("../../../yantrik-ui-slint/ui/app.slint");
+        let at = app.find("property <bool> mind-panel-covered:").expect("the covering set");
+        let expr = &app[at..at + app[at..].find(';').unwrap()];
+        let names: Vec<&str> = expr
+            .split("root.")
+            .skip(1)
+            .map(|t| t.split(|c: char| !(c.is_alphanumeric() || c == '-')).next().unwrap())
+            .filter(|n| n.ends_with("-open"))
+            .collect();
+        assert!(names.len() >= 11, "read the set: {names:?}");
+        let src = include_str!("shell_overlays.rs");
+        let body = &src[src.find("fn any_overlay_open").unwrap()..];
+        let body = &body[..body.find("#[cfg(test)]").unwrap()];
+        for n in names {
+            let getter = format!("get_{}()", n.replace('-', "_"));
+            assert!(body.contains(&getter), "any_overlay_open does not name {n}");
+        }
+    }
 }
 
 pub fn wire(ui: &App, ctx: &AppContext) {
