@@ -23,6 +23,10 @@ use crate::recovery::Recovery;
 use crate::store::Vault;
 
 pub struct Model {
+    /// What the app remembers between runs: the note each window last had open.
+    pub kept: crate::kept::Kept,
+    /// Which notes name which, worked from the library (names.rs).
+    pub names: crate::names::Names,
     /// Drawn for a Mind (`Boot::for_mind`): the window masks every note's text (`crate::mind_view`).
     pub for_mind: bool,
     pub vault: Vault,
@@ -236,6 +240,8 @@ impl Current<'_> {
 impl Model {
     pub fn new(vault: Vault, claim: Claim, recovery: Recovery) -> Model {
         Model {
+            kept: Default::default(),
+            names: Default::default(),
             for_mind: false,
             vault,
             library: Vec::new(),

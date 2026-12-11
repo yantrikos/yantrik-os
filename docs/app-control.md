@@ -635,6 +635,7 @@ calls `a11y.act`.
 | email | `email.oauth_begin` | change | `begin_google_sign_in` (app) — sensitive | starts the OAuth dance: a browser opens on a full-access consent screen |
 | email | `email.oauth_cancel` | change | none | abandons a sign-in in flight |
 | email | `email.send_message` | change | none | **sends mail.** The app publishes `compose` and deliberately never `send` — mail that has gone cannot be taken back — but the method sends |
+| email | `email.send_asked` | change | `send_mail` (shell) — sensitive, asked in every mode but full bypass | **sends mail an agent asked about.** The caller hands over the id of the card's Allow; the service spends it itself, bound to the exact mail (account, to, cc, bcc, subject, body), and delivers only if the shell accepts. No peer rule: the grant is the gate (#1348) |
 | email | `email.mark_read` | change | `mark_read` (app) — standard | sets the read flag on the server |
 | email | `email.mark_starred` | change | `flag` (app) — standard | sets the star |
 | email | `email.move_message` | change | none | moves a message between folders on the server |
