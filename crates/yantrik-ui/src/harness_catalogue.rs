@@ -159,7 +159,8 @@ impl Need {
 
     fn met(&self, machine: &Machine, dir: &Path) -> bool {
         if !self.binary.is_empty() {
-            return crate::programs::found_kept(&machine.path_dirs, &self.binary);
+            let dirs = &machine.path_dirs;
+            return if machine.fresh_search { crate::programs::found(dirs, &self.binary) } else { crate::programs::found_kept(dirs, &self.binary) };
         }
         let path = self.resolve(machine, dir);
         !path.as_os_str().is_empty() && path.exists()
@@ -277,6 +278,9 @@ pub struct Machine {
     /// (`YANTRIK_ISO_WITHOUT_MIND=1`), and then it is no row at all until it attaches: it has no
     /// installer a person can run from here, so a row could only be a dead end.
     pub mind_installed: bool,
+    /// Look for programs on disk now, not in the kept answer of [`crate::programs::found_kept`].
+    /// A row that is only drawn leaves this off; a decision (`wire/harness.rs::row_refusal`) sets it.
+    pub fresh_search: bool,
 }
 
 /// Where the image puts Yantrik Mind when it carries it (deploy/yantrik-os/build-debian-iso.sh).
@@ -1089,6 +1093,7 @@ fn gather() -> Machine {
         manifests,
         jobs: HashMap::new(),
         mind_installed: Path::new(MIND_PROGRAM).exists(),
+        fresh_search: false,
     }
 }
 
@@ -1149,6 +1154,7 @@ mod tests {
                 units: HashMap::new(),
                 jobs: HashMap::new(),
                 mind_installed: false,
+                fresh_search: false,
             }
         }
     }
@@ -1228,6 +1234,21 @@ setup:
         assert!(!pi.state.can_answer());
         // And the manifest's own line about itself, so the row is not just a complaint.
         assert_eq!(pi.detail, "The pi coding agent");
+    }
+
+    /// A drawing may show the kept answer for a minute; a decision (`fresh_search`) never does.
+    #[test]
+    fn a_decision_looks_for_the_program_on_disk_not_in_the_kept_answer() {
+        let manifest = "id: hermes\nrequires:\n  - binary: hermes\n    why: Hermes itself\n";
+        let fixture = Fixture::new("fresh-search");
+        fixture.harness("hermes", manifest);
+        let drawn = rows(&fixture.machine(), &[builtin()]);
+        assert_eq!(row(&drawn, "hermes").state, State::NotInstalled);
+        fixture.program("hermes"); // by hand: nothing told the shell
+        let drawn = rows(&fixture.machine(), &[builtin()]);
+        assert_eq!(row(&drawn, "hermes").state, State::NotInstalled, "a drawing may be a minute behind");
+        let decided = rows(&Machine { fresh_search: true, ..fixture.machine() }, &[builtin()]);
+        assert_ne!(row(&decided, "hermes").state, State::NotInstalled, "a decision sees it now");
     }
 
     #[test]

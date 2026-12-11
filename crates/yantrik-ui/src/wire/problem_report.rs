@@ -72,7 +72,7 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
     // disk either way; the toast is only so the person knows there is something to look at.
     let w = weak.clone();
     let mut seen: Option<PathBuf> = newest().map(|(p, _)| p);
-    let mut stamp: Option<(std::time::SystemTime, u64)> = None;
+    let mut stamp = Looked { stamp: None, read_at: None };
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, POLL, move || {
         crate::timer_census::tick(concat!(file!(), ":", line!()));
@@ -161,18 +161,31 @@ fn tell_slept_unlocked(ui: &slint::Weak<App>, failure: &yantrik_ui_kit::lock_sha
     refresh(ui);
 }
 
-/// Whether the problems directory differs from `last` (its modification time and entry count),
-/// and remembers it. The first look says yes.
-fn dir_changed(last: &mut Option<(std::time::SystemTime, u64)>) -> bool {
-    changed_at(&problems::dir(), last)
+/// How often the records are read whatever the directory's stamp says. A record written inside the
+/// same modification-time tick as the last look, or rewritten in place (which does not change the
+/// directory's time), is seen by this slow read. The poll is 30 s, so this is every fourth poll.
+const SLOW_REREAD: Duration = Duration::from_secs(120);
+
+/// What the last look at the problems directory saw, and when records were last read.
+struct Looked {
+    stamp: Option<std::time::SystemTime>,
+    read_at: Option<std::time::Instant>,
 }
 
-fn changed_at(dir: &std::path::Path, last: &mut Option<(std::time::SystemTime, u64)>) -> bool {
-    let now = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
-    if now.is_some() && *last == now {
+/// Whether to read the records now: the directory's modification time differs from the last look,
+/// or [`SLOW_REREAD`] has passed, or it is the first look. One `stat` otherwise.
+fn dir_changed(last: &mut Looked) -> bool {
+    changed_at(&problems::dir(), last, std::time::Instant::now())
+}
+
+fn changed_at(dir: &std::path::Path, last: &mut Looked, now: std::time::Instant) -> bool {
+    let stamp = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+    let due = last.read_at.is_none_or(|at| now.saturating_duration_since(at) >= SLOW_REREAD);
+    if stamp.is_some() && stamp == last.stamp && !due {
         return false;
     }
-    *last = now;
+    last.stamp = stamp;
+    last.read_at = Some(now);
     true
 }
 
@@ -431,18 +444,24 @@ mod tests {
 
 #[cfg(test)]
 mod dir_stamp_tests {
+    use super::*;
+    use std::time::Instant;
+
     #[test]
-    fn the_directory_is_read_only_when_its_stamp_changes() {
+    fn the_directory_is_read_when_its_stamp_changes_and_again_after_the_slow_interval() {
         let d = std::env::temp_dir().join(format!("yantrik-problems-stamp-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let mut last = None;
-        assert!(super::changed_at(&d, &mut last), "the first look reads");
-        for _ in 0..20 {
-            assert!(!super::changed_at(&d, &mut last), "nothing changed, nothing read");
+        let t0 = Instant::now();
+        let mut last = Looked { stamp: None, read_at: None };
+        assert!(changed_at(&d, &mut last, t0), "the first look reads");
+        for i in 1..4 {
+            assert!(!changed_at(&d, &mut last, t0 + Duration::from_secs(30 * i)), "nothing changed, nothing read");
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(changed_at(&d, &mut last, t0 + SLOW_REREAD), "a record written inside the same tick is seen by the slow read");
+        assert!(!changed_at(&d, &mut last, t0 + SLOW_REREAD + Duration::from_secs(30)), "and the slow clock restarts");
+        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(d.join("a.json"), "{}").unwrap();
-        assert!(super::changed_at(&d, &mut last), "a new record is read");
+        assert!(changed_at(&d, &mut last, t0 + SLOW_REREAD + Duration::from_secs(31)), "a new record is read");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

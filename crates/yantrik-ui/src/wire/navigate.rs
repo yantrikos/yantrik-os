@@ -48,7 +48,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let started = std::time::Instant::now();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
                     crate::timer_census::tick(concat!(file!(), ":", line!()));
-                    // Ends on the answer, the sender going, or the deadline (#1615).
+                    // Ends on the answer, the sender going, or the deadline (#1615). At the deadline or
+                    // on a gone sender the person sees nothing change (the screen keeps what it had,
+                    // no message, no retry) and the timer is dropped; a reply after 3 s is dropped.
                     let waited = super::memory_wait::poll_channel(started, std::time::Instant::now(), &reply_rx);
                     if matches!(waited, super::memory_wait::Wait::Pending) {
                         return;
@@ -90,7 +92,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let started = std::time::Instant::now();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
                     crate::timer_census::tick(concat!(file!(), ":", line!()));
-                    // Ends on the answer, the sender going, or the deadline (#1615).
+                    // Ends on the answer, the sender going, or the deadline (#1615). At the deadline or
+                    // on a gone sender the person sees nothing change (the screen keeps what it had,
+                    // no message, no retry) and the timer is dropped; a reply after 3 s is dropped.
                     let waited = super::memory_wait::poll_channel(started, std::time::Instant::now(), &reply_rx);
                     if matches!(waited, super::memory_wait::Wait::Pending) {
                         return;
@@ -113,7 +117,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let started = std::time::Instant::now();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
                     crate::timer_census::tick(concat!(file!(), ":", line!()));
-                    // Ends on the answer, the sender going, or the deadline (#1615).
+                    // Ends on the answer, the sender going, or the deadline (#1615). At the deadline or
+                    // on a gone sender the person sees nothing change (the screen keeps what it had,
+                    // no message, no retry) and the timer is dropped; a reply after 3 s is dropped.
                     let waited = super::memory_wait::poll_channel(started, std::time::Instant::now(), &reply_rx);
                     if matches!(waited, super::memory_wait::Wait::Pending) {
                         return;
