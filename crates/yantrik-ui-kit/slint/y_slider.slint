@@ -64,6 +64,10 @@ export component YSlider inherits Rectangle {
             root.released(root.dragged);
         }
     }
+    // The pointer is no longer held on the track: whichever way that came about (the up event, a
+    // cancel, or the popup the slider is in closing under the hand), a drag still going ends here.
+    property <bool> held: area.pressed;
+    changed held => { if (!root.held) { root.settle(); } }
     // Put keyboard focus on the slider, for an owner that moves focus itself.
     public function focus-slider() { keys.focus(); }
     // Where the track and the thumb centre are, relative to this control: for an owner that has

@@ -509,8 +509,6 @@ export component AppHeader inherits Rectangle {
         property <length> slider-room: root.slider-label != "" ? slider-block.preferred-height : 0px;
         height: min(root.menu-max-height, menu-items.preferred-height + self.slider-room);
         close-policy: close-on-click-outside;
-        // A drag the popup's closing cut short ends here, and the level in hand is kept once.
-        closed => { see-slider.settle(); }
         Rectangle {
             background: Theme.bg-elevated;
             border-width: 1px;
@@ -588,7 +586,7 @@ export component AppHeader inherits Rectangle {
                         Text { text: root.slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
                         Text { text: root.slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
                     }
-                    if root.slider-label != "" : see-slider := YSlider {
+                    if root.slider-label != "" : YSlider {
                         height: 24px;
                         label: root.slider-label;
                         value: root.slider-value;

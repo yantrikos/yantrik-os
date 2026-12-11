@@ -199,6 +199,15 @@ fn a_window_started_for_a_mind_never_touches_the_persons_setting() {
     }
     app.run_writes();
     assert_eq!(read_file(&file), Some(70), "the person's 70 is as they left it");
+    for _ in 0..500 {
+        app.tick();
+        app.run_jobs();
+        app.advance(std::time::Duration::from_millis(20));
+        if app.model(|m| m.tabs.len()) == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let state = app.describe()["state"].clone();
     assert_eq!(state["see_through_percent"], json!(100), "describe says the window is opaque");
     assert_eq!(state["see_through_shows"], json!("never"), "and that it never shows through");

@@ -82,13 +82,12 @@ fn the_see_through_ground_is_under_everything_below_the_bar() {
 #[test]
 fn a_drag_cut_short_by_the_popup_closing_is_released_once() {
     let c = compact();
-    assert!(c.contains("closed => { see-slider.settle(); }"), "the menu's closing settles the slider's drag");
-    assert!(c.contains("see-slider := YSlider {"));
     let s = strip(SLIDER).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         s.contains("public function settle() { if (root.dragging) { root.dragging = false; root.gliding = false; root.released(root.dragged); } }"),
         "settling ends the drag and releases the level in hand, and does nothing without a drag"
     );
+    assert!(s.contains("property <bool> held: area.pressed; changed held => { if (!root.held) { root.settle(); } }"), "a pointer that is no longer held ends a drag still going, however the hold was lost");
     // Once: the pointer-up after a settle finds no drag to release.
     assert!(s.contains("PointerEventKind.up && root.dragging"));
 }
