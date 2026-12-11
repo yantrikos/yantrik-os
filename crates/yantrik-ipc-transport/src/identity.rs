@@ -33,8 +33,17 @@ pub enum Identity {
 
 const AGENT_WORD: &str = "agent";
 
+/// The agent grammar the host produces: `<mind>[.<n>]:<conversation>` with the mind in
+/// `[a-z0-9_-]+(\.[0-9]+)?` and the conversation in `[a-z0-9-]+` (`main`, `gateway`, `c-<hex>`,
+/// a number). Anything else is not an agent, however it is spelled.
 fn is_plain_agent_id(id: &str) -> bool {
-    !id.is_empty() && id.contains(':') && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+    let Some((mind, conversation)) = id.split_once(':') else { return false };
+    let (name, number) = match mind.split_once('.') {
+        Some((name, n)) => (name, Some(n)),
+        None => (mind, None),
+    };
+    let word = |t: &str, extra: &[u8]| !t.is_empty() && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || extra.contains(&b));
+    word(name, b"_-") && number.is_none_or(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && word(conversation, b"-")
 }
 
 impl Identity {
@@ -76,7 +85,7 @@ impl Identity {
     /// anything a person cannot see. A program whose name imitates the agent form is a program.
     pub fn from_stored(text: &str) -> Identity {
         match Identity::parse(text) {
-            Identity::Program(name) => Identity::Program(clean_name(&name)),
+            Identity::Program(name) => Identity::Program(safe_program_name(&name)),
             agent => agent,
         }
     }
@@ -93,8 +102,8 @@ fn is_invisible(c: char) -> bool {
     !crate::plain_text::is_bidi_control(c)
         && matches!(c,
             '\u{00AD}' | '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
-            | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
-            | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{200B}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}'
             | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
@@ -110,7 +119,15 @@ pub fn clean_name(name: &str) -> String {
 /// first word is `agent` (any case) is prefixed with `program `.
 pub fn safe_program_name(name: &str) -> String {
     let clean = clean_name(name);
-    let first = clean.split_whitespace().next().unwrap_or("");
+    // Joiners and variation selectors stay in a name (they are part of ordinary text), but they do
+    // not hide the word `agent`: the first word is judged without them.
+    let first: String = clean
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}'))
+        .collect();
     if first.eq_ignore_ascii_case(AGENT_WORD) {
         format!("program {clean}")
     } else {
@@ -217,5 +234,35 @@ mod tests {
         }
         assert_eq!(Identity::from_stored("evil\u{202e}gnp.exe"), Identity::program("evil gnp.exe"));
     }
-}
 
+    #[test]
+    fn joiners_and_variation_selectors_stay_in_ordinary_names() {
+        for n in ["می\u{200c}خواهم.py", "क्\u{200d}ष.py", "\u{2764}\u{fe0f}.sh"] {
+            assert_eq!(safe_program_name(n), n);
+        }
+        // Not agents; each renders as a program (the joiner stays in the text, the word is judged without it).
+        for n in ["agent\u{200d} x:y", "ag\u{200c}ent x:y"] {
+            let shown = Identity::program(n).render();
+            assert!(shown.starts_with("program "), "{n:?} -> {shown:?}");
+            assert!(!is_agent_identity(&shown));
+        }
+    }
+
+    #[test]
+    fn only_the_hosts_agent_grammar_is_an_agent() {
+        for id in ["mind:7", "pi:main", "pi:gateway", "pi:c-7f3a91", "hermes:c1", "deepseek:c-1a2b3c", "my_mind-2.3:c-0f"] {
+            assert_eq!(Identity::parse(&Identity::agent(id).render()), Identity::agent(id), "{id}");
+        }
+        for id in ["pi:c\u{200b}1", "pi:\u{202e}c1", "p\u{0456}:main", "PI:main", "pi:", ":main", "pi.:main", "pi.x:main", "pi:a:b", "pi:c_1"] {
+            let shown = Identity::agent(id).render();
+            assert!(!is_agent_identity(&shown), "{id:?} -> {shown:?}");
+            assert!(!is_agent_identity(&format!("agent {id}")), "{id:?} read from a stored creator");
+        }
+    }
+
+    #[test]
+    fn from_stored_cleans_a_programs_name_like_render_does() {
+        assert_eq!(Identity::from_stored("Agent mind:7"), Identity::program("program Agent mind:7"));
+        assert_eq!(Identity::from_stored("agent mind:7 "), Identity::program("program agent mind:7"));
+    }
+}
