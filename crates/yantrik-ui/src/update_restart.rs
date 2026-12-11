@@ -110,7 +110,11 @@ pub fn names(windows: &[Window]) -> String {
 }
 
 /// The sentence the notice carries.
-pub fn sentence(w: &Waiting) -> String {
+pub fn sentence(w: &Waiting, private: bool) -> String {
+    // In Private mode `describe` withholds the windows, so every apply waits: said, so it is not a mystery.
+    if !w.counted && private {
+        return "Yantrik OS is updated. Private mode is on, so the update waits until you restart it yourself.".to_string();
+    }
     if !w.counted {
         return "Yantrik OS is updated. Restarting the desktop may close windows you have open; they could not be counted just now.".to_string();
     }
@@ -163,7 +167,7 @@ pub fn ask_if_waiting() {
         Notification::new("Yantrik", "Yantrik OS is updated")
             .body(format!(
                 "{} Later restarts nothing: the new build runs from your next login, and is checked then.",
-                sentence(&w).trim_start_matches("Yantrik OS is updated. ")
+                sentence(&w, crate::private_mode::is_on()).trim_start_matches("Yantrik OS is updated. ")
             ))
             .action(RESTART, "Restart now")
             .action(LATER, "Later")
@@ -221,17 +225,19 @@ mod tests {
     fn the_sentence_names_the_open_windows_once_each() {
         let w = waiting(vec![win("terminal", "Terminal"), win("notes", "Notes"), win("terminal", "Terminal")]);
         assert_eq!(
-            sentence(&w),
+            sentence(&w, false),
             "Yantrik OS is updated. Restarting the desktop closes your open windows: Terminal (2 windows), Notes."
         );
-        assert!(sentence(&waiting(vec![])).contains("starts the new build"));
+        assert!(sentence(&waiting(vec![]), false).contains("starts the new build"));
+        assert!(!sentence(&waiting(vec![]), true).contains("Private"), "private only matters when the windows were not counted");
     }
 
     #[test]
     fn windows_that_could_not_be_counted_are_said_so() {
         let w = parse("build=abc\ncounted=no\n").unwrap();
         assert!(!w.counted);
-        assert!(sentence(&w).contains("could not be counted"));
+        assert!(sentence(&w, false).contains("could not be counted"));
+        assert!(sentence(&w, true).contains("Private mode is on, so the update waits until you restart it yourself"));
         assert!(holds_unsaved_work(&w), "an unknown count is asked about");
     }
 
