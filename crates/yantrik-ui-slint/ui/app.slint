@@ -477,6 +477,9 @@ export component App inherits Window {
     // shell forward or the panel opens where nobody can see it (see `app-grid-opened`). The
     // clipboard also refreshes its entries here, once, instead of a timer watching the flag.
     callback shell-overlay-opened(string);
+    /// The Lens's sibling overlays closed (a bar panel, the launcher, the switcher, the palette), however
+    /// they were closed: the shell stops covering the apps on purpose, unless another is open (#1653).
+    callback shell-overlay-closed();
     // Today hangs from the clock like the network and battery popovers: opening it puts the
     // others away, and the shell comes forward so it is not drawn behind an app (Rust fills the
     // month and the day's events in the same hook).
@@ -487,25 +490,27 @@ export component App inherits Window {
             self.quick-settings-open = false;
             self.power-menu-open = false;
             self.shell-overlay-opened("today");
+        } else {
+            self.shell-overlay-closed();
         }
     }
     changed network-open => {
-        if (self.network-open) { self.shell-overlay-opened("network"); }
+        if (self.network-open) { self.shell-overlay-opened("network"); } else { self.shell-overlay-closed(); }
     }
     changed quick-settings-open => {
-        if (self.quick-settings-open) { self.shell-overlay-opened("quick-settings"); }
+        if (self.quick-settings-open) { self.shell-overlay-opened("quick-settings"); } else { self.shell-overlay-closed(); }
     }
     changed battery-popover-open => {
-        if (self.battery-popover-open) { self.shell-overlay-opened("battery"); }
+        if (self.battery-popover-open) { self.shell-overlay-opened("battery"); } else { self.shell-overlay-closed(); }
     }
     changed power-menu-open => {
-        if (self.power-menu-open) { self.shell-overlay-opened("power-menu"); }
+        if (self.power-menu-open) { self.shell-overlay-opened("power-menu"); } else { self.shell-overlay-closed(); }
     }
     changed clip-panel-open => {
-        if (self.clip-panel-open) { self.shell-overlay-opened("clipboard"); }
+        if (self.clip-panel-open) { self.shell-overlay-opened("clipboard"); } else { self.shell-overlay-closed(); }
     }
     changed cheat-sheet-open => {
-        if (self.cheat-sheet-open) { self.shell-overlay-opened("cheat-sheet"); }
+        if (self.cheat-sheet-open) { self.shell-overlay-opened("cheat-sheet"); } else { self.shell-overlay-closed(); }
     }
 
     // Keyboard cheat sheet (Super+/): rows generated from rc.xml, filtered by the search box.
@@ -541,7 +546,14 @@ export component App inherits Window {
     // of them are pure Slint, so watching the property is the only hook that catches all three.
     callback app-grid-opened();
     changed app-grid-open => {
-        if (self.app-grid-open) { self.app-grid-opened(); }
+        if (self.app-grid-open) { self.app-grid-opened(); } else { self.shell-overlay-closed(); }
+    }
+    // The palette closed, whether it was put away or a command ran: the apps that were visible are
+    // visible again (#1653). The shell acts on it one event-loop turn later, so a command that closes
+    // the palette and shows a screen in the same turn has fed the screen to the stack first, and a
+    // command that opens an app tells the stack before that.
+    changed command-palette-open => {
+        if (!self.command-palette-open) { self.shell-overlay-closed(); }
     }
     in property <[AppGridItem]> grid-apps: [];
     // The launcher's Running section: the dock's rows for apps that have a window, filtered by
@@ -3713,14 +3725,16 @@ export component App inherits Window {
     /// A `changed` handler rather than a line in each close path, because the Lens is closed from
     /// five places, one of which is Rust setting the property directly.
     changed lens-open => {
-        if (root.lens-open) { root.lens-opened(); } else { global-keys.focus(); }
+        if (root.lens-open) { root.lens-opened(); } else { global-keys.focus(); root.lens-closed(); }
     }
+    /// The Lens just closed: the shell stops covering the apps on purpose (#1653).
+    callback lens-closed();
     /// The Lens just opened: the Agents tick goes back to its quarter-second (#1615).
     callback lens-opened();
 
     /// Same for the switcher: its own scope held the keys and goes away with it.
     changed alt-tab-open => {
-        if (!root.alt-tab-open) { global-keys.focus(); }
+        if (!root.alt-tab-open) { global-keys.focus(); root.shell-overlay-closed(); }
     }
 
     /// Give the shell's shortcut scope the keyboard, so there is a focus chain to deliver to.

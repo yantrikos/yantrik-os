@@ -129,6 +129,11 @@ pub struct TopWindow {
     pub app_id: String,
 }
 
+/// Whether the compositor's window stream is being followed.
+pub fn followed() -> bool {
+    LIVE.load(Ordering::Relaxed)
+}
+
 /// What the stream knows now, in the order the compositor announced the windows, or `None` when it
 /// is not being followed. No process is run and nothing waits: this is a copy of what the stream
 /// thread keeps, which is why the switcher reads it instead of asking `wlrctl`.
@@ -249,6 +254,13 @@ pub fn was_in_front(title: &str) -> bool {
         && LOG.lock().is_ok_and(|log| log.was_in_front(title, SHELL_WINDOW_TITLE, Instant::now()))
 }
 
+/// Whether the shell's own window was in front before the click being handled (see
+/// `FocusLog::shell_was_in_front`). `false` whenever that is not known.
+pub fn shell_was_in_front() -> bool {
+    LIVE.load(Ordering::Relaxed)
+        && LOG.lock().is_ok_and(|log| log.shell_was_in_front(SHELL_WINDOW_TITLE, Instant::now()))
+}
+
 /// The focus history that matters for one click: who has focus, who had it before, and since when.
 ///
 /// Generic over the key only so the tests can use numbers for windows; the real key is the
@@ -308,6 +320,20 @@ impl<K: PartialEq + Clone> FocusLog<K> {
         }
     }
 
+    /// Whether the shell's own window was in front BEFORE the click being handled. The dock is in
+    /// the shell's window, so a click on it makes the shell the activated toplevel: the shell is
+    /// "in front" every time. It was in front before only if it did not just take focus from
+    /// another window (`previous`, within [`CLICK_TOOK_FOCUS`]); otherwise a window was drawn
+    /// over it and the click is what raised the shell.
+    fn shell_was_in_front(&self, shell: &str, now: Instant) -> bool {
+        let Some((_, current)) = &self.current else { return false };
+        if current != shell {
+            return false;
+        }
+        let just_now = self.since.is_some_and(|at| now.saturating_duration_since(at) <= CLICK_TOOK_FOCUS);
+        !(just_now && self.previous.as_ref().is_some_and(|(_, t)| t != shell))
+    }
+
     fn was_in_front(&self, title: &str, shell: &str, now: Instant) -> bool {
         let Some((_, current)) = &self.current else { return false };
         if current != shell {
@@ -347,6 +373,9 @@ struct Watch {
     bound: bool,
     finished: bool,
     windows: Vec<(ObjectId, Toplevel)>,
+    /// Events were taken in since the shell's window stack was last told (`follow` tells it once a
+    /// batch is drained).
+    stack_due: bool,
 }
 
 impl Watch {
@@ -394,6 +423,26 @@ impl Watch {
     fn front(&self) -> Option<(ObjectId, String)> {
         self.windows.iter().find(|(_, w)| w.activated).map(|(k, w)| (k.clone(), w.title.clone()))
     }
+
+    /// Tell the shell's stack (#1653) what the compositor has: every app window with whether it is
+    /// minimised, and what is in front. The shell's own window is not an app window.
+    fn feed_stack(&self) {
+        use yantrik_shell_core::window_stack::Compositor;
+        let apps: Vec<(u64, bool)> = self
+            .windows
+            .iter()
+            .filter(|(_, w)| !w.title.is_empty() && !crate::windows::is_shell_surface(w.title.trim()))
+            .map(|(k, w)| (id_of(k), w.minimized))
+            .collect();
+        let front = match self.front() {
+            Some((_, title)) if title == SHELL_WINDOW_TITLE => Compositor::Shell,
+            Some((k, _)) => Compositor::App(id_of(&k)),
+            // Nothing activated: labwc says a focus change as a deactivation, a gap and an
+            // activation, and the gap is not a front (`FocusLog::observe` knows this too).
+            None => Compositor::Unknown,
+        };
+        crate::window_stack_live::stream(&apps, front);
+    }
 }
 
 fn follow() -> Result<(), String> {
@@ -416,6 +465,10 @@ fn follow() -> Result<(), String> {
         queue
             .blocking_dispatch(&mut watch)
             .map_err(|e| format!("the compositor's window stream ended: {e}"))?;
+        // The batch is drained: tell the shell's stack once what it has now.
+        if std::mem::take(&mut watch.stack_due) {
+            watch.feed_stack();
+        }
     }
     Err("the compositor stopped sending window updates".to_string())
 }
@@ -532,7 +585,9 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                     }
                 }
                 send_rectangles();
-                crate::wire::dock_live::stream_changed();
+                // Fed once the batch is drained, in `follow`: a burst of `done`s is one reading.
+                watch.stack_due = true;
+                crate::wire::dock_live::changed();
             }
             handle::Event::Closed => {
                 watch.windows.retain(|(k, _)| *k != id);
@@ -544,17 +599,14 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Watch {
                 // left the count at two, and the shell coming forward then read as a cover.
                 watch.count_shell_titled();
                 // The front window went: labwc may lift the desktop over the rest (#1419); name the next.
-                let was_front = LOG.lock().is_ok_and(|mut log| {
-                    let front = log.current.as_ref().is_some_and(|(k, _)| *k == id);
+                if let Ok(mut log) = LOG.lock() {
                     log.closed(&id);
-                    front
-                });
-                let next = was_front.then(|| crate::toplevel_stack::next_after_close(&recency_ids(), &recency(), SHELL_WINDOW_TITLE)).flatten();
-                toplevel.destroy();
-                if let Some(next) = next {
-                    activate(next);
                 }
-                crate::wire::dock_live::stream_changed();
+                // What comes forward is the stack's to say (#1653): the next entry down, which may
+                // be a shell screen and not the most recently used app window.
+                toplevel.destroy();
+                watch.stack_due = true;
+                crate::wire::dock_live::changed();
             }
             _ => {}
         }
@@ -581,6 +633,29 @@ mod tests {
 
     fn log() -> (FocusLog<u32>, Instant) {
         (FocusLog::new(), Instant::now())
+    }
+
+    /// Pranab's step 1: a Terminal is drawn over Settings, and the click on Settings' dock icon makes
+    /// the shell the activated window. The shell was NOT in front before the click.
+    #[test]
+    fn the_shell_that_just_took_focus_from_an_app_was_not_in_front() {
+        let (mut log, t) = log();
+        log.observe(Some((1, "Terminal".into())), t);
+        log.observe(Some((0, SHELL.into())), t + Duration::from_millis(5));
+        assert!(!log.shell_was_in_front(SHELL, t + Duration::from_millis(150)));
+        // The same click, handled a while later than the click's own window: it is the person who
+        // has been on the shell, and the answer is "in front".
+        assert!(log.shell_was_in_front(SHELL, t + Duration::from_millis(5) + CLICK_TOOK_FOCUS + Duration::from_millis(1)));
+    }
+
+    /// Settings in front, the shell has had focus all along (the Lens opened and closed): in front.
+    #[test]
+    fn the_shell_that_was_always_in_front_was_in_front() {
+        let (mut log, t) = log();
+        log.observe(Some((0, SHELL.into())), t);
+        assert!(log.shell_was_in_front(SHELL, t + Duration::from_millis(50)));
+        log.observe(Some((1, "Notes".into())), t + Duration::from_millis(60));
+        assert!(!log.shell_was_in_front(SHELL, t + Duration::from_millis(70)), "an app is in front");
     }
 
     /// The bug: Notes in front, its entry pressed. The press gave the shell focus first, so asking

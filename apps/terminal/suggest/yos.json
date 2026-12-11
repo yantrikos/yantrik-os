@@ -1,0 +1,53 @@
+{
+ "command": "yos",
+ "subcommands": [
+  {
+   "name": "ls",
+   "about": "List the apps and services that are open, with a line on each",
+   "flags": [
+    {
+     "name": "--all",
+     "about": "List every app on the machine"
+    }
+   ]
+  },
+  {
+   "name": "describe",
+   "about": "Read an app: its one-line summary, its state and its actions",
+   "flags": [
+    {
+     "name": "--no-state",
+     "about": "Print the action signatures only"
+    },
+    {
+     "name": "--json",
+     "about": "Print as JSON"
+    }
+   ]
+  },
+  {
+   "name": "act",
+   "about": "Run one of an app's actions",
+   "flags": [
+    {
+     "name": "--agent-token",
+     "about": "Act as the Mind this token belongs to"
+    }
+   ]
+  },
+  {
+   "name": "check",
+   "about": "Check an app's control surface"
+  },
+  {
+   "name": "notify",
+   "about": "Show a notification"
+  }
+ ],
+ "flags": [
+  {
+   "name": "--help",
+   "about": "Show the help"
+  }
+ ]
+}
