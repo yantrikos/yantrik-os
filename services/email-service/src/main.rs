@@ -46,10 +46,6 @@ mod oauth;
 mod secrets;
 mod setup;
 mod store;
-#[cfg(test)]
-mod loopback;
-#[cfg(test)]
-mod send_asked_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1648,3 +1644,10 @@ fn migrate_and_say(store: &AccountStore, when: &str) -> bool {
     }
     report.left_some()
 }
+
+// After the dispatch and `mod tests`: tests/service-methods cuts a service's main.rs at its first
+// `#[cfg(test)] mod`, so these declarations must not come before the dispatch.
+#[cfg(test)]
+mod loopback;
+#[cfg(test)]
+mod send_asked_tests;
