@@ -24,6 +24,13 @@
 
 import { Theme } from "theme.slint";
 
+// One event as a roomy cell names it: when it starts ("09:30", empty for an all-day one) and
+// what it is. The cell shows as many as fit and counts the rest.
+export struct CalendarDayLine {
+    time: string,
+    title: string,
+}
+
 export struct CalendarDay {
     day-number: int,         // 1-31, 0 = empty cell
     is-today: bool,
@@ -31,6 +38,8 @@ export struct CalendarDay {
     is-current-month: bool,
     has-events: bool,
     event-count: int,
+    // The day's events in time order, for a roomy cell. A compact grid (Today's) never reads it.
+    lines: [CalendarDayLine],
 }
 
 export component MonthGrid inherits VerticalLayout {
@@ -96,7 +105,7 @@ export component MonthGrid inherits VerticalLayout {
                 property <int> cell-idx: row * 7 + col;
                 property <CalendarDay> cell-day: root.days.length > cell-idx
                     ? root.days[cell-idx]
-                    : { day-number: 0, is-today: false, is-selected: false, is-current-month: false, has-events: false, event-count: 0 };
+                    : { day-number: 0, is-today: false, is-selected: false, is-current-month: false, has-events: false, event-count: 0, lines: [] };
                 // "25 September 2026, 3 events, today". A day spilling in from the next or the
                 // last month is not named with this month's title.
                 property <string> spoken: "\{cell-day.day-number}"
@@ -158,8 +167,57 @@ export component MonthGrid inherits VerticalLayout {
                     }
                 }
 
-                // What is on that day
-                if cell-day.has-events : HorizontalLayout {
+                // What is on that day, by name, in a roomy cell: a month you can read without
+                // pressing each day. As many lines as the cell has room for; when there are more
+                // events than lines, the last line counts the rest ("+2 more").
+                if !root.compact && cell-day.lines.length > 0 : Rectangle {
+                    property <length> line-height: Theme.fs-micro * 1.5;
+                    property <int> room: max(0, floor((parent.height - 32px) / self.line-height));
+                    property <int> shown: cell-day.event-count > self.room ? max(0, self.room - 1) : min(self.room, cell-day.lines.length);
+                    // A narrow cell gives its width to the title: nine letters of a title beside a
+                    // time say less than the title. The day column has the times.
+                    property <bool> with-time: self.width >= 150px;
+                    x: 8px;
+                    y: 30px;
+                    width: parent.width - 14px;
+                    height: parent.height - 32px;
+                    clip: true;
+
+                    for i in min(self.shown, cell-day.lines.length) : HorizontalLayout {
+                        y: i * parent.line-height;
+                        height: parent.line-height;
+                        spacing: 5px;
+
+                        if parent.with-time && cell-day.lines[i].time != "" : Text {
+                            text: cell-day.lines[i].time;
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-micro;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: cell-day.lines[i].title;
+                            color: cell-day.is-current-month ? Theme.text-secondary : Theme.text-dim;
+                            font-size: Theme.fs-micro;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if self.room > 0 && cell-day.event-count > self.shown : Text {
+                        y: parent.shown * parent.line-height;
+                        height: parent.line-height;
+                        width: 100%;
+                        text: parent.shown == 0
+                            ? (cell-day.event-count == 1 ? "1 event" : "\{cell-day.event-count} events")
+                            : "+\{cell-day.event-count - parent.shown} more";
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-micro;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // The dots: the compact grid, and a roomy one whose owner names no lines.
+                if cell-day.has-events && (root.compact || cell-day.lines.length == 0) : HorizontalLayout {
                     x: root.compact ? 0px : 9px;
                     y: root.compact ? parent.height - 7px : 32px;
                     width: root.compact ? parent.width : parent.width - 18px;

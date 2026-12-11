@@ -1297,7 +1297,7 @@ mod tests {
         for (title, want) in [
             ("System Monitor", "sysmonitor"),
             ("Downloads", "downloads"),
-            ("Images", "image"),
+            ("Photos", "image"),
             ("yDoc", "documents"),
             ("yPresent", "presentation"),
         ] {

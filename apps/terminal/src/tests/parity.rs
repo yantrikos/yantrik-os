@@ -54,7 +54,7 @@ fn before() -> Vec<Golden> {
 }
 
 /// The keys of `describe` with a shell open, as the old `view` set them.
-const KEYS: [&str; 18] = [
+const KEYS: [&str; 19] = [
     "active_tab",
     "alive",
     "directory",
@@ -68,6 +68,7 @@ const KEYS: [&str; 18] = [
     "scrollback",
     "see_through_percent",
     "see_through_shows",
+    "selection",
     "sessions",
     "shell_exit_code",
     "shell_pid",

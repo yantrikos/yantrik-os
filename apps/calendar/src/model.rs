@@ -131,6 +131,11 @@ pub struct Model {
     pub now: NaiveDateTime,
     pub utc_offset: i32,
     pub events: Vec<CalEvent>,
+    /// The hour the grids opened at, and what it was worked out for (the view, and the selected
+    /// day, or the week's first day in the Week view). Worked out again only when that changes,
+    /// never on the minute or when events land, so the grid does not move under the person.
+    pub opening: Option<(ViewMode, NaiveDate)>,
+    pub open_hour: i32,
     /// The date range `events` was read for, or `None` when the last read failed and the next
     /// redraw should ask again rather than show an empty calendar for the life of the process.
     pub range: Option<Range>,
@@ -182,6 +187,8 @@ impl Model {
             now,
             utc_offset: machine.clock.utc_offset_seconds(),
             events: Vec::new(),
+            opening: None,
+            open_hour: 0,
             range: None,
             revision: None,
             reads: Reads::default(),
@@ -211,9 +218,43 @@ impl Model {
         views::visible_range(self.year, self.month, self.view, self.selected_day, self.week_start)
     }
 
+    /// What the opening hour is worked out for: the view and the day (the week, in Week view).
+    pub fn opening_key(&self) -> (ViewMode, NaiveDate) {
+        let day = match self.view {
+            ViewMode::Week => self.week_bounds().0,
+            _ => self.selected_date(),
+        };
+        (self.view, day)
+    }
+
+    /// The dates on screen proper, without the tail only "Ahead" reads.
+    pub fn shown_range(&self) -> Range {
+        views::shown_range(self.year, self.month, self.view, self.selected_day, self.week_start)
+    }
+
     /// The week the selected day is in, on this window's week start.
     pub fn week_bounds(&self) -> Range {
         views::week_bounds(self.selected_date(), self.week_start)
+    }
+
+    /// The day the ledger shows: the selected one, and with none selected, today when the month
+    /// shown holds it (otherwise the month's first day, as the week and day views fall back to).
+    pub fn ledger_day(&self) -> NaiveDate {
+        if self.selected_day < 1 && events::today_in(self.year, self.month, self.today.date()).is_some() {
+            self.today.date()
+        } else {
+            self.selected_date()
+        }
+    }
+
+    /// The selected day as a ledger, at the clock as last read.
+    pub fn ledger(&self) -> views::Ledger {
+        self.ledger_of(&self.events, self.now)
+    }
+
+    /// The same, of other events and another moment (`describe` reads the clock afresh).
+    pub fn ledger_of(&self, events: &[CalEvent], now: NaiveDateTime) -> views::Ledger {
+        views::ledger(events, self.ledger_day(), now, views::mind_called)
     }
 
     pub fn month_title(&self) -> String {

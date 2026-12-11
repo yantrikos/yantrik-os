@@ -99,7 +99,7 @@ impl ProcessFacts {
         }
         if !self.exe.is_empty() {
             // A file name is the caller's to choose, newlines and bidi controls included.
-            return crate::plain_text::one_line(basename(&self.exe));
+            return crate::identity::clean_name(basename(&self.exe));
         }
         format!("pid {}", self.pid)
     }
@@ -162,6 +162,12 @@ impl Program {
     /// session a call arrived through, never which program made it, so a peer that has a name
     /// of its own wins over it (issue #151).
     pub fn name(&self) -> String {
+        // Whatever the process wrote about itself, kept out of the agent spelling (#1636).
+        crate::identity::safe_program_name(&self.raw_name())
+    }
+
+    /// [`name`](Program::name) before it is made safe to file under.
+    fn raw_name(&self) -> String {
         let Some(found) = self.found() else {
             return String::new();
         };
@@ -493,7 +499,7 @@ pub fn parse_cmdline(raw: &[u8]) -> String {
     // An argv is the caller's to write: a newline or a bidi override in it would otherwise reach
     // every card and notification line that prints it, under "verified" (security review of
     // #614). Cleaned before it is cut, so the cut counts what is drawn.
-    clip(&crate::plain_text::one_line(&joined.join(" ")), CMDLINE_CHARS)
+    clip(&crate::identity::clean_name(&joined.join(" ")), CMDLINE_CHARS)
 }
 
 /// The last path component, or the whole string when there is no separator.
