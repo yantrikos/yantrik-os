@@ -1027,8 +1027,14 @@ impl Tool for EmailReplyAllTool {
         // Collect all recipients: original sender + all To addresses (excluding ourselves)
         let mut recipients: Vec<String> = vec![cached.from_addr.clone()];
         if !cached.to_addr.is_empty() {
-            for addr in cached.to_addr.split(',').map(|s| s.trim().to_string()) {
-                if !addr.is_empty() && addr.to_lowercase() != account.email.to_lowercase() && !recipients.contains(&addr) {
+            // The header's own entries, each as the address it names (the service sends to bare
+            // addresses only, and the card must name what is delivered): see `recipient_address`.
+            for entry in smtp_client::split_recipients(&cached.to_addr) {
+                let addr = match smtp_client::recipient_address(&entry) {
+                    Ok(addr) => addr,
+                    Err(refusal) => return format!("Reply-all failed: {}", refusal),
+                };
+                if addr.to_lowercase() != account.email.to_lowercase() && !recipients.contains(&addr) {
                     recipients.push(addr);
                 }
             }

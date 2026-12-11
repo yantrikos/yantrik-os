@@ -8,7 +8,8 @@
 use yantrik_ipc_contracts::email::{AccountSettings, ServiceError, TestAccountResult};
 
 use crate::accounts::Account;
-use crate::{connect, imap_session, smtp_transport};
+use crate::smtp::smtp_transport;
+use crate::{connect, imap_session};
 
 pub(crate) fn parse_settings(params: &serde_json::Value) -> Result<AccountSettings, ServiceError> {
     serde_json::from_value(params.clone()).map_err(|e| ServiceError {
