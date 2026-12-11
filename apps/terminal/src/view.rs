@@ -76,6 +76,8 @@ fn key(cx: &Cx<Terminal>, event: &KeyEvent, typed: bool) -> EventResult {
         rows: m.rows,
         has_shell: m.session().is_some(),
         panes: m.pane_count(),
+        // Only a suggestion the screen still agrees with is a key's: the same check the draw makes.
+        ghost: m.tab().is_some_and(|t| crate::ghost::shown(m, t).is_some()),
     });
     let pressed = if typed { keys::pressed(event, &window) } else { keys::shortcut(event, &window).unwrap_or(Pressed::Ignored) };
     match pressed {
@@ -92,6 +94,7 @@ pub fn render(ui: &TerminalApp, m: &Model, changed: &Changed) {
         tabs(ui, m);
     }
     if changed.has(PART_SCREEN) {
+        ui.set_suggestions_on(m.suggestions);
         screen(ui, m);
     }
     if changed.has(PART_SCREEN) || changed.has(PART_PANES) {
@@ -175,9 +178,13 @@ fn screen(ui: &TerminalApp, m: &Model) {
     ui.set_screen_text(snap.text.into());
     ui.set_alive(snap.alive);
     ui.set_scrollback(snap.scrollback as i32);
+    // While a grey suggestion shows, the foot names its key: for the first few times only.
+    let teach = crate::ghost::hinting(m) && crate::ghost::shown(m, tab).is_some();
     ui.set_status(
         if snap.alive {
-            if snap.scrollback == 0 {
+            if teach {
+                crate::ghost::HINT.to_string()
+            } else if snap.scrollback == 0 {
                 "Live shell".to_string()
             } else {
                 format!("History \u{b7} {} lines back", snap.scrollback)

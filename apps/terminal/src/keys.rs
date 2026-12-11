@@ -7,6 +7,7 @@ use slint::private_unstable_api::re_exports::KeyEvent;
 use slint::SharedString;
 
 use crate::command::{Command, Do};
+use crate::ghost::Take;
 use crate::layout::Way;
 
 /// What a key did, as the window's callback needs to say it.
@@ -27,6 +28,10 @@ pub enum Stroke {
     Do(Do),
     Scroll(i32),
     Input(Vec<u8>),
+    /// A key took the grey suggestion, or some of it (`ghost.rs`).
+    Take(Take),
+    /// Esc hid it.
+    Hide,
 }
 
 impl From<Stroke> for Command {
@@ -35,6 +40,8 @@ impl From<Stroke> for Command {
             Stroke::Do(d) => Command::Do(d),
             Stroke::Scroll(n) => Command::Scroll(n),
             Stroke::Input(b) => Command::Input(b),
+            Stroke::Take(t) => Command::TakeGhost(t),
+            Stroke::Hide => Command::HideGhost,
         }
     }
 }
@@ -53,6 +60,9 @@ pub struct Window {
     /// How many panes the tab in front has: with more than one, Alt and an arrow move between
     /// them, and else go to the shell as they always did.
     pub panes: usize,
+    /// A grey suggestion is showing in the pane with the keyboard (`ghost::shown`): only then do
+    /// → End Ctrl+→ and Esc mean anything more than they always did.
+    pub ghost: bool,
 }
 
 /// The Terminal's shortcuts. `None` when the key is not one of them.
@@ -123,6 +133,11 @@ pub fn pressed(event: &KeyEvent, window: &Window) -> Pressed {
     if !window.has_shell {
         return Pressed::Ignored;
     }
+    if window.ghost {
+        if let Some(stroke) = ghost_key(event) {
+            return Pressed::Command(stroke);
+        }
+    }
     let page = window.rows as i32 - 1;
     if event.modifiers.shift && event.text == SharedString::from(Key::PageUp) {
         return Pressed::Command(Stroke::Scroll(page));
@@ -134,6 +149,27 @@ pub fn pressed(event: &KeyEvent, window: &Window) -> Pressed {
         Some(bytes) => Pressed::Command(Stroke::Input(bytes)),
         None => Pressed::Ignored,
     }
+}
+
+/// What a key does to a showing grey suggestion: → and End take all of it, Ctrl+→ the next word,
+/// Esc hides it. Any other key (and these keys with any other modifier) is not the ghost's.
+fn ghost_key(event: &KeyEvent) -> Option<Stroke> {
+    let text = &event.text;
+    let m = &event.modifiers;
+    if m.alt || m.shift || m.meta {
+        return None;
+    }
+    let is = |k: Key| *text == SharedString::from(k);
+    if !m.control && (is(Key::RightArrow) || is(Key::End)) {
+        return Some(Stroke::Take(Take::All));
+    }
+    if m.control && is(Key::RightArrow) {
+        return Some(Stroke::Take(Take::Word));
+    }
+    if !m.control && is(Key::Escape) {
+        return Some(Stroke::Hide);
+    }
+    None
 }
 
 pub fn is_modifier_key(text: &SharedString) -> bool {
@@ -237,7 +273,7 @@ mod tests {
     }
 
     fn window() -> Window {
-        Window { asking: false, finding: false, application: false, rows: 24, has_shell: true, panes: 1 }
+        Window { asking: false, finding: false, application: false, rows: 24, has_shell: true, panes: 1, ghost: false }
     }
 
     #[test]

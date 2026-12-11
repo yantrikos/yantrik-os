@@ -3,11 +3,12 @@
 Persistent PTY shells in tabs, on YantrikApp. The crate's own guide is the doc comment at the top of
 `src/lib.rs`. This file holds the rules that cross files.
 
-## Suggestions: rules the drawing (#1661, slice 2) must keep
+## Suggestions: rules the drawing (#1661) keeps
 
 The engine (slice 1) learns the prompt from the shell's marks (`shell_marks.rs`, `learn.rs`), keeps
-what worked (`history.rs`) and fills `Tab::suggestion` (`suggest/`). Nothing draws it yet. When it
-is drawn and its keys are added:
+what worked (`history.rs`) and fills `Tab::suggestion` (`suggest/`). Slice 2 draws the grey continuation
+(`ghost.rs`, the pane grid's `ghost` fields) and adds its keys (→ End Ctrl+→ Esc, "Suggestions" in More); the
+list under the line is not drawn yet. These hold for both:
 
 - **Only at the shell's own prompt.** Never draw, and never accept with → or Tab, a suggestion while
   the phase is not `Typing` at the shell's prompt. Show none on the alternate screen (vim, less), at

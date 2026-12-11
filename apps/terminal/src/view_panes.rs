@@ -75,7 +75,10 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         } else {
             i32::from(focused)
         };
+        // The grey is read as the screen is now, so a line that just changed has none.
+        let ghost = if shown { crate::ghost::shown(m, tab) } else { None };
         let mut seen = std::collections::hash_map::DefaultHasher::new();
+        ghost.hash(&mut seen);
         (tab.id, tab.session.revision(), tab.session.geometry(), tab.session.alive(), m.for_mind).hash(&mut seen);
         (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), pad.to_bits()).hash(&mut seen);
         (focused, edge, match_row, tab.owner).hash(&mut seen);
@@ -115,6 +118,10 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
                     .unwrap_or_default(),
             )),
             highlights: ModelRc::new(VecModel::from(highlights(tab, shown && !m.for_mind))),
+            ghost: ghost.as_ref().map(|g| crate::ghost::fit(&g.text, g.room)).unwrap_or_default().into(),
+            ghost_row: ghost.as_ref().map_or(0, |g| g.row.into()),
+            ghost_col: ghost.as_ref().map_or(0, |g| g.col.into()),
+            ghost_columns: ghost.as_ref().map_or(0, |g| crate::ghost::cells(&crate::ghost::fit(&g.text, g.room)).into()),
             cursor_row: snap.as_ref().map_or(0, |s| s.cursor.0.into()),
             cursor_col: snap.as_ref().map_or(0, |s| s.cursor.1.into()),
             cursor_visible: snap.as_ref().is_some_and(|s| s.cursor_visible),

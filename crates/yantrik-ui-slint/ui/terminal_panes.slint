@@ -17,6 +17,9 @@ export struct PaneView {
     runs: [TerminalRun],
     // The selected text that is in view, one rectangle a row.
     highlights: [SelectionRow],
+    // The grey suggestion after the cursor (#1661): text already cut to the cells that fit, where
+    // it starts, and how many cells it covers. Drawn over the grid, never part of it.
+    ghost: string, ghost-row: int, ghost-col: int, ghost-columns: int,
     cursor-row: int, cursor-col: int, cursor-visible: bool, alive: bool,
     focused: bool,
     // 0 none, 1 focus, 2 Ember (typing into all), 3 a Mind's own pane
@@ -124,6 +127,26 @@ export component TerminalPaneGrid inherits Rectangle {
                 background: Theme.accent-glow;
                 border-width: 1px;
                 border-color: Theme.accent;
+            }
+            if pane.ghost != "" : Rectangle {
+                x: pane.pad + pane.ghost-col * root.cell-width;
+                y: pane.pad + pane.ghost-row * root.cell-height;
+                width: pane.ghost-columns * root.cell-width;
+                height: root.cell-height;
+                clip: true;
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                    text: pane.ghost;
+                    color: Theme.text-dim;
+                    font-family: Theme.font-mono;
+                    font-size: root.font-size;
+                }
             }
             if pane.cursor-visible && pane.alive : Rectangle {
                 x: pane.pad + pane.cursor-col * root.cell-width;

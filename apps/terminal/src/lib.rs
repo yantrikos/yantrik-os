@@ -49,6 +49,7 @@ mod describe;
 mod foreground;
 mod history;
 mod hub;
+mod ghost;
 mod integration;
 mod intents;
 mod keys;
