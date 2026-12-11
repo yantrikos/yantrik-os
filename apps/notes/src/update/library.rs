@@ -78,6 +78,7 @@ pub fn loaded(m: &mut Model, fx: &mut Effects<Notes>, result: Result<Loaded, Str
                 let note = again(m, &b.key);
                 m.within(b.window, |m| show_note(m, fx, note));
             }
+            let first = !m.ready;
             m.ready = true;
             // What the last run kept and did not save is weighed once, against the library as
             // first read, when the person is here: an agent's start reads the library and leaves
@@ -98,6 +99,9 @@ pub fn loaded(m: &mut Model, fx: &mut Effects<Notes>, result: Result<Loaded, Str
                 changed.then_some(KEPT_OVER_CHANGE),
                 offered.as_deref(),
             ]);
+            if first {
+                resume(m, fx);
+            }
             let writable_again = was_read_only && m.vault.read_only().is_none();
             for b in &before {
                 m.within(b.window, |m| {
@@ -118,6 +122,26 @@ pub fn loaded(m: &mut Model, fx: &mut Effects<Notes>, result: Result<Loaded, Str
             after_store(m, fx);
         }
         Err(e) => failed(m, fx, None, e),
+    }
+}
+
+/// The first read of the library: every window that shows nothing opens on the note it last had
+/// open, or the newest note when that one is gone, as a page. An empty library leaves the window
+/// on its empty page.
+fn resume(m: &mut Model, fx: &mut Effects<Notes>) {
+    let newest = m.library.iter().filter(|n| !n.trash).max_by(|a, b| a.modified.cmp(&b.modified).then(b.id.cmp(&a.id))).cloned();
+    for window in m.windows() {
+        if m.pane_of(window).is_none_or(|p| p.view.is_some()) {
+            continue;
+        }
+        let last = m.kept.last_in(window).and_then(|id| m.library.iter().find(|n| !n.trash && n.id == id)).cloned();
+        let Some(note) = last.or_else(|| newest.clone()) else { continue };
+        m.within(window, |m| {
+            show_note(m, fx, Some(note));
+            m.pane.preview = true;
+            fx.changed(CHROME);
+            show(m, fx);
+        });
     }
 }
 

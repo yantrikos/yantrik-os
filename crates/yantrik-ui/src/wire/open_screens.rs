@@ -137,6 +137,13 @@ pub fn observe(screen: i32, shell_front: Option<bool>) -> Vec<Open> {
     })
 }
 
+/// The shell shows `screen`: tell the one stack (#1653) before anything reads what is in front. A
+/// window screen, or the desktop; boot, lock and login are not covered by the stack.
+pub fn feed_stack(screen: i32) {
+    let is_window = crate::control::screen_entry(screen).is_some();
+    crate::window_stack_live::screen_shown(is_window.then_some(screen), is_window || screen == 1);
+}
+
 /// The list as last observed.
 pub fn current() -> Vec<Open> {
     with(|st| st.list.entries(st.showing, st.shell_front))
@@ -153,12 +160,16 @@ pub fn set_show(hook: Box<dyn Fn(i32) + Send + Sync>) {
 /// thread: the screen switch is queued to it, and the raise is bounded by the compositor ask.
 pub fn show(screen: i32) -> bool {
     let Some(hook) = SHOW.get() else { return false };
+    // The person asked for it: on top of the stack even when the shell is already on this screen
+    // under an app window (#1653).
+    crate::window_stack_live::screen_brought_forward(screen);
     hook(screen);
     crate::windows::raise_shell().is_ok()
 }
 
 /// A screen's × was pressed (or the dock closed it).
 pub fn close(screen: i32) -> bool {
+    crate::window_stack_live::screen_closed(screen);
     with(|st| st.list.closed(screen))
 }
 

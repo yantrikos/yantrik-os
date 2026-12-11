@@ -294,6 +294,7 @@ mod telegram;
 mod terminal;
 mod terminal_window;
 mod toplevel_stack;
+mod window_stack_live;
 mod window_ids;
 mod toplevel_watch;
 // The compositor's window list from the stream `toplevel_watch` follows, for `windows`.

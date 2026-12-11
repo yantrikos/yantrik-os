@@ -71,6 +71,10 @@ pub enum Command {
 pub enum WindowAction {
     Focus,
     Preview,
+    /// The task on this source line (0-based) ticked, or unticked, on the page.
+    Tick(usize),
+    /// Leave the page for writing, with the caret at the start of this source line (0-based).
+    WriteAt(usize),
     Undo,
     Redo,
     Save,
@@ -187,6 +191,7 @@ impl WindowAction {
         matches!(
             self,
             WindowAction::Save
+                | WindowAction::Tick(_)
                 | WindowAction::Pin
                 | WindowAction::Trash
                 | WindowAction::Restore
@@ -252,6 +257,8 @@ pub enum Act {
     Reload,
     Preview,
     Focus,
+    /// The task on this line (1 is the first) ticked, or unticked.
+    Tick { line: usize },
     Undo,
     Redo,
     Import { path: String },
@@ -277,6 +284,7 @@ impl Act {
                 | Act::SetTitle(_)
                 | Act::Append(_)
                 | Act::SetContent(_)
+                | Act::Tick { .. }
                 | Act::Notebook(_)
                 | Act::Tags(_)
                 | Act::Save

@@ -31,6 +31,7 @@ mod files;
 mod library;
 mod note;
 mod outside;
+mod page;
 mod recovery;
 mod windows;
 mod writing;
@@ -114,4 +115,5 @@ pub fn table(table: &mut Intents<Notes>) {
     outside::table(table);
     recovery::table(table);
     windows::table(table);
+    page::table(table);
 }

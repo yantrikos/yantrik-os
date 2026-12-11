@@ -24,7 +24,6 @@ use crate::note::now;
 use crate::pane::Cue;
 use crate::store::Vault;
 use crate::view::listing;
-use crate::view::preview;
 use crate::view::render::{CUES, EDIT, LIBRARY, MODEL_ONLY, NOTE, OUTSIDE, PREVIEW, STATUS};
 use crate::Notes;
 
@@ -38,6 +37,7 @@ mod navigate;
 mod outside;
 mod prompts;
 mod read_only;
+pub mod reading;
 pub mod recovery;
 pub mod said;
 pub mod saving;
@@ -182,6 +182,9 @@ fn refreshed(m: &mut Model, fx: &mut Effects<Notes>) {
     set_status(m, save_state(m));
     fx.changed(EDIT);
     fx.changed(STATUS);
+    if m.pane.preview {
+        reblock(m, fx);
+    }
     windows::follow(m, fx, false);
     fx.after(AUTOSAVE, AUTOSAVE_AFTER, Command::Autosave);
 }
@@ -200,8 +203,22 @@ fn show(m: &mut Model, fx: &mut Effects<Notes>) {
     if m.pane.preview {
         reblock(m, fx);
     }
+    remember(m, fx);
     m.pane.cues.push(Cue::Shown);
     fx.changed(CUES);
+}
+
+/// The window's note is the one Notes opens this window on next time: kept with the framework's
+/// settings, once per change. Only a person's windows remember, and only a note that is not in
+/// the Trash.
+fn remember(m: &mut Model, fx: &mut Effects<Notes>) {
+    if m.for_mind || !m.person_here || matches!(fx.origin(), yantrik_app::intents::Origin::Surface { agent: true }) {
+        return;
+    }
+    let Some(id) = m.current().filter(|c| !c.trash()).map(|c| c.id().to_string()) else { return };
+    if m.kept.set(m.pane.window, &id) {
+        fx.save_settings(m.kept.clone());
+    }
 }
 
 /// The library list, worked out again in every window for its section and search: a note saved,
@@ -218,10 +235,10 @@ fn relist(m: &mut Model, fx: &mut Effects<Notes>) {
     fx.changed(LIBRARY);
 }
 
-/// The preview's blocks, from the open note as it is now. Nothing open leaves them as they were.
+/// The page, from the open note as it is now. Nothing open leaves it as it was.
 fn reblock(m: &mut Model, fx: &mut Effects<Notes>) {
-    if let Some(shown) = m.shown() {
-        m.pane.blocks = preview::blocks(&shown.text);
+    if let Some(page) = reading::make(m) {
+        m.pane.page = page;
         fx.changed(PREVIEW);
     }
 }
