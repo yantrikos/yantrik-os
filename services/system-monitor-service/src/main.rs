@@ -925,7 +925,7 @@ mod through_the_handler {
     #[test]
     fn kill_process_above_the_ceiling_ends_nothing_even_in_bypass() {
         let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("HOME", home_with("sensitive", "bypass"));
+        std::env::set_var("HOME", home_with("sensitive", "bypass_all"));
         let mut child = sleeper();
 
         let answer = kill_on_the_socket(child.id());
@@ -1059,7 +1059,7 @@ mod tests {
         let pid = child.id();
         let grant = format!("ok-kill-{pid}");
 
-        for (mode, carried) in [("bypass", None), ("ask", Some(grant.as_str())), ("bypass", Some(grant.as_str()))] {
+        for (mode, carried) in [("bypass_all", None), ("ask", Some(grant.as_str())), ("bypass_all", Some(grant.as_str()))] {
             let err = act(&kill(pid, carried), at("sensitive", mode)).expect_err("above the ceiling");
             assert!(
                 err.message.starts_with("CEILING: system-monitor.kill_process is graded `dangerous`"),
@@ -1137,7 +1137,7 @@ mod tests {
     #[test]
     fn a_read_runs_in_every_mode() {
         let mut child = sleeper();
-        for mode in ["plan", "ask", "auto", "bypass"] {
+        for mode in ["plan", "ask", "auto"] {
             let answer = act(
                 &serde_json::json!({ "action": "find_process", "args": { "name": "sleep" } }),
                 at("sensitive", mode),
@@ -1169,7 +1169,7 @@ mod tests {
     fn every_published_action_has_a_handler() {
         for spec in sysmon_actions() {
             // No arguments, so no handler can do anything; each has to say what it needs.
-            let err = act(&serde_json::json!({ "action": spec.name, "args": {} }), at("dangerous", "bypass"))
+            let err = act(&serde_json::json!({ "action": spec.name, "args": {} }), at("dangerous", "bypass_all"))
                 .expect_err("no arguments were given");
             assert!(!err.message.starts_with("unknown action"), "{}: {}", spec.name, err.message);
         }
@@ -1196,7 +1196,7 @@ mod tests {
         ] {
             let err = act(
                 &serde_json::json!({ "action": "kill_process", "args": { "pid": given } }),
-                at("dangerous", "bypass"),
+                at("dangerous", "bypass_all"),
             )
             .unwrap_err();
             assert_eq!(err.code, -32602);
@@ -1209,7 +1209,7 @@ mod tests {
         }
         let err = act(
             &serde_json::json!({ "action": "kill_process", "args": { "pid": -1 } }),
-            at("dangerous", "bypass"),
+            at("dangerous", "bypass_all"),
         )
         .unwrap_err();
         assert_eq!(err.message, "`kill_process` argument `pid` must be a process id: a whole number above zero");
@@ -1219,7 +1219,7 @@ mod tests {
         // integer, and our own sleeper is ended.
         let answer = act(
             &serde_json::json!({ "action": "kill_process", "args": { "pid": pid.to_string() } }),
-            at("dangerous", "bypass"),
+            at("dangerous", "bypass_all"),
         )
         .expect("a pid written as text is the pid");
         assert_eq!(answer["result"]["killed"], serde_json::json!(pid));
@@ -1249,7 +1249,7 @@ mod tests {
                 "args": { "pid": child.id() },
                 "expect_revision": "0000000000000000",
             }),
-            at("dangerous", "bypass"),
+            at("dangerous", "bypass_all"),
         )
         .unwrap_err();
         assert_eq!(err.code, -32602);

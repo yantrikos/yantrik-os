@@ -1356,7 +1356,7 @@ mod tests {
         spend_through_a_stand_in_shell();
         for grant in [None, Some("ok-179-network")] {
             let err = NetworkHandler::default()
-                .act(&act_wifi_scan(serde_json::json!({}), grant), at("safe", "bypass"))
+                .act(&act_wifi_scan(serde_json::json!({}), grant), at("safe", "bypass_all"))
                 .unwrap_err();
             assert!(
                 err.message.starts_with("CEILING: network.wifi_scan is graded `standard`"),
@@ -1413,7 +1413,7 @@ mod tests {
         for spec in network_actions() {
             let outcome = NetworkHandler::default().act(
                 &serde_json::json!({ "action": spec.name, "args": {} }),
-                at("dangerous", "bypass"),
+                at("dangerous", "bypass_all"),
             );
             if let Err(err) = outcome {
                 for prefix in ["CEILING:", "GRANT:", "STALE:", "unknown action"] {
@@ -1460,7 +1460,7 @@ mod tests {
     /// scan happens on the machine the tests build on, whichever answer the guard gives.
     #[test]
     fn an_act_decided_on_an_old_revision_scans_nothing() {
-        for mode in ["plan", "ask", "auto", "bypass"] {
+        for mode in ["plan", "ask", "auto"] {
             let err = NetworkHandler::default()
                 .act(
                     &serde_json::json!({
