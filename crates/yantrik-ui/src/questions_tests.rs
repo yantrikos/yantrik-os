@@ -100,7 +100,7 @@ fn decide_at(modes: &Modes, q: &Published, now: Instant) -> Decision {
 fn every_question_draws_a_card_in_every_mode_and_plan_refuses() {
     let now = Instant::now();
     for q in &QUESTIONS {
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             assert!(asked(&decide_at(&in_mode(mode, now), q, now)), "{} in {mode:?}", q.name);
         }
         // Full bypass asks nothing (#1353, decision D): it runs, and the shell audits it.
@@ -128,7 +128,7 @@ fn no_session_rule_and_no_standing_rule_answers_a_question() {
         let file = format!("shell agent_run\nshell {}\n", q.name);
         assert!(crate::mind_mode::parse_standing_rules(&file).unwrap_err().contains("four questions"), "{}", q.name);
         // ...and a rule that is somehow in force (a gate over one of the stored ones) answers nothing.
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             let modes = in_mode(mode, now);
             assert!(asked(&decide_at(&modes, q, now)), "{} in {mode:?}", q.name);
         }

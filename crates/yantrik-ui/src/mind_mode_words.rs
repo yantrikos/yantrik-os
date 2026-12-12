@@ -39,24 +39,17 @@ mod tests {
         assert_eq!(bypass_all.trim_end_matches([',', ' ']), BYPASS_ALL.to_lowercase());
     }
 
-    /// Plain Bypass still asks about mail, typing into web pages and the rest of the always-asked list
-    /// (decision A on #1353), and every place that describes it says so: the agent's text, the person's
-    /// sentence, the refusal sentence, the Settings page and the menu under the mode chip.
+    /// Bypass asks nothing, and every place that describes it says so (#1687): the person's sentence,
+    /// the menu under the mode chip, Start work's line, and none of them promises a card.
     #[test]
-    fn every_description_of_plain_bypass_says_what_it_still_asks() {
-        let says = |text: &str| {
-            let t = text.to_lowercase();
-            t.contains("sending mail") && t.contains("typing into web pages") && t.contains("always-asked list")
-        };
-        assert!(says(&set_mind_mode_description()), "the agent's description");
+    fn every_description_of_bypass_says_it_asks_nothing() {
+        let says = |text: &str| text.to_lowercase().contains("nothing will ask");
         assert!(says(Mode::Bypass.meaning()), "the person's sentence");
-        let refusal = crate::mind_mode::lower_from_socket("nonsense").unwrap_err();
-        assert!(says(&refusal), "the socket's refusal: {refusal}");
-        let settings = include_str!("../../yantrik-ui-slint/ui/settings.slint");
-        let menu = include_str!("../../yantrik-ui-slint/ui/components/mind_mode_menu.slint");
+        let menu = include_str!("../../yantrik-ui-slint/ui/components/mind_mode_menu.slint").replace('\n', " ");
+        assert!(says(&menu), "the mode menu's confirmation");
         assert!(says(&crate::wire::agents_workroom::mode_line(Mode::Bypass)), "Start work's line");
-        for (place, slint) in [("settings", settings), ("the mode menu", menu)] {
-            assert!(says(&slint.replace('\n', " ")), "{place} leaves out what Bypass still asks");
-        }
+        let refusal = crate::mind_mode::lower_from_socket("nonsense").unwrap_err();
+        assert!(refusal.contains("nothing is asked"), "the socket's refusal: {refusal}");
+        assert!(!Mode::Bypass.meaning().contains("except before"), "no exception is promised");
     }
 }

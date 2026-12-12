@@ -1964,11 +1964,14 @@ mod mind_mode_tests {
             let gone = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None };
             assert_eq!(
                 modes.decide("", "sensitive", "calendar", "delete_event", gone, "dangerous", now),
-                Decision::Ask,
-                "{mode:?}: what cannot be undone is asked about every time"
+                if mode == Mode::Bypass { Decision::Run { unasked: true } } else { Decision::Ask },
+                "{mode:?}: what cannot be undone is asked about every time, but in Bypass, which asks nothing"
             );
             let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
-            assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", both, "dangerous", now), Decision::Ask);
+            assert_eq!(
+                modes.decide("", "sensitive", "shell", "agent_run", both, "dangerous", now),
+                if mode == Mode::Bypass { Decision::Run { unasked: true } } else { Decision::Ask }
+            );
             // The ceiling first: refused, not asked, and no rule reaches past it.
             assert!(matches!(
                 modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "standard", now),
@@ -2087,13 +2090,9 @@ mod mind_mode_tests {
             (Mode::Auto, "standard", Decision::Run { unasked: false }),
             (Mode::Auto, "sensitive", Decision::Run { unasked: true }),
             (Mode::Auto, "dangerous", Decision::Ask),
+            // Bypass asks nothing and records everything above a read (#1687).
             (Mode::Bypass, "safe", Decision::Run { unasked: false }),
-            (Mode::Bypass, "standard", Decision::Run { unasked: false }),
-            (Mode::Bypass, "sensitive", Decision::Run { unasked: true }),
-            (Mode::Bypass, "dangerous", Decision::Run { unasked: true }),
-            // The two bypasses are the same column for anything that can be undone.
-            (Mode::Bypass, "safe", Decision::Run { unasked: false }),
-            (Mode::Bypass, "standard", Decision::Run { unasked: false }),
+            (Mode::Bypass, "standard", Decision::Run { unasked: true }),
             (Mode::Bypass, "sensitive", Decision::Run { unasked: true }),
             (Mode::Bypass, "dangerous", Decision::Run { unasked: true }),
         ];
@@ -2130,7 +2129,6 @@ mod mind_mode_tests {
             (Mode::Ask, "safe", Decision::Run { unasked: false }),
             (Mode::Auto, "safe", Decision::Run { unasked: false }),
             (Mode::Bypass, "safe", Decision::Run { unasked: false }),
-            (Mode::Bypass, "safe", Decision::Run { unasked: false }),
             // Plan refuses every write already, for its own reasons.
             (Mode::Plan, "standard", Decision::Refuse { why: String::new() }),
             (Mode::Plan, "sensitive", Decision::Refuse { why: String::new() }),
@@ -2144,12 +2142,7 @@ mod mind_mode_tests {
             (Mode::Auto, "standard", Decision::Ask),
             (Mode::Auto, "sensitive", Decision::Ask),
             (Mode::Auto, "dangerous", Decision::Ask),
-            // Bypass asks too: "still asks if an app says it cannot be undone" is what its
-            // confirmation says, whatever the grade.
-            (Mode::Bypass, "standard", Decision::Ask),
-            (Mode::Bypass, "sensitive", Decision::Ask),
-            (Mode::Bypass, "dangerous", Decision::Ask),
-            // Full bypass does not ask. It says so on a red confirmation with a countdown, and a
+            // Bypass does not ask. It says so on a red confirmation with a countdown, and a
             // card after that would make the confirmation a lie — so it is written down
             // instead, which is what `unasked: true` at `standard` means here.
             (Mode::Bypass, "standard", Decision::Run { unasked: true }),
@@ -2241,12 +2234,14 @@ mod mind_mode_tests {
             assert_eq!(modes.take_unaudited().len(), 1, "and the audit a line, once");
             assert!(modes.take_unaudited().is_empty());
         }
-        // Staying at auto or above keeps them (#1353): full bypass → bypass, bypass → auto.
-        for (from, to) in [(Mode::Bypass, Mode::Bypass), (Mode::Bypass, Mode::Auto), (Mode::Bypass, Mode::Auto)] {
-            let mut modes = with_rule(from);
-            modes.person_set_mode(to, Bypass::Hour, now, 0);
-            assert_eq!(modes.rules().len(), 1, "{from:?} → {to:?}: the rule stays");
-        }
+        // Ending Bypass clears them wherever it lands, Auto included (#1687); choosing Bypass
+        // again inside the window keeps them.
+        let mut modes = with_rule(Mode::Bypass);
+        modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
+        assert_eq!(modes.rules().len(), 1, "Bypass → Bypass: the rule stays");
+        let mut modes = with_rule(Mode::Bypass);
+        modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
+        assert!(modes.rules().is_empty(), "Bypass → Auto: the rules went");
         // Going up keeps them: nothing was taken back.
         let mut modes = with_rule(Mode::Ask);
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
@@ -2279,7 +2274,7 @@ mod mind_mode_tests {
 
         assert_eq!(
             cleared_sentence(&["terminal.run".to_string()], Mode::Ask),
-            "cleared a session rule when the mode went down to Ask me first: terminal.run"
+            "cleared a session rule when the mode went down to Ask: terminal.run"
         );
     }
 
@@ -2298,9 +2293,9 @@ mod mind_mode_tests {
             .person_add_rule_at("", "calendar", "move_event", "sensitive", "Move an event.", after)
             .unwrap();
         assert!(!modes.lapse(after + Duration::from_secs(1)), "the lapse already happened");
-        assert_eq!(modes.rules().len(), 2, "the new rule stands beside the one from before the bypass");
+        assert_eq!(modes.rules().len(), 1, "the new rule stands; the one from before the bypass went with it (#1687)");
         assert!(modes.rules().iter().any(|r| r.action == "move_event"));
-        assert!(modes.take_unaudited().is_empty(), "and nothing was cleared");
+        assert_eq!(modes.take_unaudited().len(), 1, "and the audit has a line for the one that went");
         assert_eq!(modes.take_lapse().map(|l| l.back_to), Some(Mode::Auto), "the lapse is still announced");
     }
 
@@ -2310,7 +2305,7 @@ mod mind_mode_tests {
     fn mind_mode_what_cannot_be_undone_wins_over_a_command() {
         let now = Instant::now();
         let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             let mut modes = at(Mode::Ask);
             modes.rules = vec![Rule { app: "terminal".into(), action: "run_and_clean".into(), agent: String::new() }];
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
@@ -2441,23 +2436,17 @@ mod mind_mode_tests {
         assert_eq!(modes.take_lapse().map(|l| l.back_to), Some(Mode::Auto), "and it is announced");
     }
 
-    /// Pranab's decision of 28 September 2026, cell by cell: bypass asks before what cannot be
-    /// undone and full bypass does not; both run everything else; no session rule answers the
-    /// question bypass still asks.
+    /// Bypass asks nothing (#1687): what cannot be undone and the always-asked list run, recorded.
     #[test]
-    fn mind_mode_bypass_asks_before_what_cannot_be_undone_and_full_bypass_runs_it_except_the_always_asked() {
+    fn mind_mode_bypass_asks_nothing_not_even_what_cannot_be_undone_or_the_always_asked() {
         let now = Instant::now();
         let mut modes = at(Mode::Ask);
-        modes.rules = vec![Rule { app: "browser".into(), action: "commit".into(), agent: String::new() }];
         modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
-        assert_eq!(modes.decide("", "sensitive", "browser", "commit", true, "dangerous", now), Decision::Ask);
         assert_eq!(
             modes.decide("", "dangerous", "system-monitor", "kill_process", false, "dangerous", now),
             Decision::Run { unasked: true },
-            "everything else still runs unasked, and is written down"
+            "everything runs unasked, and is written down"
         );
-
-        modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
         assert_eq!(
             modes.decide("", "sensitive", "calendar", "delete_event", true, "dangerous", now),
             Decision::Run { unasked: true },
@@ -2493,13 +2482,12 @@ mod mind_mode_tests {
         assert_eq!(modes.take_lapse().map(|l| l.started_unix), Some(1_790_000_000));
     }
 
-    /// The socket may never enter a bypass of either kind — and may step full bypass down to
-    /// bypass, which is a lowering and keeps the person's deadline.
+    /// The socket may never enter Bypass, and may step down out of it, which ends it.
     #[test]
-    fn mind_mode_the_socket_enters_neither_bypass_but_may_step_full_bypass_down() {
+    fn mind_mode_the_socket_never_enters_bypass_but_may_step_down_out_of_it() {
         let now = Instant::now();
         for from in [Mode::Plan, Mode::Ask, Mode::Auto] {
-            for wanted in [Mode::Bypass, Mode::Bypass] {
+            for wanted in [Mode::Bypass] {
                 let mut modes = at(from);
                 let err = modes.lower_from_socket(wanted, now).expect_err("never from the socket");
                 assert!(err.contains("cannot be entered from here"), "{err}");
@@ -2514,16 +2502,6 @@ mod mind_mode_tests {
         assert!(modes.lower_from_socket(Mode::Bypass, now).is_err());
         assert_eq!(modes.mode(now), Mode::Bypass);
 
-        // Full bypass down to bypass: allowed, and the clock the person chose still runs.
-        let mut modes = at(Mode::Auto);
-        modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now, 0);
-        assert_eq!(modes.lower_from_socket(Mode::Bypass, now).unwrap(), Mode::Bypass);
-        assert_eq!(modes.mode(now), Mode::Bypass);
-        assert_eq!(modes.previous(now), Mode::Auto);
-        assert_eq!(modes.bypass_left(now).map(|d| d.as_secs()), Some(15 * 60), "same deadline");
-        assert_eq!(modes.mode(now + Duration::from_secs(15 * 60)), Mode::Auto, "and it ends on it");
-        assert_eq!(to_store(modes.mode(now), modes.previous(now)), Mode::Auto, "never persisted");
-
         // And out of either bypass to anything below it, as before.
         for down in [Mode::Auto, Mode::Ask, Mode::Plan] {
             let mut modes = at(Mode::Ask);
@@ -2537,12 +2515,10 @@ mod mind_mode_tests {
     /// The chip says which bypass, and counts down either the same way.
     #[test]
     fn mind_mode_the_chip_names_which_bypass() {
-        assert_eq!(chip_text(Mode::Auto, None), "Do the small things");
-        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask for a while 43m");
-        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask at all 43m");
-        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(59))), "Don\u{2019}t ask at all 59s");
-        assert_eq!(chip_text(Mode::Bypass, None), "Don\u{2019}t ask at all · no end");
-        assert_eq!(chip_text(Mode::Bypass, None), "Don\u{2019}t ask for a while · no end");
+        assert_eq!(chip_text(Mode::Auto, None), "Auto");
+        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Bypass 43m");
+        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(59))), "Bypass 59s");
+        assert_eq!(chip_text(Mode::Bypass, None), "Bypass · no end");
     }
 
     /// What this shell publishes is what every app enforces (issue #116). The runtime reads
@@ -2568,7 +2544,7 @@ mod mind_mode_tests {
         modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now, unix);
         let text = policy_json(&modes, now, unix);
         assert!(text.contains(&format!("\"bypass_expires_unix\": {}", unix + 15 * 60)), "{text}");
-        assert_eq!(mode_from(&text, unix).name, "bypass");
+        assert_eq!(mode_from(&text, unix).name, "bypass_all");
         assert_eq!(mode_from(&text, unix + 15 * 60).name, "auto", "back to what it was");
         assert_eq!(mode_from(&text, unix).session_rules.len(), 1, "the rule rides along");
 
@@ -2576,7 +2552,7 @@ mod mind_mode_tests {
         modes.person_set_mode(Mode::Bypass, Bypass::UntilRestart, now, unix);
         let text = policy_json(&modes, now, unix);
         assert!(text.contains("\"bypass_expires_unix\": null"), "{text}");
-        assert_eq!(mode_from(&text, unix + 86_400).name, "bypass");
+        assert_eq!(mode_from(&text, unix + 86_400).name, "bypass_all");
 
         // It is trusted because the file names the shell that wrote it and that shell — this
         // test's own process — is running. The same file left behind by a shell that DIED
@@ -2609,9 +2585,9 @@ mod mind_mode_tests {
         assert_eq!(read.name, "bypass_all");
         assert!(!read.asks_before_what_cannot_be_undone());
         assert_eq!(mode_from(&text, unix + 15 * 60).name, "auto", "back to what it was");
-        modes.lower_from_socket(Mode::Bypass, now).unwrap();
+        modes.lower_from_socket(Mode::Auto, now).unwrap();
         let read = mode_from(&policy_json(&modes, now, unix), unix);
-        assert_eq!(read.name, "bypass");
+        assert_eq!(read.name, "auto");
         assert!(read.asks_before_what_cannot_be_undone());
     }
 
@@ -2828,10 +2804,10 @@ mod mind_mode_tests {
         assert!(Mode::Plan.permissiveness() < Mode::Ask.permissiveness());
         assert!(Mode::Ask.permissiveness() < Mode::Auto.permissiveness());
         assert!(Mode::Auto.permissiveness() < Mode::Bypass.permissiveness());
-        assert!(Mode::Bypass.permissiveness() < Mode::Bypass.permissiveness(), "full bypass is the loosest");
+        assert!(Mode::Auto.permissiveness() < Mode::Bypass.permissiveness() && Mode::ALL.len() == 4, "Bypass is the loosest of four");
         for mode in Mode::ALL {
             assert_eq!(Mode::parse(mode.as_str()), Some(mode));
-            assert_eq!(mode.is_bypass(), matches!(mode, Mode::Bypass | Mode::Bypass));
+            assert_eq!(mode.is_bypass(), mode == Mode::Bypass);
             // The shell's names are the apps' names: `gate::MODES` is what the file is read with.
             assert!(yantrik_ipc_transport::gate::MODES.iter().any(|(m, _)| *m == mode.as_str()), "{mode:?}");
             assert_eq!(yantrik_ipc_transport::gate::is_bypass(mode.as_str()), mode.is_bypass());
@@ -2996,11 +2972,10 @@ mod mind_mode_tests {
         let entries = vec![
             // Before the window opened. Somebody else's auto-mode afternoon.
             audit_entry("auto", start - 600),
-            audit_entry("bypass", start - 1),
+            audit_entry("bypass_all", start - 1),
             // Inside it.
-            audit_entry("bypass", start),
-            audit_entry("bypass", start + 30),
-            // Inside it, under full bypass: one window can move from one bypass to the other.
+            audit_entry("bypass_all", start),
+            audit_entry("bypass_all", start + 30),
             audit_entry("bypass_all", start + 20),
             // Inside it, but covered by a session rule — it would have run in `ask` mode too,
             // so it is not something the bypass bought.
@@ -3020,7 +2995,7 @@ mod mind_mode_tests {
         let none = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 0 }, "");
         assert_eq!(
             none,
-            format!("Yantrik is back to \u{201c}Ask me first\u{201d}. {} Nothing ran without asking while bypass was on.", yantrik_ipc_contracts::action_kind::ask_meaning())
+            format!("Yantrik is back to \u{201c}Ask\u{201d}. {} Nothing ran without asking while bypass was on.", yantrik_ipc_contracts::action_kind::ask_meaning())
         );
 
         let one = bypass_ended_body(&BypassEnded { back_to: Mode::Ask, unasked: 1 }, "");
@@ -3033,7 +3008,7 @@ mod mind_mode_tests {
         // The mode's own published sentence, so the notification and the menu can never
         // describe `auto` differently.
         assert!(many.contains(Mode::Auto.meaning()), "{many}");
-        assert!(many.starts_with("Pi is back to \u{201c}Do the small things\u{201d}."), "{many}");
+        assert!(many.starts_with("Pi is back to \u{201c}Auto\u{201d}."), "{many}");
 
         for count in [0usize, 1, 2, 50] {
             let body = bypass_ended_body(&BypassEnded { back_to: Mode::Plan, unasked: count }, "");

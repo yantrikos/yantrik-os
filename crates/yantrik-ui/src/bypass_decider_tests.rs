@@ -140,7 +140,7 @@ fn ending_bypass_clears_the_session_rules_and_so_does_its_time_running_out() {
     rule(&mut modes, t0 + Duration::from_secs(5));
     let after = t0 + Duration::from_secs(16 * 60);
     assert!(modes.rules_at(after).is_empty(), "no rule answers once the time is up, before any tick folds it back");
-    assert_eq!(modes.decide(HERMES, "sensitive", "files", "move", Declared::default(), "dangerous", after), Decision::Run { unasked: false }, "Auto runs a routine action anyway");
+    assert_eq!(modes.decide(HERMES, "sensitive", "files", "move", Declared::default(), "dangerous", after), Decision::Run { unasked: true }, "Auto runs a routine action anyway");
     assert!(modes.lapse(after));
     assert!(modes.rules().is_empty(), "the lapse clears them");
     assert!(!modes.cleared().is_empty(), "and the menu's line says which");

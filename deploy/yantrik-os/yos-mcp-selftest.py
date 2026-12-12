@@ -2194,7 +2194,7 @@ with tempfile.TemporaryDirectory() as d:
           named == set(module.OUTCOMES), sorted(set(module.OUTCOMES) - named))
     # The asker and the agent a rule was given to are an axis of their own (#1687): a rule given to
     # another agent changes the answer where the asker's own does not.
-    own = [v for v in vectors if str(v.get("id")).endswith("rule=same")]
+    own = [v for v in vectors if str(v.get("id")).startswith("act/") and str(v.get("id")).endswith("rule=same")]
     foreign = [v for v in vectors if str(v.get("id")).endswith("rule=other_agent")]
     check("the vectors carry the asker and a rule given to another agent: %d own, %d another's" % (len(own), len(foreign)),
           bool(own) and len(own) == len(foreign) and all(v.get("agent") for v in own + foreign)

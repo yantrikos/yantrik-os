@@ -94,7 +94,7 @@ mod tests {
         let (grade, said) = published();
         let cannot_be_undone = gate::unrecoverable(&said);
         let decide = |mode| crate::mind_mode_set::modes_in(mode).decide("", &grade, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
         // Full bypass asks nothing (#1353, decision D).

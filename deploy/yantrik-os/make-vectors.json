@@ -79,24 +79,6 @@
       "expect": "ask"
     },
     {
-      "id": "make/bypass/calendar.add_event/take_back=true",
-      "mode": "bypass",
-      "app": "calendar",
-      "action": "add_event",
-      "grade": "standard",
-      "take_back": true,
-      "expect": "run"
-    },
-    {
-      "id": "make/bypass/calendar.add_event/take_back=false",
-      "mode": "bypass",
-      "app": "calendar",
-      "action": "add_event",
-      "grade": "standard",
-      "take_back": false,
-      "expect": "run"
-    },
-    {
       "id": "make/bypass_all/calendar.add_event/take_back=true",
       "mode": "bypass_all",
       "app": "calendar",
@@ -169,24 +151,6 @@
       "expect": "ask"
     },
     {
-      "id": "make/bypass/notes.new_note/take_back=true",
-      "mode": "bypass",
-      "app": "notes",
-      "action": "new_note",
-      "grade": "standard",
-      "take_back": true,
-      "expect": "run"
-    },
-    {
-      "id": "make/bypass/notes.new_note/take_back=false",
-      "mode": "bypass",
-      "app": "notes",
-      "action": "new_note",
-      "grade": "standard",
-      "take_back": false,
-      "expect": "run"
-    },
-    {
       "id": "make/bypass_all/notes.new_note/take_back=true",
       "mode": "bypass_all",
       "app": "notes",
@@ -257,24 +221,6 @@
       "grade": "standard",
       "take_back": false,
       "expect": "ask"
-    },
-    {
-      "id": "make/bypass/email.compose/take_back=true",
-      "mode": "bypass",
-      "app": "email",
-      "action": "compose",
-      "grade": "standard",
-      "take_back": true,
-      "expect": "run"
-    },
-    {
-      "id": "make/bypass/email.compose/take_back=false",
-      "mode": "bypass",
-      "app": "email",
-      "action": "compose",
-      "grade": "standard",
-      "take_back": false,
-      "expect": "run"
     },
     {
       "id": "make/bypass_all/email.compose/take_back=true",

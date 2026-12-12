@@ -133,7 +133,7 @@ mod tests {
         let cannot_be_undone = gate::unrecoverable(said);
         assert!(cannot_be_undone, "the card says it cannot be undone");
         let decide = |mode| crate::mind_mode_set::modes_in(mode).decide("", GRADE, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
         // Full bypass asks nothing (#1353, decision D).
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(ALWAYS_ASKED.len(), 11, "the three consents, the companion's four questions, send_mail, a command that names places to reach (#1265), the Prepare for me switch (#1416) and importing a door's change (#1448)");
         let now = Instant::now();
         for (app, action) in ALWAYS_ASKED {
-            for mode in [Mode::Auto, Mode::Bypass] {
+            for mode in [Mode::Auto] {
                 let mut modes = Modes::new(Mode::Ask);
                 modes.person_set_mode(mode, crate::mind_mode::Bypass::Hour, now, 0);
                 modes.person_add_rule_at("", app, action, "sensitive", "Do it.", now).ok();

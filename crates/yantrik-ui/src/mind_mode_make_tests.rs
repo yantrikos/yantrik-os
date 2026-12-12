@@ -75,7 +75,7 @@ fn in_ask_a_make_runs_and_a_change_a_delete_and_a_send_ask() {
 #[test]
 fn a_send_and_a_delete_ask_in_every_mode_below_full_bypass() {
     let now = Instant::now();
-    for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+    for mode in [Mode::Ask, Mode::Auto] {
         let modes = in_mode(mode, now);
         assert_eq!(decide(&modes, "sensitive", "shell", "send_mail", Declared::default(), now), Decision::Ask, "{mode:?} send");
         assert_eq!(decide(&modes, "sensitive", "calendar", "delete_event", GONE, now), Decision::Ask, "{mode:?} delete");
@@ -133,7 +133,7 @@ fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
     let file: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/kind-vectors.json")).unwrap();
     let now = Instant::now();
     let vectors = file["vectors"].as_array().unwrap();
-    assert!(vectors.len() >= 45);
+    assert!(vectors.len() >= 36);
     assert!(yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED.contains(&"weather") && crate::mind_mode::snapshot()["kinds_not_declared"].as_array().is_some_and(|l| l.len() == yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED.len()), "the shell publishes the list the vectors rely on");
     for v in vectors {
         let mode = Mode::parse(v["mode"].as_str().unwrap()).expect("a mode");

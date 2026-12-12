@@ -202,56 +202,6 @@ mod tests {
         }
     }
 
-    /// #1521: plain Bypass, a tainted command, and the conversation's one answer.
-    #[test]
-    fn the_conversations_answer_runs_tainted_commands_in_plain_bypass_and_nothing_else() {
-        let now = Instant::now();
-        let yes = json!(true);
-        let bypass = in_mode(Mode::Bypass, now);
-        for grade in ["safe", "standard", "sensitive"] {
-            let table = bypass.decide("", grade, "shell", "agent_run", Declared::default(), "dangerous", now);
-            assert_eq!(resolve_in(table, false, Some(&yes), false, "shell", "agent_run", "", false), Decision::Ask, "{grade}: before the answer");
-            for (app, action, purposes) in [
-                ("shell", "agent_run", ""),
-                ("terminal", "run", ""),
-                ("terminal", "send_input", ""),
-                ("shell", "agent_input", ""),
-                ("scripts", "run", "Run it. What it runs can do anything you can."),
-            ] {
-                let table = bypass.decide("", grade, app, action, Declared::default(), "dangerous", now);
-                assert_eq!(resolve_in(table, false, Some(&yes), false, app, action, purposes, true), Decision::Run { unasked: true }, "{app}.{action}/{grade}: after the answer, audited");
-            }
-            // Still asked after the answer: a hand-off, a new web address, an action that only sends.
-            for (app, action, purposes) in [
-                ("shell", "new_agent", ""),
-                ("shell", "send_to_agent", ""),
-                ("shell", "hand_off", ""),
-                ("shell", "send_message", ""),
-                ("browser", "go", ""),
-                ("download-manager", "add", "Download a URL. It fetches the address in `url`."),
-                ("shell", "report_problem", "Send it. What it is given may leave this machine."),
-            ] {
-                let table = bypass.decide("", grade, app, action, Declared::default(), "dangerous", now);
-                assert_eq!(resolve_in(table, false, Some(&yes), false, app, action, purposes, true), Decision::Ask, "{app}.{action}/{grade}");
-            }
-        }
-        // What cannot be undone and what always asks stay asked, answer or not.
-        let table = bypass.decide("", "sensitive", "terminal", "run", Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None }, "dangerous", now);
-        assert_eq!(resolve_in(table, false, Some(&yes), false, "terminal", "run", "", true), Decision::Ask);
-        let always = yantrik_ipc_transport::gate::ALWAYS_ASKS;
-        let table = bypass.decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert_eq!(resolve_in(table, false, Some(&yes), false, "shell", "agent_run", always, true), Decision::Ask);
-        // The Pi path: no flag from the bridge, only the shell's own record of the Lens conversation.
-        let table = bypass.decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert_eq!(resolve_in(table.clone(), false, None, true, "shell", "agent_run", "", false), Decision::Ask, "Pi, before the answer");
-        assert_eq!(resolve_in(table, false, None, true, "shell", "agent_run", "", true), Decision::Run { unasked: true }, "Pi, after it");
-        // An untainted call is the table's answer, and a refusal stands.
-        let table = bypass.decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert_eq!(resolve_in(table.clone(), false, None, false, "shell", "agent_run", "", true), table);
-        let plan = in_mode(Mode::Plan, now).decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert!(matches!(resolve_in(plan, false, Some(&yes), true, "shell", "agent_run", "", true), Decision::Refuse { .. }));
-    }
-
     /// Ask and Auto never take the answer, whatever is passed: the flag is only ever true in plain Bypass.
     #[test]
     fn the_answer_does_not_loosen_a_tainted_command_in_ask_or_auto() {

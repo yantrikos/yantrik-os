@@ -53,8 +53,8 @@ fn mind_mode_a_session_rule_survives_a_bypass_expiring_back_to_auto() {
     let after = now + Duration::from_secs(15 * 60 + 1);
     assert!(modes.lapse(after));
     assert_eq!(modes.mode(after), Mode::Auto);
-    assert_eq!(modes.rules().len(), 1, "the rule outlived the bypass");
-    assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", after), Decision::Run { unasked: true });
+    assert!(modes.rules().is_empty(), "ending Bypass clears the rules, Auto included");
+    assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", after), Decision::Ask);
     modes.person_set_mode(Mode::Ask, Bypass::Hour, after, 0);
     assert!(modes.rules().is_empty(), "lowered to ask: the rule goes");
     // And a bypass that runs out back to ask clears them too.
