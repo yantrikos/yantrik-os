@@ -189,8 +189,8 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             Ok(()) => {
                 ui.set_about_update_state("applying".into());
                 ui.set_about_update_status(
-                    "Installing — the desktop will restart. If the new build does not start, the \
-                     previous one is restored automatically."
+                    "Installing. If you have windows open, the desktop asks before it restarts. If \
+                     the new build does not start, the previous one is restored automatically."
                         .into(),
                 );
                 ui.set_about_update_busy(true);
