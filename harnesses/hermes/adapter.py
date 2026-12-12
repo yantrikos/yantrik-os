@@ -30,6 +30,7 @@ import asyncio
 import getpass
 import logging
 import os
+import socket
 import sys
 import time
 from datetime import datetime, timezone
@@ -66,6 +67,12 @@ OWNER_ID = "owner"
 MAX_MESSAGE_LENGTH = 1_000_000
 # How long to wait after an empty poll. The protocol's own pacing (docs/harness.md).
 IDLE_SECONDS = 0.2
+# The desktop holds a poll that carries `wait: true` for up to 25 s when nothing is waiting (#1615):
+# the socket is given that and time to answer, and an empty answer after a held poll is asked again
+# at once. One that came back sooner than FAST_ANSWER_SECONDS is from a host that does not hold
+# polls, and is paced by IDLE_SECONDS as before.
+POLL_TIMEOUT = 35.0
+FAST_ANSWER_SECONDS = 0.1
 # How long to wait before looking for the desktop again after it went away.
 RETRY_SECONDS = 5.0
 # A turn being worked on says so this often, well inside the desktop's 90-second window.
@@ -179,6 +186,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
         stale, self._tasks = self._tasks, []
         for task in stale:
             task.cancel()
+        self._end_held_poll()
         if stale:
             await asyncio.gather(*stale, return_exceptions=True)
         if self._tokens is not None:
@@ -212,10 +220,24 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
             self._tokens.stop()
         self._mark_disconnected()
 
-    async def _call(self, method: str, params: Dict[str, Any], timeout: float = 10.0) -> Any:
+    async def _call(self, method: str, params: Dict[str, Any], timeout: float = 10.0, track: Any = None) -> Any:
         if not self._address:
             raise desktop.HarnessError("not attached to a desktop")
-        return await asyncio.to_thread(desktop.call, self._address, method, params, timeout)
+        if track is None:
+            return await asyncio.to_thread(desktop.call, self._address, method, params, timeout)
+        return await asyncio.to_thread(desktop.call, self._address, method, params, timeout, track)
+
+    def _track_poll(self, conn: Any) -> None:
+        self._poll_conn = conn
+
+    def _end_held_poll(self) -> None:
+        """Shut the connection a held poll waits on, so leaving does not wait out the hold (#1615)."""
+        conn = getattr(self, "_poll_conn", None)
+        if conn is not None:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     async def _attach(self) -> bool:
         address = desktop.socket_path()
@@ -259,7 +281,10 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                     await asyncio.sleep(RETRY_SECONDS)
                     continue
                 try:
-                    got = await self._call(desktop.POLL, {"session": self._session})
+                    asked = time.monotonic()
+                    got = await self._call(desktop.POLL, {"session": self._session, "wait": True},
+                                           timeout=POLL_TIMEOUT, track=self._track_poll)
+                    waited = time.monotonic() - asked
                 except desktop.HarnessError as exc:
                     # The shell restarted or dropped this session. Whatever it owed is already
                     # failed on its side; attach again and carry on.
@@ -270,7 +295,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                         self._tokens.set_token(None)
                     for turn in self._ledger.open_turns():
                         self._ledger.close(turn.turn_id)
-                    await asyncio.sleep(RETRY_SECONDS)
+                    await asyncio.sleep(min(RETRY_SECONDS, 1.0))
                     continue
                 if isinstance(got, dict):
                     self._take_answers(got.get("answers") or [])
@@ -279,7 +304,9 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                 if isinstance(got, dict) and got.get("turn_id") is not None:
                     asyncio.create_task(self._on_turn(got))
                     continue
-                await asyncio.sleep(IDLE_SECONDS)
+                said = isinstance(got, dict) and any(key != "initiative" for key in got)
+                if waited < FAST_ANSWER_SECONDS and not said:
+                    await asyncio.sleep(IDLE_SECONDS)
             except asyncio.CancelledError:
                 return
             except Exception:

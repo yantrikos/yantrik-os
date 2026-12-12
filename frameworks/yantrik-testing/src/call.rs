@@ -90,6 +90,13 @@ impl Call {
         self
     }
 
+    /// The call comes from the live process `pid`, a caller of the same account (so a test can
+    /// give the app a real process to read `/proc` about).
+    pub fn from_process(mut self, pid: i32) -> Call {
+        self.caller = Some(peer(pid));
+        self
+    }
+
     /// The call is the person's own `yos act`: the same account, not an agent, not the shell.
     pub fn as_yos(mut self) -> Call {
         self.caller = Some(peer(YOS_PID));

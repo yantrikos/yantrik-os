@@ -98,7 +98,9 @@ pub fn spawn_apply(
         ));
     }
     let mut cmd = Command::new("setsid");
-    cmd.arg(&bin).arg("apply");
+    // `--wait`: the child is the updater itself, so the shell can tell when it has finished and
+    // ask about a restart that is waiting (#1676).
+    cmd.arg("--wait").arg(&bin).arg("apply");
     if let Some(c) = channel {
         cmd.args(["--channel", c]);
     }
@@ -111,7 +113,31 @@ pub fn spawn_apply(
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    cmd.spawn()
+    let mut child = cmd.spawn().map_err(|e| format!("could not start the updater: {e}"))?;
+    // An apply that installed and stopped, because windows are open, leaves a restart waiting:
+    // ask the person once it has ended. (If the restart did happen, this shell is gone.)
+    let _ = std::thread::Builder::new().name("yos-update-wait".into()).spawn(move || {
+        let _ = child.wait();
+        crate::update_restart::ask_if_waiting();
+    });
+    Ok(())
+}
+
+/// Carry out the restart the person said yes to: the updater, as root, with `--restart-now`.
+/// Called by `update_restart::press` alone, which only a pointer press on the update notice
+/// reaches; no control-surface action calls it.
+pub fn spawn_restart() -> Result<(), String> {
+    let bin = update_bin();
+    if !bin.exists() {
+        return Err(format!("no updater at {}", bin.display()));
+    }
+    Command::new("setsid")
+        .arg(&bin)
+        .args(["apply", "--restart-now"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .map(|_| ())
         .map_err(|e| format!("could not start the updater: {e}"))
 }
@@ -578,7 +604,9 @@ pub fn actions(surface: ControlSurface, _ui: &App) -> ControlSurface {
             // settle rather than believe the launch was the landing.
             Action::new(
                 "apply_update",
-                "Download, verify, and install the channel's latest build, then restart",
+                "Download, verify, and install the channel's latest build. It restarts the desktop \
+                 only when no window is open; otherwise the person is asked, and only their press \
+                 restarts it",
             )
             .risk("dangerous")
             .defers()
@@ -634,7 +662,7 @@ pub fn actions(surface: ControlSurface, _ui: &App) -> ControlSurface {
                     "applying": true,
                     "channel": channel.unwrap_or_else(|| "configured".to_string()),
                     "downgrade": allow_downgrade,
-                    "watch": "the shell will restart; reconnect and `describe shell`, or run `yantrik-update status`, to see the new build. A shell that fails to come up is rolled back automatically.",
+                    "watch": "with no window open the shell restarts: reconnect and `describe shell`, or run `yantrik-update status`, to see the new build; a shell that fails to come up is rolled back automatically. With windows open the build is installed and the desktop is NOT restarted: the person is asked, and only their press restarts it. There is no action for that.",
                 }))
             },
         )

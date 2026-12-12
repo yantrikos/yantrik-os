@@ -152,6 +152,13 @@ fi
 # "Restore pages?" (#1504). The unit sends SIGTERM to this script alone (KillMode=mixed); it asks the
 # browser to close and waits (yantrik-shell quit-apps), and only then stops the compositor.
 #
+# An update that was installed while windows were open did not restart this session (#1676). This is
+# the first start of it, so it is where the new build is checked: `verify-pending` rolls back to the
+# backup the install took if the shell does not answer. Nothing waiting: it does nothing.
+if [ -f /opt/yantrik/update-state/restart-waiting ] && [ -x /opt/yantrik/bin/yantrik-update ]; then
+  ( sudo -n /opt/yantrik/bin/yantrik-update verify-pending </dev/null >/dev/null 2>&1 & ) || true
+fi
+
 # session-tail begin (the selftest runs this section against a fake compositor)
 # The log is opened once, here: it is not reopened at the session's end through whatever is there then.
 exec 4>>"$LOG"

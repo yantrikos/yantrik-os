@@ -71,7 +71,7 @@ class PollingDesktop(base.FakeDesktop):
         super().__init__()
         self.polls = list(polls)
 
-    def __call__(self, address, method, params, timeout=10.0):
+    def __call__(self, address, method, params, timeout=10.0, track=None):
         if method == base.desktop_mod.POLL:
             self.calls.append((method, params))
             return self.polls.pop(0) if self.polls else {}
@@ -265,7 +265,7 @@ class StopTests(AdapterCase):
         self.assertNotIn("1", self.adapter._stopped)
         self.assertIn(str(kept + 9), self.adapter._stopped)
 
-        def lost(address, method, params, timeout=10.0):
+        def lost(address, method, params, timeout=10.0, track=None):
             raise base.desktop_mod.HarnessError("unknown session")
 
         base.desktop_mod.call = lost
@@ -338,6 +338,8 @@ class ProtocolRoundTripTests(AdapterCase):
         self.assertEqual(methods[0], "harness.poll")
         fail = next(r for r in self.seen if r["method"] == "harness.fail")
         self.assertEqual(fail["params"]["turn_id"], 7, "the turn is closed on the desktop")
+        # #1615: the poll asks the desktop to hold it, so an idle Hermes is not five calls a second.
+        self.assertIs(self.seen[0]["params"]["wait"], True)
 
 
 if __name__ == "__main__":

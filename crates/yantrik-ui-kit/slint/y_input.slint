@@ -18,6 +18,8 @@ export component YInput inherits Rectangle {
     in property <bool> has-success: false;
     in-out property <string> value: "";
     in-out property <bool> password-visible: false;
+    // Whether the field has the keyboard now (read by a host that must not take it away).
+    out property <bool> typing: input.has-focus;
     callback edited(string);
     callback accepted(string);
     callback cleared();

@@ -194,6 +194,8 @@ fn unlocked(
     tracing::info!("Screen unlocked");
     // The one notice an update leaves about the desktop's start (#548), shown once, after unlock.
     std::thread::spawn(crate::session_notice::post_once);
+    // An update installed while windows were open waits for the person's word (#1676): said once.
+    std::thread::spawn(crate::update_restart::ask_if_waiting);
     // The standard home folders, the first time (#1569).
     std::thread::spawn(crate::home_folders::make_once);
     // The screen is open; now see whether the same keystrokes also open the vault.

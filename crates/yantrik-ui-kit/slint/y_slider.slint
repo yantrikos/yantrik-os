@@ -46,8 +46,28 @@ export component YSlider inherits Rectangle {
     // An Icons path. Empty draws nothing and gives the track the room.
     in property <string> icon: "";
     callback changed(int);
+    // The level a change ended at: the pointer let go, or one key, wheel click or assistive-technology
+    // action (each is a whole change). Not fired for the steps of a drag. For an owner that must keep
+    // the level once and not once per step.
+    callback released(int);
+    // What a screen reader says for the level, when it is not the bare number ("70%").
+    in property <string> value-text: "";
+    property <bool> dragging: false;
     // The slider has keyboard focus: for an owner that tracks where focus is.
     out property <bool> focused: keys.has-focus;
+    // The slider is going away mid-drag (its popup closed, it was hidden) and the pointer-up will
+    // never come: the drag ends here, and the level in hand is released once. Nothing when no drag.
+    public function settle() {
+        if (root.dragging) {
+            root.dragging = false;
+            root.gliding = false;
+            root.released(root.dragged);
+        }
+    }
+    // The pointer is no longer held on the track: whichever way that came about (the up event, a
+    // cancel, or the popup the slider is in closing under the hand), a drag still going ends here.
+    property <bool> held: area.pressed;
+    changed held => { if (!root.held) { root.settle(); } }
     // Put keyboard focus on the slider, for an owner that moves focus itself.
     public function focus-slider() { keys.focus(); }
     // Where the track and the thumb centre are, relative to this control: for an owner that has
@@ -61,7 +81,7 @@ export component YSlider inherits Rectangle {
     accessible-role: slider;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
-    accessible-value: root.shown;
+    accessible-value: root.value-text != "" ? root.value-text : root.shown;
     accessible-value-minimum: 0;
     accessible-value-maximum: root.max;
     accessible-value-step: root.step;
@@ -102,6 +122,7 @@ export component YSlider inherits Rectangle {
         if (next != root.shown) {
             root.dragged = next;
             root.changed(next);
+            if (!root.dragging) { root.released(next); }
         }
     }
     function nudge(steps: int) { root.commit(root.shown + steps * root.step); }
@@ -148,10 +169,12 @@ export component YSlider inherits Rectangle {
                 root.pointer-focus = true;
                 keys.focus();
                 root.gliding = true;
+                root.dragging = true;
                 root.dragged = root.value;
                 root.from-pointer(self.mouse-x);
             }
-            if (event.kind == PointerEventKind.cancel) { root.gliding = false; }
+            if (event.kind == PointerEventKind.up && root.dragging) { root.dragging = false; root.released(root.shown); }
+            if (event.kind == PointerEventKind.cancel) { root.gliding = false; if (root.dragging) { root.dragging = false; root.released(root.shown); } }
         }
         moved => { if (self.pressed) { root.gliding = false; root.from-pointer(self.mouse-x); } }
         wheel(steps) => { root.gliding = false; root.nudge(steps); }

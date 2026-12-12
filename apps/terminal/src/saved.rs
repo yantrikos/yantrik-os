@@ -31,6 +31,17 @@ pub struct Saved {
     /// which is opaque. Kept even for a window of single tabs.
     #[serde(default = "opaque")]
     pub see_through: i64,
+    /// "Suggestions" in the More menu (#1661): on unless the person turned it off. A file from
+    /// before it has none, which is on.
+    #[serde(default = "on")]
+    pub suggestions: bool,
+    /// How many times the foot has named the key for the grey suggestion.
+    #[serde(default)]
+    pub hinted: u8,
+}
+
+fn on() -> bool {
+    true
 }
 
 fn opaque() -> i64 {
@@ -39,7 +50,7 @@ fn opaque() -> i64 {
 
 impl Default for Saved {
     fn default() -> Self {
-        Saved { tabs: Vec::new(), active: 0, see_through: opaque() }
+        Saved { tabs: Vec::new(), active: 0, see_through: opaque(), suggestions: true, hinted: 0 }
     }
 }
 
@@ -72,6 +83,7 @@ impl Saved {
         });
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         self.see_through = self.see_through.clamp(crate::see_through::MIN, crate::see_through::FULL);
+        self.hinted = self.hinted.min(crate::ghost::HINTS + 1);
         self
     }
 
@@ -108,9 +120,9 @@ impl Saved {
             });
         }
         if split {
-            Saved { tabs, active, see_through: m.see_through }
+            Saved { tabs, active, see_through: m.see_through, suggestions: m.suggestions, hinted: m.hinted }
         } else {
-            Saved { see_through: m.see_through, ..Saved::default() }
+            Saved { see_through: m.see_through, suggestions: m.suggestions, hinted: m.hinted, ..Saved::default() }
         }
     }
 }

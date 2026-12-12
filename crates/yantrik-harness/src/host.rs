@@ -62,6 +62,7 @@ use crate::{Answer, Capabilities, Chunk, Harness, Health, Turn};
 
 pub mod detail;
 mod erase;
+mod hold;
 mod notice;
 pub mod stop;
 pub use erase::{Redactor, ShellErased, ShellErasure, ShellPlan, ShellRedactor};
@@ -399,6 +400,8 @@ struct Attached {
     /// Answers the person gave to questions its runs asked, to hand over on its next poll:
     /// `{turn_id, request_id, answer}`, each already consumed in the run store, so exactly once.
     answers: Vec<serde_json::Value>,
+    /// Wakes a poll held open for this session (#1615).
+    wake: Arc<hold::Wake>,
 }
 
 /// Who is on the other end of a call, as the kernel said at accept (`SO_PEERCRED`). Both `None`
@@ -705,6 +708,15 @@ pub struct Host {
     /// Where notices go and where their feedback comes from, when the shell gave the host one:
     /// see [`Host::with_notice_desk`].
     notice_desk: Option<Arc<dyn crate::notice::NoticeDesk>>,
+    /// How long a poll that asked to wait is held (#1615): see [`hold`].
+    hold: Duration,
+    max_held: usize,
+    held: Arc<std::sync::atomic::AtomicUsize>,
+    closing: Arc<std::sync::atomic::AtomicBool>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+    /// Test seam: run after a poll has decided to wait and before it waits (#1615).
+    #[cfg(test)]
+    before_wait: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// How the host decides who carries a memory credential, and how it digests one. The decision
@@ -745,6 +757,13 @@ impl Host {
             late_answer: None,
             redactor: None,
             notice_desk: None,
+            hold: hold::HOLD,
+            max_held: hold::MAX_HELD,
+            held: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            before_wait: None,
         }
     }
 
@@ -762,8 +781,12 @@ impl Host {
     /// person or an agent tried to send while paused is never delivered.
     pub fn pause(&self, why: Option<String>) {
         if let Ok(mut paused) = self.paused.write() {
+            // A paused host holds no poll: the ones held answer now, and new ones answer at once
+            // until the pause ends (#1615).
+            self.closing.store(why.is_some(), std::sync::atomic::Ordering::SeqCst);
             *paused = why;
         }
+        self.wake_all();
     }
 
     /// Why turns are paused, if they are. A poisoned lock reads as paused.
@@ -859,6 +882,7 @@ impl Host {
         };
         store.answer(run_id, request_id, answer, by_option).map_err(|e| e.to_string())?;
         harness.answers.push(serde_json::json!({ "turn_id": run_id, "request_id": request_id, "answer": answer }));
+        harness.wake.notify();
         Ok(())
     }
 
@@ -900,6 +924,7 @@ impl Host {
                 flight.abandon(Some(STOPPED.to_string()));
             }
             h.cancelled.push(run_id);
+            h.wake.notify();
             Some(())
         });
         drop(state);
@@ -944,6 +969,7 @@ impl Host {
             .collect();
         for id in gone {
             if let Some(lost) = state.attached.remove(&id) {
+                lost.wake.notify();
                 // Anyone waiting on an answer from it is told, rather than left on a channel that
                 // will never produce anything.
                 let orphaned = lost.fail_everything(
@@ -1168,6 +1194,7 @@ impl Host {
             },
             tx,
         });
+        harness.wake.notify();
         Ok(rx)
     }
 
@@ -1481,6 +1508,7 @@ impl Host {
         stopped |= !cancelled.is_empty();
         if existed && harness.announced.conversations {
             harness.ended.push(conversation.to_string());
+            harness.wake.notify();
         }
         self.end_runs(&cancelled, RunState::Cancelled);
         stopped
@@ -1615,6 +1643,7 @@ impl Host {
         }
         let mut kept: HashMap<u64, Flight> = HashMap::new();
         if let Some(mut previous) = state.attached.remove(&key) {
+            previous.wake.notify();
             for turn in announced.resume.iter().filter_map(|r| r.turn_id) {
                 if let Some(flight) = previous.in_flight.remove(&turn) {
                     kept.insert(turn, flight);
@@ -1643,6 +1672,7 @@ impl Host {
                 cancelled: Vec::new(),
                 ended: Vec::new(),
                 answers: Vec::new(),
+                wake: Arc::new(hold::Wake::default()),
             },
         );
 
@@ -1924,7 +1954,7 @@ impl Host {
     /// Whether the turn carries a memory credential (#447) is decided here too, when the harness
     /// takes it, not when it was queued: a grant given or taken away while the turn waited is
     /// the one that counts, and the turn goes only to a caller [`Attached::admits`].
-    fn poll(&self, params: &serde_json::Value, peer: Peer) -> Result<serde_json::Value, String> {
+    fn poll_now(&self, params: &serde_json::Value, peer: Peer) -> Result<serde_json::Value, String> {
         // The person's settings, and the feedback on this harness's own cards, read from the
         // shell off the host's lock and only for a caller this session admits: feedback goes to
         // the harness that sent the card and to nobody else. Until a later poll says
@@ -2275,6 +2305,7 @@ impl Host {
             harness.announced.id.clone()
         };
         if let Some(gone) = state.attached.remove(&id) {
+            gone.wake.notify();
             let orphaned = gone.fail_everything(&format!("{id} detached mid-answer"), &format!("{id} detached before answering"));
             self.end_runs(&orphaned, RunState::Orphaned);
         }

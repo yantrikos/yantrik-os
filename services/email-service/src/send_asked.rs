@@ -27,6 +27,9 @@ use crate::smtp::smtp_send;
 const NO_GRANT: i32 = -32010;
 /// A grant was handed over and the shell would not spend it for this mail.
 const GRANT_REFUSED: i32 = -32011;
+/// The grant was spent and the mail server (or the build of the message) did not take the mail.
+const PROVIDER_FAILED: i32 = -32013;
+
 /// The mail would run unasked and could not be written down first.
 const NOT_RECORDED: i32 = -32012;
 
@@ -130,7 +133,23 @@ pub(crate) fn gate_and_send(
         reply_to_id: request.in_reply_to.clone(),
         signature: None,
     };
-    deliver(account, &compose)
+    // The Allow is spent by now: a failure from here is said with a code of its own, so the shell can tell
+    // "the mail server did not take it" from "the service could not be reached" (both were -32000).
+    deliver(account, &compose).map_err(|e| ServiceError { code: PROVIDER_FAILED, message: e.message })
+}
+
+/// The key beside the params that names the process an agent's call came from, set by the shell
+/// when it sends on an agent's behalf (`shell.send_mail_asked`, #1666).
+pub(crate) const AGENT_PID: &str = "agent_pid";
+
+/// The pid a token is checked against: the agent's own process when `peer_pid` is the desktop's
+/// shell and says so, otherwise the peer's own pid. `exe_of` reads the program a pid runs.
+pub(crate) fn vouched_pid(peer_pid: Option<u32>, agent_pid: Option<u64>, exe_of: impl Fn(u32) -> Option<String>) -> Option<u32> {
+    let from_the_shell = peer_pid.and_then(&exe_of).is_some_and(|exe| yantrik_ipc_transport::owner::is_shell_binary(&exe));
+    match agent_pid.and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0) {
+        Some(pid) if from_the_shell => Some(pid),
+        _ => peer_pid,
+    }
 }
 
 impl EmailHandler {
@@ -141,7 +160,12 @@ impl EmailHandler {
             .as_object_mut()
             .and_then(|m| m.remove(gate::AGENT_TOKEN))
             .and_then(|t| t.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string));
-        let caller = token.map(|token| CallingAgent { token, pid: peer_pid });
+        // The pid of the agent's own process rides beside the token only when the shell makes the
+        // call for it (`shell.send_mail_asked`, #1666): the shell is the peer then, and a token is
+        // believed only against the process it was issued into. From anyone else it is dropped.
+        let agent_pid = params.as_object_mut().and_then(|m| m.remove(AGENT_PID)).and_then(|p| p.as_u64());
+        let pid = vouched_pid(peer_pid, agent_pid, |pid| yantrik_ipc_transport::owner::exe_of(pid as i32));
+        let caller = token.map(|token| CallingAgent { token, pid });
         let request: SendAskedRequest = serde_json::from_value(params).map_err(|e| ServiceError {
             code: -32602,
             message: format!("Invalid send_asked params: {e}"),

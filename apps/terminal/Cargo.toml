@@ -24,6 +24,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 vt100 = "0.16"
+unicode-width = "0.2"
 libc = "0.2"
 anyhow = "1"
 
