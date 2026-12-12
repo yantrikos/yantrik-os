@@ -139,7 +139,7 @@ class StopTests(AdapterCase):
         self.open_turn("8")
         await self.adapter.send(base.adapter_mod.CHAT_ID, "It is three o'clock.", reply_to="8")
         self.assertEqual(self.fake.said(), "It is three o'clock.")
-        self.assertEqual(self.adapter._late, [])
+        self.assertEqual(self.adapter._late.get("desktop", []), [])
 
     async def test_a_question_open_at_stop_is_cleared_and_the_next_message_is_a_new_turn(self):
         self.open_turn()
@@ -204,7 +204,7 @@ class StopTests(AdapterCase):
         await asyncio.wait_for(run, WITHIN_SECONDS)
         await self.adapter.send(base.adapter_mod.CHAT_ID, "On it.", reply_to=None)
         self.assertEqual(self.fake.said(), "On it.", "after the run's end, unaddressed words are the new turn's")
-        self.assertEqual(self.adapter._late, [])
+        self.assertEqual(self.adapter._late.get("desktop", []), [])
 
     async def test_a_new_run_starting_takes_the_chat_back_even_if_the_old_end_was_never_reported(self):
         self.open_turn()
