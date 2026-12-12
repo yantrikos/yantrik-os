@@ -1078,7 +1078,7 @@ mod tests {
 
     #[test]
     fn a_sensitive_act_runs_in_auto_mode() {
-        for mode in ["auto", "bypass", "bypass_all"] {
+        for mode in ["auto", "bypass_all"] {
             let ran = Rc::new(Cell::new(false));
             let answer = render_surface(ran.clone())
                 .act("render", &json!({"out": "x.png"}), None, "blender#1", &in_mode(mode, false))
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn a_grant_lets_a_sensitive_act_run_in_any_mode() {
-        for mode in ["plan", "ask", "auto", "bypass", "bypass_all"] {
+        for mode in ["plan", "ask", "auto", "bypass_all"] {
             let ran = Rc::new(Cell::new(false));
             let answer = render_surface(ran.clone())
                 .act("render", &json!({"out": "x.png"}), None, "blender#1", &in_mode(mode, true))
@@ -1102,7 +1102,7 @@ mod tests {
 
     #[test]
     fn a_standard_act_needs_no_grant_in_any_mode() {
-        for mode in ["plan", "ask", "auto", "bypass", "bypass_all"] {
+        for mode in ["plan", "ask", "auto", "bypass_all"] {
             let answer = notes_at("Kernel asks")
                 .act("rename", &json!({ "to": "ok" }), None, "notes#1", &in_mode(mode, false))
                 .unwrap_or_else(|e| panic!("{mode}: {e}"));
@@ -1144,7 +1144,7 @@ mod tests {
 
     #[test]
     fn the_ceiling_still_refuses_dangerous_whatever_the_grant_or_mode() {
-        for (mode, granted) in [("bypass", false), ("ask", true), ("bypass", true), ("bypass_all", false), ("bypass_all", true)] {
+        for (mode, granted) in [("auto", false), ("ask", true), ("auto", true), ("bypass_all", false), ("bypass_all", true)] {
             let ran = Rc::new(Cell::new(false));
             let authority = Authority { ceiling: "sensitive".into(), mode: Mode::named(mode), granted, asks_above: None };
             let err = delete_surface(ran.clone())

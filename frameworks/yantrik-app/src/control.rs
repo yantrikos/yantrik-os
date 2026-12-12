@@ -1596,14 +1596,14 @@ mod tests {
                 &serde_json::json!({"id": "e1"}),
                 None,
                 "calendar#2",
-                &in_mode("bypass", false),
+                &in_mode("auto", false),
             )
             .unwrap_err();
         assert!(
-            err.contains("bypass mode, which asks before anything that cannot be undone"),
+            err.contains("auto mode, which asks before anything that cannot be undone"),
             "{err}"
         );
-        assert!(!ran.get(), "bypass still asks before a delete");
+        assert!(!ran.get(), "auto still asks before a delete");
 
         let ran = Rc::new(Cell::new(false));
         delete(ran.clone())
@@ -1854,23 +1854,23 @@ mod tests {
         // A bypass with an end honours it: live before, back to what it was after — and a
         // "previous" of bypass, which the shell never writes, comes back as `ask`.
         let bypass = format!(
-            r#"{{"mode":"bypass","previous":"auto","bypass_expires_unix":{}}}"#,
+            r#"{{"mode":"bypass_all","previous":"auto","bypass_expires_unix":{}}}"#,
             now + 60
         );
-        assert_eq!(mode_from(&bypass, now).name, "bypass");
+        assert_eq!(mode_from(&bypass, now).name, "bypass_all");
         assert_eq!(mode_from(&bypass, now + 60).name, "auto");
         let odd = format!(
-            r#"{{"mode":"bypass","previous":"bypass","bypass_expires_unix":{}}}"#,
+            r#"{{"mode":"bypass_all","previous":"bypass_all","bypass_expires_unix":{}}}"#,
             now
         );
         assert_eq!(mode_from(&odd, now).name, DEFAULT_MODE);
         assert_eq!(
             mode_from(
-                r#"{"mode":"bypass","previous":"ask","bypass_expires_unix":null}"#,
+                r#"{"mode":"bypass_all","previous":"ask","bypass_expires_unix":null}"#,
                 now
             )
             .name,
-            "bypass"
+            "bypass_all"
         );
         let full = format!(
             r#"{{"mode":"bypass_all","previous":"auto","bypass_expires_unix":{}}}"#,
