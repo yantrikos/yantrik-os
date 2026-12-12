@@ -2291,7 +2291,14 @@ export component IntentLens inherits Rectangle {
 
                 // The inbox, folded to one line under the header: in a conversation the transcript
                 // needs the room, and the cards are a press away.
-                ForYouSection { foldable: true; }
+                // It keeps the height its cards need and gives none up: the transcript below it
+                // starts under it and is clipped to its own box, so the strip never covers a line
+                // of the conversation (#1670).
+                ForYouSection {
+                    foldable: true;
+                    vertical-stretch: 0;
+                    min-height: self.preferred-height;
+                }
 
                 // The conversation — fills the panel's height, down to `transcript-min` while a
                 // card is waiting (see the property at the top of the component). It follows the
@@ -2300,6 +2307,7 @@ export component IntentLens inherits Rectangle {
                 Rectangle {
                     vertical-stretch: 1;
                     min-height: root.transcript-min;
+                    clip: true;
 
                     if root.messages.length == 0 : ChatEmpty {
                         mind-name: root.mind-name;

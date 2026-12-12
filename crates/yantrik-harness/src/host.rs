@@ -1603,6 +1603,11 @@ impl Host {
             // ambiguous, and an id a person types has no use for one.
             return Err(format!("`id` cannot contain `:` (`{}`)", announced.id));
         }
+        // "The companion" is what the OS calls the built-in companion's own calls; no harness may announce
+        // that name, so no receipt about a harness can read as the companion's (#1670).
+        if announced.name.trim().eq_ignore_ascii_case("the companion") {
+            return Err("`name` cannot be \"the companion\": that is the built-in companion's own name".into());
+        }
 
         // The counter keeps ids ordered for a reader of the log; the random part is so that one
         // session's id says nothing about another's. A session answers only whoever attached it
@@ -2852,6 +2857,16 @@ mod tests {
             .handle(protocol::ATTACH, &serde_json::json!({ "id": "pi:c-1", "name": "X" }))
             .unwrap_err()
             .contains(':'));
+    }
+
+    #[test]
+    fn a_harness_cannot_announce_the_companions_name() {
+        let host = host();
+        for name in ["the companion", "The Companion", "  THE COMPANION "] {
+            let err = host.handle(protocol::ATTACH, &serde_json::json!({ "id": "pi", "name": name })).unwrap_err();
+            assert!(err.contains("the companion"), "{err}");
+        }
+        assert!(host.list().iter().all(|h| h.id != "pi"));
     }
 
     #[test]

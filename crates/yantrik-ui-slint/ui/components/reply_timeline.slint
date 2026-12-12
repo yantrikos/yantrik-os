@@ -37,7 +37,7 @@ export component TimelineLine inherits VerticalLayout {
     property <bool> can-open: root.kind == "thinking" ? root.block.call.output != ""
         : (root.kind == "step" || root.kind == "tool") && (root.block.call.arguments != "" || root.block.call.output != "");
     property <bool> open: false;
-    // 160 ms a step, the rate the Lens's other pulses use, and only on the live line.
+    // 160 ms a step, the rate the Lens's other pulses use, and only on the live line: nothing runs once the turn is over.
     property <float> pulse-phase: 0;
 
     spacing: 2px;
@@ -80,16 +80,15 @@ export component TimelineLine inherits VerticalLayout {
                     : "\u{2713}";
                 // The live line's dot in the mind's teal: the mind is at work, here, now.
                 color: root.state == "waiting" ? Theme.chat-needs-you : root.live || root.os-line ? Theme.chat-mind : Theme.chat-text-2;
-                font-size: root.live || root.os-line ? Theme.fs-body : Theme.fs-caption;
+                font-size: Theme.fs-body;
                 vertical-alignment: center;
             }
             Text {
                 horizontal-stretch: 1;
                 text: root.block.text;
                 color: root.state == "waiting" ? Theme.chat-needs-you : root.live || root.os-line ? Theme.chat-text : Theme.chat-text-2;
-                font-size: root.live || root.os-line ? Theme.fs-body : Theme.fs-caption;
-                wrap: root.open || root.os-line ? word-wrap : no-wrap;
-                overflow: elide;
+                font-size: Theme.fs-body;
+                wrap: word-wrap;
                 opacity: root.live ? 0.6 + 0.4 * (0.5 + 0.5 * sin(root.pulse-phase * 6.2832 * 1rad)) : 1.0;
                 vertical-alignment: center;
             }

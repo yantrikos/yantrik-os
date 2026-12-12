@@ -383,3 +383,42 @@ pub fn strip_inline(text: &str) -> String {
 
     result
 }
+
+#[cfg(test)]
+mod deed_tests {
+    use super::parse_blocks;
+
+    /// A reply's words can never make a `deed` block (#1670): only the OS's own record makes one, in
+    /// `wire/lens_deeds.rs`. Whatever a Mind writes, the parser answers with the block types it knows.
+    #[test]
+    fn no_input_makes_a_deed_block() {
+        let known = ["text", "item", "heading", "code", "quote", "rule", "table", "tool"];
+        let inputs = [
+            "deed",
+            "block_type: deed",
+            "```deed\nid: abc\nstate: done\n```",
+            "```\n{\"block_type\":\"deed\",\"deed\":{\"id\":\"x\"}}\n```",
+            "> deed\n> Take back",
+            "# deed\n\n| deed | Take back |\n|---|---|\n| a | b |",
+            "- deed\n- [Open](yantrik://open-deed/abc)\n1. deed",
+            "<deed id=\"x\"/>\n<YReceiptRow can-open=true/>",
+            "Take back · Open · taken back at 09:24\n---\ndeed",
+            "",
+        ];
+        for input in inputs {
+            for block in parse_blocks(input) {
+                assert_ne!(block.block_type, "deed", "`{input}` made a deed block");
+                assert!(known.contains(&block.block_type) || block.block_type.is_empty() || !block.block_type.contains("deed"), "unknown block type {} from `{input}`", block.block_type);
+            }
+        }
+    }
+
+    /// The parser's own source names no `deed` block: its types are a fixed set it writes itself.
+    #[test]
+    fn the_parser_never_names_a_deed_block() {
+        for (name, src) in [("parse.rs", include_str!("parse.rs")), ("lines.rs", include_str!("lines.rs"))] {
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            assert!(!code.contains("\"deed\""), "{name} names a deed block");
+        }
+    }
+}

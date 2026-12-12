@@ -19,6 +19,8 @@ import { Theme } from "theme.slint";
 import { MessageData, ContentBlock } from "message_bubble.slint";
 import { ChatPill } from "chat_parts.slint";
 import { QuestionRequest } from "question_card.slint";
+import { YReceiptRow } from "y_receipt_row.slint";
+import { ReplyActions } from "reply_actions.slint";
 import { TimelineLine } from "reply_timeline.slint";
 import { ReplyText, ReplyItem, ReplyQuote, ReplyRule, ReplyHeading, ReplyCode, ReplyTable } from "reply_blocks.slint";
 
@@ -226,7 +228,7 @@ export component ChatMessage inherits Rectangle {
                         || block.block-type == "stopped";
                     property <bool> is-known: block.block-type == "item" || block.block-type == "heading"
                         || block.block-type == "quote" || block.block-type == "rule" || block.block-type == "code"
-                        || block.block-type == "table";
+                        || block.block-type == "table" || block.block-type == "deed";
                     property <string> before: i > 0 ? root.data.blocks[i - 1].block-type : "";
                     property <bool> after-line: before == "thinking" || before == "step" || before == "question"
                         || before == "tool" || before == "stopped";
@@ -239,6 +241,19 @@ export component ChatMessage inherits Rectangle {
                     if root.has-blocks && is-line : TimelineLine {
                         block: block;
                         retry => { root.retry(); }
+                    }
+                    // A thing the OS's own record says the Mind made in this turn: the desk's receipt
+                    // row, with its Take back and its Open (wire/lens_deeds.rs).
+                    if root.has-blocks && block.block-type == "deed" : YReceiptRow {
+                        time: block.deed.time;
+                        sentence: block.deed.sentence;
+                        app: block.deed.app;
+                        state: block.deed.state;
+                        can-take-back: block.deed.can-take-back;
+                        can-open: block.deed.can-open;
+                        taken-back-at: block.deed.taken-back-at;
+                        take-back => { ReplyActions.take-back-deed(block.deed.id); }
+                        open => { ReplyActions.open-deed(block.deed.id); }
                     }
                     if root.has-blocks && block.block-type == "item" : ReplyItem {
                         marker: block.marker;
