@@ -63,6 +63,15 @@ pub struct Snapshot {
     pub size: (u16, u16),
 }
 
+/// Why a shell takes no typed input from a call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// An interactive program, by name.
+    Program(String),
+    /// A job is in front and its name could not be read.
+    Unreadable,
+}
+
 impl Session {
     pub fn spawn(dir: &Path, rows: u16, cols: u16, notify: Notify) -> anyhow::Result<Self> {
         let shell = Self::login_shell();
@@ -437,6 +446,24 @@ impl Session {
     /// Whether a job other than the shell is in front of the terminal, however it was started.
     pub fn job_in_front(&self) -> bool {
         self.alive() && self.state.tty.job_in_front(self.pid)
+    }
+    /// The interactive program in front of this shell that input must not be typed into (#1685):
+    /// another agent (Claude Code, codex, aider...) by its name, any full-screen program (the
+    /// alternate screen), or a program whose name could not be read. `None` at a prompt or in front
+    /// of an ordinary command.
+    pub fn takes_no_typed_input(&self) -> Option<Blocked> {
+        if !self.alive() {
+            return None;
+        }
+        let front = self.state.tty.front(self.pid);
+        let full_screen = self.state.parser.lock().unwrap().screen().alternate_screen();
+        match front {
+            crate::foreground::Front::Unreadable => Some(Blocked::Unreadable),
+            crate::foreground::Front::Job { agent: Some(n), .. } => Some(Blocked::Program(n)),
+            crate::foreground::Front::Job { name, .. } if full_screen => Some(Blocked::Program(name)),
+            crate::foreground::Front::Shell if full_screen => Some(Blocked::Program("a full-screen program".into())),
+            _ => None,
+        }
     }
     pub fn cwd(&self) -> PathBuf {
         std::fs::read_link(format!("/proc/{}/cwd", self.pid))

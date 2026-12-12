@@ -12,6 +12,7 @@ use yantrik_app::effects::Effects;
 use super::{frame, refuse, tabs};
 use crate::command::{Command, Why};
 use crate::model::{tabs_full, Model};
+use crate::owner::Owner;
 use crate::wait::{self, Sent, WAIT};
 use crate::Terminal;
 
@@ -19,14 +20,28 @@ type Fx = Effects<Terminal>;
 
 const NO_SHELL: &str = "No shell is open in this Terminal; `new_tab` starts one.";
 
+fn busy_with(why: &crate::session::Blocked) -> String {
+    let program = match why {
+        crate::session::Blocked::Program(p) => p.as_str(),
+        crate::session::Blocked::Unreadable => return "This tab has a job in front, and a program whose name could not be read is in front, so it is not known to take typed input. Only the person's own keyboard types there. Open a tab of your own with `new_tab`. Nothing was sent.".into(),
+    };
+    format!("This tab is running {program}, an interactive program that acts on what is typed to it (another agent's session, or a full-screen program). Only the person's own keyboard types there. Run it with `agent_run`, or open a tab of your own with `new_tab`. Nothing was sent.")
+}
+
+/// A Mind's own tab (one it opened, in the outside view) is its to type into whatever runs there:
+/// rule 3 guards the person's tabs and other owners' tabs, not the caller's own.
+fn is_callers_own(tab: &crate::model::Tab, caller: Option<Owner>) -> bool {
+    caller.is_some_and(|owner| tab.outside && tab.owner == Some(owner))
+}
+
 const HALF_TYPING: &str = "The person is typing a line in this shell; `run` ends their line with its Return. Wait for their line to finish, or start your own tab with `new_tab`.";
 
-pub fn run(m: &mut Model, fx: &mut Fx, command: String) {
-    run_at(m, fx, command, m.active);
+pub fn run(m: &mut Model, fx: &mut Fx, command: String, caller: Option<Owner>) {
+    run_at(m, fx, command, m.active, caller);
 }
 
 /// `run` in the shell at `at` (an index into the tabs): the one in front, or a Mind's own pane.
-pub fn run_at(m: &mut Model, fx: &mut Fx, command: String, at: usize) {
+pub fn run_at(m: &mut Model, fx: &mut Fx, command: String, at: usize, caller: Option<Owner>) {
     let command = command.trim().to_string();
     if command.is_empty() {
         return refuse(m, fx, "`run` needs `command`: one command line for the active shell.");
@@ -36,6 +51,9 @@ pub fn run_at(m: &mut Model, fx: &mut Fx, command: String, at: usize) {
     };
     if !tab.session.alive() {
         return refuse(m, fx, "The shell in this tab has exited; `new_tab` starts another.");
+    }
+    if let Some(why) = tab.session.takes_no_typed_input().filter(|_| !is_callers_own(tab, caller)) {
+        return refuse(m, fx, busy_with(&why));
     }
     // A line under the cursor is the person's only while the shell is at its prompt: with a job in
     // front that text belongs to the program, and a view scrolled back to read what ran says
@@ -69,17 +87,20 @@ fn typing(row: &str, cursor: u16) -> bool {
     before.len() > 1 && before.iter().rev().take(2).all(|c| !c.is_whitespace())
 }
 
-pub fn send_input(m: &mut Model, fx: &mut Fx, text: String) {
-    send_input_at(m, fx, text, m.active);
+pub fn send_input(m: &mut Model, fx: &mut Fx, text: String, caller: Option<Owner>) {
+    send_input_at(m, fx, text, m.active, caller);
 }
 
-pub fn send_input_at(m: &mut Model, fx: &mut Fx, text: String, at: usize) {
+pub fn send_input_at(m: &mut Model, fx: &mut Fx, text: String, at: usize, caller: Option<Owner>) {
     if text.is_empty() {
         return refuse(m, fx, "`send_input` needs `text`: the exact characters to send to the shell.");
     }
     let Some(tab) = m.tabs.get(at) else {
         return refuse(m, fx, NO_SHELL);
     };
+    if let Some(why) = tab.session.takes_no_typed_input().filter(|_| !is_callers_own(tab, caller)) {
+        return refuse(m, fx, busy_with(&why));
+    }
     // What was running is the last probe's word, a tenth of a second old at most while a job runs.
     let (id, session, was_running) = (tab.id, tab.session.clone(), tab.facts.running.clone());
     let before = session.revision();
