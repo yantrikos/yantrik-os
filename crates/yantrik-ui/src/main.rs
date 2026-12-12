@@ -525,6 +525,10 @@ fn main() {
 
     // Clean shutdown
     tracing::info!("Yantrik OS shutting down");
+    // A harness's held poll must not keep the shell waiting out its 25 seconds (#1615).
+    if let Some(host) = wire::harness::host() {
+        host.release_held_polls();
+    }
     service_manager.stop_all();
     // Agents' commands belong to the shell and go with it: every process group, not one pid.
     control_agent_terminal::shutdown();

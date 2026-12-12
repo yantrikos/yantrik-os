@@ -154,6 +154,7 @@ impl Host {
             if flight.conversation == conversation && flight.tx.is_some() && upto.map_or(true, |id| *turn_id <= id) {
                 flight.abandon(Some(failure.to_string()));
                 harness.cancelled.push(*turn_id);
+                harness.wake.notify();
                 cancelled.push(*turn_id);
             }
         }
