@@ -2199,11 +2199,11 @@ with tempfile.TemporaryDirectory() as d:
     check("the vectors carry the asker and a rule given to another agent: %d own, %d another's" % (len(own), len(foreign)),
           bool(own) and len(own) == len(foreign) and all(v.get("agent") for v in own + foreign)
           and all(v["rules"][0][2] != v["agent"] for v in foreign) and all(v["rules"][0][2] == v["agent"] for v in own), None)
-    check("and a rule that is another agent's covers nothing here: where the asker's own rule runs, the other's asks",
-          all(w.get("expect") in ("ask", "refuse_ceiling", "refuse_grade", "refuse_mode")
-              for w in foreign
-              if any(o.get("id") == w.get("id").replace("rule=other_agent", "rule=same") and o.get("expect") == "run_logged"
-                     and "unrecoverable=false" in o.get("id") and o.get("mode") in ("ask", "auto") for o in own)), None)
+    by_id = {v.get("id"): v for v in vectors}
+    changed = [w for w in foreign
+               if by_id[w["id"].replace("rule=other_agent", "rule=same")]["expect"] != by_id[w["id"].replace("rule=other_agent", "rule=none")]["expect"]]
+    check("and a rule that is another agent's covers nothing here: where the asker's own rule changes the answer, the other's leaves it as with no rule (%d)" % len(changed),
+          bool(changed) and all(w["expect"] == by_id[w["id"].replace("rule=other_agent", "rule=none")]["expect"] for w in foreign), None)
     # The administrator's standing rules (15 October 2026) are an axis of their own, and they
     # change answers: auto's open-ended sensitive command runs on one where it asked without.
     standing = [v for v in vectors if v.get("standing_rules")]
