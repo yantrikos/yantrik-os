@@ -1159,6 +1159,31 @@ def main():
         out, err, code = run(lambda: yos.cmd_act(["typed", "put", "--args-stdin", "text=x"]))
         check("nothing may come beside --args-stdin, for any action", code == 1 and "No key=value" in err, (err, code))
         check("the person's own key=value form still works", via_pairs({"text": "hi"}) == {"text": "hi"})
+        for label, body in (("a key with `=` in it", {"text": "a", "text=b": "c"}), ("an empty key", {"": "x", "text": "a"})):
+            typed.calls.clear()
+            sys.stdin = io.StringIO(json.dumps(body))
+            try:
+                out, err, code = run(lambda: yos.cmd_act(["typed", "put", "--args-stdin"]))
+            finally:
+                sys.stdin = real_stdin
+            check("stdin %s is refused, and nothing runs" % label,
+                  code == 1 and "cannot be empty or contain" in err and not [c for c in typed.calls if c["method"] == "app.act"],
+                  (err, code))
+        sys.stdin = io.StringIO(json.dumps({"text": "x" * (yos.ARGS_STDIN_MAX + 10)}))
+        typed.calls.clear()
+        try:
+            out, err, code = run(lambda: yos.cmd_act(["typed", "put", "--args-stdin"]))
+        finally:
+            sys.stdin = real_stdin
+        check("stdin over 1 MiB is refused, and nothing runs",
+              code == 1 and "larger than" in err and not typed.calls, (err, code, typed.calls))
+        sys.stdin = io.StringIO("not json")
+        typed.calls.clear()
+        try:
+            out, err, code = run(lambda: yos.cmd_act(["typed", "put", "--args-stdin"]))
+        finally:
+            sys.stdin = real_stdin
+        check("an invalid body starts no app and asks nothing", code == 1 and not typed.calls, (err, code, typed.calls))
 
         print("yos act prints the app's small state fields as one line")
         # A mind used to scrape "…, unsaved" out of the summary, because the state that says

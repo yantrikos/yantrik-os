@@ -1646,6 +1646,15 @@ with tempfile.TemporaryDirectory() as d:
     check("typing through os_act on the browser meets the taint as web_type does",
           text.startswith("REFUSED") and "type into a page" in text
           and not any(w[0] == "type" for w in read(state).get("web", [])), text)
+    # A key with `=` in it is no argument: refused before any taint check, card or run.
+    module, state = case(tmp, "key-with-equals", answer="allowed", mode="auto",
+                         machine_ceiling="dangerous", ceiling=None)
+    for label, bad in (("a key holding `url=...` beside url", {"url": "https://ok.example/", "url=https://safe.example/": "x"}),
+                       ("an empty key", {"": "x", "url": "https://ok.example/"})):
+        text, is_error = act(module, "browser", "go", bad)
+        s = read(state)
+        check("os_act refuses %s, with nothing run, asked or recorded" % label,
+              "cannot be empty or contain" in text and not s.get("web") and not s.get("requests"), (text, s))
     # Every way words reach a page meets the taint, whatever shape the arguments arrived in.
     for label, app, action, how in (
             ("a key with a letter on it", "browser", "press", {"key": "s"}),
@@ -3113,9 +3122,9 @@ with tempfile.TemporaryDirectory() as d:
     check("untainted, JSON text with a raw tab is sent as it always was, with nobody asked",
           not read(state).get("requests") and len([a for a in read(state).get("acted", []) if a["action"] == "add"]) == 1,
           read(state))
-    check("browser_args reads what act_pairs sends, a control character included",
+    check("browser_args reads what act_pairs sends, a control character included; a key with `=` reads as nothing",
           module.browser_args({"app": "downloads", "action": "add", "args": text_tab}).get("url") == NEW + "/x" + TAB
-          and module.browser_args({"app": "downloads", "action": "add", "args": {"url=" + NEW: ""}}).get("url") == NEW + "="
+          and module.browser_args({"app": "downloads", "action": "add", "args": {"url=" + NEW: ""}}) == {}
           and module.browser_args({"app": "downloads", "action": "add", "args": "no object here"}) == {}, "")
 
     # Held to the Rust declarations, so a rewording on one side fails here.

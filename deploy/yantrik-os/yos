@@ -1667,6 +1667,9 @@ def resolves_to_shell(target):
     return any(os.path.basename(os.path.realpath(p)) == SHELL_SOCKET for p in socket_candidates(str(target)))
 
 
+ARGS_STDIN_MAX = 1024 * 1024  # what `yos act --args-stdin` reads at most
+
+
 def cmd_act(argv):
     if len(argv) < 2:
         die("usage: yos act <target> <action> [key=value ... | --args-stdin] [--full] [--grant <id>] "
@@ -1719,6 +1722,23 @@ def cmd_act(argv):
             "Allow. The person's own mail goes with `yos send-mail < mail.json`, where mail.json is an "
             "object with account, to, subject and body (and optionally cc, bcc, in_reply_to). "
             "Nothing was asked and nothing was sent.")
+    given = None
+    if args_stdin:
+        # Read and judged before any app is started: an invalid, oversized or oddly named body starts nothing.
+        raw = sys.stdin.read(ARGS_STDIN_MAX + 1)
+        if len(raw) > ARGS_STDIN_MAX or len(raw.encode("utf-8", "replace")) > ARGS_STDIN_MAX:
+            die("yos act --args-stdin: stdin is larger than %d bytes. Nothing was asked and nothing was run."
+                % ARGS_STDIN_MAX)
+        try:
+            given = json.loads(raw)
+        except ValueError:
+            die("yos act --args-stdin: stdin is not JSON. Nothing was asked and nothing was sent.")
+        if not isinstance(given, dict):
+            die("yos act --args-stdin: stdin is not one JSON object. Nothing was asked and nothing was sent.")
+        for k in given:
+            if not k or "=" in k:
+                die("yos act --args-stdin: an argument name cannot be empty or contain `=`: %r. "
+                    "Nothing was asked and nothing was run." % k)
     # Before anything else asks the app a question: an app of the framework that is not running is
     # started with no window first, so the typing of the arguments below reads the app itself.
     try:
@@ -1726,12 +1746,6 @@ def cmd_act(argv):
     except StartRefused as e:
         die(str(e), e.code)
     if args_stdin:
-        try:
-            given = json.loads(sys.stdin.read())
-        except ValueError:
-            die("yos act --args-stdin: stdin is not JSON. Nothing was asked and nothing was sent.")
-        if not isinstance(given, dict):
-            die("yos act --args-stdin: stdin is not one JSON object. Nothing was asked and nothing was sent.")
         given.pop("agent_token", None)
         # The same arguments the key=value form gives (#1695): each value goes through the text that form
         # would carry and is read back against the type the app declares, so `id: 67` for a string

@@ -1439,7 +1439,14 @@ def parsed_args(a):
     # An `agent_token` among the arguments is dropped, never sent: which agent a call is for rides
     # beside the arguments, from this bridge's own environment (see AGENT_TOKEN), and `yos` would
     # otherwise lift an `agent_token=` pair out and use it in place of the real one.
-    return {k: v for k, v in args.items() if k != "agent_token"}
+    given = {k: v for k, v in args.items() if k != "agent_token"}
+    # A name with an `=` in it, or no name at all, is not an argument: the pairs the checks read are split
+    # at their first `=`, so `"url=https://x/"` beside `url` would be judged as one thing and sent as another.
+    for k in given:
+        if not isinstance(k, str) or not k or "=" in k:
+            raise ValueError("An argument name cannot be empty or contain `=`: %r is not a parameter name. "
+                             "Nothing was asked and nothing was run." % (k,))
+    return given
 
 
 def yos(args, timeout, stdin_text=None):
