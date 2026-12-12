@@ -20,4 +20,5 @@ ship   yantrik-mind-log       yantrik-mind-log
 ship   yantrik-broadcom-wifi  yantrik-broadcom-wifi
 ship   yantrik-mac-fans       yantrik-mac-fans
 ship   yantrik-sleep-guard    yantrik-sleep-guard
+ship   security-cache-hook    security-cache-hook
 dir    boot-unlock

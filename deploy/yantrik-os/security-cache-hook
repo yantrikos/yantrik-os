@@ -1,0 +1,12 @@
+#!/bin/sh
+# yantrik-update's security-count hook (#1681). Run by apt as root; never fails apt.
+dir="${1:-/opt/yantrik/bin}"; uid="${2:-0}"
+safe() {
+  [ -e "$1" ] && [ ! -L "$1" ] || return 1
+  [ "$(stat -c %u "$1" 2>/dev/null)" = "$uid" ] || return 1
+  case "$(stat -c %A "$1" 2>/dev/null)" in ?????-??-?) return 0 ;; esac
+  return 1
+}
+safe "$(dirname "$dir")" && safe "$dir" && safe "$dir/yantrik-update" || exit 0
+timeout 120 "$dir/yantrik-update" refresh-security-cache >/dev/null 2>&1 || true
+exit 0
