@@ -50,6 +50,7 @@ impl<A: App> Core<A> {
                 problems::record_failure(self.id, "draft", &format!("{name}: {why}"));
             }
             (None, Event::ReachChanged(_)) => {}
+            (None, Event::PrivacyChanged(_)) => {}
             (None, Event::FileChanged { .. }) => {}
             // Already logged and filed by the window table.
             (None, Event::WindowNotOpened { .. }) => {}

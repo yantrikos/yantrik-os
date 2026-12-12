@@ -29,6 +29,8 @@ export component TerminalWorkbench inherits Rectangle {
     in property <bool> has-selection: false;
     in property <string> directory: "~";
     in property <bool> alive: false;
+    // "Suggestions" in the More menu: the grey suggestion is drawn, and its keys work.
+    in property <bool> suggestions-on: true;
     in property <string> status: "Starting shell…";
     in property <string> notice;
     in property <int> scrollback;
@@ -37,11 +39,6 @@ export component TerminalWorkbench inherits Rectangle {
     // window's (`AppWindow.see-through`), drawn once under this screen, so this screen leaves its
     // own ground out; its header, tab row and layout picker keep their own colours.
     in property <float> see-through: 1.0;
-    // The setting in the More menu: 0..see-through-max above the floor, and what it reads.
-    in property <int> see-through-step: 40;
-    in property <string> see-through-readout: "100%";
-    in property <string> see-through-note: "";
-    callback see-through-set(int);
     // The terminal's own ground, under every pane; the window draws it at `see-through`.
     out property <color> ground-color: #10171e;
     in-out property <bool> show-search: false;
@@ -115,13 +112,7 @@ export component TerminalWorkbench inherits Rectangle {
             spacing: 0px;
             AppHeader {
                 window-bar: root.window-bar;
-                menu-slider-label: "See-through background";
-                menu-slider-value: root.see-through-step;
-                menu-slider-max: 40;
-                menu-slider-readout: root.see-through-readout;
-                menu-slider-note: root.see-through-note;
                 menu-max-height: max(160px, root.height - 56px);
-                menu-slider(v) => { root.see-through-set(v); }
                 app-id: "terminal"; title: "Terminal"; icon: Icons.terminal; subtitle: root.directory;
                 actions: [
                     { id: "new", label: "New tab", icon: Icons.plus, emphasis: 2, disabled: root.tabs.length >= 32 },
@@ -139,6 +130,7 @@ export component TerminalWorkbench inherits Rectangle {
                     { id: "broadcast", label: "Type in all panes", icon: Icons.terminal, active: root.broadcast-on, disabled: root.layout-count < 2 && !root.broadcast-on },
                     { separator: true },
                     { id: "assistant", label: "Assistant", icon: Icons.spark, active: root.show-assistant },
+                    { id: "suggestions", label: "Suggestions", icon: Icons.spark, active: root.suggestions-on },
                     { id: "restart", label: "Restart exited shell", icon: Icons.refresh, disabled: root.alive }
                 ];
                 action(id) => {
@@ -152,6 +144,8 @@ export component TerminalWorkbench inherits Rectangle {
                 height: 42px; background: Theme.bg-surface;
                 // The layout picker: one glyph for each pane count, opened in the tab in front.
                 picker := YLayoutPicker {
+                    // Its own width: a picker given none fills the row and leaves the session tabs no room.
+                    width: self.preferred-width;
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     selected: root.layout-count;
                     chosen(count) => { root.action("layout-" + count); terminal-keys.focus(); }

@@ -20,7 +20,7 @@ pub const CITES: usize = 64;
 /// How many links the page draws on each side.
 pub const SHOWN: usize = 24;
 /// The longest title a quote or a wikilink may hold (the longest title there is).
-const TITLE_CHARS: usize = 160;
+pub const TITLE_CHARS: usize = 160;
 
 /// A name as a note wrote it. A wikilink matches a title whatever its case; a quote matches it
 /// exactly.
@@ -159,6 +159,11 @@ impl Names {
         }
         links.truncate(SHOWN);
         links
+    }
+
+    /// The file name of the live note a wikilink `[[title]]` names (any case), if there is one.
+    pub fn resolve(&self, title: &str) -> Option<&str> {
+        self.titles.get(&Cite::Wiki(title.trim().to_lowercase())).map(String::as_str)
     }
 
     /// The notes that name the open note `id`, whose title is `title` now.

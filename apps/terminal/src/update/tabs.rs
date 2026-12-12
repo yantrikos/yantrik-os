@@ -142,7 +142,7 @@ pub fn spawned(m: &mut Model, fx: &mut Fx, spawned: Spawned) {
         return life::settle(m, fx);
     };
     let revision = session.revision();
-    m.tabs.push(Tab { id, session: session.clone(), facts: facts.clone(), probing: false, due: false, revision, outside: owner.is_some(), owner, group, selection: None, suggestion: None, typed: None, paths: Vec::new(), learned: revision });
+    m.tabs.push(Tab { id, session: session.clone(), facts: facts.clone(), probing: false, due: false, revision, outside: owner.is_some(), owner, group, selection: None, suggestion: None, typed: None, hidden: None, paths: Vec::new(), learned: revision });
     if focus {
         m.active = m.tabs.len() - 1;
         reset_view(m, fx);

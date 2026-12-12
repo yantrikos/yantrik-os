@@ -385,6 +385,16 @@ impl Session {
         let parser = self.state.parser.lock().unwrap();
         f(parser.callbacks(), parser.screen())
     }
+    /// For a test: bytes the shell's output parser takes as if the shell had written them.
+    #[cfg(test)]
+    pub fn feed_for_test(&self, bytes: &[u8]) {
+        self.state.parser.lock().unwrap().process(bytes);
+    }
+    /// For a test: the pty says echo is off in line mode, as a password prompt does.
+    #[cfg(test)]
+    pub fn echo_off_for_test(&self) {
+        self.state.parser.lock().unwrap().callbacks_mut().note_echo(true);
+    }
     /// The commands that ended since the last call.
     pub fn take_ran(&self) -> Vec<crate::shell_marks::Ran> {
         self.state.parser.lock().unwrap().callbacks_mut().take_ran()

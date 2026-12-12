@@ -61,6 +61,8 @@ pub fn learn(m: &mut Model) {
             continue;
         }
         tab.typed = typed.clone();
+        // Esc hid the grey on one line only.
+        tab.hidden = None;
         tab.paths = Vec::new();
         tab.suggestion = None;
         let Some(text) = typed.filter(|_| !private_now()) else { continue };
@@ -101,14 +103,14 @@ pub fn paths_arrived(m: &mut Model, id: u64, typed: String, dir: PathBuf, rows: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::*;
 
     thread_local! {
-        pub(super) static PRIVATE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+        pub(crate) static PRIVATE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     }
     use crate::model::{Facts, Tab};
     use crate::session::Session;
@@ -143,6 +145,7 @@ mod tests {
             learned: 0,
             paths: Vec::new(),
             selection: None,
+            hidden: None,
         });
         m
     }

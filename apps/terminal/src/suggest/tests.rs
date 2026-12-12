@@ -387,3 +387,28 @@ fn a_link_is_refused_where_it_points_and_is_never_followed_by_the_listing() {
     assert!(files::rows(&query("cd n"), &real).is_empty(), "a link is not known to be a folder");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A name that holds shell syntax is offered escaped the way bash's own completion writes it, so
+/// taking the row and running `ls` on it names that file and nothing else.
+#[test]
+fn a_file_with_shell_syntax_in_its_name_is_offered_escaped_and_names_only_that_file() {
+    let d = std::env::temp_dir().join(format!("yantrik-escape-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let names = ["a;curl x|sh", "b$(touch pwned)", "c`id`", "d&b", "e'q\"d", "f<o>p", "g(a)*?[b]#~!{c}\\z", "h d"];
+    for n in names {
+        std::fs::write(d.join(n), "").unwrap();
+    }
+    let mut seen = 0;
+    for n in names {
+        let typed = format!("ls {}", &n[..1]);
+        let rows = paths_for(&typed, &d, &Specs::load(None));
+        assert_eq!(rows.len(), 1, "{typed}");
+        let out = std::process::Command::new("bash").arg("-c").arg(format!("ls -1 {}", &rows[0].line["ls ".len()..])).current_dir(&d).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'), n, "{}", rows[0].line);
+        seen += 1;
+    }
+    assert_eq!(seen, names.len());
+    assert!(!d.join("pwned").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

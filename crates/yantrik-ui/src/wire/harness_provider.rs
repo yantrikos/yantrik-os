@@ -83,7 +83,13 @@ impl Unpicked {
 /// either it stops ([`Unpicked::Gone`]). The one exception is a pick too small for the harness: it
 /// falls to the first model that fits, and says so ([`Start::TooSmall`]).
 pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
-    starting_model_with(harness, false)
+    starting_model_with(harness, false, true)
+}
+
+/// [`starting_model`] for drawing the picker's row (#1615): the consent file is the kept copy
+/// (`load_shown`), one `stat` when nothing changed. Nothing that sends, starts or refuses calls this.
+pub(crate) fn starting_model_shown(harness: &str) -> Result<Start, Unpicked> {
+    starting_model_with(harness, false, false)
 }
 
 /// [`starting_model`] for an action: the person chose "Use Yantrik models", or an install is
@@ -91,10 +97,10 @@ pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
 /// now, so a harness upgraded by `yos`, a package or a hand edit a moment ago is not let through
 /// on the size it had. Not for the picker's timer or the gateway's per-request path.
 pub(crate) fn starting_model_chosen(harness: &str) -> Result<Start, Unpicked> {
-    starting_model_with(harness, true)
+    starting_model_with(harness, true, true)
 }
 
-fn starting_model_with(harness: &str, fresh: bool) -> Result<Start, Unpicked> {
+fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Result<Start, Unpicked> {
     let catalogue = crate::ai_accounts::catalogue();
     if catalogue.models().next().is_none() {
         return Err(Unpicked::Nothing(
@@ -114,7 +120,8 @@ fn starting_model_with(harness: &str, fresh: bool) -> Result<Start, Unpicked> {
     // The first model that may hear the harness's words (on this computer only, in private mode) and takes its first request. Err: every model
     // it may use is too small (the sentence says so), or none may be used at all (`None`).
     let first_usable = || {
-        let allowed = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
+        let cpath = crate::ai_accounts::consent::path();
+        let allowed = if consent_fresh { crate::ai_accounts::consent::load(&cpath) } else { crate::ai_accounts::consent::load_shown(&cpath) };
         let private = crate::private_mode::is_on();
         let mut skipped = false;
         let found = catalogue.models().find(|m| {
