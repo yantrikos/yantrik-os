@@ -18,7 +18,8 @@ class _Polls(base.FakeDesktop):
         super().__init__()
         self.polls, self.calls = list(polls), real.calls
 
-    def __call__(self, address, method, params, timeout=10.0):
+    def __call__(self, address, method, params, timeout=10.0, track=None):
+        # `track` is the held poll's connection hook (#1615); a fake has no connection to hand over.
         if method == base.desktop_mod.POLL:
             return self.polls.pop(0) if self.polls else {}
         return super().__call__(address, method, params, timeout)
