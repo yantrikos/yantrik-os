@@ -6493,6 +6493,7 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
     is "the image's hook drop-in is the one the updater writes" "$want_hook" "$built_hook"
     built_helper="$(sed -n "/security-cache-hook\" > \/dev\/null <<'SH'\$/,/^SH\$/p" "$bd" | sed '1d;$d')"
     is "the image's hook helper is the one the updater writes" "$want_helper" "$built_helper"
+    is "and so is the source file the bundle ships as a root helper" "$want_helper" "$(cat "$(dirname "$bd")/security-cache-hook" 2>/dev/null)"
   fi
   # The helper runs the updater only from a root-owned, unwritable place. Stand-in paths: the
   # selftest is never root, so "root" is its own uid, and a different uid stands for "someone else".
