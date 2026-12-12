@@ -28,6 +28,9 @@
 #       exit 1, naming the line (never its value), when FILE holds anything but allowed keys.
 #       The session unit runs this before it starts, so it refuses to start on a bad file.
 set -eu
+# A root helper takes its file modes from itself, not from the caller: sudo keeps the stricter of the
+# two umasks, and under 077 the files it writes would be root-only (#1641).
+umask 022
 
 ALLOWED="XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS XKB_DEFAULT_MODEL
  WLR_RENDERER WLR_RENDERER_ALLOW_SOFTWARE LIBGL_ALWAYS_SOFTWARE SLINT_BACKEND

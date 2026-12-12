@@ -129,15 +129,7 @@ pub fn list(library: &[Note], open: Option<&Note>, folder: &str, query: &str, se
                 Row {
                 id: format!("{}{}", if n.trash { "trash:" } else { "" }, n.id),
                 title: n.title(),
-                preview: n
-                    .content
-                    .text
-                    .lines()
-                    .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
-                    .unwrap_or("A fresh page")
-                    .chars()
-                    .take(90)
-                    .collect(),
+                preview: crate::view::page::preview(&n.content.text, 90),
                 date: chrono::DateTime::from_timestamp(n.modified as i64, 0)
                     .map(|d| d.with_timezone(&chrono::Local).format("%b %-d · %H:%M").to_string())
                     .unwrap_or_default(),

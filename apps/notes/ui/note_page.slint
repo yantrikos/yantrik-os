@@ -1,0 +1,177 @@
+// A note as a page you read (#1650): drawn from blocks, with headings that have sizes, lists that
+// sit close, and tasks that can be ticked where they are read. The notes this one names, and the
+// notes that name it, are links at its foot. Rust fills the blocks (apps/notes/src/view/page.rs);
+// nothing here reads a file or decides anything.
+import { Theme } from "theme.slint";
+import { YButton } from "y_button.slint";
+
+export struct PageBlock {
+    kind: int,      // 0 paragraph, 1 heading, 2 code, 3 quote, 4 bullet, 5 numbered, 6 task, 7 rule
+    level: int,     // heading 1..3; list depth 0..2
+    text: string,
+    done: bool,     // task
+    marker: string, // numbered: "1."
+    line: int,      // the source line, for ticking and for "write here"
+    linked: bool,   // the words hold a link to a note: `styled` is drawn, not `text`
+    styled: styled-text,
+}
+export struct PageLink { id: string, title: string, why: string }
+
+component Tick inherits Rectangle {
+    in property <bool> done;
+    callback toggled();
+    width: 18px; height: 18px; border-radius: 5px;
+    border-width: root.done ? 0px : 1.5px;
+    border-color: ta.has-hover ? Theme.accent : Theme.text-dim;
+    background: root.done ? Theme.accent : transparent;
+    if root.done : Path {
+        x: 4px; y: 4px; width: 10px; height: 10px;
+        commands: "M 1 5.5 L 4 8.5 L 9 1.5";
+        stroke: Theme.bg-deep; stroke-width: 2px; fill: transparent;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
+export component NotePage inherits Rectangle {
+    in property <string> title;
+    in property <string> meta;          // "Unfiled · no tags · edited 8 Dec, 08:19"
+    in property <string> by-y-says;     // "Yantrik Mind wrote this · you edited it", or ""
+    in property <[PageBlock]> blocks;
+    in property <[PageLink]> names;     // notes this one names
+    in property <[PageLink]> named-by;  // notes that name this one
+    in property <int> words;
+    callback tick(int);                 // the source line of a task
+    callback write-at(int);             // start writing at a block's line
+    callback open-note(string);
+    callback open-linked(string);
+    callback moved(length);             // where the keys put the page (pixels from its top)
+    // Counts the notes opened from the list: each one gives the page the keyboard, whoever had it.
+    in property <int> grab;
+    changed grab => { keys.focus(); }       // a link in a block's words (its address, from Rust)
+    callback edit-meta();
+    // Where the keys put the page: (key, offset, window height, page height) -> new offset. The
+    // arithmetic is Rust's (apps/notes/src/view/scroll.rs); keys: 0 page down, 1 page up,
+    // 2 line down, 3 line up, 4 home, 5 end.
+    callback scrolled(int, length, length, length) -> length;
+    // The page takes the keyboard (shown, and pressed on), so its keys move it.
+    public function take-keys() { keys.focus(); }
+
+    background: Theme.bg-deep;
+    // The same column as the editor in Write (app.slint: x max(28px, (w - 720px) / 2), width
+    // min(720px, w - 56px)), so the first letter of a line stands at the same x in Read and in
+    // Write. On the old Preview the text jumped about 20 px between the two (measured on the Mac
+    // mini, 11 Dec 2026).
+    property <length> column: min(720px, self.width - 56px);
+    function go(key: int) {
+        scroller.viewport-y = -root.scrolled(key, -scroller.viewport-y, scroller.height, scroller.viewport-height);
+        root.moved(-scroller.viewport-y);
+    }
+
+    keys := FocusScope {
+      key-pressed(event) => {
+        if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+        if (event.text == Key.PageDown || (event.text == " " && !event.modifiers.shift)) { root.go(0); return accept; }
+        if (event.text == Key.PageUp || (event.text == " " && event.modifiers.shift)) { root.go(1); return accept; }
+        if (event.text == Key.DownArrow) { root.go(2); return accept; }
+        if (event.text == Key.UpArrow) { root.go(3); return accept; }
+        if (event.text == Key.Home) { root.go(4); return accept; }
+        if (event.text == Key.End) { root.go(5); return accept; }
+        return reject;
+      }
+    // A press anywhere on the page's empty ground gives it the keys.
+    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { keys.focus(); } } }
+    scroller := Flickable {
+        viewport-height: page.preferred-height + 96px;
+        page := VerticalLayout {
+            x: max(28px, (parent.width - 720px) / 2);
+            y: 44px;
+            width: root.column;
+            alignment: start;
+            spacing: 0px;
+
+            Text {
+                text: root.title; color: Theme.text-primary; font-size: Theme.fs-page; font-weight: 600;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 10px; }
+            HorizontalLayout {
+                spacing: 10px; alignment: start;
+                if root.by-y-says != "" : Rectangle { width: 3px; border-radius: 1.5px; background: Theme.amber; }
+                if root.by-y-says != "" : Text { text: root.by-y-says; color: Theme.text-secondary; font-size: Theme.fs-caption; }
+                if root.by-y-says != "" : Text { text: "·"; color: Theme.text-dim; font-size: Theme.fs-caption; }
+                meta-line := Text {
+                    text: root.meta; color: meta-ta.has-hover ? Theme.text-secondary : Theme.text-dim; font-size: Theme.fs-caption;
+                    meta-ta := TouchArea { mouse-cursor: pointer; clicked => { root.edit-meta(); } }
+                }
+            }
+            Rectangle { height: 26px; }
+
+            for b in root.blocks : Rectangle {
+                // Space above a block says what it is: a heading opens a section, list items sit close.
+                property <length> above: b.kind == 1 ? (b.level <= 1 ? 26px : 22px) : b.kind == 4 || b.kind == 5 || b.kind == 6 ? 7px : b.kind == 7 ? 18px : 12px;
+                property <length> indent: (b.kind == 4 || b.kind == 5 || b.kind == 6) ? b.level * 22px : 0px;
+                property <length> gutter: (b.kind == 4 || b.kind == 5 || b.kind == 6) ? 28px : b.kind == 3 ? 16px : b.kind == 2 ? 14px : 0px;
+                height: self.above + (b.kind == 7 ? 1px : (b.linked ? linked-body.preferred-height : body.preferred-height) + (b.kind == 2 ? 20px : 0px));
+
+                // A double press on a block goes to Write with the caret on that block's line.
+                // (Declared from the start, wired on 11 Dec 2026 after the test machine showed a
+                // double press doing nothing.) Under the tick box, which keeps its own press.
+                TouchArea {
+                    pointer-event(e) => { if (e.kind == PointerEventKind.down) { keys.focus(); } }
+                    double-clicked => { root.write-at(b.line); }
+                }
+
+                if b.kind == 2 : Rectangle { y: parent.above; width: 100%; height: parent.height - parent.above; border-radius: 8px; background: Theme.bg-surface; }
+                if b.kind == 3 : Rectangle { y: parent.above; width: 3px; height: parent.height - parent.above; border-radius: 1.5px; background: Theme.text-dim; }
+                if b.kind == 7 : Rectangle { y: parent.above; width: 100%; height: 1px; background: Theme.seam; }
+                if b.kind == 4 : Rectangle { x: parent.indent + 7px; y: parent.above + 9px; width: 5px; height: 5px; border-radius: 2.5px; background: Theme.text-dim; }
+                if b.kind == 5 : Text { x: parent.indent; y: parent.above; width: 22px; text: b.marker; color: Theme.text-dim; font-size: Theme.fs-reading; horizontal-alignment: right; }
+                if b.kind == 6 : Tick { x: parent.indent; y: parent.above + 2px; done: b.done; toggled => { root.tick(b.line); } }
+
+                body := Text {
+                    x: parent.indent + parent.gutter;
+                    y: parent.above + (b.kind == 2 ? 10px : 0px);
+                    width: parent.width - self.x - (b.kind == 2 ? 14px : 0px);
+                    visible: b.kind != 7 && !b.linked;
+                    text: b.text;
+                    wrap: word-wrap;
+                    font-family: b.kind == 2 ? Theme.font-mono : Theme.font-ui;
+                    font-size: b.kind == 1 ? (b.level <= 1 ? Theme.fs-display : b.level == 2 ? Theme.fs-title-1 : Theme.fs-title-2) : b.kind == 2 ? Theme.fs-mono : Theme.fs-reading;
+                    font-weight: b.kind == 1 ? 600 : 400;
+                    color: b.kind == 6 && b.done ? Theme.text-dim : b.kind == 3 ? Theme.text-secondary : Theme.text-primary;
+                }
+                // The same words with the notes they name as links (the kit's link colour).
+                linked-body := StyledText {
+                    x: body.x; y: body.y; width: body.width;
+                    visible: b.linked;
+                    text: b.styled;
+                    default-font-size: Theme.fs-reading;
+                    default-color: b.kind == 6 && b.done ? Theme.text-dim : Theme.text-primary;
+                    link-color: Theme.accent;
+                    link-clicked(url) => { root.open-linked(url); }
+                }
+                if b.kind == 6 && b.done : Rectangle {
+                    x: body.x; y: body.y + 11px; width: min(body.preferred-width, body.width); height: 1px; background: Theme.text-dim;
+                }
+            }
+
+            if root.names.length > 0 || root.named-by.length > 0 : Rectangle { height: 40px; }
+            if root.names.length > 0 || root.named-by.length > 0 : Rectangle { height: 1px; background: Theme.seam; }
+            if root.names.length > 0 : VerticalLayout {
+                padding-top: 18px; spacing: 10px;
+                Text { text: "THIS NOTE NAMES"; color: Theme.text-dim; font-size: Theme.fs-keycap; letter-spacing: 1.2px; font-weight: 600; }
+                HorizontalLayout { spacing: 8px; alignment: start;
+                    for l in root.names : YButton { label: l.title; variant: 1; size: 0; clicked => { root.open-note(l.id); } }
+                }
+            }
+            if root.named-by.length > 0 : VerticalLayout {
+                padding-top: 18px; spacing: 10px;
+                Text { text: "NAMED BY"; color: Theme.text-dim; font-size: Theme.fs-keycap; letter-spacing: 1.2px; font-weight: 600; }
+                HorizontalLayout { spacing: 8px; alignment: start;
+                    for l in root.named-by : YButton { label: l.title; variant: 1; size: 0; clicked => { root.open-note(l.id); } }
+                }
+            }
+        }
+    }
+    }
+}

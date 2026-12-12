@@ -37,6 +37,21 @@ pub fn act(m: &mut Model, fx: &mut Effects<Notes>, action: WindowAction) {
             fx.changed(CHROME);
             fx.changed(CUES);
         }
+        WindowAction::Tick(line) => {
+            if let Err(sentence) = editing::tick(m, fx, line) {
+                m.notice = sentence.into();
+                m.lasting_notice = false;
+                fx.changed(STATUS);
+            }
+        }
+        WindowAction::WriteAt(line) => {
+            m.pane.preview = false;
+            let at = m.shown().map_or(0, |c| crate::view::page::offset_of_line(&c.text, line));
+            m.pane.cues.push(Cue::CaretAt(at as i32));
+            m.pane.cues.push(Cue::FocusEditor);
+            fx.changed(CHROME);
+            fx.changed(CUES);
+        }
         // Said in the notice when the other window's edits overtook this window's history.
         WindowAction::Undo => {
             editing::undo(m, fx, false);
@@ -147,6 +162,8 @@ fn guarded(m: &mut Model, fx: &mut Effects<Notes>, action: WindowAction) {
         // The view's own actions were handled before the guards.
         WindowAction::Focus
         | WindowAction::Preview
+        | WindowAction::Tick(_)
+        | WindowAction::WriteAt(_)
         | WindowAction::Undo
         | WindowAction::Redo
         | WindowAction::NotNow

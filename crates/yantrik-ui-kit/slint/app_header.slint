@@ -70,6 +70,8 @@ export struct AppAction {
     // What the button says on hover, under the header; on a disabled one, why it is off. It hangs
     // below the bar, so an owner whose next row is opaque raises the header with `z: 1`.
     tooltip: string,
+    // The keys that do the same, said at the end of the row in the overflow menu: "Ctrl+Shift+C".
+    shortcut: string,
 }
 
 // ── The header ──────────────────────────────────────────────────────────────────────────
@@ -166,7 +168,15 @@ export component AppHeader inherits Rectangle {
     // The most the More menu may be: an app in a small window sets it to what its window has
     // left, and the menu scrolls its list instead of running off the window.
     in property <length> menu-max-height: 420px;
-    property <bool> has-overflow: root.actions.length > root.inline-count;
+    // The window's own see-through slider (#1660), for every app: the same menu, one more row. An app that
+    // sets `menu-slider-label` itself keeps its own. In the shell nothing sets the global, so no slider.
+    property <bool> window-slider: root.menu-slider-label == "" && WindowChrome.see-through-max > 0;
+    property <string> slider-label: root.menu-slider-label != "" ? root.menu-slider-label : root.window-slider ? "See-through" : "";
+    property <int> slider-value: root.window-slider ? WindowChrome.see-through-step : root.menu-slider-value;
+    property <int> slider-max: root.window-slider ? WindowChrome.see-through-max : root.menu-slider-max;
+    property <string> slider-readout: root.window-slider ? WindowChrome.see-through-readout : root.menu-slider-readout;
+    property <string> slider-note: root.window-slider ? WindowChrome.see-through-note : root.menu-slider-note;
+    property <bool> has-overflow: root.actions.length > root.inline-count || root.slider-label != "";
     property <int> menu-index: root.inline-count;
     // The inline action the pointer is on, and its centre within the header, for its tooltip.
     // The tooltip is drawn by the header and not the button: the button clips, and so does the
@@ -454,7 +464,7 @@ export component AppHeader inherits Rectangle {
                         size: 0;
                         clicked => {
                             root.menu-index = root.inline-count;
-                            if (root.actions[root.menu-index].separator) { root.menu-index += 1; }
+                            if (root.menu-index < root.actions.length && root.actions[root.menu-index].separator) { root.menu-index += 1; }
                             overflow-menu.show();
                         }
                     }
@@ -496,7 +506,7 @@ export component AppHeader inherits Rectangle {
         y: root.height - 2px;
         width: 252px;
         // What the slider row takes below the list, and nothing without one.
-        property <length> slider-room: root.menu-slider-label != "" ? slider-block.preferred-height : 0px;
+        property <length> slider-room: root.slider-label != "" ? slider-block.preferred-height : 0px;
         height: min(root.menu-max-height, menu-items.preferred-height + self.slider-room);
         close-policy: close-on-click-outside;
         Rectangle {
@@ -515,7 +525,7 @@ export component AppHeader inherits Rectangle {
                         return accept;
                     }
                     if (e.text == "\n" || e.text == " ") {
-                        if (!root.actions[root.menu-index].disabled && !root.actions[root.menu-index].loading && !root.actions[root.menu-index].separator) {
+                        if (root.menu-index < root.actions.length && !root.actions[root.menu-index].disabled && !root.actions[root.menu-index].loading && !root.actions[root.menu-index].separator) {
                             root.action(root.actions[root.menu-index].id);
                             overflow-menu.close();
                         }
@@ -552,6 +562,7 @@ export component AppHeader inherits Rectangle {
                                 opacity: a.disabled || a.loading ? 0.4 : 1;
                                 Icon { commands: a.icon; size: 16px; y: (parent.height - self.height) / 2; tint: a.emphasis == 3 ? Theme.color-danger : Theme.text-secondary; }
                                 Text { text: a.label != "" ? a.label : a.id; color: a.emphasis == 3 ? Theme.color-danger : Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                if a.shortcut != "" : Text { text: a.shortcut; color: Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
                                 if a.active : Icon { commands: Icons.check; size: 14px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
                             }
                             row-touch := TouchArea {
@@ -568,21 +579,23 @@ export component AppHeader inherits Rectangle {
                 // height cannot be asked for its preferred height here, so the row sets none.
                 slider-block := VerticalLayout {
                     padding-left: 16px; padding-right: 16px; spacing: 4px;
-                    padding-top: root.menu-slider-label != "" ? 6px : 0px;
-                    padding-bottom: root.menu-slider-label != "" ? 8px : 0px;
-                    if root.menu-slider-label != "" : Rectangle { height: 1px; background: Theme.separator; }
-                    if root.menu-slider-label != "" : HorizontalLayout {
-                        Text { text: root.menu-slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
-                        Text { text: root.menu-slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
+                    padding-top: root.slider-label != "" ? 6px : 0px;
+                    padding-bottom: root.slider-label != "" ? 8px : 0px;
+                    if root.slider-label != "" : Rectangle { height: 1px; background: Theme.separator; }
+                    if root.slider-label != "" : HorizontalLayout {
+                        Text { text: root.slider-label; color: Theme.text-primary; font-size: Theme.fs-body; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: root.slider-readout; color: Theme.text-secondary; font-size: Theme.fs-body; }
                     }
-                    if root.menu-slider-label != "" : YSlider {
+                    if root.slider-label != "" : YSlider {
                         height: 24px;
-                        label: root.menu-slider-label;
-                        value: root.menu-slider-value;
-                        max: root.menu-slider-max;
-                        changed(v) => { root.menu-slider(v); }
+                        label: root.slider-label;
+                        value: root.slider-value;
+                        max: root.slider-max;
+                        value-text: root.window-slider ? root.slider-readout : "";
+                        changed(v) => { if (root.window-slider) { WindowChrome.see-through-set(v); } else { root.menu-slider(v); } }
+                        released(v) => { if (root.window-slider) { WindowChrome.see-through-commit(v); } }
                     }
-                    if root.menu-slider-note != "" && root.menu-slider-label != "" : Text { text: root.menu-slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
+                    if root.slider-note != "" && root.slider-label != "" : Text { text: root.slider-note; color: Theme.text-secondary; font-size: Theme.fs-caption; wrap: word-wrap; }
                 }
             }
         }

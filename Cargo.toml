@@ -10,6 +10,8 @@ members = [
     "crates/yantrik-design-tokens",
     "crates/yantrik-ipc-contracts",
     "crates/yantrik-image-core",
+    # The Photos library: scan, index, rows, river, ask (no UI, no network).
+    "crates/yantrik-photos",
     "crates/yantrik-email-text",
     "crates/yantrik-manifest",
     "crates/yantrik-version",
@@ -25,6 +27,8 @@ members = [
     "crates/yantrik-term",
     # Text on a screen capture, for windows with no accessibility tree (#257).
     "crates/yantrik-ocr",
+    # The one client of that reader: the shell and Photos use it.
+    "crates/yantrik-ocr-client",
     "crates/yantrik-ml",
     "crates/yantrik-os",
     "crates/yantrik-brain",
@@ -210,6 +214,8 @@ yantrik-companion-tools = { path = "crates/yantrik-companion-tools" }
 yantrik-design-tokens = { path = "crates/yantrik-design-tokens" }
 yantrik-ipc-contracts = { path = "crates/yantrik-ipc-contracts" }
 yantrik-image-core = { path = "crates/yantrik-image-core" }
+yantrik-photos = { path = "crates/yantrik-photos" }
+yantrik-ocr-client = { path = "crates/yantrik-ocr-client" }
 yantrik-email-text = { path = "crates/yantrik-email-text" }
 yantrik-shell-core = { path = "crates/yantrik-shell-core" }
 yantrik-ui-kit = { path = "crates/yantrik-ui-kit" }
@@ -303,3 +309,7 @@ opt-level = 2
 # Local override: adds "thinking": false to API requests for Qwen3.5/DeepSeek
 [patch."https://github.com/yantrikos/yantrik-ml.git"]
 yantrik-ml = { path = "crates/yantrik-ml" }
+
+# Slint's software renderer, one change (#1664): see third_party/i-slint-renderer-software/YANTRIK-PATCH.md.
+[patch.crates-io]
+i-slint-renderer-software = { path = "third_party/i-slint-renderer-software" }

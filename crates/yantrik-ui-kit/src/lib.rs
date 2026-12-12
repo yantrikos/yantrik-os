@@ -23,6 +23,8 @@ mod colour_roles;
 #[cfg(test)]
 mod menu_slider;
 #[cfg(test)]
+mod see_through_rules;
+#[cfg(test)]
 mod design_lint;
 #[cfg(test)]
 mod slint_source;
@@ -980,6 +982,31 @@ mod consent_buttons_are_pointer_only {
         assert!(action.contains("!root.pointer-only"), "a pointer-only button must ignore its accessibility action: {action}");
     }
 
+    /// The Bridge's stations show and open; they press nothing. A card's own buttons (Open, the
+    /// prepared folder, Discard, the feedback) stay in the notification centre, where each is the
+    /// person's press: the desk names the cards and opens that centre. The same for the minds:
+    /// the station opens the Minds panel and starts, stops or answers nothing.
+    #[test]
+    fn the_bridges_stations_open_and_never_act() {
+        let src = read("crates/yantrik-ui-slint/ui/components/desk_bridge.slint");
+        for pressed in ["open-action(", "ask-action(", "more-action(", "feedback(", "open-agent("] {
+            assert!(!src.contains(pressed), "the Bridge presses `{pressed}` itself");
+        }
+        // Each station's one act, from its click and from its accessibility action, and no other.
+        assert_eq!(src.matches("InboxState.open-centre()").count(), 2, "the For you station opens the notification centre");
+        assert_eq!(src.matches("MindPanelState.peek = true").count(), 2, "the minds station opens the Minds panel");
+        assert_eq!(src.matches("InboxState.").count(), src.matches("InboxState.cards").count() + src.matches("InboxState.more").count() + 2,
+            "the Bridge reads the cards and their count, and opens the centre: nothing else of the inbox");
+        // The same for the minds: what it is now, the agents at work, and the one open. A setter or a
+        // callback of the panel's (`set-shown`, `set-expanded`, one added later) is not on the desk.
+        assert_eq!(src.matches("MindPanelState.").count(), src.matches("MindPanelState.now.").count() + src.matches("MindPanelState.agents-at-work").count() + 2,
+            "the Bridge reads the mind and its agents, and opens the panel: nothing else of it");
+        // The list with `since` in it is a new model every second for an agent's first minute: the
+        // desk binds to the one without (review of #1622, round 2).
+        assert!(!src.contains("MindPanelState.agents ") && !src.contains("MindPanelState.agents.") && !src.contains("MindPanelState.agents:"),
+            "the Bridge reads `agents-at-work`, never the list that ticks");
+    }
+
     /// A change a mind proposes is a consent too (review item 9): Apply answers a click only.
     #[test]
     fn a_proposals_apply_button_is_pointer_only() {
@@ -1078,5 +1105,44 @@ mod consent_buttons_are_pointer_only {
             .find("label: \"Empty Trash\"; size: 0;")
             .expect("the toolbar button");
         assert!(src[at..at + 60].contains("variant: 3"));
+    }
+}
+
+/// Two size rules the motion work (#1618) broke or found, both seen in the renderer on 10 Dec.
+/// They read the source, so they run where the Slint crate is too heavy to build.
+#[cfg(test)]
+mod kit_sizes_hold {
+    use std::path::{Path, PathBuf};
+
+    fn read(rel: &str) -> String {
+        let root: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// A button takes its width from its layout. Giving that layout a `y` (the press nudge was put
+    /// there first) cut the tie: in any row aligned to one side every button fell to its 64px
+    /// minimum and "Confirm" lost its last letter. The nudge belongs on the layout's children.
+    #[test]
+    fn the_buttons_layout_has_no_position_of_its_own() {
+        let src = read("crates/yantrik-ui-kit/slint/y_button.slint");
+        let at = src.find("    HorizontalLayout {\n        alignment: center;").expect("the button's layout");
+        let end = at + src[at..].find("if root.loading").expect("the layout's first child");
+        for line in src[at..end].lines() {
+            let l = line.trim_start();
+            assert!(!l.starts_with("y:") && !l.starts_with("x:"), "the button's layout is positioned: `{l}`");
+        }
+        assert!(src[end..].matches("+ root.nudge;").count() == 3 && src[end..].matches("y: root.nudge;").count() == 2,
+            "each of the layout's five children carries the press nudge");
+    }
+
+    /// A dialog is as tall as what it holds. With no height its card filled the window.
+    #[test]
+    fn the_dialogs_card_hugs_its_content() {
+        let src = read("crates/yantrik-ui-kit/slint/y_dialog.slint");
+        assert!(src.contains("height: min(max(160px, card.preferred-height), parent.height - 2 * Theme.sp-6);"), "hugs, and is capped at the window less a margin each side");
+        assert!(src.contains("body-view := Flickable {"), "a long body scrolls, so the title and the buttons stay in view");
+        assert!(src.contains("viewport-height: body-text.preferred-height;"));
+        assert!(src.matches("if (root.open) { root.").count() >= 3, "the callbacks fire only while open");
+        assert!(src.contains("card := VerticalLayout {"));
     }
 }

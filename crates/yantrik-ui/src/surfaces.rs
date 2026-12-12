@@ -555,7 +555,7 @@ mod tests {
         assert_eq!(names("documents"), ["document-editor"]);
         assert_eq!(names("download-manager"), ["downloads"]);
         assert_eq!(names("editor"), ["text-editor"]);
-        assert_eq!(names("image-viewer"), ["images", "image"]);
+        assert_eq!(names("image-viewer"), ["images", "image", "photos"]);
         assert_eq!(names("music"), ["music-player"]);
         assert_eq!(names("network"), ["network-manager"]);
         assert_eq!(names("presentation"), ["slides"]);

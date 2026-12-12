@@ -45,8 +45,17 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let weak = ui_weak.clone();
                 let handle = timer_inner.clone();
                 let timer = Timer::default();
+                let started = std::time::Instant::now();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-                    if let Ok(urges) = reply_rx.try_recv() {
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
+                    // Ends on the answer, the sender going, or the deadline (#1615). At the deadline or
+                    // on a gone sender the person sees nothing change (the screen keeps what it had,
+                    // no message, no retry) and the timer is dropped; a reply after 3 s is dropped.
+                    let waited = super::memory_wait::poll_channel(started, std::time::Instant::now(), &reply_rx);
+                    if matches!(waited, super::memory_wait::Wait::Pending) {
+                        return;
+                    }
+                    if let super::memory_wait::Wait::Answered(urges) = waited {
                         if let Some(ui) = weak.upgrade() {
                             let now = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
@@ -69,8 +78,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                             ui.set_pending_count(cards.len() as i32);
                             ui.set_urges(ModelRc::new(VecModel::from(cards)));
                         }
-                        *handle.borrow_mut() = None;
                     }
+                    *handle.borrow_mut() = None;
                 });
                 *timer_inner.borrow_mut() = Some(timer);
             }
@@ -80,13 +89,22 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let weak = ui_weak.clone();
                 let handle = timer_inner.clone();
                 let timer = Timer::default();
+                let started = std::time::Instant::now();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-                    if let Ok(bond) = reply_rx.try_recv() {
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
+                    // Ends on the answer, the sender going, or the deadline (#1615). At the deadline or
+                    // on a gone sender the person sees nothing change (the screen keeps what it had,
+                    // no message, no retry) and the timer is dropped; a reply after 3 s is dropped.
+                    let waited = super::memory_wait::poll_channel(started, std::time::Instant::now(), &reply_rx);
+                    if matches!(waited, super::memory_wait::Wait::Pending) {
+                        return;
+                    }
+                    if let super::memory_wait::Wait::Answered(bond) = waited {
                         if let Some(ui) = weak.upgrade() {
                             ui.set_bond_data(bond.to_ui());
                         }
-                        *handle.borrow_mut() = None;
                     }
+                    *handle.borrow_mut() = None;
                 });
                 *timer_inner.borrow_mut() = Some(timer);
             }
@@ -96,8 +114,17 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 let weak = ui_weak.clone();
                 let handle = timer_inner.clone();
                 let timer = Timer::default();
+                let started = std::time::Instant::now();
                 timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-                    if let Ok(evo) = reply_rx.try_recv() {
+                    crate::timer_census::tick(concat!(file!(), ":", line!()));
+                    // Ends on the answer, the sender going, or the deadline (#1615). At the deadline or
+                    // on a gone sender the person sees nothing change (the screen keeps what it had,
+                    // no message, no retry) and the timer is dropped; a reply after 3 s is dropped.
+                    let waited = super::memory_wait::poll_channel(started, std::time::Instant::now(), &reply_rx);
+                    if matches!(waited, super::memory_wait::Wait::Pending) {
+                        return;
+                    }
+                    if let super::memory_wait::Wait::Answered(evo) = waited {
                         if let Some(ui) = weak.upgrade() {
                             ui.set_formality(evo.formality as f32);
                             ui.set_humor_ratio(evo.humor_ratio as f32);
@@ -125,8 +152,8 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                                 .collect();
                             ui.set_shared_refs(ModelRc::new(VecModel::from(refs)));
                         }
-                        *handle.borrow_mut() = None;
                     }
+                    *handle.borrow_mut() = None;
                 });
                 *timer_inner.borrow_mut() = Some(timer);
             }

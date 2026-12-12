@@ -32,6 +32,16 @@ pub fn poll<T>(started: Instant, now: Instant, reply: Option<T>) -> Wait<T> {
     }
 }
 
+/// Judge a wait on a reply channel: an answer, or the deadline, or the sender being gone
+/// (a reply that can never come ends the wait at once, as the deadline would later). #1615.
+pub fn poll_channel<T>(started: Instant, now: Instant, rx: &crossbeam_channel::Receiver<T>) -> Wait<T> {
+    match rx.try_recv() {
+        Ok(answer) => Wait::Answered(answer),
+        Err(crossbeam_channel::TryRecvError::Disconnected) => Wait::Busy,
+        Err(crossbeam_channel::TryRecvError::Empty) => poll(started, now, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,5 +55,17 @@ mod tests {
         assert_eq!(poll::<u8>(t0, t0 + Duration::from_secs(10), None), Wait::Busy);
         assert_eq!(poll(t0, t0 + Duration::from_millis(10), Some(7)), Wait::Answered(7));
         assert_eq!(poll(t0, t0 + BUSY_AFTER, Some(7)), Wait::Answered(7), "an answer at the deadline counts");
+    }
+
+    #[test]
+    fn a_channel_wait_ends_when_the_sender_is_gone_or_the_deadline_passes() {
+        let t0 = Instant::now();
+        let (tx, rx) = crossbeam_channel::unbounded::<u8>();
+        assert_eq!(poll_channel(t0, t0, &rx), Wait::Pending);
+        tx.send(3).unwrap();
+        assert_eq!(poll_channel(t0, t0, &rx), Wait::Answered(3));
+        assert_eq!(poll_channel(t0, t0 + BUSY_AFTER, &rx), Wait::Busy, "deadline");
+        drop(tx);
+        assert_eq!(poll_channel(t0, t0, &rx), Wait::Busy, "sender gone");
     }
 }

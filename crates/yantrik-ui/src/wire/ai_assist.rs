@@ -78,6 +78,7 @@ pub fn ai_request(
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        crate::timer_census::tick(concat!(file!(), ":", line!()));
         let mut done = false;
 
         // Drain available tokens

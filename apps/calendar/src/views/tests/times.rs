@@ -214,7 +214,6 @@ fn an_all_day_event_the_app_stores_is_one_the_grid_leaves_alone() {
         start,
         end,
         is_all_day: true,
-        color_index: 0,
     };
     let week = week_view(&[event], date(2026, 9, 22), WeekStart::Sunday);
     assert!(week.events.is_empty(), "an all-day event is not on the hour grid");

@@ -17,6 +17,9 @@
 # Installed root-owned in /usr/lib/yantrik (never in /opt/yantrik, which its user can write), and
 # the only way the desktop's account runs apt without a password.
 set -eu
+# A root helper takes its file modes from itself, not from the caller: sudo keeps the stricter of the
+# two umasks, and under 077 the files it writes would be root-only (#1641).
+umask 022
 
 # Debian's package-name grammar (Policy 5.6.1): lowercase letters, digits, '+', '-', '.', at least
 # two characters, starting with a letter or digit. No '/', so never a path; no leading '-', so

@@ -1,0 +1,235 @@
+{
+ "command": "cargo",
+ "subcommands": [
+  {
+   "name": "add",
+   "about": "Add dependencies to a Cargo.toml manifest file",
+   "flags": [
+    {
+     "name": "--dev",
+     "about": "Add as a development dependency"
+    },
+    {
+     "name": "--features",
+     "about": "Features to enable"
+    }
+   ]
+  },
+  {
+   "name": "bench",
+   "about": "Execute all benchmarks of a local package"
+  },
+  {
+   "name": "build",
+   "about": "Compile a local package and all of its dependencies",
+   "flags": [
+    {
+     "name": "--release",
+     "about": "Build with optimizations"
+    },
+    {
+     "name": "-p",
+     "about": "Build this package"
+    },
+    {
+     "name": "--workspace",
+     "about": "Build every package of the workspace"
+    }
+   ]
+  },
+  {
+   "name": "check",
+   "about": "Check a local package and all of its dependencies for errors",
+   "flags": [
+    {
+     "name": "--workspace",
+     "about": "Check every package of the workspace"
+    },
+    {
+     "name": "-p",
+     "about": "Check this package"
+    }
+   ]
+  },
+  {
+   "name": "clean",
+   "about": "Remove artifacts that cargo has generated in the past"
+  },
+  {
+   "name": "clippy",
+   "about": "Check a package to catch common mistakes and improve your Rust code",
+   "flags": [
+    {
+     "name": "--workspace",
+     "about": "Check every package of the workspace"
+    },
+    {
+     "name": "--fix",
+     "about": "Apply the suggested fixes"
+    }
+   ]
+  },
+  {
+   "name": "doc",
+   "about": "Build a package's documentation",
+   "flags": [
+    {
+     "name": "--open",
+     "about": "Open it in the browser"
+    },
+    {
+     "name": "--no-deps",
+     "about": "Leave out the dependencies"
+    }
+   ]
+  },
+  {
+   "name": "fetch",
+   "about": "Fetch dependencies of a package from the network"
+  },
+  {
+   "name": "fix",
+   "about": "Automatically fix lint warnings reported by rustc"
+  },
+  {
+   "name": "fmt",
+   "about": "Format all bin and lib files of the current crate using rustfmt",
+   "flags": [
+    {
+     "name": "--check",
+     "about": "Show what would change and fail if any"
+    }
+   ]
+  },
+  {
+   "name": "init",
+   "about": "Create a new cargo package in an existing directory"
+  },
+  {
+   "name": "install",
+   "about": "Install a Rust binary",
+   "flags": [
+    {
+     "name": "--path",
+     "about": "Install from this folder"
+    },
+    {
+     "name": "--locked",
+     "about": "Use the versions in Cargo.lock"
+    }
+   ]
+  },
+  {
+   "name": "metadata",
+   "about": "Output the resolved dependencies in machine-readable format"
+  },
+  {
+   "name": "new",
+   "about": "Create a new cargo package at a path",
+   "flags": [
+    {
+     "name": "--lib",
+     "about": "Make a library"
+    },
+    {
+     "name": "--bin",
+     "about": "Make a binary"
+    }
+   ]
+  },
+  {
+   "name": "publish",
+   "about": "Upload a package to the registry"
+  },
+  {
+   "name": "remove",
+   "about": "Remove dependencies from a Cargo.toml manifest file"
+  },
+  {
+   "name": "run",
+   "about": "Run a binary or example of the local package",
+   "flags": [
+    {
+     "name": "--release",
+     "about": "Run the optimized build"
+    },
+    {
+     "name": "-p",
+     "about": "Run this package"
+    },
+    {
+     "name": "--bin",
+     "about": "Run this binary"
+    },
+    {
+     "name": "--example",
+     "about": "Run this example"
+    }
+   ]
+  },
+  {
+   "name": "search",
+   "about": "Search packages in the registry"
+  },
+  {
+   "name": "test",
+   "about": "Execute all unit and integration tests and build examples of a local package",
+   "flags": [
+    {
+     "name": "--release",
+     "about": "Test with optimizations"
+    },
+    {
+     "name": "-p",
+     "about": "Test this package"
+    },
+    {
+     "name": "--workspace",
+     "about": "Test every package of the workspace"
+    },
+    {
+     "name": "--no-run",
+     "about": "Build the tests and do not run them"
+    },
+    {
+     "name": "--lib",
+     "about": "Test the library only"
+    }
+   ]
+  },
+  {
+   "name": "tree",
+   "about": "Display a tree visualization of a dependency graph"
+  },
+  {
+   "name": "update",
+   "about": "Update dependencies as recorded in the local lock file"
+  },
+  {
+   "name": "vendor",
+   "about": "Vendor all dependencies for a project locally"
+  }
+ ],
+ "flags": [
+  {
+   "name": "--version",
+   "about": "Print the cargo version"
+  },
+  {
+   "name": "--help",
+   "about": "Show the help"
+  },
+  {
+   "name": "--offline",
+   "about": "Run without the network"
+  },
+  {
+   "name": "--locked",
+   "about": "Use the versions in Cargo.lock"
+  },
+  {
+   "name": "--verbose",
+   "about": "Use verbose output"
+  }
+ ]
+}

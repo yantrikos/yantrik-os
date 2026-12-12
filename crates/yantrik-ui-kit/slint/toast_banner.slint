@@ -1,4 +1,4 @@
-import { Theme, TextScale } from "theme.slint";
+import { Theme, TextScale, Motion } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
 export struct ToastActionData {
@@ -81,6 +81,14 @@ export component ToastBanner inherits Rectangle {
                 // inside `card` — one unconditional VerticalLayout — and the card's height is
                 // that layout's.
                 height: card.preferred-height;
+                // Arrives by fading in `Motion.settle` with `Motion.arrive` (#1618). A toast that
+                // goes away is removed by its model, so there is no exit to animate here; the
+                // 16px slide from the edge is not drawn, because a layout row cannot be offset
+                // without moving its neighbours.
+                property <float> arrived: 0;
+                init => { self.arrived = 1; }
+                animate arrived { duration: Motion.settle; easing: Motion.arrive; }
+                opacity: self.arrived;
                 border-radius: Theme.r-lg;
                 // Solid: the software renderer draws a gradient fill without its corner
                 // radius, so the old diagonal gradient made every toast a square card with a

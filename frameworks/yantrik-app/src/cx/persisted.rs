@@ -152,6 +152,7 @@ impl<A: App> Core<A> {
         match seen {
             Seen::Theme(theme) => self.apply_theme(&theme),
             Seen::Reach(reach) => self.event(Event::ReachChanged(reach)),
+            Seen::Private(on) => self.event(Event::PrivacyChanged(on)),
             // A look taken before the app re-armed the watch is older than what the app knows.
             Seen::File { key, seen, arming } => {
                 if self.watched.is_current(&key, arming) {

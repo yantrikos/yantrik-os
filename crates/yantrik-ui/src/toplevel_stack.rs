@@ -26,6 +26,7 @@ pub fn restack<K: Clone>(recent: &[(K, String)], shell: &str, minimized: impl Fn
 
 /// The one window to give focus to when the window in front has closed: the most recently used
 /// one that is still on screen. `None` when there is nothing but the desktop.
+#[cfg(test)]
 pub fn after_close<K: Clone>(recent: &[(K, String)], shell: &str, minimized: impl Fn(&K) -> bool) -> Option<K> {
     recent.iter().find(|(k, title)| title != shell && !minimized(k)).map(|(k, _)| k.clone())
 }
@@ -62,12 +63,6 @@ pub fn is_minimized(id: &u64) -> bool {
 /// Dock ids of the apps that are entirely minimized; empty while the stream is not followed.
 pub fn minimized_apps() -> Vec<String> {
     MINIMIZED.lock().map(|m| m.1.clone()).unwrap_or_default()
-}
-
-/// [`after_close`] over the live history: `ids` and `titles` are `recency_ids` and `recency`.
-pub fn next_after_close(ids: &[u64], titles: &[String], shell: &str) -> Option<u64> {
-    let pairs: Vec<(u64, String)> = ids.iter().copied().zip(titles.iter().cloned()).collect();
-    after_close(&pairs, shell, is_minimized)
 }
 
 #[cfg(test)]

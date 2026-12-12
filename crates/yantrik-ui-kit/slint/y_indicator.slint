@@ -32,7 +32,7 @@
 //
 // States: rest, hover, pressed, active (popover open), keyboard focus, attention diamond, disabled
 // (dimmed, inert). Accessible role button; `active` is reported as expanded.
-import { Theme } from "theme.slint";
+import { Theme, Motion } from "theme.slint";
 import { Icon } from "icon.slint";
 import { YWheelArea } from "y_wheel.slint";
 import { YTooltip } from "y_tooltip.slint";
@@ -89,12 +89,12 @@ export component YIndicator inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: Theme.r-md;
     opacity: root.enabled ? 1.0 : 0.4;
-    animate opacity { duration: Theme.dur-fast; }
+    animate opacity { duration: Motion.press; }
     background: root.pressed ? Theme.hover-fill-strong
               : root.active ? Theme.hover-fill-strong
               : root.hovered ? Theme.hover-fill
               : transparent;
-    animate background { duration: Theme.dur-fast; }
+    animate background { duration: Motion.press; }
     border-width: root.ring ? Theme.focus-ring-width : 0px;
     border-color: Theme.focus-ring;
 

@@ -98,6 +98,10 @@ pub struct Manifest {
     /// harness keeps its own settings, and this is its own way of asking for them.
     #[serde(default)]
     pub configure: Option<Configure>,
+    /// How large a request this harness sends first (#1519); 0 when it declares none. Part of
+    /// the parsed manifest so reading it is a lookup, not a second read of the file (#1615).
+    #[serde(default)]
+    pub request_tokens: u64,
     /// The directory this was read from. Not in the file; filled in by [`read_manifest`] so
     /// `file:` needs and `{dir}` in an install command resolve without a second lookup.
     #[serde(skip)]
@@ -155,7 +159,8 @@ impl Need {
 
     fn met(&self, machine: &Machine, dir: &Path) -> bool {
         if !self.binary.is_empty() {
-            return crate::programs::found(&machine.path_dirs, &self.binary);
+            let dirs = &machine.path_dirs;
+            return if machine.fresh_search { crate::programs::found(dirs, &self.binary) } else { crate::programs::found_kept(dirs, &self.binary) };
         }
         let path = self.resolve(machine, dir);
         !path.as_os_str().is_empty() && path.exists()
@@ -258,7 +263,7 @@ pub struct JobView {
 #[derive(Debug, Clone, Default)]
 pub struct Machine {
     /// Manifests found, keyed by id.
-    pub manifests: HashMap<String, Manifest>,
+    pub manifests: std::sync::Arc<HashMap<String, Manifest>>,
     /// `~/.config/yantrik`, where the files a person writes live.
     pub config_dir: PathBuf,
     /// What `~` means in a manifest path.
@@ -273,6 +278,9 @@ pub struct Machine {
     /// (`YANTRIK_ISO_WITHOUT_MIND=1`), and then it is no row at all until it attaches: it has no
     /// installer a person can run from here, so a row could only be a dead end.
     pub mind_installed: bool,
+    /// Look for programs on disk now, not in the kept answer of [`crate::programs::found_kept`].
+    /// A row that is only drawn leaves this off; a decision (`wire/harness.rs::row_refusal`) sets it.
+    pub fresh_search: bool,
 }
 
 /// Where the image puts Yantrik Mind when it carries it (deploy/yantrik-os/build-debian-iso.sh).
@@ -414,7 +422,7 @@ pub fn rows(machine: &Machine, minds: &[Entry]) -> Vec<Row> {
             provider_line: crate::provider_handoff::row_line(&machine.home, &entry.id),
             can_assign_provider: crate::provider_handoff::adapter_for(&entry.id).is_some(),
             can_use_saved: false,
-            can_revert_provider: crate::provider_handoff::marker(&machine.home, &entry.id).is_some(),
+            can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &entry.id).is_some(),
             unit: String::new(),
             docs: String::new(),
             default: entry.id == crate::wire::settings::DEFAULT_MIND,
@@ -460,7 +468,7 @@ pub fn rows(machine: &Machine, minds: &[Entry]) -> Vec<Row> {
             provider_line: crate::provider_handoff::row_line(&machine.home, &entry.id),
             can_assign_provider: crate::provider_handoff::adapter_for(&entry.id).is_some(),
             can_use_saved: false,
-            can_revert_provider: crate::provider_handoff::marker(&machine.home, &entry.id).is_some(),
+            can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &entry.id).is_some(),
             unit: String::new(),
             docs: String::new(),
             default: entry.id == crate::wire::settings::DEFAULT_MIND,
@@ -591,7 +599,7 @@ fn from_manifest(machine: &Machine, manifest: &Manifest, attached: Option<&Entry
             && crate::provider_handoff::adapter_for(&manifest.id).is_some()
             && !matches!(state, State::NotInstalled | State::Installing),
         can_use_saved: crate::provider_handoff::adapter_for(&manifest.id).is_some_and(|a| a.takes_saved_provider()),
-        can_revert_provider: crate::provider_handoff::marker(&machine.home, &manifest.id).is_some(),
+        can_revert_provider: crate::provider_handoff::marker_shown(&machine.home, &manifest.id).is_some(),
         configure: match &manifest.configure {
             Some(c) if !busy && !matches!(state, State::NotInstalled | State::Installing) => c.label.clone(),
             _ => String::new(),
@@ -662,6 +670,13 @@ fn display_path(path: &Path, home: &Path) -> String {
 /// Where `<id>/harness.yaml` is looked for, in order. The first directory that has a manifest
 /// for an id wins, so a checkout can shadow the image without moving anything.
 pub fn roots() -> Vec<PathBuf> {
+    // Computed once: the environment and the binary's path do not change under a running shell,
+    // and `current_exe` is a `readlink` of `/proc/self/exe` each time (#1615).
+    static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(compute_roots).clone()
+}
+
+fn compute_roots() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     if let Ok(dir) = std::env::var("YANTRIK_HARNESSES_DIR") {
         if !dir.trim().is_empty() {
@@ -723,6 +738,193 @@ pub fn read_manifests(roots: &[PathBuf]) -> HashMap<String, Manifest> {
         }
     }
     out
+}
+
+/// How often the table checks whether a manifest changed. An install or an edit shows up within
+/// this long; nothing between two checks touches the disk. Polling modification times, rather
+/// than invalidating from the install and remove paths, because a manifest also changes by
+/// `git pull` or a package upgrade, which no code in the shell sees.
+pub const RELOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A file or directory as the sweep saw it: its modification time and its length. The length too,
+/// because a manifest rewritten in the same timestamp tick (1 s on some mounts, 2 s on FAT, WSL
+/// drvfs) keeps its mtime and usually not its size.
+type Seen = Option<(std::time::SystemTime, u64)>;
+type Stamp = Vec<(PathBuf, Seen)>;
+
+/// The modification time of each root, each harness directory and each manifest: what changes
+/// when a manifest is added, removed or edited.
+fn stamp_of(roots: &[PathBuf]) -> Stamp {
+    let mtime = |p: &Path| std::fs::metadata(p).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+    let mut out = Stamp::new();
+    for root in roots {
+        out.push((root.clone(), mtime(root)));
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let file = dir.join(MANIFEST);
+            out.push((dir.clone(), mtime(&dir)));
+            out.push((file.clone(), mtime(&file)));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[derive(Default)]
+struct TableState {
+    table: std::sync::Arc<HashMap<String, Manifest>>,
+    /// `None` until the first load, and again after [`ManifestTable::invalidate`].
+    stamp: Option<Stamp>,
+    checked: Option<std::time::Instant>,
+    /// The ticket of the sweep whose table is stored: an older one never replaces a newer one.
+    ticket: u64,
+}
+
+/// Clears the "a reload is running" flag when the reload ends, however it ends: a parse that
+/// panics on a worker must not leave the table unable to reload for the rest of the run.
+struct ReloadGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for ReloadGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The parsed manifests, kept, and read again only when one has changed.
+///
+/// The lock is held only to read or swap the `Arc`: the stat sweep and the read of the files
+/// happen outside it, so a thread that is reloading never makes another wait on a disk read.
+///
+/// Two kinds of reader (#1615):
+/// * a decision that happens once (freezing the agents, a refusal on a person's action, what an
+///   install just did) calls [`fresh`](Self::fresh): the stat sweep runs for that call, whatever
+///   the window, and a changed manifest is parsed;
+/// * a reader on a timer calls [`cached`](Self::cached): it gets the kept table at once, and a
+///   reload past the window is done by a worker thread, never by the caller.
+pub struct ManifestTable {
+    roots: Vec<PathBuf>,
+    state: std::sync::Mutex<TableState>,
+    reloading: std::sync::atomic::AtomicBool,
+    loads: std::sync::atomic::AtomicUsize,
+    tickets: std::sync::atomic::AtomicU64,
+}
+
+impl ManifestTable {
+    pub fn new(roots: Vec<PathBuf>) -> Self {
+        Self { roots, state: Default::default(), reloading: Default::default(), loads: Default::default(), tickets: Default::default() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, TableState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many times the manifests were read in full. Tests assert on it.
+    pub fn loads(&self) -> usize {
+        self.loads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The manifests as they are on disk now: the stat sweep runs, and a changed manifest is read.
+    /// For a caller that decides something once. Not for a timer, and not for the UI thread.
+    pub fn fresh(&self, now: std::time::Instant) -> std::sync::Arc<HashMap<String, Manifest>> {
+        // Taken before the sweep: of two sweeps, the one that started later holds the newer disk.
+        let ticket = self.tickets.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        let stamp = stamp_of(&self.roots);
+        {
+            let mut state = self.lock();
+            if state.stamp.as_ref() == Some(&stamp) {
+                state.checked = Some(now);
+                return state.table.clone();
+            }
+        }
+        let table = std::sync::Arc::new(read_manifests(&self.roots));
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut state = self.lock();
+        if ticket > state.ticket {
+            state.table = table;
+            state.stamp = Some(stamp);
+            state.ticket = ticket;
+        }
+        state.checked = Some(now);
+        state.table.clone()
+    }
+
+    /// Mark the table out of date, so the next read of either kind loads again. Called when an
+    /// install or a remove has finished: the screen that made the change sees it at once.
+    pub fn invalidate(&self) {
+        self.lock().stamp = None;
+    }
+
+    /// The kept table, and whether a reload is due: the window has passed (or the table was
+    /// invalidated) and no other thread is already reloading. A `true` claims the reload, which
+    /// the caller must then run by calling [`fresh`](Self::fresh). `None` for the table means it
+    /// has never been loaded.
+    pub fn peek(&self, now: std::time::Instant) -> (Option<std::sync::Arc<HashMap<String, Manifest>>>, bool) {
+        let (table, loaded, stale) = {
+            let state = self.lock();
+            let aged = state.checked.map_or(true, |at| now.saturating_duration_since(at) >= RELOAD_WINDOW);
+            (state.table.clone(), state.checked.is_some(), aged || state.stamp.is_none())
+        };
+        let claim = stale
+            && self
+                .reloading
+                .compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+                .is_ok();
+        (loaded.then_some(table), claim)
+    }
+}
+
+fn table() -> &'static ManifestTable {
+    static TABLE: std::sync::OnceLock<ManifestTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| ManifestTable::new(roots()))
+}
+
+/// Every manifest this machine has: the one table every caller reads (the picker, the panel,
+/// the request sizes, the freeze, the Settings list). For a reader on a timer, or the UI thread:
+/// it returns the kept table at once and never waits on a disk read, except the very first call
+/// of a run, which loads (once) because there is nothing yet to return. A reload past the
+/// [`RELOAD_WINDOW`] is done on a worker thread; the caller gets the table it had.
+pub fn manifests() -> std::sync::Arc<HashMap<String, Manifest>> {
+    let t = table();
+    let now = std::time::Instant::now();
+    match t.peek(now) {
+        (None, claim) => {
+            // The first load of the run, here and now. If this call also claimed a reload, it is
+            // this call's to release.
+            let _clear = claim.then(|| ReloadGuard(&t.reloading));
+            t.fresh(now)
+        }
+        (Some(kept), claim) => {
+            if claim {
+                // The claimer releases the claim, however its reload ends; `fresh()` called by a
+                // decision or by `invalidate()` has claimed nothing and so releases nothing.
+                let spawned = std::thread::Builder::new().name("manifest-table".into()).spawn(move || {
+                    let _clear = ReloadGuard(&table().reloading);
+                    table().fresh(std::time::Instant::now());
+                });
+                if spawned.is_err() {
+                    t.reloading.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            kept
+        }
+    }
+}
+
+/// The manifests as they are on disk now, for a decision that happens once: the freeze and thaw
+/// of private mode, a refusal of a model for a harness, what an install has just done. Runs the
+/// stat sweep on the calling thread, so call it from a worker or from an action's own thread.
+pub fn manifests_fresh() -> std::sync::Arc<HashMap<String, Manifest>> {
+    table().fresh(std::time::Instant::now())
+}
+
+/// An install or a remove has finished: the table is read again now, so the screen that made the
+/// change, and the next reader of either kind, see it. Call it from the job's own thread.
+pub fn invalidate() {
+    crate::programs::forget();
+    let t = table();
+    t.invalidate();
+    t.fresh(std::time::Instant::now());
 }
 
 /// Read one directory's manifest, or `Ok(None)` when it has none.
@@ -837,30 +1039,42 @@ fn journal(unit: &str) -> String {
 /// reason to run `systemctl` twice in the same second, and nothing being described here changes
 /// faster than a person can see. Jobs are not cached — they are passed in on every call, because
 /// streamed output is the one thing on the row that has to be current.
-const CACHE: std::time::Duration = std::time::Duration::from_secs(2);
+pub const CACHE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Gather everything, now — or reuse what was gathered a moment ago. `jobs` comes from whatever
 /// this shell has running; see `crate::harness_install`.
 pub fn machine(jobs: HashMap<String, JobView>) -> Machine {
+    machine_within(jobs, CACHE)
+}
+
+/// [`machine`], reusing what was gathered up to `max_age` ago. The Settings page, which a person
+/// is looking at, takes the two seconds of [`CACHE`]; the gatherer that feeds the picker and the
+/// panel at rest takes longer, because a unit's state is the one thing here with no cheap change
+/// check: the question is a `systemctl show`, so at rest it is asked rarely.
+pub fn machine_within(jobs: HashMap<String, JobView>, max_age: std::time::Duration) -> Machine {
     static LAST: std::sync::Mutex<Option<(std::time::Instant, Machine)>> =
         std::sync::Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, cached)) = last.as_ref() {
-        if at.elapsed() < CACHE {
-            let mut machine = cached.clone();
-            machine.jobs = jobs;
-            return machine;
+    // The lock is held to read or to store, never across `gather` (a `systemctl` and a directory
+    // walk): a thread that is gathering must not make another wait, the UI thread least of all.
+    {
+        let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, cached)) = last.as_ref() {
+            if at.elapsed() < max_age {
+                let mut machine = cached.clone();
+                machine.jobs = jobs;
+                return machine;
+            }
         }
     }
     let mut machine = gather();
-    *last = Some((std::time::Instant::now(), machine.clone()));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), machine.clone()));
     machine.jobs = jobs;
     machine
 }
 
 fn gather() -> Machine {
     let home = home();
-    let manifests = read_manifests(&roots());
+    let manifests = manifests();
     let units: Vec<String> = {
         let mut names: Vec<String> = manifests
             .values()
@@ -879,6 +1093,7 @@ fn gather() -> Machine {
         manifests,
         jobs: HashMap::new(),
         mind_installed: Path::new(MIND_PROGRAM).exists(),
+        fresh_search: false,
     }
 }
 
@@ -932,13 +1147,14 @@ mod tests {
         fn machine(&self) -> Machine {
             let home = self.root.join("home");
             Machine {
-                manifests: read_manifests(&[self.share()]),
+                manifests: std::sync::Arc::new(read_manifests(&[self.share()])),
                 config_dir: home.join(".config/yantrik"),
                 home,
                 path_dirs: vec![self.root.join("bin")],
                 units: HashMap::new(),
                 jobs: HashMap::new(),
                 mind_installed: false,
+                fresh_search: false,
             }
         }
     }
@@ -1020,6 +1236,21 @@ setup:
         assert_eq!(pi.detail, "The pi coding agent");
     }
 
+    /// A drawing may show the kept answer for a minute; a decision (`fresh_search`) never does.
+    #[test]
+    fn a_decision_looks_for_the_program_on_disk_not_in_the_kept_answer() {
+        let manifest = "id: hermes\nrequires:\n  - binary: hermes\n    why: Hermes itself\n";
+        let fixture = Fixture::new("fresh-search");
+        fixture.harness("hermes", manifest);
+        let drawn = rows(&fixture.machine(), &[builtin()]);
+        assert_eq!(row(&drawn, "hermes").state, State::NotInstalled);
+        fixture.program("hermes"); // by hand: nothing told the shell
+        let drawn = rows(&fixture.machine(), &[builtin()]);
+        assert_eq!(row(&drawn, "hermes").state, State::NotInstalled, "a drawing may be a minute behind");
+        let decided = rows(&Machine { fresh_search: true, ..fixture.machine() }, &[builtin()]);
+        assert_ne!(row(&decided, "hermes").state, State::NotInstalled, "a decision sees it now");
+    }
+
     #[test]
     fn a_harness_with_its_own_setup_offers_it_once_installed_and_not_before() {
         // Hermes installed and attached, and still could not answer: a fresh Hermes has no model,
@@ -1033,6 +1264,7 @@ setup:
         assert_eq!(row(&before, "hermes").configure, "", "there is no Hermes yet to set up");
 
         fixture.program("hermes");
+        crate::programs::forget(); // an install through the shell does this (`invalidate`)
         let after = rows(&fixture.machine(), &[builtin()]);
         assert_eq!(row(&after, "hermes").configure, "Choose model");
         // Still offered once it has attached: changing the model is as ordinary as choosing one.
@@ -1516,5 +1748,164 @@ setup:
         let named = crate::programs::search_dirs("/home/ada/.local/bin:/usr/bin", home);
         assert_eq!(named.iter().filter(|d| **d == user_bin_dir(home)).count(), 1);
         assert_eq!(crate::programs::search_dirs(":/usr/bin", Path::new("")), vec![PathBuf::from("/usr/bin")]);
+    }
+
+    /// The timer reader's path with an injected clock: the kept table, and a reload (run inline
+    /// here, on a worker in `manifests()`) only when one is due.
+    fn cached(table: &ManifestTable, now: std::time::Instant) -> std::sync::Arc<HashMap<String, Manifest>> {
+        match table.peek(now) {
+            (None, claim) => {
+                let _clear = claim.then(|| ReloadGuard(&table.reloading));
+                table.fresh(now)
+            }
+            (Some(kept), true) => {
+                let _clear = ReloadGuard(&table.reloading);
+                table.fresh(now);
+                kept
+            }
+            (Some(kept), false) => kept,
+        }
+    }
+
+    #[test]
+    fn the_table_reads_the_manifests_once_until_one_changes() {
+        let fixture = Fixture::new("table");
+        let dir = fixture.harness("hermes", "id: hermes\nrequest_tokens: 12000\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(cached(&table, t0)["hermes"].request_tokens, 12_000);
+        // A thousand asks inside the window, and past it with nothing changed: no second read.
+        for i in 0..1000 {
+            cached(&table, t0 + std::time::Duration::from_millis(i));
+        }
+        cached(&table, t0 + RELOAD_WINDOW * 3);
+        assert_eq!(table.loads(), 1, "an unchanged manifest is not read again");
+
+        // An edit is invisible to a timer reader inside the window and seen after it.
+        let file = dir.join(MANIFEST);
+        std::fs::write(&file, "id: hermes\nrequest_tokens: 5000\n").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        let inside = t0 + RELOAD_WINDOW * 3 + std::time::Duration::from_secs(1);
+        assert_eq!(cached(&table, inside)["hermes"].request_tokens, 12_000, "still inside the window");
+        // The reload that runs past the window is for the NEXT reader: the caller keeps what it had.
+        cached(&table, t0 + RELOAD_WINDOW * 4);
+        assert_eq!(cached(&table, t0 + RELOAD_WINDOW * 4)["hermes"].request_tokens, 5_000, "the changed manifest is read after the window");
+        assert_eq!(table.loads(), 2);
+    }
+
+    #[test]
+    fn a_decision_reads_the_disk_as_it_is_now_whatever_the_window() {
+        let fixture = Fixture::new("table-fresh");
+        fixture.harness("pi", "id: pi\nunit: yantrik-pi.service\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(table.fresh(t0).len(), 1);
+        // Installed a moment later, inside the window: the timer reader does not see it, and the
+        // freeze (which asks `fresh`) does.
+        fixture.harness("mind", "id: mind\nunit: yantrik-mind.service\n");
+        assert_eq!(cached(&table, t0 + std::time::Duration::from_secs(1)).len(), 1);
+        let units: Vec<String> = table.fresh(t0 + std::time::Duration::from_secs(1)).values().map(|m| m.unit.clone()).collect();
+        assert!(units.contains(&"yantrik-mind.service".to_string()), "{units:?}");
+        assert_eq!(table.loads(), 2);
+        // A sweep that finds nothing changed parses nothing.
+        table.fresh(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(table.loads(), 2);
+    }
+
+    #[test]
+    fn a_manifest_rewritten_after_the_table_was_read_is_the_one_a_job_gets() {
+        let fixture = Fixture::new("table-job");
+        let dir = fixture.harness("pi", "id: pi\nunit: yantrik-pi.service\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(table.fresh(t0)["pi"].unit, "yantrik-pi.service");
+        // `yos` upgrades it a moment later (a new length, so the sweep sees it on any clock).
+        std::fs::write(dir.join(MANIFEST), "id: pi\nunit: yantrik-pi-next.service\n").unwrap();
+        let soon = t0 + std::time::Duration::from_secs(1);
+        assert_eq!(cached(&table, soon)["pi"].unit, "yantrik-pi.service", "the Settings list may be a window behind");
+        // The Install or Start button reads `manifests_fresh` = `fresh`: the job runs the new one.
+        assert_eq!(table.fresh(soon)["pi"].unit, "yantrik-pi-next.service");
+    }
+
+    #[test]
+    fn invalidate_makes_the_next_read_load_again() {
+        let fixture = Fixture::new("table-invalidate");
+        fixture.harness("pi", "id: pi\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        table.fresh(t0);
+        table.invalidate();
+        let (_, due) = table.peek(t0 + std::time::Duration::from_millis(1));
+        assert!(due, "an invalidated table is due at once, inside the window");
+        table.fresh(t0);
+        assert_eq!(table.loads(), 2);
+    }
+
+    #[test]
+    fn a_reload_is_claimed_by_one_thread() {
+        let fixture = Fixture::new("table-claim");
+        fixture.harness("pi", "id: pi\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        table.fresh(t0);
+        let later = t0 + RELOAD_WINDOW;
+        assert!(table.peek(later).1, "the first to ask claims it");
+        assert!(!table.peek(later).1, "the second takes the kept table and does not reload");
+    }
+    #[test]
+    fn a_manifest_rewritten_in_the_same_timestamp_is_seen_by_its_length() {
+        let fixture = Fixture::new("table-len");
+        let dir = fixture.harness("hermes", "id: hermes\nrequest_tokens: 9\n");
+        let file = dir.join(MANIFEST);
+        let same = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        let stamp_it = |file: &Path| std::fs::File::options().write(true).open(file).unwrap().set_modified(same).unwrap();
+        stamp_it(&file);
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(table.fresh(t0)["hermes"].request_tokens, 9);
+        // Another length, the very same modification time (a coarse clock, a drvfs mount).
+        std::fs::write(&file, "id: hermes\nrequest_tokens: 12000\n").unwrap();
+        stamp_it(&file);
+        assert_eq!(table.fresh(t0)["hermes"].request_tokens, 12_000);
+        assert_eq!(table.loads(), 2);
+    }
+
+    #[test]
+    fn the_reload_flag_clears_when_a_reload_panics() {
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _clear = ReloadGuard(&flag);
+            panic!("a manifest parse that panicked");
+        }));
+        assert!(!flag.load(std::sync::atomic::Ordering::Acquire), "the table can reload again");
+    }
+
+    #[test]
+    fn an_older_sweep_never_replaces_a_newer_table() {
+        let fixture = Fixture::new("table-ticket");
+        fixture.harness("pi", "id: pi\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        // The slow reload took its ticket before the fast one, and stores after it.
+        let slow = table.tickets.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        fixture.harness("mind", "id: mind\n");
+        assert_eq!(table.fresh(t0).len(), 2, "the later sweep stores");
+        let state = table.lock();
+        assert!(slow < state.ticket, "the earlier ticket is older than the stored one");
+        drop(state);
+        assert_eq!(table.fresh(t0).len(), 2);
+    }
+
+    #[test]
+    fn a_manifest_added_after_the_first_load_is_found_after_the_window() {
+        let fixture = Fixture::new("table-added");
+        fixture.harness("pi", "id: pi\n");
+        let table = ManifestTable::new(vec![fixture.share()]);
+        let t0 = std::time::Instant::now();
+        assert_eq!(cached(&table, t0).len(), 1);
+        fixture.harness("mind", "id: mind\n");
+        cached(&table, t0 + RELOAD_WINDOW);
+        assert_eq!(cached(&table, t0 + RELOAD_WINDOW).len(), 2);
     }
 }

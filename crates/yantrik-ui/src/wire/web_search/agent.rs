@@ -121,7 +121,7 @@ pub fn set_from_agent(service: &str, url: &str, ui: &App) -> Result<String, Stri
                 let running = Running;
                 let probe = client::probe(&checked, client::TIMEOUT);
                 drop(running);
-                let _ = slint::invoke_from_event_loop(move || {
+                let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                     let Some(ui) = ui.upgrade() else { return };
                     let g = ui.global::<WebSearchState>();
                     if !probe.ok {

@@ -13,7 +13,7 @@ use yantrik_app::for_mind::HIDDEN;
 use crate::layout;
 use crate::model::{title_of, Model};
 use crate::panes::{Group, PAD_MANY, PAD_ONE};
-use crate::{DividerView, PaneView, TerminalApp, TerminalRun};
+use crate::{DividerView, PaneView, SelectionRow, TerminalApp, TerminalRun};
 
 /// The label a Mind's pane wears: who it is, as far as the window can tell. A Mind is known by a
 /// hash of its token (`owner.rs`), so the label is a short, stable piece of that.
@@ -49,12 +49,15 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         ui.set_zoomed(false);
         ui.set_broadcast_on(false);
         ui.set_broadcast_count(0);
+        ui.set_has_selection(false);
         return;
     };
     let n = g.panes.len();
     let rects = g.rects();
     let pad = if n == 1 || g.zoomed { PAD_ONE } else { PAD_MANY };
     let rgb = |(r, g, b)| slint::Color::from_rgb_u8(r, g, b);
+    // Text never sits straight on the wallpaper (#1660): a run with text keeps a backing of the ground colour.
+    let backing = crate::see_through::backing_alpha_u8(yantrik_app::see_through::ground_alpha(m.see_through, crate::see_through::MIN));
     // One model for the window's life: a pane is redrawn only when what it is drawn from moved,
     // so one busy pane does not rebuild the others every frame.
     let current = ui.get_panes();
@@ -74,10 +77,14 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         } else {
             i32::from(focused)
         };
+        // The grey is read as the screen is now, so a line that just changed has none.
+        let ghost = if shown { crate::ghost::shown(m, tab) } else { None };
         let mut seen = std::collections::hash_map::DefaultHasher::new();
+        ghost.hash(&mut seen);
         (tab.id, tab.session.revision(), tab.session.geometry(), tab.session.alive(), m.for_mind).hash(&mut seen);
         (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), pad.to_bits()).hash(&mut seen);
-        (focused, edge, match_row, tab.owner).hash(&mut seen);
+        (focused, edge, match_row, tab.owner, backing).hash(&mut seen);
+        tab.selection.as_ref().and_then(|s| s.span()).hash(&mut seen);
         let rev = (seen.finish() & 0x7fff_ffff) as i32;
         if let Some(v) = kept {
             if v.row_data(i).is_some_and(|row| row.rev == rev) {
@@ -104,7 +111,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
                                 fg: rgb(r.fg),
                                 // The ground's own colour is the ground: drawn as nothing, so that a
                                 // see-through ground shows through the cells that have no colour.
-                                bg: if r.bg == crate::see_through::GROUND { slint::Color::from_argb_u8(0, 0, 0, 0) } else { rgb(r.bg) },
+                                bg: if r.bg != crate::see_through::GROUND { rgb(r.bg) } else if r.text.trim().is_empty() || backing == 0 { slint::Color::from_argb_u8(0, 0, 0, 0) } else { slint::Color::from_argb_u8(backing, r.bg.0, r.bg.1, r.bg.2) },
                                 bold: r.bold,
                                 underline: r.underline,
                             })
@@ -112,6 +119,11 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
                     })
                     .unwrap_or_default(),
             )),
+            highlights: ModelRc::new(VecModel::from(highlights(tab, shown && !m.for_mind))),
+            ghost: ghost.as_ref().map(|g| g.text.as_str()).unwrap_or_default().into(),
+            ghost_row: ghost.as_ref().map_or(0, |g| g.row.into()),
+            ghost_col: ghost.as_ref().map_or(0, |g| g.col.into()),
+            ghost_columns: ghost.as_ref().map_or(0, |g| crate::ghost::cells(&g.text).into()),
             cursor_row: snap.as_ref().map_or(0, |s| s.cursor.0.into()),
             cursor_col: snap.as_ref().map_or(0, |s| s.cursor.1.into()),
             cursor_visible: snap.as_ref().is_some_and(|s| s.cursor_visible),
@@ -143,4 +155,22 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
     ui.set_zoomed(g.zoomed);
     ui.set_broadcast_on(g.broadcast);
     ui.set_broadcast_count(m.broadcasting_to(g) as i32);
+    ui.set_has_selection(m.panes_of(g).any(|t| t.selection.as_ref().is_some_and(|s| s.span().is_some())));
+}
+
+/// The rows of the selection that are in view in this pane: nothing in a Mind's window, and
+/// nothing where there is no selection.
+fn highlights(tab: &crate::model::Tab, shown: bool) -> Vec<SelectionRow> {
+    let Some(selection) = tab.selection.as_ref().filter(|_| shown) else {
+        return Vec::new();
+    };
+    let (top, rows, cols) = tab.session.with_screen(|screen| {
+        let (rows, cols) = screen.size();
+        (crate::selection::history_len(screen).saturating_sub(screen.scrollback()), rows, cols)
+    });
+    selection
+        .rows(top, rows, cols)
+        .into_iter()
+        .map(|(row, col, columns)| SelectionRow { row: row.into(), col: col.into(), columns: columns.into() })
+        .collect()
 }

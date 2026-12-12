@@ -43,6 +43,13 @@ pub enum Do {
     Equalize,
     /// Turn "Type in all panes" on or off. Only a person's.
     Broadcast,
+    // ── Selecting and copying (#1652) ──
+    /// Copy the selection, or the visible screen if nothing is selected.
+    Copy,
+    /// Select the history and the screen of the focused pane.
+    SelectAll,
+    /// "Suggestions" in the More menu: the grey suggestion on, or off (#1661). Only a person's.
+    Suggestions,
 }
 
 impl Do {
@@ -73,6 +80,9 @@ impl Do {
             "zoom-pane" => Do::ZoomPane,
             "equalize" => Do::Equalize,
             "broadcast" => Do::Broadcast,
+            "copy" => Do::Copy,
+            "select-all" => Do::SelectAll,
+            "suggestions" => Do::Suggestions,
             _ if id.starts_with("layout-") => {
                 return id["layout-".len()..].parse().ok().filter(|n| (1..=MAX_PANES).contains(n)).map(Do::Layout)
             }
@@ -140,6 +150,14 @@ pub enum Command {
     Paste(String),
     /// Bytes for the active shell, from a key.
     Input(Vec<u8>),
+    /// A key took some of the grey suggestion (#1661): it is typed into the line as the person's
+    /// own text, and nothing is run. Checked again when it lands, against the screen as it is.
+    TakeGhost(crate::ghost::Take),
+    /// Private mode was turned on or off: what is held for the line is let go of now (`learn.rs`),
+    /// at a quiet prompt too.
+    Privacy,
+    /// Esc on a line with a grey suggestion: hidden until the line changes.
+    HideGhost,
     /// The room the panes have, and the size of a cell, as the window measured them.
     Canvas { width: f32, height: f32, cell_width: f32, cell_height: f32 },
     /// A click in the pane at this place in the active tab.
@@ -149,6 +167,15 @@ pub enum Command {
     /// A divider was dropped: its place in the active tab's dividers, and how far, as a share of
     /// the window along the way it moves.
     Divider(i32, f32),
+    /// A press in the pane at this place in the active tab: its row and column on the screen,
+    /// and how many presses in a row (1, 2 or 3).
+    SelectPress { pane: i32, row: i32, col: i32, clicks: u8 },
+    /// The pointer moved with the button down (the row may be past the screen's top or bottom).
+    SelectDrag { pane: i32, row: i32, col: i32 },
+    /// The button came up.
+    SelectRelease(i32),
+    /// Two seconds after a copy.
+    CopiedFades,
 
     // ── The surface ──
     Run(String),
@@ -179,6 +206,8 @@ pub enum Command {
     Answered(Box<Reply>),
     AnswerLost,
     Probed { tab: u64, facts: Facts },
+    /// Path rows a worker listed for what was typed in a shell (`learn.rs`).
+    PathRows { tab: u64, typed: String, dir: std::path::PathBuf, rows: Vec<crate::suggest::Row> },
     ProbeLost { tab: u64 },
     /// What a close or a quit was waiting to know: how many shells have something running.
     Checked { ticket: u64, busy: usize },

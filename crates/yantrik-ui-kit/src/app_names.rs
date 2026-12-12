@@ -14,7 +14,7 @@
 ///
 /// Short names, because that is the family the dock already used and the dock is the surface a
 /// person reads most. The suffixes went rather than being invented away: Container Manager to
-/// Containers, Music Player to Music, Image Viewer to Images. The office three keep the brand
+/// Containers, Music Player to Music, Image Viewer to Photos. The office three keep the brand
 /// the dock gave them.
 ///
 /// Keys are the shell's own app ids on the left, matching `Icons.app`, and the .desktop file
@@ -29,7 +29,7 @@ pub const APP_NAMES: &[(&str, &str)] = &[
     ("downloads", "Downloads"),
     ("editor", "Editor"),
     ("email", "Email"),
-    ("image", "Images"),
+    ("image", "Photos"),
     ("music", "Music"),
     ("network", "Network"),
     ("notes", "Notes"),

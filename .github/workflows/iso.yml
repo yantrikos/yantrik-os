@@ -191,7 +191,7 @@ jobs:
 
       - name: System dependencies
         run: |
-          sudo apt-get update
+          bash .github/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libudev-dev libssl-dev libspeechd-dev libwayland-dev \
             libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libinput-dev libgbm-dev \

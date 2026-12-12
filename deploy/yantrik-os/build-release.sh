@@ -181,6 +181,9 @@ find "$ROOT/share/browser" -name __pycache__ -type d -prune -exec rm -rf {} +
 cp "$PROJECT_ROOT/crates/yantrik-browser-ports/browsers.conf" "$ROOT/share/browser/yantrik_browser/browsers.conf" || fail "browsers.conf (the browsers' ports and profiles) did not ship"
 [ -f "$ROOT/share/browser/yantrik_browser/page.js" ] && [ -f "$ROOT/share/browser/yantrik_browser/watch.js" ] || fail "the browser service's page reader (page.js, watch.js) did not ship"
 echo "   + yantrik-browser (the browser's surface, with yantrik_surface vendored in share/browser)"
+# The Terminal's bash integration (#1661): marks the prompt and the command; loaded only by Yantrik Terminal.
+mkdir -p "$ROOT/share/terminal"
+install -m 0644 "$SCRIPT_DIR/terminal-shell-integration.bash" "$ROOT/share/terminal/terminal-shell-integration.bash" || fail "no terminal-shell-integration.bash: the Terminal would not know where the prompt ends"
 
 # The harnesses, staged by the same script as the image. The updater installs share/ with
 # --delete, and before this the bundle had no share/harnesses: every update removed what the

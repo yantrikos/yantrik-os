@@ -27,10 +27,11 @@ use crate::Terminal;
 
 mod explain;
 mod find;
-mod frame;
+pub mod frame;
 pub mod life;
 mod mind;
 pub mod panes;
+mod select;
 mod surface;
 mod tabs;
 
@@ -38,7 +39,7 @@ pub use life::CLOSING;
 pub use mind::{NOT_THE_SAME_MIND, NOT_YOURS};
 pub use tabs::first;
 
-type Fx = Effects<Terminal>;
+pub type Fx = Effects<Terminal>;
 
 /// The frame after output arrives: one a sixteenth of a second at most, and none while idle.
 pub const FRAME: TimerId = TimerId("terminal.frame");
@@ -82,6 +83,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         Command::FocusAt(i) => panes::focus_at(m, fx, i.max(0) as usize, None),
         Command::ScrollPane(i, lines) => panes::scroll_at(m, fx, i.max(0) as usize, lines),
         Command::Divider(i, delta) => panes::divider(m, fx, i, delta),
+        Command::SelectPress { pane, row, col, clicks } => select::press(m, fx, pane, row, col, clicks),
+        Command::SelectDrag { pane, row, col } => select::drag(m, fx, pane, row, col),
+        Command::SelectRelease(pane) => select::release(m, fx, pane),
+        Command::CopiedFades => select::fades(m, fx),
         Command::SetLayout { tab, panes: n } => panes::set_layout(m, fx, tab, n, None),
         Command::SplitPane(how) => panes::split(m, fx, how, None),
         Command::SetSeeThrough(percent) => crate::see_through::set(m, fx, percent),
@@ -135,10 +140,20 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         }
         Command::AnswerLost => surface::lost(m, fx),
         Command::Probed { tab, facts } => frame::probed(m, fx, tab, facts),
+        Command::PathRows { tab, typed, dir, rows } => {
+            crate::learn::paths_arrived(m, tab, typed, dir, rows);
+            crate::ghost::refresh(m, fx);
+        }
         Command::ProbeLost { tab } => frame::probe_lost(m, tab),
         Command::Checked { ticket, busy } => life::checked(m, fx, ticket, busy),
         Command::CheckLost { ticket } => life::check_lost(m, fx, ticket),
         Command::Explained { generation, answer } => explain::landed(m, fx, generation, answer),
+        Command::TakeGhost(how) => crate::ghost::take(m, fx, how),
+        Command::Privacy => {
+            crate::learn::learn(m);
+            crate::ghost::refresh(m, fx);
+        }
+        Command::HideGhost => crate::ghost::hide(m, fx),
         Command::Output => frame::output(m, fx),
         Command::Frame => frame::frame(m, fx),
         Command::Probe => frame::probe(m, fx),
@@ -154,7 +169,14 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
 
 /// A command that would show the screen's text, start a shell or type into one.
 fn reads_or_feeds_a_shell(command: &Command) -> bool {
-    starts_work(command) || matches!(command, Command::Search(_) | Command::Do(Do::Explain))
+    starts_work(command) || matches!(
+            command,
+            Command::Search(_)
+                | Command::Do(Do::Explain | Do::Copy | Do::SelectAll)
+                | Command::SelectPress { .. }
+                | Command::SelectDrag { .. }
+                | Command::SelectRelease(_)
+        )
 }
 
 /// A command that would start a shell or type into one.
@@ -168,6 +190,7 @@ fn starts_work(command: &Command) -> bool {
             | Command::FromMind(..)
             | Command::Input(_)
             | Command::Paste(_)
+            | Command::TakeGhost(_)
             | Command::SetLayout { .. }
             | Command::SplitPane(_)
             | Command::Do(
@@ -226,6 +249,9 @@ fn button(m: &mut Model, fx: &mut Fx, d: Do) {
         Do::NextMatch => find::step(m, fx, true),
         Do::PreviousMatch => find::step(m, fx, false),
         Do::Explain => explain::ask(m, fx),
+        Do::Copy => select::copy(m, fx),
+        Do::SelectAll => select::select_all(m, fx),
+        Do::Suggestions => crate::ghost::switch(m, fx),
     }
 }
 

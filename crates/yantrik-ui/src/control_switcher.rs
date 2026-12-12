@@ -378,6 +378,13 @@ pub fn commit(ui: &App, cell: Option<usize>) -> Result<serde_json::Value, String
 /// The worker's half of committing. The card goes away only once the compositor has taken the
 /// request; when the window is gone it is taken off the card, which stays up for another choice.
 fn switch_to(weak: &Weak<App>, chosen: &Cell) -> Result<serde_json::Value, String> {
+    // The stack hears the choice first (#1653): the card closing fires the overlay's close hook,
+    // and without this it would put the window that was in front back over the chosen one.
+    if !chosen.is_screen() && !chosen.title_is_shell() && chosen.is_live() {
+        crate::window_stack_live::app_brought_forward(chosen.id);
+    } else if !chosen.is_screen() && !chosen.title_is_shell() {
+        crate::window_stack_live::chose_window(&chosen.title);
+    }
     if activate_cell(chosen) {
         lock().take();
         republish(weak);

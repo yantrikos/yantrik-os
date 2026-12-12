@@ -165,7 +165,8 @@ fn real_notes_autosave_navigation_conflict_trash_preview_and_idle() {
     assert!(!ui(&app, |ui| ui.get_modified()));
     let previews = app.ui(|ui| {
         held(ui, Key::Control, |ui| {
-            (0..3)
+            // A note opens as a page, so the first press leaves it.
+            (0..4)
                 .map(|_| {
                     tap(ui, "p");
                     ui.get_preview()
@@ -173,8 +174,8 @@ fn real_notes_autosave_navigation_conflict_trash_preview_and_idle() {
                 .collect::<Vec<_>>()
         })
     });
-    assert_eq!(previews, [true, false, true], "Ctrl+P toggles the preview");
-    assert!(ui(&app, |ui| ui.get_blocks().row_count()) > 4);
+    assert_eq!(previews, [false, true, false, true], "Ctrl+P toggles the preview");
+    assert!(ui(&app, |ui| ui.get_page_blocks().row_count()) > 4);
     screenshot(&app, "notes-dark.png");
     ui(&app, |ui| {
         ui.global::<ThemeMode>().set_dark(false);
@@ -353,4 +354,35 @@ fn one_note_in_two_windows_is_drawn_in_both_and_the_window_manager_moves_the_foc
         ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
     });
     assert_eq!(super::state(&app)["focused_window"], 0, "the first window is the focused one");
+}
+
+/// A note opened by a press on a list row gives the page the keyboard, even when the search
+/// field had it: Page Down moves the page, and End goes to its foot, with no second press.
+#[test]
+fn a_note_opened_from_the_list_takes_the_page_keys() {
+    let app = started();
+    let body: String = (0..120).map(|i| format!("Paragraph number {i} of a long note.\n\n")).collect();
+    let answer = super::note(&app, "Page keys test", &body);
+    let id = std::path::PathBuf::from(answer["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().to_string();
+    let other = super::note(&app, "Another", "short");
+    let other = std::path::PathBuf::from(other["path"].as_str().unwrap()).file_name().unwrap().to_string_lossy().to_string();
+    // A page is already showing (another note), so the page is not made afresh by the open.
+    app.run(crate::command::Command::Window(crate::command::WindowAction::Open { id: other, trash: false }));
+    settle(&app);
+    ui(&app, |ui| ui.window().set_size(slint::LogicalSize::new(1120.0, 760.0)));
+    // The person has been typing a search: the field holds the keyboard.
+    key(&app, true, "f");
+    key(&app, false, "pa");
+    // Opened by the list row's own callback, as its press calls it.
+    ui(&app, move |ui| ui.invoke_choose(id.into()));
+    settle(&app);
+    assert!(ui(&app, |ui| ui.get_preview() && ui.get_page_blocks().row_count() > 50), "the note is a page");
+    ui(&app, |ui| tap(ui, &SharedString::from(Key::PageDown)));
+    let after_page = ui(&app, |ui| ui.get_page_offset());
+    assert!(after_page > 100.0, "Page Down moved the page: {after_page}");
+    ui(&app, |ui| tap(ui, &SharedString::from(Key::End)));
+    let at_foot = ui(&app, |ui| ui.get_page_offset());
+    assert!(at_foot > after_page, "End went to the foot: {at_foot}");
+    ui(&app, |ui| tap(ui, &SharedString::from(Key::Home)));
+    assert_eq!(ui(&app, |ui| ui.get_page_offset()), 0.0);
 }

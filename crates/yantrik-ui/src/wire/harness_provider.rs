@@ -83,6 +83,24 @@ impl Unpicked {
 /// either it stops ([`Unpicked::Gone`]). The one exception is a pick too small for the harness: it
 /// falls to the first model that fits, and says so ([`Start::TooSmall`]).
 pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
+    starting_model_with(harness, false, true)
+}
+
+/// [`starting_model`] for drawing the picker's row (#1615): the consent file is the kept copy
+/// (`load_shown`), one `stat` when nothing changed. Nothing that sends, starts or refuses calls this.
+pub(crate) fn starting_model_shown(harness: &str) -> Result<Start, Unpicked> {
+    starting_model_with(harness, false, false)
+}
+
+/// [`starting_model`] for an action: the person chose "Use Yantrik models", or an install is
+/// wiring a harness. The harness's request size is read from the manifests as they are on disk
+/// now, so a harness upgraded by `yos`, a package or a hand edit a moment ago is not let through
+/// on the size it had. Not for the picker's timer or the gateway's per-request path.
+pub(crate) fn starting_model_chosen(harness: &str) -> Result<Start, Unpicked> {
+    starting_model_with(harness, true, true)
+}
+
+fn starting_model_with(harness: &str, fresh: bool, consent_fresh: bool) -> Result<Start, Unpicked> {
     let catalogue = crate::ai_accounts::catalogue();
     if catalogue.models().next().is_none() {
         return Err(Unpicked::Nothing(
@@ -90,7 +108,10 @@ pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
         ));
     }
     let name = crate::answering::mind_name(harness);
-    let need = crate::harness_request::request_need(harness);
+    // The kept table: this is also reached from the picker on the UI thread and from the gateway per
+    // request, neither of which may stat the disk. Up to one reload window old, and a harness's request
+    // size changes only with its own upgrade; the refusal on a person's action reads fresh.
+    let need = if fresh { crate::harness_request::request_need_fresh(harness) } else { crate::harness_request::request_need(harness) };
     let accounts = crate::ai_accounts::accounts();
     let room_of = |m: &str| catalogue.find(m).and_then(|cm| accounts.iter().find(|a| a.id == cm.account).map(|a| crate::gateway::accounts::room_for(a, &cm.model)));
     // The sentence when a model's provider takes fewer tokens a request than this harness sends first:
@@ -99,7 +120,8 @@ pub(crate) fn starting_model(harness: &str) -> Result<Start, Unpicked> {
     // The first model that may hear the harness's words (on this computer only, in private mode) and takes its first request. Err: every model
     // it may use is too small (the sentence says so), or none may be used at all (`None`).
     let first_usable = || {
-        let allowed = crate::ai_accounts::consent::load(&crate::ai_accounts::consent::path());
+        let cpath = crate::ai_accounts::consent::path();
+        let allowed = if consent_fresh { crate::ai_accounts::consent::load(&cpath) } else { crate::ai_accounts::consent::load_shown(&cpath) };
         let private = crate::private_mode::is_on();
         let mut skipped = false;
         let found = catalogue.models().find(|m| {
@@ -157,7 +179,7 @@ fn choose(
 fn install_offer(harness: &str) -> Result<provider_handoff::Offer, String> {
     Ok(provider_handoff::Offer {
         token: provider_handoff::Token(yantrik_gateway::tokens::mint()?),
-        model: starting_model(harness).map(|s| s.model().to_string()).unwrap_or_else(|_| yantrik_gateway::PICKED.to_string()),
+        model: starting_model_chosen(harness).map(|s| s.model().to_string()).unwrap_or_else(|_| yantrik_gateway::PICKED.to_string()),
         models: crate::ai_accounts::catalogue().models().cloned().collect(),
         rooms: catalogue_rooms(),
     })
@@ -257,7 +279,7 @@ pub(crate) fn wire_after_install(harness: &str) {
         Ok(provider_handoff::Wired::Now) if crate::onboarding::marker_path().exists() => {
             let Some(name) = provider_handoff::adapter_for(harness).map(|a| a.name()) else { return };
             let id = harness.to_string();
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade())) else { return };
                 crate::wire::toast::push(
                     &ui,
@@ -282,7 +304,7 @@ pub(crate) fn wire_after_install(harness: &str) {
             // The install itself stands; the person is told it still uses its own models, why, and
             // where to try again. A harness with no model step has nothing to tell.
             let Some(name) = provider_handoff::adapter_for(harness).map(|a| a.name().to_string()) else { return };
-            let _ = slint::invoke_from_event_loop(move || {
+            let _ = crate::timer_census::post(concat!(file!(), ":", line!()), move || {
                 let Some(ui) = UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade())) else { return };
                 crate::wire::toast::push(&ui, not_wired_toast(&name, &e), 1);
             });
@@ -317,7 +339,7 @@ pub(crate) fn undo_wired(harness: &str) {
 fn plan_gateway(harness: &str) -> Result<Plan, String> {
     let adapter = provider_handoff::adapter_for(harness)
         .ok_or_else(|| format!("{harness} cannot be pointed at Yantrik models from here yet — it keeps its own settings"))?;
-    let model = starting_model(harness).map_err(|u| u.words(harness))?.model().to_string();
+    let model = starting_model_chosen(harness).map_err(|u| u.words(harness))?.model().to_string();
     let offer = provider_handoff::Offer {
         token: provider_handoff::Token(yantrik_gateway::tokens::mint()?),
         model,

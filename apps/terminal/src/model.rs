@@ -26,6 +26,8 @@ pub const PART_RAISE: &str = "raise";
 pub const PART_SEE_THROUGH: &str = "see-through";
 /// The pane grid: where each pane sits, its frame, and the bar over a broadcast.
 pub const PART_PANES: &str = "panes";
+/// Text for the window to put on the clipboard (`Model::copy`).
+pub const PART_COPY: &str = "copy";
 
 /// The most tabs open at once. Each tab is a shell process and a PTY, so the number stays
 /// bounded; 32 is enough for an agent that opens tabs as it works (#683) without exhausting the
@@ -79,6 +81,20 @@ pub struct Tab {
     pub owner: Option<crate::owner::Owner>,
     /// The window tab this shell is a pane of (`panes.rs`). A tab with no split is one pane.
     pub group: u64,
+    /// What the shell is being typed at, offered as grey and a list (`learn.rs`). Filled when the
+    /// typed text changes; drawn by `ghost.rs` and the view (#1661, slice 2). Never in `describe`.
+    pub suggestion: Option<crate::suggest::Suggestion>,
+    /// The text the suggestion is for, so an unchanged line is not worked out again.
+    pub typed: Option<String>,
+    /// The line Esc hid the grey suggestion on: no ghost while the line is exactly this
+    /// (`ghost.rs`); any change to the line forgets it.
+    pub hidden: Option<String>,
+    /// Path rows a worker listed for exactly `typed` (`learn::paths_arrived`).
+    pub paths: Vec<crate::suggest::Row>,
+    /// The session's revision when `learn.rs` last looked.
+    pub learned: u64,
+    /// What the person selected with the mouse in this pane (`selection.rs`, #1652).
+    pub selection: Option<crate::selection::Selection>,
 }
 
 /// What a prompt is about to end.
@@ -134,9 +150,21 @@ pub struct Model {
     pub font_size: i32,
     /// How much of the panes' ground stays, 60 to 100 (`see_through.rs`).
     pub see_through: i64,
+    /// "Suggestions" in the More menu: the grey suggestion is drawn and its keys work.
+    pub suggestions: bool,
+    /// How many times the foot has named the key, and stops at `ghost::HINTS`.
+    pub hinted: u8,
+    /// What the window was last told about the grey suggestion, so a change is drawn and a quiet
+    /// shell is not (`ghost::refresh`).
+    pub ghosted: Vec<(u64, Option<crate::ghost::Ghost>)>,
     /// This window's renderer gives the compositor alpha (`see_through::backend_has_alpha`).
     pub alpha_now: bool,
     pub notice: String,
+    /// The text the window is to put on the clipboard, and how many times it has been asked to:
+    /// a copy is a count that moved, so the same words copied twice are copied twice.
+    pub copy: (u64, String),
+    /// The sentence a copy put on the notice line, so only that one is taken off again.
+    pub copied_said: String,
     /// The window's tabs, each holding one to six of the shells in `tabs` (`panes.rs`).
     pub groups: Vec<crate::panes::Group>,
     /// The id the next window tab gets.
@@ -182,6 +210,10 @@ pub struct Model {
     pub answer: Value,
 
     pub hub: Hub,
+    /// What was run before, kept on this machine (`history.rs`). Empty in a Mind's copy.
+    pub history: crate::history::History,
+    /// The tools the suggester knows (`suggest/spec.rs`).
+    pub specs: crate::suggest::Specs,
     /// This copy is drawn for a Mind: terminal contents are hidden and nothing is typed.
     pub for_mind: bool,
     pub mind: Arc<dyn Mind>,
@@ -199,8 +231,13 @@ impl Model {
             cols: 100,
             font_size: FONT_DEFAULT,
             see_through: crate::see_through::FULL,
+            suggestions: true,
+            hinted: 0,
+            ghosted: Vec::new(),
             alpha_now: true,
             notice: String::new(),
+            copy: (0, String::new()),
+            copied_said: String::new(),
             groups: Vec::new(),
             next_group: 0,
             canvas: None,
@@ -226,6 +263,8 @@ impl Model {
             ending: false,
             answer: Value::Null,
             hub,
+            history: crate::history::History::none(),
+            specs: crate::suggest::Specs::default(),
             for_mind,
             mind,
         }
@@ -234,6 +273,8 @@ impl Model {
     /// A saved layout is asked for: its shells are started one after another, the first now.
     pub fn restore(&mut self, saved: crate::saved::Saved) {
         self.see_through = saved.see_through;
+        self.suggestions = saved.suggestions;
+        self.hinted = saved.hinted;
         self.plan = saved.plan();
         self.kept = saved;
     }

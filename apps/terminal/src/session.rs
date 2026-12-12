@@ -23,7 +23,7 @@ enum Input {
     Resize(u16, u16),
 }
 struct State {
-    parser: Mutex<vt100::Parser>,
+    parser: Mutex<vt100::Parser<crate::shell_marks::Marks>>,
     alive: AtomicBool,
     closing: AtomicBool,
     exit: Mutex<Option<i32>>,
@@ -74,7 +74,10 @@ pub enum Blocked {
 
 impl Session {
     pub fn spawn(dir: &Path, rows: u16, cols: u16, notify: Notify) -> anyhow::Result<Self> {
-        Self::spawn_shell(&Self::login_shell(), &["-i"], dir, rows, cols, notify)
+        let shell = Self::login_shell();
+        let args = crate::integration::args(&shell, crate::integration::script().as_deref());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Self::spawn_shell(&shell, &args, dir, rows, cols, notify)
     }
 
     /// The person's shell, or the first of bash and sh that is there.
@@ -124,6 +127,15 @@ impl Session {
                 return Err(std::io::Error::last_os_error().into());
             }
         }
+        // A shell started with the integration (`--rcfile`, directly, not behind a wrapper) is given its
+        // own nonce on an inherited pipe, fd 3: the rcfile reads it and closes it before the person's
+        // own files run. Never in the environment (`/proc/<pid>/environ` outlives an `unset`). Any other
+        // shell gets no nonce, no fd and no variable, and no mark of it is believed.
+        let (nonce, nonce_fd) = match !wrapped && args.first() == Some(&"--rcfile") {
+            true => nonce_pipe().map_or((None, None), |(n, fd)| (Some(n), Some(fd))),
+            false => (None, None),
+        };
+        let nonce_raw = nonce_fd.as_ref().map(AsRawFd::as_raw_fd);
         let mut command = std::process::Command::new(shell);
         command
             .args(args)
@@ -142,6 +154,18 @@ impl Session {
         unsafe {
             command.pre_exec(move || {
                 crate::child::tidy(limit, &held);
+                // The nonce pipe becomes fd 3, which `tidy` has not marked to close on exec. If that cannot
+                // be done, fd 3 is closed: the shell then has no nonce and no mark of it is believed.
+                if let Some(fd) = nonce_raw {
+                    let placed = if fd == crate::integration::NONCE_FD {
+                        libc::fcntl(fd, libc::F_SETFD, 0) >= 0
+                    } else {
+                        libc::dup2(fd, crate::integration::NONCE_FD) >= 0
+                    };
+                    if !placed {
+                        libc::close(crate::integration::NONCE_FD);
+                    }
+                }
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -149,9 +173,11 @@ impl Session {
             });
         }
         let mut child = command.spawn()?;
+        // The read end was the child's; the write end closed when the nonce was written.
+        drop(nonce_fd);
         let pid = child.id();
         let state = Arc::new(State {
-            parser: Mutex::new(vt100::Parser::new(rows, cols, HISTORY_LINES)),
+            parser: Mutex::new(vt100::Parser::new_with_callbacks(rows, cols, HISTORY_LINES, crate::shell_marks::Marks::new(nonce))),
             alive: AtomicBool::new(true),
             closing: AtomicBool::new(false),
             exit: Mutex::new(None),
@@ -244,7 +270,13 @@ impl Session {
                             Ok(0) => break 'worker,
                             Ok(n) => {
                                 shared.tty.note_shell(pid);
-                                shared.parser.lock().unwrap().process(&bytes[..n]);
+                                {
+                                    let mut parser = shared.parser.lock().unwrap();
+                                    parser.process(&bytes[..n]);
+                                    if parser.callbacks().phase() == crate::shell_marks::Phase::Typing {
+                                        parser.callbacks_mut().note_echo(crate::shell_marks::password_prompt_up(raw));
+                                    }
+                                }
                                 shared.revision.fetch_add(1, Ordering::Release);
                                 changed();
                             }
@@ -357,6 +389,25 @@ impl Session {
         }
         self.send(Input::Resize(size.0, size.1))
     }
+    /// What the shell's marks have told (`shell_marks.rs`), read with the screen they were read on.
+    pub fn marks<R>(&self, f: impl FnOnce(&crate::shell_marks::Marks, &vt100::Screen) -> R) -> R {
+        let parser = self.state.parser.lock().unwrap();
+        f(parser.callbacks(), parser.screen())
+    }
+    /// For a test: bytes the shell's output parser takes as if the shell had written them.
+    #[cfg(test)]
+    pub fn feed_for_test(&self, bytes: &[u8]) {
+        self.state.parser.lock().unwrap().process(bytes);
+    }
+    /// For a test: the pty says echo is off in line mode, as a password prompt does.
+    #[cfg(test)]
+    pub fn echo_off_for_test(&self) {
+        self.state.parser.lock().unwrap().callbacks_mut().note_echo(true);
+    }
+    /// The commands that ended since the last call.
+    pub fn take_ran(&self) -> Vec<crate::shell_marks::Ran> {
+        self.state.parser.lock().unwrap().callbacks_mut().take_ran()
+    }
     pub fn alive(&self) -> bool {
         self.state.alive.load(Ordering::Acquire)
     }
@@ -430,6 +481,16 @@ impl Session {
     pub fn geometry(&self) -> (usize, (u16, u16)) {
         let parser = self.state.parser.lock().unwrap();
         (parser.screen().scrollback(), parser.screen().size())
+    }
+    /// Reads or walks the screen under the parser's lock. The caller leaves the scrollback as it
+    /// found it; nothing is announced.
+    pub fn with_screen<R>(&self, f: impl FnOnce(&mut vt100::Screen) -> R) -> R {
+        f(self.state.parser.lock().unwrap().screen_mut())
+    }
+    /// The view changed (it was scrolled through `with_screen`): the window is told to draw it.
+    pub fn nudge(&self) {
+        self.state.revision.fetch_add(1, Ordering::Release);
+        (self.notify)();
     }
     pub fn set_scrollback(&self, offset: usize) {
         self.state
@@ -640,6 +701,22 @@ fn open_pty(rows: u16, cols: u16) -> std::io::Result<(std::fs::File, std::fs::Fi
     let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(slave.to_bytes()));
     let pts = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(path)?;
     Ok((master, pts))
+}
+
+/// A fresh nonce, written to a pipe whose read end is returned: the shell's end. The nonce is 33
+/// bytes, so it fits the pipe and nothing waits; the write end is closed here.
+fn nonce_pipe() -> Option<(String, OwnedFd)> {
+    let nonce = crate::shell_marks::fresh_nonce()?;
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` holds the two descriptors `pipe2` fills in; each is owned at once.
+    let (read, mut write) = unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return None;
+        }
+        (OwnedFd::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1]))
+    };
+    write.write_all(format!("{nonce}\n").as_bytes()).ok()?;
+    Some((nonce, read))
 }
 
 fn dimensions(rows: u16, cols: u16) -> (u16, u16) {

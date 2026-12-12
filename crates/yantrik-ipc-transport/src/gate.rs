@@ -574,6 +574,49 @@ fn spend_params(
     params
 }
 
+/// May the caller spend request `id`, which was asked for `asked_for` (empty: for no agent), for
+/// `app.action`?
+///
+/// The one rule, pure, shared by the shell's `consume_approval` and by every test stand-in for
+/// it, so the two cannot drift apart (#1348: a stand-in stricter than the shell passed a test the
+/// shell would have failed). `calling` is who the call arrived as:
+///
+/// - `None`: no agent token came with the call. It spends a grant that was asked for no agent. A
+///   grant an AGENT asked for is spent by it **only when the action is not strict**
+///   ([`crate::always_asked::strict_about_agents`], today `shell.send_mail`): for a strict action
+///   leaving the token out must not pass as the companion. For any other action a call that names
+///   no agent spends as no agent, as it always has, because the Python surfaces spend that way
+///   until the shell can tell a surface it launched (#466, #1640).
+/// - `Some(Err(_))`: a token came and was not believed. It spends nothing.
+/// - `Some(Ok(agent))`: that agent spends what was asked for it, and nothing else. A grant asked
+///   for no agent is not an agent's to spend; a child handed its parent's id is refused.
+pub fn grant_belongs(
+    id: &str,
+    asked_for: &str,
+    calling: Option<Result<&str, &str>>,
+    app: &str,
+    action: &str,
+) -> Result<(), String> {
+    let not_yours = || {
+        format!(
+            "`{id}` was asked for {}, not for the agent making this call. A grant is not handed \
+             from one agent to another — ask for your own. Nothing was authorised.",
+            if asked_for.is_empty() { "by a caller that runs as no agent".to_string() } else { format!("agent `{asked_for}`") }
+        )
+    };
+    match calling {
+        None if asked_for.is_empty() => Ok(()),
+        None if !crate::always_asked::strict_about_agents(app, action) => Ok(()),
+        None => Err(not_yours()),
+        Some(Err(_)) => Err(format!(
+            "the agent token that came with this call was not believed, so `{id}` was not spent. \
+             Nothing was authorised."
+        )),
+        Some(Ok(agent)) if agent == asked_for => Ok(()),
+        Some(Ok(_)) => Err(not_yours()),
+    }
+}
+
 /// The grant an `app.act` call carries: the `request_id` the shell answered `request_approval`
 /// with, once a person has pressed Allow. Optional, and deliberately so — most calls need none —
 /// and an empty one is none.
@@ -1917,5 +1960,38 @@ mod tests {
         assert_eq!(full["outcome"], "allow", "full bypass runs it unasked");
         let plan = find("plan/standard/ceiling=sensitive/unrecoverable=false/open_ended=true/rule=true/grant=false".into());
         assert_eq!((plan["outcome"].as_str(), plan["door"].as_str()), (Some("GRANT"), Some("refuse")), "plan refuses it, rule or not");
+    }
+
+    /// Whose grant it is. For `shell.send_mail` (strict) a call that names no agent cannot spend an
+    /// agent's grant; for any other action (a browser one) it still does, as it always has, until
+    /// the shell can tell a surface it launched from anything else (#466, #1640): pinned so nobody
+    /// tightens it by accident and stops the Python surfaces.
+    #[test]
+    fn a_grant_is_spent_only_by_the_agent_it_was_asked_for_for_a_strict_action() {
+        let mail = |asked: &str, calling| grant_belongs("a-1", asked, calling, "shell", "send_mail");
+        assert!(mail("pi:c-1", Some(Ok("pi:c-1"))).is_ok());
+        let other = mail("pi:c-1", Some(Ok("pi:c-2"))).unwrap_err();
+        assert!(other.contains("not for the agent making this call") && other.contains("pi:c-1"), "{other}");
+        let none = mail("pi:c-1", None).unwrap_err();
+        assert!(none.contains("not for the agent making this call") && none.contains("agent `pi:c-1`"), "leaving the token out must not pass as the companion: {none}");
+        // A grant asked for no agent: a call naming none spends it; an agent does not.
+        assert!(mail("", None).is_ok());
+        assert!(mail("", Some(Ok("pi:c-1"))).unwrap_err().contains("by a caller that runs as no agent"));
+        // A token that was not believed spends nothing, whoever the grant was for.
+        assert!(mail("pi:c-1", Some(Err("no"))).is_err());
+        assert!(mail("", Some(Err("no"))).is_err());
+    }
+
+    #[test]
+    fn a_call_naming_no_agent_still_spends_an_agents_grant_for_any_other_action() {
+        for (app, action) in [("browser", "go"), ("browser", "click"), ("blender", "render"), ("notes", "create_note"), ("shell", "agent_run")] {
+            let other = |asked: &str, calling| grant_belongs("a-1", asked, calling, app, action);
+            assert!(other("pi:c-1", None).is_ok(), "{app}.{action}: a Python surface spends with no token (#466)");
+            assert!(other("pi:c-1", Some(Ok("pi:c-1"))).is_ok());
+            assert!(other("pi:c-1", Some(Ok("pi:c-2"))).unwrap_err().contains("not for the agent making this call"), "{app}.{action}");
+            assert!(other("", None).is_ok());
+            assert!(other("", Some(Ok("pi:c-1"))).is_err());
+            assert!(other("pi:c-1", Some(Err("no"))).is_err());
+        }
     }
 }

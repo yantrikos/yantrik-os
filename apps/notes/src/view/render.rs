@@ -11,7 +11,8 @@ use crate::note::NoteText;
 use crate::pane::{Cue, Pane};
 use crate::update::recovery::Showing;
 use crate::update::{closing, leaving, recovery, said};
-use crate::{BookRow, NoteRow, NotesApp, PreviewBlock};
+use crate::view::page::{Link, Page, Run};
+use crate::{BookRow, NoteRow, NotesApp, PageBlock, PageLink};
 
 /// The busy flag, the footer's save state, the notice line, and whether the library takes edits.
 pub const STATUS: &str = "status";
@@ -113,9 +114,7 @@ pub fn render(ui: &NotesApp, window: WindowId, m: &Model, changed: &Changed) {
         library(ui, pane, m.for_mind);
     }
     if changed.has(PREVIEW) {
-        let blocks: Vec<PreviewBlock> =
-            pane.blocks.iter().map(|b| PreviewBlock { text: shown_if_any(m.for_mind, &b.text).as_ref().into(), kind: b.kind }).collect();
-        ui.set_blocks(ModelRc::new(VecModel::from(blocks)));
+        page(ui, &pane.page, m.for_mind);
     }
     // Last: a focus or a caret lands on what was just drawn. The keys are moved only in the
     // focused window: a window behind it that was shown a note does not take them, since taking
@@ -252,4 +251,130 @@ fn library(ui: &NotesApp, pane: &Pane, for_mind: bool) {
         })
         .collect();
     ui.set_notes(ModelRc::new(VecModel::from(rows)));
+}
+
+/// The words of a block with links, for one `StyledText`: the text as text (every mark escaped,
+/// so none runs) and each link as its words, going to `note:` and the note's file name.
+fn styled_runs(runs: &[Run]) -> slint::StyledText {
+    let mut markdown = String::new();
+    let mut plain = String::new();
+    for run in runs {
+        match run {
+            Run::Text(t) => {
+                markdown.push_str(&escaped(t));
+                plain.push_str(t);
+            }
+            Run::Link { text, id } => {
+                markdown.push_str(&format!("[{}]({}{})", escaped(text), LINK_SCHEME, encoded(id)));
+                plain.push_str(text);
+            }
+        }
+    }
+    slint::StyledText::from_markdown(&markdown).unwrap_or_else(|_| slint::StyledText::from_plain_text(&plain))
+}
+
+/// The scheme of a link to a note.
+const LINK_SCHEME: &str = "note:";
+
+/// `text` with every ASCII punctuation mark made a plain character, and a line end a line break.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\\n"),
+            '\r' => {}
+            c if c.is_ascii_punctuation() => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn encoded(id: &str) -> String {
+    let mut out = String::new();
+    for b in id.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The note a pressed link names: its file name, from the link `styled_runs` made.
+pub fn note_id_of(url: &str) -> String {
+    let rest = url.strip_prefix(LINK_SCHEME).unwrap_or(url);
+    let bytes = rest.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%').then(|| rest.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The page of a note, drawn. Everything that says something of the note goes through the same
+/// gate as the editor's text does: a Mind's window shows the masking sentence for a block, the
+/// line under the title and who wrote it, and no note's name at all, since the names of other
+/// notes are a way to learn what a note says.
+fn page(ui: &NotesApp, page: &Page, for_mind: bool) {
+    let blocks: Vec<PageBlock> = page
+        .blocks
+        .iter()
+        .map(|b| PageBlock {
+            kind: b.kind,
+            level: b.level,
+            text: shown_if_any(for_mind, &b.text).as_ref().into(),
+            done: b.done,
+            marker: b.marker.clone().into(),
+            line: b.line,
+            linked: !for_mind && !b.runs.is_empty(),
+            styled: if for_mind || b.runs.is_empty() { slint::StyledText::default() } else { styled_runs(&b.runs) },
+        })
+        .collect();
+    ui.set_page_blocks(ModelRc::new(VecModel::from(blocks)));
+    ui.set_page_meta(shown_if_any(for_mind, &page.meta).as_ref().into());
+    ui.set_page_by_y(shown_if_any(for_mind, &page.by_y).as_ref().into());
+    let links = |links: &[Link]| -> ModelRc<PageLink> {
+        let drawn: Vec<PageLink> = links
+            .iter()
+            .filter(|_| !for_mind)
+            .map(|l| PageLink { id: l.id.clone().into(), title: l.title.clone().into(), why: "".into() })
+            .collect();
+        ModelRc::new(VecModel::from(drawn))
+    };
+    ui.set_page_names(links(&page.names));
+    ui.set_page_named_by(links(&page.named_by));
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn a_note_name_goes_through_a_link_and_comes_back() {
+        for id in ["pump quote.md", "a(b)%c.md", "naïve ☕.md", "x.md"] {
+            assert_eq!(note_id_of(&format!("{LINK_SCHEME}{}", encoded(id))), id);
+        }
+        assert!(!encoded("a b)").contains([' ', ')']));
+    }
+
+    #[test]
+    fn text_is_escaped_so_no_mark_runs() {
+        assert_eq!(escaped("**b** [x](y) 1."), "\\*\\*b\\*\\* \\[x\\]\\(y\\) 1\\.");
+        assert_eq!(escaped("a\nb"), "a\\\nb");
+    }
 }

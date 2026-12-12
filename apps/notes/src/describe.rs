@@ -8,6 +8,7 @@ use yantrik_app::documents::{DraftState, Durability, OutsideState, SaveState};
 use crate::model::Model;
 use crate::note::Note;
 use crate::pane::Pane;
+use crate::view::page;
 use crate::store::{read, LIMIT};
 
 /// The one line a mind reads first, and the state behind it.
@@ -68,6 +69,8 @@ pub fn view(m: &Model) -> View {
         .with("unsaved", open.as_ref().is_some_and(|n| n.unsaved()) || offered)
         .with("lines", shown.map(|s| s.text.lines().count() as i64))
         .with("characters", shown.map(|s| s.text.chars().count() as i64))
+        // What the page shows of a note that a mind may know: how many tasks are ticked and open.
+        .with("tasks", shown.map(|s| tasks(&s.text)))
         .with("trashed_note_open", open.as_ref().is_some_and(|n| n.trash()))
         .with("outside", open.as_ref().map(|n| outside(n.outside())))
         .with("save_failure", open.as_ref().and_then(|n| save_failure(&n.doc.save)))
@@ -117,6 +120,13 @@ pub fn view(m: &Model) -> View {
         // which window that is, and what each open window shows.
         .with("focused_window", m.pane.window.0 as i64)
         .with("windows", windows(m))
+}
+
+/// `describe.tasks`: the note's tasks, ticked and open.
+fn tasks(text: &str) -> Value {
+    let all: Vec<_> = page::blocks(text, "").into_iter().filter(|b| b.kind == page::TASK).collect();
+    let done = all.iter().filter(|b| b.done).count();
+    json!({ "done": done, "open": all.len() - done })
 }
 
 /// `describe.windows`: every open window, in the order they were opened, with the note it shows

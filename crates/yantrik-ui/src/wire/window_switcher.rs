@@ -34,7 +34,26 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         // shows it (#1591). Not a toplevel, so the compositor knows nothing of it.
         if let Some(ui) = shell.upgrade() {
             if let Some(screen) = screen_of_entry(&ui, &title) {
-                match super::open_screens::click(&super::open_screens::current(), screen) {
+                // From the one stack (#1653): in front → put away; anything else → bring to the top.
+                use yantrik_shell_core::window_stack::Click as Rule;
+                // Minimised only when the compositor agrees the shell is what the person sees: a
+                // window drawn over the screen is not something to "put away" (#1653).
+                let followed = crate::toplevel_watch::followed();
+                let rule = crate::window_stack_live::click_screen(screen)
+                    .map(|c| {
+                        crate::window_stack_live::click_agreed(
+                            c,
+                            followed,
+                            // The shell was in front BEFORE the click: the dock is in the shell's
+                            // window, so the click itself makes the shell the activated window.
+                            crate::toplevel_watch::shell_was_in_front(),
+                        )
+                    })
+                    .map(|c| match c {
+                        Rule::Minimise => super::open_screens::Click::Minimise,
+                        Rule::BringToTop => super::open_screens::Click::Show,
+                    });
+                match rule.or_else(|| super::open_screens::click(&super::open_screens::current(), screen)) {
                     Some(super::open_screens::Click::Minimise) => {
                         // Put away: the shell goes to the desktop and the screen stays open.
                         ui.set_current_screen(1);
@@ -49,7 +68,28 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 return;
             }
         }
-        if crate::toplevel_watch::was_in_front(&title) {
+        // An app window: the stack says whether the person can see it (#1653). A window that is
+        // minimised or covered is brought to the top, never "minimised" again. The compositor's
+        // own order of events is the fallback while the stack has not seen the window.
+        let by_stack = crate::window_stack_live::app_id_of_title(&title).and_then(crate::window_stack_live::click_app);
+        let put_away = match by_stack {
+            Some(rule) => {
+                let agreed = crate::window_stack_live::click_agreed(
+                    rule,
+                    crate::toplevel_watch::followed(),
+                    crate::toplevel_watch::was_in_front(&title),
+                );
+                agreed == yantrik_shell_core::window_stack::Click::Minimise
+            }
+            None => crate::toplevel_watch::was_in_front(&title),
+        };
+        if !put_away {
+            // The person asked for this window: it is the top, and the shell stops covering.
+            if let Some(id) = crate::window_stack_live::app_id_of_title(&title) {
+                crate::window_stack_live::app_brought_forward(id);
+            }
+        }
+        if put_away {
             tracing::info!(title = %title, "Putting away the window in front");
             if let Err(why) = crate::windows::minimise(&title) {
                 tracing::warn!(title = %title, %why, "could not put away the window in front");
