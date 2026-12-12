@@ -2441,13 +2441,21 @@ os_release_get() { # <file> <key>
 # touched, every other line stays, the file is replaced by a rename, and a second run does nothing.
 reconcile_os_release_codename() {
   local f u cn id tmp; f="$(security_os_etc)"; u="$(security_os_usr)"
-  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  [ -e "$f" ] || [ -L "$f" ] || return 0
   id="$(os_release_get "$f" ID)"
   [ "$id" = yantrik ] || return 0
-  [ -z "$(os_release_get "$f" VERSION_CODENAME)" ] || return 0
+  if [ -L "$f" ] || [ ! -f "$f" ]; then
+    info "$f is a symlink or not a plain file: VERSION_CODENAME not added"; return 0
+  fi
+  if grep -q '^VERSION_CODENAME=' "$f" 2>/dev/null; then
+    [ -n "$(os_release_get "$f" VERSION_CODENAME)" ] || info "VERSION_CODENAME is present but empty in $f; not changing it"
+    return 0
+  fi
   cn="$(os_release_get "$u" VERSION_CODENAME)"
-  [ -n "$cn" ] && [ "$(os_release_get "$u" ID)" = debian ] || return 0
-  case "$cn" in *[!a-z0-9]*) return 0 ;; esac
+  if [ "$(os_release_get "$u" ID)" != debian ] || [ -z "$cn" ]; then
+    info "no Debian VERSION_CODENAME in $u: not adding one to $f"; return 0
+  fi
+  case "$cn" in *[!a-z0-9]*) info "the codename in $u ('$(printf '%s' "$cn" | tr -c 'a-zA-Z0-9 ._-' '?' | cut -c1-40)') is not lowercase letters and digits: not adding it to $f"; return 0 ;; esac
   tmp="$(mktemp)"
   { cat "$f"; [ -z "$(tail -c1 "$f")" ] || printf '\n'; printf 'VERSION_CODENAME=%s\n' "$cn"; } > "$tmp"
   if security_write "$f" "$tmp"; then info "added VERSION_CODENAME=$cn to $f (Debian's own file says so; tools read it for the release)"
@@ -2462,10 +2470,12 @@ security_codename() {
 }
 security_is_debian() {
   [ -n "$(apt_setting CODENAME "")" ] && return 0
-  local f; f="$(security_os_etc)"
-  [ "$(os_release_get "$f" ID)" = debian ] && return 0
-  case " $(os_release_get "$f" ID_LIKE) " in *" debian "*) return 0 ;; esac
-  [ "$(os_release_get "$(security_os_usr)" ID)" = debian ]
+  # Debian itself, or Yantrik on a Debian base. ID_LIKE=debian is not enough: Ubuntu, Mint and
+  # Raspberry Pi OS have their own security archives, and Debian's would break them.
+  local id usr; id="$(os_release_get "$(security_os_etc)" ID)"; usr="$(os_release_get "$(security_os_usr)" ID)"
+  [ "$id" = debian ] && return 0
+  [ "$id" = yantrik ] && [ "$usr" = debian ] && return 0
+  [ "$usr" = debian ]
 }
 # What this machine's own sources say, read only: one line per fact, `has <suite>` for each of
 # <codename>-updates and <codename>-security an enabled `deb` source names, and `uri <uri>` for
@@ -7269,6 +7279,55 @@ APT
     t "the installer takes VERSION_CODENAME from the target's /usr/lib/os-release" '"$M/usr/lib/os-release"' "$(grep 'DEBIAN_CODENAME=' "$(dirname "$bd")/yantrik-install.sh")"
     is "and does not type it" "" "$(grep -n 'VERSION_CODENAME=trixie' "$(dirname "$bd")/yantrik-install.sh" || true)"
   fi
+
+  # Ubuntu (and Mint, Pop!_OS, Raspberry Pi OS) say ID_LIKE=debian but have their own security archive:
+  # nothing is written, and the skip says why.
+  local su="$root/ubuntu"; mkdir -p "$su/apt/sources.list.d" "$su/apt/apt.conf.d"
+  printf 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\nVERSION_CODENAME=noble\n' > "$su/os-release"; cp "$su/os-release" "$su/usr-os-release"
+  printf 'deb http://archive.ubuntu.com/ubuntu noble main\n' > "$su/apt/sources.list"
+  out="$(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$su/apt" "YANTRIK_OS_RELEASE=$su/os-release" "YANTRIK_USR_OS_RELEASE=$su/usr-os-release" "$0" reconcile-security 2>&1)"
+  t "an Ubuntu base is skipped, and it says why" "not a Debian base: no security sources set up" "$out"
+  is "no sources file is written for Ubuntu" "none" "$(ls "$su/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
+  is "no 52 file" "none" "$(ls "$su/apt/apt.conf.d/52yantrik-unattended-upgrades" 2>/dev/null || echo none)"
+  is "no 20auto-upgrades" "none" "$(ls "$su/apt/apt.conf.d/20auto-upgrades" 2>/dev/null || echo none)"
+  # The writers' codename guard, run as the scripts have it, against a scratch target root.
+  local gw gdir="$root/guard" gscript
+  for gw in "$bd" "$(dirname "$bd")/yantrik-install.sh"; do
+    [ -f "$gw" ] || continue
+    gscript="$(sed -n '/^# codename-guard:begin/,/^# codename-guard:end/p' "$gw")"
+    t "$(basename "$gw") has the codename guard" "codename-guard:end" "$gscript"
+    local gv
+    for gv in 'tri xie' 'Trixie' 'trixie;rm' '' 'trixie'; do
+      rm -rf "$gdir"; mkdir -p "$gdir/usr/lib"
+      if [ -n "$gv" ]; then printf 'VERSION_CODENAME=%s\n' "$gv" > "$gdir/usr/lib/os-release"; else printf 'ID=debian\n' > "$gdir/usr/lib/os-release"; fi
+      out="$(ROOTFS="$gdir" M="$gdir" bash -c "$gscript"$'\n''printf "[%s]" "$DEBIAN_CODENAME"' 2>&1)"
+      case "$gv" in
+        trixie) is "$(basename "$gw"): a good codename is taken" "[trixie]" "$out" ;;
+        '')     t "$(basename "$gw"): no codename writes none and says so" "no VERSION_CODENAME" "$out"; t "$(basename "$gw"): and leaves it empty" "[]" "$out" ;;
+        *)      t "$(basename "$gw"): '$gv' is refused with a reason" "not lowercase letters and digits" "$out"; t "$(basename "$gw"): and nothing is written for it" "[]" "$out" ;;
+      esac
+    done
+  done
+  # An existing VERSION_CODENAME="" is left, said once per run, and never doubled.
+  local se="$root/emptycn"; mkdir -p "$se/apt"
+  printf 'ID=yantrik\nVERSION_CODENAME=""\n' > "$se/os-release"; cp "$so/usr-os-release" "$se/usr-os-release"
+  local se_env=(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$se/apt" "YANTRIK_OS_RELEASE=$se/os-release" "YANTRIK_USR_OS_RELEASE=$se/usr-os-release")
+  out="$("${se_env[@]}" "$0" reconcile-security 2>&1)"
+  t "an empty VERSION_CODENAME is left and said" "VERSION_CODENAME is present but empty in $se/os-release; not changing it" "$out"
+  "${se_env[@]}" "$0" reconcile-security >/dev/null 2>&1; "${se_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  is "three runs leave exactly one VERSION_CODENAME line, still empty" 'ID=yantrik VERSION_CODENAME=""' "$(tr '\n' ' ' < "$se/os-release" | sed 's/ $//')"
+  # A symlinked os-release that says it is Yantrik's: said, not written through.
+  local sl="$root/symlinked"; mkdir -p "$sl/apt"
+  printf 'ID=yantrik\n' > "$sl/real"; ln -s "$sl/real" "$sl/os-release"; cp "$so/usr-os-release" "$sl/usr-os-release"
+  out="$(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sl/apt" "YANTRIK_OS_RELEASE=$sl/os-release" "YANTRIK_USR_OS_RELEASE=$sl/usr-os-release" "$0" reconcile-security 2>&1)"
+  t "a symlinked os-release is said, not changed" "is a symlink or not a plain file" "$out"
+  is "and the file behind it is untouched" "ID=yantrik" "$(cat "$sl/real")"
+  # A bad codename in Debian's own file: said, nothing added.
+  local sb5="$root/badcn"; mkdir -p "$sb5/apt"
+  printf 'ID=yantrik\n' > "$sb5/os-release"; printf 'ID=debian\nVERSION_CODENAME=tri;xie\n' > "$sb5/usr-os-release"
+  out="$(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb5/apt" "YANTRIK_OS_RELEASE=$sb5/os-release" "YANTRIK_USR_OS_RELEASE=$sb5/usr-os-release" "$0" reconcile-security 2>&1)"
+  t "a bad codename in /usr/lib/os-release is said" "is not lowercase letters and digits" "$out"
+  is "and nothing is added" "ID=yantrik" "$(cat "$sb5/os-release")"
 
   # status: only root fills the cache; anyone else reads it, and says `unknown` without one.
   printf 'Inst libc6 [1] (2 Debian-Security:13/stable-security [amd64])\nInst foo [1] (2 Debian:13/stable [amd64])\nInst openssl [1] (2 Debian-Security:13/trixie-security [amd64])\n' > "$sb/sim"

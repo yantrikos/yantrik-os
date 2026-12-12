@@ -1507,7 +1507,13 @@ echo "$INSTALLED_VERSION" | sudo tee "$ROOTFS/opt/yantrik/.version" > /dev/null
 # replaced, not written through, so base-files' own copy stays what the package shipped.
 # VERSION_CODENAME is Debian's, from the target's own /usr/lib/os-release (never typed here): without
 # it lsb_release says n/a and unattended-upgrades' ${distro_codename} matches no origin (#1681).
+# codename-guard:begin
 DEBIAN_CODENAME="$(sed -n 's/^VERSION_CODENAME=//p' "$ROOTFS/usr/lib/os-release" 2>/dev/null | head -1 | tr -d '"')"
+case "$DEBIAN_CODENAME" in
+  '') echo "WARNING: no VERSION_CODENAME in $ROOTFS/usr/lib/os-release: /etc/os-release gets none" >&2 ;;
+  *[!a-z0-9]*) echo "WARNING: the codename in $ROOTFS/usr/lib/os-release is not lowercase letters and digits: /etc/os-release gets none" >&2; DEBIAN_CODENAME="" ;;
+esac
+# codename-guard:end
 sudo rm -f "$ROOTFS/etc/os-release"
 printf 'PRETTY_NAME="Yantrik OS"
 NAME="Yantrik OS"
