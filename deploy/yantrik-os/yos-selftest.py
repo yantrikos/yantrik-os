@@ -778,8 +778,6 @@ def check_send_mail():
                   code == 1 and "stdin" in err and "never on a command line" in err and "Nothing was asked" in err, (err, code))
             out, err, code = run(lambda: yos.cmd_act([spelling, "send_mail_asked", "--args-stdin", "to=a@example.com"]))
             check("`%s`: nothing may come beside --args-stdin" % spelling, code == 1 and "No key=value" in err, (err, code))
-        out, err, code = run(lambda: yos.cmd_act(["shell", "set_theme", "--args-stdin"]))
-        check("--args-stdin is for send_mail_asked only", code == 1 and "send_mail_asked" in err, (err, code))
         check("and nothing reached the shell", not shell.calls, shell.calls)
         check("a Mind's own `wait` does not change how long send_mail_asked is waited for",
               all(yos.act_timeout("send_mail_asked", {"wait": w}) == 235 for w in (1, 5, 60, 9999)) and yos.act_timeout("send_mail_asked", {}) == 235)
@@ -1085,6 +1083,82 @@ def main():
                   "title": "Dentist", "date": "2026-10-02",
                   "duration_min": 30, "all_day": False},
               last_act("calendar"))
+
+        print("yos act --args-stdin gives each action exactly the arguments key=value does (#1695)")
+        real_stdin = sys.stdin
+        typed_view = {
+            "app": "typed", "summary": "Typed", "revision": "r1",
+            "actions": [{"name": "put", "description": "one of each", "parameters": {
+                "type": "object", "required": [], "properties": {
+                    "text": {"type": "string"}, "ident": {"type": "string"}, "count": {"type": "integer"},
+                    "ratio": {"type": "number"}, "flag": {"type": "boolean"},
+                    "items": {"type": "array"}, "path": {"type": "string", "format": "path"},
+                    "extra": {"type": "object"}}}}],
+        }
+        typed = FakeService(sockets / "typed.sock", surface(typed_view))
+        typed.start()
+        services.append(typed)
+
+        def typed_args():
+            acts = [c for c in typed.calls if c["method"] == "app.act"]
+            return acts[-1]["params"]["args"] if acts else None
+
+        def via_stdin(given):
+            typed.calls.clear()
+            sys.stdin = io.StringIO(json.dumps(given))
+            try:
+                run(lambda: yos.cmd_act(["typed", "put", "--args-stdin"]))
+            finally:
+                sys.stdin = real_stdin
+            return typed_args()
+
+        def via_pairs(given):
+            typed.calls.clear()
+            run(lambda: yos.cmd_act(["typed", "put"] + ["%s=%s" % (k, v if isinstance(v, str) else json.dumps(v))
+                                                         for k, v in given.items()]))
+            return typed_args()
+
+        cases = {
+            "string": {"text": "hello world"},
+            "string that reads as a number": {"ident": "67"},
+            "string with quotes and newline": {"text": 'say "hi"\nthere'},
+            "int": {"count": 3},
+            "number": {"ratio": 0.5},
+            "int sent as text": {"count": "3"},
+            "bool": {"flag": True},
+            "bool false": {"flag": False},
+            "list": {"items": ["a", 1, {"b": 2}]},
+            "path": {"path": "/home/yantrik/My Notes/a.txt"},
+            "object": {"extra": {"k": [1, 2]}},
+            "all at once": {"text": "t", "ident": "007", "count": 2, "flag": True, "items": [1], "path": "/tmp/x"},
+        }
+        for label, given in cases.items():
+            a, b = via_stdin(given), via_pairs(given)
+            check("%s: stdin and key=value give the app the same arguments" % label, a == b and a is not None, (a, b))
+        check("a string parameter keeps `67` as text, from stdin", via_stdin({"ident": 67}) == {"ident": "67"})
+        check("an integer parameter is a number, from stdin", via_stdin({"count": "3"}) == {"count": 3})
+        check("a flag is a flag, from stdin", via_stdin({"flag": "true"}) == {"flag": True})
+        check("a list stays a list", via_stdin({"items": ["x"]}) == {"items": ["x"]})
+        typed.calls.clear()
+        sys.stdin = io.StringIO(json.dumps({"ident": "9", "expect_revision": "1234567890123456"}))
+        try:
+            run(lambda: yos.cmd_act(["typed", "put", "--args-stdin"]))
+        finally:
+            sys.stdin = real_stdin
+        acts = [c for c in typed.calls if c["method"] == "app.act"]
+        check("expect_revision is lifted out and stays text, from stdin",
+              acts and acts[-1]["params"].get("expect_revision") == "1234567890123456"
+              and "expect_revision" not in acts[-1]["params"]["args"], acts)
+        sys.stdin = io.StringIO(json.dumps({"agent_token": "T", "text": "x"}))
+        try:
+            run(lambda: yos.cmd_act(["typed", "put", "--args-stdin"]))
+        finally:
+            sys.stdin = real_stdin
+        check("an agent_token a Mind puts in its args is dropped",
+              typed_args() == {"text": "x"}, typed_args())
+        out, err, code = run(lambda: yos.cmd_act(["typed", "put", "--args-stdin", "text=x"]))
+        check("nothing may come beside --args-stdin, for any action", code == 1 and "No key=value" in err, (err, code))
+        check("the person's own key=value form still works", via_pairs({"text": "hi"}) == {"text": "hi"})
 
         print("yos act prints the app's small state fields as one line")
         # A mind used to scrape "…, unsaved" out of the summary, because the state that says

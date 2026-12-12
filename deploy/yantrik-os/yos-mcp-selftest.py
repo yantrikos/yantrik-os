@@ -512,6 +512,17 @@ if argv[:1] == ["act"]:
     # raise a card of its own; this fake has no card to raise. Both are recorded, because the
     # bridge carrying them is half of what this file checks.
     rest = argv[3:]
+    # `--args-stdin` (#1695): the arguments are one JSON object on stdin, and the real `yos` turns each
+    # value into the `key=value` text this fake already reads. What came in on stdin is recorded.
+    stdin_given = None
+    if "--args-stdin" in rest:
+        rest = [a for a in rest if a != "--args-stdin"]
+        stdin_given = sys.stdin.read()
+        rest = rest + ["%s=%s" % (k, v if isinstance(v, str) else json.dumps(v))
+                       for k, v in json.loads(stdin_given or "{}").items()]
+        state.setdefault("stdin_acts", []).append({"action": "%s.%s" % (target, action), "argv": argv,
+                                                   "stdin": stdin_given})
+        save(state)
     if target == "shell" and action in ("taint_scope", "taint_mark"):
         # The shell's taint scope (crates/yantrik-ui/src/taint_scope.rs): which of the person's
         # conversations this caller is in, begun only by a press of + in the Lens, and what it has
@@ -1180,9 +1191,9 @@ with tempfile.TemporaryDirectory() as d:
     # is the app's own dispatch's now (issue #116) — the fake models it — and the bridge's part
     # is to report the refusal as "did not go through" rather than as a fault.
     module, state = case(tmp, "swap", answer="granted")
-    # The call's argv, not `act_pairs`: that also feeds the card, and a swap that moved both
-    # sides together would be no swap at all.
-    module.BY_NAME["os_act"]["argv"] = lambda a: ["act", a["app"], a["action"], "id=evt-99"]
+    # What the call sends, not `parsed_args`: that also feeds the card, and a swap that moved both
+    # sides together would be no swap at all. The arguments travel on stdin (#1695).
+    module.BY_NAME["os_act"]["stdin"] = lambda a: json.dumps({"id": "evt-99"})
     text, is_error = act(module, "calendar", "delete_event", {"id": "evt-3"})
     s = read(state)
     check("a swapped argument spends no grant", not s.get("spent"), s)
@@ -4391,6 +4402,81 @@ with tempfile.TemporaryDirectory() as _d:
           not _acted.get("acted") and not _acted.get("cards") and not _acted.get("requests"), _acted)
     _p = _m.run_yos([_m.YOS, "send-mail"], 5, capture_output=True, text=True)
     check("no token: run_yos refuses send-mail", _p.returncode == 1 and "nothing was sent" in _p.stderr, _p)
+
+# ── #1695: every act the bridge starts carries its arguments on stdin, never on argv ─────────────────
+# What a Mind writes for the person must not sit on a command line (every process of the account reads
+# /proc/<pid>/cmdline) nor in an environment. Every tool the bridge offers is run through the stand-in
+# `yos` with a marker in each argument; none may appear in any argv or env. This FAILS if any tool goes
+# back to `act_pairs` (or any key=value argv) for its arguments.
+with tempfile.TemporaryDirectory() as _d:
+    _tmp = pathlib.Path(_d)
+    _fake = _tmp / "yos"
+    _fake.write_text(FAKE_YOS)
+    _fake.chmod(0o755)
+    MARK = "PRIVATE-7f3a91"
+    seen_calls = []
+    for _mode, _answer in (("bypass_all", "granted"), ("ask", "granted")):
+        _m, _st = case(_tmp, "stdin-" + _mode, mode=_mode, answer=_answer, token="TOK-1695", follow=True,
+                       machine_ceiling="dangerous", ceiling=None)
+        _real = _m.subprocess.run
+
+        def _spy(argv, _real=_real, **kw):
+            seen_calls.append({"argv": list(argv), "env": dict(kw.get("env") or {}), "input": kw.get("input")})
+            return _real(argv, **kw)
+
+        _m.subprocess.run = _spy
+        try:
+            _m.run_tool(_m.BY_NAME["os_act"], {"app": "notes", "action": "new_note",
+                                               "args": {"title": MARK + "-title", "text": MARK + "-text", "n": 7,
+                                                        "tags": [MARK + "-tag"], "on": True}})
+            _m.run_tool(_m.BY_NAME["os_act"], {"app": "calendar", "action": "delete_event",
+                                               "args": {"id": MARK + "-id"}})
+            _m.run_tool(_m.BY_NAME["os_act"], {"app": "calendar", "action": "move_event",
+                                               "args": {"id": MARK + "-id", "date": "2026-10-09"}})
+            for _t in list(_m.TOOLS) + list(getattr(_m, "AGENT_TOOLS", [])):
+                _props = (_t.get("inputSchema") or {}).get("properties") or {}
+                _a = {k: MARK + "-" + k for k in _props}
+                if _t["name"] == "os_act":
+                    _a.update(app="notes", action="new_note", args={"text": MARK + "-x"})
+                try:
+                    _m.call_tool(_t, _a)
+                except Exception:  # a tool that refuses sentinel arguments is still judged on what it ran
+                    pass
+        finally:
+            _m.subprocess.run = _real
+        # The structural half: no tool's argv builder may put an argument value in the argv.
+        for _t in _m.TOOLS:
+            if "argv" not in _t:
+                continue
+            _props = (_t.get("inputSchema") or {}).get("properties") or {}
+            _a = {k: MARK + "-" + k for k in _props}
+            if _t["name"] == "os_act":
+                _a.update(app="notes", action="new_note", args={"text": MARK + "-x", "n": 7})
+            try:
+                _built = _t["argv"](_a)
+            except Exception:  # noqa: BLE001
+                continue
+            if _built[:1] != ["act"]:
+                continue   # a read (`describe <app>`, `ls`, `screen`) is no act; what an act carries is judged
+            check("%s (%s): its argv builder carries no argument value" % (_t["name"], _mode),
+                  not any(MARK in str(x) for x in _built), _built)
+        _full = _m.BY_NAME["os_act"]
+        check("os_act's argv is the app, the action and fixed flags only (%s)" % _mode,
+              _full["argv"]({"app": "notes", "action": "new_note", "args": {"text": MARK}})
+              == ["act", "notes", "new_note", "--args-stdin"])
+    _acts = [c for c in seen_calls if c["argv"][1:2] == ["act"]]
+    check("the sweep reached the stand-in with real acts", len(_acts) >= 5, len(_acts))
+    check("no argument value is in the argv of any act", not [c["argv"] for c in _acts if MARK in " ".join(c["argv"])],
+          [c["argv"] for c in _acts if MARK in " ".join(c["argv"])])
+    check("none is in any environment", not [1 for c in seen_calls if any(MARK in str(v) for v in c["env"].values())])
+    check("no act carries a key=value in its argv",
+          not [c["argv"] for c in _acts if any("=" in a for a in c["argv"][2:])], [c["argv"] for c in _acts])
+    check("every act carries --args-stdin", all("--args-stdin" in c["argv"] for c in _acts),
+          [c["argv"] for c in _acts if "--args-stdin" not in c["argv"]])
+    check("and the arguments went on stdin", any(MARK + "-text" in (c["input"] or "") for c in _acts))
+    check("a card's arguments went on stdin too (shell.request_approval)",
+          any(c["argv"][2:4] == ["shell", "request_approval"] and MARK in (c["input"] or "") for c in _acts),
+          [c["argv"] for c in _acts])
 
 print()
 if failures:

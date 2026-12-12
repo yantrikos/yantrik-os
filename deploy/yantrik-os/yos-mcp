@@ -635,7 +635,10 @@ TOOLS = [
             },
             "required": ["app", "action"],
         },
-        "argv": lambda a: ["act", a["app"], a["action"]] + act_pairs(a),
+        # Arguments on the child's STDIN, never in its argv (#1695): every process of the person's account can
+        # read /proc/<pid>/cmdline while it runs, and what a Mind writes is the person's.
+        "argv": lambda a: ["act", a["app"], a["action"], "--args-stdin"],
+        "stdin": lambda a: act_stdin(a),
         "timeout": ACT_TIMEOUT,
     },
     {
@@ -1281,7 +1284,7 @@ def run_browser_tool(tool, args):
     action = action(args) if callable(action) else action
     inner = {k: v for k, v in tool["browser_args"](args).items() if v is not None}
     act = {"app": "browser", "action": action, "args": inner}
-    full = dict(BY_NAME["os_act"], argv=lambda a: ["act", a["app"], a["action"]] + act_pairs(a) + ["--full"])
+    full = dict(BY_NAME["os_act"], argv=lambda a: ["act", a["app"], a["action"], "--args-stdin", "--full"])
     return run_tool(full, act, present=present_browser)
 
 
@@ -1380,6 +1383,13 @@ def act_pairs(a):
     return ["%s=%s" % (k, v if isinstance(v, str) else json.dumps(v)) for k, v in parsed_args(a).items()]
 
 
+def act_stdin(a):
+    """The one JSON object `yos act --args-stdin` reads: the arguments of `parsed_args`, as sent (#1695).
+    `yos` turns each value into the text `act_pairs` would have made and reads it back against the
+    declared type, so what runs is what `sent_args` and `effective_args` judged."""
+    return json.dumps(parsed_args(a), ensure_ascii=False)
+
+
 def sent_args(a):
     """The arguments as `yos` reads them back, each pair split at its first `=`. EVERY check on a
     call's arguments (the taint, the card, the grant) reads this dict, never a second parse of the
@@ -1432,7 +1442,7 @@ def parsed_args(a):
     return {k: v for k, v in args.items() if k != "agent_token"}
 
 
-def yos(args, timeout):
+def yos(args, timeout, stdin_text=None):
     """Run `yos` and hand back the completed process, or None if it could not run at all.
 
     One place, because five callers now need the same environment (`yos_env`): yos reaches the
@@ -1444,7 +1454,8 @@ def yos(args, timeout):
         # JSON-RPC stream, and a `yos` that inherited it could read a request meant for the
         # bridge — bytes that are then simply gone. Nothing `yos` does today reads stdin; this
         # is so that nothing it does later can.
-        return run_yos([YOS] + list(args), timeout, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return run_yos([YOS] + list(args), timeout, capture_output=True, text=True,
+                       **({"input": stdin_text} if stdin_text is not None else {"stdin": subprocess.DEVNULL}))
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
 
@@ -2805,10 +2816,8 @@ def shell_call(action, args, timeout=None):
     """
     if timeout is None:
         timeout = SHELL_CALL_TIMEOUT
-    argv = ["act", "shell", action]
-    for key, value in args.items():
-        argv.append("%s=%s" % (key, value if isinstance(value, str) else json.dumps(value)))
-    p = yos(argv, timeout)
+    # The arguments on stdin, none in argv (#1695): they carry app arguments and a card's contents.
+    p = yos(["act", "shell", action, "--args-stdin"], timeout, json.dumps(args, ensure_ascii=False))
     if p is None:
         return None, "the desktop did not answer within %ss" % round(timeout, 1)
     if p.returncode != 0:
@@ -3422,7 +3431,7 @@ def run_tool(tool, args, present=None):
     # Set when a command is going to the agent's own terminal: no window is raised for it.
     agent_call = False
 
-    mail_input = None
+    act_input = None
     mail = None
     mail_asked = False
     if tool["name"] == "os_act":
@@ -3494,13 +3503,14 @@ def run_tool(tool, args, present=None):
 
     try:
         argv = [YOS] + tool["argv"](args)
+        act_input = tool["stdin"](args) if "stdin" in tool else None
     except ValueError as e:
         return "refused: %s" % e, True
     if mail_asked:
         # The mail goes on the child's STDIN as one JSON object, and nowhere else (#1672): not in its argv,
         # which every process of the person's can read while it runs, and not in its environment.
         argv = [YOS, "act", args["app"], MAIL_ASKED, "--args-stdin", "--no-ask"]
-        mail_input = json.dumps(mail_wire(mail))
+        act_input = json.dumps(mail_wire(mail))
     elif tool["name"] == "os_act":
         # This bridge has already asked, or decided nobody needed asking. `yos act` would
         # otherwise raise a card of its own on a refusal — the same card, but with nobody's name
@@ -3537,7 +3547,7 @@ def run_tool(tool, args, present=None):
         # `yos_env`'s: the desktop's session, and the agent token when this bridge has one.
         p = (in_process(argv[1:]) if tool["name"] in IN_PROCESS else None) or run_yos(
             argv, timeout, capture_output=True, text=True,
-            **({"input": mail_input} if mail_input is not None else {"stdin": subprocess.DEVNULL}))
+            **({"input": act_input} if act_input is not None else {"stdin": subprocess.DEVNULL}))
     except subprocess.TimeoutExpired:
         note = join(note, report_unasked(audit, "timed out"))
         return (prefix(note, "timed out after %ss — the desktop did not answer. It may be busy "
@@ -3664,7 +3674,7 @@ def follow(app):
         return
     _FOLLOWING[0] = app
     try:
-        yos(["act", "shell", "show_app", "name=%s" % app], 5)
+        yos(["act", "shell", "show_app", "--args-stdin"], 5, json.dumps({"name": app}))
     except Exception:
         pass
 

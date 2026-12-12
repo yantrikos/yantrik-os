@@ -20,6 +20,7 @@ loader = SourceFileLoader("yosmcp_outward", os.path.join(HERE, "yos-mcp"))
 spec = importlib.util.spec_from_loader("yosmcp_outward", loader)
 mcp = importlib.util.module_from_spec(spec)
 loader.exec_module(mcp)
+mcp._TOKENLESS_ACT_FOR_TESTS = True   # these cases drive an act with no agent token (#1685 gate)
 
 FAILED = []
 
@@ -79,7 +80,7 @@ yos_src = open(os.path.join(HERE, "yos"), encoding="utf-8").read()
 send_mail = yos_src.split("def cmd_send_mail(argv):")[1].split("\n# ── The browser")[0]
 check("yos send-mail reads stdin and refuses an argument", "sys.stdin.read()" in send_mail and "if argv not in" in send_mail)
 check("yos send-mail sends the agent token beside the params", 'params["agent_token"] = token' in send_mail)
-check("the mail is in no environment variable of the child", "mail_input" in src and "env[" not in src.split("mail_input = json.dumps")[1][:200])
+check("the mail is in no environment variable of the child", "act_input" in src and "env[" not in src.split("act_input = json.dumps")[1][:200])
 
 # #1666 / #1672: one mail action for a Mind. Whatever it calls it (`send_mail` or `send_mail_asked`), whatever spelling
 # of the shell, on the door or off it, the bridge raises no card and takes no approval id: it hands the whole mail
