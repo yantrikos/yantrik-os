@@ -2219,13 +2219,13 @@ security_sources_body() { # <apt dir> <codename>
 security_tmp_name() { printf '%s.dpkg-tmp' "$1"; }
 # Written beside the target and renamed into place, mode 0644 root:root. A rename replaces a
 # symlink standing at the target instead of following it.
-security_write() { # <dest> <body file>
-  local dest="$1" tmp; tmp="$(security_tmp_name "$1")"; local as=()
+security_write() { # <dest> <body file> [mode, default 0644]
+  local dest="$1" tmp mode="${3:-0644}"; tmp="$(security_tmp_name "$1")"; local as=()
   if [ "$(id -u)" != 0 ] && ! selftest_standins; then as=(sudo -n); fi
   if selftest_standins; then
-    install -m 0644 "$2" "$tmp" && mv -T -f "$tmp" "$dest"
+    install -m "$mode" "$2" "$tmp" && mv -T -f "$tmp" "$dest"
   else
-    "${as[@]}" install -m 0644 -o root -g root "$2" "$tmp" 2>/dev/null && "${as[@]}" mv -T -f "$tmp" "$dest" 2>/dev/null \
+    "${as[@]}" install -m "$mode" -o root -g root "$2" "$tmp" 2>/dev/null && "${as[@]}" mv -T -f "$tmp" "$dest" 2>/dev/null \
       || { "${as[@]}" rm -f "$tmp" 2>/dev/null; return 1; }
   fi
 }
@@ -2281,9 +2281,25 @@ reconcile_security_sources() {
     if [ -L "$ac/52yantrik-unattended-upgrades" ] || ! cmp -s "$tmp" "$ac/52yantrik-unattended-upgrades" 2>/dev/null; then
       security_write "$ac/52yantrik-unattended-upgrades" "$tmp" || true
     fi
-    security_hook_body > "$tmp"
-    if [ -L "$ac/$SECURITY_HOOK_NAME" ] || ! cmp -s "$tmp" "$ac/$SECURITY_HOOK_NAME" 2>/dev/null; then
-      security_write "$ac/$SECURITY_HOOK_NAME" "$tmp" || true
+    local hdir; hdir="$(apt_setting HOOK_DIR "$(dirname "$SECURITY_HOOK_HELPER")")"
+    local helper="$hdir/$(basename "$SECURITY_HOOK_HELPER")"
+    if security_tree_trusted; then
+      # The helper first, so the drop-in never names one that is not there.
+      security_hook_helper_body > "$tmp"
+      if [ -L "$helper" ] || ! cmp -s "$tmp" "$helper" 2>/dev/null || [ "$(stat -c %a "$helper" 2>/dev/null)" != 755 ]; then
+        mkdir -p "$hdir" 2>/dev/null || { [ "$(id -u)" = 0 ] || sudo -n mkdir -p "$hdir" 2>/dev/null; }
+        security_write "$helper" "$tmp" 0755 || true
+      fi
+      security_hook_body > "$tmp"
+      if [ -L "$ac/$SECURITY_HOOK_NAME" ] || ! cmp -s "$tmp" "$ac/$SECURITY_HOOK_NAME" 2>/dev/null; then
+        security_write "$ac/$SECURITY_HOOK_NAME" "$tmp" || true
+      fi
+    elif [ -e "$ac/$SECURITY_HOOK_NAME" ] || [ -L "$ac/$SECURITY_HOOK_NAME" ]; then
+      if { [ "$(id -u)" = 0 ] || selftest_standins; } && rm -f "$ac/$SECURITY_HOOK_NAME" || sudo -n rm -f "$ac/$SECURITY_HOOK_NAME" 2>/dev/null; then
+        info "removed $ac/$SECURITY_HOOK_NAME: $BIN_DIR is not root's alone, so apt must not run the updater from it"
+      fi
+    else
+      info "not installing the security-count hook: $BIN_DIR is not root's alone, so apt must not run the updater from it"
     fi
     if [ ! -e "$ac/20auto-upgrades" ]; then
       printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$tmp"
@@ -2298,12 +2314,46 @@ reconcile_security_sources() {
 # never fails apt: a timeout, `|| true`, and its own errors swallowed. The image build writes the same
 # text. The path is the image's own; where it is not executable the hook does nothing.
 SECURITY_HOOK_NAME="53yantrik-security-cache"
+SECURITY_HOOK_HELPER="/usr/lib/yantrik/security-cache-hook"
+# The drop-in only calls the helper (nothing to quote inside an apt string), and does nothing where
+# the helper is missing, so apt never fails over it.
 security_hook_body() {
-  local run='[ -x /opt/yantrik/bin/yantrik-update ] && timeout 120 /opt/yantrik/bin/yantrik-update refresh-security-cache >/dev/null 2>&1 || true'
+  local run="[ -x $SECURITY_HOOK_HELPER ] && $SECURITY_HOOK_HELPER || true"
   printf '%s\n' \
     '// Keeps the security-update count that `yantrik-update status` shows (#1681). Never fails apt.' \
     "APT::Update::Post-Invoke-Success { \"$run\"; };" \
     "DPkg::Post-Invoke { \"$run\"; };"
+}
+# The helper apt's hook runs, as root. It runs the updater only when the updater and its directory
+# are root's and nobody else can write them (a person-owned /opt/yantrik/bin would otherwise hand
+# that person root through apt), under a time limit, and always exits 0. The two optional
+# arguments (the directory, the uid it must belong to) are the selftest's; apt passes none. The
+# image build writes the same text.
+security_hook_helper_body() {
+  cat <<'SH'
+#!/bin/sh
+# yantrik-update's security-count hook (#1681). Run by apt as root; never fails apt.
+dir="${1:-/opt/yantrik/bin}"; uid="${2:-0}"
+safe() {
+  [ -e "$1" ] && [ ! -L "$1" ] || return 1
+  [ "$(stat -c %u "$1" 2>/dev/null)" = "$uid" ] || return 1
+  case "$(stat -c %A "$1" 2>/dev/null)" in ?????-??-?) return 0 ;; esac
+  return 1
+}
+safe "$dir" && safe "$dir/yantrik-update" || exit 0
+timeout 120 "$dir/yantrik-update" refresh-security-cache >/dev/null 2>&1 || true
+exit 0
+SH
+}
+# Does this machine's tree belong to root alone? Only then is the hook installed.
+security_tree_trusted() {
+  if selftest_standins && [ -n "${YANTRIK_TREE_ROOTS:-}" ]; then [ "$YANTRIK_TREE_ROOTS" = 1 ]; return; fi
+  local f
+  tree_is_roots || return 1
+  for f in "$BIN_DIR" "$BIN_DIR/yantrik-update"; do
+    [ -e "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f" 2>/dev/null)" = 0 ] || return 1
+    case "$(stat -c %A "$f" 2>/dev/null)" in ?????-??-?) ;; *) return 1 ;; esac
+  done
 }
 
 # When security updates last ran (unattended-upgrades' own stamp), how many are waiting, and
@@ -6431,16 +6481,46 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
     "$(printf '%s\n' "$want_uu" | head -2 | tr '\n' ' ' | sed 's/ $//')"
   # The cache-refresh hook: the text, and that the image writes the same one.
   local want_hook; want_hook="$(security_hook_body)"
-  for rule in 'APT::Update::Post-Invoke-Success {' 'DPkg::Post-Invoke {' 'yantrik-update refresh-security-cache' 'timeout 120' '|| true'; do
+  for rule in 'APT::Update::Post-Invoke-Success {' 'DPkg::Post-Invoke {' '/usr/lib/yantrik/security-cache-hook' '|| true'; do
     t "the hook drop-in has: $rule" "$rule" "$want_hook"
   done
   is "the hook drop-in has no #clear" "" "$(printf '%s\n' "$want_hook" | grep '#clear' || true)"
   is "the hook drop-in's name is not one of apt's skipped suffixes" "53yantrik-security-cache" "$SECURITY_HOOK_NAME"
+  local want_helper; want_helper="$(security_hook_helper_body)"
   if [ -f "$bd" ]; then
-    local built_hook
+    local built_hook built_helper
     built_hook="$(sed -n "/53yantrik-security-cache\" > \/dev\/null <<'APT'\$/,/^APT\$/p" "$bd" | sed '1d;$d')"
     is "the image's hook drop-in is the one the updater writes" "$want_hook" "$built_hook"
+    built_helper="$(sed -n "/security-cache-hook\" > \/dev\/null <<'SH'\$/,/^SH\$/p" "$bd" | sed '1d;$d')"
+    is "the image's hook helper is the one the updater writes" "$want_helper" "$built_helper"
   fi
+  # The helper runs the updater only from a root-owned, unwritable place. Stand-in paths: the
+  # selftest is never root, so "root" is its own uid, and a different uid stands for "someone else".
+  local hk="$root/hook" me_uid; me_uid="$(id -u)"
+  mkdir -p "$hk/bin"; printf '%s\n' "$want_helper" > "$hk/helper"; chmod 0755 "$hk/helper"
+  printf '#!/bin/sh\necho ran >> "%s/ran"\nexit 1\n' "$hk" > "$hk/bin/yantrik-update"; chmod 0755 "$hk/bin/yantrik-update"
+  chmod 0755 "$hk/bin"; rm -f "$hk/ran"
+  sh "$hk/helper" "$hk/bin" "$me_uid"; local hrc=$?
+  is "the helper runs the updater from a directory its owner alone can write" "ran" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  is "and exits 0 even when the updater fails" "0" "$hrc"
+  rm -f "$hk/ran"; sh "$hk/helper" "$hk/bin" "$((me_uid + 1))"; hrc=$?
+  is "the helper refuses an updater and directory that are not root's" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  is "and still exits 0" "0" "$hrc"
+  rm -f "$hk/ran"; chmod 0775 "$hk/bin"; sh "$hk/helper" "$hk/bin" "$me_uid"
+  is "the helper refuses a group-writable directory" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  chmod 0757 "$hk/bin"; sh "$hk/helper" "$hk/bin" "$me_uid"
+  is "and a world-writable one" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  chmod 0755 "$hk/bin"; chmod 0775 "$hk/bin/yantrik-update"; sh "$hk/helper" "$hk/bin" "$me_uid"
+  is "and a group-writable updater" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  chmod 0755 "$hk/bin/yantrik-update"; mv "$hk/bin/yantrik-update" "$hk/real"; ln -s "$hk/real" "$hk/bin/yantrik-update"
+  sh "$hk/helper" "$hk/bin" "$me_uid"
+  is "and a symlinked updater" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  rm -f "$hk/bin/yantrik-update"; mv "$hk/real" "$hk/bin/yantrik-update"
+  # Mutation: with the ownership check taken out, the same refusal case runs the updater, so the
+  # tests above do fail when the rule is broken.
+  grep -v 'stat -c %u' "$hk/helper" > "$hk/helper-mut"
+  rm -f "$hk/ran"; sh "$hk/helper-mut" "$hk/bin" "$((me_uid + 1))"
+  is "mutation: without the ownership check a foreign-owned updater would run" "ran" "$(cat "$hk/ran" 2>/dev/null || echo none)"
   if [ -f "$bd" ]; then
     local DEBIAN_SUITE DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR built built_uu
     eval "$(grep -E '^DEBIAN_(SUITE|MIRROR|SECURITY_MIRROR)=' "$bd")"
@@ -6484,7 +6564,7 @@ APT
   printf '# mine\ndeb http://mirror.example.invalid/debian trixie main\ndeb-src http://mirror.example.invalid/debian trixie-security main\n' > "$sb/apt/sources.list"
   printf 'deb http://ppa.example.invalid/x stable main\n' > "$sb/apt/sources.list.d/mine.list"
   local before; before="$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list")"
-  local sec_env=(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb/apt" YANTRIK_CODENAME=trixie "YANTRIK_PREFIX=$sb/prefix")
+  local sec_env=(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb/apt" YANTRIK_CODENAME=trixie "YANTRIK_PREFIX=$sb/prefix" YANTRIK_TREE_ROOTS=1 "YANTRIK_HOOK_DIR=$sb/hookdir")
   "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
   out="$(cat "$sb/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
   t "reconcile adds trixie-security to a machine that lacks it (a deb-src line does not count)" "Suites: trixie-security" "$out"
@@ -6605,6 +6685,15 @@ APT
   "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
   is "reconcile writes the hook drop-in, the text the updater and the image share" "$want_hook" "$(cat "$sb/apt/apt.conf.d/$SECURITY_HOOK_NAME" 2>/dev/null)"
   is "mode 0644" "644" "$(stat -c %a "$sb/apt/apt.conf.d/$SECURITY_HOOK_NAME" 2>/dev/null)"
+  is "and the helper beside it, the same text, mode 0755" "$want_helper 755" "$(cat "$sb/hookdir/security-cache-hook") $(stat -c %a "$sb/hookdir/security-cache-hook")"
+  # A tree a person owns gets no hook, and one already there is taken out, with the reason said.
+  out="$(env "${sec_env[@]}" YANTRIK_TREE_ROOTS=0 "$0" reconcile-security 2>&1)"
+  is "on a person-owned tree the hook drop-in is removed" "none" "$(ls "$sb/apt/apt.conf.d/$SECURITY_HOOK_NAME" 2>/dev/null || echo none)"
+  t "and the reason is said" "is not root's alone" "$out"
+  out="$(env "${sec_env[@]}" YANTRIK_TREE_ROOTS=0 "$0" reconcile-security 2>&1)"
+  is "and a rerun there still writes none" "none" "$(ls "$sb/apt/apt.conf.d/$SECURITY_HOOK_NAME" 2>/dev/null || echo none)"
+  "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  is "on a root-owned tree it comes back" "$want_hook" "$(cat "$sb/apt/apt.conf.d/$SECURITY_HOOK_NAME" 2>/dev/null)"
   is "no temp file is left in apt.conf.d or sources.list.d" "" "$(ls -A "$sb/apt/apt.conf.d" "$sb/apt/sources.list.d" | grep 'dpkg-tmp' || true)"
   is "temp files are named with a .dpkg-tmp suffix, which apt skips" "$sb/apt/apt.conf.d/52x.dpkg-tmp" "$(security_tmp_name "$sb/apt/apt.conf.d/52x")"
   is "and for a sources file" "$sb/apt/sources.list.d/yantrik-security.sources.dpkg-tmp" "$(security_tmp_name "$sb/apt/sources.list.d/yantrik-security.sources")"
@@ -6614,7 +6703,7 @@ APT
     printf 'Dir::Etc::parts "%s/apt.conf.d";\nDir::Etc::main "/nonexistent";\n' "$ah" > "$ah/main.conf"
     is "apt reads nothing from a .dpkg-tmp file" "" "$(APT_CONFIG="$ah/main.conf" apt-config dump 2>/dev/null | grep 'Yantrik::Seen' || true)"
     printf '%s\n' "$want_hook" > "$ah/apt.conf.d/$SECURITY_HOOK_NAME"
-    t "and does read the hook drop-in" "yantrik-update refresh-security-cache" "$(APT_CONFIG="$ah/main.conf" apt-config dump 2>/dev/null | grep 'Post-Invoke')"
+    t "and does read the hook drop-in" "security-cache-hook" "$(APT_CONFIG="$ah/main.conf" apt-config dump 2>/dev/null | grep 'Post-Invoke')"
   fi
 
   # N. install-mind: a bundle is checked whole before anything moves, and a Mind that does not

@@ -233,11 +233,29 @@ Unattended-Upgrade::Remove-Unused-Dependencies "false";
 APT
 
 # apt refreshes the security-update count that `yantrik-update status` reads: root runs this hook
-# after `apt-get update` and every dpkg run, and it never fails apt. Same text as yantrik-update writes.
+# after `apt-get update` and every dpkg run, and it never fails apt. The helper runs the updater
+# only when the updater and its directory are root's alone. Same texts as yantrik-update writes.
+sudo mkdir -p "$ROOTFS/usr/lib/yantrik"
+sudo tee "$ROOTFS/usr/lib/yantrik/security-cache-hook" > /dev/null <<'SH'
+#!/bin/sh
+# yantrik-update's security-count hook (#1681). Run by apt as root; never fails apt.
+dir="${1:-/opt/yantrik/bin}"; uid="${2:-0}"
+safe() {
+  [ -e "$1" ] && [ ! -L "$1" ] || return 1
+  [ "$(stat -c %u "$1" 2>/dev/null)" = "$uid" ] || return 1
+  case "$(stat -c %A "$1" 2>/dev/null)" in ?????-??-?) return 0 ;; esac
+  return 1
+}
+safe "$dir" && safe "$dir/yantrik-update" || exit 0
+timeout 120 "$dir/yantrik-update" refresh-security-cache >/dev/null 2>&1 || true
+exit 0
+SH
+sudo chmod 0755 "$ROOTFS/usr/lib/yantrik/security-cache-hook"
+sudo chown root:root "$ROOTFS/usr/lib/yantrik/security-cache-hook"
 sudo tee "$ROOTFS/etc/apt/apt.conf.d/53yantrik-security-cache" > /dev/null <<'APT'
 // Keeps the security-update count that `yantrik-update status` shows (#1681). Never fails apt.
-APT::Update::Post-Invoke-Success { "[ -x /opt/yantrik/bin/yantrik-update ] && timeout 120 /opt/yantrik/bin/yantrik-update refresh-security-cache >/dev/null 2>&1 || true"; };
-DPkg::Post-Invoke { "[ -x /opt/yantrik/bin/yantrik-update ] && timeout 120 /opt/yantrik/bin/yantrik-update refresh-security-cache >/dev/null 2>&1 || true"; };
+APT::Update::Post-Invoke-Success { "[ -x /usr/lib/yantrik/security-cache-hook ] && /usr/lib/yantrik/security-cache-hook || true"; };
+DPkg::Post-Invoke { "[ -x /usr/lib/yantrik/security-cache-hook ] && /usr/lib/yantrik/security-cache-hook || true"; };
 APT
 
 # The packages every Yantrik machine has (#854): one list, read here and by yantrik-update. The
