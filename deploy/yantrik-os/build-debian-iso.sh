@@ -64,6 +64,7 @@ export YANTRIK_VERSION="${YANTRIK_VERSION:-$(git -C "$PROJECT_ROOT" describe --t
 [ -n "$YANTRIK_VERSION" ] || export YANTRIK_VERSION="0.0.0-unknown"
 DEBIAN_SUITE="trixie"
 DEBIAN_MIRROR="http://deb.debian.org/debian"
+DEBIAN_SECURITY_MIRROR="http://deb.debian.org/debian-security"
 ARCH="amd64"
 
 WORK_DIR="/tmp/yantrik-debian-iso"
@@ -190,9 +191,71 @@ sudo cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
 # ═══════════════════════════════════════════════════════════════
 step "[2/10] Installing system packages (all cached for offline)..."
 
-# Full sources.list with contrib + non-free for firmware
-sudo tee "$ROOTFS/etc/apt/sources.list" > /dev/null <<APT
-deb ${DEBIAN_MIRROR} ${DEBIAN_SUITE} main contrib non-free non-free-firmware
+# Sources in the deb822 form Debian 13 uses, with contrib + non-free for firmware, and the
+# security and updates suites (#1681): without them an installed machine never gets a Debian
+# security fix. yantrik-update reconcile adds the same two suites to a machine installed before.
+sudo mkdir -p "$ROOTFS/etc/apt/sources.list.d"
+sudo rm -f "$ROOTFS/etc/apt/sources.list"
+sudo tee "$ROOTFS/etc/apt/sources.list.d/debian.sources" > /dev/null <<APT
+Types: deb
+URIs: ${DEBIAN_MIRROR}
+Suites: ${DEBIAN_SUITE} ${DEBIAN_SUITE}-updates
+Components: main contrib non-free non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: ${DEBIAN_SECURITY_MIRROR}
+Suites: ${DEBIAN_SUITE}-security
+Components: main contrib non-free non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+APT
+
+# Security fixes arrive on their own: unattended-upgrades (in packages.list) limited to the
+# security origin, never rebooting and never removing anything. The reboot a kernel or libc fix
+# needs is told to the person (/var/run/reboot-required; yantrik-update status says it).
+sudo mkdir -p "$ROOTFS/etc/apt/apt.conf.d"
+sudo tee "$ROOTFS/etc/apt/apt.conf.d/20auto-upgrades" > /dev/null <<'APT'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT
+# The two #clear lines empty Debian's own lists (50unattended-upgrades names the main archive too)
+# before ours is added, so only the security suite is left. Same text as yantrik-update writes.
+sudo tee "$ROOTFS/etc/apt/apt.conf.d/52yantrik-unattended-upgrades" > /dev/null <<'APT'
+#clear Unattended-Upgrade::Origins-Pattern;
+#clear Unattended-Upgrade::Allowed-Origins;
+Unattended-Upgrade::Origins-Pattern {
+    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "false";
+APT
+
+# apt refreshes the security-update count that `yantrik-update status` reads: root runs this hook
+# after `apt-get update` and every dpkg run, and it never fails apt. The helper runs the updater
+# only when the updater and its directory are root's alone. Same texts as yantrik-update writes.
+sudo mkdir -p "$ROOTFS/usr/lib/yantrik"
+sudo tee "$ROOTFS/usr/lib/yantrik/security-cache-hook" > /dev/null <<'SH'
+#!/bin/sh
+# yantrik-update's security-count hook (#1681). Run by apt as root; never fails apt.
+dir="${1:-/opt/yantrik/bin}"; uid="${2:-0}"
+safe() {
+  [ -e "$1" ] && [ ! -L "$1" ] || return 1
+  [ "$(stat -c %u "$1" 2>/dev/null)" = "$uid" ] || return 1
+  case "$(stat -c %A "$1" 2>/dev/null)" in ?????-??-?) return 0 ;; esac
+  return 1
+}
+safe "$(dirname "$dir")" && safe "$dir" && safe "$dir/yantrik-update" || exit 0
+timeout 120 "$dir/yantrik-update" refresh-security-cache >/dev/null 2>&1 || true
+exit 0
+SH
+sudo chmod 0755 "$ROOTFS/usr/lib/yantrik/security-cache-hook"
+sudo chown root:root "$ROOTFS/usr/lib/yantrik/security-cache-hook"
+sudo tee "$ROOTFS/etc/apt/apt.conf.d/53yantrik-security-cache" > /dev/null <<'APT'
+// Keeps the security-update count that `yantrik-update status` shows (#1681). Never fails apt.
+APT::Update::Post-Invoke-Success { "[ -x /usr/lib/yantrik/security-cache-hook ] && /usr/lib/yantrik/security-cache-hook || true"; };
+DPkg::Post-Invoke { "[ -x /usr/lib/yantrik/security-cache-hook ] && /usr/lib/yantrik/security-cache-hook || true"; };
 APT
 
 # The packages every Yantrik machine has (#854): one list, read here and by yantrik-update. The

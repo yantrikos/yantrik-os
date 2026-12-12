@@ -103,3 +103,7 @@ wl-clipboard
 curl
 python3
 openssl
+
+# Debian's security fixes arrive on their own (#1681): limited to the security origin by
+# the image's apt.conf.d/52yantrik-unattended-upgrades, never rebooting, never removing.
+unattended-upgrades

@@ -334,7 +334,7 @@ PY
     ( unset HARNESS_BRIDGE_TRIED; hb_env; rm -f "$hb/note"; hb_db "${@:2}" 2>/dev/null
       hb_found="$1"; stale_processes() { printf '%s' "$hb_found"; }
       BACKUP_DIR="$hb/backups"
-      cmd_status --porcelain | sed -n '/^backups=/,$p' | tr '\n' ' ' | sed 's/ $//' )
+      cmd_status --porcelain | sed -n '/^backups=/,/^bridge_reason=/p' | tr '\n' ' ' | sed 's/ $//' )
   }
   is "bridge: status --porcelain keeps its fields and adds bridge=current" "backups=1 bridge=current bridge_reason=" \
     "$(hb_porcelain "$hb_sh" hermes=done)"
