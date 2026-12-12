@@ -285,3 +285,26 @@ fn an_agent_shrinking_the_layout_closes_nothing() {
     let _ = bridge.kill();
     let _ = bridge.wait();
 }
+
+/// R2 (#1686). The person has one tab split in two, both panes idle (no job to protect them).
+/// `set_layout panes=1` from a tokenless `yos-mcp` child, and from a pid that is gone, closes
+/// nothing: the caller is a harness or unknown, so it is never taken for the person.
+#[test]
+fn a_tokenless_harness_shrinking_an_idle_split_tab_closes_no_pane() {
+    let f = open();
+    f.act("split_pane", json!({ "direction": "right" })).unwrap();
+    f.until("two idle panes", |f| f.app.model(|m| m.pane_count()) == 2 && f.screens().iter().all(|s| s.contains(super::PROMPT)));
+    assert!(!f.app.model(|m| m.tabs.iter().any(|t| t.session.job_in_front())), "both idle");
+    let mut bridge = child_named("yos-mcp");
+    let mut gone = child_named("x");
+    let gone_pid = gone.id();
+    gone.kill().unwrap();
+    gone.wait().unwrap();
+    for pid in [bridge.id(), gone_pid] {
+        let _ = call_from(&f, pid, false, "set_layout", json!({ "panes": 1 }));
+        f.quiet();
+        assert_eq!(f.app.model(|m| m.pane_count()), 2, "no pane closed for pid {pid}");
+    }
+    let _ = bridge.kill();
+    let _ = bridge.wait();
+}

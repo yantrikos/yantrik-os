@@ -22,7 +22,7 @@ impl Fixture {
     }
 
     /// Each pane's screen, in pane order.
-    fn screens(&self) -> Vec<String> {
+    pub(super) fn screens(&self) -> Vec<String> {
         self.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.snapshot().text).collect()).unwrap_or_default())
     }
 

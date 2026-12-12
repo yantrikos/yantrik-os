@@ -54,8 +54,14 @@ pub const HARNESS_UNITS: &[&str] = &[
 ];
 
 /// Whether a `/proc/<pid>/cgroup` text puts its process in one of [`HARNESS_UNITS`], or in a
-/// cgroup below one. A process cannot leave its cgroup without privilege, so a rename, a depth of
-/// children or a re-parenting changes nothing. Only the unified (`0::`) line is read.
+/// cgroup below one. Only the unified (`0::`) line is read.
+///
+/// The gap, named as `mind_view_launched.rs` names its own: units under the person's user manager
+/// are delegated to the person's uid, so a process of that uid can ask the manager for any unit
+/// or move itself to another cgroup in that subtree. A cgroup is therefore evidence of a harness,
+/// never proof of the person; a call from outside every harness unit is only as much the person
+/// as the uid is. See the gap note on #1685. On the non-Linux TCP serve path there is no peer, so
+/// the caller counts as the person; that is outside the Linux threat model.
 pub fn cgroup_is_harness(text: &str) -> bool {
     text.lines()
         .filter_map(|line| line.strip_prefix("0::"))
@@ -120,6 +126,24 @@ fn is_alive(pidfd: &OwnedFd) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R3. One list: every `unit:` a harness manifest names is a harness unit here, so a new
+    /// harness cannot silently count as the person.
+    #[test]
+    fn every_manifest_unit_is_a_harness_unit() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).expect("harnesses/ is readable") {
+            let manifest = entry.unwrap().path().join("harness.yaml");
+            let Ok(text) = std::fs::read_to_string(&manifest) else { continue };
+            for unit in text.lines().filter_map(|l| l.trim().strip_prefix("unit:")) {
+                let unit = unit.trim().trim_matches(|c| c == '"' || c == '\'');
+                assert!(HARNESS_UNITS.contains(&unit), "{} names `{unit}`, which is not in HARNESS_UNITS", manifest.display());
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "found no unit: in harnesses/*/harness.yaml");
+    }
 
     #[test]
     fn harness_cgroups_are_known_by_unit_not_by_name() {

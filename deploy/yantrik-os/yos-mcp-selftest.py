@@ -4384,6 +4384,13 @@ with tempfile.TemporaryDirectory() as _d:
     check("no token: the fake desktop saw no act", not json.loads(_state.read_text() or "{}").get("acted"), _state.read_text())
     _p = _m.run_yos([_m.YOS, "act", "files", "list"], 5, capture_output=True, text=True)
     check("no token: run_yos refuses any act (Files, Notes, the rest)", _p.returncode == 1 and "nothing was sent" in _p.stderr, _p)
+    _text, _err = act(_m, "shell", "send_mail", {"to": "a@b.c", "subject": "s", "body": "b"})
+    _acted = json.loads(_state.read_text() or "{}")
+    check("no token: os_act shell.send_mail returns NOT_ATTACHED", _text == _m.NOT_ATTACHED, _text)
+    check("no token: the fake desktop saw no send and no card was raised",
+          not _acted.get("acted") and not _acted.get("cards") and not _acted.get("requests"), _acted)
+    _p = _m.run_yos([_m.YOS, "send-mail"], 5, capture_output=True, text=True)
+    check("no token: run_yos refuses send-mail", _p.returncode == 1 and "nothing was sent" in _p.stderr, _p)
 
 print()
 if failures:
