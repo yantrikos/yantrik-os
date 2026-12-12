@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""A tainted command is asked once per conversation in plain Bypass (#1521).
+"""A tainted conversation: what asks in Auto, and nothing in Bypass (#1519, #1522, #1687).
 
     python3 deploy/yantrik-os/yos-mcp-selftest-conversation.py
 
 Hermes reaches the desktop through one bridge, and its first `os_describe` tainted every later
-command: 24 cards in one session (#1519). The rule now: the private-read flag is per conversation
-(the shell names it: `crates/yantrik-ui/src/conversation_allow.rs`), and in plain `bypass` the
-person's one "Allow for the rest of this conversation" lets that conversation's tainted COMMANDS
-run, each audited. The desktop is faked at the seams the bridge reads (`shell_call`, the card, the
-app's description); the decision, the taint and the argv are the bridge's own. The fake shell keeps
-the same rules the Rust side does: a conversation per key, an answer only in plain bypass, a new
-chat is a new key with nothing read.
+command (24 cards in one session, #1519). The private-read flag is per conversation (the shell names
+it: `crates/yantrik-ui/src/conversation_allow.rs`). The one-answer-per-conversation card of #1521 is
+retired: it was only ever offered in the old plain Bypass, which is Auto now, and Bypass asks nothing,
+a tainted session included. What is left to prove here is that Bypass raises no card and records
+everything, that Auto still asks for a tainted outward call, and how the taint scope follows the
+person's chat (Findings A and E of #1522). The desktop is faked at the seams the bridge reads
+(`shell_call`, the card, the app's description); the decision, the taint and the argv are the bridge's own.
 """
 import importlib.util
 import os
@@ -42,9 +42,7 @@ class FakeShell:
         self.mode = mode
         self.here = threading.local()      # the conversation of the call being made
         self.reads = {}                     # conversation -> private reads
-        self.answered = set()               # conversations answered "the rest of it"
         self.cards = []                     # (conversation, app, action) for every card raised
-        self.press = True                   # whether the person answers the card "the rest of it"
         self.version = {}
 
     def talk(self, conversation):
@@ -53,9 +51,8 @@ class FakeShell:
         return self
 
     def new_chat(self, old, new):
-        """The person's +: a conversation that has read nothing, and no answer carried over."""
+        """The person's +: a conversation that has read nothing."""
         self.reads[new] = []
-        self.answered.discard(old)
 
     def call(self, name, payload, timeout=None):
         key = self.here.key
@@ -71,16 +68,12 @@ class FakeShell:
     def scope(self, key):
         return {"follows": True, "scope": ("%032x" % abs(hash(key)))[:32], "begun": "person",
                 "kind": "turn" if "@turn-" in key else "lens",
-                "read": list(self.reads[key]),
-                "conversation_allowed": self.mode == "bypass" and key in self.answered}
+                "read": list(self.reads[key])}
 
     def ask(self, app, action, grade, purpose, bound, requester, must_ask=False):
-        """The card. The person presses "Allow for this session", which in plain bypass on a
-        tainted command's card is also the conversation's answer."""
+        """The card."""
         key = self.here.key
         self.cards.append((key, app, action))
-        if self.mode == "bypass" and self.press and must_ask and (app, action) in mcp.COMMANDS:
-            self.answered.add(key)
         return True, "", "grant-%d" % len(self.cards)
 
 
@@ -126,102 +119,59 @@ def read_private(shell):
         mcp.shell_call, mcp.TAINT_OFF = saved
 
 
-# ── The story from the VM: Hermes in plain Bypass, after reading Notes ────────────────────────
+# ── The story from the VM: Hermes in Bypass, after reading Notes ───────────────────────────────
 fresh_bridge()
-sh = FakeShell("bypass").talk("hermes:gateway@turn-1-1")
+sh = FakeShell("bypass_all").talk("hermes:gateway@turn-1-1")
+read_private(sh)
+for n in (1, 2, 3):
+    refusal, audit, grant = drive(sh, "terminal", "run", {"command": "echo %d" % n})
+    check("command %d, after os_describe, in Bypass raises no card" % n, len(sh.cards) == 0 and grant is None and refusal is None, sh.cards)
+    check("command %d is audited, in full" % n, bool(audit) and audit["mode"] == "bypass_all" and audit["args_json"] == {"command": "echo %d" % n}, audit)
+
+# ── Bypass asks nothing, whatever the call is (#1687) ─────────────────────────────────────────
+for label, app, action, args, purpose, undo in (
+        ("a hand-off", "shell", "new_agent", {"mind": "pi", "task": "x"}, "Start an agent.", False),
+        ("sending text to an agent", "shell", "send_to_agent", {"agent": "pi:c1", "text": "x"}, "Send text to an agent.", False),
+        ("what the app says cannot be undone", "terminal", "run", {"command": "rm -rf /tmp/x"}, RUN, True)):
+    before = len(sh.cards)
+    refusal, audit, grant = drive(sh, app, action, args, purpose=purpose, cannot_undo=undo)
+    check("Bypass: %s raises no card, runs and is recorded" % label,
+          len(sh.cards) == before and refusal is None and grant is None and bool(audit) and audit["mode"] == "bypass_all", (sh.cards[before:], refusal, audit))
+for label, call in (("a new web address", ("standard", "browser", "go", False, "bypass_all", [], "dangerous")),):
+    verdict, detail = mcp.decide(*call, tainted=True)
+    check("Bypass: %s is a run, written down (decide)" % label, (verdict, detail) == ("run", True), (verdict, detail))
+verdict, detail = mcp.decide("standard", "shell", "agent_run", False, "bypass_all", [], "dangerous", tainted=True, declared=True)
+check("Bypass: an always-asked action is a run, written down (decide)", (verdict, detail) == ("run", True), (verdict, detail))
+
+# ── Auto still asks for a tainted outward call ────────────────────────────────────────────────
+for mode in ("ask", "auto"):
+    fresh_bridge()
+    sh = FakeShell(mode).talk("hermes:gateway@turn-2-1")
+    read_private(sh)
+    refusal, audit, grant = drive(sh, "terminal", "run")
+    check("%s: a tainted command asks" % mode, len(sh.cards) == 1 and grant, (sh.cards, refusal))
+    before = len(sh.cards)
+    drive(sh, "shell", "new_agent", {"mind": "pi", "task": "x"}, purpose="Start an agent.")
+    check("%s: a tainted hand-off asks" % mode, len(sh.cards) == before + 1, sh.cards)
+fresh_bridge()
+sh = FakeShell("plan").talk("hermes:gateway@turn-2-2")
 read_private(sh)
 refusal, audit, grant = drive(sh, "terminal", "run")
-check("after os_describe, in bypass, the first terminal.run raises no card (#1687)", len(sh.cards) == 0 and grant is None and refusal is None, sh.cards)
-for n in (2, 3):
-    refusal, audit, grant = drive(sh, "terminal", "run", {"command": "echo %d" % n})
-    check("command %d, with the conversation answered, raises no card" % n, len(sh.cards) == 0 and grant is None and refusal is None, sh.cards)
-    check("command %d is audited, in full" % n, bool(audit) and audit["mode"] == "bypass" and audit["args_json"] == {"command": "echo %d" % n}, audit)
-for _ in range(2):
-    drive(sh, "terminal", "run", {"command": "more"})
-check("a five-command task, no card at all", len(sh.cards) == 0, sh.cards)
+check("plan: a tainted command is refused, with no card", refusal and not sh.cards, (sh.cards, refusal))
 
-# ── What still asks, with the answer given ────────────────────────────────────────────────────
-before = len(sh.cards)
-drive(sh, "shell", "new_agent", {"mind": "pi", "task": "x"}, purpose="Start an agent.")
-drive(sh, "shell", "send_to_agent", {"agent": "pi:c1", "text": "x"}, purpose="Send text to an agent.")
-check("a hand-off still asks, answer or not", len(sh.cards) == before + 2, sh.cards[before:])
-before = len(sh.cards)
-drive(sh, "terminal", "run", {"command": "rm -rf /tmp/x"}, cannot_undo=True)
-check("what the app says cannot be undone still asks", len(sh.cards) == before + 1, sh.cards[before:])
-verdict, _ = mcp.decide("standard", "browser", "go", False, "bypass", [], "dangerous", tainted=True, conversation_allowed=True)
-check("a new web address still asks (decide)", verdict == "ask", verdict)
-verdict, _ = mcp.decide("standard", "shell", "agent_run", False, "bypass", [], "dangerous", tainted=True,
-                        declared=True, conversation_allowed=True)
-check("an always-asked action still asks (decide)", verdict == "ask", verdict)
-
-# ── A new chat clears it ──────────────────────────────────────────────────────────────────────
+# ── A new chat starts clean; two conversations on one bridge read separately ──────────────────
 fresh_bridge()
-sh = FakeShell("bypass").talk("pi:main@a")
+sh = FakeShell("auto").talk("pi:main@a")
 read_private(sh)
-drive(sh, "terminal", "run")
-drive(sh, "terminal", "run")
-check("pi, in the Lens chat: no card for two commands", len(sh.cards) == 0, sh.cards)
+check("pi, in the Lens chat, has read something", mcp._SAW_PRIVATE == ["os_describe"], mcp._SAW_PRIVATE)
 sh.new_chat("pi:main@a", "pi:main@b")
 sh.talk("pi:main@b")
 fresh_bridge()
-read_private(sh)
-drive(sh, "terminal", "run")
-check("a new chat, then a fresh private read: the next command still runs unasked", len(sh.cards) == 0, sh.cards)
-
-# ── Two conversations on one bridge do not share the answer ───────────────────────────────────
-fresh_bridge()
-sh = FakeShell("bypass")
-sh.talk("pi:c-1")
-read_private(sh)
-drive(sh, "terminal", "run")
-sh.talk("pi:c-2").reads["pi:c-2"].append("os_describe")      # it has read private state too
-seen = {}
-
-
-def one(name):
-    sh.talk(name)
-    drive(sh, "terminal", "run")
-    seen[name] = [c for c in sh.cards if c[0] == name]
-
-
-for name in ("pi:c-1", "pi:c-2"):
-    t = threading.Thread(target=one, args=(name,))
-    t.start(); t.join()
-check("the answered conversation runs unasked (no card)", len(seen["pi:c-1"]) == 0, seen)
-check("another conversation on the same bridge is asked, not asked either: Bypass asks nothing for a command", len(seen["pi:c-2"]) == 0, seen)
-
-# ── Ask and Auto are unchanged, whatever the shell says ──────────────────────────────────────
-for mode in ("ask", "auto", "plan"):
-    fresh_bridge()
-    sh = FakeShell(mode).talk("hermes:gateway@turn-2-1")
-    sh.answered.add("hermes:gateway@turn-2-1")
-    sh.scope = (lambda s: lambda key: dict(FakeShell.scope(s, key), conversation_allowed=True))(sh)
-    read_private(sh)
-    refusal, audit, grant = drive(sh, "terminal", "run")
-    check("%s: a tainted command still asks, even if told the conversation was answered" % mode,
-          (len(sh.cards) == 1 and grant) or (mode == "plan" and refusal), (sh.cards, refusal))
-
-# ── The vectors the shell and the bridge share (#1521) ────────────────────────────────────────
-import json
-rows = [v for v in json.load(open(os.path.join(HERE, "mind-mode-vectors.json")))["vectors"]
-        if str(v["id"]).startswith("decision-1521/")]
-
-
-def expect(mode, action, answered):
-    return {v["expect"] for v in rows if (v["mode"], v["action"], v["conversation_allowed"]) == (mode, action, answered)
-            and v["grade"] in ("safe", "standard", "sensitive", "dangerous")}
-
-
-check("vectors: plain bypass, a tainted agent_run asks before the answer (the shell now treats Bypass as answered: #1687)", expect("bypass", "agent_run", False) == {"ask"}, expect("bypass", "agent_run", False))
-check("vectors: and runs, logged, after it", expect("bypass", "agent_run", True) == {"run_logged"}, expect("bypass", "agent_run", True))
-check("vectors: a tainted new_agent asks both before and after", expect("bypass", "new_agent", False) == expect("bypass", "new_agent", True) == {"ask"})
-check("vectors: ask and auto ignore the answer", all(expect(m, a, True) == expect(m, a, False) for m in ("ask", "auto") for a in ("agent_run", "new_agent")))
-check("vectors: so do plan and full bypass", all(expect(m, a, True) == expect(m, a, False) for m in ("plan", "bypass_all") for a in ("agent_run", "new_agent")))
-check("vectors: every cell is there", len(rows) == 5 * 4 * 2 * 2, len(rows))
+check("a new chat has read nothing", mcp._SAW_PRIVATE == [], mcp._SAW_PRIVATE)
 
 # ── Finding A (#1522): moving between the Lens conversation and a turn of its own is not a + ──
 fresh_bridge()
-sh = FakeShell("bypass").talk("hermes:main@lens1")
+sh = FakeShell("auto").talk("hermes:main@lens1")
 read_private(sh)
 check("the Lens conversation read something", mcp._SAW_PRIVATE == ["os_describe"], mcp._SAW_PRIVATE)
 lens_id = mcp._SCOPE["id"]
@@ -243,7 +193,7 @@ finally:
 
 # ── Finding E (#1522): a turn's reads join the Lens scope on the way back ─────────────────────
 fresh_bridge()
-sh = FakeShell("bypass").talk("hermes:gateway@turn-7-1")
+sh = FakeShell("auto").talk("hermes:gateway@turn-7-1")
 read_private(sh)
 check("a phone turn read something", mcp._SAW_PRIVATE == ["os_describe"], mcp._SAW_PRIVATE)
 sh.talk("hermes:main@lens9")
@@ -259,8 +209,4 @@ try:
 finally:
     mcp.shell_call = _was
 
-# ── The shell is the one that says ───────────────────────────────────────────────────────────
-src = open(os.path.join(HERE, "yos-mcp")).read()
-check("the bridge keeps no answer of its own: it reads the shell's word per call",
-      "conversation_allowed" in src and "_CALL.allowed" in src and "ALLOWED = " not in src)
 sys.exit(1 if FAILED else 0)

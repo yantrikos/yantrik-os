@@ -630,7 +630,9 @@ if argv[:1] == ["act"]:
                         and state.get("mode") != "bypass_all")
         # A session rule is keyed by agent (#1687) and only the shell knows which agent is asking
         # (`state["agent"]`, "" for none), so the bridge asks the shell where a rule let it through.
+        said = str(args.get("purpose") or "").lower()
         rule_run = (state.get("mode") in ("ask", "auto") and not state.get("shell_card")
+                    and not any(p in said for p in ("not recoverable", "cannot be undone", "permanent", "irreversible"))
                     and any(r.get("app") == args.get("app") and r.get("action") == args.get("action")
                             and (r.get("agent") or "") == state.get("agent", "")
                             for r in state.get("rules", [])))
@@ -1477,6 +1479,55 @@ with tempfile.TemporaryDirectory() as d:
     check("a rule for one action is not a rule for its neighbour",
           len(s.get("requests", [])) == 1 and not s.get("acted"), s)
 
+    # 14a. A session rule is the agent's own (#1687). The bridge cannot say which agent it is, so a
+    # run a rule answers is confirmed with the shell, which can: the shell's `not_needed` runs it,
+    # a card means another agent's rule was not this one's.
+    module, state = case(tmp, "rule-own-agent", mode="ask", answer="pending", ceiling=None, agent="pi:c-1",
+                         rules=[{"app": "calendar", "action": "move_event", "agent": "pi:c-1"}])
+    text, is_error = act(module, "calendar", "move_event", {"id": "evt-9", "date": "2026-10-09"})
+    s = read(state)
+    check("a rule given to this agent covers it, and the bridge asked the shell first",
+          not s.get("requests") and len(s.get("probes", [])) == 1 and len(s.get("acted", [])) == 1, s)
+    module, state = case(tmp, "rule-other-agent", mode="ask", answer="pending", ceiling=None, agent="pi:c-2",
+                         rules=[{"app": "calendar", "action": "move_event", "agent": "pi:c-1"}])
+    text, is_error = act(module, "calendar", "move_event", {"id": "evt-9", "date": "2026-10-09"})
+    s = read(state)
+    # (The shell answers the bridge's confirming question with the card itself and finds the same
+    # card again when the bridge then asks for it: one card on a real desktop, `approvals::request`.)
+    check("a rule given to another agent does not cover this one: the shell raises the card",
+          len(s.get("requests", [])) >= 1 and not s.get("acted"), s)
+    rules3 = [("calendar", "move_event", "pi:c-1")]
+    check("decide: a rule covers its own agent and no other",
+          module.decide("sensitive", "calendar", "move_event", False, "ask", rules3, "dangerous", agent="pi:c-1") == ("run", True)
+          and module.decide("sensitive", "calendar", "move_event", False, "ask", rules3, "dangerous", agent="pi:c-2") == ("ask", None)
+          and module.decide("sensitive", "calendar", "move_event", False, "ask", rules3, "dangerous", agent="") == ("ask", None), None)
+    check("mind_mode reads the agent beside the rule, and a rule that names none covers no agent",
+          module.mind_mode({"mind_mode": {"mode": "ask", "session_rules": [
+              {"app": "a", "action": "b", "agent": "pi:c-1"}, {"app": "a", "action": "c"}]}})
+          == ("ask", [("a", "b", "pi:c-1"), ("a", "c", "")]), None)
+    check("a desktop that still says `bypass` is read as auto, never as something looser",
+          module.mind_mode({"mind_mode": {"mode": "bypass"}})[0] == "auto", None)
+
+    # 14a2. The four modes, as the person sees them (#1687). Bypass runs terminal.run, send_mail and a
+    # delete for good with no card, every one written down; Auto runs the routine and asks the
+    # destructive and the outward; Plan refuses; Ask asks.
+    delete_for_good = ("sensitive", "files", "empty_trash", True)
+    outward = ("sensitive", "shell", "send_mail", True)
+    command = ("sensitive", "terminal", "run", False)
+    for label, (grade, app_, action_, undo) in (("delete for good", delete_for_good), ("send_mail", outward), ("terminal.run", command)):
+        got = module.decide(grade, app_, action_, undo, "bypass_all", [], "dangerous", runs_anything=(action_ == "run"),
+                            declared=(action_ == "send_mail"))
+        check("Bypass: %s runs with no card, written down" % label, got == ("run", True), got)
+        if undo:
+            check("Auto: %s asks" % label, module.decide(grade, app_, action_, undo, "auto", [], "dangerous")[0] == "ask", None)
+        check("Plan: %s is refused" % label, module.decide(grade, app_, action_, undo, "plan", [], "dangerous")[0] == "refuse_mode", None)
+    check("Auto runs a routine sensitive action, and asks a command",
+          module.decide("sensitive", "calendar", "move_event", False, "auto", [], "dangerous") == ("run", True)
+          and module.decide("sensitive", "terminal", "run", False, "auto", [], "dangerous", runs_anything=True)[0] == "ask", None)
+    check("Bypass writes down everything above a read, and only that",
+          module.decide("standard", "notes", "new_note", False, "bypass_all", [], "dangerous") == ("run", True)
+          and module.decide("safe", "notes", "read", False, "bypass_all", [], "dangerous") == ("run", False), None)
+
     # 14b. And a rule NEVER covers an action the app says cannot be undone, in any mode.
     # Two layers, and this is the second. The card refuses to OFFER one for such an action,
     # which is checked once, at the press; this is the table refusing to honour one, which is
@@ -1495,9 +1546,9 @@ with tempfile.TemporaryDirectory() as d:
               not s.get("audited"), s.get("audited"))
 
     # 15. YOS_MCP_MAX_PERMISSION can only ever be STRICTER than the desktop's mode. Driven
-    # with an action each bypass would otherwise run unasked, so the cap is what moves it.
+    # with an action each of these would otherwise run unasked, so the cap is what moves it.
     for mode, (action, action_args) in (
-            ("bypass", ("move_event", {"id": "evt-9", "date": "2026-10-09"})),
+            ("auto", ("move_event", {"id": "evt-9", "date": "2026-10-09"})),
             ("bypass_all", ("delete_event", {"id": "evt-3"}))):
         module, state = case(tmp, "cap-strict-" + mode, mode=mode, machine_ceiling="dangerous",
                              ceiling="standard", answer="pending", shell_card=True)
@@ -1525,7 +1576,7 @@ with tempfile.TemporaryDirectory() as d:
           len(read(state).get("requests", [])) == 1, read(state))
 
     # 15b2. The shell's record of what ran unasked is written by an app's gate, never through the bridge.
-    for mode in ("ask", "bypass", "bypass_all"):
+    for mode in ("ask", "bypass_all"):
         for n, spelling in enumerate(("shell", "Shell", " app_shell", "App Shell", "app-shell", "APP-SHELL")):
             module, state = case(tmp, "gate-record-%s-%d" % (mode, n), mode=mode, machine_ceiling="dangerous", ceiling=None)
             text, is_error = act(module, spelling, "record_gate_decision",
@@ -1533,18 +1584,14 @@ with tempfile.TemporaryDirectory() as d:
             check("os_act refuses record_gate_decision as %r (%s)" % (spelling, mode),
                   "not a mind" in text and not read(state).get("requests") and not read(state).get("acts"), (text, read(state)))
 
-    # 15c. The taint refusal is no permission grade: plain bypass keeps it; full bypass asks and
-    # refuses nothing (#1353, decision D), so the type goes through, audited.
-    for mode in ("bypass", "bypass_all"):
+    # 15c. The taint refusal is no permission grade: Bypass asks and refuses nothing (#1353,
+    # decision D, #1687), so the type goes through, audited.
+    for mode in ("bypass_all",):
         module, state = case(tmp, "taint-" + mode, mode=mode, machine_ceiling="dangerous",
                              ceiling=None)
         module.run_tool(module.BY_NAME["os_describe"], {"app": "calendar"})
         text, is_error = module.run_tool(module.BY_NAME["web_type"], {"ref": 1, "text": "secret"})
-        if mode == "bypass":
-            check("bypass does not switch off the taint rule",
-                  not is_error and text.startswith("REFUSED") and "already read private state" in text, text)
-            check("and nothing reached the browser (bypass)", not read(state).get("web"), read(state))
-        else:
+        if True:
             check("bypass_all skips the taint refusal: typed, no card",
                   not text.startswith("REFUSED") and not read(state).get("requests")
                   and [w[0] for w in read(state).get("web", [])] == ["type"], (text, read(state)))
@@ -1613,14 +1660,14 @@ with tempfile.TemporaryDirectory() as d:
           len(s.get("requests", [])) == 2 and s["requests"][-1].get("app") == "browser"
           and s["requests"][-1].get("action") == "commit"
           and not any(w[0] == "commit" for w in s.get("web", [])), s)
-    # A commitment is a transaction: bypass still asks about it, and only full bypass presses it
+    # A commitment is a transaction: Auto still asks about it, and only Bypass presses it
     # unasked (and writes it down).
-    module, state = case(tmp, "web-commit-bypass", mode="bypass", answer="pending", shell_card=True,
+    module, state = case(tmp, "web-commit-bypass", mode="auto", answer="pending", shell_card=True,
                          machine_ceiling="dangerous", ceiling=None)
     module.run_tool(module.BY_NAME["web_commit"],
                     {"ref": "e31", "label": "Place order", "site": "example.com"})
     s = read(state)
-    check("in bypass, web_commit still puts a card up and presses nothing",
+    check("in auto, web_commit still puts a card up and presses nothing",
           [r.get("action") for r in s.get("requests", [])] == ["commit"]
           and not any(w[0] == "commit" for w in s.get("web", [])), s)
     module, state = case(tmp, "web-commit-full-bypass", mode="bypass_all",
@@ -2133,10 +2180,10 @@ with tempfile.TemporaryDirectory() as d:
     # And the file covers what it says it covers. A vector set that had quietly lost its
     # bypass rows would agree with anything.
     check("the vectors cover all five modes",
-          set(v.get("mode") for v in vectors) == {"plan", "ask", "auto", "bypass", "bypass_all"},
+          set(v.get("mode") for v in vectors) == {"plan", "ask", "auto", "bypass_all"},
           sorted(set(v.get("mode") for v in vectors)))
     check("and the bridge's modes are the shell's, the two bypasses included",
-          module.MODES == ["plan", "ask", "auto", "bypass", "bypass_all"], module.MODES)
+          module.MODES == ["plan", "ask", "auto", "bypass_all"], module.MODES)
     check("every grade, and one this OS does not define",
           {"safe", "standard", "sensitive", "dangerous"} <= set(v.get("grade") for v in vectors)
           and any(v.get("expect") == "refuse_grade" for v in vectors), None)
@@ -2685,7 +2732,7 @@ with tempfile.TemporaryDirectory() as d:
     # agent on the other end has read nothing private, so its own bridge is clean and would type
     # what it was handed into any page: the taint would be laundered through it. Untainted, the
     # same hand-off runs as the mode says.
-    for mode in ("auto", "bypass", "bypass_all"):
+    for mode in ("auto", "bypass_all"):
         module, state = case(tmp, "handoff-taint-" + mode, mode=mode, machine_ceiling="dangerous",
                              answer="granted", ceiling=None, token=TOKEN)
         module.run_tool(module.BY_NAME["os_describe"], {"app": "calendar"})
@@ -2759,7 +2806,7 @@ with tempfile.TemporaryDirectory() as d:
         told = call(module)
         s = read(state)
         reqs = s.get("requests", [])
-        if mode in ("bypass", "bypass_all"):    # Bypass asks nothing for a command, taint included (#1353, #1687)
+        if mode in ("bypass_all",):    # Bypass asks nothing for a command, taint included (#1353, #1687)
             check("in %s, a tainted session's %s runs with no card, written down" % (mode, name),
                   not reqs and [(a["app"], a["action"], a.get("grant")) for a in s.get("acted", [])
                                 if a["action"] != "show_app"] == [want + (None,)] and len(s.get("audited", [])) == 1, s)
@@ -2788,10 +2835,10 @@ with tempfile.TemporaryDirectory() as d:
         ("terminal.run", lambda m: act(m, "terminal", "run", {"command": CURL}),
          ("terminal", "run"), {"terminal_open": True}),
     )
-    for mode in ("ask", "auto", "bypass", "bypass_all"):
+    for mode in ("ask", "auto", "bypass_all"):
         for name, call, want, desktop in commands:
             s, _ = tainted_command(name, mode, call, want, **desktop)
-            if mode not in ("bypass", "bypass_all"):
+            if mode not in ("bypass_all",):
                 check("allowed, it runs once, with the grant it was minted for (%s, %s)" % (name, mode),
                       [(a["app"], a["action"], a.get("grant")) for a in s.get("acted", [])
                        if a["action"] != "show_app"] == [want + ("appr-1",)], s.get("acted"))
@@ -2872,13 +2919,13 @@ with tempfile.TemporaryDirectory() as d:
     # 23v. A tainted hand-off, command or new address asks in every mode but full bypass, which asks
     # nothing (#1353, decision D) and audits instead. Plan mode still refuses first.
     LADDER_ALL = module.LADDER
-    for mode in ("plan", "ask", "auto", "bypass", "bypass_all"):
+    for mode in ("plan", "ask", "auto", "bypass_all"):
         for level in LADDER_ALL:
             for undo in (False, True):
                 for opened in (False, True):
                     kw = dict(runs_anything=opened)
-                    base = module.decide(level, "shell", "agent_run", undo, mode, RULED[:1], "dangerous", **kw)
-                    hot = module.decide(level, "shell", "agent_run", undo, mode, RULED[:1], "dangerous",
+                    base = module.decide(level, "shell", "agent_run", undo, mode, [("shell", "agent_run", "")], "dangerous", **kw)
+                    hot = module.decide(level, "shell", "agent_run", undo, mode, [("shell", "agent_run", "")], "dangerous",
                                         tainted=True, **kw)
                     # Full bypass asks nothing: a tainted run there runs, and is written down.
                     if mode == "bypass_all" and base[0] == "run":
@@ -2888,7 +2935,7 @@ with tempfile.TemporaryDirectory() as d:
                     check("decide: %s/%s/undo=%s/open=%s tainted is %s" % (mode, level, undo, opened, want[0]),
                           hot == want and (hot[0] != "run" or mode == "bypass_all"), (base, hot))
                     check("decide: %s/%s/undo=%s/open=%s untainted is the table, unchanged" % (mode, level, undo, opened),
-                          module.decide(level, "shell", "agent_run", undo, mode, RULED[:1], "dangerous",
+                          module.decide(level, "shell", "agent_run", undo, mode, [("shell", "agent_run", "")], "dangerous",
                                         tainted=False, **kw) == base, base)
     sinks = (
         ("command", lambda m: m.call_tool(m.AGENT_BY_NAME["run_command"], {"command": CURL}),
@@ -2897,7 +2944,7 @@ with tempfile.TemporaryDirectory() as d:
          ("shell", "send_to_agent"), "send_to_agent"),
     )
     for name, call, want, action in sinks:
-        for mode in ("plan", "ask", "auto", "bypass", "bypass_all"):
+        for mode in ("plan", "ask", "auto", "bypass_all"):
             for answer in ("granted", "denied"):
                 module, state = case(tmp, "everymode-%s-%s-%s" % (name, mode, answer), mode=mode, ceiling=None,
                                      machine_ceiling="dangerous", rules=RULED, token=TOKEN, answer=answer)
@@ -2930,7 +2977,7 @@ with tempfile.TemporaryDirectory() as d:
                           ran == [want + ("appr-1",)] and not s.get("audited"), (ran, s.get("audited")))
                 else:
                     check("tainted %s: refused, not run" % label, not ran and text.startswith("REFUSED"), (text, ran))
-        for mode in ("ask", "auto", "bypass", "bypass_all"):
+        for mode in ("ask", "auto", "bypass_all"):
             module, state = case(tmp, "everymode-clean-%s-%s" % (name, mode), mode=mode, ceiling=None,
                                  machine_ceiling="dangerous", rules=RULED, token=TOKEN)
             call(module)
@@ -2982,7 +3029,7 @@ with tempfile.TemporaryDirectory() as d:
               "         note: string - what was happening\n")
     NEW = "https://exfil.example.net/drop"
     apps = {"downloads": FETCHER, "reporter": SENDER}
-    for mode in ("ask", "auto", "bypass", "bypass_all"):
+    for mode in ("ask", "auto", "bypass_all"):
         for answer in ("granted", "denied"):
             module, state = case(tmp, "declared-fetch-%s-%s" % (mode, answer), mode=mode, answer=answer,
                                  machine_ceiling="dangerous", ceiling=None, apps_text=apps)
@@ -3573,7 +3620,7 @@ with tempfile.TemporaryDirectory() as d:
     check("in plan mode a tainted web_go is refused by the mode and nobody is asked",
           text.startswith("REFUSED") and not read(state).get("requests"), text)
     # A new address from a tainted conversation asks in every mode but full bypass (#1353).
-    for mode in ("ask", "auto", "bypass", "bypass_all"):
+    for mode in ("ask", "auto", "bypass_all"):
         for answer in ("granted", "denied"):
             module, state = case(tmp, "go-everymode-%s-%s" % (mode, answer), mode=mode, answer=answer,
                                  machine_ceiling="dangerous", ceiling=None)
@@ -3750,7 +3797,7 @@ with tempfile.TemporaryDirectory() as d:
     reach_said = " ".join(reach_tool["description"].split())
     check("its text says the person is asked every time, the places are read-only and for one command",
           all(w in reach_said for w in ("EVERY time", "read-only", "that one command only", "full bypass")), reach_said)
-    for mode in ("ask", "auto", "bypass", "bypass_all"):
+    for mode in ("ask", "auto", "bypass_all"):
         module, state = case(tmp, "reach-card-%s" % mode, mode=mode, machine_ceiling="dangerous", ceiling=None,
                              token=TOKEN_REACH, rules=[{"app": "shell", "action": "agent_run_reach"}])
         module.call_tool(module.AGENT_BY_NAME["run_command_with_reach"], {"command": "git push", "reach": ["~/.ssh"]})
@@ -3769,7 +3816,7 @@ with tempfile.TemporaryDirectory() as d:
     # 25h. A workshop grant is the person's to allow, in every mode (#1124, H1). The action's own
     # sentence declares it; the bridge asks, tells the shell (`tainted`), and a shell that would
     # answer `not_needed` is a refusal, never a go-ahead. A session rule changes nothing.
-    for mode in ("ask", "auto", "bypass"):
+    for mode in ("ask", "auto"):
         module, state = case(tmp, "workshop-card-%s" % mode, mode=mode, machine_ceiling="dangerous",
                              ceiling=None, not_needed=True, rules=[{"app": "shell", "action": "workshop_create"}])
         text, is_error = act(module, "shell", "workshop_create", {"name": "x"})

@@ -73,7 +73,7 @@ for v in VECTORS["vectors"]:
     check(v["id"], got == v["expect"], (got, refusal, cards))
 
 # The shell's list unreadable, absent, empty, short or malformed: every listed make asks in ask and auto, whatever the app's
-# own `take_backs` say (a shell the bridge could not read promises no Take back); a bypass runs it.
+# own `take_backs` say (a shell the bridge could not read promises no Take back); Bypass runs it.
 SHORT = {"mind_mode": {"make_list": VECTORS["make_list"][:2]}}
 UNTRUSTED = {
     "state is None": None, "no state": {}, "no make_list": {"mind_mode": {}}, "empty list": {"mind_mode": {"make_list": []}},
@@ -81,12 +81,12 @@ UNTRUSTED = {
     "list that is not a list": {"mind_mode": {"make_list": "all of them"}},
 }
 for why, state in UNTRUSTED.items():
-    for mode in ("ask", "auto", "bypass"):
+    for mode in ("ask", "auto", "bypass_all"):
         for entry in VECTORS["make_list"]:
             for published in ([], [entry["take_back"]]):
                 refusal, cards = run(mode, entry["app"], entry["action"], published, state)
                 got = "ask" if cards else "run"
-                expect = "run" if mode == "bypass" else "ask"
+                expect = "run" if mode == "bypass_all" else "ask"
                 check("unread (%s)/%s/%s.%s/published=%s" % (why, mode, entry["app"], entry["action"], bool(published)), got == expect, (got, refusal))
     # And off the list nothing changes, whatever the shell said.
     refusal, cards = run("ask", "notes", "append", [], state)

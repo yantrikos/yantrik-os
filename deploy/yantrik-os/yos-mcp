@@ -3039,6 +3039,9 @@ def guard_act(args):
         private = ALWAYS_NOTE
     # Full bypass raises no card (#1353, D): the call runs and the shell writes it down.
     audited = mode == "bypass_all" and (bool(private) or declared)
+    # The shell is told when the call is tainted, so its own line says so — by what this call read, or
+    # because the taint rule would have refused it (a web `go` or `type`).
+    was_tainted = bool(private) or (mode == "bypass_all" and taint_refusal(*outbound_of({"name": "os_act"}, args)) is not None)
     private = "" if audited else private
 
     # One call, one table, the harness's own cap included. See `decide`; `CEILING` is a cap only when set.
@@ -3056,7 +3059,8 @@ def guard_act(args):
     by_rule = bool(detail) and not cannot_undo and rule_covers(rules, app, action, None)
     if verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
         request, _ = shell_call("request_approval", {"app": app, "action": action, "grade": level,
-                                "purpose": purpose, "args_json": bound, "requester": requester_name(state)})
+                                "purpose": purpose, "args_json": bound, "requester": requester_name(state),
+                                **({"tainted": True} if was_tainted else {})})
         if request and request.get("request_id"):
             verdict = "ask"
 
