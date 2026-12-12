@@ -19,6 +19,19 @@ export global WindowChrome {
     // edge, dragging a maximised window away), and the button has to show the action it will
     // do next.
     in-out property <bool> maximized: false;
+    // The see-through setting of this window (#1660), set by the framework (`Window::apply_see_through`)
+    // and read by AppWindow (the ground) and AppHeader (the menu's slider, in every app). `see-through`
+    // is the ground's strength, 1.0 opaque; the slider runs 0..`see-through-max` (0: no slider, as in
+    // the shell, which never sets it) and `see-through-set` is the person moving it.
+    in-out property <float> see-through: 1.0;
+    in-out property <int> see-through-step: 0;
+    in-out property <int> see-through-max: 0;
+    in-out property <string> see-through-readout: "";
+    in-out property <string> see-through-note: "";
+    // `see-through-set` is the drag (one per step: a redraw, never a write); `see-through-commit` is
+    // the hand let go, or one key press (kept once).
+    callback see-through-set(int);
+    callback see-through-commit(int);
     callback drag();
     callback minimize();
     callback toggle-maximize();

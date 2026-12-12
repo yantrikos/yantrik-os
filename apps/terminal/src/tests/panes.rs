@@ -22,7 +22,7 @@ impl Fixture {
     }
 
     /// Each pane's screen, in pane order.
-    fn screens(&self) -> Vec<String> {
+    pub(super) fn screens(&self) -> Vec<String> {
         self.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.snapshot().text).collect()).unwrap_or_default())
     }
 
@@ -205,7 +205,7 @@ fn the_keys_are_the_ones_the_help_lists() {
         e.modifiers.alt = alt;
         e
     };
-    let window = |panes| keys::Window { asking: false, finding: false, application: false, rows: 24, has_shell: true, panes };
+    let window = |panes| keys::Window { asking: false, finding: false, application: false, rows: 24, has_shell: true, panes, ghost: false };
     let stroke = |e: &KeyEvent, panes| keys::shortcut(e, &window(panes));
     let do_ = |d| Some(Pressed::Command(Stroke::Do(d)));
     assert_eq!(stroke(&key("d".into(), true, true, false), 1), do_(Do::SplitRight));

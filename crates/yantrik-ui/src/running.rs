@@ -120,6 +120,7 @@ fn now_unix() -> u64 {
 /// So a live record is left alone, and the caller is told, because a second copy exiting at once
 /// is a handover rather than the failed launch it looks like.
 pub fn mark_launched(app_id: &str, pid: u32, binary: &str) -> bool {
+    forget_pid(pid);
     let record = RunningApp { app_id: app_id.to_string(), pid, binary: binary.to_string(), since_unix: now_unix() };
     registry().lock().map(|mut seats| seats.launched(record, pid_alive)).unwrap_or(false)
 }
@@ -129,19 +130,55 @@ pub fn mark_launched(app_id: &str, pid: u32, binary: &str) -> bool {
 /// Removes the entry only if the pid still matches. If the app was relaunched, the record now
 /// holds a newer pid, and the old reaper firing must not evict the live window.
 pub fn mark_exited(app_id: &str, pid: u32) {
+    forget_pid(pid);
     if let Ok(mut seats) = registry().lock() {
         seats.exited(app_id, pid, report_for, pid_alive);
     }
+}
+
+/// How long a "yes, alive" answer is kept. Shorter than the one-second tick, so each pid costs one
+/// `stat` per tick however many rows ask (#1615); a hard kill is seen within this and the reaper
+/// forgets the pid at once on a normal exit.
+const ALIVE_KEPT: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn alive_kept() -> &'static Mutex<HashMap<u32, std::time::Instant>> {
+    static KEPT: OnceLock<Mutex<HashMap<u32, std::time::Instant>>> = OnceLock::new();
+    KEPT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Forget what was kept about `pid`: it has just been launched or has exited.
+fn forget_pid(pid: u32) {
+    if let Ok(mut m) = alive_kept().lock() {
+        m.remove(&pid);
+    }
+}
+
+/// The kept answer for `pid` at `now`, asking `probe` (the `/proc` look) only when none is younger
+/// than [`ALIVE_KEPT`]. Only "alive" is kept. Entries older than the limit are dropped whenever the
+/// map is read, so it holds at most the pids asked about in the last 400 ms.
+fn alive_at(pid: u32, now: std::time::Instant, probe: &dyn Fn(u32) -> bool) -> bool {
+    let Ok(mut m) = alive_kept().lock() else { return probe(pid) };
+    m.retain(|_, at| now.saturating_duration_since(*at) < ALIVE_KEPT);
+    if m.contains_key(&pid) {
+        return true;
+    }
+    let alive = probe(pid);
+    if alive {
+        m.insert(pid, now);
+    }
+    alive
 }
 
 /// Whether pid is still a live process.
 ///
 /// A reaper thread removes an app the instant it exits, but a hard kill can leave a moment where
 /// the record still stands and the process is gone; checking `/proc` closes that gap so a caller
-/// is never told a dead app is running.
+/// is never told a dead app is running. Only "alive" is kept, and only for [`ALIVE_KEPT`]. It is
+/// also the `alive` of `seats::read_report`, whose program check (`exe_of`) stays fresh, so pid
+/// reuse cannot pass as the app.
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
-    std::path::Path::new(&format!("/proc/{pid}")).exists()
+    alive_at(pid, std::time::Instant::now(), &|p| std::path::Path::new(&format!("/proc/{p}")).exists())
 }
 
 #[cfg(not(unix))]
@@ -195,5 +232,35 @@ mod tests {
         assert!(mark_launched(app, std::process::id(), "yantrik-notes"));
         assert!(is_running(app));
         mark_exited(app, std::process::id());
+    }
+
+    /// Twenty rows asking about one live pid within a tick cost one probe; once the answer is
+    /// `ALIVE_KEPT` old it is asked again (a cache that never expired fails here); a forgotten pid
+    /// is asked again at once; and the map drops what is older than the limit.
+    #[test]
+    fn a_pid_is_probed_once_per_tick_asked_again_when_old_and_the_map_stays_small() {
+        use std::cell::Cell;
+        let (a, b) = (u32::MAX - 11, u32::MAX - 12);
+        let probes = Cell::new(0);
+        let probe = |_: u32| {
+            probes.set(probes.get() + 1);
+            true
+        };
+        let t0 = std::time::Instant::now();
+        for i in 0..20 {
+            assert!(alive_at(a, t0 + std::time::Duration::from_millis(i), &probe));
+        }
+        assert_eq!(probes.get(), 1, "twenty asks inside the limit, one probe");
+        assert!(alive_at(a, t0 + ALIVE_KEPT, &probe));
+        assert_eq!(probes.get(), 2, "at the limit it is asked again");
+        forget_pid(a);
+        assert!(alive_at(a, t0 + ALIVE_KEPT, &probe));
+        assert_eq!(probes.get(), 3, "a forgotten pid is asked again at once");
+        assert!(alive_at(b, t0 + ALIVE_KEPT, &probe));
+        let later = t0 + ALIVE_KEPT * 3;
+        assert!(alive_at(b, later, &probe));
+        assert!(!alive_kept().lock().unwrap().contains_key(&a), "an entry older than the limit is dropped");
+        assert!(!alive_at(u32::MAX - 13, later, &|_| false), "a dead pid is never kept");
+        assert!(!alive_kept().lock().unwrap().contains_key(&(u32::MAX - 13)));
     }
 }

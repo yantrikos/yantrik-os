@@ -27,7 +27,7 @@ use crate::Terminal;
 
 mod explain;
 mod find;
-mod frame;
+pub mod frame;
 pub mod life;
 mod mind;
 pub mod panes;
@@ -39,7 +39,7 @@ pub use life::CLOSING;
 pub use mind::{NOT_THE_SAME_MIND, NOT_YOURS};
 pub use tabs::first;
 
-type Fx = Effects<Terminal>;
+pub type Fx = Effects<Terminal>;
 
 /// The frame after output arrives: one a sixteenth of a second at most, and none while idle.
 pub const FRAME: TimerId = TimerId("terminal.frame");
@@ -127,8 +127,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 frame::mark_due(m, fx);
             }
         }
-        Command::Run(line) => surface::run(m, fx, line),
-        Command::SendInput(text) => surface::send_input(m, fx, text),
+        Command::Run(line) => surface::run(m, fx, line, None),
+        Command::SendInput(text) => surface::send_input(m, fx, text, None),
         Command::NewTab => tabs::new_tab(m, fx, Why::NewTab, None),
         Command::OpenDirectory(given) => surface::open_directory(m, fx, given, None),
         Command::FromMind(owner, inner) => mind::apply(m, fx, owner, *inner),
@@ -140,11 +140,20 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         }
         Command::AnswerLost => surface::lost(m, fx),
         Command::Probed { tab, facts } => frame::probed(m, fx, tab, facts),
-        Command::PathRows { tab, typed, dir, rows } => crate::learn::paths_arrived(m, tab, typed, dir, rows),
+        Command::PathRows { tab, typed, dir, rows } => {
+            crate::learn::paths_arrived(m, tab, typed, dir, rows);
+            crate::ghost::refresh(m, fx);
+        }
         Command::ProbeLost { tab } => frame::probe_lost(m, tab),
         Command::Checked { ticket, busy } => life::checked(m, fx, ticket, busy),
         Command::CheckLost { ticket } => life::check_lost(m, fx, ticket),
         Command::Explained { generation, answer } => explain::landed(m, fx, generation, answer),
+        Command::TakeGhost(how) => crate::ghost::take(m, fx, how),
+        Command::Privacy => {
+            crate::learn::learn(m);
+            crate::ghost::refresh(m, fx);
+        }
+        Command::HideGhost => crate::ghost::hide(m, fx),
         Command::Output => frame::output(m, fx),
         Command::Frame => frame::frame(m, fx),
         Command::Probe => frame::probe(m, fx),
@@ -181,6 +190,7 @@ fn starts_work(command: &Command) -> bool {
             | Command::FromMind(..)
             | Command::Input(_)
             | Command::Paste(_)
+            | Command::TakeGhost(_)
             | Command::SetLayout { .. }
             | Command::SplitPane(_)
             | Command::Do(
@@ -241,6 +251,7 @@ fn button(m: &mut Model, fx: &mut Fx, d: Do) {
         Do::Explain => explain::ask(m, fx),
         Do::Copy => select::copy(m, fx),
         Do::SelectAll => select::select_all(m, fx),
+        Do::Suggestions => crate::ghost::switch(m, fx),
     }
 }
 

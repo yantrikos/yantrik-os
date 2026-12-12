@@ -23,6 +23,8 @@ mod colour_roles;
 #[cfg(test)]
 mod menu_slider;
 #[cfg(test)]
+mod see_through_rules;
+#[cfg(test)]
 mod design_lint;
 #[cfg(test)]
 mod slint_source;

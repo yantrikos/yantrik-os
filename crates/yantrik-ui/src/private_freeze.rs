@@ -14,7 +14,7 @@
 use crate::harness_catalogue::{manifests_fresh, read_units};
 
 /// Units that run an agent but have no manifest of ours: Hermes is a plugin inside its gateway.
-const OTHER_AGENT_UNITS: &[&str] = &["hermes-gateway.service"];
+const OTHER_AGENT_UNITS: &[&str] = &[yantrik_ipc_transport::peer_unit::HERMES_GATEWAY_UNIT];
 
 /// Every user unit that runs one of the person's agents.
 fn agent_units() -> Vec<String> {

@@ -98,7 +98,12 @@ pub fn run<A: App>() -> ExitCode {
     };
     // An app that kept a see-through window starts on a renderer that can draw one (#1578):
     // still before any window exists.
-    boot::choose_alpha_backend(A::wants_alpha_window(&boot.settings));
+    // The framework's own see-through setting (#1660) asks the same, for every app.
+    crate::see_through::note_session();
+    boot::choose_alpha_backend(
+        A::wants_alpha_window(&boot.settings)
+            || crate::see_through::wants_alpha(crate::see_through::State::for_boot::<A>(&boot).percent()),
+    );
     // The intents are declared, not read from the model, so a deep link's intent is admitted
     // before the claim: a link this app cannot take is refused here, bothering no running copy.
     let mut table = Intents::new();
@@ -184,6 +189,7 @@ pub fn run<A: App>() -> ExitCode {
             settings: store,
             paths: boot.paths.clone(),
             wake,
+            for_mind: boot.for_mind,
         },
     );
     install(&core);

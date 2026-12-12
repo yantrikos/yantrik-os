@@ -309,3 +309,7 @@ opt-level = 2
 # Local override: adds "thinking": false to API requests for Qwen3.5/DeepSeek
 [patch."https://github.com/yantrikos/yantrik-ml.git"]
 yantrik-ml = { path = "crates/yantrik-ml" }
+
+# Slint's software renderer, one change (#1664): see third_party/i-slint-renderer-software/YANTRIK-PATCH.md.
+[patch.crates-io]
+i-slint-renderer-software = { path = "third_party/i-slint-renderer-software" }

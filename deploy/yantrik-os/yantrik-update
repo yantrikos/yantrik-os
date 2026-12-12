@@ -18,7 +18,7 @@
 #
 # Usage:
 #   yantrik-update check       [--channel C] [--porcelain]  installed vs what the channel has
-#   yantrik-update apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart]
+#   yantrik-update apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart] [--restart-now]
 #   yantrik-update rollback                                  restore the most recent backup
 #   yantrik-update status      [--porcelain]                 channel, host, build, backups
 #   yantrik-update set-channel nightly|beta|stable           change the channel, once, here
@@ -855,15 +855,276 @@ give_back_to_owner() {
     "$PREFIX/.version" 2>/dev/null || true
 }
 
+# ── A restart that waits for the person (#1676) ─────────────────────────────────────────
+#
+# Restarting yantrik-session.service closes every window in the session. So an apply that finds
+# app windows open installs and stops, and leaves one root-owned file saying a restart is waiting
+# for build X, which the shell reads (when an update finishes and at login, never on a timer) to
+# ask the person. Only `apply --restart-now`, which the shell passes after the person's press,
+# carries it out. The file is only ever read as a fact to show: it triggers nothing by itself.
+RESTART_WAIT_FILE="$UPDATE_STATE_DIR/restart-waiting"
+
+# Reads one `yos describe shell --json` answer on stdin and says what it means, as a first line
+# `none` | `windows` | `unknown`, then (for `windows`) one `app|title` line per window.
+#
+# Only a well-formed, UNLOCKED answer with a `windows` list may say `none` (the empty list). A
+# locked desktop answers with no `windows` at all (that was the #1676 incident: a locked screen
+# counted as "nothing open"), and so does anything garbled, empty, refused or cut short: all of
+# them are `unknown`, which waits. A restart closes the person's work; a wait costs nothing.
+parse_windows_describe() {
+  python3 -c '
+import json, sys
+def unknown():
+    print("unknown"); sys.exit(0)
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    unknown()
+if not isinstance(d, dict) or d.get("locked") not in (None, False):
+    unknown()
+if isinstance(d.get("state"), dict):
+    d = d["state"]
+    if d.get("locked") not in (None, False):
+        unknown()
+w = d.get("windows")
+if not isinstance(w, list):
+    unknown()
+rows = []
+for x in w:
+    if not isinstance(x, dict):
+        unknown()
+    clean = lambda v: " ".join(str(v or "").replace("|", "/").split())[:80]
+    rows.append(clean(x.get("app")) + "|" + (clean(x.get("title")) or clean(x.get("app")) or "window"))
+print("windows" if rows else "none")
+for r in rows:
+    print(r)
+' 2>/dev/null || echo unknown
+}
+
+# Whether the session unit is `active`, `inactive`, or there is `nounit` (or no systemd to ask).
+session_unit_state() {
+  if selftest_standins && [ -n "${YANTRIK_UNIT_STATE:-}" ]; then printf '%s' "$YANTRIK_UNIT_STATE"; return 0; fi
+  command -v systemctl >/dev/null 2>&1 && systemctl cat "$SESSION_UNIT" >/dev/null 2>&1 || { printf nounit; return 0; }
+  if systemctl is-active --quiet "$SESSION_UNIT" 2>/dev/null; then printf active; else printf inactive; fi
+}
+
+# What the desktop session has open: sets WINDOWS_STATUS (`none` | `windows` | `unknown`) and
+# OPEN_WINDOWS (`app|title` lines). `none` is said only when there is no session to restart (no
+# shell socket) or the shell itself, asked as the session's owner, said its windows are an empty list.
+# Everything else that is not a clear answer is `unknown`.
+session_open_windows() {
+  WINDOWS_STATUS=unknown; OPEN_WINDOWS=""
+  local raw rc=0 runtime owner as=()
+  if selftest_standins && [ -n "${YANTRIK_DESCRIBE_RAW+x}" ]; then
+    raw="$YANTRIK_DESCRIBE_RAW"; rc="${YANTRIK_DESCRIBE_RC:-0}"
+  else
+    runtime="$(session_runtime_dir)"
+    # "No session" is the session unit not being active (or there being no such unit and no shell
+    # socket), not a missing socket: an active session whose shell has not made its socket yet, or
+    # has lost it, still has the person's windows in it. That is `unknown`, which waits.
+    case "$(session_unit_state)" in
+      inactive) WINDOWS_STATUS=none; return 0 ;;
+      nounit) [ -S "$runtime/yantrik/app-shell.sock" ] || { WINDOWS_STATUS=none; return 0; } ;;
+    esac
+    [ -S "$runtime/yantrik/app-shell.sock" ] || return 0
+    command -v python3 >/dev/null 2>&1 && [ -x "$BIN_DIR/yos" ] || return 0
+    owner="$(desktop_owner)"
+    if [ "$(id -u)" = 0 ]; then
+      [ -n "$owner" ] && command -v runuser >/dev/null 2>&1 || return 0
+      as=(runuser -u "$owner" --)
+    fi
+    raw="$("${as[@]}" env XDG_RUNTIME_DIR="$runtime" timeout 10 "$BIN_DIR/yos" describe shell --json 2>/dev/null)" || rc=$?
+  fi
+  [ "$rc" = 0 ] || return 0
+  local parsed; parsed="$(printf '%s' "$raw" | parse_windows_describe)"
+  WINDOWS_STATUS="$(printf '%s\n' "$parsed" | head -1)"
+  case "$WINDOWS_STATUS" in
+    none|windows) ;;
+    *) WINDOWS_STATUS=unknown; return 0 ;;
+  esac
+  OPEN_WINDOWS="$(printf '%s\n' "$parsed" | sed 1d)"
+}
+
+write_restart_waiting() { # <build> <app|title lines>; none given: the windows could not be counted
+  [ "$(id -u)" = 0 ] || selftest_standins || return 0
+  mkdir -p "$UPDATE_STATE_DIR" || return 0
+  local tmp="$RESTART_WAIT_FILE.$$"
+  { printf 'build=%s\n' "$1"
+    if [ -n "$2" ]; then printf '%s\n' "$2" | sed 's/^/window=/'; else printf 'counted=no\n'; fi
+  } > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$RESTART_WAIT_FILE"
+}
+
+# What apply does about the restart: skip (--no-restart), wait (windows are open, or they could
+# not be counted) or now (no session, or a session that said it has no windows). Sets RESTART_POLICY,
+# WINDOWS_STATUS and OPEN_WINDOWS. Never `now` on a guess.
+restart_policy() { # <restart 0|1>
+  WINDOWS_STATUS=unknown; OPEN_WINDOWS=""
+  if [ "$1" != 1 ]; then RESTART_POLICY=skip; return 0; fi
+  session_open_windows
+  if [ "$WINDOWS_STATUS" = none ]; then RESTART_POLICY=now; else RESTART_POLICY=wait; fi
+}
+
+clear_restart_waiting() { rm -f "$RESTART_WAIT_FILE" 2>/dev/null || true; }
+
+# Whether a restart is waiting for exactly this build.
+restart_is_waiting() {
+  [ -f "$RESTART_WAIT_FILE" ] && [ ! -L "$RESTART_WAIT_FILE" ] && [ "$(sed -n 's/^build=//p;' "$RESTART_WAIT_FILE" | head -1)" = "$1" ]
+}
+
+# systemd-run, or the selftest's stand-in for it.
+sysrun() {
+  if selftest_standins && [ -n "${YANTRIK_SYSTEMD_RUN:-}" ]; then "$YANTRIK_SYSTEMD_RUN" "$@"; else systemd-run "$@"; fi
+}
+can_sysrun() {
+  { [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null 2>&1; } || { selftest_standins && [ -n "${YANTRIK_SYSTEMD_RUN:-}" ]; }
+}
+
+# Restart the session and verify it, outside the session's own cgroup (#1676). The shell starts
+# apply and --restart-now from inside yantrik-session.service, and `systemctl restart` of that unit
+# kills everything in it, this process included, before it could check the new shell or roll
+# back. A named transient unit survives the restart it causes, so the check and a rollback happen.
+# `--wait --pipe` keeps a caller that outlives the restart (a terminal) reading the same output.
+restart_session_verified() {
+  if [ -z "${YANTRIK_RESTART_DETACHED:-}" ] && can_sysrun; then
+    # The build is checked whatever happens next: with the waiting file in place, a unit that
+    # could not be started still leaves the next login's verify-pending to check the new build.
+    # The unit clears it when the new build has answered.
+    local g; g="$(installed_git)"
+    restart_is_waiting "$g" || write_restart_waiting "$g" ""
+    local rc=0
+    sysrun --unit=yantrik-update-restart --collect --wait --pipe --quiet \
+      --setenv=YANTRIK_RESTART_DETACHED=1 ${YANTRIK_PREFIX:+--setenv=YANTRIK_PREFIX="$YANTRIK_PREFIX"} \
+      "$SELF_PATH" restart-verify || rc=$?
+    RESTART_RESULT=restarted
+    if [ "$rc" = "$RESTART_ALREADY_CHECKED" ]; then RESTART_RESULT=checked; rc=0
+    elif [ "$rc" = "$RESTART_ROLLED_BACK" ]; then RESTART_RESULT=rolledback
+    elif [ "$rc" != 0 ]; then warn "the restart did not complete (exit $rc); the new build is checked again when the session next starts"; fi
+    return "$rc"
+  fi
+  RESTART_RESULT=restarted
+  restart_verify_here "$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
+}
+
+restart_verify_here() { # <backup>
+  restart_and_verify "$1"
+  refresh_session_chrome || true
+  end_stale_switcher
+  clear_restart_waiting
+}
+
+# `restart-verify`: the unit's own command. Only ever started by restart_session_verified (it
+# refuses any other caller), and it takes no argument: the backup is the one the install took.
+# Who may run `restart-verify`: only apply's transient unit. Nothing here can be set by the person
+# (sudo resets the environment), but the environment alone is a flag, so the unit's own cgroup is
+# checked as well (a `sudo` run lands in the person's session scope), and so is that something is
+# waiting on a restart, or an install just happened. Prints why not; empty when allowed.
+RESTART_UNIT_CGROUP="0::/system.slice/yantrik-update-restart.service"
+restart_uid() { if selftest_standins && [ -n "${YANTRIK_UID:-}" ]; then printf '%s' "$YANTRIK_UID"; else id -u; fi; }
+restart_verify_gate() {
+  [ "${YANTRIK_RESTART_DETACHED:-}" = 1 ] || { echo "it is not apply's own unit (environment)"; return 1; }
+  [ "$(restart_uid)" = 0 ] || { echo "it does not run as root"; return 1; }
+  local cg=/proc/self/cgroup
+  selftest_standins && [ -n "${YANTRIK_CGROUP_FILE:-}" ] && cg="$YANTRIK_CGROUP_FILE"
+  [ "$(cat "$cg" 2>/dev/null)" = "$RESTART_UNIT_CGROUP" ] || { echo "it is not running in the yantrik-update-restart unit"; return 1; }
+  { [ -f "$RESTART_WAIT_FILE" ] && [ ! -L "$RESTART_WAIT_FILE" ]; } && return 0
+  [ -n "$(find "$UPDATES_DIR/last-backup" -maxdepth 0 -type f -mmin -10 2>/dev/null)" ] && return 0
+  echo "no restart is waiting and no install finished in the last 10 minutes"; return 1
+}
+
+cmd_restart_verify() {
+  local why
+  why="$(restart_verify_gate)" || fail "restart-verify is started by apply, not by hand ($why). Nothing was changed."
+  restart_verify_run
+}
+
+# The restart, under the verifier's lock: the session this restarts starts verify-pending, which
+# leaves when it finds this one holding it, and this one waits for a verify-pending that is already
+# running. Exit 3 is "nothing was restarted, the build was already checked at its start", which
+# apply reports as that and never as a restart.
+RESTART_ALREADY_CHECKED=3
+# Exit 4 is "the build this restart was for is no longer the installed one": a verify-pending that held the
+# lock rolled it back, and the old build runs. Never reported as a restart, nor as the new build running.
+RESTART_ROLLED_BACK=4
+restart_verify_run() {
+  local before; before="$(installed_git)"
+  local wait_s=150
+  selftest_standins && [ -n "${YANTRIK_LOCK_WAIT:-}" ] && wait_s="$YANTRIK_LOCK_WAIT"
+  mkdir -p "$UPDATE_STATE_DIR" 2>/dev/null || true
+  exec 9>"$UPDATE_STATE_DIR/verify-pending.lock" || fail "the verifier's lock could not be opened; nothing was restarted. The build is checked at the next session start."
+  flock -w "$wait_s" 9 || fail "another verifier still holds the lock after ${wait_s}s; nothing was restarted. The waiting file stays, so the build is checked at the next session start."
+  # Re-checked under the lock: a verify-pending that held it has already checked this build (and
+  # cleared the file) or rolled it back; restarting now would restart a session it just settled.
+  if [ "$(installed_git)" != "$before" ]; then
+    say "Build $(installed_git) runs again; build $before did not start at the session start and was rolled back. Nothing was restarted."
+    return "$RESTART_ROLLED_BACK"
+  fi
+  if ! restart_is_waiting "$(installed_git)"; then
+    say "The desktop was already checked at its start; nothing was restarted."
+    return "$RESTART_ALREADY_CHECKED"
+  fi
+  local backup; backup="$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
+  [ -n "$backup" ] && [ -d "$backup/bin" ] || fail "no backup to fall back on; the desktop was not restarted. Restart it from a login."
+  restart_verify_here "$backup"
+}
+
+# The first start of the session after an apply that did not restart it (#1676): that start is
+# where the new build is run for the first time, so it is where it is checked. Run by the session's
+# own start script, as root through the updater's sudo rule. If the shell answers, the waiting
+# restart is moot and the file goes; if it does not, the backup the install took goes back and the
+# session restarts into it, so "Later" can never leave the machine dark. Nothing waiting: nothing.
+verify_pending_run() {
+  local git backup runtime
+  git="$(installed_git)"
+  restart_is_waiting "$git" || return 0
+  # One verifier at a time: two session starts close together (a crash loop, a second login) must
+  # not both restore the backup and restart the session. The loser says so and leaves.
+  mkdir -p "$UPDATE_STATE_DIR" 2>/dev/null || true
+  exec 9>"$UPDATE_STATE_DIR/verify-pending.lock" || return 0
+  if ! flock -n 9; then say "Another verify-pending is running; leaving it to that one."; return 0; fi
+  # Re-checked under the lock: the one that held it may have finished, and cleared the file.
+  restart_is_waiting "$git" || return 0
+  runtime="$(session_runtime_dir)"
+  say "A restart was waiting for $git; this session started it. Checking that it answers"
+  # 120 s: a cold login (disk, the lock screen, the first paint) is slower than a restart's 30.
+  if wait_for_shell "$runtime" 120; then
+    clear_restart_waiting
+    say "Build $git, the one this session started, answers; nothing to restart."
+    return 0
+  fi
+  warn "the new build did not answer; rolling back"
+  backup="$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
+  [ -n "$backup" ] && [ -d "$backup/bin" ] \
+    || fail "the new build did not answer and there is no backup to fall back on; restart it from a login"
+  restore_backup "$backup" || fail "the new build did not answer and the backup could not be restored"
+  clear_restart_waiting
+  restart_and_verify "$backup"
+  say "Build $(installed_git) answers again; build $git did not start."
+  fail "update rolled back — build $git did not start with the session, the previous build runs again"
+}
+
+cmd_verify_pending() {
+  elevate "$@"
+  restart_is_waiting "$(installed_git)" || return 0
+  # Outside the session's own cgroup: rolling back restarts the session, and this process must
+  # outlive that restart to check the old build came up.
+  if [ "${YANTRIK_VERIFY_DETACHED:-}" != 1 ] && can_sysrun; then
+    sysrun --unit=yantrik-update-verify-pending --collect --no-block --quiet --setenv=YANTRIK_VERIFY_DETACHED=1 \
+      ${YANTRIK_PREFIX:+--setenv=YANTRIK_PREFIX="$YANTRIK_PREFIX"} "$SELF_PATH" verify-pending
+    return 0
+  fi
+  verify_pending_run
+}
+
 cmd_apply() {
   migrate_if_needed
   elevate "$@"
   trap give_back_to_owner EXIT
   need python3; need curl; need sha256sum; need tar
   parse_channel "$@"
-  local force=0 reboot=0 restart=1 allow_downgrade=0
+  local force=0 reboot=0 restart=1 allow_downgrade=0 restart_now=0
   for a in "$@"; do
     case "$a" in
+      --restart-now) restart_now=1 ;;
       --force) force=1 ;;
       --allow-downgrade) allow_downgrade=1 ;;
       --reboot) reboot=1 ;;
@@ -871,6 +1132,32 @@ cmd_apply() {
     esac
   done
 
+  # `--restart-now` carries out the restart that is waiting, and does nothing else (#1676): the
+  # files are already in place, the person said yes, and there is no download here. With nothing
+  # waiting it says so and ends, so a stale or forged press can never become a fresh install.
+  if [ "$restart_now" = 1 ]; then
+    local local_git waiting_backup
+    local_git="$(installed_git)"
+    if [ "$restart" != 1 ] || [ "$reboot" = 1 ]; then
+      fail "--restart-now restarts the desktop; it cannot be combined with --no-restart or --reboot. Nothing was changed."
+    fi
+    if ! restart_is_waiting "$local_git"; then
+      say "No restart is waiting for $local_git. Nothing was changed."
+      return 0
+    fi
+    waiting_backup="$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
+    [ -n "$waiting_backup" ] && [ -d "$waiting_backup/bin" ] \
+      || fail "no backup to fall back on; the desktop was not restarted. Restart it from a login."
+    say "Restarting the desktop for $local_git, as you asked"
+    local rc=0
+    restart_session_verified || rc=$?
+    case "$RESTART_RESULT" in
+      rolledback) say "Build $(installed_git) runs again; build $local_git did not start at the session start and was rolled back."; return 1 ;;
+      checked) say "The desktop was already checked at its start; nothing was restarted." ;;
+      *) [ "$rc" = 0 ] || return "$rc" ;;
+    esac
+    return 0
+  fi
   say "Preparing update from channel '$CHANNEL'"
   # One request for the whole channel entry, rather than four requests for four fields of it.
   # Four requests could also see four different manifests if the publisher was mid-upload.
@@ -1226,12 +1513,33 @@ EOF
     say "Rebooting"
     exec sudo reboot
   fi
-  if [ "$restart" = 1 ]; then
-    restart_and_verify "$backup"
-    # Only after the new build answered: restart_and_verify does not return from a rollback. Not
-    # with --no-restart either, where new keys could name actions the running shell does not have.
-    refresh_session_chrome || true
-    end_stale_switcher
+  restart_policy "$restart"
+  if [ "$RESTART_POLICY" = wait ]; then
+    # Restarting the session closes every window in it, and an update must never take the
+    # person's work (#1676). The files are installed and verified; the restart waits for a yes,
+    # which the shell asks for and then passes back as --restart-now. Nothing here restarts by
+    # itself, a timer's run and a Mind's apply_update included.
+    write_restart_waiting "$remote_git" "$OPEN_WINDOWS"
+    if [ "$WINDOWS_STATUS" = windows ]; then
+      info "restart waiting for build $remote_git; open now: $(printf '%s\n' "$OPEN_WINDOWS" | sed 's/^[^|]*|//' | paste -sd, - | sed 's/,/, /g')"
+    else
+      info "restart waiting for build $remote_git; the open windows could not be counted, so nothing was restarted"
+    fi
+    say "Installed $remote_ver. The desktop has not restarted, because that could close your open windows. It restarts when you say so; otherwise the new build runs from your next login, and is checked then and rolled back if it does not start."
+  elif [ "$RESTART_POLICY" = now ]; then
+    # restart_and_verify does not return from a rollback; the keys and the old renderer are
+    # dealt with only after the new build answered (restart_verify_here). Not with --no-restart
+    # either, where new keys could name actions the running shell does not have.
+    local rc=0
+    restart_session_verified || rc=$?
+    case "$RESTART_RESULT" in
+      rolledback)
+        say "Build $(installed_git) runs again; build $remote_git did not start at the session start and was rolled back."
+        exit 1 ;;
+      checked) say "The desktop was already checked at its start; nothing was restarted. It runs $(installed_git)." ;;
+      *) [ "$rc" = 0 ] || exit "$rc"
+         say "The desktop restarted into $remote_git." ;;
+    esac
   else
     info "not restarting (--no-restart); the new build, and any new keys, take effect on next session start"
   fi
@@ -1310,14 +1618,14 @@ start_shell() {
     # The log is opened by the shell's own user (sh -c below), never by root: logs/ is theirs,
     # and a root `>>` would follow a symlink they put there to any file on the machine.
     setsid "${as[@]}" sh -c 'exec "$@" >> "$0" 2>&1' "$LOG_FILE" env "${SHELL_ENV[@]}" \
-      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" &
+      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" 9>&- &
   else
     # Nothing was running to copy from. SLINT_FULLSCREEN is named here on purpose: a shell
     # without it is a window, and a window is the one thing this is not.
     setsid "${as[@]}" sh -c 'exec "$@" >> "$0" 2>&1' "$LOG_FILE" env \
       XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" \
       SLINT_BACKEND="${SLINT_BACKEND:-winit}" SLINT_FULLSCREEN="${SLINT_FULLSCREEN:-1}" \
-      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" &
+      "$BIN_DIR/yantrik-ui" "$PREFIX/config.yaml" 9>&- &
   fi
 }
 
@@ -1444,10 +1752,10 @@ finish_update() {
 # Wait for the shell to answer its control socket. The socket existing is not enough: it is
 # created before the shell is ready to be asked anything.
 wait_for_shell() {
-  local runtime="$1"
+  local runtime="$1" secs="${2:-30}"
   local sock="$runtime/yantrik/app-shell.sock"
   say "Waiting for the shell to answer"
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 "$secs"); do
     if [ -S "$sock" ] \
        && XDG_RUNTIME_DIR="$runtime" "$BIN_DIR/yos" describe shell >/dev/null 2>&1; then
       finish_update
@@ -1622,7 +1930,7 @@ restore_backup() {
     local base; base="$(basename "$f")"
     # Never back: an older updater would undo what this one checks (#419).
     is_updater_file "$base" && continue
-    cp "$f" "$BIN_DIR/.$base.rb" 2>/dev/null && chmod 755 "$BIN_DIR/.$base.rb" && mv -f "$BIN_DIR/.$base.rb" "$BIN_DIR/$base"
+    cp "$f" "$BIN_DIR/.$base.rb.$$" 2>/dev/null && chmod 755 "$BIN_DIR/.$base.rb.$$" && mv -f "$BIN_DIR/.$base.rb.$$" "$BIN_DIR/$base"
   done < <(find "$backup/bin" -maxdepth 1 -type f)
   if [ -d "$backup/share" ]; then
     # The trusted update keys only move forward (#537), like the updater: the keys installed now
@@ -1851,6 +2159,7 @@ cmd_rollback() {
   local labwc_was; labwc_was="$(labwc_installed_version)"
   restore_backup "$backup" && rollback_labwc "$labwc_was" "$backup"
   restart_and_verify "$backup"
+  clear_restart_waiting
   # The restored build's keys into the person's home (#854); a note that no update moves Hermes unasked.
   refresh_session_chrome || true
   end_stale_switcher
@@ -6396,20 +6705,262 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   # Where this build's own apply and rollback do it: after the build answered, never with
   # --no-restart, and its reconcile told to leave them.
   local applyfn; applyfn="$(sed -n '/^cmd_apply()/,/^}/p' "$SELF_PATH")"
+  local rvh; rvh="$(sed -n '/^restart_verify_here()/,/^}/p' "$SELF_PATH")"
   is "apply refreshes the keys right after the restart it verified" 'refresh_session_chrome || true' \
-    "$(printf '%s\n' "$applyfn" | grep -A3 -F 'restart_and_verify "$backup"' | grep -F 'refresh_session_chrome' | sed 's/^ *//')"
-  is "an up-to-date apply checks them too" "2" "$(printf '%s\n' "$applyfn" | grep -c 'refresh_session_chrome || true')"
+    "$(printf '%s\n' "$rvh" | grep -A3 -F 'restart_and_verify "$1"' | grep -F 'refresh_session_chrome' | sed 's/^ *//')"
+  is "an up-to-date apply checks them too" "1" "$(printf '%s\n' "$applyfn" | grep -c 'refresh_session_chrome || true')"
   t "apply's reconcile is told the keys are apply's" 'YANTRIK_APPLY_REFRESHES_KEYS=1 ' \
     "$(printf '%s\n' "$applyfn" | grep -F 'YANTRIK_APPLY_REFRESHES_KEYS=1')"
   t "rollback puts the older keys back after the restart" 'refresh_session_chrome || true' \
     "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | grep -A3 -F 'restart_and_verify "$backup"' | grep -F refresh_session_chrome)"
 
-  is "apply ends the old renderer right after the keys, when it is up to date" "2" \
+  is "apply ends the old renderer right after the keys, when it is up to date" "1" \
     "$(printf '%s\n' "$applyfn" | grep -A1 -F 'refresh_session_chrome || true' | grep -c '^ *end_stale_switcher$')"
   t "and after the restart it verified" 'end_stale_switcher' \
-    "$(printf '%s\n' "$applyfn" | grep -A4 -F 'restart_and_verify "$backup"' | grep -F end_stale_switcher)"
+    "$(printf '%s\n' "$rvh" | grep -A4 -F 'restart_and_verify "$1"' | grep -F end_stale_switcher)"
   t "rollback ends it after the restart" 'end_stale_switcher' \
     "$(sed -n '/^cmd_rollback()/,/^}/p' "$SELF_PATH" | grep -A4 -F 'restart_and_verify "$backup"' | grep -F end_stale_switcher)"
+  # A restart never closes the person's windows without their word (#1676).
+  local rw="$root/restart-wait"; mkdir -p "$rw"
+  local OLD_WAIT_FILE="$RESTART_WAIT_FILE" OLD_STATE_DIR="$UPDATE_STATE_DIR"
+  UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"
+  rp() { # rp <restart> <raw describe> [rc] -> the policy
+    ( YANTRIK_SELFTEST=1 YANTRIK_DESCRIBE_RAW="$2" YANTRIK_DESCRIBE_RC="${3:-0}" restart_policy "$1"; printf '%s' "$RESTART_POLICY" )
+  }
+  local d_open='{"locked":false,"windows":[{"app":"terminal","title":"~/src"},{"app":"notes","title":"Notes"}]}'
+  local d_none='{"locked":false,"windows":[]}'
+  is "windows open, nobody said yes: no restart, it waits" "wait" "$(rp 1 "$d_open")"
+  is "a well-formed, unlocked answer with no windows: restarts as before" "now" "$(rp 1 "$d_none")"
+  is "the same, under a state key" "now" "$(rp 1 '{"state":{"windows":[]}}')"
+  is "--no-restart with windows open: stays as it was" "skip" "$(rp 0 "$d_open")"
+  is "--no-restart with no windows: stays as it was" "skip" "$(rp 0 "$d_none")"
+  # What counts as "unknown", and so waits: the locked screen is the #1676 incident itself.
+  is "a LOCKED desktop is not 'no windows': it waits" "wait" "$(rp 1 '{"locked":true,"screen":"lock","screen_id":3}')"
+  is "a locked desktop that still lists windows waits" "wait" "$(rp 1 '{"locked":true,"windows":[]}')"
+  is "an answer with no windows key waits" "wait" "$(rp 1 '{}')"
+  is "windows that is not a list waits" "wait" "$(rp 1 '{"windows":"none"}')"
+  is "garbage waits" "wait" "$(rp 1 'not json at all')"
+  is "an empty answer waits" "wait" "$(rp 1 '')"
+  is "a refusal (peer is not the shell) waits" "wait" "$(rp 1 'yos: refusing to talk to a socket whose listener is not yantrik-ui' 1)"
+  is "a timeout waits" "wait" "$(rp 1 "$d_none" 124)"
+  is "an error exit waits, whatever it printed" "wait" "$(rp 1 "$d_none" 1)"
+  is "a window row that is not an object waits" "wait" "$(rp 1 '{"windows":[3]}')"
+  is "locked at the top AND inside state: waits" "wait" "$(rp 1 '{"locked":true,"state":{"windows":[]}}')"
+  is "locked only inside state: waits" "wait" "$(rp 1 '{"state":{"locked":true,"windows":[]}}')"
+  # The real branches of "no session": the unit's state, not the stand-in's raw answer.
+  up() { ( YANTRIK_SELFTEST=1 YANTRIK_UNIT_STATE="$1" restart_policy 1; printf '%s' "$RESTART_POLICY" ); }
+  is "the session unit is not active: no session, restarts as before" "now" "$(up inactive)"
+  is "an ACTIVE unit with no shell socket is unknown, and waits" "wait" "$(up active)"
+  is "no unit and no socket: no session" "now" "$(up nounit)"
+  is "the parser names app and title, one per line" $'windows\nterminal|~/src\nnotes|Notes' "$(printf '%s' "$d_open" | parse_windows_describe)"
+  YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e $'terminal|~/src\nnotes|Notes'
+  is "the waiting file names the build and the windows" $'build=bffacd6e\nwindow=terminal|~/src\nwindow=notes|Notes' "$(cat "$RESTART_WAIT_FILE")"
+  is "a restart is waiting for that build" "yes" "$(restart_is_waiting bffacd6e && echo yes || echo no)"
+  is "and for no other" "no" "$(restart_is_waiting 0000000 && echo yes || echo no)"
+  YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e ''
+  is "windows that could not be counted are said so in the file" $'build=bffacd6e\ncounted=no' "$(cat "$RESTART_WAIT_FILE")"
+  clear_restart_waiting
+  is "restarting clears it" "no" "$(restart_is_waiting bffacd6e && echo yes || echo no)"
+  printf 'build=bffacd6e\n' > "$rw/elsewhere"
+  ln -s "$rw/elsewhere" "$RESTART_WAIT_FILE"
+  is "a symlink to a file that names the build is still no waiting file" "no" "$(restart_is_waiting bffacd6e && echo yes || echo no)"
+  rm -f "$RESTART_WAIT_FILE" "$rw/elsewhere"
+
+  # --restart-now only carries out a waiting restart; it never installs (#1676, review).
+  local restartnow; restartnow="$(printf '%s\n' "$applyfn" | sed -n '/restart_now" = 1 \]; then/,/^  fi$/p')"
+  t "--restart-now says so and ends when nothing is waiting" 'No restart is waiting' "$restartnow"
+  is "and does not reach the network or an install before that" "0" \
+    "$(printf '%s\n' "$restartnow" | grep -cE 'channel_probe|download|tar |install_')"
+  t "it refuses without a backup to fall back on" 'no backup to fall back on' "$restartnow"
+  t "and is not combined with --no-restart" 'cannot be combined with --no-restart' "$restartnow"
+  is "the --restart-now block comes before the channel is asked" "yes" \
+    "$(printf '%s\n' "$applyfn" | awk '/restart_now" = 1 \]; then/ {a=NR} /Preparing update from channel/ {b=NR} END {print (a>0 && a<b) ? "yes" : "no"}')"
+
+  # "Later" never leaves the machine dark: the next session start checks the build (#1676).
+  vp() { # vp <waiting yes|no> <shell answers yes|no> <backup yes|no> -> what happened
+    (
+      UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
+      rm -f "$RESTART_WAIT_FILE" "$UPDATES_DIR/last-backup"
+      [ "$3" = yes ] && echo "$rw/bk" > "$UPDATES_DIR/last-backup"
+      installed_git() { echo bffacd6e; }
+      session_runtime_dir() { echo /nonexistent; }
+      selftest_standins && true
+      [ "$1" = yes ] && YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e 'notes|Notes'
+      local answers="$2"
+      wait_for_shell() { [ "$answers" = yes ]; }
+      restore_backup() { echo -n "restored "; }
+      restart_and_verify() { echo -n "restarted "; }
+      fail() { echo -n "FAILED "; exit 1; }
+      say() { :; }; warn() { :; }
+      verify_pending_run
+      echo -n "waiting=$(restart_is_waiting bffacd6e && echo yes || echo no)"
+    ) 2>&1
+  }
+  vq() { # vq <waiting> <answers> <backup> -> the order things happen in
+    (
+      UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
+      rm -f "$RESTART_WAIT_FILE" "$UPDATES_DIR/last-backup"; echo "$rw/bk" > "$UPDATES_DIR/last-backup"
+      installed_git() { echo bffacd6e; }; session_runtime_dir() { echo /nonexistent; }
+      YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e 'notes|Notes'
+      wait_for_shell() { echo -n "wait=$2 "; return 1; }
+      restore_backup() { echo -n "restored "; }
+      restart_and_verify() { echo -n "file-$(restart_is_waiting bffacd6e && echo present || echo gone)-at-restart "; }
+      fail() { echo -n "FAILED "; exit 1; }
+      say() { :; }; warn() { :; }
+      verify_pending_run
+    ) 2>&1
+  }
+  is "a login waits up to 120 s for the shell, and the file is gone before the rollback restarts" "wait=120 restored file-gone-at-restart FAILED " "$(vq)"
+  # One verifier at a time: two started together, one works and the other says so.
+  if command -v flock >/dev/null 2>&1; then
+    vtwo() {
+      (
+        UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR"
+        installed_git() { echo bffacd6e; }; session_runtime_dir() { echo /nonexistent; }
+        wait_for_shell() { sleep 2; return 0; }
+        say() { echo "$*"; }; warn() { :; }; fail() { exit 1; }
+        verify_pending_run
+      ) 2>&1
+    }
+    YANTRIK_SELFTEST=1 UPDATE_STATE_DIR="$rw" write_restart_waiting bffacd6e 'notes|Notes' 2>/dev/null
+    ( UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e 'notes|Notes' )
+    vtwo > "$rw/v1" & local v1=$!
+    vtwo > "$rw/v2" & local v2=$!
+    wait "$v1" "$v2"
+    is "two verifiers started together: one does the work, one leaves" "1|1" \
+      "$(cat "$rw/v1" "$rw/v2" | grep -c 'Checking that it answers')|$(cat "$rw/v1" "$rw/v2" | grep -c 'Another verify-pending is running')"
+  fi
+  is "nothing waiting: nothing is checked or touched" "waiting=no" "$(vp no no yes)"
+  is "a waiting build that answers: the file goes, nothing is rolled back" "waiting=no" "$(vp yes yes yes)"
+  is "a waiting build that does not answer: backup restored, session restarted into it" "restored restarted FAILED " "$(vp yes no yes | sed 's/waiting=.*//')"
+  t "and the rollback is reported as a failed update" "FAILED" "$(vp yes no yes)"
+  is "no answer and no backup: nothing is restored, and it says so" "FAILED " "$(vp yes no no)"
+  # The restart and the verifier run outside the session's cgroup, as named transient units.
+  local sr="$rw/sysrun"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/sysrun.args"\n' "$rw" > "$sr"; chmod +x "$sr"
+  ( YANTRIK_SELFTEST=1 YANTRIK_SYSTEMD_RUN="$sr" UPDATES_DIR="$rw/u" restart_session_verified )
+  t "the restart is started as a named, collected unit" '--unit=yantrik-update-restart --collect --wait' "$(cat "$rw/sysrun.args")"
+  t "and runs restart-verify, with nothing from the caller" 'restart-verify' "$(cat "$rw/sysrun.args")"
+  t "the verifier is a named, collected unit" '--unit=yantrik-update-verify-pending --collect' "$(sed -n '/^cmd_verify_pending()/,/^}/p' "$SELF_PATH")"
+  is "restart-verify refuses anyone but the unit" "refused" "$( (YANTRIK_RESTART_DETACHED= cmd_restart_verify >/dev/null 2>&1) && echo ran || echo refused)"
+  # The gate: every check is its own test, and each one fails alone.
+  local cgok="$rw/cg.ok" cgbad="$rw/cg.bad"
+  printf '0::/system.slice/yantrik-update-restart.service\n' > "$cgok"
+  printf '0::/user.slice/user-1000.slice/session-3.scope\n' > "$cgbad"
+  gate() { # gate <env flag> <uid> <cgroup file> <waiting yes|no> <last-backup age: new|old|none>
+    (
+      UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/g"
+      rm -rf "$UPDATES_DIR" "$RESTART_WAIT_FILE"; mkdir -p "$UPDATES_DIR"
+      [ "$4" = yes ] && printf 'build=x\n' > "$RESTART_WAIT_FILE"
+      case "$5" in new) : > "$UPDATES_DIR/last-backup" ;; old) : > "$UPDATES_DIR/last-backup"; touch -d '2 hours ago' "$UPDATES_DIR/last-backup" ;; esac
+      YANTRIK_SELFTEST=1 YANTRIK_RESTART_DETACHED="$1" YANTRIK_UID="$2" YANTRIK_CGROUP_FILE="$3" restart_verify_gate >/dev/null && echo allowed || echo refused
+    )
+  }
+  is "gate: all four hold, a restart is waiting: allowed" "allowed" "$(gate 1 0 "$cgok" yes none)"
+  is "gate: all four hold, an install just finished: allowed" "allowed" "$(gate 1 0 "$cgok" no new)"
+  is "gate: without the environment flag: refused" "refused" "$(gate '' 0 "$cgok" yes none)"
+  is "gate: not root: refused" "refused" "$(gate 1 1000 "$cgok" yes none)"
+  is "gate: in a person's session scope, not the unit: refused" "refused" "$(gate 1 0 "$cgbad" yes none)"
+  is "gate: no cgroup file: refused" "refused" "$(gate 1 0 "$rw/none" yes none)"
+  is "gate: nothing waiting and an old backup: refused" "refused" "$(gate 1 0 "$cgok" no old)"
+  is "gate: nothing waiting and no backup: refused" "refused" "$(gate 1 0 "$cgok" no none)"
+  # A unit that cannot be started still leaves the new build to be checked at the next login.
+  local sf="$rw/sysrun.fail"; printf '#!/bin/sh\nexit 1\n' > "$sf"; chmod +x "$sf"
+  is "a restart unit that fails to start: non-zero, and the waiting file is left" "1|yes" "$(
+    ( UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; rm -f "$RESTART_WAIT_FILE"
+      installed_git() { echo bffacd6e; }; warn() { :; }
+      YANTRIK_SELFTEST=1 YANTRIK_SYSTEMD_RUN="$sf" restart_session_verified; rc=$?
+      echo "$rc|$(restart_is_waiting bffacd6e && echo yes || echo no)" ) )"
+  # `apply` itself, under `set -u`, through the same-build check and past it (#1676: a variable
+  # declared only inside the --restart-now branch made every normal apply stop there).
+  ap() { # ap <installed git> <installed version> -> what apply says
+    (
+      set -u
+      UPDATES_DIR="$rw/ap-updates"; mkdir -p "$UPDATES_DIR"
+      migrate_if_needed() { :; }; elevate() { :; }; need() { :; }; parse_channel() { CHANNEL=nightly; }
+      give_back_to_owner() { :; }; ensure_writable_tree() { :; }
+      seal_share() { :; }; private_config() { :; }; refresh_session_chrome() { :; }; end_stale_switcher() { :; }
+      local f; for f in $(declare -F | awk '{print $3}' | grep '^reconcile_'); do eval "$f() { :; }"; done
+      local have_git="$1" have_ver="$2"
+      installed_git() { echo "$have_git"; }; installed_version() { echo "$have_ver"; }
+      channel_probe() { printf 'status=ok\nversion=0.4.2\ngit=deadbee\nartifact=nightly.tar.zst\nsha256=abc\n'; }
+      curl() { return 22; }
+      say() { echo "$*"; }; info() { :; }; warn() { :; }; fail() { echo "FAIL: $*"; exit 1; }
+      cmd_apply
+    ) 2>&1
+  }
+  t "apply, already on the channel's build: runs through the same-build check to 'nothing to do'" "Already on deadbee" "$(ap deadbee 0.4.2)"
+  is "and that run is not stopped by an unset variable" "0" "$(ap deadbee 0.4.2 | grep -c 'unbound variable')"
+  t "apply, a new build: past the same-build check, to the download" "Downloading nightly.tar.zst" "$(ap 0000001 0.4.0)"
+  is "and that run is not stopped by an unset variable either" "0" "$(ap 0000001 0.4.0 | grep -c 'unbound variable')"
+  # restart-verify under the verifier's lock: it waits for a verify-pending that is running, and then
+  # restarts only if the build is still waiting (#1676, round 5).
+  if command -v flock >/dev/null 2>&1; then
+    rl() { # rl <hold seconds> <lock wait> <waiting still yes|no> -> output and status
+      (
+        UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
+        rm -f "$RESTART_WAIT_FILE"; echo "$rw/bk" > "$UPDATES_DIR/last-backup"
+        YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e 'notes|Notes'
+        ( exec 8>"$rw/verify-pending.lock"; flock 8; sleep "$1" ) &
+        sleep 0.5   # the holder has the lock
+        [ "$3" = yes ] || clear_restart_waiting   # what the verify-pending that held it does
+        installed_git() { echo bffacd6e; }
+        restart_verify_here() { echo -n "RESTARTED "; }
+        say() { echo -n "$* "; }; warn() { :; }; fail() { echo -n "FAILED "; exit 1; }
+        YANTRIK_SELFTEST=1 YANTRIK_LOCK_WAIT="$2" restart_verify_run; rc=$?
+        echo -n "rc=$rc waiting=$(restart_is_waiting bffacd6e && echo yes || echo no)"
+        wait
+      ) 2>&1
+    }
+    is "a verify-pending held the lock and settled the build: nothing is restarted, and it says so" \
+      "The desktop was already checked at its start; nothing was restarted. rc=3 waiting=no" "$(rl 2 10 no)"
+    is "the same lock, the build still waiting: it restarts" "RESTARTED rc=0 waiting=yes" "$(rl 2 10 yes)"
+    is "a lock that stays held past the wait: refused, nothing restarted, the file left" "FAILED " "$(rl 3 1 yes | sed 's/rc=.*//')"
+    is "and the waiting file is still there, so the next session start checks the build" "yes" "$([ -f "$rw/restart-waiting" ] && echo yes || echo no)"
+  fi
+  if command -v flock >/dev/null 2>&1; then
+    rb() { # during the hold a verify-pending rolls the build back: the installed build changes and the file goes
+      (
+        UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
+        echo bffacd6e > "$rw/gitfile"; rm -f "$RESTART_WAIT_FILE"; echo "$rw/bk" > "$UPDATES_DIR/last-backup"
+        YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e 'notes|Notes'
+        ( exec 8>"$rw/verify-pending.lock"; flock 8; sleep 2; echo oldbuild > "$rw/gitfile"; rm -f "$RESTART_WAIT_FILE" ) &
+        sleep 0.5
+        installed_git() { cat "$rw/gitfile"; }
+        restart_verify_here() { echo -n "RESTARTED "; }
+        say() { echo -n "$* "; }; warn() { :; }; fail() { echo -n "FAILED "; exit 1; }
+        YANTRIK_SELFTEST=1 YANTRIK_LOCK_WAIT=10 restart_verify_run; echo -n "rc=$?"
+        wait
+      ) 2>&1
+    }
+    is "a verify-pending rolled the build back while this waited: status 4, says so, restarts nothing" \
+      "Build oldbuild runs again; build bffacd6e did not start at the session start and was rolled back. Nothing was restarted. rc=4" "$(rb)"
+    is "and never says the new build runs or restarted" "0" "$(rb | grep -c 'runs bffacd6e\|restarted into\|RESTARTED')"
+    is "apply tells a rollback from a check (2 sites each, no 'It runs <new>')" "2|0" \
+      "$(printf '%s\n' "$applyfn" | grep -c 'was rolled back')|$(printf '%s\n' "$applyfn" | grep -c 'It runs \$remote_git')"
+  fi
+  # What the verifier says is true of the build it names.
+  vs() { ( UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
+      rm -f "$RESTART_WAIT_FILE"; echo "$rw/bk" > "$UPDATES_DIR/last-backup"
+      YANTRIK_SELFTEST=1 write_restart_waiting newbuild 'notes|Notes'
+      installed_git() { if [ -f "$rw/rolled" ]; then echo oldbuild; else echo newbuild; fi; }
+      session_runtime_dir() { echo /x; }; wait_for_shell() { [ "$1x" = x ] || [ "$vs_ok" = 1 ]; }
+      restore_backup() { : > "$rw/rolled"; }; restart_and_verify() { :; }
+      say() { echo "$*"; }; warn() { :; }; fail() { echo "FAIL: $*"; exit 1; }
+      verify_pending_run ) 2>&1; rm -f "$rw/rolled"; }
+  t "after a rollback it names the build that answers, and the one that did not" "Build oldbuild answers again; build newbuild did not start." "$(vs_ok=0 vs)"
+  t "and when the new build answers, it says that build did" "Build newbuild, the one this session started, answers" "$(vs_ok=1 vs)"
+
+  t "a restore uses a temp name of its own per run" '.$base.rb.$$' "$(sed -n '/^restore_backup()/,/^}/p' "$SELF_PATH")"
+  t "the session's start script calls it, only when something waits" 'verify-pending' "$(cat "$(dirname "$SELF_PATH")/yantrik-session")"
+  t "and only when the waiting file exists" '[ -f /opt/yantrik/update-state/restart-waiting ]' "$(cat "$(dirname "$SELF_PATH")/yantrik-session")"
+  UPDATE_STATE_DIR="$OLD_STATE_DIR"; RESTART_WAIT_FILE="$OLD_WAIT_FILE"
+  is "apply reaches the restart only through the verified, detached one" "0|2" \
+    "$(printf '%s\n' "$applyfn" | grep -v '^ *#' | grep -cF 'restart_and_verify')|$(printf '%s\n' "$applyfn" | grep -cF 'restart_session_verified')"
+  t "apply decides by the policy" 'restart_policy "$restart"' "$applyfn"
+  t "and says a restart is waiting" 'write_restart_waiting "$remote_git"' "$applyfn"
+  is "the policy's wait branch never restarts" "0" \
+    "$(printf '%s\n' "$applyfn" | sed -n '/RESTART_POLICY" = wait/,/RESTART_POLICY" = now/p' | grep -c 'restart_and_verify\|restart_session_verified')"
+
   t "apply's reconcile is told the renderer is apply's" 'YANTRIK_APPLY_ENDS_SWITCHER=1 "$BIN_DIR/yantrik-update" reconcile' \
     "$(printf '%s\n' "$applyfn" | grep -F 'YANTRIK_APPLY_ENDS_SWITCHER=1')"
   t "reconcile ends it unless that marker is set" '"${YANTRIK_APPLY_ENDS_SWITCHER:-}" = 1 ] || end_stale_switcher' \
@@ -8434,8 +8985,10 @@ usage() {
     "yantrik-update — check for, apply and roll back Yantrik OS updates" \
     "" \
     "  check       [--channel C] [--porcelain]   installed vs what the channel has" \
-    "  apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart]" \
+    "  apply       [--channel C] [--force] [--allow-downgrade] [--reboot] [--no-restart] [--restart-now]" \
     "  rollback                                  restore the most recent backup" \
+    "  restart-verify                            (internal) restart the session and verify it, started by apply in its own unit" \
+    "  verify-pending                            at a session start: check a build whose restart was left waiting, roll back if it does not answer" \
     "  status      [--porcelain]                 channel, host, build, backups" \
     "  set-channel nightly|beta|stable           change the channel (writes $CONF)" \
     "  reconcile                                 install packages from share/packages.list this machine lacks" \
@@ -8478,14 +9031,14 @@ if [ -r "$ARGS_LIB" ]; then . "$ARGS_LIB"; else
     local c="$1"; shift
     case "$c" in
       help) [ $# -eq 0 ] && return 0 ;;
-      rollback|reconcile|selftest|migrate-ownership|migrate-minds|refresh-security-cache) [ $# -eq 0 ] && return 0 ;;
+      rollback|verify-pending|restart-verify|reconcile|selftest|migrate-ownership|migrate-minds|refresh-security-cache) [ $# -eq 0 ] && return 0 ;;
       mind-egress) [ "$*" = apply ] && return 0 ;;
       set-channel|set_channel) [ $# -eq 1 ] && return 0 ;;
       check|status|apply)
         while [ $# -gt 0 ]; do
           case "$c:$1" in
             *:--porcelain) [ "$c" = apply ] && break ;;
-            apply:--force|apply:--allow-downgrade|apply:--reboot|apply:--no-restart) ;;
+            apply:--force|apply:--allow-downgrade|apply:--reboot|apply:--no-restart|apply:--restart-now) ;;
             *:--channel) [ $# -ge 2 ] || break; shift ;;
             *) break ;;
           esac; shift
@@ -8503,6 +9056,8 @@ case "$CMD" in
   check)    cmd_check "$@" ;;
   apply)    cmd_apply "$@" ;;
   rollback) cmd_rollback "$@" ;;
+  verify-pending) cmd_verify_pending "$@" ;;
+  restart-verify) cmd_restart_verify "$@" ;;
   status)   cmd_status "$@" ;;
   # Both spellings, because the control surface names its action set_update_channel and a
   # person at a terminal types the hyphen.

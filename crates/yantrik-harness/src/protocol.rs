@@ -24,10 +24,11 @@
 //! ```text
 //! attach  {id, name, conversations?}    → {session, as}
 //! loop:
-//!   poll  {session}                     → {turn_id, text, context, conversation, agent_token,
+//!   poll  {session, wait: true}         → {turn_id, text, context, conversation, agent_token,
 //!                                          memory_credential?} | {}
 //!                                         (+ cancelled: [turn_id], ended: [conversation])
-//!   …if no turn_id: wait POLL_INTERVAL_MS and poll again
+//!   …if no turn_id: poll again at once (the host held the poll up to 25 s). A host that
+//!     answers a `wait` poll at once with nothing is an old one: wait POLL_INTERVAL_MS then.
 //!   chunk {session, turn_id, delta}     → {}          … as many as you like
 //!   event {session, turn_id, event}     → {}          … optional: what the agent is doing
 //!   complete {session, turn_id}         → {}
@@ -87,7 +88,9 @@ use serde::{Deserialize, Serialize};
 
 /// Announce yourself. Answers with a session id used by every later call.
 pub const ATTACH: &str = "harness.attach";
-/// Ask for a turn. Answers immediately: the turn if one is waiting, `{}` if none is.
+/// Ask for a turn. Answers at once: the turn if one is waiting, `{}` if none is. With `"wait": true`
+/// and nothing waiting, the host holds the poll until something arrives for the session or 25 s pass
+/// (#1615); one held poll per session, a second ends the first with an empty answer.
 pub const POLL: &str = "harness.poll";
 /// Part of an answer, as soon as it exists.
 pub const CHUNK: &str = "harness.chunk";
@@ -152,7 +155,8 @@ pub const PRESENCE_TIMEOUT_SECS: u64 = 90;
 /// [`PRESENCE_TIMEOUT_SECS`].
 pub const PRESENCE_POLL_SECS: u64 = 20;
 
-/// How long to wait after an empty poll before asking again.
+/// How long a harness waits after an empty poll before asking again, when the host does not hold
+/// the poll (an old host, or a poll sent without `wait`).
 ///
 /// This used to be `MAX_POLL_MS = 30_000`, documented as "the longest a poll is held open" — and
 /// nothing held a poll open for any length of time. `poll` takes the lock, pops the queue and

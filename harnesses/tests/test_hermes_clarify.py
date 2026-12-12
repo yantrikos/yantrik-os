@@ -149,7 +149,7 @@ class Desktop(hermes.Desktop):
         self.requests = {}
         self.polls = []
 
-    async def call(self, method, params, timeout=10.0):
+    async def call(self, method, params, timeout=10.0, track=None):
         if method == "harness.event":
             if not self.cards:
                 raise ADAPTER.desktop.HarnessError("unknown method `harness.event`; this service speaks: harness.poll")

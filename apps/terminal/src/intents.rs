@@ -85,6 +85,11 @@ type Parse = fn(&Args<'_>) -> Command;
 
 /// A Mind's call is marked as one, so that it only ever reaches a shell in the outside view.
 fn from_caller(command: Command) -> Command {
+    // A harness call with no token is an unknown program, never the person (#1685): owner 0 names
+    // no tab, so it reaches no pty.
+    if crate::owner::is_harness_without_token() {
+        return Command::FromMind(0, Box::new(command));
+    }
     match (yantrik_app::control::agent_is_calling(), crate::owner::of_caller()) {
         // A call with a token is a Mind's; the token names which one.
         (true, owner) => Command::FromMind(owner.unwrap_or(0), Box::new(command)),

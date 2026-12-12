@@ -765,7 +765,7 @@ die("unknown command %r" % argv)
 '''
 FAKE_YOS = FAKE_YOS.replace("__NOT_DECLARED__", json.dumps(re.findall(r'"([a-z-]+)"', re.search(r"NOT_YET_DECLARED: &\[&str\] = &\[(.*?)\];", (HERE.parent.parent / "crates/yantrik-ipc-contracts/src/action_kind.rs").read_text(encoding="utf-8"), re.S).group(1))))  # the shell's published list, read from the Rust
 
-def load_mcp(fake, state_path, ceiling="standard", requester="", follow=False, wait=4, token=None):
+def load_mcp(fake, state_path, ceiling="standard", requester="", follow=False, wait=4, token=None, closed=False):
     """A fresh copy of the real yos-mcp, pointed at the fake desktop.
 
     Reloaded per case because the module reads its ceiling and its wait out of the environment
@@ -798,6 +798,8 @@ def load_mcp(fake, state_path, ceiling="standard", requester="", follow=False, w
     spec = importlib.util.spec_from_loader("yosmcp_under_test", loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
+    # The older cases below drive a bridge with no token against a fake desktop; the gate has its own case.
+    module._TOKENLESS_ACT_FOR_TESTS = not closed
     # Not a production knob: the poll interval only decides how often the fake is asked.
     module.APPROVAL_POLL = 0.05
     return module
@@ -4368,6 +4370,27 @@ check("a word that matches nothing lists the family words there are",
       "no family of shell is named `nonsense`" in _out and "agent_, files_" in _out, _out)
 _out = _yos.render_folded("shell", _acts, expand="agent_")
 check("a family word still prints that family", "no family" not in _out and "agent_run" in _out, _out)
+
+# ── #1685: a bridge with no agent token acts for nobody ──────────────────────────────────────────
+with tempfile.TemporaryDirectory() as _d:
+    _fake = pathlib.Path(_d) / "yos"
+    _fake.write_text(FAKE_YOS)
+    _fake.chmod(0o755)
+    _state = pathlib.Path(_d) / "state.json"
+    _state.write_text("{}")
+    _m = load_mcp(_fake, _state, token=None, closed=True)
+    _text, _err = act(_m, "calendar", "add_event", {"title": "Dentist", "date": "2026-10-02"})
+    check("no token: os_act is refused, with the sentence", "has not attached this agent yet; nothing was sent" in _text, _text)
+    check("no token: the fake desktop saw no act", not json.loads(_state.read_text() or "{}").get("acted"), _state.read_text())
+    _p = _m.run_yos([_m.YOS, "act", "files", "list"], 5, capture_output=True, text=True)
+    check("no token: run_yos refuses any act (Files, Notes, the rest)", _p.returncode == 1 and "nothing was sent" in _p.stderr, _p)
+    _text, _err = act(_m, "shell", "send_mail", {"to": "a@b.c", "subject": "s", "body": "b"})
+    _acted = json.loads(_state.read_text() or "{}")
+    check("no token: os_act shell.send_mail returns NOT_ATTACHED", _text == _m.NOT_ATTACHED, _text)
+    check("no token: the fake desktop saw no send and no card was raised",
+          not _acted.get("acted") and not _acted.get("cards") and not _acted.get("requests"), _acted)
+    _p = _m.run_yos([_m.YOS, "send-mail"], 5, capture_output=True, text=True)
+    check("no token: run_yos refuses send-mail", _p.returncode == 1 and "nothing was sent" in _p.stderr, _p)
 
 print()
 if failures:

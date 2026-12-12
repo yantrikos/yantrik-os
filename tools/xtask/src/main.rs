@@ -12,6 +12,7 @@ mod layers;
 mod mind_spawn;
 mod ratchet;
 mod rules;
+mod third_party;
 mod workspace;
 
 use std::path::Path;
@@ -76,6 +77,13 @@ fn check(write: bool, since: Option<&Path>) -> Result<bool, String> {
         spawns.iter().for_each(|f| println!("  {f}"));
     }
 
+    // No baseline either: what is carried under third_party/ keeps its note or the rule fails.
+    let carried = third_party::check(&root)?;
+    if !carried.is_empty() {
+        println!("\nthird-party (docs/architecture.md; no baseline entry is allowed):");
+        carried.iter().for_each(|f| println!("  {f}"));
+    }
+
     let existing = read(BASELINE);
     let baseline = ratchet::parse(existing.as_deref().unwrap_or(""))?;
     // A baseline path that is no longer a file in the tree: the one condition under which a
@@ -92,7 +100,7 @@ fn check(write: bool, since: Option<&Path>) -> Result<bool, String> {
                 .for_each(|f| eprintln!("  {} {}", f.rule, f.subject));
             return Ok(false);
         }
-        if !spawns.is_empty() {
+        if !spawns.is_empty() || !carried.is_empty() {
             return Ok(false);
         }
         std::fs::write(root.join(BASELINE), ratchet::render(&findings))
@@ -118,18 +126,25 @@ fn check(write: bool, since: Option<&Path>) -> Result<bool, String> {
             .iter()
             .for_each(|(rule, subject)| println!("  {rule} {subject}"));
     }
-    Ok(unplaced.is_empty() && verdict.passes() && added.is_empty() && spawns.is_empty())
+    Ok(unplaced.is_empty() && verdict.passes() && added.is_empty() && spawns.is_empty() && carried.is_empty())
 }
 
 fn line_counts(root: &Path) -> Result<Vec<(String, usize)>, String> {
     let files = workspace::tracked(root, &["*.rs", "*.slint"])?;
     Ok(files
         .into_iter()
+        .filter(|f| is_ours(f))
         .filter_map(|f| {
             let text = std::fs::read_to_string(root.join(&f)).ok()?;
             Some((f, text.lines().count()))
         })
         .collect())
+}
+
+/// The size rule is for code we write. Upstream code we carry under `third_party/` keeps its
+/// own shape, so a patch to it stays a small diff against upstream.
+fn is_ours(path: &str) -> bool {
+    !path.starts_with("third_party/")
 }
 
 fn report(members: &[workspace::Member], unplaced: &[String], v: &ratchet::Verdict, soft: usize) {
@@ -182,5 +197,17 @@ fn report(members: &[workspace::Member], unplaced: &[String], v: &ratchet::Verdi
         v.fixed
             .iter()
             .for_each(|(rule, subject)| println!("  {rule} {subject}"));
+    }
+}
+
+#[cfg(test)]
+mod size_scope_tests {
+    use super::is_ours;
+
+    #[test]
+    fn upstream_code_we_carry_is_not_held_to_our_size_rule() {
+        assert!(!is_ours("third_party/i-slint-renderer-software/lib.rs"));
+        assert!(is_ours("crates/yantrik-ui/src/control.rs"));
+        assert!(is_ours("apps/notes/src/third_party_note.rs"));
     }
 }
