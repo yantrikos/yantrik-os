@@ -105,6 +105,7 @@ class ChatsOnTheAdapter(AdapterCase):
         self.adapter._ledger.close("2")
         await self.adapter.send("agent-c-a", "late agent result")
         self.assertIn("agent-c-a", self.adapter._late)
+        self.adapter._keep("LENS-KEPT", "desktop")
         self.fake_polls = base.desktop_mod.call = _Polls([{"ended": ["c-a", "main"]}], self.fake)
         poller = asyncio.create_task(self.adapter._run())
         await asyncio.sleep(0.5)
@@ -112,6 +113,7 @@ class ChatsOnTheAdapter(AdapterCase):
         self.assertIsNot(self.adapter._threads.of("agent-c-a"), thread)
         self.assertNotIn("agent-c-a", self.adapter._late, "its kept items go with it")
         self.assertIs(self.adapter._threads.of("desktop"), lens, "the Lens is never let go")
+        self.assertTrue(any("LENS-KEPT" in t for _, t in self.adapter._late.get("desktop", [])), "nor what is kept for it")
 
     async def test_what_is_kept_for_one_chat_is_never_shown_in_another(self):
         await self.take(1, "main", "hello")
@@ -127,10 +129,16 @@ class ChatsOnTheAdapter(AdapterCase):
         self.assertEqual([t for _, t in self.adapter._late["agent-c-a"]], ["AGENT-SECRET result"])
         # The clarify variant: nobody to ask in the agent chat, kept for that chat only.
         await self.adapter.send_clarify("agent-c-a", "AGENT-QUESTION?", ["x"], "c9", "key:agent-c-a")
+        self.assertTrue(any("AGENT-QUESTION" in t for _, t in self.adapter._late["agent-c-a"]))
+        self.assertFalse(any("AGENT-QUESTION" in t for _, t in self.adapter._late.get("desktop", [])))
+        # A Lens turn that has said nothing yet shows the Lens's kept items: the question is not among them.
+        await self.take(4, "main", "again")
+        self.adapter._ledger.mark_started("4")
         await self.adapter.send("desktop", "second Lens answer")
         self.assertNotIn("AGENT-QUESTION", self.fake.said())
         # The reverse: the Lens's kept items never appear in an agent chat.
         self.adapter._ledger.close("1")
+        self.adapter._ledger.close("4")
         await self.adapter.send("desktop", "LENS-SECRET result")
         await self.take(3, "c-a", "task a again")
         self.adapter._ledger.mark_started("3")
