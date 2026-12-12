@@ -16,7 +16,7 @@ fn authority(mode: &str) -> Authority {
 
 fn decide(q: &Published, mode: Mode) -> Decision {
     let cannot_be_undone = gate::unrecoverable(q.sentence);
-    Modes::new(mode).decide(q.grade, "shell", q.name, cannot_be_undone, "dangerous", Instant::now())
+    Modes::new(mode).decide("", q.grade, "shell", q.name, cannot_be_undone, "dangerous", Instant::now())
 }
 
 fn asked(d: &Decision) -> bool {
@@ -133,7 +133,7 @@ fn no_session_rule_and_no_standing_rule_answers_a_question() {
             assert!(asked(&decide_at(&modes, q, now)), "{} in {mode:?}", q.name);
         }
         let mut auto = authority("auto");
-        auto.mode.session_rules.push(("shell".into(), q.name.into()));
+        auto.mode.session_rules.push(("shell".into(), q.name.into(), String::new()));
         auto.mode.standing_rules.push(("shell".into(), q.name.into()));
         assert!(gate::decide(&auto, "shell", q.name, q.grade, q.sentence).is_err(), "{}: the wire gate ignores a rule", q.name);
     }

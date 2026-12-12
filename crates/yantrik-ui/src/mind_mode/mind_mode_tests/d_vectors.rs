@@ -15,7 +15,7 @@ pub(super) fn rows(now: Instant) -> Vec<serde_json::Value> {
     for mode in Mode::ALL {
         for grade in ["safe", "standard", "sensitive", "dangerous"] {
             for (tainted, always) in [(true, false), (false, true), (true, true)] {
-                let table = modes_for(mode, &[], now).decide(grade, "shell", "agent_run", Declared::default(), "dangerous", now);
+                let table = modes_for(mode, &[], now).decide("", grade, "shell", "agent_run", Declared::default(), "dangerous", now);
                 let purposes = if always { yantrik_ipc_transport::gate::ALWAYS_ASKS } else { "" };
                 let flag = serde_json::Value::Bool(tainted);
                 let decision = crate::taint_ask::resolve(table, mode == Mode::Bypass, tainted.then_some(&flag), false, "shell", "agent_run", purposes);

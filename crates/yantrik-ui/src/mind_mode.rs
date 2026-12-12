@@ -892,7 +892,7 @@ impl Modes {
         grade: &str,
         purpose: &str,
     ) -> Result<(), String> {
-        self.person_add_rule_at("", agent, app, action, grade, purpose, Instant::now())
+        self.person_add_rule_at(agent, app, action, grade, purpose, Instant::now())
     }
 
     /// [`Modes::person_add_rule`] at `now`. A bypass whose clock ran out a moment ago is folded
@@ -1763,7 +1763,7 @@ mod mind_mode_tests {
 
     fn standing(mode: Mode, rules: &[(&str, &str)], now: Instant) -> Modes {
         let mut modes = at(Mode::Ask).with_standing_rules(
-            rules.iter().map(|(a, b)| Rule { app: a.to_string(), action: b.to_string() }).collect(),
+            rules.iter().map(|(a, b)| Rule { app: a.to_string(), action: b.to_string(), agent: String::new() }).collect(),
         );
         modes.person_set_mode(mode, Bypass::Hour, now, 0);
         modes
@@ -1801,8 +1801,8 @@ mod mind_mode_tests {
         assert_eq!(
             parse_standing_rules(good).unwrap(),
             vec![
-                Rule { app: "shell".into(), action: "agent_run".into() },
-                Rule { app: "files".into(), action: "move".into() },
+                Rule { app: "shell".into(), action: "agent_run".into(), agent: String::new() },
+                Rule { app: "files".into(), action: "move".into(), agent: String::new() },
             ],
             "a duplicate is one rule"
         );
@@ -1987,7 +1987,7 @@ mod mind_mode_tests {
         let mut modes = standing(Mode::Auto, &[("shell", "agent_run"), ("files", "move")], now);
         modes.person_revoke_rule("shell", "agent_run");
         assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
-        assert_eq!(modes.standing_in_force(now), vec![Rule { app: "files".into(), action: "move".into() }]);
+        assert_eq!(modes.standing_in_force(now), vec![Rule { app: "files".into(), action: "move".into(), agent: String::new() }]);
         assert!(modes.standing_rules().iter().any(|s| s.rule.action == "agent_run" && s.suspended));
         // Down and up again does not re-arm it; nor does a bypass (which runs it unasked: #1353).
         modes.person_set_mode(Mode::Ask, Bypass::Hour, now, 0);
@@ -2204,7 +2204,7 @@ mod mind_mode_tests {
                 }
             }
             // With the person's "Allow for this session", the rest of the session runs — logged.
-            modes.rules = vec![Rule { app: "terminal".into(), action: "run".into() }];
+            modes.rules = vec![Rule { app: "terminal".into(), action: "run".into(), agent: String::new() }];
             let ruled = modes.decide("", "sensitive", "terminal", "run", open, "dangerous", now);
             match mode {
                 Mode::Plan => assert!(matches!(ruled, Decision::Refuse { .. })),
@@ -2312,7 +2312,7 @@ mod mind_mode_tests {
         let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
         for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
             let mut modes = at(Mode::Ask);
-            modes.rules = vec![Rule { app: "terminal".into(), action: "run_and_clean".into() }];
+            modes.rules = vec![Rule { app: "terminal".into(), action: "run_and_clean".into(), agent: String::new() }];
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
             assert_eq!(modes.decide("", "sensitive", "terminal", "run_and_clean", both, "dangerous", now), Decision::Ask, "{mode:?}");
         }
@@ -2448,7 +2448,7 @@ mod mind_mode_tests {
     fn mind_mode_bypass_asks_before_what_cannot_be_undone_and_full_bypass_runs_it_except_the_always_asked() {
         let now = Instant::now();
         let mut modes = at(Mode::Ask);
-        modes.rules = vec![Rule { app: "browser".into(), action: "commit".into() }];
+        modes.rules = vec![Rule { app: "browser".into(), action: "commit".into(), agent: String::new() }];
         modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
         assert_eq!(modes.decide("", "sensitive", "browser", "commit", true, "dangerous", now), Decision::Ask);
         assert_eq!(
@@ -2561,7 +2561,7 @@ mod mind_mode_tests {
         modes.person_add_rule("", "calendar", "move_event", "sensitive", "Move an event").unwrap();
         let read = mode_from(&policy_json(&modes, now, unix), unix);
         assert_eq!(read.name, "auto");
-        assert_eq!(read.session_rules, vec![("calendar".to_string(), "move_event".to_string())]);
+        assert_eq!(read.session_rules, vec![("calendar".to_string(), "move_event".to_string(), String::new())]);
 
         // A bypass carries its deadline: an app trusts it until then and not a second longer,
         // even if this shell is no longer there to fold it back.
@@ -2675,7 +2675,7 @@ mod mind_mode_tests {
         let now = Instant::now();
         let mut modes = at(Mode::Ask);
         modes
-            .person_add_rule("files", "move", "sensitive", "Move a file to another folder.")
+            .person_add_rule("", "files", "move", "sensitive", "Move a file to another folder.")
             .expect("a recoverable sensitive action may have a rule");
 
         assert_eq!(
@@ -2722,7 +2722,7 @@ mod mind_mode_tests {
             // Straight into the field: `person_add_rule` refuses this pair, which is the first
             // layer. What is being tested here is what happens if one exists anyway.
             modes.rules =
-                vec![Rule { app: "calendar".into(), action: "delete_event".into() }];
+                vec![Rule { app: "calendar".into(), action: "delete_event".into(), agent: String::new() }];
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
 
             assert_eq!(
@@ -2745,12 +2745,13 @@ mod mind_mode_tests {
     fn mind_mode_no_session_rule_for_dangerous_or_unrecoverable() {
         let mut modes = at(Mode::Ask);
         let err = modes
-            .person_add_rule("system", "kill", "dangerous", "End a process.")
+            .person_add_rule("", "system", "kill", "dangerous", "End a process.")
             .expect_err("dangerous is always a card");
         assert!(err.contains("Allow it once instead"), "{err}");
 
         let err = modes
             .person_add_rule(
+                "",
                 "calendar",
                 "delete_event",
                 "sensitive",

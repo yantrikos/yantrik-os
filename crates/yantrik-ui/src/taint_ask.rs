@@ -248,7 +248,7 @@ mod tests {
         // An untainted call is the table's answer, and a refusal stands.
         let table = bypass.decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
         assert_eq!(resolve_in(table.clone(), false, None, false, "shell", "agent_run", "", true), table);
-        let plan = in_mode(Mode::Plan, now).decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
+        let plan = in_mode(Mode::Plan, now).decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
         assert!(matches!(resolve_in(plan, false, Some(&yes), true, "shell", "agent_run", "", true), Decision::Refuse { .. }));
     }
 
@@ -258,7 +258,7 @@ mod tests {
         let now = Instant::now();
         let yes = json!(true);
         for mode in [Mode::Ask, Mode::Auto] {
-            let table = in_mode(mode, now).decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
+            let table = in_mode(mode, now).decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
             // The table asks or runs per mode; a tainted run is asked unless the answer is given, and
             // the answer is only ever given in plain Bypass (`conversation_allow::allowed_now`).
             assert_eq!(resolve(table, false, Some(&yes), false, "shell", "agent_run", ""), Decision::Ask, "{mode:?}");
@@ -311,7 +311,7 @@ mod tests {
         // Full bypass asks nothing: the declaration runs there, and is audited even at a grade that
         // would not have asked in `ask` mode (#1357, round 3).
         for grade in ["standard", "sensitive"] {
-            let table = in_mode(Mode::Bypass, now).decide(grade, "shell", "workshop_create", Declared::default(), "dangerous", now);
+            let table = in_mode(Mode::Bypass, now).decide("", grade, "shell", "workshop_create", Declared::default(), "dangerous", now);
             assert_eq!(resolve(table, true, None, false, "shell", "workshop_create", &action.description), Decision::Run { unasked: true }, "{grade}");
         }
     }
@@ -329,7 +329,7 @@ mod tests {
 
     fn full_bypass_run() -> Decision {
         let now = Instant::now();
-        in_mode(Mode::Bypass, now).decide("sensitive", "shell", "agent_run", Declared::default(), "dangerous", now)
+        in_mode(Mode::Bypass, now).decide("", "sensitive", "shell", "agent_run", Declared::default(), "dangerous", now)
     }
 
     /// The behaviour of the handler's decision: a flagged sink asks everywhere but full bypass,
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(resolve(full_bypass_run(), false, Some(&yes), false, "notes", "append", "Add text."), full_bypass_run());
         // And plan mode still refuses a flagged sink.
         let now = Instant::now();
-        let plan = in_mode(Mode::Plan, now).decide("sensitive", "shell", "agent_run", Declared::default(), "dangerous", now);
+        let plan = in_mode(Mode::Plan, now).decide("", "sensitive", "shell", "agent_run", Declared::default(), "dangerous", now);
         assert!(matches!(resolve(plan, false, Some(&yes), true, "shell", "agent_run", ""), Decision::Refuse { .. }));
     }
 

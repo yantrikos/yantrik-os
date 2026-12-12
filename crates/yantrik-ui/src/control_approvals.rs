@@ -2762,7 +2762,7 @@ mod control_approvals_tests {
             // gets its own assertion below, because it is what decides `calendar.delete_event`
             // on a real machine.
             let decision =
-                modes.decide(published, "calendar", "delete_event", false, ceiling, Instant::now());
+                modes.decide("", published, "calendar", "delete_event", false, ceiling, Instant::now());
 
             // The shape `request_approval` branches on. Kept beside the table it is derived from
             // so a fourth outcome cannot be added to `decide` without this failing to classify.
@@ -2795,9 +2795,9 @@ mod control_approvals_tests {
         // decided as `dangerous`. Declared, it would have been run without a card in auto mode;
         // published, the same machine refuses it outright under a `standard` ceiling.
         let auto = Modes::new(Mode::Auto);
-        let claimed = auto.decide("standard", "files", "delete", false, "standard", Instant::now());
+        let claimed = auto.decide("", "standard", "files", "delete", false, "standard", Instant::now());
         let published =
-            auto.decide("dangerous", "files", "delete", false, "standard", Instant::now());
+            auto.decide("", "dangerous", "files", "delete", false, "standard", Instant::now());
         assert!(matches!(claimed, Decision::Run { .. }), "what the lie would have bought");
         assert!(
             matches!(&published, Decision::Refuse { why } if why.contains("tool_permission")),
@@ -2810,8 +2810,8 @@ mod control_approvals_tests {
         // `not_needed` for `calendar.delete_event` on a desktop in `auto` — which is the whole
         // of the defect, reachable from the socket without the bridge. The handler reads the
         // purpose the app publishes, so leaving it out changes nothing.
-        let unsaid = auto.decide("sensitive", "calendar", "delete_event", false, "dangerous", Instant::now());
-        let published = auto.decide("sensitive", "calendar", "delete_event", true, "dangerous", Instant::now());
+        let unsaid = auto.decide("", "sensitive", "calendar", "delete_event", false, "dangerous", Instant::now());
+        let published = auto.decide("", "sensitive", "calendar", "delete_event", true, "dangerous", Instant::now());
         assert!(matches!(unsaid, Decision::Run { .. }), "what saying nothing would have bought");
         assert_eq!(published, Decision::Ask, "and what the app's own sentence decides");
         assert!(

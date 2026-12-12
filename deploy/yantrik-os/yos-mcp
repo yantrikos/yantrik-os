@@ -2475,7 +2475,8 @@ def rule_covers(rules, app, action, agent):
     does not know its own agent id (it holds only a token): then ANY agent's rule counts here, which
     can only be looser than the shell, so a run answered by a rule is confirmed with the shell,
     which knows the agent, before it runs (`guard_act`). One decider."""
-    return any(r[0] == app and r[1] == action and (agent is None or r[2] == agent) for r in rules)
+    return any(r[0] == app and r[1] == action and (agent is None or (r[2] if len(r) > 2 else "") == agent)
+               for r in rules)
 
 
 def standing_rules(state):

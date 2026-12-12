@@ -17,7 +17,7 @@ The order, as the Rust dispatch runs it:
      told how to get one. Every mode runs `standard` on a socket (`SOCKET_FLOOR`), because the
      desktop's own processes make standard calls and cannot yet be told from a mind (#43). So
      is an action whose own published description says it cannot be undone, in every mode but
-     full bypass (`bypass_all`) and whatever its grade above `safe` — plain bypass asks about it
+     full bypass (`bypass_all`) and whatever its grade above `safe` — Auto asks about it
      too; a session rule never covers one, and in plan mode none covers anything. An action in
      `always_asked` or declaring `always_asks` asks in every mode but full bypass (decision D).
 
@@ -42,12 +42,11 @@ LADDER = ("safe", "standard", "sensitive", "dangerous")
 DEFAULT_CEILING = "sensitive"
 MODE_FILE = "mind-mode.json"
 # What each mode runs without a grant: the top of the ladder it allows, strictest mode first.
-# The two bypasses share a column; what tells them apart is that bypass still asks before
-# anything whose own description says it cannot be undone, and full bypass does not.
-MODES = {"plan": "safe", "ask": "standard", "auto": "sensitive", "bypass": "dangerous",
-         "bypass_all": "dangerous"}
+# Bypass (`bypass_all`) asks nothing (#1687). The old `bypass`, which still asked before what cannot
+# be undone, is Auto: a file that still says it is read as `auto`.
+MODES = {"plan": "safe", "ask": "standard", "auto": "sensitive", "bypass_all": "dangerous"}
 # The modes a person enters for a while and that end on their own (`gate::TIME_BOXED`).
-TIME_BOXED = ("bypass", "bypass_all")
+TIME_BOXED = ("bypass_all",)
 SOCKET_FLOOR = "standard"
 DEFAULT_MODE = "ask"
 # One hop to the shell and back, as `GRANT_ROUNDTRIP` in the Rust gate.
@@ -156,16 +155,29 @@ def configured_ceiling(path=None):
 # ── the mode ─────────────────────────────────────────────────────────────────
 
 
-class Mode(NamedTuple):
+class _ModeFields(NamedTuple):
     """The mode as the shell last published it: its name, and the `(app, action)` pairs a
     person allowed for the rest of the session, and the ones the administrator allows from the
     shell's start. Compares equal to a plain `(name, rules, standing)`."""
 
     name: str
+    # `(app, action, agent)` triples: a session rule covers the one agent it was given to (#1687).
     session_rules: frozenset = frozenset()
     # `(app, action)` pairs this machine's administrator allows from the shell's start
     # (`/etc/yantrik/standing-rules.conf`, 15 October 2026) — `gate::Mode::standing_rules`.
     standing_rules: frozenset = frozenset()
+
+class Mode(_ModeFields):
+    """The mode, and — beside the three fields it compares by — the agent this call arrived as,
+    from the token's reach (`Authority.held_by`); empty for a caller that runs as no agent. The
+    agent is an attribute, not a field, so a Mode still compares equal to a plain tuple."""
+
+    agent = ""
+
+    def for_agent(self, agent):
+        mode = Mode(*self)
+        mode.agent = agent
+        return mode
 
     def allows(self):
         """The highest grade this mode runs unasked, as a position on the ladder. A name that
@@ -180,18 +192,18 @@ class Mode(NamedTuple):
 
     def asks_before_open_ended(self):
         """Whether this mode asks about an action that runs whatever it is given. Every mode
-        does but the two bypasses (#1353) — and a session rule answers it."""
-        return self.name not in ("bypass", "bypass_all")
+        does but Bypass (#1353) — and a session rule answers it."""
+        return self.name != "bypass_all"
 
     def covers(self, app, action):
         """Whether a session rule is the person's standing answer for `app.action`."""
-        return (app, action) in self.session_rules
+        return (app, action, self.agent) in self.session_rules
 
     def standing_covers(self, app, action, level):
         """Whether one of the administrator's standing rules answers `app.action` at `level` —
         `gate::Mode::standing_covers`: only in auto or a bypass, never for a `dangerous` action.
         What cannot be undone is excluded by `decide` before this is asked."""
-        return (self.name in ("auto", "bypass", "bypass_all")
+        return (self.name in ("auto", "bypass_all")
                 and level < grade("dangerous")
                 and (app, action) in self.standing_rules)
 
@@ -288,6 +300,7 @@ def mode_from(text, now):
     if not _names_a_live_shell(doc):
         return Mode(DEFAULT_MODE, frozenset())
     name = doc.get("mode") if isinstance(doc.get("mode"), str) else ""
+    name = "auto" if name == "bypass" else name  # the old plain bypass is Auto now (#1687)
     if name not in MODES:
         name = DEFAULT_MODE
     # A bypass whose deadline has passed has lowered the mode; session rules survive a drop to
@@ -299,6 +312,7 @@ def mode_from(text, now):
             lapsed = True
             previous = doc.get("previous")
             previous = previous if isinstance(previous, str) else DEFAULT_MODE
+            previous = "auto" if previous == "bypass" else previous
             name = previous if previous in MODES and previous not in TIME_BOXED else DEFAULT_MODE
     def pairs(listed):
         found = set()
@@ -310,7 +324,17 @@ def mode_from(text, now):
 
     # The standing rules are the administrator's, not a lowering's to clear: they are read even
     # after a bypass lapsed, and `standing_covers` holds them to auto and the bypasses.
-    return Mode(name, pairs(None if lapsed and name in ("ask", "plan") else doc.get("session_rules")),
+    def triples(listed):
+        found = set()
+        for rule in listed if isinstance(listed, list) else ():
+            if isinstance(rule, dict) and isinstance(rule.get("app"), str) \
+                    and isinstance(rule.get("action"), str):
+                who = rule.get("agent")
+                found.add((rule["app"], rule["action"], who if isinstance(who, str) else ""))
+        return frozenset(found)
+
+    # Ending Bypass clears the session rules wherever it lands (#1687).
+    return Mode(name, triples(None if lapsed else doc.get("session_rules")),
                 pairs(doc.get("standing_rules")))
 
 
@@ -479,6 +503,8 @@ class Authority:
 
     def held_by(self, reach):
         """Hold the call to `reach`'s `asks_above`, when its agent's reach has one."""
+        who = (reach or {}).get("agent") if isinstance(reach, dict) else None
+        self.mode = self.mode.for_agent(who if isinstance(who, str) else "")
         level = (reach or {}).get("asks_above") if isinstance(reach, dict) else None
         self.asks_above = None if level is None else (grade(level) if grade(level) is not None else 0)
 

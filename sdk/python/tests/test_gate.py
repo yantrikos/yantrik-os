@@ -51,34 +51,28 @@ class TestReadingTheFiles(unittest.TestCase):
         for text in ("", "{}", "mode: auto", '{"mode":"yolo"}', '{"mode":"BYPASS"}', "[]",
                      '{"mode": 3}'):
             self.assertEqual(mode_from(text, now).name, "ask", text)
-        bypass = {"mode": "bypass", "previous": "auto", "bypass_expires_unix": now + 60}
-        self.assertEqual(mode_from(json.dumps(bypass), now).name, "bypass")
+        bypass = {"mode": "bypass_all", "previous": "auto", "bypass_expires_unix": now + 60}
+        self.assertEqual(mode_from(json.dumps(bypass), now).name, "bypass_all")
         self.assertEqual(mode_from(json.dumps(bypass), now + 60).name, "auto")
-        self.assertEqual(mode_from(json.dumps(dict(bypass, previous="bypass")), now + 60).name,
-                         "ask")
+        # The old plain `bypass` is Auto (#1687), in the file and as what a lapse falls back to.
+        self.assertEqual(mode_from('{"mode":"bypass"}', now).name, "auto")
+        self.assertEqual(mode_from(json.dumps(dict(bypass, previous="bypass")), now + 60).name, "auto")
+        self.assertEqual(mode_from(json.dumps(dict(bypass, previous="bypass_all")), now + 60).name, "ask")
         self.assertEqual(mode_from(json.dumps(dict(bypass, previous=None)), now + 60).name, "ask")
-        # #1353: a lapse back to auto keeps the session rules the file lists; back to ask ends them.
+        # Ending Bypass clears the session rules wherever it lands (#1687).
         ruled = dict(bypass, session_rules=[{"app": "terminal", "action": "run"}])
         self.assertEqual(len(mode_from(json.dumps(ruled), now).session_rules), 1)
-        self.assertEqual(mode_from(json.dumps(ruled), now + 60), ("auto", {("terminal", "run")}, set()))
+        self.assertEqual(mode_from(json.dumps(ruled), now + 60), ("auto", set(), set()))
         self.assertEqual(mode_from(json.dumps(dict(ruled, previous="ask")), now + 60), ("ask", set(), set()))
-        # Full bypass is time-boxed the same way, and neither bypass is ever what one ends in.
-        full = dict(bypass, mode="bypass_all")
-        self.assertEqual(mode_from(json.dumps(full), now).name, "bypass_all")
-        self.assertEqual(mode_from(json.dumps(full), now + 60).name, "auto")
-        for back_to in ("bypass", "bypass_all"):
-            for name in ("bypass", "bypass_all"):
-                self.assertEqual(mode_from(json.dumps(dict(bypass, mode=name, previous=back_to)),
-                                           now + 60).name, "ask", (name, back_to))
         # `as_u64`: a deadline that is not a whole non-negative number is no deadline at all.
         for until in (None, -5, 1.5e9, "1800000000", True):
             self.assertEqual(
                 mode_from(json.dumps(dict(bypass, bypass_expires_unix=until)), now).name,
-                "bypass", until)
+                "bypass_all", until)
         rules = mode_from(json.dumps({"mode": "ask", "session_rules": [
             {"app": "notes", "action": "delete"}, {"app": "x"}, "junk", {"app": 1, "action": "y"},
         ]}), now)
-        self.assertEqual(rules, Mode("ask", frozenset({("notes", "delete")})))
+        self.assertEqual(rules, Mode("ask", frozenset({("notes", "delete", "")})))
         self.assertTrue(rules.covers("notes", "delete"))
         self.assertFalse(rules.covers("notes", "open"))
 
@@ -106,7 +100,7 @@ class TestReadingTheFiles(unittest.TestCase):
         finally:
             child.kill()
             child.wait()
-        dead = {"mode": "bypass", "previous": "auto", "bypass_expires_unix": None,
+        dead = {"mode": "bypass_all", "previous": "auto", "bypass_expires_unix": None,
                 "shell_pid": child.pid, "shell_start_ticks": started, "boot_id": boot,
                 "session_rules": [{"app": "calendar", "action": "delete_event"}]}
         read = mode_from(json.dumps(dead), 0)
@@ -144,9 +138,9 @@ class TestReadingTheFiles(unittest.TestCase):
         self.assertIsNotNone(live, "this test is itself running")
 
         # The whole identity, recorded in this boot, is honoured.
-        alive = {"mode": "bypass", "shell_pid": os.getpid(), "shell_start_ticks": live,
+        alive = {"mode": "bypass_all", "shell_pid": os.getpid(), "shell_start_ticks": live,
                  "boot_id": boot}
-        self.assertEqual(mode_from(json.dumps(alive), 0).name, "bypass")
+        self.assertEqual(mode_from(json.dumps(alive), 0).name, "bypass_all")
 
         # The same pid under the same start time, recorded in a boot that has ended: what the
         # file left on disk across a reboot would look like if the kernel handed the pair out
@@ -157,11 +151,11 @@ class TestReadingTheFiles(unittest.TestCase):
         # A file from before the boot id existed names a live pid under a live start time and
         # nothing to tie the pair to this boot: two thirds of an identity fails closed like
         # half of one.
-        pre_upgrade = {"mode": "bypass", "shell_pid": os.getpid(), "shell_start_ticks": live}
+        pre_upgrade = {"mode": "bypass_all", "shell_pid": os.getpid(), "shell_start_ticks": live}
         self.assertEqual(mode_from(json.dumps(pre_upgrade), 0).name, "ask")
 
         # And a boot id on its own is no identity at all.
-        lonely = {"mode": "bypass", "boot_id": boot}
+        lonely = {"mode": "bypass_all", "boot_id": boot}
         self.assertEqual(mode_from(json.dumps(lonely), 0).name, "ask")
 
     # #333, item 2: a child that exits and is NOT reaped keeps its pid and its start time in
@@ -188,7 +182,7 @@ class TestReadingTheFiles(unittest.TestCase):
                 if started is None:
                     time.sleep(0.05)
             self.assertIsNotNone(started, "the child never reached the zombie state")
-            doc = {"mode": "bypass", "shell_pid": child.pid, "shell_start_ticks": started,
+            doc = {"mode": "bypass_all", "shell_pid": child.pid, "shell_start_ticks": started,
                    "boot_id": boot}
             # Read while the zombie is still unreaped: the pid and start time are both in
             # /proc and both match the file, so only the state stands between this and
@@ -201,10 +195,10 @@ class TestReadingTheFiles(unittest.TestCase):
     def test_the_tables_are_the_rust_tables(self):
         support.quoted(self, G, 'pub const LADDER: [&str; 4] = ["safe", "standard", "sensitive", '
                                 '"dangerous"];')
-        support.quoted(self, G, 'pub const MODES: [(&str, &str); 5] = [\n    ("plan", "safe"),\n'
+        support.quoted(self, G, 'pub const MODES: [(&str, &str); 4] = [\n    ("plan", "safe"),\n'
                                 '    ("ask", "standard"),\n    ("auto", "sensitive"),\n'
-                                '    ("bypass", "dangerous"),\n    ("bypass_all", "dangerous"),\n];')
-        support.quoted(self, G, 'pub const TIME_BOXED: [&str; 2] = ["bypass", "bypass_all"];')
+                                '    ("bypass_all", "dangerous"),\n];')
+        support.quoted(self, G, 'pub const TIME_BOXED: [&str; 1] = [BYPASS];')
         support.quoted(self, G, 'self.name != "bypass_all"')
         support.quoted(self, G, 'pub const SOCKET_FLOOR: &str = "standard";')
         support.quoted(self, G, 'pub const DEFAULT_MODE: &str = "ask";')
@@ -212,9 +206,9 @@ class TestReadingTheFiles(unittest.TestCase):
         support.quoted(self, G, 'pub const MODE_FILE: &str = "mind-mode.json";')
         self.assertEqual(gate.LADDER, ("safe", "standard", "sensitive", "dangerous"))
         self.assertEqual(list(gate.MODES.items()), [("plan", "safe"), ("ask", "standard"),
-                                                    ("auto", "sensitive"), ("bypass", "dangerous"),
+                                                    ("auto", "sensitive"),
                                                     ("bypass_all", "dangerous")])
-        self.assertEqual(gate.TIME_BOXED, ("bypass", "bypass_all"))
+        self.assertEqual(gate.TIME_BOXED, ("bypass_all",))
         self.assertEqual((gate.SOCKET_FLOOR, gate.DEFAULT_MODE, gate.DEFAULT_CEILING,
                           gate.MODE_FILE), ("standard", "ask", "sensitive", "mind-mode.json"))
 
@@ -229,7 +223,7 @@ class TestDecide(unittest.TestCase):
         full = Authority("dangerous", Mode("bypass_all", frozenset()), asks_above=0)
         self.assertIsNone(decide(full, "notes", "new_note", "standard", "Make a note"))
         self.assertIsNone(decide(full, "calendar", "delete_event", "sensitive", DELETE))
-        for mode in ("plan", "ask", "auto", "bypass"):
+        for mode in ("plan", "ask", "auto"):
             held = Authority("dangerous", Mode(mode, frozenset()), asks_above=0)
             self.assertIsNone(decide(held, "notes", "list_notes", "safe", "List them"), mode)
             err = decide(held, "notes", "new_note", "standard", "Make a note")
@@ -238,7 +232,7 @@ class TestDecide(unittest.TestCase):
                 self.assertIn("request_approval", err, mode)
             held.granted = True
             self.assertIsNone(decide(held, "notes", "new_note", "standard", "Make a note"), mode)
-        ruled = Authority("dangerous", Mode("auto", frozenset({("notes", "new_note")})), asks_above=0)
+        ruled = Authority("dangerous", Mode("auto", frozenset({("notes", "new_note", "")})), asks_above=0)
         self.assertIsNotNone(decide(ruled, "notes", "new_note", "standard", "Make a note"))
 
     def test_an_open_ended_action_asks_once_and_a_session_rule_covers_it(self):
@@ -254,21 +248,20 @@ class TestDecide(unittest.TestCase):
                 self.assertTrue(err.startswith("GRANT: terminal.run is graded `%s`" % graded), err)
                 self.assertIn("%s mode, which asks once before running anything like that" % mode, err)
                 self.assertIn("Allowed for this session from the card", err)
-                ruled = Authority("sensitive", Mode(mode, frozenset({("terminal", "run")})))
+                ruled = Authority("sensitive", Mode(mode, frozenset({("terminal", "run", "")})))
                 self.assertIsNone(decide(ruled, "terminal", "run", graded, run), (mode, graded))
         self.assertIsNone(decide(at("sensitive", "ask"), "terminal", "read", "safe", run))
-        # #1353: neither bypass asks before a command.
-        for mode in ("bypass", "bypass_all"):
-            self.assertIsNone(decide(at("sensitive", mode), "terminal", "run", "sensitive", run), mode)
+        # #1353: Bypass asks before nothing, a command included.
+        self.assertIsNone(decide(at("sensitive", "bypass_all"), "terminal", "run", "sensitive", run))
         self.assertIn("plan mode, which raises no card for that",
                       decide(at("sensitive", "plan"), "terminal", "run", "standard", run))
-        self.assertIsNone(decide(at("dangerous", "bypass"), "blender", "run_python", "dangerous", run))
+        self.assertIsNone(decide(at("dangerous", "bypass_all"), "blender", "run_python", "dangerous", run))
         both = "Run a script, then delete what it made. It cannot be undone. " + gate.OPEN_ENDED
-        ruled = Authority("dangerous", Mode("bypass", frozenset({("terminal", "run_and_clean")})))
+        ruled = Authority("dangerous", Mode("auto", frozenset({("terminal", "run_and_clean", "")})))
         err = decide(ruled, "terminal", "run_and_clean", "sensitive", both)
         self.assertIn(support.GATE_FINAL_WORD, err, "cannot-be-undone wins")
         self.assertNotIn("for this session", err)
-        held = Authority("dangerous", Mode("auto", frozenset({("terminal", "run")})), asks_above=0)
+        held = Authority("dangerous", Mode("auto", frozenset({("terminal", "run", "")})), asks_above=0)
         self.assertIn("person's phone", decide(held, "terminal", "run", "sensitive", run))
 
     def test_an_action_says_it_is_open_ended_the_way_the_rust_builder_does(self):
@@ -310,11 +303,11 @@ class TestDecide(unittest.TestCase):
     """`gate.rs`'s own tests, ported one for one."""
 
     def test_the_order_is_ceiling_then_mode_and_each_says_which_it_was(self):
-        err = decide(at("sensitive", "bypass"), "system-monitor", "kill_process", "dangerous")
+        err = decide(at("sensitive", "bypass_all"), "system-monitor", "kill_process", "dangerous")
         self.assertTrue(err.startswith("CEILING:") and "above this machine's `sensitive`" in err)
         err = decide(at("dangerous", "ask"), "system-monitor", "kill_process", "dangerous")
         self.assertTrue(err.startswith("GRANT:") and "ask mode" in err)
-        self.assertIsNone(decide(at("dangerous", "bypass"), "system-monitor", "kill_process",
+        self.assertIsNone(decide(at("dangerous", "bypass_all"), "system-monitor", "kill_process",
                                  "dangerous"))
         self.assertIsNone(decide(at("dangerous", "bypass_all"), "system-monitor", "kill_process",
                                  "dangerous"))
@@ -324,22 +317,22 @@ class TestDecide(unittest.TestCase):
                                  "kill_process", "dangerous"))
 
     def test_standard_is_the_floor_in_every_mode_and_the_ceiling_still_binds_it(self):
-        for mode in ("plan", "ask", "auto", "bypass", "bypass_all"):
+        for mode in ("plan", "ask", "auto", "bypass_all"):
             self.assertIsNone(decide(at("sensitive", mode), "notifications", "notify",
                                      "standard"), mode)
-        self.assertTrue(decide(at("safe", "bypass"), "notifications", "notify",
+        self.assertTrue(decide(at("safe", "bypass_all"), "notifications", "notify",
                                "standard").startswith("CEILING:"))
 
     def test_a_grade_off_the_ladder_is_refused_whatever_the_ceiling(self):
-        err = decide(at("dangerous", "bypass"), "weather", "set_location", "catastrophic")
+        err = decide(at("dangerous", "bypass_all"), "weather", "set_location", "catastrophic")
         self.assertTrue(err.startswith("CEILING:") and "not a level this OS defines" in err)
 
     def test_an_unknown_ceiling_is_the_default_not_an_opening(self):
-        err = decide(at("everything", "bypass"), "a", "b", "dangerous")
+        err = decide(at("everything", "bypass_all"), "a", "b", "dangerous")
         self.assertTrue(err.startswith("CEILING:"), err)
 
     def test_a_session_rule_covers_its_own_action_and_no_other(self):
-        rules = Authority("dangerous", Mode("ask", frozenset({("notes", "delete")})))
+        rules = Authority("dangerous", Mode("ask", frozenset({("notes", "delete", "")})))
         self.assertIsNone(decide(rules, "notes", "delete", "sensitive"))
         self.assertTrue(decide(rules, "notes", "purge", "sensitive").startswith("GRANT:"))
 
@@ -389,43 +382,61 @@ class TestWhatCannotBeUndone(unittest.TestCase):
         err = decide(at("sensitive", "ask"), "blender", "delete_object", "standard",
                      "Delete an object. Past that undo it is not recoverable.")
         self.assertTrue(err.startswith("GRANT:") and "cannot be undone" in err, err)
-        # Full bypass asks nobody, a grant answers it, and a `safe` read is never turned into a
-        # card. Plain bypass asks (the next test).
+        # Bypass asks nobody, a grant answers it, and a `safe` read is never turned into a
+        # card. Auto asks (the next test).
         self.assertIsNone(decide(at("sensitive", "bypass_all"), "calendar", "delete_event",
                                  "sensitive", DELETE))
-        self.assertIsNotNone(decide(at("sensitive", "bypass"), "calendar", "delete_event",
+        self.assertIsNotNone(decide(at("sensitive", "auto"), "calendar", "delete_event",
                                     "sensitive", DELETE))
         self.assertIsNone(decide(at("sensitive", "auto", granted=True), "calendar",
                                  "delete_event", "sensitive", DELETE))
         self.assertIsNone(decide(at("sensitive", "plan"), "files", "describe_trash", "safe",
                                  "Lists what was deleted permanently"))
 
-    def test_bypass_still_asks_before_what_cannot_be_undone_and_full_bypass_asks_nothing(self):
-        support.quoted(self, G, "fn bypass_still_asks_before_what_cannot_be_undone_and_full_bypass_asks_nothing()")
+    def test_auto_asks_before_what_cannot_be_undone_and_bypass_asks_nothing(self):
+        support.quoted(self, G, "fn auto_asks_before_what_cannot_be_undone_and_bypass_asks_nothing()")
         commit = "Press the button that completes the purchase. It cannot be undone"
-        err = decide(at("dangerous", "bypass"), "calendar", "delete_event", "sensitive", DELETE)
-        self.assertTrue(err.startswith("GRANT:") and "bypass mode, which asks before anything "
-                        "that cannot be undone" in err, err)
+        err = decide(at("dangerous", "auto"), "calendar", "delete_event", "sensitive", DELETE)
+        self.assertTrue(err.startswith("GRANT:"), err)
         self.assertIn("request_approval", err)
-        self.assertIsNotNone(decide(at("dangerous", "bypass"), "browser", "commit", "sensitive",
-                                    commit))
-        self.assertIsNone(decide(at("dangerous", "bypass"), "system-monitor", "kill_process",
+        self.assertIsNotNone(decide(at("dangerous", "auto"), "browser", "commit", "sensitive", commit))
+        self.assertIsNone(decide(at("dangerous", "bypass_all"), "system-monitor", "kill_process",
                                  "dangerous"))
         for app, action, purpose in (("calendar", "delete_event", DELETE),
                                      ("browser", "commit", commit)):
             full = decide(at("dangerous", "bypass_all"), app, action, "sensitive", purpose)
-            self.assertIsNone(full, "%s: full bypass asks nothing (decision D)" % action)
-            self.assertIsNone(decide(at("dangerous", "bypass", granted=True), app, action,
+            self.assertIsNone(full, "%s: Bypass asks nothing (decision D, #1687)" % action)
+            self.assertIsNone(decide(at("dangerous", "auto", granted=True), app, action,
                                      "sensitive", purpose), action)
-        ruled = Authority("dangerous", Mode("bypass", frozenset({("calendar", "delete_event")})))
+        ruled = Authority("dangerous", Mode("auto", frozenset({("calendar", "delete_event", "")})))
         self.assertIsNotNone(decide(ruled, "calendar", "delete_event", "sensitive", DELETE))
-        self.assertTrue(Mode("bypass").asks_before_what_cannot_be_undone())
+        self.assertTrue(Mode("auto").asks_before_what_cannot_be_undone())
         self.assertFalse(Mode("bypass_all").asks_before_what_cannot_be_undone())
         self.assertTrue(Mode("yolo").asks_before_what_cannot_be_undone())
 
+    def test_a_session_rule_covers_the_agent_it_was_given_to_and_no_other(self):
+        support.quoted(self, G, "fn a_session_rule_covers_the_agent_it_was_given_to_and_no_other()")
+        run = "Run a command line in its own terminal. " + gate.OPEN_ENDED
+        rules = frozenset({("terminal", "run", "hermes:main")})
+
+        def as_agent(agent, rules):
+            a = Authority("dangerous", Mode("ask", rules))
+            a.held_by({"agent": agent} if agent else None)
+            return a
+
+        self.assertIsNone(decide(as_agent("hermes:main", rules), "terminal", "run", "sensitive", run))
+        self.assertIsNotNone(decide(as_agent("pi:c-1", rules), "terminal", "run", "sensitive", run))
+        self.assertIsNotNone(decide(as_agent("", rules), "terminal", "run", "sensitive", run))
+        none_rule = frozenset({("terminal", "run", "")})
+        self.assertIsNone(decide(as_agent("", none_rule), "terminal", "run", "sensitive", run))
+        self.assertIsNotNone(decide(as_agent("hermes:main", none_rule), "terminal", "run", "sensitive", run))
+        read = mode_from('{"mode":"ask","session_rules":[{"app":"terminal","action":"run",'
+                         '"agent":"hermes:main"},{"app":"terminal","action":"run"}]}', 0)
+        self.assertEqual(read.session_rules, {("terminal", "run", "hermes:main"), ("terminal", "run", "")})
+
     def test_a_session_rule_never_covers_what_cannot_be_undone_nor_anything_in_plan(self):
         def with_rule(mode, action):
-            return Authority("dangerous", Mode(mode, frozenset({("calendar", action)})))
+            return Authority("dangerous", Mode(mode, frozenset({("calendar", action, "")})))
 
         self.assertIsNone(decide(with_rule("ask", "update_event"), "calendar", "update_event",
                                  "sensitive", "Move it"))
@@ -444,12 +455,12 @@ class TestWhatCannotBeUndone(unittest.TestCase):
         def with_standing(ceiling, mode, asks_above=None):
             return Authority(ceiling, Mode(mode, frozenset(), standing), asks_above=asks_above)
 
-        for mode in ("plan", "ask", "auto", "bypass", "bypass_all"):
+        for mode in ("plan", "ask", "auto", "bypass_all"):
             ruled = with_standing("dangerous", mode)
             self.assertEqual(decide(ruled, "shell", "agent_run", "sensitive", run) is None,
-                             mode in ("auto", "bypass", "bypass_all"), mode)
+                             mode in ("auto", "bypass_all"), mode)
             self.assertEqual(decide(ruled, "shell", "agent_run", "dangerous", run) is None,
-                             mode in ("bypass", "bypass_all"), mode)
+                             mode == "bypass_all", mode)
             self.assertEqual(decide(ruled, "calendar", "delete_event", "sensitive", DELETE) is None,
                              mode == "bypass_all", mode)
             self.assertTrue(decide(with_standing("standard", mode), "shell", "agent_run",
@@ -459,14 +470,14 @@ class TestWhatCannotBeUndone(unittest.TestCase):
         # Read from the file under their own key, and still read after a bypass lapses back to
         # auto — where they answer — or ask, where they do not.
         now = 1_800_000_000
-        doc = {"mode": "bypass", "previous": "auto", "bypass_expires_unix": now,
+        doc = {"mode": "bypass_all", "previous": "auto", "bypass_expires_unix": now,
                "session_rules": [{"app": "files", "action": "move"}],
                "standing_rules": [{"app": "shell", "action": "agent_run"}, {"app": 1}]}
         read = mode_from(json.dumps(doc), now - 1)
         self.assertEqual(read.standing_rules, {("shell", "agent_run")})
         lapsed = mode_from(json.dumps(doc), now)
-        # #1353: a lapse back to auto keeps the session rules; back to ask or plan clears them.
-        self.assertEqual((lapsed.name, lapsed.session_rules), ("auto", {("files", "move")}))
+        # Ending Bypass clears the session rules wherever it lands (#1687).
+        self.assertEqual((lapsed.name, lapsed.session_rules), ("auto", set()))
         for back in ("ask", "plan"):
             down = mode_from(json.dumps(dict(doc, previous=back)), now)
             self.assertEqual((down.name, down.session_rules), (back, set()))

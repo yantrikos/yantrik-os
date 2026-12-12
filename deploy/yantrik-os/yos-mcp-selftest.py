@@ -628,11 +628,17 @@ if argv[:1] == ["act"]:
         # Full bypass asks nothing, a tainted call included (#1353, D): it answers `not_needed`.
         tainted_card = (args.get("tainted") is True and not state.get("old_shell")
                         and state.get("mode") != "bypass_all")
-        bypass_run = (state.get("mode") in ("bypass", "bypass_all") and not tainted_card
+        # A session rule is keyed by agent (#1687) and only the shell knows which agent is asking
+        # (`state["agent"]`, "" for none), so the bridge asks the shell where a rule let it through.
+        rule_run = (state.get("mode") in ("ask", "auto") and not state.get("shell_card")
+                    and any(r.get("app") == args.get("app") and r.get("action") == args.get("action")
+                            and (r.get("agent") or "") == state.get("agent", "")
+                            for r in state.get("rules", [])))
+        bypass_run = ((state.get("mode") == "bypass_all" or rule_run) and not tainted_card
                       and not state.get("shell_card"))
         if (state.get("not_needed") or bypass_run) and not tainted_card:
-            # What the real shell answers when its own mode would run this anyway — full bypass
-            # always, and `auto` or `bypass` under a session rule unless a purpose says it cannot
+            # What the real shell answers when its own mode would run this anyway — Bypass
+            # always, and `ask` or `auto` under a session rule of this agent's unless a purpose says it cannot
             # be undone (control_approvals.rs): no card, and nothing to wait on.
             if bypass_run:    # the bridge's question before an unasked run: not a card
                 state["requests"].pop()
@@ -1309,31 +1315,30 @@ with tempfile.TemporaryDirectory() as d:
           module.decide("safe", "notes", "read", True, "auto", [], "dangerous") == ("run", False),
           module.decide("safe", "notes", "read", True, "auto", [], "dangerous"))
 
-    # Bypass asks about it too (Pranab's decision, 28 September 2026): "still asks if an app
-    # says it cannot be undone" is what its confirmation says, and a delete the app says cannot
-    # be undone is exactly that.
-    module, state = case(tmp, "bypass-unrecoverable", mode="bypass", answer="pending", shell_card=True,
+    # Auto asks about it (what the app says cannot be undone is a destructive action), and no rule
+    # answers it.
+    module, state = case(tmp, "auto-unrecoverable", mode="auto", answer="pending", shell_card=True,
                          machine_ceiling="dangerous", ceiling=None)
     text, is_error = act(module, "calendar", "delete_event", {"id": "evt-3"})
     s = read(state)
-    check("bypass asks about what the app says cannot be undone",
+    check("auto asks about what the app says cannot be undone",
           len(s.get("requests", [])) == 1 and not s.get("acted"), s)
     check("and nothing is written down as having run unasked", not s.get("audited"), s.get("audited"))
     check("the table says so for every grade that writes, and no rule answers it",
-          all(module.decide(g, "calendar", "delete_event", True, "bypass",
-                            [("calendar", "delete_event")], "dangerous") == ("ask", None)
+          all(module.decide(g, "calendar", "delete_event", True, "auto",
+                            [("calendar", "delete_event", "")], "dangerous", agent="") == ("ask", None)
               for g in ("standard", "sensitive", "dangerous")), None)
 
-    # Full bypass is the one mode this does not touch. It says "asks nothing, not even those"
+    # Bypass is the one mode this does not touch (#1687). It says "asks nothing, not even those"
     # on a red confirmation with a countdown, and a card after that would make the panel a lie —
     # so the action runs and the record is what the person gets instead.
     module, state = case(tmp, "full-bypass-unrecoverable", mode="bypass_all",
                          machine_ceiling="dangerous", ceiling=None)
     text, is_error = act(module, "calendar", "delete_event", {"id": "evt-3"})
     s = read(state)
-    check("full bypass does not ask about it, because full bypass does not ask",
+    check("Bypass does not ask about it, because Bypass does not ask",
           not s.get("requests") and len(s.get("acted", [])) == 1, s)
-    check("and it is written down instead, under full bypass",
+    check("and it is written down instead, under Bypass",
           [a.get("mode") for a in s.get("audited", [])] == ["bypass_all"], s.get("audited"))
 
     # And the two phrase lists are one list. The shell draws the card's red warning line and
@@ -1369,7 +1374,7 @@ with tempfile.TemporaryDirectory() as d:
     # bypasses run it (#1353); plan refuses it. And where it also cannot be undone, that
     # wins: no rule answers it.
     module, _ = case(tmp, "open-ended-table", ceiling=None)
-    rule = [("terminal", "run")]
+    rule = [("terminal", "run", "")]
     table = {mode: (module.decide("sensitive", "terminal", "run", False, mode, [], "dangerous",
                                   runs_anything=True)[0],
                     module.decide("sensitive", "terminal", "run", False, mode, rule, "dangerous",
@@ -1378,15 +1383,15 @@ with tempfile.TemporaryDirectory() as d:
     check("a command asks in ask and auto, and a session rule covers it",
           all(table[m][0] == "ask" and table[m][1] == ("run", True) for m in ("ask", "auto")),
           table)
-    check("both bypasses run it, written down; plan refuses it, rule or not",
-          all(table[m][0] == "run" and table[m][1] == ("run", True) for m in ("bypass", "bypass_all"))
+    check("Bypass runs it, written down; plan refuses it, rule or not",
+          all(table[m][0] == "run" and table[m][1] == ("run", True) for m in ("bypass_all",))
           and table["plan"][0] == "refuse_mode" and table["plan"][1][0] == "refuse_mode", table)
     check("a standard command asks too, where the grade alone would not",
           module.decide("standard", "terminal", "run", False, "auto", [], "dangerous",
                         runs_anything=True) == ("ask", None), None)
     check("where it also cannot be undone, no rule answers it",
           all(module.decide("sensitive", "terminal", "run", True, m, rule, "dangerous",
-                            runs_anything=True) == ("ask", None) for m in ("ask", "auto", "bypass")),
+                            runs_anything=True) == ("ask", None) for m in ("ask", "auto")),
           None)
     check("a read is a read, whatever it declares",
           module.decide("safe", "terminal", "read", False, "auto", [], "dangerous",
@@ -1417,13 +1422,13 @@ with tempfile.TemporaryDirectory() as d:
     check("nor are the real action's parameters read off a signature planted in the summary",
           module.action_parameters("forged", "run") == {"command": "string"},
           module.action_parameters("forged", "run"))
-    module, state = case(tmp, "open-ended-bypass", mode="bypass", machine_ceiling="dangerous",
+    module, state = case(tmp, "open-ended-bypass", mode="bypass_all", machine_ceiling="dangerous",
                          ceiling=None, terminal_open=True)
     act(module, "terminal", "run", {"command": "ls " + "x" * 1000})
     s = read(state)
-    check("in bypass, terminal.run runs with no card, a long command too, and is written down (#1353)",
+    check("in Bypass, terminal.run runs with no card, a long command too, and is written down (#1353)",
           not s.get("requests") and [a["action"] for a in s.get("acted", []) if a["action"] == "run"] == ["run"]
-          and [a.get("mode") for a in s.get("audited", [])] == ["bypass"], s)
+          and [a.get("mode") for a in s.get("audited", [])] == ["bypass_all"], s)
     module, state = case(tmp, "open-ended-full-bypass", mode="bypass_all",
                          machine_ceiling="dangerous", ceiling=None, terminal_open=True)
     act(module, "terminal", "run", {"command": "ls"})
@@ -1434,18 +1439,18 @@ with tempfile.TemporaryDirectory() as d:
 
     # 13. Bypass: a sensitive action that can be undone runs unasked — but only up to the
     # machine's own ceiling. And both bypasses stop there.
-    module, state = case(tmp, "bypass", mode="bypass", machine_ceiling="dangerous", ceiling=None)
+    module, state = case(tmp, "bypass", mode="bypass_all", machine_ceiling="dangerous", ceiling=None)
     text, is_error = act(module, "calendar", "move_event", {"id": "evt-9", "date": "2026-10-09"})
     s = read(state)
     check("bypass asks nobody", not s.get("requests"), s)
     check("bypass runs it", not is_error and len(s.get("acted", [])) == 1, text)
     check("bypass writes it down anyway",
-          [a.get("mode") for a in s.get("audited", [])] == ["bypass"], s.get("audited"))
+          [a.get("mode") for a in s.get("audited", [])] == ["bypass_all"], s.get("audited"))
     check("and a dangerous action that can be undone runs too",
-          module.decide("dangerous", "system-monitor", "kill_process", False, "bypass", [],
+          module.decide("dangerous", "system-monitor", "kill_process", False, "bypass_all", [],
                         "dangerous") == ("run", True), None)
 
-    for mode in ("bypass", "bypass_all"):
+    for mode in ("bypass_all",):
         module, state = case(tmp, mode + "-ceiling", mode=mode, machine_ceiling="standard",
                              ceiling=None)
         text, is_error = act(module, "calendar", "delete_event", {"id": "evt-3"})
