@@ -462,7 +462,7 @@ mod tests {
         let refused = crate::mind_mode_set::modes_in(Mode::Plan).decide("", GRADE, "shell", ACTION, true, "dangerous", Instant::now());
         assert!(matches!(refused, Decision::Refuse { .. }), "plan raises no card and sends nothing");
         // And the card it raises is the one `send_mail` is: sensitive, cannot be undone, asked in every mode but Bypass, which asks nothing (#1687).
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             let decide = |m| crate::mind_mode_set::modes_in(m).decide("", GRADE, "shell", ACTION, true, "dangerous", Instant::now());
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?}");
         }
