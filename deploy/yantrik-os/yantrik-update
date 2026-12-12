@@ -2428,14 +2428,44 @@ missing_packages() { # <status-command> <name>...
 # apt directory and the release are variables only so the selftest can use scratch ones.
 SECURITY_SOURCES_NAME="yantrik-security.sources"
 security_apt_dir() { apt_setting APT_ETC /etc/apt; }
+# os-release, read as text (never sourced): `<file> <key>` prints the value without quotes. The two
+# files are variables only so the selftest can point at scratch ones.
+security_os_etc() { apt_setting OS_RELEASE /etc/os-release; }
+security_os_usr() { apt_setting USR_OS_RELEASE /usr/lib/os-release; }
+os_release_get() { # <file> <key>
+  sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1 | tr -d '"'
+}
+# Yantrik's own /etc/os-release (ID=yantrik) has no VERSION_CODENAME, so lsb_release said n/a and
+# unattended-upgrades' ${distro_codename} matched nothing (#1681, test VM 541). Debian's own file
+# in /usr/lib still has it; the line is added from there. Only an os-release whose ID is yantrik is
+# touched, every other line stays, the file is replaced by a rename, and a second run does nothing.
+reconcile_os_release_codename() {
+  local f u cn id tmp; f="$(security_os_etc)"; u="$(security_os_usr)"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  id="$(os_release_get "$f" ID)"
+  [ "$id" = yantrik ] || return 0
+  [ -z "$(os_release_get "$f" VERSION_CODENAME)" ] || return 0
+  cn="$(os_release_get "$u" VERSION_CODENAME)"
+  [ -n "$cn" ] && [ "$(os_release_get "$u" ID)" = debian ] || return 0
+  case "$cn" in *[!a-z0-9]*) return 0 ;; esac
+  tmp="$(mktemp)"
+  { cat "$f"; [ -z "$(tail -c1 "$f")" ] || printf '\n'; printf 'VERSION_CODENAME=%s\n' "$cn"; } > "$tmp"
+  if security_write "$f" "$tmp"; then info "added VERSION_CODENAME=$cn to $f (Debian's own file says so; tools read it for the release)"
+  else warn "could not add VERSION_CODENAME to $f (needs root). Finish with: sudo yantrik-update reconcile"; fi
+  rm -f "$tmp"
+}
 security_codename() {
   local c; c="$(apt_setting CODENAME "")"
-  [ -n "$c" ] || c="$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_CODENAME:-}")"
+  [ -n "$c" ] || c="$(os_release_get "$(security_os_etc)" VERSION_CODENAME)"
+  [ -n "$c" ] || c="$(os_release_get "$(security_os_usr)" VERSION_CODENAME)"
   printf '%s' "$c"
 }
 security_is_debian() {
   [ -n "$(apt_setting CODENAME "")" ] && return 0
-  [ "$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}")" = debian ]
+  local f; f="$(security_os_etc)"
+  [ "$(os_release_get "$f" ID)" = debian ] && return 0
+  case " $(os_release_get "$f" ID_LIKE) " in *" debian "*) return 0 ;; esac
+  [ "$(os_release_get "$(security_os_usr)" ID)" = debian ]
 }
 # What this machine's own sources say, read only: one line per fact, `has <suite>` for each of
 # <codename>-updates and <codename>-security an enabled `deb` source names, and `uri <uri>` for
@@ -2554,10 +2584,12 @@ security_uu_body() {
     'Unattended-Upgrade::Remove-Unused-Dependencies "false";'
 }
 reconcile_security_sources() {
-  security_is_debian || return 0
-  local d cn; d="$(security_apt_dir)"; cn="$(security_codename)"
-  [ -d "$d" ] && [ -n "$cn" ] || return 0
+  reconcile_os_release_codename
   say "Debian security updates"
+  if ! security_is_debian; then info "not a Debian base: no security sources set up"; return 0; fi
+  local d cn; d="$(security_apt_dir)"; cn="$(security_codename)"
+  if [ ! -d "$d" ]; then info "no $d on this machine: no security sources set up"; return 0; fi
+  if [ -z "$cn" ]; then info "no VERSION_CODENAME in $(security_os_etc) or $(security_os_usr): no security sources set up"; return 0; fi
   local body dest="$d/sources.list.d/$SECURITY_SOURCES_NAME" tmp
   body="$(security_sources_body "$d" "$cn")" || { warn "could not read the apt sources in $d"; return 0; }
   tmp="$(mktemp)"
@@ -7191,6 +7223,53 @@ APT
   "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
   is "once the person has both suites, our now-redundant file is removed" "none" "$(ls "$sb/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
   is "and none of their lines changed" "$theirs" "$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list" "$sb/apt/sources.list.d/theirs.list")"
+  # A Yantrik machine: os-release with ID=yantrik and no codename; Debian's own file has it (test VM 541).
+  local so="$root/osrel"; mkdir -p "$so/apt/sources.list.d" "$so/apt/apt.conf.d"
+  printf 'deb http://deb.debian.org/debian trixie main\n' > "$so/apt/sources.list"
+  printf 'PRETTY_NAME="Yantrik OS"\nNAME="Yantrik OS"\nID=yantrik\nID_LIKE=debian\nVERSION_ID="v0.1.0"\nHOME_URL="https://yantrikos.com"\n' > "$so/os-release"
+  printf 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nID=debian\nVERSION_CODENAME=trixie\n' > "$so/usr-os-release"
+  local os_env=(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$so/apt" "YANTRIK_OS_RELEASE=$so/os-release" "YANTRIK_USR_OS_RELEASE=$so/usr-os-release" "YANTRIK_PREFIX=$so/prefix" YANTRIK_TREE_ROOTS=1 "YANTRIK_HOOK_DIR=$so/hookdir")
+  local before_os; before_os="$(cat "$so/os-release")"
+  "${os_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  t "a Yantrik os-release gets VERSION_CODENAME from Debian's own file" "VERSION_CODENAME=trixie" "$(cat "$so/os-release")"
+  is "and every other line of it is as it was" "$before_os" "$(grep -v '^VERSION_CODENAME=' "$so/os-release")"
+  t "the security sources are written for that codename" "Suites: trixie-security" "$(cat "$so/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
+  t "the unattended-upgrades drop-in is there" "Origins-Pattern" "$(cat "$so/apt/apt.conf.d/52yantrik-unattended-upgrades" 2>/dev/null)"
+  t "and the hook drop-in" "security-cache-hook" "$(cat "$so/apt/apt.conf.d/53yantrik-security-cache" 2>/dev/null)"
+  local sum_os; sum_os="$(find "$so" -type f -exec sha256sum {} + | sort)"
+  "${os_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  is "a second run changes nothing" "$sum_os" "$(find "$so" -type f -exec sha256sum {} + | sort)"
+  is "the os-release is a plain 0644 file after the rename" "644" "$(stat -c %a "$so/os-release")"
+  is "no temp file is left beside it" "" "$(ls -A "$so" | grep 'dpkg-tmp' || true)"
+  # An os-release whose ID is neither yantrik nor debian is left alone, and the skip says why.
+  local so2="$root/osrel2"; mkdir -p "$so2/apt/sources.list.d"
+  printf 'NAME="Other"\nID=other\n' > "$so2/os-release"; cp "$so/usr-os-release" "$so2/usr-os-release"; sed -i 's/ID=debian/ID=other/' "$so2/usr-os-release"
+  local before2; before2="$(cat "$so2/os-release")"
+  out="$(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$so2/apt" "YANTRIK_OS_RELEASE=$so2/os-release" "YANTRIK_USR_OS_RELEASE=$so2/usr-os-release" "$0" reconcile-security 2>&1)"
+  is "an os-release that is neither yantrik nor debian is left alone" "$before2" "$(cat "$so2/os-release")"
+  t "and it says why it skipped" "not a Debian base: no security sources set up" "$out"
+  is "and writes no sources" "none" "$(ls "$so2/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
+  # An ID=debian os-release is never rewritten, even with no codename of its own.
+  local so3="$root/osrel3"; mkdir -p "$so3/apt"
+  printf 'ID=debian\n' > "$so3/os-release"; cp "$so/usr-os-release" "$so3/usr-os-release"
+  env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$so3/apt" "YANTRIK_OS_RELEASE=$so3/os-release" "YANTRIK_USR_OS_RELEASE=$so3/usr-os-release" "$0" reconcile-security >/dev/null 2>&1
+  is "an ID=debian os-release is not touched" "ID=debian" "$(cat "$so3/os-release")"
+  # One that already has a codename is left alone.
+  local so4="$root/osrel4"; mkdir -p "$so4/apt"
+  printf 'ID=yantrik\nID_LIKE=debian\nVERSION_CODENAME=bookworm\n' > "$so4/os-release"; cp "$so/usr-os-release" "$so4/usr-os-release"
+  env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$so4/apt" "YANTRIK_OS_RELEASE=$so4/os-release" "YANTRIK_USR_OS_RELEASE=$so4/usr-os-release" "$0" reconcile-security >/dev/null 2>&1
+  is "an os-release that already has a codename keeps it" "ID=yantrik ID_LIKE=debian VERSION_CODENAME=bookworm" "$(tr '\n' ' ' < "$so4/os-release" | sed 's/ $//')"
+  # The two writers take the codename from the target's own file.
+  if [ -f "$bd" ]; then
+    t "the image build takes VERSION_CODENAME from the root's /usr/lib/os-release" '"$ROOTFS/usr/lib/os-release"' "$(grep 'DEBIAN_CODENAME=' "$bd")"
+    t "and writes it to /etc/os-release" 'VERSION_CODENAME=$DEBIAN_CODENAME' "$(grep 'VERSION_CODENAME=' "$bd")"
+    is "the image build does not type the codename" "" "$(grep -n 'VERSION_CODENAME=trixie' "$bd" || true)"
+  fi
+  if [ -f "$(dirname "$bd")/yantrik-install.sh" ]; then
+    t "the installer takes VERSION_CODENAME from the target's /usr/lib/os-release" '"$M/usr/lib/os-release"' "$(grep 'DEBIAN_CODENAME=' "$(dirname "$bd")/yantrik-install.sh")"
+    is "and does not type it" "" "$(grep -n 'VERSION_CODENAME=trixie' "$(dirname "$bd")/yantrik-install.sh" || true)"
+  fi
+
   # status: only root fills the cache; anyone else reads it, and says `unknown` without one.
   printf 'Inst libc6 [1] (2 Debian-Security:13/stable-security [amd64])\nInst foo [1] (2 Debian:13/stable [amd64])\nInst openssl [1] (2 Debian-Security:13/trixie-security [amd64])\n' > "$sb/sim"
   : > "$sb/stamp"; : > "$sb/reboot"; mkdir -p "$sb/lists"; : > "$sb/dpkg-status"

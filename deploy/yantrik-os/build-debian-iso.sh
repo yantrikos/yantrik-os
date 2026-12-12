@@ -1505,6 +1505,9 @@ echo "$INSTALLED_VERSION" | sudo tee "$ROOTFS/opt/yantrik/.version" > /dev/null
 # tool that asks, and in the first line of any bug report. Same fields the installer writes,
 # same source for the version. /etc/os-release is a symlink into /usr/lib on Debian; it is
 # replaced, not written through, so base-files' own copy stays what the package shipped.
+# VERSION_CODENAME is Debian's, from the target's own /usr/lib/os-release (never typed here): without
+# it lsb_release says n/a and unattended-upgrades' ${distro_codename} matches no origin (#1681).
+DEBIAN_CODENAME="$(sed -n 's/^VERSION_CODENAME=//p' "$ROOTFS/usr/lib/os-release" 2>/dev/null | head -1 | tr -d '"')"
 sudo rm -f "$ROOTFS/etc/os-release"
 printf 'PRETTY_NAME="Yantrik OS"
 NAME="Yantrik OS"
@@ -1513,6 +1516,7 @@ ID_LIKE=debian
 VERSION_ID="%s"
 HOME_URL="https://yantrikos.com"
 '     "$INSTALLED_VERSION" | sudo tee "$ROOTFS/etc/os-release" > /dev/null
+[ -z "$DEBIAN_CODENAME" ] || echo "VERSION_CODENAME=$DEBIAN_CODENAME" | sudo tee -a "$ROOTFS/etc/os-release" > /dev/null
 
 # Unmount chroot filesystems
 sudo umount "$ROOTFS/dev/pts" 2>/dev/null || true
