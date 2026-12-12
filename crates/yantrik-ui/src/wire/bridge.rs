@@ -164,7 +164,7 @@ fn left_text(f: &Facts) -> String {
 /// The name comes first because it is what the person knows it by, and the row is narrow: "Wrote
 /// the note Pump questions" lost the name to an ellipsis on the test VM (10 Dec). With no name,
 /// the first line says what was done and the second names the app.
-fn made_words(f: &Facts) -> (String, String) {
+pub(crate) fn made_words(f: &Facts) -> (String, String) {
     let (done, plain) = match (f.app.as_str(), f.action.as_str()) {
         ("calendar", "add_event") => ("Added this event", "Added an event"),
         ("notes", "new_note") => ("Wrote this note", "Wrote a note"),
@@ -189,7 +189,7 @@ pub(crate) fn left_lines(all: &[Facts], clock: &dyn Fn(u64) -> String) -> Vec<Li
 }
 
 /// The app as a word, for a receipt row's second line.
-fn app_word(app: &str) -> String {
+pub(crate) fn app_word(app: &str) -> String {
     match app {
         "notes" => "Notes".to_string(),
         "calendar" => "Calendar".to_string(),

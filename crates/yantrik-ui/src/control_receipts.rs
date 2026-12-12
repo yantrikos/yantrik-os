@@ -128,6 +128,8 @@ enum Sorted {
     /// Nothing about the caller was captured while it was connected (or its pid is another process's now):
     /// the thing was made by someone, so the receipt is kept, and it names no one.
     Unknown,
+    /// The shell's own process, for a call the companion noted: a typed fact, not a name.
+    Companion,
 }
 
 /// The facts the shell can check about processes, so each way of sorting is a test.
@@ -167,7 +169,8 @@ fn sort_caller(app: &str, args: &Value, m: &Machine<'_>) -> Sorted {
     let started = args["started"].as_u64();
     if pid == m.own_pid {
         return match (started.is_some() && started == m.own_started, (m.own_call)(app, args["action"].as_str().unwrap_or_default(), args["args_sha"].as_str().unwrap_or_default())) {
-            (true, true) => named(classify(&CallerFacts { pid: Some(pid), agent: None, attached_mind: None, mind_account: false }, m.own_pid)),
+            // The one place the OS establishes "the companion" for a call made by a process: its own, for a call it noted.
+        (true, true) => Sorted::Companion,
             (true, false) => Sorted::Person,
             (false, _) => Sorted::Unknown,
         };
@@ -205,8 +208,13 @@ fn made(args: &Value) -> Result<Value, String> {
     let field = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let object: Value = serde_json::from_str(&field("object_json")).map_err(|e| format!("`object_json` is not JSON ({e})"))?;
     let (object, _) = receipts::object_of(&json!({ "object": object })).ok_or("`object_json` names no object")?;
+    let mut companion = false;
     let who = match sort_caller_here(app.unwrap_or_default(), args) {
         Sorted::Helper(name) => name,
+        Sorted::Companion => {
+            companion = true;
+            "the companion".to_string()
+        }
         Sorted::Unknown => receipts::UNIDENTIFIED.to_string(),
         Sorted::Person => return Ok(json!({ "recorded": true, "receipt": false })),
     };
@@ -214,7 +222,7 @@ fn made(args: &Value) -> Result<Value, String> {
     // Named as the app recorded the maker ("agent mind:7") when it said; else as the app saw the caller.
     let claimed = receipts::clean(&field("made_by")).or_else(|| receipts::clean(&field("caller"))).unwrap_or_else(|| verified.clone());
     let grant = field("grant");
-    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, args_sha: &sha, grant: &grant };
+    let said = receipts::Said { action: &action, claimed: &claimed, verified: &verified, agent: "", companion, args_sha: &sha, grant: &grant };
     let kept = app.is_some_and(|app| receipts::made(app, object, &field("key"), &said));
     if kept { Ok(json!({ "recorded": true, "receipt": true })) } else { Err("there is no take-back for that, so no receipt was written for it".into()) }
 }
@@ -233,7 +241,7 @@ fn left(args: &Value) -> Result<Value, String> {
         return Err("refused: the companion's hand sends nothing but an event to Google Calendar.".into());
     }
     let copy = (said("object_id"), said("remote_id"));
-    if receipts::left("calendar", "push_to_google", &said("to"), "the companion", Some((&copy.0, &copy.1))) { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
+    if receipts::left("calendar", "push_to_google", &said("to"), "the companion", true, Some((&copy.0, &copy.1))) { Ok(json!({ "recorded": true })) } else { Err("the receipt could not be written".into()) }
 }
 
 /// One receipt as `describe shell` shows it. For an agent reader: what and when, not whose or which.
@@ -344,7 +352,7 @@ mod tests {
     #[test]
     fn the_shells_own_process_is_the_companion_only_for_a_call_the_companion_made() {
         let own = json!({ "pid": 100, "uid": 1000, "started": 5000, "action": "add_event", "args_sha": "ab" });
-        assert_eq!(sorted(own.clone(), |_| None, true), Sorted::Helper("the companion".into()));
+        assert_eq!(sorted(own.clone(), |_| None, true), Sorted::Companion);
         assert_eq!(sorted(own, |_| None, false), Sorted::Person, "a notification button's press from this process");
         // The same pid but not the same process (the shell restarted since): not the companion, not the person.
         let old = json!({ "pid": 100, "uid": 1000, "started": 4000, "action": "add_event", "args_sha": "ab" });

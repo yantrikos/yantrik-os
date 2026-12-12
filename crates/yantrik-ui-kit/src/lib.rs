@@ -11,6 +11,7 @@
 
 pub mod app_names;
 pub mod app_tile;
+pub mod deeds;
 pub mod lock_shared;
 pub mod reply;
 
