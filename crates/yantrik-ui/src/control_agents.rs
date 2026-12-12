@@ -259,6 +259,10 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     // registry, in-process, as it spends grants in-process; and nothing an earlier run published
     // is held any more — those tokens are gone.
     yantrik_ipc_transport::reach::read_reach_with(reaches::lookup);
+    // And which live agent a token is, role or none: a session rule is that agent's own (#1687).
+    yantrik_ipc_transport::reach::read_agent_with(|token| {
+        host().ok().and_then(|h| h.agent_for_token(token)).map(|(id, _)| id.to_string())
+    });
     // And whether a token is a live agent's, for a mind account's call (#411).
     // In the shell the token is also checked against the caller's descent from the harness that
     // holds it, as grants are, so a live token alone is not standing.
@@ -1195,7 +1199,7 @@ mod tests {
             granted: false,
             asks_above: None,
         };
-        authority.held_by(Some(&held));
+        authority.held_by(&yantrik_ipc_transport::reach::Held { tokened: true, agent: Some(held.agent.clone()), reach: Some(held.clone()) });
         assert!(yantrik_ipc_transport::gate::decide(&authority, "files", "list", "safe", "List").is_ok());
         assert!(yantrik_ipc_transport::gate::decide(&authority, "files", "move", "standard", "Move a file").unwrap_err().starts_with("GRANT:"), "in bypass, a phone's act asks");
         authority.mode = yantrik_ipc_transport::gate::Mode::named("bypass_all"); assert!(yantrik_ipc_transport::gate::decide(&authority, "files", "move", "standard", "Move a file").is_ok(), "full bypass asks nothing, a phone's act included");

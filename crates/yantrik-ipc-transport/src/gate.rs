@@ -211,20 +211,24 @@ pub const MODE_FILE: &str = "mind-mode.json";
 /// ([`unrecoverable`]) — a purchase, a calendar delete. Bypass still asks about those, as every
 /// stricter mode does; full bypass (`bypass_all`) is the one mode that does not
 /// ([`Mode::asks_before_what_cannot_be_undone`]).
-pub const MODES: [(&str, &str); 5] = [
+pub const MODES: [(&str, &str); 4] = [
     ("plan", "safe"),
     ("ask", "standard"),
     ("auto", "sensitive"),
-    ("bypass", "dangerous"),
     ("bypass_all", "dangerous"),
 ];
 
+/// The name the shell's file and socket give Bypass: the mode that asks nothing (#1687). The old
+/// `bypass`, which still asked before what cannot be undone, is Auto now; an older shell's file
+/// that says it is read as `auto` ([`mode_from`]), which is never looser than what it meant.
+pub const BYPASS: &str = "bypass_all";
+
 /// The modes a person enters for a while and that end on their own — 15 minutes, an hour, or
 /// until the shell restarts — never written down for the next session. The file carries when
-/// one ends, and [`mode_from`] honours that for either.
-pub const TIME_BOXED: [&str; 2] = ["bypass", "bypass_all"];
+/// one ends, and [`mode_from`] honours that.
+pub const TIME_BOXED: [&str; 1] = [BYPASS];
 
-/// Whether `name` is one of the [`TIME_BOXED`] modes: a bypass of either kind.
+/// Whether `name` is one of the [`TIME_BOXED`] modes: Bypass.
 pub fn is_bypass(name: &str) -> bool {
     TIME_BOXED.contains(&name)
 }
@@ -252,13 +256,22 @@ pub fn mode_path() -> PathBuf {
     settings_path().with_file_name(MODE_FILE)
 }
 
+/// What [`Mode::agent`] holds for a caller that presented an agent token the shell could not name.
+/// No agent id looks like it, so no session rule is keyed to it, and [`Mode::covers`] refuses it.
+pub const UNVERIFIED_AGENT: &str = "?unverified";
+
 /// The mode as the shell last published it: its name, and the session rules beside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mode {
     pub name: String,
-    /// `(app, action)` pairs a person allowed for the rest of the session from the card's
-    /// "Allow for this session". A rule covers any arguments, but only its own action.
-    pub session_rules: Vec<(String, String)>,
+    /// `(app, action, agent)` triples a person allowed for the rest of the session from the card's
+    /// "Allow for this session". A rule covers any arguments, but only its own action, and only
+    /// for the agent it was given to.
+    pub session_rules: Vec<(String, String, String)>,
+    /// The agent this call arrived as (`pi:c-7f3a91`), from the token's reach, or empty for a
+    /// caller that runs as no agent. A session rule covers the one agent it was given to
+    /// (#1687); set by [`Authority::held_by`], and empty until it is.
+    pub agent: String,
     /// `(app, action)` pairs this machine's ADMINISTRATOR allows from the shell's start, written
     /// by root into `/etc/yantrik/standing-rules.conf` and published by the shell beside the
     /// session rules (Pranab's decision of 15 October 2026, for unattended machines). They answer
@@ -271,7 +284,7 @@ pub struct Mode {
 
 impl Mode {
     pub fn named(name: &str) -> Mode {
-        Mode { name: name.to_string(), session_rules: Vec::new(), standing_rules: Vec::new() }
+        Mode { name: name.to_string(), session_rules: Vec::new(), agent: String::new(), standing_rules: Vec::new() }
     }
 
     /// The highest grade this mode runs unasked, as a position on [`LADDER`]. A name that is
@@ -302,7 +315,9 @@ impl Mode {
 
     /// Whether a session rule is the person's standing answer for `app.action`.
     pub fn covers(&self, app: &str, action: &str) -> bool {
-        self.session_rules.iter().any(|(a, x)| a == app && x == action)
+        // A caller that presented a token the shell does not know has no agent to give a rule to;
+        // a rule keyed `""` is the untokened caller's and never covers one that presented a token.
+        self.agent != UNVERIFIED_AGENT && self.session_rules.iter().any(|(a, x, who)| a == app && x == action && *who == self.agent)
     }
 
     /// Whether one of the administrator's standing rules answers `app.action` at `level` on
@@ -312,7 +327,7 @@ impl Mode {
     /// pressed ahead of time. What cannot be undone is excluded by the caller, [`decide`], before
     /// this is asked, as it is for a session rule.
     pub fn standing_covers(&self, app: &str, action: &str, level: usize) -> bool {
-        matches!(self.name.as_str(), "auto" | "bypass" | "bypass_all")
+        matches!(self.name.as_str(), "auto" | "bypass_all")
             && level < grade("dangerous").unwrap()
             && self.standing_rules.iter().any(|(a, x)| a == app && x == action)
     }
@@ -418,7 +433,9 @@ pub fn mode_from(text: &str, now_unix: u64) -> Mode {
         return Mode::named(DEFAULT_MODE);
     }
     let is_mode = |name: &str| MODES.iter().any(|(m, _)| *m == name);
-    let mut name = doc["mode"].as_str().unwrap_or("").to_string();
+    // The old `bypass` (still asked before what cannot be undone) is Auto now (#1687).
+    let legacy = |name: &str| if name == "bypass" { "auto".to_string() } else { name.to_string() };
+    let mut name = legacy(doc["mode"].as_str().unwrap_or(""));
     if !is_mode(&name) {
         tracing::warn!(mode = %name, "{MODE_FILE} names no mode this OS defines; using {DEFAULT_MODE}");
         name = DEFAULT_MODE.to_string();
@@ -433,7 +450,8 @@ pub fn mode_from(text: &str, now_unix: u64) -> Mode {
                 lapsed = true;
                 // What it falls back to is never a bypass: the shell never writes one there, and
                 // a file that says so has had a hand in it.
-                let previous = doc["previous"].as_str().unwrap_or(DEFAULT_MODE);
+                let previous = legacy(doc["previous"].as_str().unwrap_or(DEFAULT_MODE));
+                let previous = previous.as_str();
                 name = if is_mode(previous) && !is_bypass(previous) {
                     previous.to_string()
                 } else {
@@ -454,13 +472,33 @@ pub fn mode_from(text: &str, now_unix: u64) -> Mode {
             })
             .unwrap_or_default()
     };
-    let session_rules = if lapsed && matches!(name.as_str(), "ask" | "plan") { Vec::new() } else { pairs("session_rules") };
+    // Ending Bypass clears the session rules, wherever it lands (#1687): the file still lists them
+    // until the shell's next write, so a lapsed one is read as having none.
+    let session_rules: Vec<(String, String, String)> = if lapsed {
+        Vec::new()
+    } else {
+        doc["session_rules"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|r| {
+                        Some((
+                            r["app"].as_str()?.to_string(),
+                            r["action"].as_str()?.to_string(),
+                            // A rule from a shell that did not name the agent covers only a caller that runs as none.
+                            r["agent"].as_str().unwrap_or("").to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     // The standing rules are not a lowering's to clear: they are the administrator's, and they
     // answer in auto — which is what a bypass most often lapses back to — as they did in the
     // bypass. `Mode::standing_covers` holds them to auto and the bypasses whatever the name is
     // now, so one that lapsed back to ask answers nothing.
     let standing_rules = pairs("standing_rules");
-    Mode { name, session_rules, standing_rules }
+    Mode { name, session_rules, agent: String::new(), standing_rules }
 }
 
 // ── Spending a grant ────────────────────────────────────────────────
@@ -687,7 +725,17 @@ impl Authority {
     }
 
     /// Hold the call to `reach`'s `asks_above`, when its agent's reach has one.
-    pub fn held_by(&mut self, reach: Option<&crate::reach::Reach>) {
+    ///
+    /// The agent is the shell's verified one for the call's token ([`crate::reach::Held::agent`]),
+    /// a desk agent's included. A caller with no token has none (`""`); one whose token the shell
+    /// did not name has [`UNVERIFIED_AGENT`], which no session rule covers (#1687).
+    pub fn held_by(&mut self, held: &crate::reach::Held) {
+        self.mode.agent = match (&held.agent, held.tokened) {
+            (Some(agent), _) => agent.clone(),
+            (None, true) => UNVERIFIED_AGENT.to_string(),
+            (None, false) => String::new(),
+        };
+        let reach = held.reach.as_ref();
         self.asks_above = reach.and_then(|r| r.asks_above.as_deref()).map(|level| grade(level).unwrap_or(0));
     }
 
@@ -985,15 +1033,15 @@ mod tests {
                 vec![("shell".into(), "agent_run".into()), ("calendar".into(), "delete_event".into())];
             a
         };
-        for mode in ["plan", "ask", "auto", "bypass", "bypass_all"] {
+        for mode in ["plan", "ask", "auto", "bypass_all"] {
             let ruled = with("dangerous", mode);
             let got = decide(&ruled, "shell", "agent_run", "sensitive", run);
-            let should = matches!(mode, "auto" | "bypass" | "bypass_all");
+            let should = matches!(mode, "auto" | "bypass_all");
             assert_eq!(got.is_ok(), should, "{mode}: {got:?}");
             // Only its own action.
-            assert!(decide(&ruled, "terminal", "run", "sensitive", run).is_ok() == matches!(mode, "bypass" | "bypass_all"), "{mode}");
+            assert_eq!(decide(&ruled, "terminal", "run", "sensitive", run).is_ok(), mode == "bypass_all", "{mode}");
             let dangerous = decide(&ruled, "shell", "agent_run", "dangerous", run);
-            assert_eq!(dangerous.is_ok(), matches!(mode, "bypass" | "bypass_all"), "{mode}: {dangerous:?}");
+            assert_eq!(dangerous.is_ok(), mode == "bypass_all", "{mode}: {dangerous:?}");
             // Never what cannot be undone.
             let deleted = decide(&ruled, "calendar", "delete_event", "sensitive", gone);
             assert_eq!(deleted.is_ok(), mode == "bypass_all", "{mode}: {deleted:?}");
@@ -1011,14 +1059,14 @@ mod tests {
         let now = 1_800_000_000u64;
         let doc = |previous: &str| {
             format!(
-                r#"{{"mode":"bypass","previous":"{previous}","bypass_expires_unix":{now},"session_rules":[{{"app":"files","action":"move"}}],"standing_rules":[{{"app":"shell","action":"agent_run"}}]}}"#
+                r#"{{"mode":"bypass_all","previous":"{previous}","bypass_expires_unix":{now},"session_rules":[{{"app":"files","action":"move"}}],"standing_rules":[{{"app":"shell","action":"agent_run"}}]}}"#
             )
         };
         let read = mode_from(&doc("auto"), now - 1);
         assert_eq!(read.standing_rules, vec![("shell".to_string(), "agent_run".to_string())]);
         assert_eq!(read.session_rules.len(), 1);
         let lapsed = mode_from(&doc("auto"), now);
-        assert_eq!((lapsed.name.as_str(), lapsed.session_rules.len()), ("auto", 1));
+        assert_eq!((lapsed.name.as_str(), lapsed.session_rules.len()), ("auto", 0), "ending Bypass clears the session rules");
         assert!(lapsed.standing_covers("shell", "agent_run", 2));
         let lapsed = mode_from(&doc("ask"), now);
         assert!(!lapsed.standing_covers("shell", "agent_run", 2));
@@ -1028,7 +1076,7 @@ mod tests {
 
     #[test]
     fn a_call_held_from_a_phone_asks_above_its_level_in_every_mode_but_full_bypass() {
-        for mode in ["plan", "ask", "auto", "bypass"] {
+        for mode in ["plan", "ask", "auto"] {
             let mut held = at("dangerous", mode);
             held.asks_above = Some(0);
             assert!(decide(&held, "notes", "list_notes", "safe", "List them").is_ok(), "{mode}: a read runs");
@@ -1046,8 +1094,8 @@ mod tests {
         full.asks_above = Some(0);
         assert!(decide(&full, "calendar", "delete_event", "sensitive", "Take an event off the calendar. It is not recoverable").is_ok());
         assert!(decide(&full, "notes", "new_note", "standard", "Make a note").is_ok());
-        // Plain bypass keeps the hold's own sentence.
-        let mut plain = at("dangerous", "bypass");
+        // Auto keeps the hold's own sentence.
+        let mut plain = at("dangerous", "auto");
         plain.asks_above = Some(0);
         let err = decide(&plain, "notes", "new_note", "standard", "Make a note").unwrap_err();
         assert!(err.contains("answers a turn from the person's phone"), "{err}");
@@ -1060,7 +1108,7 @@ mod tests {
         // A standing yes given at the desk is not given to a phone.
         let ruled = Authority {
             ceiling: "dangerous".into(),
-            mode: Mode { name: "auto".into(), session_rules: vec![("notes".into(), "new_note".into())], standing_rules: Vec::new() },
+            mode: Mode { name: "auto".into(), session_rules: vec![("notes".into(), "new_note".into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
             granted: false,
             asks_above: Some(0),
         };
@@ -1100,13 +1148,12 @@ mod tests {
 
     #[test]
     fn the_order_is_ceiling_then_mode_and_each_says_which_it_was() {
-        let err = decide(&at("sensitive", "bypass"), "system-monitor", "kill_process", "dangerous", KILL).unwrap_err();
+        let err = decide(&at("sensitive", "bypass_all"), "system-monitor", "kill_process", "dangerous", KILL).unwrap_err();
         assert!(err.starts_with("CEILING:") && err.contains("above this machine's `sensitive`"), "{err}");
 
         let err = decide(&at("dangerous", "ask"), "system-monitor", "kill_process", "dangerous", KILL).unwrap_err();
         assert!(err.starts_with("GRANT:") && err.contains("ask mode"), "{err}");
 
-        assert!(decide(&at("dangerous", "bypass"), "system-monitor", "kill_process", "dangerous", KILL).is_ok());
         assert!(decide(&at("dangerous", "bypass_all"), "system-monitor", "kill_process", "dangerous", KILL).is_ok());
         let err = decide(&at("sensitive", "bypass_all"), "system-monitor", "kill_process", "dangerous", KILL).unwrap_err();
         assert!(err.starts_with("CEILING:"), "full bypass does not reach past the ceiling either: {err}");
@@ -1117,16 +1164,16 @@ mod tests {
 
     #[test]
     fn standard_is_the_floor_in_every_mode_and_the_ceiling_still_binds_it() {
-        for mode in ["plan", "ask", "auto", "bypass", "bypass_all"] {
+        for mode in ["plan", "ask", "auto", "bypass_all"] {
             assert!(decide(&at("sensitive", mode), "notifications", "notify", "standard", "Post a notification").is_ok(), "{mode}");
         }
-        let err = decide(&at("safe", "bypass"), "notifications", "notify", "standard", "Post a notification").unwrap_err();
+        let err = decide(&at("safe", "bypass_all"), "notifications", "notify", "standard", "Post a notification").unwrap_err();
         assert!(err.starts_with("CEILING:"), "{err}");
     }
 
     #[test]
     fn a_grade_off_the_ladder_is_refused_whatever_the_ceiling() {
-        let err = decide(&at("dangerous", "bypass"), "weather", "set_location", "catastrophic", "").unwrap_err();
+        let err = decide(&at("dangerous", "bypass_all"), "weather", "set_location", "catastrophic", "").unwrap_err();
         assert!(err.starts_with("CEILING:") && err.contains("not a level this OS defines"), "{err}");
     }
 
@@ -1159,7 +1206,7 @@ mod tests {
         // Full bypass asks nobody, a grant answers it, and a `safe` read is never turned into a
         // card. Plain bypass asks, as the next test shows at length.
         assert!(decide(&at("sensitive", "bypass_all"), "calendar", "delete_event", "sensitive", delete).is_ok());
-        assert!(decide(&at("sensitive", "bypass"), "calendar", "delete_event", "sensitive", delete).is_err());
+        assert!(decide(&at("sensitive", "auto"), "calendar", "delete_event", "sensitive", delete).is_err());
         let mut granted = at("sensitive", "auto");
         granted.granted = true;
         assert!(decide(&granted, "calendar", "delete_event", "sensitive", delete).is_ok());
@@ -1172,65 +1219,63 @@ mod tests {
     #[test]
     fn a_listed_action_that_asks_says_it_is_always_asked_unless_it_says_it_cannot_be_undone() {
         let said = "A sentence that says nothing about permanence.";
-        for mode in ["auto", "bypass"] {
+        for mode in ["auto"] {
             let err = decide(&at("dangerous", mode), "browser", "type", "standard", said).unwrap_err();
             assert!(err.contains("to allow on a card every time") && !err.contains("cannot be undone"), "{mode}: {err}");
         }
-        let err = decide(&at("dangerous", "bypass"), "browser", "type", "standard", "Type it. It cannot be undone.").unwrap_err();
+        let err = decide(&at("dangerous", "auto"), "browser", "type", "standard", "Type it. It cannot be undone.").unwrap_err();
         assert!(err.contains("cannot be undone"), "{err}");
         assert!(["Type it. It cannot be undone.", said].iter().all(|p| decide(&at("dangerous", "bypass_all"), "browser", "type", "standard", p).is_ok()));
     }
 
     #[test]
-    fn bypass_still_asks_before_what_cannot_be_undone_and_full_bypass_asks_nothing() {
+    fn auto_asks_before_what_cannot_be_undone_and_bypass_asks_nothing() {
         let delete = "Take an event off the calendar. It is not recoverable";
         let commit = "Press the button that completes the purchase. It cannot be undone";
 
-        let err = decide(&at("dangerous", "bypass"), "calendar", "delete_event", "sensitive", delete).unwrap_err();
-        assert!(err.starts_with("GRANT:") && err.contains("bypass mode, which asks before anything that cannot be undone"), "{err}");
-        assert!(err.contains("request_approval"), "a card is the way forward, as in auto: {err}");
-        assert!(decide(&at("dangerous", "bypass"), "browser", "commit", "sensitive", commit).is_err());
-        // Everything else still runs unasked in bypass, the dangerous grade included.
-        assert!(decide(&at("dangerous", "bypass"), "system-monitor", "kill_process", "dangerous", KILL).is_ok());
-        assert!(decide(&at("dangerous", "bypass"), "calendar", "update_event", "sensitive", "Move it").is_ok());
+        let err = decide(&at("dangerous", "auto"), "calendar", "delete_event", "sensitive", delete).unwrap_err();
+        assert!(err.starts_with("GRANT:"), "{err}");
+        assert!(err.contains("request_approval"), "a card is the way forward: {err}");
+        assert!(decide(&at("dangerous", "auto"), "browser", "commit", "sensitive", commit).is_err());
 
+        // Bypass asks nothing (#1687): what cannot be undone, the always-asked list and every grade run.
         for (app, action, purpose) in [("calendar", "delete_event", delete), ("browser", "commit", commit)] {
-            assert!(decide(&at("dangerous", "bypass_all"), app, action, "sensitive", purpose).is_ok(), "{app}.{action}: full bypass asks nothing (decision D)");
-            let mut granted = at("dangerous", "bypass");
+            assert!(decide(&at("dangerous", "bypass_all"), app, action, "sensitive", purpose).is_ok(), "{app}.{action}: Bypass asks nothing (decision D)");
+            let mut granted = at("dangerous", "auto");
             granted.granted = true;
-            assert!(decide(&granted, app, action, "sensitive", purpose).is_ok(), "a person's Allow answers it in bypass");
+            assert!(decide(&granted, app, action, "sensitive", purpose).is_ok(), "a person's Allow answers it in auto");
         }
 
-        // No session rule covers one in bypass either: the card never offers a rule for it.
+        // No session rule covers one in auto: the card never offers a rule for it.
         let ruled = Authority {
             ceiling: "dangerous".into(),
-            mode: Mode { name: "bypass".into(), session_rules: vec![("calendar".into(), "delete_event".into())], standing_rules: Vec::new() },
+            mode: Mode { name: "auto".into(), session_rules: vec![("calendar".into(), "delete_event".into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
             granted: false,
             asks_above: None,
         };
         assert!(decide(&ruled, "calendar", "delete_event", "sensitive", delete).is_err());
 
-        assert!(Mode::named("bypass").asks_before_what_cannot_be_undone());
+        assert!(Mode::named("auto").asks_before_what_cannot_be_undone());
         assert!(!Mode::named("bypass_all").asks_before_what_cannot_be_undone());
         assert!(Mode::named("not-a-mode").asks_before_what_cannot_be_undone(), "an unknown name reads as ask");
-        assert_eq!(Mode::named("bypass_all").allows(), Mode::named("bypass").allows());
+        // The old `bypass` is Auto now, in the file and nowhere else: as a name it is no mode, so it reads as ask.
+        assert_eq!(mode_from(r#"{"mode":"bypass","session_rules":[]}"#, 0).name, "auto");
     }
 
-    /// Either bypass ends when its file says it ends, even with no shell left to fold it back,
-    /// and neither is ever what it falls back to.
+    /// Bypass ends when its file says it ends, even with no shell left to fold it back, and is
+    /// never what it falls back to. Ending it clears the session rules wherever it lands (#1687).
     #[test]
-    fn either_bypass_ends_on_time_and_never_falls_back_to_a_bypass() {
+    fn bypass_ends_on_time_and_never_falls_back_to_a_bypass() {
         let now = 1_000_000;
-        // The session rules outlive it back to auto (#1353), and end when it falls to ask.
         let ruled = format!(
-            r#"{{"mode":"bypass","previous":"auto","bypass_expires_unix":{},"session_rules":[{{"app":"terminal","action":"run"}}]}}"#,
+            r#"{{"mode":"bypass_all","previous":"auto","bypass_expires_unix":{},"session_rules":[{{"app":"terminal","action":"run"}}]}}"#,
             now + 60
         );
         assert_eq!(mode_from(&ruled, now).session_rules.len(), 1, "in force while the bypass is");
         let after = mode_from(&ruled, now + 60);
         assert_eq!(after.name, "auto");
-        assert_eq!(after.session_rules.len(), 1, "and stay once it has run out back to auto");
-        assert!(mode_from(&ruled.replace("auto", "ask"), now + 60).session_rules.is_empty(), "and go on a drop to ask");
+        assert!(after.session_rules.is_empty(), "and gone once it has run out, back to auto too");
+        assert!(mode_from(&ruled.replace("auto", "ask"), now + 60).session_rules.is_empty(), "and on a drop to ask");
         for name in TIME_BOXED {
             let live = format!(r#"{{"mode":"{name}","previous":"auto","bypass_expires_unix":{}}}"#, now + 60);
             assert_eq!(mode_from(&live, now).name, name);
@@ -1240,7 +1285,7 @@ mod tests {
                 assert_eq!(mode_from(&odd, now).name, DEFAULT_MODE, "{name} fell back to {back_to}");
             }
         }
-        assert!(is_bypass("bypass") && is_bypass("bypass_all") && !is_bypass("auto"));
+        assert!(is_bypass("bypass_all") && !is_bypass("bypass") && !is_bypass("auto"));
     }
 
     const RUN: &str = "Type a command line into the active shell and press Return. What it runs can do anything you can.";
@@ -1266,7 +1311,8 @@ mod tests {
                     ceiling: "dangerous".into(),
                     mode: Mode {
                         name: mode.into(),
-                        session_rules: if rules { pair.clone() } else { Vec::new() },
+                        session_rules: if rules { pair.iter().map(|(a, x)| (a.clone(), x.clone(), String::new())).collect() } else { Vec::new() },
+                        agent: String::new(),
                         standing_rules: if rules { pair.clone() } else { Vec::new() },
                     },
                     granted,
@@ -1293,7 +1339,7 @@ mod tests {
                 assert!(err.contains("Allowed for this session from the card"), "{mode}: the way out is named: {err}");
                 let ruled = Authority {
                     ceiling: "sensitive".into(),
-                    mode: Mode { name: mode.into(), session_rules: vec![("terminal".into(), "run".into())], standing_rules: Vec::new() },
+                    mode: Mode { name: mode.into(), session_rules: vec![("terminal".into(), "run".into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
                     granted: false,
                     asks_above: None,
                 };
@@ -1302,16 +1348,16 @@ mod tests {
         }
         // A read is a read, whatever it declares; full bypass asks nothing; plan refuses it.
         assert!(decide(&at("sensitive", "ask"), "terminal", "read", "safe", RUN).is_ok());
-        assert!(["bypass", "bypass_all"].iter().all(|m| decide(&at("sensitive", m), "terminal", "run", "sensitive", RUN).is_ok()));
+        assert!(["bypass_all"].iter().all(|m| decide(&at("sensitive", m), "terminal", "run", "sensitive", RUN).is_ok()));
         let err = decide(&at("sensitive", "plan"), "terminal", "run", "standard", RUN).unwrap_err();
         assert!(err.contains("plan mode, which raises no card for that"), "{err}");
         // A `dangerous` one runs in a bypass (#1353); in auto it asks, with no standing yes offered.
-        assert!(decide(&at("dangerous", "bypass"), "blender", "run_python", "dangerous", RUN).is_ok());
+        assert!(decide(&at("dangerous", "bypass_all"), "blender", "run_python", "dangerous", RUN).is_ok());
         assert!(!decide(&at("dangerous", "auto"), "blender", "run_python", "dangerous", RUN).unwrap_err().contains("for this session"));
         // And the ceiling outranks it like everything else.
         assert!(decide(&at("standard", "bypass_all"), "terminal", "run", "sensitive", RUN).unwrap_err().starts_with("CEILING:"));
         assert!(open_ended(RUN) && open_ended(&RUN.to_uppercase()) && !open_ended("Run it"));
-        assert!(Mode::named("auto").asks_before_open_ended() && !Mode::named("bypass").asks_before_open_ended() && !Mode::named("bypass_all").asks_before_open_ended());
+        assert!(Mode::named("auto").asks_before_open_ended() && !Mode::named("bypass_all").asks_before_open_ended());
     }
 
     /// Where an action is both, cannot-be-undone wins: it asks every time, the refusal names the
@@ -1321,7 +1367,7 @@ mod tests {
         let both = "Run a script, then delete it and everything it wrote. It cannot be undone. What it runs can do anything you can.";
         let ruled = Authority {
             ceiling: "dangerous".into(),
-            mode: Mode { name: "bypass".into(), session_rules: vec![("terminal".into(), "run_and_clean".into())], standing_rules: Vec::new() },
+            mode: Mode { name: "auto".into(), session_rules: vec![("terminal".into(), "run_and_clean".into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
             granted: false,
             asks_above: None,
         };
@@ -1337,7 +1383,7 @@ mod tests {
     fn a_held_call_asks_about_an_open_ended_action_whatever_the_rule() {
         let held = Authority {
             ceiling: "dangerous".into(),
-            mode: Mode { name: "auto".into(), session_rules: vec![("terminal".into(), "run".into())], standing_rules: Vec::new() },
+            mode: Mode { name: "auto".into(), session_rules: vec![("terminal".into(), "run".into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
             granted: false,
             asks_above: Some(0),
         };
@@ -1350,7 +1396,7 @@ mod tests {
         let delete = "Take an event off the calendar. It is not recoverable";
         let with_rule = |mode: &str, action: &str| Authority {
             ceiling: "dangerous".into(),
-            mode: Mode { name: mode.into(), session_rules: vec![("calendar".into(), action.into())], standing_rules: Vec::new() },
+            mode: Mode { name: mode.into(), session_rules: vec![("calendar".into(), action.into(), String::new())], agent: String::new(), standing_rules: Vec::new() },
             granted: false,
             asks_above: None,
         };
@@ -1407,7 +1453,7 @@ mod tests {
     #[test]
     fn a_grant_that_does_not_hold_ends_the_call_in_the_shells_words() {
         spend_through_a_stand_in_shell();
-        let err = permit(&mut at("dangerous", "bypass"), "system-monitor", "kill_process", "dangerous", KILL,
+        let err = permit(&mut at("dangerous", "bypass_all"), "system-monitor", "kill_process", "dangerous", KILL,
                          &serde_json::json!({"pid": 42}), Some("made-up"), None)
             .unwrap_err();
         assert!(err.starts_with("GRANT: `made-up` does not authorise system-monitor.kill_process"), "{err}");
@@ -1493,7 +1539,7 @@ mod tests {
         let boot = boot_id().expect("this machine has booted");
 
         let dead = serde_json::json!({
-            "mode": "bypass",
+            "mode": "bypass_all",
             "previous": "auto",
             "bypass_expires_unix": null,
             "shell_pid": child.id(),
@@ -1536,14 +1582,14 @@ mod tests {
         let boot = boot_id().expect("this machine has booted");
 
         // The whole identity, recorded in this boot, is honoured.
-        let alive = serde_json::json!({"mode": "bypass", "shell_pid": pid,
+        let alive = serde_json::json!({"mode": "bypass_all", "shell_pid": pid,
                                        "shell_start_ticks": start, "boot_id": boot});
-        assert_eq!(mode_from(&alive.to_string(), 0).name, "bypass");
+        assert_eq!(mode_from(&alive.to_string(), 0).name, "bypass_all");
 
         // The same pid under the same start time, recorded in a boot that has ended: what the
         // file left on disk across a reboot would look like if the kernel handed the pair out
         // again.
-        let stale_boot = serde_json::json!({"mode": "bypass", "shell_pid": pid,
+        let stale_boot = serde_json::json!({"mode": "bypass_all", "shell_pid": pid,
                                             "shell_start_ticks": start,
                                             "boot_id": "00000000-0000-0000-0000-000000000000"});
         assert_eq!(mode_from(&stale_boot.to_string(), 0).name, DEFAULT_MODE);
@@ -1551,12 +1597,12 @@ mod tests {
         // A file from before the boot id existed names a live pid under a live start time and
         // nothing to tie the pair to this boot: two thirds of an identity fails closed like
         // half of one.
-        let pre_upgrade = serde_json::json!({"mode": "bypass", "shell_pid": pid,
+        let pre_upgrade = serde_json::json!({"mode": "bypass_all", "shell_pid": pid,
                                              "shell_start_ticks": start});
         assert_eq!(mode_from(&pre_upgrade.to_string(), 0).name, DEFAULT_MODE);
 
         // And a boot id on its own is no identity at all.
-        let lonely = serde_json::json!({"mode": "bypass", "boot_id": boot});
+        let lonely = serde_json::json!({"mode": "bypass_all", "boot_id": boot});
         assert_eq!(mode_from(&lonely.to_string(), 0).name, DEFAULT_MODE);
     }
 
@@ -1581,7 +1627,7 @@ mod tests {
         };
         let started = proc_start_ticks(pid).expect("a zombie keeps its start time");
         let doc = serde_json::json!({
-            "mode": "bypass", "shell_pid": pid, "shell_start_ticks": started,
+            "mode": "bypass_all", "shell_pid": pid, "shell_start_ticks": started,
             "boot_id": boot_id().expect("this machine has booted"),
         });
         // Read while the zombie is still unreaped: the pid and start time are both in /proc
@@ -1651,13 +1697,13 @@ mod tests {
                         for session_rule in [false, true] {
                             for granted in [false, true] {
                                 let rules = if session_rule {
-                                    vec![(app.to_string(), action.to_string())]
+                                    vec![(app.to_string(), action.to_string(), String::new())]
                                 } else {
                                     Vec::new()
                                 };
                                 let authority = |granted| Authority {
                                     ceiling: ceiling.to_string(),
-                                    mode: Mode { name: mode.to_string(), session_rules: rules.clone(), standing_rules: Vec::new() },
+                                    mode: Mode { name: mode.to_string(), session_rules: rules.clone(), agent: String::new(), standing_rules: Vec::new() },
                                     granted,
                                     asks_above: None,
                                 };
@@ -1915,20 +1961,18 @@ mod tests {
     fn surface_vectors_cover_every_outcome_and_every_axis() {
         let all = decision_vectors();
         assert_eq!(all.len(), MODES.len() * 5 * 4 * 4 * 2 * 2);
-        // And the two bypasses differ exactly where the app says an action cannot be undone.
+        // Auto and Bypass differ exactly where the app says an action cannot be undone, or runs
+        // whatever it is given: Bypass asks nothing (#1687), Auto asks about those.
         let differ: Vec<_> = all
             .iter()
-            .filter(|v| v["mode"] == "bypass")
+            .filter(|v| v["mode"] == "auto")
             .filter(|v| {
-                let id = v["id"].as_str().unwrap().replacen("bypass/", "bypass_all/", 1);
+                let id = v["id"].as_str().unwrap().replacen("auto/", "bypass_all/", 1);
                 all.iter().any(|w| w["id"] == id && (w["outcome"] != v["outcome"] || w["door"] != v["door"]))
             })
             .collect();
         assert!(!differ.is_empty());
-        assert!(differ.iter().all(|v| v["unrecoverable"] == true || v["open_ended"] == true), "{differ:?}");
-        // A grant answers the question either way, so where one was spent the dispatch allows in
-        // both; only the door — which never has a grant — still tells the two apart there.
-        assert!(differ.iter().filter(|v| v["grant"] == true).all(|v| v["outcome"] == "allow"), "{differ:?}");
+        assert!(differ.iter().all(|v| v["unrecoverable"] == true || v["open_ended"] == true || v["grade"] == "dangerous" || v["always_asks"] == true), "{differ:?}");
         for outcome in ["allow", "CEILING", "GRANT"] {
             assert!(all.iter().any(|v| v["outcome"] == outcome), "{outcome}");
         }
@@ -1943,7 +1987,7 @@ mod tests {
 
         // The open-ended axis is a real one too, and it is the one a session rule answers: in
         // ask and auto an open-ended action above `safe` is a GRANT without a rule and runs with
-        // one (both bypasses run it, #1353) — and where it ALSO cannot be undone, the rule answers nothing.
+        // one (Bypass runs it, #1353) — and where it ALSO cannot be undone, the rule answers nothing.
         let find = |id: String| all.iter().find(|v| v["id"] == id).unwrap_or_else(|| panic!("{id}"));
         for mode in ["ask", "auto"] {
             for graded in ["standard", "sensitive"] {
@@ -1960,6 +2004,33 @@ mod tests {
         assert_eq!(full["outcome"], "allow", "full bypass runs it unasked");
         let plan = find("plan/standard/ceiling=sensitive/unrecoverable=false/open_ended=true/rule=true/grant=false".into());
         assert_eq!((plan["outcome"].as_str(), plan["door"].as_str()), (Some("GRANT"), Some("refuse")), "plan refuses it, rule or not");
+    }
+
+    /// A session rule is the agent's own (#1687): the one Hermes was given for `terminal.run` does not
+    /// cover another agent, and nothing covers a caller that runs as no agent but a rule given to none.
+    #[test]
+    fn a_session_rule_covers_the_agent_it_was_given_to_and_no_other() {
+        let run = "Run a command line in its own terminal. What it runs can do anything you can.";
+        let rule = |agent: &str| ("terminal".to_string(), "run".to_string(), agent.to_string());
+        let as_agent = |agent: &str, rules: Vec<(String, String, String)>| {
+            let mut a = at("dangerous", "ask");
+            a.mode.session_rules = rules;
+            // A desk agent: a token the shell names, with no role and so no reach.
+            let held = crate::reach::Held { tokened: !agent.is_empty(), agent: (!agent.is_empty()).then(|| agent.to_string()), reach: None };
+            a.held_by(&held);
+            a
+        };
+        let given = vec![rule("hermes:main")];
+        assert!(decide(&as_agent("hermes:main", given.clone()), "terminal", "run", "sensitive", run).is_ok(), "the agent it was given to");
+        assert!(decide(&as_agent("pi:c-1", given.clone()), "terminal", "run", "sensitive", run).is_err(), "another agent asks");
+        assert!(decide(&as_agent("", given), "terminal", "run", "sensitive", run).is_err(), "a caller with no agent asks");
+        assert!(decide(&as_agent("", vec![rule("")]), "terminal", "run", "sensitive", run).is_ok(), "a rule given to no agent covers none");
+        assert!(decide(&as_agent("hermes:main", vec![rule("")]), "terminal", "run", "sensitive", run).is_err());
+        let mut unnamed = as_agent("", vec![rule("")]);
+        unnamed.held_by(&crate::reach::Held { tokened: true, agent: None, reach: None });
+        assert!(decide(&unnamed, "terminal", "run", "sensitive", run).is_err(), "a token the shell cannot name is covered by no rule, `\"\"` included");
+        let read = mode_from(r#"{"mode":"ask","session_rules":[{"app":"terminal","action":"run","agent":"hermes:main"},{"app":"terminal","action":"run"}]}"#, 0);
+        assert_eq!(read.session_rules, vec![rule("hermes:main"), rule("")], "a rule from a shell that named no agent covers no agent");
     }
 
     /// Whose grant it is. For `shell.send_mail` (strict) a call that names no agent cannot spend an

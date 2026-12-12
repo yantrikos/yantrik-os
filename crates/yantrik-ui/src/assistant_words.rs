@@ -406,7 +406,7 @@ mod tests {
     fn no_screen_label_says_mind_plan_auto_or_bypass() {
         let files = [
             include_str!("../../yantrik-ui-slint/ui/components/bar/mode_chip.slint"),
-            include_str!("../../yantrik-ui-slint/ui/components/mind_mode_menu.slint"),
+            // The mode menu is not here: it uses the modes' own words, Plan, Ask, Auto and Bypass (#1687).
             include_str!("../../yantrik-ui-slint/ui/components/quick_settings.slint"),
         ];
         for slint in files {

@@ -38,11 +38,11 @@ pub fn pressed(status: Status) -> Option<&'static str> {
 
 /// `request_approval`'s answer when the mode, a session rule or a standing rule runs the action
 /// with no card.
-pub fn not_needed(app: &str, action: &str, grade: &str, declared: crate::mind_mode::Declared) -> serde_json::Value {
-    let standing = crate::mind_mode::standing_rule_answers(grade, app, action, declared);
+pub fn not_needed(agent: &str, app: &str, action: &str, grade: &str, declared: crate::mind_mode::Declared) -> serde_json::Value {
+    let standing = crate::mind_mode::standing_rule_answers(agent, grade, app, action, declared);
     let listed = crate::mind_mode::snapshot()["session_rules"]
         .as_array()
-        .is_some_and(|rules| rules.iter().any(|r| r["app"] == app && r["action"] == action));
+        .is_some_and(|rules| rules.iter().any(|r| r["app"] == app && r["action"] == action && r["agent"] == agent));
     let by = not_needed_by(standing, listed);
     let mut answer = serde_json::json!({
         "status": "not_needed",

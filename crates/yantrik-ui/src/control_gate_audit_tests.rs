@@ -49,7 +49,7 @@ fn full_bypass() -> (impl Drop, std::sync::MutexGuard<'static, ()>, std::sync::M
     }
     let one = MODE.lock().unwrap_or_else(|e| e.into_inner());
     let answers = crate::conversation_allow::test_serial();
-    crate::mind_mode_set::shell_mode(crate::mind_mode::Mode::BypassAll);
+    crate::mind_mode_set::shell_mode(crate::mind_mode::Mode::Bypass);
     (Back, answers, one)
 }
 
@@ -101,7 +101,7 @@ fn the_handler_refuses_a_token_the_shell_did_not_believe() {
     let _who = caller(unsafe { libc::getuid() }, false);
     let _token = yantrik_app_runtime::control::AgentTokenScope::enter(Some("a-token-nobody-issued".into()));
     assert!(crate::mind_view::requester_now() != crate::mind_view::Requester::Person);
-    assert!(refusal(false, false, true, Mode::BypassAll).unwrap().contains("not one"), "only not_the_person is true");
+    assert!(refusal(false, false, true, Mode::Bypass).unwrap().contains("not one"), "only not_the_person is true");
     let err = call("gate-test-unbelieved").unwrap_err();
     assert!(err.contains("not one"), "{err}");
     assert!(!lines().iter().any(|v| v["app"] == "gate-test-unbelieved"));
@@ -146,11 +146,11 @@ fn the_record_is_let_through_while_the_desktop_is_locked_and_nothing_else_is() {
 #[test]
 fn the_refusal_is_pure_and_each_way_in_is_one_case() {
     use crate::mind_mode::Mode;
-    assert!(refusal(true, false, false, Mode::BypassAll).is_some());
+    assert!(refusal(true, false, false, Mode::Bypass).is_some());
     assert!(refusal(false, true, false, Mode::Bypass).is_some());
-    assert!(refusal(false, false, true, Mode::BypassAll).is_some());
+    assert!(refusal(false, false, true, Mode::Bypass).is_some());
     assert!(refusal(false, false, false, Mode::Ask).is_some());
-    assert!(refusal(false, false, false, Mode::Bypass).is_none() && refusal(false, false, false, Mode::BypassAll).is_none());
+    assert!(refusal(false, false, false, Mode::Bypass).is_none() && refusal(false, false, false, Mode::Bypass).is_none());
 }
 
 /// The gates' own call carries no token: it is `app.act` with `action` and `args` and nothing else,

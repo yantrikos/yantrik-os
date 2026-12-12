@@ -100,17 +100,17 @@ fn the_companions_chat_send_reaches_a_card_in_every_mode() {
     registry.check_call(name, &card).expect("the card is one the registry accepts");
     let q = QUESTIONS.iter().find(|q| q.name == name).expect("the question is published");
     let now = Instant::now();
-    for mode in [Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll] {
+    for mode in [Mode::Ask, Mode::Auto, Mode::Bypass, Mode::Bypass] {
         let modes = in_mode(mode, now);
-        let said = modes.decide(registry.published_grade(name).unwrap(), "shell", name, gate::unrecoverable(&registry.published_description(name).unwrap()), "dangerous", now);
+        let said = modes.decide("", registry.published_grade(name).unwrap(), "shell", name, gate::unrecoverable(&registry.published_description(name).unwrap()), "dangerous", now);
         // Full bypass asks nothing (#1353, decision D); every other mode asks.
-        assert_eq!(matches!(said, Decision::Ask), mode != Mode::BypassAll, "{mode:?}: {said:?}");
+        assert_eq!(matches!(said, Decision::Ask), mode != Mode::Bypass, "{mode:?}: {said:?}");
     }
-    let plan = in_mode(Mode::Plan, now).decide(q.grade, "shell", name, true, "dangerous", now);
+    let plan = in_mode(Mode::Plan, now).decide("", q.grade, "shell", name, true, "dangerous", now);
     assert!(matches!(plan, Decision::Refuse { .. }));
     // And the Lens's `send_message` is asked about as it was on `main`: as an open-ended standard action.
-    let lens = |mode| in_mode(mode, now).decide("standard", "shell", "send_message", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }, "dangerous", now);
-    assert!(matches!(lens(Mode::BypassAll), Decision::Run { .. }), "full bypass runs the Lens's send as before");
+    let lens = |mode| in_mode(mode, now).decide("", "standard", "shell", "send_message", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }, "dangerous", now);
+    assert!(matches!(lens(Mode::Bypass), Decision::Run { .. }), "full bypass runs the Lens's send as before");
 }
 
 fn in_mode(mode: Mode, now: Instant) -> Modes {
@@ -150,12 +150,12 @@ fn nothing_else_changed() {
         if app == "shell" && (QUESTIONS.iter().any(|q| q.name == action) || older.contains(&action.as_str())) {
             continue;
         }
-        for mode in [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll] {
+        for mode in [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::Bypass] {
             let modes = in_mode(mode, now);
             for (cannot_be_undone, open_ended) in [(false, false), (true, false), (false, true), (true, true)] {
                 let declared = Declared { cannot_be_undone, open_ended, take_back: false, kind: None };
-                let this = kind(modes.decide(grade, app, action, declared, "dangerous", now));
-                let neutral = kind(modes.decide(grade, app, "zz_on_no_list", declared, "dangerous", now));
+                let this = kind(modes.decide("", grade, app, action, declared, "dangerous", now));
+                let neutral = kind(modes.decide("", grade, app, "zz_on_no_list", declared, "dangerous", now));
                 assert_eq!(this, neutral, "{app}.{action} ({grade}) in {mode:?}, declared {declared:?}: not decided as an action on no list");
                 compared += 1;
             }

@@ -23,6 +23,7 @@ person's socket was not held to its reach at all.
 """
 
 import hashlib
+from typing import NamedTuple, Optional
 
 from . import gate, mind_door, wire
 
@@ -110,6 +111,15 @@ def reach_in_reply(reply):
     return held
 
 
+def agent_in_reply(reply):
+    """The verified agent in the shell's answer to `reach_of`, for every live token, a desk agent's
+    included: `{"agent": "<mind>:<conversation>" | null}`. Anything but a non-empty string is no
+    verified agent, which only ever tightens."""
+    result = _act_result(reply)
+    agent = result.get("agent") if isinstance(result, dict) else None
+    return agent.strip() if isinstance(agent, str) and agent.strip() else None
+
+
 def known_in_reply(reply):
     """Whether the shell's answer to `reach_of` says the token is live. Any other shape is an
     error, never "yes"."""
@@ -148,6 +158,26 @@ def reach_of(token, ask=None):
     tests."""
     reply = (ask or _ask_shell)(token, "what this agent token may reach")
     return reach_in_reply(reply)
+
+
+class Held(NamedTuple):
+    """What the door knows of a call's token: whether it presented one, the verified agent the shell
+    names for it, and its reach (None for a token with no role)."""
+
+    tokened: bool = False
+    agent: Optional[str] = None
+    reach: Optional[dict] = None
+
+
+def held_of(token, ask=None):
+    """The agent and the reach `token` carries right now, in one answer from the shell. A call with
+    no token is `Held()`. Raises `Unanswered` when the shell cannot say."""
+    if token is None:
+        return Held()
+    reply = (ask or _ask_shell)(token, "what this agent token may reach")
+    held = reach_in_reply(reply)
+    agent = agent_in_reply(reply) or (held["agent"] if held else None)
+    return Held(True, agent, held)
 
 
 def standing_of(token, ask=None):
@@ -240,10 +270,15 @@ def within(reach, app_id, action, graded, args):
 def read_reach(token, ask=None):
     """The reach a call's token carries: None with no token or no role; the refusal sentence,
     as a `wire.RpcError`, when the shell cannot say — the call is refused, not let through."""
+    return read_held(token, ask).reach
+
+
+def read_held(token, ask=None):
+    """As `read_reach`, with the verified agent: a `Held`. A shell that cannot say refuses."""
     if token is None:
-        return None
+        return Held()
     try:
-        return reach_of(token, ask)
+        return held_of(token, ask)
     except Unanswered as why:
         raise wire.RpcError(wire.RPC_INVALID_PARAMS,
                             "REACH: %s, so no act carrying an agent token runs until it can be. "

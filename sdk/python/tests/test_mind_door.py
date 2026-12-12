@@ -38,12 +38,23 @@ def planner():
             "surfaces": ["calendar", "notes"], "ceiling": "safe"}
 
 
-def shell_says(reach_value=None, known=True):
-    """A stand-in for the shell's `reach_of`, as the socket carries its answer."""
+def shell_says(reach_value=None, known=True, agent=None):
+    """A stand-in for the shell's `reach_of`, as the socket carries its answer. `agent` is the verified
+    agent for a token with no role (a desk agent's); a role's reach names its own."""
     def ask(token, what):
+        result = {"reach": reach_value, "known": known}
+        if agent is not None:
+            result["agent"] = agent
         return {"jsonrpc": "2.0", "id": 1, "result": {
             "app": "shell", "action_id": "app-shell#1", "accepted": True, "settled": True,
-            "result": {"reach": reach_value, "known": known}}}
+            "result": result}}
+    return ask
+
+
+def desk_shell(tokens):
+    """A shell that knows desk agents (no role) by token: `{token: agent}`; any other token is unknown."""
+    def ask(token, what):
+        return shell_says(None, known=token in tokens, agent=tokens.get(token))(token, what)
     return ask
 
 
@@ -197,6 +208,62 @@ class TestTheShellsAnswer(unittest.TestCase):
         self.assertTrue(caught.exception.message.startswith("REACH:"))
         self.assertIn("Nothing was run", caught.exception.message)
         self.assertIsNone(reach.read_reach(None, no_shell), "no token: the person, as before")
+
+
+class TestASessionRuleIsTheAgentsOwnAtAnAppDoor(support.MachineCase):
+    """#1687: the door learns the verified agent for every live token, a desk agent's included, and a
+    session rule covers that agent alone. Mirrors `a_session_rule_covers_the_desk_agent_it_was_given_to_at_an_app_door`."""
+
+    DESK = {"tok-hermes": "hermes:main", "tok-pi": "pi:main"}
+
+    def door(self, rules, ran):
+        support.quoted(self, "frameworks/yantrik-app/src/control.rs",
+                       "fn a_session_rule_covers_the_desk_agent_it_was_given_to_at_an_app_door()")
+        path = os.path.join(tempfile.mkdtemp(), "mind-mode.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"mode":"ask","session_rules":%s}' % __import__("json").dumps(rules))
+        s = Surface("files", ask_shell=desk_shell(self.DESK), mode_path=path)
+
+        @s.action("move", grade="sensitive")
+        def move() -> dict:
+            """Move a file to another folder."""
+            ran.append("move")
+            return {"moved": True}
+
+        return s
+
+    def move_as(self, token, rules):
+        ran = []
+        params = {"action": "move"}
+        if token:
+            params["agent_token"] = token
+        try:
+            self.door(rules, ran).act(params)
+        except Exception as e:
+            return ran, str(getattr(e, "message", e))
+        return ran, None
+
+    def test_the_shell_names_the_agent_of_a_token_with_no_role(self):
+        held = reach.held_of("tok-hermes", desk_shell(self.DESK))
+        self.assertEqual((held.tokened, held.agent, held.reach), (True, "hermes:main", None))
+
+    def test_allow_for_this_session_given_to_hermes_covers_hermes(self):
+        ran, err = self.move_as("tok-hermes", [{"app": "files", "action": "move", "agent": "hermes:main"}])
+        self.assertEqual((ran, err), (["move"], None), "files.move runs with no GRANT:")
+
+    def test_it_does_not_cover_pi(self):
+        ran, err = self.move_as("tok-pi", [{"app": "files", "action": "move", "agent": "hermes:main"}])
+        self.assertEqual(ran, [])
+        self.assertTrue(err.startswith("GRANT:"), err)
+
+    def test_a_rule_keyed_for_nobody_covers_no_tokened_caller(self):
+        rule = [{"app": "files", "action": "move"}]
+        for token in ("tok-hermes", "tok-never-issued"):
+            ran, err = self.move_as(token, rule)
+            self.assertEqual(ran, [], token)
+            self.assertTrue(err.startswith("GRANT:") or "MIND" in err or "REACH" in err, (token, err))
+        ran, err = self.move_as(None, rule)
+        self.assertEqual((ran, err), (["move"], None), "the untokened caller's own rule")
 
 
 class TestAnActIsHeldToItsAgentsReach(support.MachineCase):
