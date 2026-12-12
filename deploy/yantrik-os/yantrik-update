@@ -6511,6 +6511,8 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   is "the helper refuses a group-writable directory" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
   chmod 0757 "$hk/bin"; sh "$hk/helper" "$hk/bin" "$me_uid"
   is "and a world-writable one" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  chmod 0755 "$hk/bin"; sh "$hk/helper" "$hk/bin" "$me_uid"
+  is "(control: a trusted tree under a trusted parent runs the updater)" "ran" "$(cat "$hk/ran" 2>/dev/null || echo none)"
   chmod 0777 "$hk"; rm -f "$hk/ran"; sh "$hk/helper" "$hk/bin" "$me_uid"
   is "the helper refuses a person-writable /opt/yantrik above a root-owned bin" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
   chmod 0755 "$hk"
