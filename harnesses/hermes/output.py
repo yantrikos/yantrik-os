@@ -60,11 +60,13 @@ def _late_block(kept: List[Tuple[datetime, str]]) -> str:
 
 
 class OutputMixin:
-    def _keep(self, content: str) -> None:
-        """Remember something Hermes said with no conversation open (bounded, dated)."""
+    def _keep(self, content: str, chat_id: str) -> None:
+        """Remember something Hermes said with no conversation open in `chat_id` (bounded, dated).
+        Kept per chat: it is shown only at the top of that chat's next reply (#1684)."""
         if content.strip():
-            self._late.append((datetime.now(timezone.utc), _cut(content)))
-            del self._late[:-LATE_KEPT]
+            kept = self._late.setdefault(chat_id, [])
+            kept.append((datetime.now(timezone.utc), _cut(content)))
+            del kept[:-LATE_KEPT]
 
     async def _finish(self, turn_id: str, error: Optional[str] = None, why: str = "answered") -> None:
         """Close a turn on the desktop, exactly once.
@@ -123,13 +125,13 @@ class OutputMixin:
         content = content if _is_status(content, metadata) else clean(content)
         if reset_recall.is_reset_notice(content, bool((metadata or {}).get("_interim_send"))):
             # Said plainly, and the next message carries the recent conversation (#1519).
-            self._thread.after_reset()
+            self._threads.of(chat_id).after_reset()
             content = reset_recall.plain_notice(content)
         elif turn is not None and not _is_status(content, metadata):
             # Only an answer to a question the person asked. A scheduled job's or a background
             # process's result (no turn open) may have read what this conversation never did, and
             # must not reach a later model input through the thread.
-            self._thread.heard("hermes", content)
+            self._threads.of(chat_id).heard("hermes", content)
         if _is_status(content, metadata):
             # Kept out of the answer, and given an id so Hermes edits it rather than sending anew.
             # With no turn open (a question asked, its answer not yet sent) there is no one to tell.
@@ -144,18 +146,19 @@ class OutputMixin:
             # it is kept and shown at the top of the next reply, under a line that says when it
             # came (#1070). Not dropped, and not claimed to be on screen now.
             logger.info("[yantrik] nothing open on the desktop for a %d-character message; kept", len(content))
-            self._keep(content)
+            self._keep(content, chat_id)
             return SendResult(success=True)
-        if self._late and not turn.said_anything:
+        kept = self._late.get(turn.chat_id)
+        if kept and not turn.said_anything:
             # Its own message, ahead of the answer, so the answer's message id records only the
             # answer and Hermes's later edits to it diff against what was streamed. What was kept
             # when this began is what is dropped once it is shown: a result that arrives while it
             # streams stays for the next reply.
-            shown = len(self._late)
-            _, delta = self._ledger.sent(turn, _late_block(self._late[:shown]))
+            shown = len(kept)
+            _, delta = self._ledger.sent(turn, _late_block(kept[:shown]))
             if not await self._stream(turn, delta):
                 return SendResult(success=False, error="the desktop closed this turn")
-            del self._late[:shown]
+            del kept[:shown]
         if "requires approval" in content or "/approve" in content:
             # Hermes is blocked until the person answers. Said in the log too, so a command waiting
             # on someone is visible to whoever is looking at the machine rather than only the chat.
@@ -236,7 +239,7 @@ class OutputMixin:
             return not_here
         turn = self._asking(chat_id)
         reply = await slash_confirm.resolve(session_key, confirm_id, "once")
-        self._thread.clear()  # a new conversation: none of the old one is carried into it
+        self._threads.of(chat_id).clear()  # a new conversation: none of the old one is carried into it
         logger.info("[yantrik] /%s confirmed for the person, who sent it from the desktop", command)
         if turn is not None:
             # Hermes may answer with something other than text (an ephemeral reply), which

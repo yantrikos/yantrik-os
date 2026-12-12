@@ -52,6 +52,7 @@ from .question import Card as _Card  # noqa: F401  (named in a type comment)
 from .output import CONFIRMED_BY_ASKING, OutputMixin, _quoted  # noqa: F401
 from .questions import QuestionsMixin, _approval_pending, _question_pending
 from .stop import StopMixin
+from .chats import LENS_CHAT, Threads, chat_id_for
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ PLATFORM = "yantrik"
 HARNESS_ID = "hermes"
 HARNESS_NAME = "Hermes Agent"
 # The desktop has one conversation with its mind, so it is one chat.
-CHAT_ID = "desktop"
+CHAT_ID = "desktop"  # the Lens; each agent has its own (chats.py)
 OWNER_ID = "owner"
 
 # Answers are streamed in pieces, so no length limit applies; a limit would only make the gateway
@@ -164,13 +165,18 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
         # What Hermes said with no conversation open (a background task's result, a scheduled job's):
         # the desktop's protocol has no way to say something unasked, so it is shown, labelled, at
         # the top of the next reply instead of being thrown away.
-        self._late: List[Tuple[datetime, str]] = []
+        self._late: Dict[str, List[Tuple[datetime, str]]] = {}  # kept per chat: one chat's is never shown in another
         self._init_stop()
         # The recent conversation, made up for after a session reset (reset_recall.py).
-        self._thread = Thread(
-            recall=yantrikdb_recall(HARNESS_ID),
-            mark=desktop_mark(lambda: self._tokens.token() if self._tokens is not None else None),
-            quote=_quoted,
+        # One per chat: the Lens's turns are never quoted into an agent's chat, nor the reverse.
+        self._threads = Threads(
+            lambda chat_id: Thread(
+                # Only the Lens reads the person's memory back after a reset: an agent that needs
+                # memory asks the desktop for it under its own identity (#1685), not through here.
+                recall=yantrikdb_recall(HARNESS_ID) if chat_id == CHAT_ID else None,
+                mark=desktop_mark(lambda: self._tokens.token() if self._tokens is not None else None),
+                quote=_quoted,
+            )
         )
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────────────────────
@@ -257,6 +263,8 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                     "detail": self._detail_said,
                     "tools": True,
                     "memory": True,
+                    # A conversation per agent, each its own chat (chats.py).
+                    "conversations": True,
                     # The gateway's own agent (`hermes:gateway`) and its token, for the tools bridge.
                     "gateway": self._tokens is not None,
                 },
@@ -301,6 +309,11 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                     self._take_answers(got.get("answers") or [])
                     # Before a new turn is taken, so a Stop is never queued behind the next work.
                     await self._stop_runs(got.get("cancelled") or [])
+                    for ended in got.get("ended") or []:
+                        ended_chat = chat_id_for(ended)
+                        self._threads.forget(ended_chat)
+                        if ended_chat != CHAT_ID:
+                            self._late.pop(ended_chat, None)
                 if isinstance(got, dict) and got.get("turn_id") is not None:
                     asyncio.create_task(self._on_turn(got))
                     continue
@@ -378,10 +391,10 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
             return
         self._detail_task = asyncio.get_running_loop().create_task(self._refresh_detail())
 
-    def _desktop_source(self):
+    def _desktop_source(self, chat_id: str = CHAT_ID):
         return self.build_source(
-            chat_id=CHAT_ID,
-            chat_name="Yantrik desktop",
+            chat_id=chat_id,
+            chat_name="Yantrik desktop" if chat_id == CHAT_ID else f"Yantrik agent {chat_id}",
             chat_type="dm",
             user_id=OWNER_ID,
             user_name=self._owner,
@@ -391,13 +404,17 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
         turn_id = str(assignment["turn_id"])
         self._refresh_detail_soon()
         text = str(assignment.get("text") or "")
+        # The conversation the desktop put this turn in decides the chat: nothing of one chat is
+        # ever sent into another. An older desktop names none, and it is the Lens's.
+        chat_id = chat_id_for(assignment.get("conversation"))
+        thread = self._threads.of(chat_id)
         if _command_of(text):
-            self._thread.clear()  # a slash command (/new, /reset, ...) is not a turn, and ends the thread
+            thread.clear()  # a slash command (/new, /reset, ...) is not a turn, and ends the thread
         else:
-            self._thread.heard("person", text)
+            thread.heard("person", text)
             # The recall spawns yantrikdb-mcp and waits on it: off the event loop (heartbeats, cards).
-            text = await asyncio.to_thread(self._thread.preface, text)
-        source = self._desktop_source()
+            text = await asyncio.to_thread(thread.preface, text)
+        source = self._desktop_source(chat_id)
         event = MessageEvent(
             text=text,
             message_type=MessageType.TEXT,
@@ -405,7 +422,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
             message_id=turn_id,
             timestamp=datetime.now(timezone.utc),
         )
-        turn = self._ledger.open(turn_id, CHAT_ID, text)
+        turn = self._ledger.open(turn_id, chat_id, text)
         if turn_id in self._stopped:
             # Stopped before it was taken: the desktop has let go of it, so Hermes never sees it.
             await self._finish(turn_id, error="Stopped before Hermes answered.", why="stopped before it was taken")
@@ -463,7 +480,7 @@ class YantrikAdapter(StopMixin, QuestionsMixin, OutputMixin, BasePlatformAdapter
                         )
             return
 
-        working = [t for t in self._ledger.open_turns() if t.started and t.turn_id != turn.turn_id]
+        working = [t for t in self._ledger.open_turns() if t.started and t.turn_id != turn.turn_id and t.chat_id == turn.chat_id]
         about = working[0].text.strip().splitlines()[0][:80] if working and working[0].text.strip() else ""
         waiting = _approval_pending(session_key)
         lines = [f"Hermes is still working on “{about}”." if about else "Hermes is still working."]

@@ -818,8 +818,8 @@ def same_answer(a, b):
 
 
 def send(text):
-    done = subprocess.run([*YOS_RUN, "act", "shell", "send_message", f"text={text}"],
-                          capture_output=True, text=True, timeout=60)
+    done = subprocess.run([*YOS_RUN, "act", "shell", "send_message", "--args-stdin"],
+                          input=json.dumps({"text": text}), capture_output=True, text=True, timeout=60)
     return done.returncode == 0, (done.stdout + done.stderr).strip()[:300]
 
 

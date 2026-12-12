@@ -286,18 +286,18 @@ class BackgroundResultTests(AdapterCase):
     async def test_a_status_line_with_no_turn_is_still_just_dropped(self):
         result = await self.adapter.send(adapter_mod.CHAT_ID, "⏳ Working — 3 min", metadata={"_interim_send": True})
         self.assertFalse(result.success)
-        self.assertEqual(self.adapter._late, [])
+        self.assertEqual(self.adapter._late.get("desktop", []), [])
 
     async def test_a_result_with_no_turn_open_is_kept_but_never_goes_into_the_thread(self):
         await self.adapter.send(adapter_mod.CHAT_ID, "mail job result: the invoice is 4,000")
-        self.assertEqual(len(self.adapter._late), 1)
-        self.assertEqual(list(self.adapter._thread._seen), [], "a later reset must not carry it to the model")
+        self.assertEqual(len(self.adapter._late.get("desktop", [])), 1)
+        self.assertEqual(list(self.adapter._threads.of("desktop")._seen), [], "a later reset must not carry it to the model")
 
     async def test_what_is_kept_is_bounded(self):
         for i in range(output_mod.LATE_KEPT + 5):
             await self.adapter.send(adapter_mod.CHAT_ID, f"result {i} " + "x" * 10000)
-        self.assertEqual(len(self.adapter._late), output_mod.LATE_KEPT)
-        self.assertTrue(all(len(m) <= output_mod.LATE_CHARS + 20 for _, m in self.adapter._late))
+        self.assertEqual(len(self.adapter._late.get("desktop", [])), output_mod.LATE_KEPT)
+        self.assertTrue(all(len(m) <= output_mod.LATE_CHARS + 20 for _, m in self.adapter._late["desktop"]))
 
 
 class LateBlockTests(AdapterCase):
@@ -335,7 +335,7 @@ class LateBlockTests(AdapterCase):
     async def test_the_cut_is_on_a_line_and_says_so(self):
         long = chr(10).join("line %05d" % i for i in range(2000))
         await self.adapter.send(adapter_mod.CHAT_ID, long)
-        kept = self.adapter._late[0][1]
+        kept = self.adapter._late["desktop"][0][1]
         self.assertLessEqual(len(kept), output_mod.LATE_CHARS + 20)
         self.assertTrue(kept.endswith(output_mod.LATE_CUT))
         self.assertRegex(kept.splitlines()[-2], r"^line \d{5}$", "never half a line")
@@ -367,7 +367,7 @@ class LateBlockTests(AdapterCase):
         desktop_mod.call = refuse
         result = await self.adapter.send(adapter_mod.CHAT_ID, "answer")
         self.assertFalse(result.success)
-        self.assertEqual([t for _, t in self.adapter._late], ["result one"], "not lost: the next reply shows it")
+        self.assertEqual([t for _, t in self.adapter._late["desktop"]], ["result one"], "not lost: the next reply shows it")
 
 
 class UnansweredTextQuestionTests(AdapterCase):
@@ -427,7 +427,7 @@ class NobodyToAskTests(AdapterCase):
         self.assertEqual(len(CLARIFY.resolved), 1)
         self.assertEqual(CLARIFY.resolved[0][0], "c1")
         self.assertIn("Nobody was at the desktop", CLARIFY.resolved[0][1])
-        self.assertIn("Which Thursday?", self.adapter._late[0][1])
+        self.assertIn("Which Thursday?", self.adapter._late["desktop"][0][1])
         self.assertNotIn("c1", self.adapter._cards)
         self.assertNotIn("session-1", self.adapter._asked)
 
@@ -480,12 +480,12 @@ class DeltaReviewTests(AdapterCase):
 
         def arriving(address, method, params, timeout=10.0):
             if method == desktop_mod.CHUNK and "first" in params.get("delta", ""):
-                self.adapter._keep("arrived mid-stream")
+                self.adapter._keep("arrived mid-stream", adapter_mod.CHAT_ID)
             return real(address, method, params, timeout)
 
         desktop_mod.call = arriving
         await self.adapter.send(adapter_mod.CHAT_ID, "answer")
-        self.assertEqual([t for _, t in self.adapter._late], ["arrived mid-stream"])
+        self.assertEqual([t for _, t in self.adapter._late["desktop"]], ["arrived mid-stream"])
 
     async def test_a_rejected_text_answer_starts_the_wait_again(self):
         questions_mod.QUESTION_SECONDS = 0.4

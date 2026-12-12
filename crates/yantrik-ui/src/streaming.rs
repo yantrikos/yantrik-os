@@ -446,6 +446,11 @@ fn pump(
                 if let Some(model) = model {
                     reply.borrow().finish(model);
                 }
+                // What the OS's record says this turn made is read off this thread and joins the
+                // reply between its steps and its words (`wire::lens_deeds`).
+                if let Some(ui) = ui.as_ref().filter(|_| reply.borrow().bubble.here()) {
+                    crate::wire::lens_deeds::follow(ui, reply.borrow().bubble.row, reply.borrow().bubble.transcript);
+                }
             }
             // Its conversation was emptied. Whatever it says next belongs to no bubble here, and
             // listening on would only keep the host from knowing the person left it.
