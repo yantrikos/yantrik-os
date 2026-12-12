@@ -131,7 +131,7 @@ pub fn table(table: &mut Intents<Email>) {
         Intent::new(
             Action::new(
                 "compose",
-                "Open the composer with a draft filled in, for when the person asked for a draft or said no to sending. To send a mail, use the shell's send_mail_asked instead: it asks the person with a card that shows the whole mail, and sends it when they allow it.",
+                "Open the composer with a draft filled in, for when the person asked for a draft or said no to sending. To send a mail, use the shell's send_mail instead: it asks the person with a card that shows the whole mail, and sends it when they allow it.",
             ).kind(ActionKind::Make)
             .risk("standard")
             .arg(Param::text("to"))
