@@ -1081,6 +1081,14 @@ impl Host {
     /// [`protocol::MAX_LIVE_AGENTS`] are already live, and for a built-in, which answers in the
     /// Lens and holds no agents.
     pub fn start_agent(&self, harness_id: &str) -> Result<AgentId, String> {
+        self.start_agent_for(harness_id, true)
+    }
+
+    /// [`Host::start_agent`], where `continue_main` says whether the caller is the person's own
+    /// screen. Anything else (an agent, a recipe, the control socket) never gets `main` of a
+    /// harness with one conversation, which is the person's own chat: refused here, under the same
+    /// lock that would have created it, so nothing can open it in between (#1684).
+    pub fn start_agent_for(&self, harness_id: &str, continue_main: bool) -> Result<AgentId, String> {
         if self.builtin(harness_id).is_some() {
             return Err(format!(
                 "`{harness_id}` is built into the shell and answers in the Lens; it cannot be \
@@ -1106,6 +1114,13 @@ impl Host {
         if !harness.announced.takes_turns {
             return Err(format!(
                 "`{harness_id}` takes its turns in its terminal; leave it a note instead"
+            ));
+        }
+        if !harness.announced.conversations && !continue_main {
+            return Err(format!(
+                "{} holds one conversation, the person's own in the Lens, so it cannot start a \
+                 separate one for this task; a new agent is never started in the person's chat.",
+                harness.announced.name
             ));
         }
         if !harness.announced.conversations && harness.agents.contains_key(AgentId::MAIN) {
@@ -3252,6 +3267,18 @@ mod tests {
         assert_eq!((one["conversation"].as_str(), two["conversation"].as_str()),
                    (Some(first.conversation()), Some(second.conversation())));
         assert_ne!(one["agent_token"], two["agent_token"]);
+    }
+
+    #[test]
+    fn only_the_persons_own_screen_may_open_main_of_a_one_conversation_harness() {
+        let host = host_with_nothing();
+        attach(&host, "hermes");
+        let err = host.start_agent_for("hermes", false).unwrap_err();
+        assert!(err.contains("never started in the person's chat"), "{err}");
+        assert!(host.agents().is_empty(), "nothing was opened: main is still the person's to open");
+        assert_eq!(host.start_agent_for("hermes", true).unwrap().to_string(), "hermes:main");
+        let err = host.start_agent_for("hermes", false).unwrap_err();
+        assert!(err.contains("never started in the person's chat"), "{err}");
     }
 
     #[test]

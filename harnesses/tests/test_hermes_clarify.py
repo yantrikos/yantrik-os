@@ -293,7 +293,7 @@ class QuestionTests(unittest.TestCase):
             with self.assertLogs(questions_logger, level="INFO") as logs:
                 h.result = await h.adapter.send_clarify("desktop", "Which city?", None, "c9", SESSION)
             h.logs = logs.output
-            h.kept = [text for _, text in h.adapter._late]
+            h.kept = [text for _, text in h.adapter._late.get("desktop", [])]
 
         harness = run(script)
         self.assertTrue(harness.result.success)
