@@ -246,7 +246,7 @@ safe() {
   case "$(stat -c %A "$1" 2>/dev/null)" in ?????-??-?) return 0 ;; esac
   return 1
 }
-safe "$dir" && safe "$dir/yantrik-update" || exit 0
+safe "$(dirname "$dir")" && safe "$dir" && safe "$dir/yantrik-update" || exit 0
 timeout 120 "$dir/yantrik-update" refresh-security-cache >/dev/null 2>&1 || true
 exit 0
 SH

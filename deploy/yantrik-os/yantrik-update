@@ -2340,7 +2340,7 @@ safe() {
   case "$(stat -c %A "$1" 2>/dev/null)" in ?????-??-?) return 0 ;; esac
   return 1
 }
-safe "$dir" && safe "$dir/yantrik-update" || exit 0
+safe "$(dirname "$dir")" && safe "$dir" && safe "$dir/yantrik-update" || exit 0
 timeout 120 "$dir/yantrik-update" refresh-security-cache >/dev/null 2>&1 || true
 exit 0
 SH
@@ -2350,7 +2350,7 @@ security_tree_trusted() {
   if selftest_standins && [ -n "${YANTRIK_TREE_ROOTS:-}" ]; then [ "$YANTRIK_TREE_ROOTS" = 1 ]; return; fi
   local f
   tree_is_roots || return 1
-  for f in "$BIN_DIR" "$BIN_DIR/yantrik-update"; do
+  for f in "$(dirname "$BIN_DIR")" "$BIN_DIR" "$BIN_DIR/yantrik-update"; do
     [ -e "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %u "$f" 2>/dev/null)" = 0 ] || return 1
     case "$(stat -c %A "$f" 2>/dev/null)" in ?????-??-?) ;; *) return 1 ;; esac
   done
@@ -6511,6 +6511,12 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   is "the helper refuses a group-writable directory" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
   chmod 0757 "$hk/bin"; sh "$hk/helper" "$hk/bin" "$me_uid"
   is "and a world-writable one" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  chmod 0777 "$hk"; rm -f "$hk/ran"; sh "$hk/helper" "$hk/bin" "$me_uid"
+  is "the helper refuses a person-writable /opt/yantrik above a root-owned bin" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  chmod 0755 "$hk"
+  sed 's/safe "$(dirname "$dir")" \&\& //' "$hk/helper" > "$hk/helper-mut2"; chmod 0777 "$hk"; rm -f "$hk/ran"; sh "$hk/helper-mut2" "$hk/bin" "$me_uid"
+  is "mutation: without the /opt/yantrik check a person-writable parent would not stop it" "ran" "$(cat "$hk/ran" 2>/dev/null || echo none)"
+  chmod 0755 "$hk"; rm -f "$hk/ran"
   chmod 0755 "$hk/bin"; chmod 0775 "$hk/bin/yantrik-update"; sh "$hk/helper" "$hk/bin" "$me_uid"
   is "and a group-writable updater" "none" "$(cat "$hk/ran" 2>/dev/null || echo none)"
   chmod 0755 "$hk/bin/yantrik-update"; mv "$hk/bin/yantrik-update" "$hk/real"; ln -s "$hk/real" "$hk/bin/yantrik-update"
