@@ -18,7 +18,7 @@ fn event(id: &str) -> Value {
 }
 
 fn said(f: &Path, app: &str, action: &str, answer: &Value) -> bool {
-    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent", verified: "an agent", agent: "", args_sha: "", grant: "" }))
+    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { companion: false, action, claimed: "an agent", verified: "an agent", agent: "", args_sha: "", grant: "" }))
 }
 
 /// The take-back action `take_back_for` presses for `app.action`, whatever kind of object it made.

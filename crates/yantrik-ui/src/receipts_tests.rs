@@ -27,7 +27,7 @@ fn said(f: &Path, app: &str, action: &str, answer: &Value) -> bool {
 
 /// [`said`] with the hash of the act's arguments the app sent, and who the shell sorted the caller as.
 fn said_with(f: &Path, app: &str, action: &str, answer: &Value, sha: &str, verified: &str) -> bool {
-    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { action, claimed: "an agent via yos-mcp", verified, agent: "", args_sha: sha, grant: "" }))
+    object_of(answer).is_some_and(|(object, key)| made_at(f, app, object, &key, &Said { companion: false, action, claimed: "an agent via yos-mcp", verified, agent: "", args_sha: sha, grant: "" }))
 }
 
 /// A receipt for an event a helper added (a line written for the act), completed by the app's word.
