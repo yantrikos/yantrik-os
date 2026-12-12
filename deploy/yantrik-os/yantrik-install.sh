@@ -424,6 +424,10 @@ fi
 VERSION_ID=$(sed -n 's/^version=//p' "$M/opt/yantrik/BUILD" 2>/dev/null | head -1)
 [ -n "$VERSION_ID" ] || VERSION_ID="unknown"
 printf 'PRETTY_NAME="Yantrik OS"\nNAME="Yantrik OS"\nID=yantrik\nID_LIKE=debian\nVERSION_ID="%s"\nHOME_URL="https://yantrikos.com"\n' "$VERSION_ID" > "$M/etc/os-release"
+# Debian's codename, from the target's own /usr/lib/os-release (#1681): without it lsb_release says
+# n/a and unattended-upgrades' ${distro_codename} matches no origin.
+DEBIAN_CODENAME=$(sed -n 's/^VERSION_CODENAME=//p' "$M/usr/lib/os-release" 2>/dev/null | head -1 | tr -d '"')
+[ -z "$DEBIAN_CODENAME" ] || printf 'VERSION_CODENAME=%s\n' "$DEBIAN_CODENAME" >> "$M/etc/os-release"
 
 # ── 14b. Whose files these are (#397) ──
 #
