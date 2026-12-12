@@ -44,7 +44,7 @@ class TestTheDecision(unittest.TestCase):
         self.assertGreaterEqual(len(vectors), 640)
         drifted = []
         for v in vectors:
-            rules = frozenset({(v["app"], v["action"])} if v["session_rule"] else set())
+            rules = frozenset({(v["app"], v["action"], "")} if v["session_rule"] else set())
             authority = gate.Authority(v["ceiling"], gate.Mode(v["mode"], rules), v["grant"])
             got = gate.decide(authority, v["app"], v["action"], v["grade"], v["purpose"])
             want = None if v["outcome"] == "allow" else v["refusal"]

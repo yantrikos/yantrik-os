@@ -13,7 +13,7 @@ use yantrik_surface::Surface;
 
 /// The machine this OS ships: a `sensitive` ceiling, in `mode`.
 fn under(mode: &str) -> Authority {
-    // In either bypass the shell writes down a call that runs unasked before it runs; a test has
+    // In Bypass the shell writes down a call that runs unasked before it runs; a test has
     // no shell, so it stands in.
     yantrik_surface::unasked::write_with(|_| Ok(()));
     Authority { ceiling: "sensitive".into(), mode: Mode::named(mode), granted: false, asks_above: None }
@@ -122,10 +122,7 @@ fn remove_waits_for_the_person_in_ask_and_in_auto() {
     assert!(refused.contains("its own description says it cannot be undone"), "{refused}");
     assert_eq!(lock_items(&tasks).len(), 1, "nothing was removed");
 
-    // Bypass still asks before what cannot be undone; full bypass runs everything under the
-    // ceiling.
-    let refused = act(&surface, "bypass", "remove", json!({ "index": 0 })).unwrap_err();
-    assert!(refused.contains("its own description says it cannot be undone"), "{refused}");
+    // Bypass asks nothing: it runs everything under the ceiling, and writes it down.
     let reply = act(&surface, "bypass_all", "remove", json!({ "index": 0 })).unwrap();
     assert_eq!(reply["result"], json!({ "removed": "Water the plants", "left": 0 }));
 }

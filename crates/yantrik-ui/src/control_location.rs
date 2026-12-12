@@ -93,12 +93,12 @@ mod tests {
     fn the_shell_asks_in_every_mode_but_full_bypass_and_never_runs_it_ungranted() {
         let (grade, said) = published();
         let cannot_be_undone = gate::unrecoverable(&said);
-        let decide = |mode| crate::mind_mode_set::modes_in(mode).decide(&grade, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        let decide = |mode| crate::mind_mode_set::modes_in(mode).decide("", &grade, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
+        for mode in [Mode::Ask, Mode::Auto] {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
         // Full bypass asks nothing (#1353, decision D).
-        assert!(matches!(decide(Mode::BypassAll), Decision::Run { .. }), "full bypass runs it");
+        assert!(matches!(decide(Mode::Bypass), Decision::Run { .. }), "full bypass runs it");
         assert!(matches!(decide(Mode::Plan), Decision::Refuse { .. }), "plan");
         assert!(gate::decide(&authority("bypass_all"), "shell", ACTION, &grade, &said).is_ok(), "full bypass on the wire");
         for mode in ["ask", "auto", "bypass", "plan"] {

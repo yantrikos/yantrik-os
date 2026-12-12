@@ -1296,6 +1296,20 @@ impl Host {
         state.attached.values().any(|harness| harness.agents.values().any(|agent| hash(&agent.token) == digest))
     }
 
+    /// The live agent whose token's digest is `digest`, as [`Host::knows_token_digest`] asks it:
+    /// a door learns WHICH agent a token is, role or no role (#1687).
+    pub fn agent_for_token_digest(&self, digest: &str, hash: impl Fn(&str) -> String) -> Option<AgentId> {
+        let mut state = self.lock();
+        self.reap(&mut state);
+        state.attached.iter().find_map(|(harness_id, harness)| {
+            harness
+                .agents
+                .iter()
+                .find(|(_, agent)| hash(&agent.token) == digest)
+                .map(|(conversation, _)| AgentId::new(harness_id, conversation))
+        })
+    }
+
     /// This agent's credential for the person's memory (#447), minted the first time it is asked
     /// for, with its digest computed then by `hash` (the caller's, as [`Host::knows_token_digest`]
     /// takes one, so this crate needs no hash of its own). Distinct from its agent token: the

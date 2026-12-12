@@ -313,6 +313,8 @@ export component App inherits Window {
     /// Which bypass (`bypass` | `bypass_all`) and for how long (`15m` | `1h` | `restart`), from
     /// the menu's red confirmation and nowhere else.
     callback mind-bypass-chosen(string, string);
+    // The bar's one-press Stop while Bypass runs (#1687).
+    callback mind-bypass-stop();
     callback mind-rule-revoked(string, string);
     /// Where a mind's apps open. A person's choice, reached by a pointer like the three above.
     callback mind-view-chosen(bool);
@@ -3085,6 +3087,7 @@ export component App inherits Window {
             private-mode: root.private-mode;
             // Closing it also drops the two sub-panels, so it never reopens mid-confirmation on
             // a question the person walked away from.
+            mind-bypass-stop => { root.mind-bypass-stop(); root.mind-menu-open = false; }
             mind-mode-clicked => {
                 root.mind-menu-open = !root.mind-menu-open;
                 root.minds-panel-open = false;

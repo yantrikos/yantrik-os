@@ -131,7 +131,7 @@ mod tests {
         }
         assert!(decide(&authority("bypass_all"), "shell", "agent_run_reach", "sensitive", &s.description).is_ok(), "full bypass asks nothing");
         let mut ruled = authority("bypass");
-        ruled.mode.session_rules.push(("shell".into(), "agent_run_reach".into()));
+        ruled.mode.session_rules.push(("shell".into(), "agent_run_reach".into(), String::new()));
         ruled.mode.standing_rules.push(("shell".into(), "agent_run_reach".into()));
         assert!(decide(&ruled, "shell", "agent_run_reach", "sensitive", &s.description).is_err(), "a rule does not cover it");
         let granted = Authority { granted: true, ..authority("bypass") };

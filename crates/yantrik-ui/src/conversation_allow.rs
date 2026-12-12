@@ -425,26 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_is_for_that_conversation_in_plain_bypass_and_ends_when_the_mode_leaves() {
-        let _g = serial();
-        clear();
-        note_pending("req-1", "hermes:gateway@turn-1-1".into());
-        assert!(!allowed_in(Mode::Bypass, "hermes:gateway@turn-1-1"), "a card raised is not an answer");
-        answered_in(Mode::Bypass, "req-1");
-        assert!(allowed_in(Mode::Bypass, "hermes:gateway@turn-1-1"));
-        assert!(!allowed_in(Mode::Bypass, "hermes:gateway@turn-1-2"), "the next turn does not share it");
-        assert!(!allowed_in(Mode::Bypass, "pi:main@aa"), "nor does another conversation on the same bridge");
-        for other in [Mode::Plan, Mode::Ask, Mode::Auto, Mode::BypassAll] {
-            assert!(!allowed_in(other, "hermes:gateway@turn-1-1"), "{other:?} reads no answer");
-        }
-        assert_eq!(keep_if_bypass(Mode::Bypass), Mode::Bypass, "plain Bypass keeps it");
-        assert!(allowed_in(Mode::Bypass, "hermes:gateway@turn-1-1"));
-        assert_eq!(keep_if_bypass(Mode::Auto), Mode::Auto);
-        assert!(!allowed_in(Mode::Bypass, "hermes:gateway@turn-1-1"), "leaving Bypass ends it, and coming back does not restore it");
-        clear();
-    }
-
-    #[test]
     fn only_a_pending_card_can_become_an_answer_and_only_once() {
         let _g = serial();
         clear();
@@ -459,21 +439,6 @@ mod tests {
         answered_in(Mode::Bypass, "req-3");
         assert_eq!(state().allowed.len(), 1);
         clear();
-    }
-
-    #[test]
-    fn only_a_tainted_command_card_in_plain_bypass_offers_the_answer() {
-        let run = ("terminal", "run", "");
-        assert!(card_key(Mode::Bypass, true, run.0, run.1, run.2, false).is_some());
-        assert!(card_key(Mode::Bypass, false, run.0, run.1, run.2, false).is_none(), "not tainted");
-        assert!(card_key(Mode::Ask, true, run.0, run.1, run.2, false).is_none(), "ask: unchanged");
-        assert!(card_key(Mode::Auto, true, run.0, run.1, run.2, false).is_none(), "auto: unchanged");
-        assert!(card_key(Mode::BypassAll, true, run.0, run.1, run.2, false).is_none(), "full bypass asks nothing");
-        assert!(card_key(Mode::Bypass, true, run.0, run.1, run.2, true).is_none(), "cannot be undone");
-        assert!(card_key(Mode::Bypass, true, "shell", "new_agent", "", false).is_none(), "a hand-off");
-        assert!(card_key(Mode::Bypass, true, "shell", "send_to_agent", "", false).is_none(), "a hand-off");
-        assert!(card_key(Mode::Bypass, true, "browser", "go", "", false).is_none(), "a new web address");
-        assert!(card_key(Mode::Bypass, true, run.0, run.1, yantrik_ipc_transport::gate::ALWAYS_ASKS, false).is_none(), "always asked");
     }
 
     #[test]

@@ -14,7 +14,7 @@ import { Theme } from "theme.slint";
 import { Icon, Icons } from "../icon.slint";
 
 export component ModeChip inherits Rectangle {
-    // plan | ask | auto | bypass | bypass_all
+    // plan | ask | auto | bypass_all (shown as Bypass)
     in property <string> mode: "ask";
     in property <string> mode-label: "Ask";
     in property <bool> private-mode: false;
@@ -22,7 +22,7 @@ export component ModeChip inherits Rectangle {
     in property <string> assistant-name: "Yantrik";
     callback clicked();
 
-    property <bool> in-bypass: root.mode == "bypass" || root.mode == "bypass_all";
+    property <bool> in-bypass: root.mode == "bypass_all";
     property <color> ink: root.private-mode ? Theme.accent
         : root.in-bypass ? Theme.color-danger
         : root.mode == "plan" ? Theme.amber
@@ -45,7 +45,7 @@ export component ModeChip inherits Rectangle {
     property <string> permission: root.in-bypass ? root.mode-label
         : root.mode == "plan" ? "Looks only"
         : root.mode == "ask" ? root.assistant-name + " asks first"
-        : root.mode == "auto" ? "Does the small things"
+        : root.mode == "auto" ? "Auto"
         : root.mode-label;
 
     area := TouchArea {
@@ -75,5 +75,34 @@ export component ModeChip inherits Rectangle {
             font-weight: Theme.fw-body-strong;
             vertical-alignment: center;
         }
+    }
+}
+
+// BypassStop — the bar's one-press Stop while Bypass runs (#1687). Red like the chip it sits beside,
+// because it ends the one mode that is red: nothing is asked until it is pressed or the time is up.
+export component BypassStop inherits Rectangle {
+    callback clicked();
+
+    height: Theme.bar-chip-h;
+    width: label.preferred-width + Theme.sp-3 * 2;
+    border-radius: Theme.bar-chip-radius;
+    background: area.pressed ? Theme.color-danger : area.has-hover ? Theme.color-danger-dim : transparent;
+    border-width: Theme.hairline;
+    border-color: Theme.color-danger;
+    accessible-role: button;
+    accessible-label: "Stop Bypass";
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    label := Text {
+        text: "Stop";
+        color: area.pressed ? Theme.text-on-danger : Theme.color-danger;
+        font-size: Theme.fs-caption;
+        font-weight: Theme.fw-body-strong;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 }

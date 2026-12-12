@@ -198,7 +198,7 @@ mod tests {
             let mut modes = Modes::new(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
             // The first call, for a LAN address, is asked about.
-            assert_eq!(modes.decide(grade, "shell", "set_web_search", false, "dangerous", now), Decision::Ask, "{mode:?}");
+            assert_eq!(modes.decide("", grade, "shell", "set_web_search", false, "dangerous", now), Decision::Ask, "{mode:?}");
             // Allowed once. A session rule for it cannot be made, not even by the UI's own path.
             let mut store = Store::new();
             let lan = serde_json::json!({ "service": "searxng", "url": "http://192.168.4.42:8888" });
@@ -208,12 +208,12 @@ mod tests {
                 .unwrap()
                 .id;
             store.grant(&id, now, "12:03").unwrap();
-            assert!(modes.person_add_rule_at("shell", "set_web_search", grade, &purpose, now).is_err(), "{mode:?}");
+            assert!(modes.person_add_rule_at("", "shell", "set_web_search", grade, &purpose, now).is_err(), "{mode:?}");
             assert!(modes.rules().is_empty());
             // That grant does not stand for another address, and the next call is asked about.
             let refused = store.consume(&id, "shell", "set_web_search", &other, now).unwrap_err();
             assert!(refused.contains("argument") || refused.contains("differ"), "{refused}");
-            assert_eq!(modes.decide(grade, "shell", "set_web_search", false, "dangerous", now), Decision::Ask, "{mode:?}");
+            assert_eq!(modes.decide("", grade, "shell", "set_web_search", false, "dangerous", now), Decision::Ask, "{mode:?}");
             // The grant is still good for the address it was given for, once.
             store.consume(&id, "shell", "set_web_search", &lan, now).unwrap();
             assert!(store.consume(&id, "shell", "set_web_search", &lan, now).is_err());
@@ -222,7 +222,7 @@ mod tests {
         // What it was before: in auto, sensitive ran unasked, and a session rule covered every call.
         let mut auto = Modes::new(Mode::Ask);
         auto.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
-        assert_eq!(auto.decide("sensitive", "shell", "set_web_search", false, "dangerous", now), Decision::Run { unasked: true });
+        assert_eq!(auto.decide("", "sensitive", "shell", "set_web_search", false, "dangerous", now), Decision::Run { unasked: true });
     }
 
     #[test]

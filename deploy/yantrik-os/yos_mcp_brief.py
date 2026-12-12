@@ -31,8 +31,8 @@ BRIEF = {
                "are refused. Open an app: app 'shell', action 'open_app', args {\"name\": \"notes\"}. Returns "
                "whether it settled and the app's state, so check the effect. Above routine grades the "
                "person's mode decides: `ask` shows them a card and waits (up to ~2 minutes); if they said no, "
-               "do not ask again unless they raise it. `auto`, `bypass`, `bypass_all` run it and record it: "
-               "report it as something you did; `auto` and `bypass` still ask about what cannot be undone. "
+               "do not ask again unless they raise it. `auto` and `bypass_all` (Bypass) run it and record it: "
+               "report it as something you did; `auto` still asks about what cannot be undone, Bypass asks nothing. "
                "`plan` refuses every change: say what you would do and stop. Never tell the person to edit a "
                "setting or environment variable to get past this; you may set a stricter mind mode yourself.",
                {"app": "", "action": "",

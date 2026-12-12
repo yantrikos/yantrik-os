@@ -899,7 +899,8 @@ class Surface:
         # The calling agent's reach, read here, where IO belongs, and held to below before any
         # grant is spent and again before the handler runs. No token, or a token with no reach,
         # is not held; a shell that cannot say refuses the call.
-        held = reach.read_reach(token, self._ask_shell)
+        verified = reach.read_held(token, self._ask_shell)
+        held = verified.reach
         # A string, or no guard: what the transport reads with `as_str` (a client MUST send one).
         expect = params.get("expect_revision")
         expect = expect if isinstance(expect, str) else None
@@ -907,7 +908,7 @@ class Surface:
         action_id = self._next_action_id()
         authority = gate.Authority(self.configured_ceiling(), self.configured_mode())
         # An agent answering a turn from the person's phone asks above what its reach says.
-        authority.held_by(held)
+        authority.held_by(verified)
 
         spec = self._find(name)
         if grant:

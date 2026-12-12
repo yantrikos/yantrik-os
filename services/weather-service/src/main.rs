@@ -946,7 +946,7 @@ mod tests {
     #[test]
     fn set_location_reaches_its_handler_in_every_mode_without_a_grant() {
         assert_eq!(published_grade("set_location"), Some("standard"));
-        for mode in ["plan", "ask", "auto", "bypass"] {
+        for mode in ["plan", "ask", "auto"] {
             let err = WeatherHandler::default()
                 .act(&serde_json::json!({ "action": "set_location", "args": {} }), at("sensitive", mode))
                 .unwrap_err();
@@ -962,7 +962,7 @@ mod tests {
         spend_through_a_stand_in_shell();
         for grant in [None, Some("ok-153-weather")] {
             let handler = WeatherHandler::default();
-            let err = handler.act(&pin(grant), at("safe", "bypass")).unwrap_err();
+            let err = handler.act(&pin(grant), at("safe", "bypass_all")).unwrap_err();
             assert!(
                 err.message.starts_with("CEILING: weather.set_location is graded `standard`"),
                 "grant={grant:?}: {}",
@@ -1035,7 +1035,7 @@ mod tests {
     fn every_published_action_has_a_handler() {
         for spec in weather_actions() {
             let err = WeatherHandler::default()
-                .act(&serde_json::json!({ "action": spec.name, "args": {} }), at("dangerous", "bypass"))
+                .act(&serde_json::json!({ "action": spec.name, "args": {} }), at("dangerous", "bypass_all"))
                 .expect_err("no arguments were given");
             assert!(!err.message.starts_with("unknown action"), "{}: {}", spec.name, err.message);
         }

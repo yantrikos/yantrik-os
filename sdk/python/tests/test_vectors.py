@@ -73,11 +73,12 @@ def outcome_of(vector):
 def rules_of(vector, app, action):
     """`session_rule: true` is a rule for this very app.action; a list names its own."""
     if "session_rule" in vector:
-        return [(app, action)] if vector["session_rule"] else []
+        return [(app, action, "")] if vector["session_rule"] else []
     rules = []
     for rule in vector.get("session_rules") or vector.get("rules") or []:
-        rules.append((rule.get("app"), rule.get("action")) if isinstance(rule, dict)
-                     else tuple(rule))
+        rule = (rule.get("app"), rule.get("action"), rule.get("agent") or "") if isinstance(rule, dict) \
+            else tuple(rule) + ("",) * (3 - len(rule))
+        rules.append(rule)
     return rules
 
 
@@ -93,7 +94,7 @@ def replay(case, vector):
     machine = case.machine
     machine.set_ceiling(field(vector, "ceiling"))
     machine.set_mode({"mode": field(vector, "mode"), "session_rules": [
-        {"app": a, "action": x} for a, x in rules_of(vector, app, action)]})
+        {"app": a, "action": x, "agent": who} for a, x, who in rules_of(vector, app, action)]})
 
     spent = []
 
@@ -137,16 +138,13 @@ def mismatch(case, vector):
 KILL = "End a running process by pid"
 FROM_GATE_RS = [
     {"id": "ceiling-before-mode", "app": "system-monitor", "action": "kill_process",
-     "purpose": KILL, "grade": "dangerous", "ceiling": "sensitive", "mode": "bypass",
+     "purpose": KILL, "grade": "dangerous", "ceiling": "sensitive", "mode": "bypass_all",
      "outcome": "CEILING"},
     {"id": "mode-after-ceiling", "app": "system-monitor", "action": "kill_process",
      "purpose": KILL, "grade": "dangerous", "ceiling": "dangerous", "mode": "ask",
      "outcome": "GRANT"},
     {"id": "bypass-runs-it", "app": "system-monitor", "action": "kill_process", "purpose": KILL,
-     "grade": "dangerous", "ceiling": "dangerous", "mode": "bypass", "outcome": "allow"},
-    {"id": "full-bypass-runs-it", "app": "system-monitor", "action": "kill_process",
-     "purpose": KILL, "grade": "dangerous", "ceiling": "dangerous", "mode": "bypass_all",
-     "outcome": "allow"},
+     "grade": "dangerous", "ceiling": "dangerous", "mode": "bypass_all", "outcome": "allow"},
     {"id": "a-grant-runs-it", "app": "system-monitor", "action": "kill_process", "purpose": KILL,
      "grade": "dangerous", "ceiling": "dangerous", "mode": "ask", "grant": True,
      "outcome": "allow"},
@@ -154,17 +152,17 @@ FROM_GATE_RS = [
      "purpose": KILL, "grade": "dangerous", "ceiling": "sensitive", "mode": "ask", "grant": True,
      "outcome": "CEILING"},
     {"id": "off-ladder", "app": "weather", "action": "set_location", "purpose": "",
-     "grade": "catastrophic", "ceiling": "dangerous", "mode": "bypass", "outcome": "CEILING",
+     "grade": "catastrophic", "ceiling": "dangerous", "mode": "bypass_all", "outcome": "CEILING",
      "refusal": "CEILING: weather.set_location is graded `catastrophic`, which is not a level "
                 "this OS defines (safe < standard < sensitive < dangerous), so it was not run."},
 ] + [
     {"id": "standard-floor-%s" % mode, "app": "notifications", "action": "notify",
      "purpose": "Post a notification", "grade": "standard", "ceiling": "sensitive", "mode": mode,
      "outcome": "allow"}
-    for mode in ("plan", "ask", "auto", "bypass", "bypass_all")
+    for mode in ("plan", "ask", "auto", "bypass_all")
 ] + [
     {"id": "standard-under-safe-ceiling", "app": "notifications", "action": "notify",
-     "purpose": "Post a notification", "grade": "standard", "ceiling": "safe", "mode": "bypass",
+     "purpose": "Post a notification", "grade": "standard", "ceiling": "safe", "mode": "bypass_all",
      "outcome": "CEILING"},
     {"id": "session-rule", "grade": "sensitive", "ceiling": "sensitive", "mode": "ask",
      "session_rule": True, "outcome": "allow"},

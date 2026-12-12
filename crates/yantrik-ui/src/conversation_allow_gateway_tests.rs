@@ -96,9 +96,9 @@ fn the_conversation_press_makes_no_session_rule() {
         let mut modes = Modes::new(Mode::Ask);
         modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, t0, 0);
         if rule {
-            modes.person_add_rule("terminal", "run", "sensitive", "Run a command.").unwrap();
+            modes.person_add_rule("", "terminal", "run", "sensitive", "Run a command.").unwrap();
         }
-        modes.decide("sensitive", "terminal", "run", open, "dangerous", later)
+        modes.decide("", "sensitive", "terminal", "run", open, "dangerous", later)
     };
     assert_eq!(lapse(false), Decision::Ask, "Bypass lapsed to Auto, no rule: another mind's untainted command asks");
     *state() = State::default();

@@ -1239,7 +1239,10 @@ impl Store {
                 // A card that needed a sentence about THIS call to be understood must not offer
                 // a standing yes: the session rule would cover every later call of the action,
                 // and the sentence the person just read explained exactly one (#137).
+                // And never to a caller with no verified agent: a session rule is an agent's own
+                // (#1687), and one given to nobody would cover whoever the door cannot name.
                 can_session: may_offer_session_rule(&record.grade, &record.said())
+                    && !record.verified.agent.is_empty()
                     && !crate::approval_whole::is_question(&record.app, &record.action)
                     && record.explained.is_empty()
                     && !record.wording.once_only,
@@ -2236,7 +2239,7 @@ mod approvals_tests {
             explained: "",
         };
         // As an ordinary card, this action may be allowed for the session.
-        let plain = store.raise("Mind desk", Verified::default(), asked(), args(serde_json::json!({"agent": "a"})), now, "12:00").unwrap().id;
+        let plain = store.raise("Mind desk", for_agent("hermes:main"), asked(), args(serde_json::json!({"agent": "a"})), now, "12:00").unwrap().id;
         let card = store.pending(now).into_iter().find(|c| c.id == plain).unwrap();
         assert!(card.can_session, "the premise: an ordinary stop card offers a standing yes");
         assert_eq!(card.wording, Wording::default());
@@ -2285,7 +2288,7 @@ mod approvals_tests {
             target: "",
             explained: "",
         };
-        let id = store.raise("pi 0.87", Verified::default(), asked, args(serde_json::json!({"command": "ls /tmp"})), now, "12:03").unwrap().id;
+        let id = store.raise("pi 0.87", for_agent("pi:c-1"), asked, args(serde_json::json!({"command": "ls /tmp"})), now, "12:03").unwrap().id;
         let card = store.pending(now).into_iter().find(|c| c.id == id).unwrap();
         assert_eq!(card.purpose, run, "the purpose block is the app's sentence, alone");
         assert_eq!(card.summary, "Type a command line into the active shell and press Return.");
@@ -2312,7 +2315,7 @@ mod approvals_tests {
         assert_eq!(card.warning, "The app says this cannot be undone.");
         let mut modes = crate::mind_mode::Modes::default();
         assert!(
-            modes.person_add_rule(&card.app, &card.action, &card.grade, &card.said).is_err(),
+            modes.person_add_rule("", &card.app, &card.action, &card.grade, &card.said).is_err(),
             "nor may a rule be stored for it"
         );
     }
@@ -2691,7 +2694,7 @@ mod approvals_tests {
         let plain = store
             .request(
                 "hermes",
-                verified(),
+                for_agent("hermes:main"),
                 "studio",
                 "set_backend",
                 args(serde_json::json!({"kind": "openai-images"})),
@@ -2706,5 +2709,35 @@ mod approvals_tests {
             .id;
         let card = store.pending(now).into_iter().find(|c| c.id == plain).unwrap();
         assert!(card.can_session, "an ordinary sensitive card still offers the session rule");
+    }
+
+    /// A card from a caller with no verified agent offers no "Allow for this session" (#1687): a
+    /// session rule is an agent's own, and one given to nobody would be a rule for whoever the
+    /// door cannot name. Allow once and Decline are all it has.
+    #[test]
+    fn a_card_from_a_caller_with_no_verified_agent_offers_no_session_rule() {
+        let mut store = Store::new();
+        let now = Instant::now();
+        let ask = |store: &mut Store, who: Verified| {
+            let id = store
+                .request(
+                    "pi 0.87",
+                    who,
+                    "files",
+                    "move",
+                    args(serde_json::json!({"from": "a", "to": "b"})),
+                    "sensitive",
+                    "Move a file to another folder.",
+                    "",
+                    "",
+                    now,
+                    "12:00",
+                )
+                .unwrap()
+                .id;
+            store.pending(now).into_iter().find(|c| c.id == id).unwrap()
+        };
+        assert!(!ask(&mut store, Verified::default()).can_session, "no verified agent: allow once or decline");
+        assert!(ask(&mut store, for_agent("hermes:main")).can_session, "an agent the shell verified may be given a rule");
     }
 }

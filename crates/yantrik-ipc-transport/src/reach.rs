@@ -142,6 +142,17 @@ pub fn read_reach_with(read: impl Fn(&str) -> Option<Reach> + Send + Sync + 'sta
     let _ = READER.set(Box::new(read));
 }
 
+type AgentReader = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+static AGENT: OnceLock<Box<AgentReader>> = OnceLock::new();
+
+/// Install how this process names the live agent a token belongs to (`<mind>:<conversation>`),
+/// role or no role. The shell calls it once, with its harness host; every other process asks the
+/// shell. A second call changes nothing.
+pub fn read_agent_with(read: impl Fn(&str) -> Option<String> + Send + Sync + 'static) {
+    let _ = AGENT.set(Box::new(read));
+}
+
 type StandingReader = dyn Fn(&str, Option<u32>) -> bool + Send + Sync;
 
 static STANDING: OnceLock<Box<StandingReader>> = OnceLock::new();
@@ -206,24 +217,67 @@ pub fn reach_of(token: &str) -> Result<Option<Reach>, String> {
     if let Some(read) = READER.get() {
         return Ok(read(token));
     }
-    ask_the_shell(token)
+    ask_the_shell(token).map(|(_, reach)| reach)
+}
+
+/// What the door knows about a call's token: whether it presented one, the verified agent the
+/// shell says that token belongs to, and the reach its role holds it to.
+///
+/// The agent is known for EVERY live token, a desk agent's included, not only for a token with a
+/// role (#1687): a session rule is the agent's own, and a door that learned the agent only from a
+/// role's reach would read a desk agent as "no agent" and let a rule keyed `""` cover it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The call carried an agent token.
+    pub tokened: bool,
+    /// The agent the shell says the token belongs to, `None` for a token it does not know.
+    pub agent: Option<String>,
+    /// The reach the token's role holds it to, `None` for a token with no role.
+    pub reach: Option<Reach>,
+}
+
+impl Held {
+    /// A call with no agent token: the person's own, or a program running as the person.
+    pub fn untokened() -> Held {
+        Held::default()
+    }
+}
+
+/// What the shell knows of `token`: its verified agent and its reach, in one answer. `None` for no
+/// token at all. As [`reach_of`], an unanswerable question is an error and the call is refused.
+pub fn held_of(token: Option<&str>) -> Result<Held, String> {
+    let Some(token) = token else { return Ok(Held::untokened()) };
+    if let Some(read) = READER.get() {
+        let reach = read(token);
+        let agent = AGENT.get().and_then(|agent| agent(token)).or_else(|| reach.as_ref().map(|r| r.agent.clone()));
+        return Ok(Held { tokened: true, agent, reach });
+    }
+    ask_the_shell(token).map(|(agent, reach)| Held { tokened: true, agent, reach })
 }
 
 /// `reach_of` over the shell's socket, asked by the token's digest; the token itself is never
 /// sent to anything but the process it was issued by.
 #[cfg(unix)]
-fn ask_the_shell(token: &str) -> Result<Option<Reach>, String> {
+fn ask_the_shell(token: &str) -> Result<(Option<String>, Option<Reach>), String> {
     let reply = crate::SyncRpcClient::for_service("app-shell")
         .with_timeout(REACH_ROUNDTRIP)
         .expecting_peer(crate::owner::must_be_the_shell)
         .call("app.act", serde_json::json!({ "action": "reach_of", "args": { "token_sha256": token_digest(token) } }))
         .map_err(|e| format!("the shell did not say what this agent token may reach ({})", e.message))?;
-    reach_in_reply(&reply)
+    let reach = reach_in_reply(&reply)?;
+    let agent = agent_in_reply(&reply).or_else(|| reach.as_ref().map(|r| r.agent.clone()));
+    Ok((agent, reach))
 }
 
 #[cfg(not(unix))]
-fn ask_the_shell(_token: &str) -> Result<Option<Reach>, String> {
+fn ask_the_shell(_token: &str) -> Result<(Option<String>, Option<Reach>), String> {
     Err("there is no shell socket to ask on this platform".into())
+}
+
+/// The verified agent in the shell's answer to `reach_of`: `{"result": {"agent": "<id>" | null}}`.
+/// Absent, null or not a non-empty string is "no verified agent", which only ever tightens.
+pub fn agent_in_reply(reply: &Value) -> Option<String> {
+    reply.get("result")?.get("agent")?.as_str().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string)
 }
 
 /// The reach in the shell's answer to `reach_of`: `{"result": {"reach": <Reach> | null}}`. An

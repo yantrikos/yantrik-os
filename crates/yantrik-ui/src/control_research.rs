@@ -132,12 +132,12 @@ mod tests {
         let said = background_research::OFFER;
         let cannot_be_undone = gate::unrecoverable(said);
         assert!(cannot_be_undone, "the card says it cannot be undone");
-        let decide = |mode| crate::mind_mode_set::modes_in(mode).decide(GRADE, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        let decide = |mode| crate::mind_mode_set::modes_in(mode).decide("", GRADE, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
+        for mode in [Mode::Ask, Mode::Auto] {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
         // Full bypass asks nothing (#1353, decision D).
-        assert!(matches!(decide(Mode::BypassAll), Decision::Run { .. }), "full bypass runs it");
+        assert!(matches!(decide(Mode::Bypass), Decision::Run { .. }), "full bypass runs it");
         assert!(matches!(decide(Mode::Plan), Decision::Refuse { .. }), "plan");
         assert!(gate::decide(&authority("bypass_all"), "shell", ACTION, GRADE, said).is_ok(), "full bypass on the wire");
         for mode in ["ask", "auto", "bypass", "plan"] {
@@ -156,23 +156,23 @@ mod tests {
         assert_eq!(ALWAYS_ASKED.len(), 11, "the three consents, the companion's four questions, send_mail, a command that names places to reach (#1265), the Prepare for me switch (#1416) and importing a door's change (#1448)");
         let now = Instant::now();
         for (app, action) in ALWAYS_ASKED {
-            for mode in [Mode::Auto, Mode::Bypass] {
+            for mode in [Mode::Auto] {
                 let mut modes = Modes::new(Mode::Ask);
                 modes.person_set_mode(mode, crate::mind_mode::Bypass::Hour, now, 0);
-                modes.person_add_rule_at(app, action, "sensitive", "Do it.", now).ok();
-                let decided = modes.decide("sensitive", app, action, crate::mind_mode::Declared::default(), "dangerous", now);
+                modes.person_add_rule_at("", app, action, "sensitive", "Do it.", now).ok();
+                let decided = modes.decide("", "sensitive", app, action, crate::mind_mode::Declared::default(), "dangerous", now);
                 assert_eq!(decided, Decision::Ask, "{app}.{action} under {mode:?}");
                 assert!(gate::decide(&authority(mode.as_str()), app, action, "sensitive", "Do it.").is_err(), "{action} on the wire gate in {mode:?}");
             }
             let mut full = Modes::new(Mode::Ask);
-            full.person_set_mode(Mode::BypassAll, crate::mind_mode::Bypass::Hour, now, 0);
-            let ran = full.decide("sensitive", app, action, crate::mind_mode::Declared::default(), "dangerous", now);
-            assert!(matches!(ran, Decision::Run { .. }), "{app}.{action} under Mode::BypassAll");
+            full.person_set_mode(Mode::Bypass, crate::mind_mode::Bypass::Hour, now, 0);
+            let ran = full.decide("", "sensitive", app, action, crate::mind_mode::Declared::default(), "dangerous", now);
+            assert!(matches!(ran, Decision::Run { .. }), "{app}.{action} under Mode::Bypass");
             assert!(gate::decide(&authority("bypass_all"), app, action, "sensitive", "Do it.").is_ok(), "{action} on the wire gate in full bypass");
         }
         let mut full = Modes::new(Mode::Ask);
-        full.person_set_mode(Mode::BypassAll, crate::mind_mode::Bypass::Hour, now, 0);
-        let other = full.decide("sensitive", "shell", "set_theme", crate::mind_mode::Declared::default(), "dangerous", now);
+        full.person_set_mode(Mode::Bypass, crate::mind_mode::Bypass::Hour, now, 0);
+        let other = full.decide("", "sensitive", "shell", "set_theme", crate::mind_mode::Declared::default(), "dangerous", now);
         assert!(matches!(other, Decision::Run { .. }), "every other action still runs in full bypass");
     }
 

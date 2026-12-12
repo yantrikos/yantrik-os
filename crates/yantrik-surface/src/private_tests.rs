@@ -17,6 +17,8 @@ use crate::registry::LocalRegistry;
 const SENTINEL: &str = "Dentist with Priya at 4pm SENTINEL-924";
 
 fn open() -> Authority {
+    // Bypass writes down every action above a read; there is no shell here to do it.
+    yantrik_ipc_transport::unasked::write_with(|_| Ok(()));
     Authority { ceiling: "dangerous".into(), mode: Mode::named("bypass_all"), granted: false, asks_above: None }
 }
 

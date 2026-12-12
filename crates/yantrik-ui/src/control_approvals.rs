@@ -164,8 +164,11 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
         // The mode and the machine's ceiling decide first: a refusal stands. Plan mode
         // changes nothing from a phone either. Otherwise a held agent is always asked, where
         // the mode or a desk session rule would have let it run.
-        let full_bypass = crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll;
-        let table = match crate::mind_mode::decide(&grade, &app, &action, declared) {
+        let full_bypass = crate::mind_mode::current() == crate::mind_mode::Mode::Bypass;
+        // Session rules are the agent's own: the verified agent of the caller, from the
+        // token and the kernel, never from anything the request says (#1687).
+        let asking_agent = who_is_asking(&requester).agent;
+        let table = match crate::mind_mode::decide(&asking_agent, &grade, &app, &action, declared) {
             refused @ crate::mind_mode::Decision::Refuse { .. } => refused,
             _ if held_from_phone && crate::mind_mode::current().as_str() == "plan" => {
                 crate::mind_mode::Decision::Refuse {
@@ -180,7 +183,7 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
             _ if held_from_phone && !full_bypass => crate::mind_mode::Decision::Ask,
             other => other,
         };
-        let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::conversation_allow::allowed_now());
+        let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::taint_ask::command_runs_unasked(crate::mind_mode::current() == crate::mind_mode::Mode::Bypass, crate::conversation_allow::allowed_now()));
         match decision {
             // The same sentence the bridge relays, from the same function, so a mind
             // that reached the shell directly and one that came through the bridge hear
@@ -192,7 +195,7 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
             // Who answered (mode, session rule, standing rule) is said in `answered`
             // (`approval_answer`); nothing a caller sends sets it.
             crate::mind_mode::Decision::Run { unasked } => {
-                let answer = crate::approval_answer::not_needed(&app, &action, &grade, declared);
+                let answer = crate::approval_answer::not_needed(&asking_agent, &app, &action, &grade, declared);
                 // The shell writes the line itself, with the whole arguments (#1353); a
                 // caller's later report only completes it.
                 if unasked {
@@ -1495,7 +1498,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             if let Err(e) =
                 // `said`, not `purpose`: the app's own sentence, whole, which the caller cannot
                 // leave out and the card's bound cannot cut (#504).
-                crate::mind_mode::person_add_rule(&card.app, &card.action, &card.grade, &card.said)
+                crate::mind_mode::person_add_rule(&card.verified.agent, &card.app, &card.action, &card.grade, &card.said)
             {
                 tracing::warn!(request = %id, reason = %e, "no session rule was made for it");
             }
@@ -1541,9 +1544,9 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         }
     });
 
-    // Which bypass and for how long, both off the red confirmation: `bypass` still asks before
-    // what cannot be undone, `bypass_all` asks nothing (bar a tainted call). Anything else — a mode that is not a
-    // bypass, a duration that is not one of the three — is dropped, never read as a default.
+    // How long, off the red confirmation: Bypass (`bypass_all`) asks nothing (#1687). Anything else —
+    // a mode that is not Bypass, a duration that is not one of the three — is dropped, never read
+    // as a default.
     let bypass_ui = ui.as_weak();
     ui.on_mind_bypass_chosen(move |kind, duration| {
         let Some(mode) = crate::mind_mode::Mode::parse(&kind).filter(|m| m.is_bypass()) else { return };
@@ -1551,6 +1554,18 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         crate::mind_mode::person_set_mode(mode, bypass);
         tracing::warn!(mode = mode.as_str(), duration = %duration, "a person put this desktop into a bypass");
         if let Some(ui) = bypass_ui.upgrade() {
+            publish_mode(&ui);
+        }
+    });
+
+    // The bar's one-press Stop (#1687): ends Bypass now, back to the mode it came from, which clears
+    // the session rules as the clock running out does.
+    let stop_ui = ui.as_weak();
+    ui.on_mind_bypass_stop(move || {
+        if crate::mind_mode::person_stop_bypass() {
+            tracing::warn!("a person stopped Bypass");
+        }
+        if let Some(ui) = stop_ui.upgrade() {
             publish_mode(&ui);
         }
     });
@@ -2470,7 +2485,7 @@ mod control_approvals_tests {
     const MODE_PERMITTED: &[&str] = &["set_mind_mode"];
 
     /// The functions in `mind_mode` that a person's click reaches, and nothing else may.
-    const PERSON_ONLY: &[&str] = &["person_set_mode", "person_add_rule", "person_revoke_rule", "person_set_private"];
+    const PERSON_ONLY: &[&str] = &["person_set_mode", "person_add_rule", "person_revoke_rule", "person_set_private", "person_stop_bypass"];
 
     /// The function those callbacks are wired in. Anything else naming them is the bug.
     const CALLBACK_HOME: &str = "wire";
@@ -2765,7 +2780,7 @@ mod control_approvals_tests {
             // gets its own assertion below, because it is what decides `calendar.delete_event`
             // on a real machine.
             let decision =
-                modes.decide(published, "calendar", "delete_event", false, ceiling, Instant::now());
+                modes.decide("", published, "calendar", "delete_event", false, ceiling, Instant::now());
 
             // The shape `request_approval` branches on. Kept beside the table it is derived from
             // so a fourth outcome cannot be added to `decide` without this failing to classify.
@@ -2798,9 +2813,9 @@ mod control_approvals_tests {
         // decided as `dangerous`. Declared, it would have been run without a card in auto mode;
         // published, the same machine refuses it outright under a `standard` ceiling.
         let auto = Modes::new(Mode::Auto);
-        let claimed = auto.decide("standard", "files", "delete", false, "standard", Instant::now());
+        let claimed = auto.decide("", "standard", "files", "delete", false, "standard", Instant::now());
         let published =
-            auto.decide("dangerous", "files", "delete", false, "standard", Instant::now());
+            auto.decide("", "dangerous", "files", "delete", false, "standard", Instant::now());
         assert!(matches!(claimed, Decision::Run { .. }), "what the lie would have bought");
         assert!(
             matches!(&published, Decision::Refuse { why } if why.contains("tool_permission")),
@@ -2813,8 +2828,8 @@ mod control_approvals_tests {
         // `not_needed` for `calendar.delete_event` on a desktop in `auto` — which is the whole
         // of the defect, reachable from the socket without the bridge. The handler reads the
         // purpose the app publishes, so leaving it out changes nothing.
-        let unsaid = auto.decide("sensitive", "calendar", "delete_event", false, "dangerous", Instant::now());
-        let published = auto.decide("sensitive", "calendar", "delete_event", true, "dangerous", Instant::now());
+        let unsaid = auto.decide("", "sensitive", "calendar", "delete_event", false, "dangerous", Instant::now());
+        let published = auto.decide("", "sensitive", "calendar", "delete_event", true, "dangerous", Instant::now());
         assert!(matches!(unsaid, Decision::Run { .. }), "what saying nothing would have bought");
         assert_eq!(published, Decision::Ask, "and what the app's own sentence decides");
         assert!(
