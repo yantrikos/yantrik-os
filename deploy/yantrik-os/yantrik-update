@@ -1178,8 +1178,8 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
   [ -n "$artifact" ] || fail "channel '$CHANNEL' publishes no artifact — nothing to download"
   [ -n "$remote_sha" ] || fail "channel '$CHANNEL' publishes no sha256 — refusing to install an unverifiable build"
 
-  local local_ver
-  local_ver="$(installed_version)"
+  local local_git local_ver
+  local_git="$(installed_git)"; local_ver="$(installed_version)"
   if [ "$force" = 0 ] && same_build "$local_git" "$remote_git" "$local_ver" "$remote_ver"; then
     say "Already on $remote_git — nothing to do (use --force to reinstall)"
     # "Nothing to do" is about the binaries. The base system is the half an up-to-date
