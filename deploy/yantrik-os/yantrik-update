@@ -995,9 +995,12 @@ restart_session_verified() {
     sysrun --unit=yantrik-update-restart --collect --wait --pipe --quiet \
       --setenv=YANTRIK_RESTART_DETACHED=1 ${YANTRIK_PREFIX:+--setenv=YANTRIK_PREFIX="$YANTRIK_PREFIX"} \
       "$SELF_PATH" restart-verify || rc=$?
-    [ "$rc" = 0 ] || warn "the restart did not complete (exit $rc); the new build is checked again when the session next starts"
+    RESTART_RESULT=restarted
+    if [ "$rc" = "$RESTART_ALREADY_CHECKED" ]; then RESTART_RESULT=checked; rc=0
+    elif [ "$rc" != 0 ]; then warn "the restart did not complete (exit $rc); the new build is checked again when the session next starts"; fi
     return "$rc"
   fi
+  RESTART_RESULT=restarted
   restart_verify_here "$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
 }
 
@@ -1030,11 +1033,26 @@ restart_verify_gate() {
 cmd_restart_verify() {
   local why
   why="$(restart_verify_gate)" || fail "restart-verify is started by apply, not by hand ($why). Nothing was changed."
-  # The verifier's lock (see verify_pending_run): the session this restarts starts verify-pending,
-  # which leaves when it finds this one holding it.
+  restart_verify_run
+}
+
+# The restart, under the verifier's lock: the session this restarts starts verify-pending, which
+# leaves when it finds this one holding it, and this one waits for a verify-pending that is already
+# running. Exit 3 is "nothing was restarted, the build was already checked at its start", which
+# apply reports as that and never as a restart.
+RESTART_ALREADY_CHECKED=3
+restart_verify_run() {
+  local wait_s=150
+  selftest_standins && [ -n "${YANTRIK_LOCK_WAIT:-}" ] && wait_s="$YANTRIK_LOCK_WAIT"
   mkdir -p "$UPDATE_STATE_DIR" 2>/dev/null || true
-  exec 9>"$UPDATE_STATE_DIR/verify-pending.lock" || true
-  flock -w 150 9 2>/dev/null || true
+  exec 9>"$UPDATE_STATE_DIR/verify-pending.lock" || fail "the verifier's lock could not be opened; nothing was restarted. The build is checked at the next session start."
+  flock -w "$wait_s" 9 || fail "another verifier still holds the lock after ${wait_s}s; nothing was restarted. The waiting file stays, so the build is checked at the next session start."
+  # Re-checked under the lock: a verify-pending that held it has already checked this build (and
+  # cleared the file) or rolled it back; restarting now would restart a session it just settled.
+  if ! restart_is_waiting "$(installed_git)"; then
+    say "The desktop was already checked at its start; nothing was restarted."
+    return "$RESTART_ALREADY_CHECKED"
+  fi
   local backup; backup="$(cat "$UPDATES_DIR/last-backup" 2>/dev/null)"
   [ -n "$backup" ] && [ -d "$backup/bin" ] || fail "no backup to fall back on; the desktop was not restarted. Restart it from a login."
   restart_verify_here "$backup"
@@ -1122,8 +1140,9 @@ cmd_apply() {
     [ -n "$waiting_backup" ] && [ -d "$waiting_backup/bin" ] \
       || fail "no backup to fall back on; the desktop was not restarted. Restart it from a login."
     say "Restarting the desktop for $local_git, as you asked"
-    restart_session_verified
-    return $?
+    restart_session_verified || return $?
+    [ "$RESTART_RESULT" = restarted ] || say "The desktop was already checked at its start; nothing was restarted."
+    return 0
   fi
   say "Preparing update from channel '$CHANNEL'"
   # One request for the whole channel entry, rather than four requests for four fields of it.
@@ -1494,7 +1513,8 @@ EOF
     # dealt with only after the new build answered (restart_verify_here). Not with --no-restart
     # either, where new keys could name actions the running shell does not have.
     restart_session_verified || exit $?
-    say "The desktop restarted into $remote_git."
+    if [ "$RESTART_RESULT" = restarted ]; then say "The desktop restarted into $remote_git."
+    else say "The desktop was already checked at its start; nothing was restarted. It runs $remote_git."; fi
   else
     info "not restarting (--no-restart); the new build, and any new keys, take effect on next session start"
   fi
@@ -6497,6 +6517,31 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
       installed_git() { echo bffacd6e; }; warn() { :; }
       YANTRIK_SELFTEST=1 YANTRIK_SYSTEMD_RUN="$sf" restart_session_verified; rc=$?
       echo "$rc|$(restart_is_waiting bffacd6e && echo yes || echo no)" ) )"
+  # restart-verify under the verifier's lock: it waits for a verify-pending that is running, and then
+  # restarts only if the build is still waiting (#1676, round 5).
+  if command -v flock >/dev/null 2>&1; then
+    rl() { # rl <hold seconds> <lock wait> <waiting still yes|no> -> output and status
+      (
+        UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
+        rm -f "$RESTART_WAIT_FILE"; echo "$rw/bk" > "$UPDATES_DIR/last-backup"
+        YANTRIK_SELFTEST=1 write_restart_waiting bffacd6e 'notes|Notes'
+        ( exec 8>"$rw/verify-pending.lock"; flock 8; sleep "$1" ) &
+        sleep 0.5   # the holder has the lock
+        [ "$3" = yes ] || clear_restart_waiting   # what the verify-pending that held it does
+        installed_git() { echo bffacd6e; }
+        restart_verify_here() { echo -n "RESTARTED "; }
+        say() { echo -n "$* "; }; warn() { :; }; fail() { echo -n "FAILED "; exit 1; }
+        YANTRIK_SELFTEST=1 YANTRIK_LOCK_WAIT="$2" restart_verify_run; rc=$?
+        echo -n "rc=$rc waiting=$(restart_is_waiting bffacd6e && echo yes || echo no)"
+        wait
+      ) 2>&1
+    }
+    is "a verify-pending held the lock and settled the build: nothing is restarted, and it says so" \
+      "The desktop was already checked at its start; nothing was restarted. rc=3 waiting=no" "$(rl 2 10 no)"
+    is "the same lock, the build still waiting: it restarts" "RESTARTED rc=0 waiting=yes" "$(rl 2 10 yes)"
+    is "a lock that stays held past the wait: refused, nothing restarted, the file left" "FAILED " "$(rl 3 1 yes | sed 's/rc=.*//')"
+    is "and the waiting file is still there, so the next session start checks the build" "yes" "$([ -f "$rw/restart-waiting" ] && echo yes || echo no)"
+  fi
   # What the verifier says is true of the build it names.
   vs() { ( UPDATE_STATE_DIR="$rw"; RESTART_WAIT_FILE="$rw/restart-waiting"; UPDATES_DIR="$rw/u"; mkdir -p "$UPDATES_DIR" "$rw/bk/bin"
       rm -f "$RESTART_WAIT_FILE"; echo "$rw/bk" > "$UPDATES_DIR/last-backup"
