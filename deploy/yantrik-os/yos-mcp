@@ -2063,6 +2063,27 @@ def mail_request(given):
     return mail, None
 
 
+# The shell's action that asks about a mail and sends it (#1666), and how long a call to it may take:
+# the card waits up to two minutes for the person, and the service up to ninety seconds for the server.
+MAIL_ASKED = "send_mail_asked"
+# The two names a Mind may call the one mail action by (#1672); both are sent as MAIL_ASKED.
+MAIL_NAMES = ("send_mail", MAIL_ASKED)
+MAIL_ASKED_TIMEOUT = 250
+
+
+def mail_wire(mail):
+    """The mail as `shell.send_mail_asked` takes it: plain text, recipients comma separated. The
+    shell builds the card from it."""
+    wire = {"account": mail["account"], "to": ", ".join(mail["to"]), "subject": mail["subject"],
+            "body": mail["body"]}
+    for key in ("cc", "bcc"):
+        if mail[key]:
+            wire[key] = ", ".join(mail[key])
+    if mail.get("in_reply_to"):
+        wire["in_reply_to"] = mail["in_reply_to"]
+    return wire
+
+
 def mail_card(mail):
     """What the card shows and the grant is bound to for `mail`: the same arguments, character for
     character, as the contract's `send_mail_card_args` (`yantrik-ipc-contracts`), which the email
@@ -3284,6 +3305,34 @@ SCREEN_TEXT_BEGINS = "--- screen text begins"
 SCREEN_TEXT_ENDS = "--- screen text ends ---"
 
 
+def one_mail_action(text):
+    """The shell's description as a Mind reads it, with its two mail actions said as ONE (#1672): the
+    question `send_mail` and the asking-and-sending `send_mail_asked` become a single `send_mail`
+    with the fields of the second and its sentence, which says a card asks the person. A Mind sees one
+    action to call, by that name, and never a key=value form of the other (this bridge sends either
+    name the one way, on stdin)."""
+    lines = text.split("\n")
+
+    def block(name):
+        start = next((i for i, l in enumerate(lines) if l.startswith("  act: %s(" % name)), None)
+        if start is None:
+            return None
+        end = start + 1
+        while end < len(lines) and not re.match(r"^  \S", lines[end]) and lines[end].strip():
+            end += 1
+        return start, end
+
+    asked, question = block(MAIL_ASKED), block("send_mail")
+    if asked is None or question is None:
+        return text
+    merged = list(lines[asked[0]:asked[1]])
+    merged[0] = merged[0].replace("act: %s(" % MAIL_ASKED, "act: send_mail(", 1)
+    keep = [l for i, l in enumerate(lines) if not (asked[0] <= i < asked[1] or question[0] <= i < question[1])]
+    at = min(asked[0], question[0])
+    at -= sum(1 for i in range(min(asked[0], question[0])) if (asked[0] <= i < asked[1]) or (question[0] <= i < question[1]))
+    return "\n".join(keep[:at] + merged + keep[at:])
+
+
 def for_a_mind(text):
     """`text` with the command-line advice in it said the way a mind can act on — outside any
     screen text. What a display reads is whatever other programs drew, and a page that drew
@@ -3375,6 +3424,7 @@ def run_tool(tool, args, present=None):
 
     mail_input = None
     mail = None
+    mail_asked = False
     if tool["name"] == "os_act":
         # #1685: the token gate first, before any rewrite, card or grade, and for every action,
         # mail included (`shell.send_mail`, `send_mail_asked`): a bridge with no agent token
@@ -3401,17 +3451,23 @@ def run_tool(tool, args, present=None):
             present = present or routed_text
         agent_call = agent_call or (str(args.get("app")) in ("shell", "app-shell")
                                     and args.get("action", "").startswith("agent_"))
-        if args["app"] in ("shell", "app-shell") and args["action"] == "send_mail":
-            # A mail is asked about as the card will show it, and sent by the email service, which
-            # spends the grant itself (#1348): the shell's own `send_mail` only refuses.
+        if args["app"] in ("shell", "yantrik") and args["action"] in MAIL_NAMES:
+            # One mail action for a Mind, whatever it calls it and wherever this bridge runs (#1672):
+            # the shell asks the person with a card that shows exactly this mail, and sends it after their
+            # Allow. This bridge raises no card and takes no approval id; the whole mail goes to
+            # `shell.send_mail_asked` on stdin (below), and what comes back is `sent` or one sentence.
             mail, refusal = mail_request(args.get("args"))
             if refusal is not None:
                 return policy_answer(refusal), False
-            args = dict(args, args=mail_card(mail))
+            mail_asked = True
+            args = dict(args, action=MAIL_ASKED, args={})   # the mail itself goes on stdin, below
         args, refusal = address_for_card(args)
         if refusal is not None:
             return policy_answer(refusal), False
-        refusal, note, audit, grant = guard_act(args)
+        if mail_asked:
+            refusal = None   # the shell asks, with the card it builds from this mail (#1666)
+        else:
+            refusal, note, audit, grant = guard_act(args)
         if isinstance(refusal, StartAnswer):
             return str(refusal), refusal.failed
         if refusal is not None:
@@ -3440,13 +3496,11 @@ def run_tool(tool, args, present=None):
         argv = [YOS] + tool["argv"](args)
     except ValueError as e:
         return "refused: %s" % e, True
-    if tool["name"] == "os_act" and mail is not None:
-        # Hand the mail and the UNSPENT id to the email service through `yos send-mail`. Not
-        # `yos act --grant`: the shell's dispatch would spend the grant and the service could not.
-        # On the child's STDIN, never in its argv or environment: the mail and the id are not for
-        # any other process of the person's to read off a command line.
-        argv = [YOS, "send-mail"]
-        mail_input = json.dumps(dict(mail, approval_id=grant))
+    if mail_asked:
+        # The mail goes on the child's STDIN as one JSON object, and nowhere else (#1672): not in its argv,
+        # which every process of the person's can read while it runs, and not in its environment.
+        argv = [YOS, "act", args["app"], MAIL_ASKED, "--args-stdin", "--no-ask"]
+        mail_input = json.dumps(mail_wire(mail))
     elif tool["name"] == "os_act":
         # This bridge has already asked, or decided nobody needed asking. `yos act` would
         # otherwise raise a card of its own on a refusal — the same card, but with nobody's name
@@ -3464,6 +3518,8 @@ def run_tool(tool, args, present=None):
     timeout = tool["timeout"]
     if callable(timeout):
         timeout = timeout(args)
+    if mail_asked:
+        timeout = MAIL_ASKED_TIMEOUT   # the person is waited for: the card's life, and the send
     if agent_call and args.get("action") in AGENT_WAITING:
         # The shell answers these when the command ends or its `wait` runs out, so the act is
         # given that long and a margin, not a flat minute: `yos` itself allows `wait + 20`.
@@ -3495,6 +3551,8 @@ def run_tool(tool, args, present=None):
     note = join(note, report_unasked(audit, "ok" if p.returncode == 0 else "failed"))
 
     out = for_a_mind((p.stdout or "").strip())
+    if tool["name"] == "os_describe" and surface_name(args.get("app")) == "shell":
+        out = one_mail_action(out)
     err = (p.stderr or "").strip()
     app = args.get("app")
     if p.returncode in (EX_STARTING, EX_NOT_STARTED) and tool["name"] in ("os_describe", "os_act"):
@@ -3503,6 +3561,11 @@ def run_tool(tool, args, present=None):
         # so "nothing was done" is the whole truth. The sentence is the shell's, and it is the
         # answer as it stands (pinned by the Mind), not wrapped in a failure.
         return re.sub(r"^\s*yos:\s*", "", err.strip()), p.returncode == EX_NOT_STARTED
+    if p.returncode != 0 and mail_asked:
+        # The shell's own sentence: the person said no, nobody answered, the mail was not valid, or
+        # the mail server did not take it. An answer, not a fault of this bridge, and not "nothing
+        # was run": the sentence says what is known.
+        return re.sub(r"^yos: ", "", err.strip()) or "the mail was not sent.", False
     if p.returncode != 0 and app and "no socket for" in err and tool["name"] in ("os_describe", "os_act"):
         # The second live drive: told the app was not running ("no socket for 'notes'"), the
         # model described it twice more and gave up. The way forward belongs in the failure

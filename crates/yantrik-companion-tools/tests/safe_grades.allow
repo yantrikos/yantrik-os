@@ -91,6 +91,9 @@ crates/yantrik-ui/src/control_files.rs :: files_stat
 # crates/yantrik-ui/src/control_levels_actions.rs: reads or shows; changes nothing the person keeps
 crates/yantrik-ui/src/control_levels_actions.rs :: show_caps_lock
 
+# crates/yantrik-ui/src/control_mail.rs: `send_mail_asked` is `safe` as `request_approval` is: asking is not deciding (#1672). Its handler refuses any caller that is not an agent with a believed token (the built-in companion is none, so it sends nothing through `app_action`); for an agent it raises the `send_mail` card (sensitive, cannot be undone, asked in every mode but full bypass, refused in plan) through `request_approval` and sends only after a pressed Allow
+crates/yantrik-ui/src/control_mail.rs :: ASKED_ACTION
+
 # crates/yantrik-ui/src/control_mind_desk.rs: the Mind desk: reads it, opens the agents list
 crates/yantrik-ui/src/control_mind_desk.rs :: AGENTS_ACTION
 crates/yantrik-ui/src/control_mind_desk.rs :: SNAPSHOT_ACTION
