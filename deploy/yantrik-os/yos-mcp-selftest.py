@@ -2179,10 +2179,10 @@ with tempfile.TemporaryDirectory() as d:
 
     # And the file covers what it says it covers. A vector set that had quietly lost its
     # bypass rows would agree with anything.
-    check("the vectors cover all five modes",
+    check("the vectors cover all four modes",
           set(v.get("mode") for v in vectors) == {"plan", "ask", "auto", "bypass_all"},
           sorted(set(v.get("mode") for v in vectors)))
-    check("and the bridge's modes are the shell's, the two bypasses included",
+    check("and the bridge's modes are the shell's",
           module.MODES == ["plan", "ask", "auto", "bypass_all"], module.MODES)
     check("every grade, and one this OS does not define",
           {"safe", "standard", "sensitive", "dangerous"} <= set(v.get("grade") for v in vectors)
@@ -2192,6 +2192,18 @@ with tempfile.TemporaryDirectory() as d:
           sorted(set(v.get("layer") for v in vectors)))
     check("and each of the six outcomes actually occurs somewhere in them",
           named == set(module.OUTCOMES), sorted(set(module.OUTCOMES) - named))
+    # The asker and the agent a rule was given to are an axis of their own (#1687): a rule given to
+    # another agent changes the answer where the asker's own does not.
+    own = [v for v in vectors if str(v.get("id")).endswith("rule=same")]
+    foreign = [v for v in vectors if str(v.get("id")).endswith("rule=other_agent")]
+    check("the vectors carry the asker and a rule given to another agent: %d own, %d another's" % (len(own), len(foreign)),
+          bool(own) and len(own) == len(foreign) and all(v.get("agent") for v in own + foreign)
+          and all(v["rules"][0][2] != v["agent"] for v in foreign) and all(v["rules"][0][2] == v["agent"] for v in own), None)
+    check("and a rule that is another agent's covers nothing here: where the asker's own rule runs, the other's asks",
+          all(w.get("expect") in ("ask", "refuse_ceiling", "refuse_grade", "refuse_mode")
+              for w in foreign
+              if any(o.get("id") == w.get("id").replace("rule=other_agent", "rule=same") and o.get("expect") == "run_logged"
+                     and "unrecoverable=false" in o.get("id") and o.get("mode") in ("ask", "auto") for o in own)), None)
     # The administrator's standing rules (15 October 2026) are an axis of their own, and they
     # change answers: auto's open-ended sensitive command runs on one where it asked without.
     standing = [v for v in vectors if v.get("standing_rules")]
@@ -2218,7 +2230,7 @@ with tempfile.TemporaryDirectory() as d:
           set(by_mode) == set(module.MODES), sorted(by_mode))
     check("and only full bypass runs them: ask asks, plan refuses, full bypass logs",
           by_mode.get("bypass_all") == {"run_logged"} and by_mode.get("ask") == {"ask"}
-          and by_mode.get("bypass") == {"ask"} and by_mode.get("auto") == {"ask"}
+          and by_mode.get("auto") == {"ask"}
           and by_mode.get("plan") == {"refuse_mode"}, by_mode)
 
     # The `unrecoverable` axis, and that it is a real axis rather than a field nobody varies.
@@ -2242,7 +2254,7 @@ with tempfile.TemporaryDirectory() as d:
     paired = [by for by in others.values() if len(by) == 2]
     # The browser's rows are the only ones with no pair: six tools in each mode.
     check("every case is generated both ways, so the axis is a real one",
-          len(paired) * 2 + 6 * len(module.MODES) + len(decision_d) + sum(str(v.get("id")).startswith("decision-1521/") for v in vectors) == len(vectors),
+          len(paired) * 2 + 6 * len(module.MODES) + len(decision_d) == len(vectors),
           (len(paired), len(decision_d), len(vectors)))
     moved = [by for by in paired if by[False] != by[True]]
     check("and it changes the answer somewhere: %d cells turn on the app's own sentence"
