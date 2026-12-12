@@ -317,7 +317,7 @@ pub fn window(row: usize) -> Option<yantrik_ui_kit::deeds::Window> {
         crate::agents::store().read(|s| {
             let a = s.agent(&id)?;
             let t = a.turns.iter().find(|t| t.n == n)?;
-            Some(yantrik_ui_kit::deeds::Window { agent: id.to_string(), companion: id.harness() == "companion", started: t.started, ended: t.ended })
+            Some(yantrik_ui_kit::deeds::Window { agent: id.to_string(), companion: id.harness() == "companion", started: t.started, ended: t.ended, next_started: a.turns.iter().filter(|o| o.n > t.n).map(|o| o.started).min() })
         })
     })
 }

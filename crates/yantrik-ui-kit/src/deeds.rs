@@ -40,6 +40,8 @@ pub struct Window {
     pub started: u64,
     /// `None` while the turn is still running.
     pub ended: Option<u64>,
+    /// When the same agent's next turn started, if there is one: the grace after `ended` stops there.
+    pub next_started: Option<u64>,
 }
 
 /// A record is written a moment after the call that made it returns; the turn may have closed in
@@ -57,7 +59,10 @@ pub fn for_turn<'a>(records: &'a [Record], turn: &Window) -> Vec<&'a Record> {
     let mut mine: Vec<&Record> = records
         .iter()
         .filter(|r| made_by(r, turn))
-        .filter(|r| r.unix >= turn.started && turn.ended.is_none_or(|end| r.unix <= end + GRACE_SECS))
+        .filter(|r| {
+            // The grace for a late record stops where the same agent's next turn starts.
+            r.unix >= turn.started && turn.ended.is_none_or(|end| r.unix <= end || (r.unix <= end + GRACE_SECS && turn.next_started.is_none_or(|next| r.unix < next)))
+        })
         .collect();
     mine.sort_by_key(|r| r.unix);
     mine
@@ -74,10 +79,22 @@ mod tests {
         Record { id: id.into(), unix, agent: agent.into(), companion: false, standing, can_take_back: standing == Standing::Done }
     }
     fn turn(started: u64, ended: Option<u64>) -> Window {
-        Window { agent: PI1.into(), companion: false, started, ended }
+        Window { agent: PI1.into(), companion: false, started, ended, next_started: None }
     }
     fn ids(v: Vec<&Record>) -> Vec<&str> {
         v.into_iter().map(|r| r.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_grace_stops_at_the_same_agents_next_turn() {
+        // Two turns one second apart: the first ended at 100, the second began at 101.
+        let first = Window { next_started: Some(101), ..turn(50, Some(100)) };
+        let second = Window { started: 101, ended: Some(120), next_started: None, ..turn(0, None) };
+        let all = [rec("a", 100, PI1, Standing::Done), rec("b", 101, PI1, Standing::Done), rec("c", 102, PI1, Standing::Done)];
+        assert_eq!(ids(for_turn(&all, &first)), ["a"]);
+        assert_eq!(ids(for_turn(&all, &second)), ["b", "c"]);
+        // With no next turn the grace still reaches a late record.
+        assert_eq!(ids(for_turn(&all, &turn(50, Some(100)))), ["a", "b", "c"]);
     }
 
     #[test]
@@ -103,7 +120,7 @@ mod tests {
         // A second agent of the same mind, overlapping in time, is another agent.
         let all = [rec("x", 150, PI2, Standing::Done), rec("y", 150, "", Standing::Done), rec("z", 150, "pi", Standing::Done)];
         assert!(for_turn(&all, &turn(100, Some(200))).is_empty());
-        let nameless = Window { agent: String::new(), companion: false, started: 100, ended: None };
+        let nameless = Window { agent: String::new(), companion: false, started: 100, ended: None, next_started: None };
         assert!(for_turn(&all, &nameless).is_empty(), "an empty agent matches no record, not even one with none");
     }
 
@@ -111,14 +128,14 @@ mod tests {
     fn a_record_with_no_verified_agent_is_shown_in_no_turn() {
         let all = [rec("a", 150, "", Standing::Done)];
         assert!(for_turn(&all, &turn(100, Some(200))).is_empty());
-        let companion = Window { agent: "companion:main".into(), companion: true, started: 100, ended: Some(200) };
+        let companion = Window { agent: "companion:main".into(), companion: true, started: 100, ended: Some(200), next_started: None };
         assert!(for_turn(&all, &companion).is_empty(), "not the companion's either: it did not say it was the companion");
     }
 
     #[test]
     fn the_companions_own_record_is_the_companions_turns_only() {
         let own = Record { companion: true, ..rec("c", 150, "", Standing::Done) };
-        let companion = Window { agent: "companion:main".into(), companion: true, started: 100, ended: Some(200) };
+        let companion = Window { agent: "companion:main".into(), companion: true, started: 100, ended: Some(200), next_started: None };
         assert_eq!(ids(for_turn(std::slice::from_ref(&own), &companion)), ["c"]);
         assert!(for_turn(&[own], &turn(100, Some(200))).is_empty(), "an agent's turn does not take it");
     }

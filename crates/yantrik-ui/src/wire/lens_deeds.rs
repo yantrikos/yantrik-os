@@ -29,11 +29,10 @@ fn standing(s: State) -> Option<Standing> {
 }
 
 /// The record as the kit matches it. The agent is the one the OS verified when it wrote the record
-/// (empty when it established none); "the companion" is the OS's own sorting of a call made by the
-/// built-in companion, which carries no token, and only a record the shell wrote about it says so.
+/// (empty when it established none). `companion` is the typed fact the OS wrote when it sorted the caller as
+/// the built-in companion (`Receipt::companion`); the words of `verified` are never read for it.
 pub(crate) fn record(r: &Receipt) -> Option<Record> {
-    let companion = matches!(r.source.as_str(), "made" | "pushed") && r.verified.trim().eq_ignore_ascii_case("the companion");
-    Some(Record { id: r.id.clone(), unix: r.unix, agent: r.agent.clone(), companion, standing: standing(r.state)?, can_take_back: r.state == State::Done && r.take_back.is_some() })
+    Some(Record { id: r.id.clone(), unix: r.unix, agent: r.agent.clone(), companion: r.companion, standing: standing(r.state)?, can_take_back: r.state == State::Done && r.take_back.is_some() })
 }
 
 fn clock(unix: u64) -> String {
@@ -175,6 +174,13 @@ pub fn follow(ui: &App, row: usize, transcript: u64) {
         for pass in 0..2 {
             if pass == 1 {
                 std::thread::sleep(std::time::Duration::from_secs(deeds::GRACE_SECS + 1));
+                // The conversation may have been cleared during the wait: ask the event loop (the only place the
+                // current transcript may be read) and read nothing for a transcript that is gone. This needs the
+                // Slint event loop, so it is not unit-tested; `apply` makes the same check again before it writes.
+                let (tx, rx) = std::sync::mpsc::channel();
+                if weak.upgrade_in_event_loop(move |_| drop(tx.send(transcript == crate::streaming::transcript()))).is_err() || !rx.recv().unwrap_or(false) {
+                    return;
+                }
             }
             let found = rows(&receipts::since(crate::control_receipts::day_start()), &turn);
             let sent = weak.upgrade_in_event_loop(move |ui| apply(&ui, row, transcript, found));
@@ -273,7 +279,7 @@ mod tests {
     #[test]
     fn the_second_line_is_the_os_words_then_the_app() {
         let all = [Receipt::for_test("a", "email", "compose", State::Done)];
-        let w = Window { agent: "pi:c-1".into(), companion: false, started: 0, ended: None };
+        let w = Window { agent: "pi:c-1".into(), companion: false, started: 0, ended: None, next_started: None };
         let got = rows(&all, &w);
         assert!(got.is_empty(), "no verified agent: no row");
         let mut r = Receipt::for_test("a", "email", "compose", State::Done);
@@ -286,6 +292,20 @@ mod tests {
         assert_eq!(got[0].app, "Drafted this mail \u{b7} Mail", "the OS's words frame it");
         let plain = rows(&[r], &w);
         assert_eq!((plain[0].sentence.as_str(), plain[0].app.as_str()), ("Drafted a mail", "Mail"));
+    }
+
+    /// A receipt that merely says "The companion" in `verified` (a harness's name, an app's word) is the
+    /// companion's only when the OS wrote the typed fact, which only the own-pid path and `left` do.
+    #[test]
+    fn the_companion_is_a_typed_fact_never_a_name() {
+        let turn = Window { agent: "companion:main".into(), companion: true, started: 0, ended: None, next_started: None };
+        let mut r = Receipt::for_test("a", "notes", "new_note", State::Done);
+        r.source = "made".into();
+        r.verified = "The companion".into();
+        assert!(!record(&r).unwrap().companion);
+        assert!(rows(&[r.clone()], &turn).is_empty(), "named, but not sorted by the OS: shown in no turn");
+        r.companion = true;
+        assert_eq!(rows(&[r], &turn).len(), 1);
     }
 
     /// Open is pressed only by the person, like Take back: the button sets `pointer-only`.

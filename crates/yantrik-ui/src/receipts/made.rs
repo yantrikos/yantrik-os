@@ -36,6 +36,8 @@ pub struct Said<'a> {
     /// the report of a call that carried one cannot name it; it is joined to the receipt of the act (which
     /// has it) or kept with none.
     pub agent: &'a str,
+    /// The shell sorted the caller as the built-in companion, by the own-pid path only (`control_receipts::sort_caller`).
+    pub companion: bool,
     /// SHA-256 of the act's arguments (`unasked_audit::sha_of`); a report joins only on this.
     pub args_sha: &'a str,
     /// The grant (card id) the act spent: an asked act joins the receipt of that card, and only that one.
@@ -85,7 +87,7 @@ pub(super) fn made_at(file: &Path, app: &str, object: Object, key: &str, said: &
     let id = match found {
         Some(r) => r.id.clone(),
         None => {
-            let draft = Draft { source: "made", claimed: said.claimed, verified: said.verified, agent: said.agent, app, action, card: None, args_sha: hash, sent: false, object: None, recipients: Vec::new() };
+            let draft = Draft { source: "made", claimed: said.claimed, verified: said.verified, agent: said.agent, companion: said.companion, app, action, card: None, args_sha: hash, sent: false, object: None, recipients: Vec::new() };
             match write_unlocked(file, draft) {
                 Some(id) => id,
                 None => return false,
@@ -127,19 +129,19 @@ pub(super) fn made_own_at(file: &Path, app: &str, action: &str, object: Object) 
     if has_object(file, app, &object) {
         return true;
     }
-    let draft = Draft { source: "made", claimed: "the shell", verified: "the shell's own pass", agent: "", app, action, card: None, args_sha: None, sent: false, object: Some(object), recipients: Vec::new() };
+    let draft = Draft { source: "made", claimed: "the shell", verified: "the shell's own pass", agent: "", companion: false, app, action, card: None, args_sha: None, sent: false, object: Some(object), recipients: Vec::new() };
     write_unlocked(file, draft).is_some()
 }
 
 /// Something left this machine by the companion's hand (a push to Google): a receipt in the state `sent`
 /// that counts in `left_today`, naming where it went. No object and no take-back: it cannot be called back.
-pub fn left(app: &str, action: &str, to: &str, who: &str, copy: Option<(&str, &str)>) -> bool {
-    left_at(&path(), app, action, to, who, copy)
+pub fn left(app: &str, action: &str, to: &str, who: &str, companion: bool, copy: Option<(&str, &str)>) -> bool {
+    left_at(&path(), app, action, to, who, companion, copy)
 }
 
 /// `copy` is (the object here, its copy there): kept as a line of its own, so that Take back of the object can
 /// remove the copy ([`copy_of`]).
-pub(super) fn left_at(file: &Path, app: &str, action: &str, to: &str, who: &str, copy: Option<(&str, &str)>) -> bool {
+pub(super) fn left_at(file: &Path, app: &str, action: &str, to: &str, who: &str, companion: bool, copy: Option<(&str, &str)>) -> bool {
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((object, remote)) = copy.filter(|(o, r)| !o.is_empty() && !r.is_empty()) {
         // Told again (the companion asks more than once when the shell is slow) it changes nothing.
@@ -151,7 +153,7 @@ pub(super) fn left_at(file: &Path, app: &str, action: &str, to: &str, who: &str,
         }
     }
     let recipients = clean(to).into_iter().collect();
-    write_unlocked(file, Draft { source: "pushed", claimed: who, verified: who, agent: "", app, action, card: None, args_sha: None, sent: true, object: None, recipients }).is_some()
+    write_unlocked(file, Draft { source: "pushed", claimed: who, verified: who, agent: "", companion, app, action, card: None, args_sha: None, sent: true, object: None, recipients }).is_some()
 }
 
 /// The `google_copy` lines of today's files for `app`'s object `object`: (the copy's id there).

@@ -73,7 +73,7 @@ mod verified_agent {
 
     fn turn(agent: &str) -> Window {
         let now = crate::mind_mode::unix_now();
-        Window { agent: agent.into(), companion: false, started: now.saturating_sub(30), ended: None }
+        Window { agent: agent.into(), companion: false, started: now.saturating_sub(30), ended: None, next_started: None }
     }
 
     fn note(id: &str, label: &str) -> Object {
@@ -120,7 +120,7 @@ mod verified_agent {
         })
         .unwrap();
         let sha = crate::unasked_audit::sha_of(&args);
-        let said = Said { action: "new_note", claimed: "pi", verified: "an agent", agent: "", args_sha: &sha, grant: &id };
+        let said = Said { companion: false, action: "new_note", claimed: "pi", verified: "an agent", agent: "", args_sha: &sha, grant: &id };
         assert!(receipts::made("notes", note("note-grant-1", "Pump questions"), KEY, &said));
         let all = receipts::since(0);
         let mine = all.iter().find(|r| r.card.as_deref() == Some(id.as_str())).unwrap();
@@ -140,7 +140,7 @@ mod verified_agent {
         receipts::unasked(&entry("an agent", "pi:u-1", &s1), &a1);
         receipts::unasked(&entry("an agent", "pi:u-2", &s2), &a2);
         for (sha, object) in [(&s1, "note-unasked-1"), (&s2, "note-unasked-2")] {
-            let said = Said { action: "new_note", claimed: "an agent", verified: "an agent", agent: "", args_sha: sha, grant: "" };
+            let said = Said { companion: false, action: "new_note", claimed: "an agent", verified: "an agent", agent: "", args_sha: sha, grant: "" };
             assert!(receipts::made("notes", note(object, "Same title"), KEY, &said));
         }
         let all = receipts::since(0);
@@ -157,7 +157,7 @@ mod verified_agent {
         let a = json!({ "title": "unasked-none" });
         let sha = crate::unasked_audit::sha_of(&a);
         receipts::unasked(&entry("pi:c-1", "", &sha), &a);
-        let said = Said { action: "new_note", claimed: "pi:c-1", verified: "pi:c-1", agent: "", args_sha: &sha, grant: "" };
+        let said = Said { companion: false, action: "new_note", claimed: "pi:c-1", verified: "pi:c-1", agent: "", args_sha: &sha, grant: "" };
         assert!(receipts::made("notes", note("note-unasked-none", "Looks like pi:c-1"), KEY, &said));
         let all = receipts::since(0);
         assert_eq!(all.iter().find(|r| r.object.as_ref().is_some_and(|o| o.id == "note-unasked-none")).unwrap().agent, "");
