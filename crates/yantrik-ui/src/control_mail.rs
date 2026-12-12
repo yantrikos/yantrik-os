@@ -93,7 +93,7 @@ mod tests {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
         assert!(matches!(decide(Mode::Plan), Decision::Refuse { .. }), "plan");
-        assert!(matches!(decide(Mode::BypassAll), Decision::Run { .. }), "full bypass asks nothing (decision D)");
+        assert!(matches!(decide(Mode::Bypass), Decision::Run { .. }), "full bypass asks nothing (decision D)");
         // The wire gate answers for it below: `send_mail` is `always_asked`, which every mode but full bypass asks.
         // The wire gate agrees, on the same values.
         for mode in ["ask", "auto", "bypass", "plan"] {

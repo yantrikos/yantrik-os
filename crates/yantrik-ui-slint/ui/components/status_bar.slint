@@ -26,7 +26,7 @@ import { SoundIndicator } from "bar/sound_indicator.slint";
 import { MindsChip } from "bar/minds_chip.slint";
 import { YBarChip } from "y_bar_chip.slint";
 import { WorkingState } from "bar/working_state.slint";
-import { ModeChip } from "bar/mode_chip.slint";
+import { ModeChip, BypassStop } from "bar/mode_chip.slint";
 import { NoticeChip } from "bar/notice_chip.slint";
 import { BarClock } from "bar/bar_clock.slint";
 import { RecordingChip } from "bar/recording_chip.slint";
@@ -69,6 +69,8 @@ export component StatusBar inherits Rectangle {
     in property <string> assistant-name: "Yantrik";
     in property <bool> private-mode: false;
     callback mind-mode-clicked();
+    // The one-press Stop beside the chip while Bypass runs (#1687).
+    callback mind-bypass-stop();
 
     // Do Not Disturb: a moon, only while it is on, and a click turns it off.
     in property <bool> dnd-enabled: false;
@@ -184,6 +186,12 @@ export component StatusBar inherits Rectangle {
                 assistant-name: root.assistant-name;
                 private-mode: root.private-mode;
                 clicked => { root.mind-mode-clicked(); }
+            }
+        }
+        // Bypass shows how long is left on the chip itself; this is its one-press Stop.
+        if root.mind-mode == "bypass_all" && !root.private-mode : BarSlot {
+            BypassStop {
+                clicked => { root.mind-bypass-stop(); }
             }
         }
         if root.dnd-enabled : BarSlot {

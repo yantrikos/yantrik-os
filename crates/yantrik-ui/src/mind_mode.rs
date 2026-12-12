@@ -118,35 +118,37 @@ pub enum Mode {
     /// Sensitive actions run without asking; `dangerous` still raises a card — and so does
     /// anything the app's own published purpose says cannot be undone, whatever its grade.
     Auto,
-    /// Everything below the machine ceiling runs, except what the app's own published purpose
-    /// says cannot be undone (`gate::unrecoverable`) — a purchase, a calendar delete — which still raises a card, as in
-    /// `auto`. Time-boxed, never persisted.
+    /// Bypass, as Claude Code's bypass mode works (Pranab, #1687, "Revised decision"): the person
+    /// turned it on on purpose, and from then on **nothing asks** — no card for a hand-off, for
+    /// mail, for typing into a web page, for deleting for good, tainted or not. What still holds
+    /// is the sandbox and raises no card: plan refuses, the administrator's machine ceiling, Mind
+    /// View failing closed, and isolation (a Mind never types into the person's tabs). Every
+    /// action it takes is written to the record. Time-boxed, never persisted. The socket and the
+    /// settings file call it `bypass_all`; the old `bypass`, which still asked before what cannot
+    /// be undone, is Auto now.
     Bypass,
-    /// "Full bypass": everything below the machine ceiling runs, what cannot be undone included.
-    /// The loosest mode there is. Time-boxed and never persisted, exactly as `Bypass` is.
-    BypassAll,
 }
 
 impl Mode {
     /// Every mode, strictest first.
-    pub const ALL: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll];
+    pub const ALL: [Mode; 4] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Plan => "plan",
             Mode::Ask => "ask",
             Mode::Auto => "auto",
-            Mode::Bypass => "bypass",
-            Mode::BypassAll => "bypass_all",
+            // The socket name, kept readable for compatibility: `bypass_all` is Bypass.
+            Mode::Bypass => "bypass_all",
         }
     }
 
-    /// A bypass of either kind: the modes that are time-boxed, never persisted, entered only on
-    /// the red confirmation, and never entered from the socket. Everything that means "while a
-    /// bypass is on" — the deadline, the chip's countdown, the "Bypass ended" notice, what a
-    /// lapse falls back to — asks this rather than naming one of the two.
+    /// Bypass: the mode that is time-boxed, never persisted, entered only on the red confirmation,
+    /// and never entered from the socket. Everything that means "while a bypass is on" — the
+    /// deadline, the chip's countdown, the "Bypass ended" notice, what a lapse falls back to —
+    /// asks this.
     pub fn is_bypass(self) -> bool {
-        matches!(self, Mode::Bypass | Mode::BypassAll)
+        self == Mode::Bypass
     }
 
     pub fn parse(text: &str) -> Option<Mode> {
@@ -154,8 +156,10 @@ impl Mode {
             "plan" => Some(Mode::Plan),
             "ask" => Some(Mode::Ask),
             "auto" => Some(Mode::Auto),
-            "bypass" => Some(Mode::Bypass),
-            "bypass_all" => Some(Mode::BypassAll),
+            // `bypass_all` is Bypass. The old `bypass`, which still asked before what cannot be
+            // undone, is Auto: a stricter reading, never a looser one (#1687).
+            "bypass" => Some(Mode::Auto),
+            "bypass_all" => Some(Mode::Bypass),
             _ => None,
         }
     }
@@ -168,18 +172,16 @@ impl Mode {
             Mode::Ask => 1,
             Mode::Auto => 2,
             Mode::Bypass => 3,
-            Mode::BypassAll => 4,
         }
     }
 
     /// The word on the chip in the status bar.
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Plan => "Look only",
-            Mode::Ask => "Ask me first",
-            Mode::Auto => "Do the small things",
-            Mode::Bypass => "Don\u{2019}t ask for a while",
-            Mode::BypassAll => "Don\u{2019}t ask at all",
+            Mode::Plan => "Plan",
+            Mode::Ask => "Ask",
+            Mode::Auto => "Auto",
+            Mode::Bypass => "Bypass",
         }
     }
 
@@ -197,8 +199,7 @@ impl Mode {
             Mode::Plan => "Look, don't touch. It can read anything and change nothing.",
             Mode::Ask => yantrik_ipc_contracts::action_kind::ask_meaning(), // chosen by `NOT_YET_DECLARED.is_empty()` (#1576)
             Mode::Auto => "It gets on with things. You are still asked about the destructive ones, and once per session before it runs commands.",
-            Mode::Bypass => "It does not ask, except before anything an app marks as impossible to undo, such as a purchase or a calendar delete, and before sending mail, typing into web pages and the rest of the always-asked list. Commands run unasked and are written to the audit log. Once a conversation has read something private, its first command asks once, and your answer covers the rest of that conversation.",
-            Mode::BypassAll => "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded. An app opened in Mind View still fails closed, so it keeps asking.",
+            Mode::Bypass => "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded under what it did for you. It stays inside the walls: Plan refuses, the machine's ceiling holds, an app opened in Mind View still fails closed, and a Mind never types into your tabs. It ends by itself, or press Stop.",
         }
     }
 
@@ -371,7 +372,13 @@ pub enum Decision {
     Refuse { why: String },
 }
 
-/// A standing yes for one `(app, action)` with any arguments, until the shell restarts.
+/// A standing yes for one `(agent, app, action)` with any arguments, until the shell restarts.
+///
+/// Keyed by the agent too (#1687): "Allow for this session" given to Hermes for `terminal.run`
+/// covers Hermes and nothing else; another agent asks again. `agent` is the verified agent id of
+/// the card's caller (`approvals::Verified::agent`), or empty for a caller that runs as no agent.
+/// The administrator's standing rules are the one kind that name no agent: they cover every
+/// caller on the machine, so their `agent` is empty and is not read.
 ///
 /// Deliberately not bound to arguments the way a grant is. A grant answers "may I delete THIS
 /// event"; a rule answers "stop asking me about listing events" — and a rule that had to match
@@ -380,6 +387,7 @@ pub enum Decision {
 pub struct Rule {
     pub app: String,
     pub action: String,
+    pub agent: String,
 }
 
 // ── The standing rules of an unattended machine ─────────────────────
@@ -453,7 +461,7 @@ pub fn parse_standing_rules(text: &str) -> Result<Vec<Rule>, String> {
         if rules.iter().any(|r| r.app == app && r.action == action) {
             continue;
         }
-        rules.push(Rule { app: app.to_string(), action: action.to_string() });
+        rules.push(Rule { app: app.to_string(), action: action.to_string(), agent: String::new() });
     }
     if rules.len() > STANDING_RULES_MAX {
         return Err(format!(
@@ -658,7 +666,7 @@ impl Modes {
     /// ask and plan it does nothing — a person who lowers the mode gets the asks back, and
     /// raising it again brings the standing rules back without a card.
     fn standing_mode(&self, now: Instant) -> bool {
-        matches!(self.mode(now), Mode::Auto | Mode::Bypass | Mode::BypassAll)
+        matches!(self.mode(now), Mode::Auto | Mode::Bypass)
     }
 
     /// The standing rules that answer for something at `now`: in a mode they answer in, and not
@@ -715,7 +723,7 @@ impl Modes {
     /// The rules in force at `now`. A bypass whose clock has run out has lowered the mode already
     /// ([`Modes::mode`] derives it); the rules go if it landed at ask or plan, not at auto (#1353).
     pub fn rules_at(&self, now: Instant) -> &[Rule] {
-        if self.mode.is_bypass() && self.mode(now) != self.mode && self.mode(now).permissiveness() < Mode::Auto.permissiveness() {
+        if self.mode.is_bypass() && self.mode(now) != self.mode {
             &[]
         } else {
             &self.rules
@@ -732,11 +740,12 @@ impl Modes {
         std::mem::take(&mut self.unaudited)
     }
 
-    /// Clear every session rule: the mode has just been lowered to `to` (29 September 2026 — a
-    /// rule covers every mind and caller). A drop that stays at auto or above, such as a bypass
-    /// running out, keeps them (#1353); they go on the way down to ask or plan, or at a restart.
-    fn clear_rules_for_lowering(&mut self, to: Mode) {
-        if self.rules.is_empty() || to.permissiveness() >= Mode::Auto.permissiveness() {
+    /// Clear every session rule: the mode has just been lowered, or Bypass has just ended, by the
+    /// person's Stop, the clock running out or a lowering from the socket (#1687; the 29 September
+    /// 2026 rule that a rule dies with the mode that was loosened for it). Ending Bypass clears
+    /// them even when the mode lands at Auto: what was allowed during it is not carried out of it.
+    fn clear_rules_for_lowering(&mut self, _to: Mode) {
+        if self.rules.is_empty() {
             return;
         }
         self.cleared = self.rules.clone();
@@ -846,14 +855,6 @@ impl Modes {
         // A lowering from the socket clears the rules as a person's does: whoever tightened it,
         // the desktop is stricter now, and no answer given at the looser mode stands.
         self.clear_rules_for_lowering(mode);
-        if mode.is_bypass() {
-            // Full bypass down to bypass: a lowering, and still the same bypass — the same
-            // deadline, the same window, the same mode to fall back to. Ending the clock here
-            // would turn "tighten it for the rest of the hour" into "bypass until restart".
-            self.mode = mode;
-            self.lapsed = None;
-            return Ok(mode);
-        }
         // Lowering out of a bypass ends it rather than leaving a deadline that would later
         // "lapse" the machine back into something looser than what was just chosen.
         self.mode = mode;
@@ -866,18 +867,14 @@ impl Modes {
         Ok(mode)
     }
 
-    /// [`Modes::lower_to`] for a caller on the socket, which may never ENTER a bypass.
+    /// [`Modes::lower_to`] for a caller on the socket, which may never ENTER Bypass.
     ///
-    /// Either bypass has to be chosen at the keyboard, on a confirmation that says what it means
-    /// and for how long. The one bypass the socket may name is plain bypass while full bypass is
-    /// running: that is a lowering — the mind asking to be asked again before what cannot be
-    /// undone — and it keeps the deadline the person chose.
+    /// Bypass has to be chosen at the keyboard, on a confirmation that says what it means and for
+    /// how long. Every other mode the socket may name, as a lowering only.
     pub fn lower_from_socket(&mut self, wanted: Mode, now: Instant) -> Result<Mode, String> {
-        let current = self.mode(now);
-        let lowering_within_a_bypass = wanted == Mode::Bypass && current == Mode::BypassAll;
-        if wanted.is_bypass() && !lowering_within_a_bypass {
+        if wanted.is_bypass() {
             return Err(format!(
-                "{} cannot be entered from here at all — a bypass is the one kind of mode that \
+                "{} cannot be entered from here at all — Bypass is the one kind of mode that \
                  has to be chosen at the keyboard, on a confirmation that says what it means and \
                  for how long. Nothing was changed.",
                 wanted.as_str(),
@@ -889,12 +886,13 @@ impl Modes {
     /// A person pressed "Allow for this session". **UI only** — see the module doc.
     pub(crate) fn person_add_rule(
         &mut self,
+        agent: &str,
         app: &str,
         action: &str,
         grade: &str,
         purpose: &str,
     ) -> Result<(), String> {
-        self.person_add_rule_at(app, action, grade, purpose, Instant::now())
+        self.person_add_rule_at("", agent, app, action, grade, purpose, Instant::now())
     }
 
     /// [`Modes::person_add_rule`] at `now`. A bypass whose clock ran out a moment ago is folded
@@ -903,6 +901,7 @@ impl Modes {
     /// Folded first, the lapse clears the rules made before it, and this one stands.
     pub(crate) fn person_add_rule_at(
         &mut self,
+        agent: &str,
         app: &str,
         action: &str,
         grade: &str,
@@ -919,10 +918,10 @@ impl Modes {
                  dangerous, the app says it cannot be undone, or it is one of the companion's four questions, which only a card answers. Allow it once instead."
             ));
         }
-        if self.rules.iter().any(|r| r.app == app && r.action == action) {
+        if self.rules.iter().any(|r| r.app == app && r.action == action && r.agent == agent) {
             return Ok(());
         }
-        self.rules.push(Rule { app: app.to_string(), action: action.to_string() });
+        self.rules.push(Rule { app: app.to_string(), action: action.to_string(), agent: agent.to_string() });
         // A new standing answer makes the line about the old ones stale.
         self.cleared.clear();
         Ok(())
@@ -938,10 +937,6 @@ impl Modes {
         for standing in self.standing.iter_mut().filter(|s| s.rule.app == app && s.rule.action == action) {
             standing.suspended = true;
         }
-    }
-
-    fn rule_covers(&self, app: &str, action: &str) -> bool {
-        self.rules.iter().any(|r| r.app == app && r.action == action)
     }
 
     /// The whole decision table, in one place.
@@ -960,6 +955,7 @@ impl Modes {
     /// `bool` is the first fact alone.
     pub fn decide(
         &self,
+        agent: &str,
         grade: &str,
         app: &str,
         action: &str,
@@ -1036,28 +1032,22 @@ impl Modes {
                     }
                 }
             }
-            // Bypass runs every grade unasked, and still asks about what cannot be undone (28
-            // September 2026; no session rule answers it). Commands run unasked, audited (#1353).
-            Mode::Bypass => {
-                if irreversible {
-                    self.ask_or_rule(app, action, rank, irreversible, now)
-                } else {
-                    Decision::Run { unasked: would_ask }
-                }
-            }
-            // Full bypass asks nothing (#1353, decision D): the ceiling and plan are decided above,
-            // and every `always_asked` or cannot-be-undone action runs here, audited by the shell.
-            Mode::BypassAll => Decision::Run { unasked: would_ask },
+            // Bypass asks nothing (#1687, as Claude Code's bypass mode): the ceiling and plan are
+            // decided above, and every action below them runs here — hand-offs, mail, web typing,
+            // deleting for good, tainted or not — and every one is written to the record, whether
+            // or not `ask` would have raised a card for it. (A read, `safe`, changes nothing and is
+            // the one thing left out of the record.)
+            Mode::Bypass => Decision::Run { unasked: rank > 0 },
             Mode::Auto => {
                 if rank >= DANGEROUS || irreversible || open {
-                    self.ask_or_rule(app, action, rank, irreversible, now)
+                    self.ask_or_rule(agent, app, action, rank, irreversible, now)
                 } else {
                     Decision::Run { unasked: would_ask }
                 }
             }
             Mode::Ask => {
                 if would_ask {
-                    self.ask_or_rule(app, action, rank, irreversible, now)
+                    self.ask_or_rule(agent, app, action, rank, irreversible, now)
                 } else {
                     Decision::Run { unasked: false }
                 }
@@ -1085,12 +1075,12 @@ impl Modes {
     /// `dangerous` and not what cannot be undone, checked now rather than trusted from the file —
     /// and only in a mode it answers in ([`Modes::standing_mode`]). The machine ceiling has
     /// already been consulted above; nothing here reaches past it.
-    fn ask_or_rule(&self, app: &str, action: &str, rank: usize, irreversible: bool, now: Instant) -> Decision {
+    fn ask_or_rule(&self, agent: &str, app: &str, action: &str, rank: usize, irreversible: bool, now: Instant) -> Decision {
         if irreversible {
             return Decision::Ask;
         }
-        let live = self.rules_at(now).iter().any(|r| r.app == app && r.action == action);
-        if live && self.rule_covers(app, action) {
+        let live = self.rules_at(now).iter().any(|r| r.app == app && r.action == action && r.agent == agent);
+        if live {
             return Decision::Run { unasked: true };
         }
         if self.standing_covers(app, action, rank, now) {
@@ -1113,6 +1103,7 @@ impl Modes {
     /// table twice: as it is, and with the standing rules taken away.
     pub fn standing_rule_answers(
         &self,
+        agent: &str,
         grade: &str,
         app: &str,
         action: &str,
@@ -1121,12 +1112,12 @@ impl Modes {
         now: Instant,
     ) -> bool {
         let declared = declared.into();
-        if !matches!(self.decide(grade, app, action, declared, ceiling, now), Decision::Run { .. }) {
+        if !matches!(self.decide(agent, grade, app, action, declared, ceiling, now), Decision::Run { .. }) {
             return false;
         }
         let mut without = self.clone();
         without.standing.clear();
-        without.decide(grade, app, action, declared, ceiling, now) == Decision::Ask
+        without.decide(agent, grade, app, action, declared, ceiling, now) == Decision::Ask
     }
 }
 
@@ -1148,6 +1139,11 @@ fn locked() -> std::sync::MutexGuard<'static, Modes> {
 /// What the settings file says, clamped to something a machine may boot into.
 fn stored_mode() -> Mode {
     let saved = crate::wire::settings::mind_mode();
+    // The old `bypass` reads as Auto elsewhere; from a settings file it is a hand edit or an old
+    // bug, and a machine does not boot looser than it was told to, so it comes up in Ask.
+    if saved.trim().eq_ignore_ascii_case("bypass") {
+        return Mode::Ask;
+    }
     match Mode::parse(&saved) {
         // A settings file that says either bypass was hand-edited or written by a past bug.
         // Booting into it would mean a machine that does not ask, from the first second, with
@@ -1174,9 +1170,9 @@ pub fn meaning_now() -> String {
 /// Whether a standing rule is what lets this action run unasked right now. See
 /// [`Modes::standing_rule_answers`]; `request_approval` asks it so the caller can write
 /// `standing_rule` into the audit as the reason.
-pub fn standing_rule_answers(grade: &str, app: &str, action: &str, declared: impl Into<Declared>) -> bool {
+pub fn standing_rule_answers(agent: &str, grade: &str, app: &str, action: &str, declared: impl Into<Declared>) -> bool {
     let ceiling = crate::control_approvals::machine_ceiling();
-    locked().standing_rule_answers(grade, app, action, declared, &ceiling, Instant::now())
+    locked().standing_rule_answers(agent, grade, app, action, declared, &ceiling, Instant::now())
 }
 
 /// Fold an expired bypass back. Returns whether the screen has something new to show.
@@ -1301,25 +1297,41 @@ fn unasked_phrase(count: usize) -> String {
 /// over a socket and this runs inside the mode lock. `control_approvals::request_approval` is
 /// the only caller; it reads the purpose the app itself publishes and does not take the
 /// requester's word for it.
-pub fn decide(grade: &str, app: &str, action: &str, declared: impl Into<Declared>) -> Decision {
+pub fn decide(agent: &str, grade: &str, app: &str, action: &str, declared: impl Into<Declared>) -> Decision {
     let ceiling = crate::control_approvals::machine_ceiling();
-    locked().decide(grade, app, action, declared, &ceiling, Instant::now())
+    locked().decide(agent, grade, app, action, declared, &ceiling, Instant::now())
 }
 
 /// Lower the mode from the socket. See [`Modes::lower_to`]; raising is refused.
 pub fn lower_from_socket(mode: &str) -> Result<Mode, String> {
     let Some(wanted) = Mode::parse(mode) else {
         return Err(format!(
-            "`{mode}` is not a mode. This desktop has five: plan (read only), ask (you are asked \
-             about anything that matters), auto (only destructive actions are asked about), \
-             bypass (nothing is asked except before what cannot be undone, and before sending mail, typing into web pages and the rest of the always-asked list), bypass_all (nothing \
-             is asked; everything under the ceiling runs and is recorded). From here you can only tighten it."
+            "`{mode}` is not a mode. This desktop has four: plan (read only), ask (you are asked \
+             about anything that matters), auto (routine actions run; destructive or outward ones are asked about) \
+             and bypass_all, shown as Bypass (nothing is asked; everything under the ceiling runs and is recorded). `bypass` is \
+             Auto. From here you can only tighten it."
         ));
     };
     let settled = locked().lower_from_socket(wanted, Instant::now())?;
     audit_cleared();
     persist(settled);
     Ok(settled)
+}
+
+/// **UI only.** The bar's one-press Stop: ends Bypass now and goes back to the mode it came from,
+/// which clears the session rules as the clock running out does (#1687). Nothing when Bypass is not
+/// running, so a stale press does not move a mode somebody else set.
+pub(crate) fn person_stop_bypass() -> bool {
+    let (running, back_to) = {
+        let guard = locked();
+        let now = Instant::now();
+        (guard.mode(now).is_bypass(), guard.previous(now))
+    };
+    if !running {
+        return false;
+    }
+    person_set_mode(back_to, Bypass::Hour);
+    true
 }
 
 /// **UI only.** See the module doc: the single caller is the mode menu's callback.
@@ -1331,12 +1343,13 @@ pub(crate) fn person_set_mode(mode: Mode, bypass: Bypass) {
 
 /// **UI only.** See the module doc: the single caller is the card's "Allow for this session".
 pub(crate) fn person_add_rule(
+    agent: &str,
     app: &str,
     action: &str,
     grade: &str,
     purpose: &str,
 ) -> Result<(), String> {
-    let added = locked().person_add_rule(app, action, grade, purpose);
+    let added = locked().person_add_rule(agent, app, action, grade, purpose);
     // Adding one may have folded a lapsed bypass back first, which clears the older rules.
     audit_cleared();
     added
@@ -1419,7 +1432,7 @@ pub fn policy_json(modes: &Modes, now: Instant, now_unix: u64) -> String {
     let rules: Vec<serde_json::Value> = modes
         .rules_at(now)
         .iter()
-        .map(|r| serde_json::json!({"app": r.app, "action": r.action}))
+        .map(|r| serde_json::json!({"app": r.app, "action": r.action, "agent": r.agent}))
         .collect();
     // The administrator's standing rules, beside the session rules and under their own name so an
     // app can tell them apart and hold them to their own limits (`gate::Mode::standing_covers`:
@@ -1498,12 +1511,12 @@ pub fn snapshot() -> serde_json::Value {
     let rules: Vec<serde_json::Value> = guard
         .rules_at(now)
         .iter()
-        .map(|r| serde_json::json!({"app": r.app, "action": r.action}))
+        .map(|r| serde_json::json!({"app": r.app, "action": r.action, "agent": r.agent}))
         .collect();
     let cleared: Vec<serde_json::Value> = guard
         .cleared()
         .iter()
-        .map(|r| serde_json::json!({"app": r.app, "action": r.action}))
+        .map(|r| serde_json::json!({"app": r.app, "action": r.action, "agent": r.agent}))
         .collect();
     let in_force = guard.standing_in_force(now);
     let standing: Vec<serde_json::Value> = guard
@@ -1886,23 +1899,23 @@ mod mind_mode_tests {
         let now = Instant::now();
         let modes = standing(Mode::Auto, &[("shell", "agent_run")], now);
         assert_eq!(
-            modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now),
+            modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now),
             Decision::Run { unasked: true }
         );
-        assert!(modes.standing_rule_answers("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
+        assert!(modes.standing_rule_answers("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
         // Without it, the card the VM stalled on.
         let bare = standing(Mode::Auto, &[], now);
-        assert_eq!(bare.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
+        assert_eq!(bare.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
         // Only its own action.
-        assert_eq!(modes.decide("sensitive", "terminal", "run", AGENT_RUN, "dangerous", now), Decision::Ask);
+        assert_eq!(modes.decide("", "sensitive", "terminal", "run", AGENT_RUN, "dangerous", now), Decision::Ask);
         // And it is not credited with what the mode runs anyway.
-        assert!(!modes.standing_rule_answers("sensitive", "shell", "agent_run", false, "dangerous", now));
+        assert!(!modes.standing_rule_answers("", "sensitive", "shell", "agent_run", false, "dangerous", now));
         // Both bypasses run commands unasked (#1353), so the rule is not what let either through.
         let bypass = standing(Mode::Bypass, &[("shell", "agent_run")], now);
-        assert_eq!(bypass.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Run { unasked: true });
-        assert!(!bypass.standing_rule_answers("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
-        let full = standing(Mode::BypassAll, &[("shell", "agent_run")], now);
-        assert!(!full.standing_rule_answers("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
+        assert_eq!(bypass.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Run { unasked: true });
+        assert!(!bypass.standing_rule_answers("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
+        let full = standing(Mode::Bypass, &[("shell", "agent_run")], now);
+        assert!(!full.standing_rule_answers("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
     }
 
     /// In ask and plan a standing rule does nothing; the person who lowers the mode gets the
@@ -1911,18 +1924,18 @@ mod mind_mode_tests {
     fn mind_mode_a_standing_rule_does_nothing_in_ask_or_plan() {
         let now = Instant::now();
         let ask = standing(Mode::Ask, &[("shell", "agent_run")], now);
-        assert_eq!(ask.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
+        assert_eq!(ask.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
         assert!(ask.standing_in_force(now).is_empty());
         let plan = standing(Mode::Plan, &[("shell", "agent_run")], now);
-        assert!(matches!(plan.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Refuse { .. }));
+        assert!(matches!(plan.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Refuse { .. }));
 
         // Lowering, then raising.
         let mut modes = standing(Mode::Auto, &[("shell", "agent_run")], now);
         modes.person_set_mode(Mode::Ask, Bypass::Hour, now, 0);
-        assert_eq!(modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
+        assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
         assert!(modes.cleared().is_empty(), "a standing rule is not a session rule a lowering clears");
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
-        assert_eq!(modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Run { unasked: true });
+        assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Run { unasked: true });
         // From the socket too: a mind lowering the mode lowers it; it cannot raise it back.
         modes.lower_from_socket(Mode::Plan, now).unwrap();
         assert!(modes.standing_in_force(now).is_empty());
@@ -1933,7 +1946,7 @@ mod mind_mode_tests {
         let mut modes = standing(Mode::Ask, &[("shell", "agent_run")], now);
         modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now, 0);
         let after = now + Duration::from_secs(15 * 60 + 1);
-        assert_eq!(modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", after), Decision::Ask);
+        assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", after), Decision::Ask);
     }
 
     /// It answers exactly what a session rule answers: never `dangerous`, never what cannot be
@@ -1944,21 +1957,21 @@ mod mind_mode_tests {
         for mode in [Mode::Auto, Mode::Bypass] {
             let modes = standing(mode, &[("shell", "agent_run"), ("calendar", "delete_event")], now);
             assert_eq!(
-                modes.decide("dangerous", "shell", "agent_run", AGENT_RUN, "dangerous", now),
+                modes.decide("", "dangerous", "shell", "agent_run", AGENT_RUN, "dangerous", now),
                 if mode == Mode::Bypass { Decision::Run { unasked: true } } else { Decision::Ask },
                 "{mode:?}: a dangerous command is asked about in auto, and runs in a bypass (#1353)"
             );
             let gone = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None };
             assert_eq!(
-                modes.decide("sensitive", "calendar", "delete_event", gone, "dangerous", now),
+                modes.decide("", "sensitive", "calendar", "delete_event", gone, "dangerous", now),
                 Decision::Ask,
                 "{mode:?}: what cannot be undone is asked about every time"
             );
             let both = Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None };
-            assert_eq!(modes.decide("sensitive", "shell", "agent_run", both, "dangerous", now), Decision::Ask);
+            assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", both, "dangerous", now), Decision::Ask);
             // The ceiling first: refused, not asked, and no rule reaches past it.
             assert!(matches!(
-                modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "standard", now),
+                modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "standard", now),
                 Decision::Refuse { why } if why.contains("tool_permission")
             ));
         }
@@ -1973,18 +1986,18 @@ mod mind_mode_tests {
         let now = Instant::now();
         let mut modes = standing(Mode::Auto, &[("shell", "agent_run"), ("files", "move")], now);
         modes.person_revoke_rule("shell", "agent_run");
-        assert_eq!(modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
+        assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
         assert_eq!(modes.standing_in_force(now), vec![Rule { app: "files".into(), action: "move".into() }]);
         assert!(modes.standing_rules().iter().any(|s| s.rule.action == "agent_run" && s.suspended));
         // Down and up again does not re-arm it; nor does a bypass (which runs it unasked: #1353).
         modes.person_set_mode(Mode::Ask, Bypass::Hour, now, 0);
         modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
-        assert!(!modes.standing_rule_answers("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
+        assert!(!modes.standing_rule_answers("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now));
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
-        assert_eq!(modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
+        assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Ask);
         // A session rule the person gives afterwards is theirs, and answers as one.
-        modes.person_add_rule_at("shell", "agent_run", "sensitive", "What it runs can do anything you can.", now).unwrap();
-        assert_eq!(modes.decide("sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Run { unasked: true });
+        modes.person_add_rule_at("", "shell", "agent_run", "sensitive", "What it runs can do anything you can.", now).unwrap();
+        assert_eq!(modes.decide("", "sensitive", "shell", "agent_run", AGENT_RUN, "dangerous", now), Decision::Run { unasked: true });
     }
 
     /// What the mode's sentence says on a machine with a standing rule: no promise of a card
@@ -2034,7 +2047,7 @@ mod mind_mode_tests {
                     ("dangerous", "shell", "agent_run", open),
                     ("sensitive", "calendar", "delete_event", gone),
                 ] {
-                    let shell = modes.decide(grade, app, action, Declared::from_purpose(purpose), "dangerous", now);
+                    let shell = modes.decide("", grade, app, action, Declared::from_purpose(purpose), "dangerous", now);
                     let authority = Authority { ceiling: "dangerous".into(), mode: read.clone(), granted: false, asks_above: None };
                     let app_side = gate::decide(&authority, app, action, grade, purpose);
                     assert_eq!(
@@ -2079,10 +2092,10 @@ mod mind_mode_tests {
             (Mode::Bypass, "sensitive", Decision::Run { unasked: true }),
             (Mode::Bypass, "dangerous", Decision::Run { unasked: true }),
             // The two bypasses are the same column for anything that can be undone.
-            (Mode::BypassAll, "safe", Decision::Run { unasked: false }),
-            (Mode::BypassAll, "standard", Decision::Run { unasked: false }),
-            (Mode::BypassAll, "sensitive", Decision::Run { unasked: true }),
-            (Mode::BypassAll, "dangerous", Decision::Run { unasked: true }),
+            (Mode::Bypass, "safe", Decision::Run { unasked: false }),
+            (Mode::Bypass, "standard", Decision::Run { unasked: false }),
+            (Mode::Bypass, "sensitive", Decision::Run { unasked: true }),
+            (Mode::Bypass, "dangerous", Decision::Run { unasked: true }),
         ];
 
         for (mode, grade, want) in expect {
@@ -2090,7 +2103,7 @@ mod mind_mode_tests {
             modes.person_set_mode(*mode, Bypass::Hour, now, 0);
             // `files.move`, not `calendar.delete_event`: this table is about the grade alone, and
             // the action it is driven with must be one the app says nothing about undoing.
-            let got = modes.decide(grade, "files", "move", false, "dangerous", now);
+            let got = modes.decide("", grade, "files", "move", false, "dangerous", now);
             match (want, &got) {
                 (Decision::Refuse { .. }, Decision::Refuse { why }) => {
                     assert!(!why.is_empty(), "{mode:?}/{grade}: a refusal has to say why");
@@ -2117,7 +2130,7 @@ mod mind_mode_tests {
             (Mode::Ask, "safe", Decision::Run { unasked: false }),
             (Mode::Auto, "safe", Decision::Run { unasked: false }),
             (Mode::Bypass, "safe", Decision::Run { unasked: false }),
-            (Mode::BypassAll, "safe", Decision::Run { unasked: false }),
+            (Mode::Bypass, "safe", Decision::Run { unasked: false }),
             // Plan refuses every write already, for its own reasons.
             (Mode::Plan, "standard", Decision::Refuse { why: String::new() }),
             (Mode::Plan, "sensitive", Decision::Refuse { why: String::new() }),
@@ -2139,15 +2152,15 @@ mod mind_mode_tests {
             // Full bypass does not ask. It says so on a red confirmation with a countdown, and a
             // card after that would make the confirmation a lie — so it is written down
             // instead, which is what `unasked: true` at `standard` means here.
-            (Mode::BypassAll, "standard", Decision::Run { unasked: true }),
-            (Mode::BypassAll, "sensitive", Decision::Run { unasked: true }),
-            (Mode::BypassAll, "dangerous", Decision::Run { unasked: true }),
+            (Mode::Bypass, "standard", Decision::Run { unasked: true }),
+            (Mode::Bypass, "sensitive", Decision::Run { unasked: true }),
+            (Mode::Bypass, "dangerous", Decision::Run { unasked: true }),
         ];
 
         for (mode, grade, want) in expect {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(*mode, Bypass::Hour, now, 0);
-            let got = modes.decide(grade, "calendar", "delete_event", true, "dangerous", now);
+            let got = modes.decide("", grade, "calendar", "delete_event", true, "dangerous", now);
             match (want, &got) {
                 (Decision::Refuse { .. }, Decision::Refuse { why }) => {
                     assert!(!why.is_empty(), "{mode:?}/{grade}: a refusal has to say why");
@@ -2162,12 +2175,12 @@ mod mind_mode_tests {
         let mut modes = at(Mode::Ask);
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
         assert_eq!(
-            modes.decide("sensitive", "calendar", "delete_event", false, "dangerous", now),
+            modes.decide("", "sensitive", "calendar", "delete_event", false, "dangerous", now),
             Decision::Run { unasked: true },
             "a recoverable sensitive action is what `auto` is for"
         );
         assert_eq!(
-            modes.decide("sensitive", "calendar", "delete_event", true, "dangerous", now),
+            modes.decide("", "sensitive", "calendar", "delete_event", true, "dangerous", now),
             Decision::Ask,
             "and one the app says cannot be undone is what the menu already promised"
         );
@@ -2181,18 +2194,18 @@ mod mind_mode_tests {
         for mode in Mode::ALL {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
-            assert_eq!(modes.decide("safe", "terminal", "read", open, "dangerous", now), Decision::Run { unasked: false }, "{mode:?}");
+            assert_eq!(modes.decide("", "safe", "terminal", "read", open, "dangerous", now), Decision::Run { unasked: false }, "{mode:?}");
             for grade in ["standard", "sensitive"] {
-                let got = modes.decide(grade, "terminal", "run", open, "dangerous", now);
+                let got = modes.decide("", grade, "terminal", "run", open, "dangerous", now);
                 match mode {
                     Mode::Plan => assert!(matches!(got, Decision::Refuse { .. }), "{mode:?}/{grade}: {got:?}"),
-                    Mode::Bypass | Mode::BypassAll => assert_eq!(got, Decision::Run { unasked: true }, "{mode:?}/{grade}"),
+                    Mode::Bypass | Mode::Bypass => assert_eq!(got, Decision::Run { unasked: true }, "{mode:?}/{grade}"),
                     _ => assert_eq!(got, Decision::Ask, "{mode:?}/{grade}"),
                 }
             }
             // With the person's "Allow for this session", the rest of the session runs — logged.
             modes.rules = vec![Rule { app: "terminal".into(), action: "run".into() }];
-            let ruled = modes.decide("sensitive", "terminal", "run", open, "dangerous", now);
+            let ruled = modes.decide("", "sensitive", "terminal", "run", open, "dangerous", now);
             match mode {
                 Mode::Plan => assert!(matches!(ruled, Decision::Refuse { .. })),
                 _ => assert_eq!(ruled, Decision::Run { unasked: true }, "{mode:?}: the rule covers it"),
@@ -2202,7 +2215,7 @@ mod mind_mode_tests {
         let run = "Type a command line into the active shell. What it runs can do anything you can.";
         assert!(approvals::open_ended(run) && approvals::may_offer_session_rule("sensitive", run));
         let mut modes = at(Mode::Ask);
-        modes.person_add_rule("terminal", "run", "sensitive", run).expect("a person may allow it for the session");
+        modes.person_add_rule("", "terminal", "run", "sensitive", run).expect("a person may allow it for the session");
     }
 
     /// Pranab's rule for the session rules (29 September 2026): the person tightening the mode
@@ -2215,12 +2228,12 @@ mod mind_mode_tests {
         let with_rule = |mode: Mode| {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Minutes15, now, 0);
-            modes.person_add_rule("terminal", "run", "sensitive", run).unwrap();
+            modes.person_add_rule("", "terminal", "run", "sensitive", run).unwrap();
             modes
         };
 
         // A person going down: auto → ask, bypass → plan.
-        for (from, to) in [(Mode::Auto, Mode::Ask), (Mode::Bypass, Mode::Plan), (Mode::BypassAll, Mode::Ask)] {
+        for (from, to) in [(Mode::Auto, Mode::Ask), (Mode::Bypass, Mode::Plan), (Mode::Bypass, Mode::Ask)] {
             let mut modes = with_rule(from);
             modes.person_set_mode(to, Bypass::Hour, now, 0);
             assert!(modes.rules().is_empty(), "{from:?} → {to:?}: the rules went");
@@ -2229,7 +2242,7 @@ mod mind_mode_tests {
             assert!(modes.take_unaudited().is_empty());
         }
         // Staying at auto or above keeps them (#1353): full bypass → bypass, bypass → auto.
-        for (from, to) in [(Mode::BypassAll, Mode::Bypass), (Mode::Bypass, Mode::Auto), (Mode::BypassAll, Mode::Auto)] {
+        for (from, to) in [(Mode::Bypass, Mode::Bypass), (Mode::Bypass, Mode::Auto), (Mode::Bypass, Mode::Auto)] {
             let mut modes = with_rule(from);
             modes.person_set_mode(to, Bypass::Hour, now, 0);
             assert_eq!(modes.rules().len(), 1, "{from:?} → {to:?}: the rule stays");
@@ -2251,7 +2264,7 @@ mod mind_mode_tests {
         let after = now + Duration::from_secs(15 * 60 + 1);
         assert!(modes.rules_at(after).is_empty(), "the clock has lowered it already");
         assert_eq!(
-            modes.decide("sensitive", "terminal", "run", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }, "dangerous", after),
+            modes.decide("", "sensitive", "terminal", "run", Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }, "dangerous", after),
             Decision::Ask,
             "a rule given in bypass does not answer after it lapsed"
         );
@@ -2261,7 +2274,7 @@ mod mind_mode_tests {
         assert!(modes.rules().is_empty() && modes.cleared().len() == 1);
 
         // A new rule makes the old line stale.
-        modes.person_add_rule("files", "move", "sensitive", "Move a file.").unwrap();
+        modes.person_add_rule("", "files", "move", "sensitive", "Move a file.").unwrap();
         assert!(modes.cleared().is_empty());
 
         assert_eq!(
@@ -2278,11 +2291,11 @@ mod mind_mode_tests {
         let now = Instant::now();
         let mut modes = at(Mode::Ask);
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
-        modes.person_add_rule("files", "move", "sensitive", "Move a file.").unwrap();
+        modes.person_add_rule("", "files", "move", "sensitive", "Move a file.").unwrap();
         modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now, 0);
         let after = now + Duration::from_secs(15 * 60 + 1);
         modes
-            .person_add_rule_at("calendar", "move_event", "sensitive", "Move an event.", after)
+            .person_add_rule_at("", "calendar", "move_event", "sensitive", "Move an event.", after)
             .unwrap();
         assert!(!modes.lapse(after + Duration::from_secs(1)), "the lapse already happened");
         assert_eq!(modes.rules().len(), 2, "the new rule stands beside the one from before the bypass");
@@ -2301,11 +2314,11 @@ mod mind_mode_tests {
             let mut modes = at(Mode::Ask);
             modes.rules = vec![Rule { app: "terminal".into(), action: "run_and_clean".into() }];
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
-            assert_eq!(modes.decide("sensitive", "terminal", "run_and_clean", both, "dangerous", now), Decision::Ask, "{mode:?}");
+            assert_eq!(modes.decide("", "sensitive", "terminal", "run_and_clean", both, "dangerous", now), Decision::Ask, "{mode:?}");
         }
         let mut full = at(Mode::Ask);
-        full.person_set_mode(Mode::BypassAll, Bypass::Hour, now, 0);
-        assert_eq!(full.decide("sensitive", "terminal", "run_and_clean", both, "dangerous", now), Decision::Run { unasked: true });
+        full.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
+        assert_eq!(full.decide("", "sensitive", "terminal", "run_and_clean", both, "dangerous", now), Decision::Run { unasked: true });
         let said = "Run it, then delete what it made. It cannot be undone. What it runs can do anything you can.";
         assert!(!approvals::may_offer_session_rule("sensitive", said));
         assert_eq!(Declared::from_purpose(said), both);
@@ -2323,7 +2336,7 @@ mod mind_mode_tests {
         for mode in Mode::ALL {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
-            let got = modes.decide("sensitive", "calendar", "delete_event", true, "standard", now);
+            let got = modes.decide("", "sensitive", "calendar", "delete_event", true, "standard", now);
             let Decision::Refuse { why } = got else {
                 panic!("{mode:?} asked about something above the machine ceiling");
             };
@@ -2337,7 +2350,7 @@ mod mind_mode_tests {
     fn mind_mode_plan_refuses_in_words_a_person_can_read() {
         let now = Instant::now();
         let modes = at(Mode::Plan);
-        let Decision::Refuse { why } = modes.decide("standard", "notes", "write", false, "dangerous", now)
+        let Decision::Refuse { why } = modes.decide("", "standard", "notes", "write", false, "dangerous", now)
         else {
             panic!("plan mode must refuse a write");
         };
@@ -2353,7 +2366,7 @@ mod mind_mode_tests {
         for mode in Mode::ALL {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(mode, Bypass::UntilRestart, now, 0);
-            let got = modes.decide("dangerous", "system", "kill", false, "standard", now);
+            let got = modes.decide("", "dangerous", "system", "kill", false, "standard", now);
             let Decision::Refuse { why } = got else {
                 panic!("{mode:?} let a dangerous action past a `standard` machine ceiling");
             };
@@ -2364,7 +2377,7 @@ mod mind_mode_tests {
         // And at the ceiling, the mode decides again as normal.
         let modes = at(Mode::Ask);
         assert_eq!(
-            modes.decide("standard", "notes", "write", false, "standard", now),
+            modes.decide("", "standard", "notes", "write", false, "standard", now),
             Decision::Run { unasked: false }
         );
     }
@@ -2375,7 +2388,7 @@ mod mind_mode_tests {
         for mode in Mode::ALL {
             let mut modes = at(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
-            let got = modes.decide("spicy", "notes", "write", false, "dangerous", now);
+            let got = modes.decide("", "spicy", "notes", "write", false, "dangerous", now);
             assert!(
                 matches!(got, Decision::Refuse { .. }),
                 "{mode:?} ran an action whose grade this OS does not define"
@@ -2397,7 +2410,7 @@ mod mind_mode_tests {
         let later = now + Duration::from_secs(15 * 60 + 1);
         assert_eq!(modes.mode(later), Mode::Auto, "a lapsed bypass is not still in force");
         assert_eq!(
-            modes.decide("dangerous", "system", "kill", false, "dangerous", later),
+            modes.decide("", "dangerous", "system", "kill", false, "dangerous", later),
             Decision::Ask,
             "and the mode it came back to is the one deciding"
         );
@@ -2413,15 +2426,15 @@ mod mind_mode_tests {
         let now = Instant::now();
         let mut modes = at(Mode::Ask);
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
-        modes.person_set_mode(Mode::BypassAll, Bypass::Minutes15, now, 0);
-        assert_eq!(modes.mode(now), Mode::BypassAll);
+        modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now, 0);
+        assert_eq!(modes.mode(now), Mode::Bypass);
         assert_eq!(modes.bypass_left(now).map(|d| d.as_secs()), Some(15 * 60));
         assert_eq!(modes.previous(now), Mode::Auto);
 
         let later = now + Duration::from_secs(15 * 60 + 1);
         assert_eq!(modes.mode(later), Mode::Auto, "a lapsed full bypass is not still in force");
         assert_eq!(
-            modes.decide("sensitive", "calendar", "delete_event", true, "dangerous", later),
+            modes.decide("", "sensitive", "calendar", "delete_event", true, "dangerous", later),
             Decision::Ask
         );
         assert!(modes.lapse(later));
@@ -2437,26 +2450,26 @@ mod mind_mode_tests {
         let mut modes = at(Mode::Ask);
         modes.rules = vec![Rule { app: "browser".into(), action: "commit".into() }];
         modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
-        assert_eq!(modes.decide("sensitive", "browser", "commit", true, "dangerous", now), Decision::Ask);
+        assert_eq!(modes.decide("", "sensitive", "browser", "commit", true, "dangerous", now), Decision::Ask);
         assert_eq!(
-            modes.decide("dangerous", "system-monitor", "kill_process", false, "dangerous", now),
+            modes.decide("", "dangerous", "system-monitor", "kill_process", false, "dangerous", now),
             Decision::Run { unasked: true },
             "everything else still runs unasked, and is written down"
         );
 
-        modes.person_set_mode(Mode::BypassAll, Bypass::Hour, now, 0);
+        modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
         assert_eq!(
-            modes.decide("sensitive", "calendar", "delete_event", true, "dangerous", now),
+            modes.decide("", "sensitive", "calendar", "delete_event", true, "dangerous", now),
             Decision::Run { unasked: true },
             "full bypass runs what cannot be undone, and the audit records it"
         );
         assert_eq!(
-            modes.decide("sensitive", "browser", "commit", true, "dangerous", now),
+            modes.decide("", "sensitive", "browser", "commit", true, "dangerous", now),
             Decision::Run { unasked: true },
             "full bypass asks nothing, the browser's commit included, and the audit records it (decision D)"
         );
         // And the ceiling still outranks it.
-        let Decision::Refuse { why } = modes.decide("dangerous", "browser", "commit", true, "sensitive", now)
+        let Decision::Refuse { why } = modes.decide("", "dangerous", "browser", "commit", true, "sensitive", now)
         else {
             panic!("full bypass reached past the machine ceiling");
         };
@@ -2471,7 +2484,7 @@ mod mind_mode_tests {
         let mut modes = at(Mode::Ask);
         modes.person_set_mode(Mode::Plan, Bypass::Hour, now, 0);
         modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 1_790_000_000);
-        modes.person_set_mode(Mode::BypassAll, Bypass::Minutes15, now + Duration::from_secs(60), 1_790_000_060);
+        modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now + Duration::from_secs(60), 1_790_000_060);
         assert_eq!(modes.previous(now), Mode::Plan, "not `bypass`");
         assert_eq!(modes.bypass_started_unix, 1_790_000_000, "the window opened with the first");
         let after = now + Duration::from_secs(60 + 15 * 60 + 1);
@@ -2486,7 +2499,7 @@ mod mind_mode_tests {
     fn mind_mode_the_socket_enters_neither_bypass_but_may_step_full_bypass_down() {
         let now = Instant::now();
         for from in [Mode::Plan, Mode::Ask, Mode::Auto] {
-            for wanted in [Mode::Bypass, Mode::BypassAll] {
+            for wanted in [Mode::Bypass, Mode::Bypass] {
                 let mut modes = at(from);
                 let err = modes.lower_from_socket(wanted, now).expect_err("never from the socket");
                 assert!(err.contains("cannot be entered from here"), "{err}");
@@ -2497,13 +2510,13 @@ mod mind_mode_tests {
         // Already in bypass: asking for either is still not something the socket does.
         let mut modes = at(Mode::Ask);
         modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
-        assert!(modes.lower_from_socket(Mode::BypassAll, now).is_err(), "a raise, and a bypass");
+        assert!(modes.lower_from_socket(Mode::Bypass, now).is_err(), "a raise, and a bypass");
         assert!(modes.lower_from_socket(Mode::Bypass, now).is_err());
         assert_eq!(modes.mode(now), Mode::Bypass);
 
         // Full bypass down to bypass: allowed, and the clock the person chose still runs.
         let mut modes = at(Mode::Auto);
-        modes.person_set_mode(Mode::BypassAll, Bypass::Minutes15, now, 0);
+        modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now, 0);
         assert_eq!(modes.lower_from_socket(Mode::Bypass, now).unwrap(), Mode::Bypass);
         assert_eq!(modes.mode(now), Mode::Bypass);
         assert_eq!(modes.previous(now), Mode::Auto);
@@ -2514,7 +2527,7 @@ mod mind_mode_tests {
         // And out of either bypass to anything below it, as before.
         for down in [Mode::Auto, Mode::Ask, Mode::Plan] {
             let mut modes = at(Mode::Ask);
-            modes.person_set_mode(Mode::BypassAll, Bypass::Hour, now, 0);
+            modes.person_set_mode(Mode::Bypass, Bypass::Hour, now, 0);
             assert_eq!(modes.lower_from_socket(down, now).unwrap(), down);
             assert!(modes.bypass_left(now).is_none(), "{down:?}: the bypass is over");
             assert_eq!(modes.mode(now + Duration::from_secs(60 * 60 + 1)), down);
@@ -2526,9 +2539,9 @@ mod mind_mode_tests {
     fn mind_mode_the_chip_names_which_bypass() {
         assert_eq!(chip_text(Mode::Auto, None), "Do the small things");
         assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask for a while 43m");
-        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask at all 43m");
-        assert_eq!(chip_text(Mode::BypassAll, Some(Duration::from_secs(59))), "Don\u{2019}t ask at all 59s");
-        assert_eq!(chip_text(Mode::BypassAll, None), "Don\u{2019}t ask at all · no end");
+        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Don\u{2019}t ask at all 43m");
+        assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(59))), "Don\u{2019}t ask at all 59s");
+        assert_eq!(chip_text(Mode::Bypass, None), "Don\u{2019}t ask at all · no end");
         assert_eq!(chip_text(Mode::Bypass, None), "Don\u{2019}t ask for a while · no end");
     }
 
@@ -2545,7 +2558,7 @@ mod mind_mode_tests {
         assert_eq!(mode_from(&policy_json(&modes, now, unix), unix).name, "ask");
 
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
-        modes.person_add_rule("calendar", "move_event", "sensitive", "Move an event").unwrap();
+        modes.person_add_rule("", "calendar", "move_event", "sensitive", "Move an event").unwrap();
         let read = mode_from(&policy_json(&modes, now, unix), unix);
         assert_eq!(read.name, "auto");
         assert_eq!(read.session_rules, vec![("calendar".to_string(), "move_event".to_string())]);
@@ -2590,7 +2603,7 @@ mod mind_mode_tests {
         // and they do: bypass asks before what cannot be undone, full bypass does not.
         let mut modes = at(Mode::Ask);
         modes.person_set_mode(Mode::Auto, Bypass::Hour, now, 0);
-        modes.person_set_mode(Mode::BypassAll, Bypass::Minutes15, now, unix);
+        modes.person_set_mode(Mode::Bypass, Bypass::Minutes15, now, unix);
         let text = policy_json(&modes, now, unix);
         let read = mode_from(&text, unix);
         assert_eq!(read.name, "bypass_all");
@@ -2631,10 +2644,10 @@ mod mind_mode_tests {
     /// half is what makes a hand-edited `settings.yaml` harmless.
     #[test]
     fn mind_mode_bypass_is_never_persisted_and_never_booted_into() {
-        for bypass in [Mode::Bypass, Mode::BypassAll] {
+        for bypass in [Mode::Bypass, Mode::Bypass] {
             assert_eq!(to_store(bypass, Mode::Auto), Mode::Auto, "{bypass:?}");
             assert_eq!(to_store(bypass, Mode::Bypass), Mode::Ask, "{bypass:?}");
-            assert_eq!(to_store(bypass, Mode::BypassAll), Mode::Ask, "{bypass:?}");
+            assert_eq!(to_store(bypass, Mode::Bypass), Mode::Ask, "{bypass:?}");
             assert_eq!(Modes::new(bypass).mode(Instant::now()), Mode::Ask, "{bypass:?}");
         }
         assert_eq!(to_store(Mode::Bypass, Mode::Auto).as_str(), "auto");
@@ -2666,29 +2679,29 @@ mod mind_mode_tests {
             .expect("a recoverable sensitive action may have a rule");
 
         assert_eq!(
-            modes.decide("sensitive", "files", "move", false, "dangerous", now),
+            modes.decide("", "sensitive", "files", "move", false, "dangerous", now),
             Decision::Run { unasked: true },
             "the rule is what stops the asking, and it is recorded as unasked"
         );
         // Same action, different arguments — a rule is deliberately not argument-bound.
         assert_eq!(
-            modes.decide("sensitive", "files", "move", false, "dangerous", now),
+            modes.decide("", "sensitive", "files", "move", false, "dangerous", now),
             Decision::Run { unasked: true }
         );
         assert_eq!(
-            modes.decide("sensitive", "files", "delete", false, "dangerous", now),
+            modes.decide("", "sensitive", "files", "delete", false, "dangerous", now),
             Decision::Ask,
             "a rule for one action is not a rule for its neighbour"
         );
         assert_eq!(
-            modes.decide("sensitive", "calendar", "move", false, "dangerous", now),
+            modes.decide("", "sensitive", "calendar", "move", false, "dangerous", now),
             Decision::Ask,
             "nor for the same word in another app"
         );
 
         modes.person_revoke_rule("files", "move");
         assert_eq!(
-            modes.decide("sensitive", "files", "move", false, "dangerous", now),
+            modes.decide("", "sensitive", "files", "move", false, "dangerous", now),
             Decision::Ask
         );
     }
@@ -2713,14 +2726,14 @@ mod mind_mode_tests {
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
 
             assert_eq!(
-                modes.decide("sensitive", "calendar", "delete_event", true, "dangerous", now),
+                modes.decide("", "sensitive", "calendar", "delete_event", true, "dangerous", now),
                 Decision::Ask,
                 "{mode:?}: a rule must not answer a card raised because it cannot be undone"
             );
             // And the rule is a real rule — it is the sentence that disarms it, not the rule
             // being missing.
             assert_eq!(
-                modes.decide("sensitive", "calendar", "delete_event", false, "dangerous", now),
+                modes.decide("", "sensitive", "calendar", "delete_event", false, "dangerous", now),
                 Decision::Run { unasked: true },
                 "{mode:?}: the same rule covers the same action when it can be undone"
             );
@@ -2754,16 +2767,16 @@ mod mind_mode_tests {
     fn mind_mode_a_session_rule_is_not_a_way_around_anything() {
         let now = Instant::now();
         let mut modes = at(Mode::Ask);
-        modes.person_add_rule("files", "move", "sensitive", "Move a file.").unwrap();
+        modes.person_add_rule("", "files", "move", "sensitive", "Move a file.").unwrap();
 
-        let above = modes.decide("sensitive", "files", "move", false, "standard", now);
+        let above = modes.decide("", "sensitive", "files", "move", false, "standard", now);
         assert!(
             matches!(above, Decision::Refuse { .. }),
             "a rule must not carry anything past the machine ceiling"
         );
 
         modes.person_set_mode(Mode::Plan, Bypass::Hour, now, 0);
-        let planned = modes.decide("sensitive", "files", "move", false, "dangerous", now);
+        let planned = modes.decide("", "sensitive", "files", "move", false, "dangerous", now);
         assert!(
             matches!(planned, Decision::Refuse { .. }),
             "and plan mode outranks a rule made before it"
@@ -2780,7 +2793,7 @@ mod mind_mode_tests {
         assert_eq!(modes.mode(now), Mode::Plan);
 
         // Up is not, in any of its shapes.
-        for wanted in [Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll] {
+        for wanted in [Mode::Ask, Mode::Auto, Mode::Bypass, Mode::Bypass] {
             let err = modes
                 .lower_to(wanted, now)
                 .expect_err("only a person raises the mode");
@@ -2814,10 +2827,10 @@ mod mind_mode_tests {
         assert!(Mode::Plan.permissiveness() < Mode::Ask.permissiveness());
         assert!(Mode::Ask.permissiveness() < Mode::Auto.permissiveness());
         assert!(Mode::Auto.permissiveness() < Mode::Bypass.permissiveness());
-        assert!(Mode::Bypass.permissiveness() < Mode::BypassAll.permissiveness(), "full bypass is the loosest");
+        assert!(Mode::Bypass.permissiveness() < Mode::Bypass.permissiveness(), "full bypass is the loosest");
         for mode in Mode::ALL {
             assert_eq!(Mode::parse(mode.as_str()), Some(mode));
-            assert_eq!(mode.is_bypass(), matches!(mode, Mode::Bypass | Mode::BypassAll));
+            assert_eq!(mode.is_bypass(), matches!(mode, Mode::Bypass | Mode::Bypass));
             // The shell's names are the apps' names: `gate::MODES` is what the file is read with.
             assert!(yantrik_ipc_transport::gate::MODES.iter().any(|(m, _)| *m == mode.as_str()), "{mode:?}");
             assert_eq!(yantrik_ipc_transport::gate::is_bypass(mode.as_str()), mode.is_bypass());
@@ -3136,7 +3149,12 @@ mod mind_mode_tests {
         }
     }
 
-    fn modes_for(mode: Mode, rules: &[(&str, &str)], now: Instant) -> Modes {
+    /// Who is asking in every vector that names a rule (#1687): a rule is keyed by agent too, so
+    /// the file carries the asker beside the rules and one case where the rule is another agent's.
+    const ASKER: &str = "pi:c-1";
+    const OTHER_AGENT: &str = "hermes:main";
+
+    fn modes_for(mode: Mode, rules: &[(&str, &str, &str)], now: Instant) -> Modes {
         let mut modes = Modes::new(Mode::Ask);
         modes.person_set_mode(mode, Bypass::Hour, now, 0);
         // Straight into the field rather than through `person_add_rule`, because the generator
@@ -3145,7 +3163,7 @@ mod mind_mode_tests {
         // unreachable from a click and are generated anyway, because `decide` has to refuse to
         // honour such a rule on its own rather than trusting the card to have never made one.
         modes.rules =
-            rules.iter().map(|(a, b)| Rule { app: a.to_string(), action: b.to_string() }).collect();
+            rules.iter().map(|(a, b, who)| Rule { app: a.to_string(), action: b.to_string(), agent: who.to_string() }).collect();
         modes
     }
 
@@ -3189,11 +3207,13 @@ mod mind_mode_tests {
         let said = [(false, false), (true, false), (false, true), (true, true)];
 
         // (name, the rules the shell would be publishing for THIS subject)
-        let rule_cases: &[(&str, fn(&str, &str) -> Vec<(String, String)>)] = &[
+        let rule_cases: &[(&str, fn(&str, &str) -> Vec<(String, String, String)>)] = &[
             ("none", |_, _| vec![]),
-            ("same", |app, action| vec![(app.to_string(), action.to_string())]),
+            ("same", |app, action| vec![(app.to_string(), action.to_string(), ASKER.to_string())]),
             // A rule for the app's own neighbour. It must never cover the action beside it.
-            ("other", |app, _| vec![(app.to_string(), "rename".to_string())]),
+            ("other", |app, _| vec![(app.to_string(), "rename".to_string(), ASKER.to_string())]),
+            // The same action, given to another agent (#1687): it must never cover this one.
+            ("other_agent", |app, action| vec![(app.to_string(), action.to_string(), OTHER_AGENT.to_string())]),
         ];
         // The administrator's standing rule for this very subject (15 October 2026), carried as
         // `standing_rules` beside an empty `rules`. Its own case rather than a column on every
@@ -3207,11 +3227,11 @@ mod mind_mode_tests {
                     for ceiling in ceilings {
                         for (rule_name, make_rules) in rule_cases {
                             let rules = make_rules(app, action);
-                            let borrowed: Vec<(&str, &str)> =
-                                rules.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+                            let borrowed: Vec<(&str, &str, &str)> =
+                                rules.iter().map(|(a, b, who)| (a.as_str(), b.as_str(), who.as_str())).collect();
                             let modes = modes_for(mode, &borrowed, now);
                             let decision =
-                                modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
+                                modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
                             // The id names every input, in the order the file's `_` note
                             // explains them, so a failing vector can be read without looking it
                             // up. `unrecoverable=` spells the field it comes from rather than
@@ -3230,8 +3250,9 @@ mod mind_mode_tests {
                                 "grade": grade,
                                 "mode": mode.as_str(),
                                 "ceiling": ceiling,
+                                "agent": ASKER,
                                 "rules": rules.iter()
-                                    .map(|(a, b)| serde_json::json!([a, b]))
+                                    .map(|(a, b, who)| serde_json::json!([a, b, who]))
                                     .collect::<Vec<_>>(),
                                 "env_cap": serde_json::Value::Null,
                                 "unrecoverable": cannot_undo,
@@ -3241,10 +3262,10 @@ mod mind_mode_tests {
                         }
                         let standing = standing_case(app, action);
                         let modes = modes_for(mode, &[], now).with_standing_rules(
-                            standing.iter().map(|(a, b)| Rule { app: a.clone(), action: b.clone() }).collect(),
+                            standing.iter().map(|(a, b)| Rule { app: a.clone(), action: b.clone(), agent: String::new() }).collect(),
                         );
                         let decision =
-                            modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
+                            modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, ceiling, now);
                         out.push(serde_json::json!({
                             "id": format!(
                                 "act/{}/{grade}/unrecoverable={cannot_undo}/open_ended={open}/ceiling={ceiling}/rule=standing",
@@ -3257,6 +3278,7 @@ mod mind_mode_tests {
                             "grade": grade,
                             "mode": mode.as_str(),
                             "ceiling": ceiling,
+                            "agent": ASKER,
                             "rules": Vec::<serde_json::Value>::new(),
                             "standing_rules": standing.iter()
                                 .map(|(a, b)| serde_json::json!([a, b]))
@@ -3282,11 +3304,11 @@ mod mind_mode_tests {
                     for cap in ["standard", "sensitive", "dangerous"] {
                         for (rule_name, make_rules) in &rule_cases[..2] {
                             let rules = make_rules(app, action);
-                            let borrowed: Vec<(&str, &str)> =
-                                rules.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+                            let borrowed: Vec<(&str, &str, &str)> =
+                                rules.iter().map(|(a, b, who)| (a.as_str(), b.as_str(), who.as_str())).collect();
                             let modes = modes_for(mode, &borrowed, now);
                             let decision =
-                                modes.decide(grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
+                                modes.decide(ASKER, grade, app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
                             let decision = capped(decision, grade, Some(cap));
                             let id = format!(
                                 "cap/{}/{grade}/unrecoverable={cannot_undo}/open_ended={open}/cap={cap}/rule={rule_name}",
@@ -3301,8 +3323,9 @@ mod mind_mode_tests {
                                 "grade": grade,
                                 "mode": mode.as_str(),
                                 "ceiling": "dangerous",
+                                "agent": ASKER,
                                 "rules": rules.iter()
-                                    .map(|(a, b)| serde_json::json!([a, b]))
+                                    .map(|(a, b, who)| serde_json::json!([a, b, who]))
                                     .collect::<Vec<_>>(),
                                 "env_cap": cap,
                                 "unrecoverable": cannot_undo,
@@ -3322,7 +3345,7 @@ mod mind_mode_tests {
                 let (app, action) = subject(cannot_undo, open);
                 let modes = modes_for(mode, &[], now);
                 let decision =
-                    modes.decide("sensitive", app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
+                    modes.decide(ASKER, "sensitive", app, action, Declared { cannot_be_undone: cannot_undo, open_ended: open, take_back: false, kind: None }, "dangerous", now);
                 let decision = capped(decision, "sensitive", Some("nonsense"));
                 out.push(serde_json::json!({
                     "id": format!(
@@ -3336,6 +3359,7 @@ mod mind_mode_tests {
                     "grade": "sensitive",
                     "mode": mode.as_str(),
                     "ceiling": "dangerous",
+                    "agent": ASKER,
                     "rules": Vec::<serde_json::Value>::new(),
                     "env_cap": "nonsense",
                     "unrecoverable": cannot_undo,
@@ -3496,8 +3520,8 @@ mod mind_mode_tests {
         for v in vectors {
             let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
             let (app, action) = (s("app"), s("action"));
-            let rules: Vec<(&str, &str)> =
-                if v["session_rule"] == true { vec![(app.as_str(), action.as_str())] } else { vec![] };
+            let rules: Vec<(&str, &str, &str)> =
+                if v["session_rule"] == true { vec![(app.as_str(), action.as_str(), "")] } else { vec![] };
             let mode = Mode::parse(&s("mode")).expect("a mode");
             let modes = modes_for(mode, &rules, now);
             let unrecoverable = v["unrecoverable"] == true;
@@ -3507,7 +3531,7 @@ mod mind_mode_tests {
             assert_eq!(approvals::unrecoverable(&s("purpose")), unrecoverable, "{}", s("id"));
             assert_eq!(approvals::open_ended(&s("purpose")), open_ended, "{}", s("id"));
             let declared = Declared::from_purpose(&s("purpose"));
-            let got = match modes.decide(&s("grade"), &app, &action, declared, &s("ceiling"), now) {
+            let got = match modes.decide("", &s("grade"), &app, &action, declared, &s("ceiling"), now) {
                 Decision::Run { .. } => "run",
                 Decision::Ask => "ask",
                 Decision::Refuse { .. } => "refuse",

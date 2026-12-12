@@ -28,7 +28,7 @@ mod tests {
     /// sentence keeps a list of things that still ask, which would be a card an agent waits for.
     #[test]
     fn the_agents_description_and_the_confirmation_say_the_same_of_full_bypass() {
-        let confirmation = Mode::BypassAll.meaning().to_lowercase();
+        let confirmation = Mode::Bypass.meaning().to_lowercase();
         let description = set_mind_mode_description().to_lowercase();
         assert!(confirmation.starts_with("nothing will ask") && confirmation.contains("recorded"), "{confirmation}");
         assert!(description.contains("nothing is asked; everything under the ceiling runs and is recorded"), "{description}");

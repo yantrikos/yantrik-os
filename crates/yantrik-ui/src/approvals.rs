@@ -2312,7 +2312,7 @@ mod approvals_tests {
         assert_eq!(card.warning, "The app says this cannot be undone.");
         let mut modes = crate::mind_mode::Modes::default();
         assert!(
-            modes.person_add_rule(&card.app, &card.action, &card.grade, &card.said).is_err(),
+            modes.person_add_rule("", &card.app, &card.action, &card.grade, &card.said).is_err(),
             "nor may a rule be stored for it"
         );
     }

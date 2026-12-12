@@ -1581,3 +1581,29 @@ The bridge asks the shell first in both bypasses, so the line does not depend on
 
 **Vectors.** `mind_mode_write_vectors` fails when the committed vectors are not what the generator
 writes.
+
+
+## 12 December 2026 — Bypass means bypass (#1687, round 2)
+
+Pranab's revised decision on #1687: Bypass works like Claude Code's bypass mode. The person turns it on
+on purpose and from then on nothing asks; what holds is the sandbox and raises no card.
+
+- **Four modes, as the person sees them:** Plan, Ask, Auto, Bypass. Bypass is the old `bypass_all`
+  (socket and file name kept); the old `bypass`, which asked before what cannot be undone, is Auto, and a
+  file or shell that still says `bypass` is read as `auto`. `Mode::Bypass` is the one time-boxed mode.
+- **Bypass asks nothing:** hand-offs, mail, web typing, deleting for good, taint. No "Asked even in
+  Bypass" card and no `asked_in_bypass_because`. Plan refuses, the machine ceiling, Mind View and
+  isolation (#1685, #1690) stay, as refusals with a sentence.
+- **Time box:** 15 min / 1 h / until stopped; the chip carries the time left (`chip_label`, as before) and
+  the bar has a one-press Stop (`person_stop_bypass`, `BypassStop` in `bar/mode_chip.slint`).
+- **Recorded:** `Decision::Run { unasked: true }` for every action above a read, so
+  `unasked_audit::at_decision` writes each one to the record behind "done on your behalf"; the door's
+  `unasked::is_unasked` does the same for an app's own gate.
+- **Session rules are keyed agent + app + action** (`Rule.agent`, `Modes::decide(agent, ..)`,
+  `Mode.agent` at the door, `[app, action, agent]` in the published file and the vectors). The standing
+  rules of an unattended machine name no agent and cover every caller, as before.
+- **Ending Bypass clears the session rules**, whether by Stop, the clock, or a lowering from the socket,
+  and wherever it lands (Auto included).
+- **One decider:** the shell. The bridge keeps its copy of the table as a pre-filter, held to it by
+  `mind-mode-vectors.json` (now with `agent`, `other_agent` rule cases and Bypass rows), and asks the
+  shell whenever Bypass or a session rule would let a call run; the shell's answer wins.

@@ -594,10 +594,10 @@ TOOLS = [
                        "two minutes, so this one call can take that long; if they allowed it, it "
                        "ran once with exactly those arguments, and if they said no it did not "
                        "run and you should not ask again unless they raise it themselves. In "
-                       "`auto`, `bypass` or `bypass_all` it simply runs and is written into their "
+                       "`auto` or `bypass_all` (shown as Bypass) it simply runs and is written into their "
                        "record of unasked actions — report those as things you did, not as things "
-                       "you were permitted — except that `auto` and `bypass` still ask about "
-                       "anything the app says cannot be undone, and `bypass_all` asks nothing. "
+                       "you were permitted — except that `auto` still asks about "
+                       "anything the app says cannot be undone, and Bypass asks nothing. "
                        "In `plan` every change is refused: say what you WOULD do, in "
                        "full, and leave it with them. Never tell a person to edit a setting or an "
                        "environment variable to get past any of this; the card and the mode chip "
@@ -2158,7 +2158,7 @@ def carries_private(app, action, runs_anything=False, args=None, purpose=""):
 def private_card_line(app, action, args=None, purpose=""):
     """What the person's card says first, when the taint is why they are asked: what this session
     read, why that matters, and that what leaves cannot be undone. That sentence is also what makes
-    a shell that predates `tainted` ask in `ask`, `auto` and `bypass`, and offer no session rule."""
+    a shell that predates `tainted` ask in `ask` and `auto`, and offer no session rule."""
     saw = ", ".join(dict.fromkeys(_SAW_PRIVATE))
     verb, url = sink_address(app, action, args, purpose)
     if verb:
@@ -2444,7 +2444,9 @@ def shell_state():
 # It is duplicated deliberately: the alternative is a second round trip per `os_act` to ask the
 # shell to decide, and the mode already arrives on the read this bridge was making anyway. The
 # cost is that the two can drift; the selftest checks this copy against the same table.
-MODES = ["plan", "ask", "auto", "bypass", "bypass_all"]
+# `bypass_all` is Bypass: it asks nothing (#1687). The old `bypass`, which still asked before what
+# cannot be undone, is Auto; a desktop that still says it is read as `auto`, never as something looser.
+MODES = ["plan", "ask", "auto", "bypass_all"]
 
 
 def mind_mode(state):
@@ -2455,14 +2457,25 @@ def mind_mode(state):
     """
     block = (state or {}).get("mind_mode") or {}
     mode = str(block.get("mode") or "")
+    if mode == "bypass":
+        mode = "auto"
     if mode not in MODES:
         return None, []
     rules = []
     for rule in block.get("session_rules") or []:
         app, action = str(rule.get("app") or ""), str(rule.get("action") or "")
+        # A rule is keyed by the agent it was given to too (#1687); one that names none covers no agent.
         if app and action:
-            rules.append((app, action))
+            rules.append((app, action, str(rule.get("agent") or "")))
     return mode, rules
+
+
+def rule_covers(rules, app, action, agent):
+    """Does a session rule given to `agent` cover `app.action`? `agent` is None when this bridge
+    does not know its own agent id (it holds only a token): then ANY agent's rule counts here, which
+    can only be looser than the shell, so a run answered by a rule is confirmed with the shell,
+    which knows the agent, before it runs (`guard_act`). One decider."""
+    return any(r[0] == app and r[1] == action and (agent is None or r[2] == agent) for r in rules)
 
 
 def standing_rules(state):
@@ -2548,7 +2561,7 @@ def open_ended(purpose):
 
 
 def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool="os_act",
-           runs_anything=False, standing=(), tainted=False, declared=False, conversation_allowed=False, by_kind=False):
+           runs_anything=False, standing=(), tainted=False, declared=False, by_kind=False, agent=None):
     """Run it, ask about it, or refuse it — the whole table, as one pure function.
 
     Returns `(verdict, detail)`:
@@ -2568,11 +2581,11 @@ def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool
 
     `tainted` is a hand-off, command or new web address from a conversation that has read private
     state: a `run` becomes `ask` whatever a rule covers. `declared` is an action whose own sentence says
-    the person allows each call on a card (`ALWAYS_ASKS`): the same. In `bypass_all`, which asks nothing
-    (#1353, decision D, and the owner's "any approvals" on #1357), either one runs, unasked and so
-    written down. Refusals (plan, the ceiling) stand. `conversation_allowed` is the person's one answer
-    for this conversation, given in plain `bypass` (#1521): its tainted COMMANDS then run, written down.
-    A hand-off, an address, what cannot be undone and `declared` stay asked; no other mode reads it.
+    the person allows each call on a card (`ALWAYS_ASKS`): the same. In `bypass_all` (Bypass), which asks
+    nothing (#1353, decision D, #1357 and #1687), either one runs, unasked and so written down, as does
+    every other action above a read. Refusals (plan, the ceiling) stand. `agent` is the asker's agent id,
+    which a session rule is keyed by (#1687): a rule given to one agent does not cover another. `None`
+    means this bridge cannot say, and any agent's rule counts (see `rule_covers`).
 
     `why` is written to be relayed to a person as it stands. Order is the security argument: the
     machine's ceiling is consulted FIRST, so no mode reaches past the owner's standing policy, and
@@ -2626,12 +2639,12 @@ def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool
     # A session rule turns an ask into a run, and never covers what the app says cannot be
     # undone: checked on every call, so an app that rewords its purpose after a rule was made
     # leaves no standing yes over an action that has since become irreversible.
-    covered = (app, action) in rules and not irreversible
+    covered = rule_covers(rules, app, action, agent) and not irreversible
     # The administrator's standing rules (15 October 2026) answer what a session rule answers and
     # less: only in auto and either bypass, and never for a `dangerous` action.
     covered = covered or (
         (app, action) in standing and not irreversible
-        and mode in ("auto", "bypass", "bypass_all") and rank < LADDER.index("dangerous"))
+        and mode in ("auto", "bypass_all") and rank < LADDER.index("dangerous"))
 
     if mode == "plan":
         if rank == 0:
@@ -2644,19 +2657,10 @@ def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool
                 "open to you. Say what you WOULD do — the exact actions and arguments, in order "
                 "— and let the person decide. They switch the mode from the chip in the status "
                 "bar." % (app, action))
-    elif mode == "bypass":
-        # Every grade runs unasked, and what the app says cannot be undone still asks — only
-        # what an app marks, such as a purchase or a calendar delete (Pranab's decision, 28
-        # September 2026). `covered` is always False for such an action, so no session rule
-        # answers it here either. Commands run unasked and are audited (#1353).
-        if irreversible:
-            verdict, detail = ("run", True) if covered else ("ask", None)
-        else:
-            verdict, detail = "run", would_ask
     elif mode == "bypass_all":
-        # Full bypass: the one mode the app's own sentence does not touch. It asks nothing (#1353,
-        # decision D); what runs is written down instead.
-        verdict, detail = "run", would_ask
+        # Bypass: the one mode the app's own sentence does not touch. It asks nothing (#1353,
+        # decision D, #1687); what runs is written down instead — every action above a read.
+        verdict, detail = "run", rank > 0
     elif mode == "auto":
         if rank >= LADDER.index("dangerous") or irreversible or opened:
             verdict, detail = ("run", True) if covered else ("ask", None)
@@ -2683,9 +2687,6 @@ def decide(level, app, action, cannot_undo, mode, rules, machine, cap=None, tool
     # A card even where the mode, a rule or a standing rule says run; full bypass asks nothing, so
     # there the same call runs and is written down.
     if (tainted or declared) and verdict == "run":
-        command = ((app, action) in COMMANDS or runs_anything) and (app, action) not in HANDOFFS
-        if mode == "bypass" and conversation_allowed and command and not declared:
-            return "run", True
         return ("run", True) if mode == "bypass_all" else ("ask", None)
     return verdict, detail
 
@@ -2707,7 +2708,7 @@ def decide_outcome(vector):
         # as the one thing it is. The phrase lists are checked against each other separately.
         vector.get("unrecoverable"),
         vector.get("mode"),
-        [tuple(rule) for rule in vector.get("rules") or []],
+        [tuple(rule) + ("",) * (3 - len(rule)) for rule in vector.get("rules") or []],
         vector.get("ceiling"),
         cap=vector.get("env_cap"),
         tool=vector.get("tool") or "os_act",
@@ -2715,7 +2716,7 @@ def decide_outcome(vector):
         standing=[tuple(rule) for rule in vector.get("standing_rules") or []],
         tainted=bool(vector.get("tainted")),
         declared=bool(vector.get("always_asks")),
-        conversation_allowed=bool(vector.get("conversation_allowed")),
+        agent=vector.get("agent") or "",
     )
     if verdict == "run":
         return "run_logged" if detail else "run"
@@ -2952,7 +2953,7 @@ def guard_act(args):
     refusal, a note to carry back beside the action's own output, — when it ran without anybody
     being asked — the record to report to the shell once the outcome is known, and — when the
     person was asked and said yes — the grant to carry on the `yos act`, which the app's own
-    dispatch spends. The person's mode (plan, ask, auto, bypass, full bypass) is read per call.
+    dispatch spends. The person's mode (plan, ask, auto, bypass) is read per call.
     """
     app, action = args.get("app"), args.get("action")
     if not app or not action:
@@ -3031,7 +3032,6 @@ def guard_act(args):
     surface = getattr(_LOCAL, "surface", "") or surface_name(app)  # the id the app publishes, so an alias is its app (#1576)
     unbacked = unbacked_make(state, surface, action, getattr(_LOCAL, "take_backs", ())); runs_anything = runs_anything or unbacked
     kind_asks = by_kind(getattr(_LOCAL, "kinds", None), surface, action, MAKES_IF_UNREAD, unbacked, state)  # the declared kind (#1576)
-    conv_ok = bool(private) and mode == "bypass" and not sink_address(app, action, args, purpose)[0]
     # Declared by the action itself: asked in every mode but full bypass, as a tainted sink is.
     declared = always_asks(purpose) or (not private and always_asked(surface_name(app), action) and taint_refusal(*outbound_of({"name": "os_act"}, args)) is None)
     if declared and mode != "bypass_all" and not private:
@@ -3043,14 +3043,17 @@ def guard_act(args):
     # One call, one table, the harness's own cap included. See `decide`; `CEILING` is a cap only when set.
     verdict, detail = decide(level, app, action, cannot_undo, mode, rules, machine, cap=cap,
                              runs_anything=runs_anything, standing=standing,
-                             tainted=bool(private) or audited, declared=declared, conversation_allowed=conv_ok, by_kind=kind_asks)
+                             tainted=bool(private) or audited, declared=declared, by_kind=kind_asks)
 
     if verdict.startswith("refuse"):
         return join(unreadable, detail), None, None, None
 
-    # In a bypass the shell writes the line itself, whole, when it answers `not_needed` (#1353); a
-    # card from it means it decided otherwise, and then the person is asked.
-    if verdict == "run" and (detail or audited) and mode in ("bypass", "bypass_all"):
+    # One decider (#1687). In Bypass the shell writes the line itself, whole, when it answers
+    # `not_needed` (#1353); and where a session rule is what let this run, the shell is asked too,
+    # because the rule is keyed by agent and only the shell knows which agent is asking. A card from
+    # it means it decided otherwise, and then the person is asked.
+    by_rule = bool(detail) and not cannot_undo and rule_covers(rules, app, action, None)
+    if verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
         request, _ = shell_call("request_approval", {"app": app, "action": action, "grade": level,
                                 "purpose": purpose, "args_json": bound, "requester": requester_name(state)})
         if request and request.get("request_id"):
@@ -3065,7 +3068,7 @@ def guard_act(args):
         # can only be full bypass, and "Bypass ended" counts what the bypass itself bought. (Only
         # `unasked` actions reach this line, so `cannot_undo` and the table's `irreversible`
         # cannot differ — a `safe` action is never unasked.)
-        covered = (app, action) in rules and not cannot_undo
+        covered = rule_covers(rules, app, action, None) and not cannot_undo
         # Was it the administrator's standing rule that let it through, rather than the mode or
         # the person's own rule? Asked of the table, as below: the same call without the standing
         # rules. The record says so — `standing_rule` — so a person reading it can tell an action

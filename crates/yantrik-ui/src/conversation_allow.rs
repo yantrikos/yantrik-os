@@ -434,7 +434,7 @@ mod tests {
         assert!(allowed_in(Mode::Bypass, "hermes:gateway@turn-1-1"));
         assert!(!allowed_in(Mode::Bypass, "hermes:gateway@turn-1-2"), "the next turn does not share it");
         assert!(!allowed_in(Mode::Bypass, "pi:main@aa"), "nor does another conversation on the same bridge");
-        for other in [Mode::Plan, Mode::Ask, Mode::Auto, Mode::BypassAll] {
+        for other in [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass] {
             assert!(!allowed_in(other, "hermes:gateway@turn-1-1"), "{other:?} reads no answer");
         }
         assert_eq!(keep_if_bypass(Mode::Bypass), Mode::Bypass, "plain Bypass keeps it");
@@ -468,7 +468,7 @@ mod tests {
         assert!(card_key(Mode::Bypass, false, run.0, run.1, run.2, false).is_none(), "not tainted");
         assert!(card_key(Mode::Ask, true, run.0, run.1, run.2, false).is_none(), "ask: unchanged");
         assert!(card_key(Mode::Auto, true, run.0, run.1, run.2, false).is_none(), "auto: unchanged");
-        assert!(card_key(Mode::BypassAll, true, run.0, run.1, run.2, false).is_none(), "full bypass asks nothing");
+        assert!(card_key(Mode::Bypass, true, run.0, run.1, run.2, false).is_none(), "full bypass asks nothing");
         assert!(card_key(Mode::Bypass, true, run.0, run.1, run.2, true).is_none(), "cannot be undone");
         assert!(card_key(Mode::Bypass, true, "shell", "new_agent", "", false).is_none(), "a hand-off");
         assert!(card_key(Mode::Bypass, true, "shell", "send_to_agent", "", false).is_none(), "a hand-off");

@@ -1125,7 +1125,7 @@ mod tests {
     fn a_session_rule_covers_the_action_it_names_and_no_other() {
         let with_rule = |app: &str, action: &str| {
             let mut mode = Mode::named("ask");
-            mode.session_rules.push((app.to_string(), action.to_string()));
+            mode.session_rules.push((app.to_string(), action.to_string(), String::new()));
             Authority { ceiling: OPEN.into(), mode, granted: false, asks_above: None }
         };
         let args = json!({"out": "anything.png"});
@@ -1202,7 +1202,7 @@ mod tests {
             );
             let mut mode = Mode::named(&text("mode"));
             if v["session_rule"] == true {
-                mode.session_rules.push((app.clone(), action.clone()));
+                mode.session_rules.push((app.clone(), action.clone(), String::new()));
             }
             let authority = Authority { ceiling: text("ceiling"), mode, granted: v["grant"] == true, asks_above: None };
 

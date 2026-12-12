@@ -98,7 +98,7 @@ mod tests {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
         // Full bypass asks nothing (#1353, decision D).
-        assert!(matches!(decide(Mode::BypassAll), Decision::Run { .. }), "full bypass runs it");
+        assert!(matches!(decide(Mode::Bypass), Decision::Run { .. }), "full bypass runs it");
         assert!(matches!(decide(Mode::Plan), Decision::Refuse { .. }), "plan");
         assert!(gate::decide(&authority("bypass_all"), "shell", ACTION, &grade, &said).is_ok(), "full bypass on the wire");
         for mode in ["ask", "auto", "bypass", "plan"] {

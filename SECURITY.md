@@ -68,31 +68,34 @@ also run with no card:
 
 - **Allow for this session** answers every later command until the shell restarts. A standing
   rule is stored and outlives restarts.
-- The `bypass_all` mode asks for nothing (22 November 2026). Mail sends, typing into web pages,
-  deleting for good, the actions that always ask in other modes and a conversation's commands
-  after it has read your private data all run. What stays is the tool permission, plan mode,
-  Private mode and the time box. The shell writes each unasked action into the audit with its
-  full arguments, so you can read afterwards what was done.
-- Plain `bypass` runs commands unasked and audited, and still asks before what an app says cannot
-  be undone. An app's own gate, which every app and the Python SDK apply at dispatch
-  (`gate::decide`, `yantrik_surface.gate`), has no taint input: it does not know whether the
-  caller has read private data, so in plain `bypass` and `bypass_all` it runs an open-ended call
-  (a command) with no card. Where a call reaches an app through the shell or the `yos-mcp` bridge,
-  the shell's own table decides first, applies the taint outside Full bypass and writes the audit
-  line. A program that reaches an app's socket directly meets only the app's gate, which in
-  either bypass hands the shell the whole call before it runs one the `ask` mode would have
-  asked about (`record_gate_decision`): the shell writes the line, and if it cannot be reached or
-  cannot write the line, the call does not run. So the record covers every road. A call through
-  the shell and the bridge is on it twice, once where the shell decided and once where the app's
-  gate let it in.
+- **Bypass asks for nothing**, as Claude Code's bypass mode does (22 November 2026; #1687). The modes are
+  Plan, Ask, Auto and Bypass; Bypass is `bypass_all` on the socket, and the old `bypass`, which still
+  asked before what cannot be undone, is Auto now (an older file that says `bypass` is read as `auto`).
+  Mail sends, typing into web pages, deleting for good, the actions that always ask in other modes and a
+  conversation's commands after it has read your private data all run, with no card for any of them.
+  What stays is not a question: Plan refuses, the machine's tool permission, Mind View failing closed,
+  Private mode, a Mind never typing into your tabs (#1685) and the time box (15 minutes, an hour or until
+  you stop it; the bar shows the time left and a Stop). The shell writes every action it takes above a
+  read into the audit with its full arguments, so you can read afterwards what was done. Ending it, by
+  Stop or by the time running out, clears the session rules.
+- **A session rule is one agent's.** "Allow for this session" given to one agent for `terminal.run` covers
+  that agent and that action only; another agent asks again. The shell is the one decider (`Modes::decide`):
+  the bridge asks it whenever a rule or Bypass would let a call run, and obeys the answer. An app's own
+  gate, which every app and the Python SDK apply at dispatch (`gate::decide`, `yantrik_surface.gate`), has
+  no taint input: it does not know whether the caller has read private data, so in Bypass it runs an
+  open-ended call (a command) with no card. Where a call reaches an app through the shell or the `yos-mcp`
+  bridge, the shell's own table decides first and writes the audit line. A program that reaches an app's
+  socket directly meets only the app's gate, which in Bypass hands the shell the whole call before it runs
+  anything above a read (`record_gate_decision`): the shell writes the line, and if it cannot be reached or
+  cannot write the line, the call does not run. So the record covers every road. A call through the shell
+  and the bridge is on it twice, once where the shell decided and once where the app's gate let it in.
 - **Apps opened in Mind View keep asking.** Only a caller in the shell's own session cgroup (or
   root) reads as you to `record_gate_decision`. An app's gate in a process the shell cannot place
   as you, such as an app opened in Mind View, is refused and fails closed: its unasked calls do not
-  run in either bypass, so those apps keep asking even in Full bypass. Where the shell runs under a
+  run in Bypass, so those apps keep asking even in Bypass. Where the shell runs under a
   user manager every caller can read as a Mind, so every gate's record call is refused. Which
   processes make the record call is to be confirmed on a test VM.
-- In Full bypass a call held from your phone also runs, audited; plain `bypass` and every other
-  mode still ask for it.
+- In Bypass a call held from your phone also runs, audited; every other mode still asks for it.
 - **The record.** The shell writes its lines, never the caller: a caller's report of how a call
   went is kept in its own `reported` field and matched on the hash of the whole arguments, and a
   report that matches nothing is a labelled note, not an entry. The file is `0600`, its folder

@@ -1837,7 +1837,7 @@ mod tests {
         assert_eq!(with_rule.name, "ask");
         assert_eq!(
             with_rule.session_rules,
-            vec![("calendar".to_string(), "move_event".to_string())]
+            vec![("calendar".to_string(), "move_event".to_string(), String::new())]
         );
 
         // Missing, empty, not JSON, or a mode this OS does not define: `ask`.

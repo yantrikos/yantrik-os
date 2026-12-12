@@ -208,8 +208,11 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // The mode and the machine's ceiling decide first: a refusal stands. Plan mode
                 // changes nothing from a phone either. Otherwise a held agent is always asked, where
                 // the mode or a desk session rule would have let it run.
-                let full_bypass = crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll;
-                let table = match crate::mind_mode::decide(&grade, &app, &action, declared) {
+                let full_bypass = crate::mind_mode::current() == crate::mind_mode::Mode::Bypass;
+                // Session rules are the agent's own: the verified agent of the caller, from the
+                // token and the kernel, never from anything the request says (#1687).
+                let asking_agent = who_is_asking(&requester).agent;
+                let table = match crate::mind_mode::decide(&asking_agent, &grade, &app, &action, declared) {
                     refused @ crate::mind_mode::Decision::Refuse { .. } => refused,
                     _ if held_from_phone && crate::mind_mode::current().as_str() == "plan" => {
                         crate::mind_mode::Decision::Refuse {
@@ -236,7 +239,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     // Who answered (mode, session rule, standing rule) is said in `answered`
                     // (`approval_answer`); nothing a caller sends sets it.
                     crate::mind_mode::Decision::Run { unasked } => {
-                        let answer = crate::approval_answer::not_needed(&app, &action, &grade, declared);
+                        let answer = crate::approval_answer::not_needed(&asking_agent, &app, &action, &grade, declared);
                         // The shell writes the line itself, with the whole arguments (#1353); a
                         // caller's later report only completes it.
                         if unasked {
@@ -274,15 +277,6 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                     &explained,
                     if agent.is_empty() { &asker } else { &agent },
                 );
-                // In Bypass a card is the exception, so it says why it is one (#1687).
-                let explained = match crate::taint_ask::asked_in_bypass_because(
-                    crate::mind_mode::current() == crate::mind_mode::Mode::Bypass,
-                    &app, &action, &published_purpose, cannot_be_undone,
-                ) {
-                    Some(why) => format!("Asked even in Bypass: {why}. {explained}").trim().to_string(),
-                    None => explained,
-                };
-
                 // And one line beside the arguments saying what their handles are, from the same
                 // `describe` the grade came from (#54) — empty for a call that names nothing by
                 // handle and for an app that publishes no index. Display only: `parsed` goes to
@@ -1496,7 +1490,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             if let Err(e) =
                 // `said`, not `purpose`: the app's own sentence, whole, which the caller cannot
                 // leave out and the card's bound cannot cut (#504).
-                crate::mind_mode::person_add_rule(&card.app, &card.action, &card.grade, &card.said)
+                crate::mind_mode::person_add_rule(&card.verified.agent, &card.app, &card.action, &card.grade, &card.said)
             {
                 tracing::warn!(request = %id, reason = %e, "no session rule was made for it");
             }
@@ -1542,9 +1536,9 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         }
     });
 
-    // Which bypass and for how long, both off the red confirmation: `bypass` still asks before
-    // what cannot be undone, `bypass_all` asks nothing (bar a tainted call). Anything else — a mode that is not a
-    // bypass, a duration that is not one of the three — is dropped, never read as a default.
+    // How long, off the red confirmation: Bypass (`bypass_all`) asks nothing (#1687). Anything else —
+    // a mode that is not Bypass, a duration that is not one of the three — is dropped, never read
+    // as a default.
     let bypass_ui = ui.as_weak();
     ui.on_mind_bypass_chosen(move |kind, duration| {
         let Some(mode) = crate::mind_mode::Mode::parse(&kind).filter(|m| m.is_bypass()) else { return };
@@ -1552,6 +1546,18 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
         crate::mind_mode::person_set_mode(mode, bypass);
         tracing::warn!(mode = mode.as_str(), duration = %duration, "a person put this desktop into a bypass");
         if let Some(ui) = bypass_ui.upgrade() {
+            publish_mode(&ui);
+        }
+    });
+
+    // The bar's one-press Stop (#1687): ends Bypass now, back to the mode it came from, which clears
+    // the session rules as the clock running out does.
+    let stop_ui = ui.as_weak();
+    ui.on_mind_bypass_stop(move || {
+        if crate::mind_mode::person_stop_bypass() {
+            tracing::warn!("a person stopped Bypass");
+        }
+        if let Some(ui) = stop_ui.upgrade() {
             publish_mode(&ui);
         }
     });
@@ -2461,7 +2467,7 @@ mod control_approvals_tests {
     const MODE_PERMITTED: &[&str] = &["set_mind_mode"];
 
     /// The functions in `mind_mode` that a person's click reaches, and nothing else may.
-    const PERSON_ONLY: &[&str] = &["person_set_mode", "person_add_rule", "person_revoke_rule", "person_set_private"];
+    const PERSON_ONLY: &[&str] = &["person_set_mode", "person_add_rule", "person_revoke_rule", "person_set_private", "person_stop_bypass"];
 
     /// The function those callbacks are wired in. Anything else naming them is the bug.
     const CALLBACK_HOME: &str = "wire";

@@ -357,7 +357,7 @@ export component SettingsScreen inherits Rectangle {
     in property <string> mind-mode-label: "Ask";
     in property <string> mind-mode-means: "";
     // Either bypass — `bypass` or `bypass_all` ("Full bypass") — lights the one Bypass button.
-    property <bool> mind-in-bypass: root.mind-mode == "bypass" || root.mind-mode == "bypass_all";
+    property <bool> mind-in-bypass: root.mind-mode == "bypass_all";
     callback mind-mode-chosen(string);
     /// Neither bypass is set from here. It routes to the status bar's menu, which is where the
     /// confirmation and the durations live — one place, so there is one thing to get right.
@@ -1374,10 +1374,10 @@ export component SettingsScreen inherits Rectangle {
                                             spacing: Theme.sp-2;
 
                                             for choice in [
-                                                { id: "plan", label: "Look only" },
-                                                { id: "ask", label: "Ask me first" },
-                                                { id: "auto", label: "Small things" },
-                                                { id: "bypass", label: "Don't ask" },
+                                                { id: "plan", label: "Plan" },
+                                                { id: "ask", label: "Ask" },
+                                                { id: "auto", label: "Auto" },
+                                                { id: "bypass", label: "Bypass" },
                                             ] : Rectangle {
                                                 height: 28px;
                                                 horizontal-stretch: 1;

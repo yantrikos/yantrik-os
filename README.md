@@ -193,8 +193,8 @@ which are not. The whole path from download to attached mind is in
   |---|---|
   | `plan` | read only; every change is refused and it has to say what it *would* do |
   | `ask` | routine things run; sensitive ones put a card in front of you (the default) |
-  | `auto` | sensitive things run; destructive ones still ask, and so does the first command of a session |
-  | `bypass` / `bypass_all` | little or nothing is asked. Time-boxed, never written to disk, so no machine boots into either |
+  | `auto` | routine things run; destructive or outward ones still ask, and so does the first command of a session |
+  | `bypass_all` (Bypass) | nothing is asked and everything is recorded. Time-boxed, never written to disk, so no machine boots into it; the bar shows the time left and a Stop |
 
 - **Minds.** A Mind is any agent that attaches to the desktop through the
   [harness protocol](docs/harness.md): the built-in Yantrik Mind, and Hermes, Pi, DeepSeek and
