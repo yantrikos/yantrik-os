@@ -232,6 +232,14 @@ Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
 Unattended-Upgrade::Remove-Unused-Dependencies "false";
 APT
 
+# apt refreshes the security-update count that `yantrik-update status` reads: root runs this hook
+# after `apt-get update` and every dpkg run, and it never fails apt. Same text as yantrik-update writes.
+sudo tee "$ROOTFS/etc/apt/apt.conf.d/53yantrik-security-cache" > /dev/null <<'APT'
+// Keeps the security-update count that `yantrik-update status` shows (#1681). Never fails apt.
+APT::Update::Post-Invoke-Success { "[ -x /opt/yantrik/bin/yantrik-update ] && timeout 120 /opt/yantrik/bin/yantrik-update refresh-security-cache >/dev/null 2>&1 || true"; };
+DPkg::Post-Invoke { "[ -x /opt/yantrik/bin/yantrik-update ] && timeout 120 /opt/yantrik/bin/yantrik-update refresh-security-cache >/dev/null 2>&1 || true"; };
+APT
+
 # The packages every Yantrik machine has (#854): one list, read here and by yantrik-update. The
 # updater's own parser reads it, so a line one of them would refuse is refused by both, and the
 # build stops rather than ship an image the updater disagrees with.

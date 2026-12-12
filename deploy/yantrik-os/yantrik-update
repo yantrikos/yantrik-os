@@ -902,6 +902,7 @@ from it. Change it with: yantrik-update set-channel nightly" ;;
     reconcile_security_sources || true
     reconcile_packages || true
     reconcile_pinned_debs || true
+    security_refresh_cache || true
     reconcile_subids || true
     reconcile_polkit || true
     reconcile_helpers || true
@@ -1218,6 +1219,7 @@ EOF
     reconcile_security_sources || true
     reconcile_packages || true
     YANTRIK_ALLOW_DOWNGRADE="$allow_downgrade" reconcile_pinned_debs || true
+    security_refresh_cache || true
   fi
 
   if [ "$reboot" = 1 ]; then
@@ -2158,7 +2160,7 @@ for f in files:
                     continue
                 k, v = line.split(":", 1)
                 fields[k.strip().lower()] = v.strip()
-            if fields.get("enabled", "yes").lower() in ("no", "false", "0"):
+            if fields.get("enabled", "yes").strip().lower() in ("no", "false", "0", "off", "without", "disable"):
                 continue
             if "deb" not in fields.get("types", "").split():
                 continue
@@ -2188,10 +2190,19 @@ security_sources_body() { # <apt dir> <codename>
     uri="http://deb.debian.org/debian"
     info "no main Debian source found in $d; using $uri for the missing suites" >&2
   fi
-  case "$uri" in
-    */debian/|*/debian) sec_uri="${uri%/}-security" ;;
-    *) sec_uri="http://deb.debian.org/debian-security"
-       info "the main source ($uri) has no debian-security beside it; using $sec_uri" >&2 ;;
+  # Debian's own hosts (deb.debian.org, ftp.de.debian.org, ...): ordinary mirrors do not carry the
+  # security archive, which lives on deb.debian.org alone. A local or company mirror is the
+  # machine's own choice, and the archive is looked for beside the main one.
+  local host base
+  host="$(printf '%s' "$uri" | sed -E 's#^[A-Za-z][A-Za-z0-9+.-]*://([^/@]*@)?([^/:]*).*#\2#' | tr 'A-Z' 'a-z')"
+  case "$host" in
+    debian.org|*.debian.org) sec_uri="http://deb.debian.org/debian-security" ;;
+    *)
+      case "${uri%/}" in
+        */debian) sec_uri="${uri%/}-security" ;;
+        *) base="$(printf '%s' "$uri" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://[^/]*).*#\1#')"; sec_uri="$base/debian-security" ;;
+      esac
+      info "the main source ($uri) is not a debian.org host; looking for the security archive at $sec_uri" >&2 ;;
   esac
   local comps="main contrib non-free non-free-firmware" key="/usr/share/keyrings/debian-archive-keyring.gpg"
   if [ "$need_sec" = 1 ]; then
@@ -2203,10 +2214,13 @@ security_sources_body() { # <apt dir> <codename>
     printf 'Types: deb\nURIs: %s\nSuites: %s-updates\nComponents: %s\nSigned-By: %s\n' "$uri" "$cn" "$comps" "$key"
   fi
 }
+# The temp file's name: apt reads every file of apt.conf.d and sources.list.d by name, and skips one
+# ending in .dpkg-tmp (a leading dot is not enough in apt.conf.d), so a half-written file is never read.
+security_tmp_name() { printf '%s.dpkg-tmp' "$1"; }
 # Written beside the target and renamed into place, mode 0644 root:root. A rename replaces a
 # symlink standing at the target instead of following it.
 security_write() { # <dest> <body file>
-  local dest="$1" tmp="$(dirname "$1")/.$(basename "$1").new.$$" as=()
+  local dest="$1" tmp; tmp="$(security_tmp_name "$1")"; local as=()
   if [ "$(id -u)" != 0 ] && ! selftest_standins; then as=(sudo -n); fi
   if selftest_standins; then
     install -m 0644 "$2" "$tmp" && mv -T -f "$tmp" "$dest"
@@ -2267,12 +2281,29 @@ reconcile_security_sources() {
     if [ -L "$ac/52yantrik-unattended-upgrades" ] || ! cmp -s "$tmp" "$ac/52yantrik-unattended-upgrades" 2>/dev/null; then
       security_write "$ac/52yantrik-unattended-upgrades" "$tmp" || true
     fi
+    security_hook_body > "$tmp"
+    if [ -L "$ac/$SECURITY_HOOK_NAME" ] || ! cmp -s "$tmp" "$ac/$SECURITY_HOOK_NAME" 2>/dev/null; then
+      security_write "$ac/$SECURITY_HOOK_NAME" "$tmp" || true
+    fi
     if [ ! -e "$ac/20auto-upgrades" ]; then
       printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$tmp"
       security_write "$ac/20auto-upgrades" "$tmp" || true
     fi
   fi
   rm -f "$tmp"
+}
+
+# The cache refresh hook: apt runs it after `apt-get update` and after every dpkg run (unattended
+# upgrades and manual installs too), as root, so only root ever fills the cache `status` reads. It
+# never fails apt: a timeout, `|| true`, and its own errors swallowed. The image build writes the same
+# text. The path is the image's own; where it is not executable the hook does nothing.
+SECURITY_HOOK_NAME="53yantrik-security-cache"
+security_hook_body() {
+  local run='[ -x /opt/yantrik/bin/yantrik-update ] && timeout 120 /opt/yantrik/bin/yantrik-update refresh-security-cache >/dev/null 2>&1 || true'
+  printf '%s\n' \
+    '// Keeps the security-update count that `yantrik-update status` shows (#1681). Never fails apt.' \
+    "APT::Update::Post-Invoke-Success { \"$run\"; };" \
+    "DPkg::Post-Invoke { \"$run\"; };"
 }
 
 # When security updates last ran (unattended-upgrades' own stamp), how many are waiting, and
@@ -2282,9 +2313,11 @@ security_last_run() {
   if [ -e "$f" ]; then date -d "@$(stat -c %Y "$f")" '+%Y-%m-%d %H:%M'; else printf 'never'; fi
 }
 # The count is a simulated full upgrade (a kernel's new ABI package is only in a full-upgrade),
-# which is an apt solve: so it is kept in a root-owned file and made again only when apt's lists
-# are newer than it or it is over six hours old. No network, nothing installed.
+# which is an apt solve. Only root runs it: apt's hook, `reconcile` and `apply` refresh a root-owned
+# file, and `status` as anyone else only reads that file (it says `unknown` when there is none it
+# can trust). No network, nothing installed, and no sudo attempt on the status path.
 security_cache_file() { apt_setting SECURITY_CACHE /var/lib/yantrik/security-pending; }
+security_is_root() { [ "$(id -u)" = 0 ] || { selftest_standins && [ "$(apt_setting SECURITY_AS_ROOT 0)" = 1 ]; }; }
 security_pending_compute() {
   local sim
   if selftest_standins && [ -n "${YANTRIK_SECURITY_SIM:-}" ]; then sim="$(cat "$YANTRIK_SECURITY_SIM" 2>/dev/null)"
@@ -2292,31 +2325,51 @@ security_pending_compute() {
   else printf 'unknown'; return 0; fi
   printf '%s\n' "$sim" | grep -E '^Inst ' | grep -c -- '-security' || true
 }
-security_pending() {
-  local cache lists now age cached n
-  cache="$(security_cache_file)"; lists="$(apt_setting APT_LISTS /var/lib/apt/lists)"; now="$(date +%s)"
-  if [ -f "$cache" ] && [ ! -L "$cache" ] && { [ "$(stat -c %u "$cache" 2>/dev/null)" = 0 ] || selftest_standins; }; then
-    read -r age cached < "$cache" 2>/dev/null || true
-    if [ -n "${age:-}" ] && [ -n "${cached:-}" ] && [ "$age" -le "$now" ] 2>/dev/null \
-       && [ $((now - age)) -lt "$(apt_setting SECURITY_CACHE_SECS 21600)" ] \
-       && [ ! "$lists" -nt "$cache" ]; then
-      printf '%s' "$cached"; return 0
-    fi
-  fi
+# The cache's "<epoch> <count>" if the file is a plain, readable, root-owned one; else nothing.
+security_cache_read() {
+  local cache age cached
+  cache="$(security_cache_file)"
+  [ -f "$cache" ] && [ ! -L "$cache" ] && [ -r "$cache" ] || return 1
+  [ "$(stat -c %u "$cache" 2>/dev/null)" = "$(apt_setting SECURITY_CACHE_UID 0)" ] || return 1
+  read -r age cached < "$cache" 2>/dev/null || true
+  [ -n "${age:-}" ] && [ -n "${cached:-}" ] && [ "$age" -ge 0 ] 2>/dev/null || return 1
+  case "$cached" in *[!0-9]*) return 1 ;; esac
+  printf '%s %s' "$age" "$cached"
+}
+# Root only, and nothing else: made beside the file under a name apt ignores, renamed into place.
+security_refresh_cache() {
+  security_is_root || return 0
+  local cache n t; cache="$(security_cache_file)"
   n="$(security_pending_compute)"
-  # Only root (or sudo without a prompt) can write the root-owned file; a failure just means the
-  # next call computes again.
-  if [ "$n" != unknown ]; then
-    local t; t="$(mktemp)"; printf '%s %s\n' "$now" "$n" > "$t"
-    if [ "$(id -u)" = 0 ] || selftest_standins; then
-      mkdir -p "$(dirname "$cache")" 2>/dev/null; install -m 0644 "$t" "$cache.new.$$" 2>/dev/null && mv -T -f "$cache.new.$$" "$cache" 2>/dev/null
-    else
-      sudo -n mkdir -p "$(dirname "$cache")" 2>/dev/null
-      sudo -n install -m 0644 -o root -g root "$t" "$cache.new.$$" 2>/dev/null && sudo -n mv -T -f "$cache.new.$$" "$cache" 2>/dev/null
-    fi
-    rm -f "$t"
+  [ -n "$n" ] && [ "$n" != unknown ] || return 0
+  t="$(security_tmp_name "$cache")"
+  mkdir -p "$(dirname "$cache")" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date +%s)" "$n" > "$t" 2>/dev/null || { rm -f "$t" 2>/dev/null; return 0; }
+  if selftest_standins; then chmod 0644 "$t"; else chown root:root "$t" 2>/dev/null; chmod 0644 "$t"; fi
+  mv -T -f "$t" "$cache" 2>/dev/null || rm -f "$t" 2>/dev/null
+  return 0
+}
+# `refresh-security-cache`: what apt's hook runs. Never an error, so never a failed apt.
+cmd_refresh_security_cache() { ( security_refresh_cache ) >/dev/null 2>&1 || true; exit 0; }
+security_pending() {
+  local got age cached now lists dpkgdb stale=1
+  now="$(date +%s)"
+  got="$(security_cache_read)" && { age="${got% *}"; cached="${got#* }"; } || { age=""; cached=""; }
+  if ! security_is_root; then
+    [ -n "$cached" ] && printf '%s' "$cached" || printf 'unknown'
+    return 0
   fi
-  printf '%s' "$n"
+  lists="$(apt_setting APT_LISTS /var/lib/apt/lists)"; dpkgdb="$(apt_setting DPKG_DB /var/lib/dpkg/status)"
+  if [ -n "$cached" ] && [ "$age" -le "$now" ] 2>/dev/null \
+     && [ $((now - age)) -lt "$(apt_setting SECURITY_CACHE_SECS 21600)" ] \
+     && [ ! "$lists" -nt "$(security_cache_file)" ] && [ ! "$dpkgdb" -nt "$(security_cache_file)" ]; then
+    stale=0
+  fi
+  if [ "$stale" = 1 ]; then
+    security_refresh_cache
+    got="$(security_cache_read)" && cached="${got#* }" || true
+  fi
+  [ -n "$cached" ] && printf '%s' "$cached" || printf 'unknown'
 }
 security_reboot_required() {
   [ -e "$(apt_setting REBOOT_REQUIRED /var/run/reboot-required)" ] && printf yes || printf no
@@ -5270,6 +5323,8 @@ cmd_reconcile() {
   audit_unowned /etc/polkit-1/rules.d '*.rules' polkit
   audit_unowned /etc/sysctl.d '*.conf' sysctl
   audit_unowned /etc/containers/registries.conf.d '*.conf' containers
+  # Last, so the count is made against the sources and packages this run left (#1681).
+  security_refresh_cache || true
 }
 
 # ── install-mind ────────────────────────────────────────────────────────────────────────
@@ -6374,6 +6429,18 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
   is "the updater's drop-in starts by clearing both of Debian's origin lists" \
     '#clear Unattended-Upgrade::Origins-Pattern; #clear Unattended-Upgrade::Allowed-Origins;' \
     "$(printf '%s\n' "$want_uu" | head -2 | tr '\n' ' ' | sed 's/ $//')"
+  # The cache-refresh hook: the text, and that the image writes the same one.
+  local want_hook; want_hook="$(security_hook_body)"
+  for rule in 'APT::Update::Post-Invoke-Success {' 'DPkg::Post-Invoke {' 'yantrik-update refresh-security-cache' 'timeout 120' '|| true'; do
+    t "the hook drop-in has: $rule" "$rule" "$want_hook"
+  done
+  is "the hook drop-in has no #clear" "" "$(printf '%s\n' "$want_hook" | grep '#clear' || true)"
+  is "the hook drop-in's name is not one of apt's skipped suffixes" "53yantrik-security-cache" "$SECURITY_HOOK_NAME"
+  if [ -f "$bd" ]; then
+    local built_hook
+    built_hook="$(sed -n "/53yantrik-security-cache\" > \/dev\/null <<'APT'\$/,/^APT\$/p" "$bd" | sed '1d;$d')"
+    is "the image's hook drop-in is the one the updater writes" "$want_hook" "$built_hook"
+  fi
   if [ -f "$bd" ]; then
     local DEBIAN_SUITE DEBIAN_MIRROR DEBIAN_SECURITY_MIRROR built built_uu
     eval "$(grep -E '^DEBIAN_(SUITE|MIRROR|SECURITY_MIRROR)=' "$bd")"
@@ -6456,28 +6523,99 @@ APT
   out="$(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sb4/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security 2>&1)"
   t "with no main source it falls back to deb.debian.org and says so" "no main Debian source found" "$out"
   t "using deb.debian.org" "URIs: http://deb.debian.org/debian-security" "$(cat "$sb4/apt/sources.list.d/yantrik-security.sources")"
+  # Enabled: off (and the other spellings apt reads as false) does not count either.
+  local v sbe
+  for v in off OFF False 0 Without disable No; do
+    sbe="$root/security-en-$v"; mkdir -p "$sbe/apt/sources.list.d"
+    printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\nSuites: trixie-security\nComponents: main\nEnabled: %s\n' "$v" > "$sbe/apt/sources.list.d/debian.sources"
+    env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sbe/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security >/dev/null 2>&1
+    t "Enabled: $v does not count as having trixie-security" "Suites: trixie-security" "$(cat "$sbe/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
+  done
+  # The mirror: a debian.org host gets the one security archive; a local mirror gets its own.
+  local sbm
+  sbm="$root/security-m1"; mkdir -p "$sbm/apt"
+  printf 'deb http://ftp.de.debian.org/debian trixie main\n' > "$sbm/apt/sources.list"
+  env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sbm/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security >/dev/null 2>&1
+  out="$(cat "$sbm/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
+  t "an ordinary debian.org mirror gets deb.debian.org/debian-security" "URIs: http://deb.debian.org/debian-security" "$out"
+  t "and keeps its own host for trixie-updates" "URIs: http://ftp.de.debian.org/debian" "$out"
+  sbm="$root/security-m2"; mkdir -p "$sbm/apt"
+  printf 'deb http://mirror.corp.example:8080/mirrors/deb trixie main\n' > "$sbm/apt/sources.list"
+  env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sbm/apt" YANTRIK_CODENAME=trixie "$0" reconcile-security >/dev/null 2>&1
+  out="$(cat "$sbm/apt/sources.list.d/yantrik-security.sources" 2>/dev/null)"
+  t "a company mirror gets debian-security beside it, on its own host" "URIs: http://mirror.corp.example:8080/debian-security" "$out"
+  is "and not deb.debian.org" "" "$(printf '%s' "$out" | grep 'URIs: http://deb.debian.org/debian-security' || true)"
   # The person adds the suites themselves: our file goes, nothing else changes.
   printf 'deb http://mirror.example.invalid/debian-security trixie-security main\ndeb http://mirror.example.invalid/debian trixie-updates main\n' > "$sb/apt/sources.list.d/theirs.list"
   local theirs; theirs="$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list" "$sb/apt/sources.list.d/theirs.list")"
   "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
   is "once the person has both suites, our now-redundant file is removed" "none" "$(ls "$sb/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
   is "and none of their lines changed" "$theirs" "$(cat "$sb/apt/sources.list" "$sb/apt/sources.list.d/mine.list" "$sb/apt/sources.list.d/theirs.list")"
-  # status: pending (a full upgrade's), last run and reboot, from stand-ins; cached.
+  # status: only root fills the cache; anyone else reads it, and says `unknown` without one.
   printf 'Inst libc6 [1] (2 Debian-Security:13/stable-security [amd64])\nInst foo [1] (2 Debian:13/stable [amd64])\nInst openssl [1] (2 Debian-Security:13/trixie-security [amd64])\n' > "$sb/sim"
-  : > "$sb/stamp"; : > "$sb/reboot"; mkdir -p "$sb/lists"
-  local st_env=(env YANTRIK_SELFTEST=1 YANTRIK_PREFIX="$sb/prefix" "YANTRIK_SECURITY_SIM=$sb/sim" "YANTRIK_UU_STAMP=$sb/stamp" "YANTRIK_REBOOT_REQUIRED=$sb/reboot" "YANTRIK_SECURITY_CACHE=$sb/cache" "YANTRIK_APT_LISTS=$sb/lists")
+  : > "$sb/stamp"; : > "$sb/reboot"; mkdir -p "$sb/lists"; : > "$sb/dpkg-status"
+  local cuid; cuid="$(id -u)"
+  local st_env=(env YANTRIK_SELFTEST=1 YANTRIK_PREFIX="$sb/prefix" "YANTRIK_SECURITY_SIM=$sb/sim" "YANTRIK_UU_STAMP=$sb/stamp" "YANTRIK_REBOOT_REQUIRED=$sb/reboot" "YANTRIK_SECURITY_CACHE=$sb/cache" "YANTRIK_APT_LISTS=$sb/lists" "YANTRIK_DPKG_DB=$sb/dpkg-status" "YANTRIK_SECURITY_CACHE_UID=$cuid")
+  local root_env=("${st_env[@]}" YANTRIK_SECURITY_AS_ROOT=1)
+  rm -f "$sb/cache"
   out="$("${st_env[@]}" "$0" status --porcelain)"
-  t "status counts the pending security updates" "security_pending=2" "$out"
-  t "says when they last ran" "security_last_run=20" "$out"
-  t "and says a reboot is needed" "reboot_required=yes" "$out"
+  t "with no cache, status says security_pending=unknown" "security_pending=unknown" "$out"
+  t "and keeps its other fields" "security_last_run=20" "$out"
+  t "reboot_required too" "reboot_required=yes" "$out"
   t "the security fields come after the bridge's" "bridge_reason=" "$(printf '%s\n' "$out" | sed -n '/^bridge_reason=/,$p')"
+  t "the updater's own fields are still there" "version=" "$out"
+  is "status as an ordinary user wrote no cache" "none" "$([ -e "$sb/cache" ] && echo there || echo none)"
+  # No write access to the cache directory, and stand-ins for apt-get and sudo that record calls:
+  # an ordinary user's status runs no simulation and tries no sudo.
+  mkdir -p "$sb/ro" "$sb/bin"; chmod 0555 "$sb/ro"; rm -f "$sb/calls"
+  printf '#!/bin/sh\necho "apt-get $*" >> "%s/calls"\nexit 1\n' "$sb" > "$sb/bin/apt-get"
+  printf '#!/bin/sh\necho "sudo $*" >> "%s/calls"\nexit 1\n' "$sb" > "$sb/bin/sudo"
+  chmod 0755 "$sb/bin/apt-get" "$sb/bin/sudo"
+  out="$(env "PATH=$sb/bin:$PATH" "${st_env[@]}" YANTRIK_SECURITY_CACHE="$sb/ro/security-pending" YANTRIK_SECURITY_SIM= "$0" status --porcelain)"
+  t "without write access to the cache directory, status says unknown" "security_pending=unknown" "$out"
+  is "and ran no apt simulation and made no sudo attempt" "none" "$([ -s "$sb/calls" ] && cat "$sb/calls" || echo none)"
+  is "and wrote nothing there" "" "$(ls -A "$sb/ro")"
+  # The refresh (apt's hook, reconcile, apply, and status as root).
+  "${root_env[@]}" "$0" refresh-security-cache; rc=$?
+  is "the refresh exits 0" "0" "$rc"
+  t "and the cache holds the count" " 2" "$(cat "$sb/cache" 2>/dev/null)"
+  is "mode 0644" "644" "$(stat -c %a "$sb/cache" 2>/dev/null)"
+  is "no temp file is left" "" "$(ls -A "$sb" | grep 'dpkg-tmp' || true)"
   rm -f "$sb/sim"
-  t "a second status call reads the cache, not apt" "security_pending=2" "$("${st_env[@]}" "$0" status --porcelain)"
+  t "an ordinary user's status reads the cache" "security_pending=2" "$("${st_env[@]}" "$0" status --porcelain)"
   sleep 1; touch "$sb/lists"
   printf 'Inst a [1] (2 x:13/trixie-security [amd64])\n' > "$sb/sim"
-  t "newer apt lists make it count again" "security_pending=1" "$("${st_env[@]}" "$0" status --porcelain)"
+  t "newer apt lists do not make an ordinary user's status solve" "security_pending=2" "$("${st_env[@]}" "$0" status --porcelain)"
+  t "but root's status counts again" "security_pending=1" "$("${root_env[@]}" "$0" status --porcelain)"
+  sleep 1; touch "$sb/dpkg-status"; printf 'Inst a [1] (2 x:13/trixie-security [amd64])\nInst b [1] (2 x:13/trixie-security [amd64])\n' > "$sb/sim"
+  t "a newer dpkg status makes root's status count again" "security_pending=2" "$("${root_env[@]}" "$0" status --porcelain)"
   printf '1 9\n' > "$sb/cache"
-  t "a cache over six hours old is made again" "security_pending=1" "$("${st_env[@]}" "$0" status --porcelain)"
+  t "a cache over six hours old is made again by root" "security_pending=2" "$("${root_env[@]}" "$0" status --porcelain)"
+  printf '%s 7\n' "$(date +%s)" > "$sb/cache"; chmod 0000 "$sb/cache"
+  t "an unreadable cache is unknown" "security_pending=unknown" "$("${st_env[@]}" "$0" status --porcelain)"
+  chmod 0644 "$sb/cache"
+  t "a cache that is not root's is unknown" "security_pending=unknown" "$(env "${st_env[@]}" YANTRIK_SECURITY_CACHE_UID=$((cuid + 1)) "$0" status --porcelain)"
+  # The refresh never fails apt: apt-get failing, or nowhere to write, is swallowed.
+  rm -f "$sb/calls"; chmod 0555 "$sb/ro"
+  env "PATH=$sb/bin:$PATH" "${root_env[@]}" YANTRIK_SECURITY_CACHE="$sb/ro/sub/security-pending" YANTRIK_SECURITY_SIM= "$0" refresh-security-cache >/dev/null 2>&1; rc=$?
+  is "the refresh exits 0 when apt-get fails and the directory is read-only" "0" "$rc"
+  t "(it did try the simulation)" "apt-get" "$(cat "$sb/calls" 2>/dev/null)"
+  chmod 0755 "$sb/ro"
+  # reconcile writes the hook drop-in like the others: 0644, atomic (no temp left), and a rerun leaves it.
+  "${sec_env[@]}" "$0" reconcile-security >/dev/null 2>&1
+  is "reconcile writes the hook drop-in, the text the updater and the image share" "$want_hook" "$(cat "$sb/apt/apt.conf.d/$SECURITY_HOOK_NAME" 2>/dev/null)"
+  is "mode 0644" "644" "$(stat -c %a "$sb/apt/apt.conf.d/$SECURITY_HOOK_NAME" 2>/dev/null)"
+  is "no temp file is left in apt.conf.d or sources.list.d" "" "$(ls -A "$sb/apt/apt.conf.d" "$sb/apt/sources.list.d" | grep 'dpkg-tmp' || true)"
+  is "temp files are named with a .dpkg-tmp suffix, which apt skips" "$sb/apt/apt.conf.d/52x.dpkg-tmp" "$(security_tmp_name "$sb/apt/apt.conf.d/52x")"
+  is "and for a sources file" "$sb/apt/sources.list.d/yantrik-security.sources.dpkg-tmp" "$(security_tmp_name "$sb/apt/sources.list.d/yantrik-security.sources")"
+  if command -v apt-config >/dev/null 2>&1; then
+    local ah="$root/hook-conf"; mkdir -p "$ah/apt.conf.d"
+    printf 'Yantrik::Seen "yes";\n' > "$ah/apt.conf.d/60half.dpkg-tmp"
+    printf 'Dir::Etc::parts "%s/apt.conf.d";\nDir::Etc::main "/nonexistent";\n' "$ah" > "$ah/main.conf"
+    is "apt reads nothing from a .dpkg-tmp file" "" "$(APT_CONFIG="$ah/main.conf" apt-config dump 2>/dev/null | grep 'Yantrik::Seen' || true)"
+    printf '%s\n' "$want_hook" > "$ah/apt.conf.d/$SECURITY_HOOK_NAME"
+    t "and does read the hook drop-in" "yantrik-update refresh-security-cache" "$(APT_CONFIG="$ah/main.conf" apt-config dump 2>/dev/null | grep 'Post-Invoke')"
+  fi
 
   # N. install-mind: a bundle is checked whole before anything moves, and a Mind that does not
   #    attach is taken back out. Bundles built here, in the package.sh layout. Never as root: its
@@ -8242,7 +8380,7 @@ if [ -r "$ARGS_LIB" ]; then . "$ARGS_LIB"; else
     local c="$1"; shift
     case "$c" in
       help) [ $# -eq 0 ] && return 0 ;;
-      rollback|reconcile|selftest|migrate-ownership|migrate-minds) [ $# -eq 0 ] && return 0 ;;
+      rollback|reconcile|selftest|migrate-ownership|migrate-minds|refresh-security-cache) [ $# -eq 0 ] && return 0 ;;
       mind-egress) [ "$*" = apply ] && return 0 ;;
       set-channel|set_channel) [ $# -eq 1 ] && return 0 ;;
       check|status|apply)
@@ -8282,6 +8420,7 @@ case "$CMD" in
   migrate-harnesses) type cmd_migrate_harnesses >/dev/null 2>&1 || fail "this updater has no harness-isolation.sh beside it"; cmd_migrate_harnesses "$@" ;;
   migrate-ownership) cmd_migrate_ownership ;;
   selftest) cmd_selftest ;;
+  refresh-security-cache) cmd_refresh_security_cache ;;
   reconcile-security) selftest_standins && reconcile_security_sources || fail "reconcile-security is a selftest hook" ;;
   # Printed from a function rather than `sed -n '20,30p' "$0"`, which quietly printed whatever
   # happened to be on those lines after anyone edited the header.
