@@ -307,6 +307,21 @@ pub fn fold(row: usize) -> Vec<Entry> {
     })
 }
 
+/// Who ran the turn that the reply at `row` was, and when: what the OS's record is matched against
+/// (`lens_deeds`). The turn's agent is matched by the agent id the OS verified for a record (never a name), and whether it is the built-in companion,
+/// whose own records carry no token. None when the Lens did not follow that bubble.
+pub fn window(row: usize) -> Option<yantrik_ui_kit::deeds::Window> {
+    FOLLOWING.with(|following| {
+        let f = following.borrow();
+        let (id, n) = f.tracker.turn().cloned().filter(|_| f.row == Some(row))?;
+        crate::agents::store().read(|s| {
+            let a = s.agent(&id)?;
+            let t = a.turns.iter().find(|t| t.n == n)?;
+            Some(yantrik_ui_kit::deeds::Window { agent: id.to_string(), companion: id.harness() == "companion", started: t.started, ended: t.ended, next_started: a.turns.iter().filter(|o| o.n > t.n).map(|o| o.started).min() })
+        })
+    })
+}
+
 /// Whether `agent`'s question `request` is drawn in the reply the Lens is following, so the panel
 /// does not pin a second card for it.
 pub fn in_reply(agent: &AgentId, request: &str) -> bool {
