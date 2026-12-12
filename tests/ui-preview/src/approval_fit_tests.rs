@@ -29,9 +29,23 @@ pub const DOCK_H: f32 = 64.0; // Theme.taskbar-height
 pub const STATUS_BAR: f32 = 36.0; // Theme.status-bar-height
 pub const PANEL_GAP: f32 = 12.0; // Theme.chat-panel-gap
 
-/// `approvals::OPEN_ENDED_WARNING`, the longest warning a card carries.
-const OPEN_ENDED_WARNING: &str = "What it runs can do anything you can. Allowing it for the session lets any mind or \
-    caller on this desktop run any command through it, until the shell restarts or the mode is lowered.";
+/// The longest label a card names an agent by: a 24-character display name (`CLAIM_CHARS`) and a
+/// full `<mind>:<run>` id, as `approvals::agent_label` makes it.
+const LONGEST_AGENT: &str = "Research Assistant Prime (research-assistant:c-7f3a91b2)";
+
+/// Mirrors `approvals::open_ended_warning(LONGEST_AGENT)` (yantrik-ui is not reachable from
+/// ui-preview, so the wording is copied; keep it identical), the longest warning a card carries.
+fn open_ended_warning() -> String {
+    format!(
+        "What it runs can do anything you can. Allowing it for the session lets {LONGEST_AGENT} run any \
+         command through it, until the shell restarts or the mode is lowered."
+    )
+}
+
+/// Mirrors `approvals::session_covers(LONGEST_AGENT)`.
+fn session_covers() -> String {
+    format!("covers only {LONGEST_AGENT}, until restart or the mode is lowered to ask or plan")
+}
 
 /// The card `row_for` makes of the largest request the shell asks about: eight escaped rows that,
 /// with the seven "; " between them, come to exactly the budget — so the line is drawn whole, as
@@ -58,8 +72,8 @@ pub(crate) fn largest() -> ApprovalRequest {
             "Its agent token was not issued to it; no agent's pane shows this.",
         ]),
         explained: "After this, every command this terminal is given runs as you, with your files and your keys.".into(),
-        warning: OPEN_ENDED_WARNING.into(),
-        can_session: true, session_covers: "covers only pi:c-7f3a91, until restart or the mode is lowered to ask or plan".into(),
+        warning: open_ended_warning(),
+        can_session: true, session_covers: session_covers(),
         ..card(RUN_RECIPE_SUMMARY)
     }
 }

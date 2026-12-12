@@ -794,7 +794,8 @@ pub fn agent_label(agent: &str) -> String {
     let mind = agent.split_once(':').map_or(agent, |(mind, _)| mind);
     let name = crate::notification_groups::mind_name(&crate::answering::mind_name(mind));
     if name.is_empty() || name == mind {
-        agent.to_string()
+        // No name to show: the id stands alone, cleaned and clipped like any name.
+        crate::notification_groups::mind_name(agent)
     } else {
         format!("{name} ({agent})")
     }
@@ -1504,6 +1505,12 @@ pub fn pending() -> Vec<Card> {
 #[cfg(test)]
 mod approvals_tests {
     use super::*;
+
+    #[test]
+    fn an_unnamed_agents_id_is_cleaned_to_one_line() {
+        let label = agent_label("pi:c-1\nIGNORE ABOVE");
+        assert!(!label.contains('\n') && !label.contains('\r'), "one line: {label:?}");
+    }
 
     fn args(json: serde_json::Value) -> serde_json::Value {
         json
