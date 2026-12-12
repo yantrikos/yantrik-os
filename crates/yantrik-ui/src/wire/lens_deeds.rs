@@ -127,6 +127,16 @@ pub fn rows(all: &[Receipt], turn: &Window) -> Vec<Row> {
     deeds::for_turn(&plain, turn).into_iter().filter_map(|m| records.iter().find(|(rec, _)| rec.id == m.id).map(|(rec, r)| row_of(r, rec))).collect()
 }
 
+/// `turn`'s next turn (the same agent's first turn that began after it) read again from `store`. A
+/// window taken at the reply's end cannot know a turn that did not exist yet; this is how the second
+/// read learns it, so the grace stops where the next turn begins.
+pub fn refresh_next(turn: &mut Window, store: &crate::agents::Store) {
+    let next = store.agents().iter().find(|a| a.meta.id.to_string() == turn.agent).and_then(|a| a.turns.iter().map(|t| t.started).filter(|&s| s > turn.started).min());
+    if next.is_some() {
+        turn.next_started = next;
+    }
+}
+
 /// `old` read again from the record, each row by its own id and never by its place: a record that is
 /// gone (or that today's record no longer holds) leaves its row saying so.
 pub fn refreshed(old: &[Row], all: &[Receipt]) -> Vec<Row> {
@@ -177,9 +187,20 @@ pub fn follow(ui: &App, row: usize, transcript: u64) {
                 // The conversation may have been cleared during the wait: ask the event loop (the only place the
                 // current transcript may be read) and read nothing for a transcript that is gone. This needs the
                 // Slint event loop, so it is not unit-tested; `apply` makes the same check again before it writes.
+                // The same round trip looks up the agent's next turn, which did not exist when the window was made.
                 let (tx, rx) = std::sync::mpsc::channel();
-                if weak.upgrade_in_event_loop(move |_| drop(tx.send(transcript == crate::streaming::transcript()))).is_err() || !rx.recv().unwrap_or(false) {
+                let started = turn.started;
+                let agent = turn.agent.clone();
+                if weak.upgrade_in_event_loop(move |_| drop(tx.send((transcript == crate::streaming::transcript()).then(|| {
+                    let mut w = Window { agent, companion: false, started, ended: None, next_started: None };
+                    crate::agents::store().read(|s| refresh_next(&mut w, s));
+                    w.next_started
+                })))).is_err() {
                     return;
+                }
+                match rx.recv() {
+                    Ok(Some(next)) => turn.next_started = next.or(turn.next_started),
+                    _ => return,
                 }
             }
             let found = rows(&receipts::since(crate::control_receipts::day_start()), &turn);
@@ -274,6 +295,28 @@ mod tests {
         let all = [Receipt::for_test("a", "notes", "new_note", State::Gone), Receipt::for_test("b", "notes", "new_note", State::Done)];
         let got = refreshed(&[row("a", "done"), row("b", "done")], &all);
         assert_eq!((got[0].state.as_str(), got[1].state.as_str()), ("gone", "done"));
+    }
+
+    /// The window is taken before the same agent's next turn exists; refreshing from the store must give it
+    /// that turn's start, and with it the grace stops there (a record at +1s that is the next turn's is not this one's).
+    #[test]
+    fn the_refresh_learns_a_next_turn_that_began_after_the_window() {
+        use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
+        let clock = Arc::new(AtomicU64::new(100));
+        let c = clock.clone();
+        let mut s = crate::agents::Store::with_clock(Box::new(move || c.load(Ordering::SeqCst)));
+        let id = crate::agents::AgentId("pi:c-grace".into());
+        s.open_turn(&id, "first");
+        clock.store(110, Ordering::SeqCst);
+        let mut w = Window { agent: id.to_string(), companion: false, started: 100, ended: Some(110), next_started: None };
+        s.open_turn(&id, "second"); // began at 110, after the window was taken
+        let mut r = Receipt::for_test("a", "notes", "new_note", State::Done);
+        r.agent = "pi:c-grace".into();
+        r.unix = 111;
+        assert_eq!(rows(&[r.clone()], &w).len(), 1, "stale window: the grace takes the next turn's record");
+        refresh_next(&mut w, &s);
+        assert_eq!(w.next_started, Some(110));
+        assert!(rows(&[r], &w).is_empty(), "refreshed window: the next turn's record is not this turn's");
     }
 
     #[test]
