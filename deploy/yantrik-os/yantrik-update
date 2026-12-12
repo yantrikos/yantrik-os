@@ -2475,7 +2475,9 @@ security_is_debian() {
   local id usr; id="$(os_release_get "$(security_os_etc)" ID)"; usr="$(os_release_get "$(security_os_usr)" ID)"
   [ "$id" = debian ] && return 0
   [ "$id" = yantrik ] && [ "$usr" = debian ] && return 0
-  [ "$usr" = debian ]
+  # Debian's own /usr/lib copy decides only when /etc/os-release names no ID at all: a derivative
+  # that wrote its own /etc file over Debian's base-files copy is that derivative, not Debian.
+  [ -z "$id" ] && [ "$usr" = debian ]
 }
 # What this machine's own sources say, read only: one line per fact, `has <suite>` for each of
 # <codename>-updates and <codename>-security an enabled `deb` source names, and `uri <uri>` for
@@ -7290,6 +7292,23 @@ APT
   is "no sources file is written for Ubuntu" "none" "$(ls "$su/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
   is "no 52 file" "none" "$(ls "$su/apt/apt.conf.d/52yantrik-unattended-upgrades" 2>/dev/null || echo none)"
   is "no 20auto-upgrades" "none" "$(ls "$su/apt/apt.conf.d/20auto-upgrades" 2>/dev/null || echo none)"
+  # The same derivative with Debian's base-files copy left in /usr/lib is still not Debian.
+  local sm="$root/ubuntu-mixed"; mkdir -p "$sm/apt/sources.list.d" "$sm/apt/apt.conf.d"
+  printf 'NAME="Ubuntu"
+ID=ubuntu
+ID_LIKE=debian
+VERSION_CODENAME=noble
+' > "$sm/os-release"
+  printf 'ID=debian
+VERSION_CODENAME=trixie
+' > "$sm/usr-os-release"
+  printf 'deb http://archive.ubuntu.com/ubuntu noble main
+' > "$sm/apt/sources.list"
+  out="$(env YANTRIK_SELFTEST=1 "YANTRIK_APT_ETC=$sm/apt" "YANTRIK_OS_RELEASE=$sm/os-release" "YANTRIK_USR_OS_RELEASE=$sm/usr-os-release" "$0" reconcile-security 2>&1)"
+  t "an Ubuntu /etc over Debian's /usr/lib copy is skipped, and it says why" "not a Debian base: no security sources set up" "$out"
+  is "no sources file for it" "none" "$(ls "$sm/apt/sources.list.d/yantrik-security.sources" 2>/dev/null || echo none)"
+  is "no 52 file for it" "none" "$(ls "$sm/apt/apt.conf.d/52yantrik-unattended-upgrades" 2>/dev/null || echo none)"
+  is "no 20auto-upgrades for it" "none" "$(ls "$sm/apt/apt.conf.d/20auto-upgrades" 2>/dev/null || echo none)"
   # The writers' codename guard, run as the scripts have it, against a scratch target root.
   local gw gdir="$root/guard" gscript
   for gw in "$bd" "$(dirname "$bd")/yantrik-install.sh"; do
