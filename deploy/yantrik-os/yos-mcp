@@ -2479,6 +2479,30 @@ def rule_covers(rules, app, action, agent):
                for r in rules)
 
 
+_OWN_AGENT = {}
+
+
+def own_agent():
+    """The verified agent id (`pi:c-7f3a91`) the shell names for this bridge's token, so a session rule
+    is read as the shell reads it (#1687). Asked of the shell by the token's digest — the token itself
+    never leaves — and kept for the token's life. `None` when this bridge cannot say: no token, no
+    answer, an answer with no agent. `rule_covers` then counts any agent's rule, which can only be
+    looser than the shell, and `guard_act` confirms a run on a rule with the shell before it runs."""
+    if not AGENT_TOKEN:
+        return None
+    digest = hashlib.sha256(AGENT_TOKEN.strip().encode("utf-8")).hexdigest()
+    if _OWN_AGENT.get("digest") == digest:
+        return _OWN_AGENT["agent"]
+    result, _ = shell_call("reach_of", {"token_sha256": digest})
+    if isinstance(result, dict) and isinstance(result.get("result"), dict):
+        result = result["result"]
+    agent = result.get("agent") if isinstance(result, dict) else None
+    agent = agent.strip() if isinstance(agent, str) and agent.strip() else None
+    if agent:
+        _OWN_AGENT.update(digest=digest, agent=agent)
+    return agent
+
+
 def standing_rules(state):
     """The `(app, action)` pairs this machine's administrator allows from the shell's start —
     `standing_rules` in `describe shell`'s `mind_mode`, read from root's
@@ -3025,6 +3049,7 @@ def guard_act(args):
     # It is an input to the table now: in `auto`, something the app says cannot be undone is
     # asked about exactly as a `dangerous` action is. `action_detail` already returned it, for the card's words.
     purpose = inferred_fetch(app, action, purpose)
+    agent = own_agent()
     cannot_undo = unrecoverable(purpose)
     runs_anything = open_ended(purpose)
     cap = CEILING if CEILING_SET else None
@@ -3047,24 +3072,34 @@ def guard_act(args):
     # One call, one table, the harness's own cap included. See `decide`; `CEILING` is a cap only when set.
     verdict, detail = decide(level, app, action, cannot_undo, mode, rules, machine, cap=cap,
                              runs_anything=runs_anything, standing=standing,
-                             tainted=bool(private) or audited, declared=declared, by_kind=kind_asks)
+                             tainted=bool(private) or audited, declared=declared, by_kind=kind_asks, agent=agent)
 
     if verdict.startswith("refuse"):
         return join(unreadable, detail), None, None, None
 
     # One decider (#1687). In Bypass the shell writes the line itself, whole, when it answers
     # `not_needed` (#1353); and where a session rule is what let this run, the shell is asked too,
-    # because the rule is keyed by agent and only the shell knows which agent is asking. A card from
-    # it means it decided otherwise, and then the person is asked.
-    by_rule = bool(detail) and not cannot_undo and rule_covers(rules, app, action, None)
+    # because the rule is keyed by agent and the shell is the one that knows which agent is asking.
+    # A card from it means it decided otherwise, and then the person is asked.
+    #
+    # Fail closed: a run that rests on a session rule goes ahead only on the shell's `not_needed`.
+    # A shell that does not answer in time, refuses, or says something this bridge cannot read has
+    # not confirmed the rule, so the person is asked instead of the rule being trusted.
+    by_rule = bool(detail) and not cannot_undo and rule_covers(rules, app, action, agent)
+    rests_on_rule = by_rule and mode != "bypass_all"
     if verdict == "run" and (detail or audited) and (mode == "bypass_all" or by_rule):
         request, _ = shell_call("request_approval", {"app": app, "action": action, "grade": level,
                                 "purpose": purpose, "args_json": bound, "requester": requester_name(state),
                                 **({"tainted": True} if was_tainted else {})})
         if request and request.get("request_id"):
             verdict = "ask"
+        elif rests_on_rule and not (isinstance(request, dict) and request.get("status") == "not_needed"):
+            verdict = "ask"
 
     if verdict == "run":
+        # `detail` is the table's "ask mode would have raised a card": a read never is, so a read is
+        # never written down. "Everything a Bypass run does is written down" means everything that
+        # changes something (round 3 decision), not everything it reads.
         unasked = bool(detail or audited)
         if not unasked:
             return None, (unreadable or None), None, None
@@ -3073,14 +3108,14 @@ def guard_act(args):
         # can only be full bypass, and "Bypass ended" counts what the bypass itself bought. (Only
         # `unasked` actions reach this line, so `cannot_undo` and the table's `irreversible`
         # cannot differ — a `safe` action is never unasked.)
-        covered = rule_covers(rules, app, action, None) and not cannot_undo
+        covered = rule_covers(rules, app, action, agent) and not cannot_undo
         # Was it the administrator's standing rule that let it through, rather than the mode or
         # the person's own rule? Asked of the table, as below: the same call without the standing
         # rules. The record says so — `standing_rule` — so a person reading it can tell an action
         # the machine's administrator allowed from one they allowed themselves.
         by_standing = (not covered and bool(standing) and decide(
             level, app, action, cannot_undo, mode, rules, machine, cap=cap,
-            runs_anything=runs_anything, by_kind=kind_asks)[0] == "ask")
+            runs_anything=runs_anything, by_kind=kind_asks, agent=agent)[0] == "ask")
         audit = {
             "app": app, "action": action, "grade": level,
             "mode": "rule" if covered else "standing_rule" if by_standing else mode,

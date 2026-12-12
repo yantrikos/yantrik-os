@@ -2192,7 +2192,7 @@ mod mind_mode_tests {
                 let got = modes.decide("", grade, "terminal", "run", open, "dangerous", now);
                 match mode {
                     Mode::Plan => assert!(matches!(got, Decision::Refuse { .. }), "{mode:?}/{grade}: {got:?}"),
-                    Mode::Bypass | Mode::Bypass => assert_eq!(got, Decision::Run { unasked: true }, "{mode:?}/{grade}"),
+                    Mode::Bypass => assert_eq!(got, Decision::Run { unasked: true }, "{mode:?}/{grade}"),
                     _ => assert_eq!(got, Decision::Ask, "{mode:?}/{grade}"),
                 }
             }

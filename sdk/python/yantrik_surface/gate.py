@@ -155,6 +155,11 @@ def configured_ceiling(path=None):
 # ── the mode ─────────────────────────────────────────────────────────────────
 
 
+# What `Mode.agent` holds for a caller that presented a token the shell could not name
+# (`gate::UNVERIFIED_AGENT`): no agent id looks like it, so no session rule is keyed to it.
+UNVERIFIED_AGENT = "?unverified"
+
+
 class _ModeFields(NamedTuple):
     """The mode as the shell last published it: its name, and the `(app, action)` pairs a
     person allowed for the rest of the session, and the ones the administrator allows from the
@@ -196,8 +201,10 @@ class Mode(_ModeFields):
         return self.name != "bypass_all"
 
     def covers(self, app, action):
-        """Whether a session rule is the person's standing answer for `app.action`."""
-        return (app, action, self.agent) in self.session_rules
+        """Whether a session rule is the person's standing answer for `app.action`. A caller that
+        presented a token the shell could not name has no agent to give a rule to, so a rule keyed
+        `""` (the untokened caller's) never covers it."""
+        return self.agent != UNVERIFIED_AGENT and (app, action, self.agent) in self.session_rules
 
     def standing_covers(self, app, action, level):
         """Whether one of the administrator's standing rules answers `app.action` at `level` —
@@ -501,11 +508,21 @@ class Authority:
         # agent is answering a turn from the person's phone (`gate::Authority::asks_above`).
         self.asks_above = asks_above
 
-    def held_by(self, reach):
-        """Hold the call to `reach`'s `asks_above`, when its agent's reach has one."""
-        who = (reach or {}).get("agent") if isinstance(reach, dict) else None
-        self.mode = self.mode.for_agent(who if isinstance(who, str) else "")
-        level = (reach or {}).get("asks_above") if isinstance(reach, dict) else None
+    def held_by(self, held):
+        """Hold the call to its reach's `asks_above`, and key its session rules by the agent the shell
+        verified for its token (`reach.Held`) — a desk agent's included, not only a role's (#1687). A
+        bare reach dict (an older caller) is read as a tokened call of that reach's agent."""
+        if isinstance(held, dict):
+            held = _held_of_reach(held)
+        elif held is None:
+            held = _held_of_reach(None)
+        if held.agent:
+            who = held.agent
+        else:
+            who = UNVERIFIED_AGENT if held.tokened else ""
+        self.mode = self.mode.for_agent(who)
+        reach = held.reach
+        level = reach.get("asks_above") if isinstance(reach, dict) else None
         self.asks_above = None if level is None else (grade(level) if grade(level) is not None else 0)
 
     @classmethod
@@ -669,3 +686,17 @@ def grant_refusal(app, action, graded, mode, irreversible=False, held=None, open
     return ("GRANT: %s.%s is graded `%s` and %s, and this machine is in %s mode, which asks "
             "before anything that cannot be undone — so it was not run. %s"
             % (app, action, graded, _FINAL_WORD, mode.name, _HOW))
+
+
+class _Held(NamedTuple):
+    tokened: bool
+    agent: object
+    reach: object
+
+
+def _held_of_reach(reach):
+    """What a bare reach says: no reach is an untokened call; one is a tokened call of its agent."""
+    if not isinstance(reach, dict):
+        return _Held(False, None, None)
+    agent = reach.get("agent")
+    return _Held(True, agent if isinstance(agent, str) and agent else None, reach)

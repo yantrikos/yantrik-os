@@ -683,7 +683,8 @@ impl ControlRpc {
                 // Agents catalog: the calling agent's reach (`yantrik_ipc_transport::reach`) —
                 // read here, where IO belongs, and held to below before any grant is spent and
                 // before the handler runs. No token, or a token with no reach, is not held.
-                let reach = call.reach()?;
+                let held = call.held()?;
+                let reach = held.reach.clone();
                 let action_id = next_action_id(&self.service_id);
 
                 // Read on this thread, enforced on the UI one: the settings and mode files are
@@ -692,7 +693,7 @@ impl ControlRpc {
                 let mut authority = Authority::now();
                 // An agent answering a turn from the person's phone asks above what its reach
                 // says, whatever the mode (design/channels-2026-09-29.md).
-                authority.held_by(reach.as_ref());
+                authority.held_by(&held);
                 // A grant is spent only once everything that could still refuse the call without
                 // asking anybody has passed: the action exists, the agent's reach covers it, its
                 // arguments are right, and the ceiling allows its grade (#154) — or a person's
@@ -1659,6 +1660,14 @@ mod tests {
                     asks_above: None,
                 })
             });
+            // And which agent a token is, role or none, as the shell answers `reach_of` (#1687):
+            // two desk agents have no role, so the reach above says nothing about them.
+            reach::read_agent_with(|token| match token {
+                "tok-reach-reviewer" => Some("deepseek:c-reach1".to_string()),
+                "tok-desk-hermes" => Some("hermes:main".to_string()),
+                "tok-desk-pi" => Some("pi:main".to_string()),
+                _ => None,
+            });
             let spent = std::sync::Mutex::new(std::collections::HashSet::<String>::new());
             spend_grants_with(move |id, app, action, args, caller| {
                 SPEND_CALLERS.lock().unwrap_or_else(|e| e.into_inner())
@@ -1818,6 +1827,44 @@ mod tests {
             .unwrap_err();
         assert!(err.starts_with("CEILING:"), "{err}");
         assert!(!ran.get());
+    }
+
+    /// A session rule is the agent's own at an app's door, a DESK agent's included (#1687): the door
+    /// learns the agent from the shell for every live token (`reach::held_of`), not only for a role's.
+    /// "Allow for this session" given to `hermes:main` covers Hermes and nobody else, and a rule keyed
+    /// `""` is the untokened caller's: it covers no caller that presented a token.
+    #[test]
+    fn a_session_rule_covers_the_desk_agent_it_was_given_to_at_an_app_door() {
+        spend_through_a_stand_in_shell();
+        let files = || {
+            registry(
+                "files",
+                Some(Box::new(|| View::new("Files"))),
+                vec![(
+                    Action::new("move", "Move a file to another folder").risk("sensitive"),
+                    Box::new(|_| Ok(serde_json::json!({ "moved": true }))),
+                )],
+            )
+        };
+        let rule = |agent: &str| vec![("files".to_string(), "move".to_string(), agent.to_string())];
+        // Asked of the door as the dispatch does: the token's agent from `held_of`, then `held_by`.
+        let move_as = |token: Option<&str>, rules: Vec<(String, String, String)>| {
+            let mut authority = in_mode("ask", false);
+            authority.mode.session_rules = rules;
+            authority.held_by(&yantrik_ipc_transport::reach::held_of(token).expect("the stand-in shell answers"));
+            files().act("move", &serde_json::json!({}), None, "files#1", &authority)
+        };
+        let desk = yantrik_ipc_transport::reach::held_of(Some("tok-desk-hermes")).unwrap();
+        assert_eq!((desk.agent.as_deref(), desk.reach.is_none()), (Some("hermes:main"), true), "a desk agent has no role, and still a name");
+
+        assert!(move_as(Some("tok-desk-hermes"), rule("hermes:main")).is_ok(), "Hermes's own rule covers Hermes: no GRANT:");
+        let other = move_as(Some("tok-desk-pi"), rule("hermes:main")).unwrap_err();
+        assert!(other.starts_with("GRANT:"), "it does not cover pi:main: {other}");
+        let nobody = move_as(Some("tok-desk-hermes"), rule("")).unwrap_err();
+        assert!(nobody.starts_with("GRANT:"), "a rule keyed \"\" covers no tokened caller: {nobody}");
+        let unknown = move_as(Some("tok-never-issued"), rule("")).unwrap_err();
+        assert!(unknown.starts_with("GRANT:"), "nor one whose token the shell cannot name: {unknown}");
+        assert!(move_as(None, rule("")).is_ok(), "a rule given to no agent is the untokened caller's");
     }
 
     /// Same file, same shape as the shell writes (see `mind_mode::policy_json`), and the same

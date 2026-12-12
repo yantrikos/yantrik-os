@@ -25,7 +25,7 @@ fn mind_mode_bypass_runs_commands_unasked_and_still_asks_the_rest() {
         match mode {
             Mode::Plan => assert!(matches!(command, Decision::Refuse { .. }), "plan"),
             Mode::Ask | Mode::Auto => assert_eq!(command, Decision::Ask, "{mode:?} asks before a command"),
-            Mode::Bypass | Mode::Bypass => {
+            Mode::Bypass => {
                 assert_eq!(command, Decision::Run { unasked: true }, "{mode:?} runs it, and it is audited")
             }
         }

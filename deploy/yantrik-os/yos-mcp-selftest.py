@@ -611,9 +611,23 @@ if argv[:1] == ["act"]:
         envelope({"did": "%s done" % action, "url": "https://example.com/", "title": "Example"})
         raise SystemExit(0)
 
-    if target == "shell" and action == "request_approval":
+    if target == "shell" and action == "reach_of":
+        # What the shell says a token is, role or none (#1687): the verified agent, "" for none.
         if state.get("shell_down"):
             die("shell.app.act refused: the shell is gone")
+        envelope({"reach": None, "known": True, "agent": state.get("agent") or None})
+        raise SystemExit(0)
+
+    if target == "shell" and action == "request_approval":
+        if state.get("shell_down") or state.get("confirm_down"):
+            # `confirm_down`: the shell answers everything but this question (a timeout, a refusal).
+            die("shell.app.act refused: the shell is gone")
+        if state.get("confirm_says"):
+            # An answer the bridge cannot use as a go-ahead: not `not_needed`, and no card.
+            state.setdefault("probes", []).append(args)
+            save(state)
+            envelope({"status": state["confirm_says"]})
+            raise SystemExit(0)
         state.setdefault("requests", []).append(args)
         if state.get("no_screen"):
             die("shell.app.act refused: there is no screen to show a card on")
@@ -1507,6 +1521,36 @@ with tempfile.TemporaryDirectory() as d:
           == ("ask", [("a", "b", "pi:c-1"), ("a", "c", "")]), None)
     check("a desktop that still says `bypass` is read as auto, never as something looser",
           module.mind_mode({"mind_mode": {"mode": "bypass"}})[0] == "auto", None)
+
+    RULE_TOKEN = "0123456789abcdef0123456789abcdef"
+    # 14a1. The bridge learns its own agent from the shell, so it is never looser than the shell (#1687):
+    # a rule given to another agent is not read as this one's, whatever the shell would then say.
+    module, state = case(tmp, "rule-known-agent", mode="ask", answer="pending", ceiling=None, agent="pi:c-2", token=RULE_TOKEN,
+                         rules=[{"app": "calendar", "action": "move_event", "agent": "pi:c-1"}])
+    check("the bridge asks the shell which agent its token is", module.own_agent() == "pi:c-2", module.own_agent())
+    text, is_error = act(module, "calendar", "move_event", {"id": "evt-9", "date": "2026-10-09"})
+    s = read(state)
+    check("so another agent's rule is not mistaken for this one's, and the card is raised",
+          len(s.get("requests", [])) >= 1 and not s.get("acted") and not s.get("probes"), s)
+    module, state = case(tmp, "rule-known-own", mode="ask", answer="pending", ceiling=None, agent="pi:c-1", token=RULE_TOKEN,
+                         rules=[{"app": "calendar", "action": "move_event", "agent": "pi:c-1"}])
+    text, is_error = act(module, "calendar", "move_event", {"id": "evt-9", "date": "2026-10-09"})
+    s = read(state)
+    check("and its own rule runs it, confirmed with the shell",
+          not s.get("requests") and len(s.get("probes", [])) == 1 and len(s.get("acted", [])) == 1, s)
+
+    # 14a1b. The bridge fails closed (#1687, round 3): a run that rests on a session rule goes ahead only
+    # on the shell's `not_needed`. A shell that is unreachable for the question, refuses it, or answers
+    # something else has not confirmed the rule, so nothing runs on it.
+    rule_own = [{"app": "calendar", "action": "move_event", "agent": "pi:c-1"}]
+    for name, down in (("rule-confirm-unreachable", {"confirm_down": True}),
+                       ("rule-confirm-refused", {"confirm_says": "refused"}),
+                       ("rule-confirm-unreadable", {"confirm_says": "???"})):
+        module, state = case(tmp, name, mode="ask", answer="pending", ceiling=None, agent="pi:c-1", token=RULE_TOKEN,
+                             rules=rule_own, **down)
+        text, is_error = act(module, "calendar", "move_event", {"id": "evt-9", "date": "2026-10-09"})
+        s = read(state)
+        check("%s: nothing runs on the rule, the person is asked instead" % name, not s.get("acted"), (text, s))
 
     # 14a2. The four modes, as the person sees them (#1687). Bypass runs terminal.run, send_mail and a
     # delete for good with no card, every one written down; Auto runs the routine and asks the

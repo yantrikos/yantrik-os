@@ -33,7 +33,7 @@ fn a_listed_make_runs_without_a_card_only_while_its_app_publishes_the_take_back(
                     assert_eq!(with, Decision::Run { unasked: false }, "{mode:?}: {}.{}", m.app, m.action);
                     assert_eq!(without, Decision::Ask, "{mode:?}: {}.{} publishes no take-back", m.app, m.action);
                 }
-                Mode::Bypass | Mode::Bypass => {
+                Mode::Bypass => {
                     assert!(matches!(with, Decision::Run { .. }) && matches!(without, Decision::Run { .. }), "{mode:?}");
                 }
             }

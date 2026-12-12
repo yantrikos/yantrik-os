@@ -256,6 +256,10 @@ pub fn mode_path() -> PathBuf {
     settings_path().with_file_name(MODE_FILE)
 }
 
+/// What [`Mode::agent`] holds for a caller that presented an agent token the shell could not name.
+/// No agent id looks like it, so no session rule is keyed to it, and [`Mode::covers`] refuses it.
+pub const UNVERIFIED_AGENT: &str = "?unverified";
+
 /// The mode as the shell last published it: its name, and the session rules beside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mode {
@@ -311,7 +315,9 @@ impl Mode {
 
     /// Whether a session rule is the person's standing answer for `app.action`.
     pub fn covers(&self, app: &str, action: &str) -> bool {
-        self.session_rules.iter().any(|(a, x, who)| a == app && x == action && *who == self.agent)
+        // A caller that presented a token the shell does not know has no agent to give a rule to;
+        // a rule keyed `""` is the untokened caller's and never covers one that presented a token.
+        self.agent != UNVERIFIED_AGENT && self.session_rules.iter().any(|(a, x, who)| a == app && x == action && *who == self.agent)
     }
 
     /// Whether one of the administrator's standing rules answers `app.action` at `level` on
@@ -719,8 +725,17 @@ impl Authority {
     }
 
     /// Hold the call to `reach`'s `asks_above`, when its agent's reach has one.
-    pub fn held_by(&mut self, reach: Option<&crate::reach::Reach>) {
-        self.mode.agent = reach.map(|r| r.agent.clone()).unwrap_or_default();
+    ///
+    /// The agent is the shell's verified one for the call's token ([`crate::reach::Held::agent`]),
+    /// a desk agent's included. A caller with no token has none (`""`); one whose token the shell
+    /// did not name has [`UNVERIFIED_AGENT`], which no session rule covers (#1687).
+    pub fn held_by(&mut self, held: &crate::reach::Held) {
+        self.mode.agent = match (&held.agent, held.tokened) {
+            (Some(agent), _) => agent.clone(),
+            (None, true) => UNVERIFIED_AGENT.to_string(),
+            (None, false) => String::new(),
+        };
+        let reach = held.reach.as_ref();
         self.asks_above = reach.and_then(|r| r.asks_above.as_deref()).map(|level| grade(level).unwrap_or(0));
     }
 
@@ -2000,8 +2015,9 @@ mod tests {
         let as_agent = |agent: &str, rules: Vec<(String, String, String)>| {
             let mut a = at("dangerous", "ask");
             a.mode.session_rules = rules;
-            let reach = crate::reach::Reach { agent: agent.into(), role: String::new(), name: String::new(), surfaces: vec![], ceiling: "dangerous".into(), asks_above: None };
-            a.held_by(if agent.is_empty() { None } else { Some(&reach) });
+            // A desk agent: a token the shell names, with no role and so no reach.
+            let held = crate::reach::Held { tokened: !agent.is_empty(), agent: (!agent.is_empty()).then(|| agent.to_string()), reach: None };
+            a.held_by(&held);
             a
         };
         let given = vec![rule("hermes:main")];
@@ -2010,6 +2026,9 @@ mod tests {
         assert!(decide(&as_agent("", given), "terminal", "run", "sensitive", run).is_err(), "a caller with no agent asks");
         assert!(decide(&as_agent("", vec![rule("")]), "terminal", "run", "sensitive", run).is_ok(), "a rule given to no agent covers none");
         assert!(decide(&as_agent("hermes:main", vec![rule("")]), "terminal", "run", "sensitive", run).is_err());
+        let mut unnamed = as_agent("", vec![rule("")]);
+        unnamed.held_by(&crate::reach::Held { tokened: true, agent: None, reach: None });
+        assert!(decide(&unnamed, "terminal", "run", "sensitive", run).is_err(), "a token the shell cannot name is covered by no rule, `\"\"` included");
         let read = mode_from(r#"{"mode":"ask","session_rules":[{"app":"terminal","action":"run","agent":"hermes:main"},{"app":"terminal","action":"run"}]}"#, 0);
         assert_eq!(read.session_rules, vec![rule("hermes:main"), rule("")], "a rule from a shell that named no agent covers no agent");
     }
