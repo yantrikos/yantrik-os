@@ -88,20 +88,90 @@ pub fn is_agent_program(comm: &str) -> bool {
     AGENT_PROGRAMS.iter().any(|a| name.eq_ignore_ascii_case(a))
 }
 
+/// Whether one process is an interactive agent, by its `comm`, the basename of its argv[0], or the
+/// basename of its argv[1] (`node …/claude`, `npx codex`, `uv run aider`, `python3 …/aider`).
+pub fn is_agent_process(comm: &str, cmdline: &[u8]) -> Option<String> {
+    let mut words = cmdline.split(|b| *b == 0).filter(|w| !w.is_empty()).map(|w| String::from_utf8_lossy(w).into_owned());
+    let (arg0, arg1) = (words.next(), words.next());
+    [Some(comm.to_string()), arg0, arg1].into_iter().flatten().find(|n| is_agent_program(n)).map(|n| n.trim().rsplit('/').next().unwrap_or("").to_string())
+}
+
+/// What is in front of a shell's terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Front {
+    /// Nothing but the shell.
+    Shell,
+    /// A job, named by its leader's `comm`; `agent` is set when any member of its group is an agent.
+    Job { name: String, agent: Option<String> },
+    /// A job is in front and its name could not be read.
+    Unreadable,
+}
+
+/// The processes of group `group`: each one's `comm` and raw `cmdline`, as `/proc` gives them.
+pub fn group_members(proc: &std::path::Path, group: i32) -> Vec<(String, Vec<u8>)> {
+    let Ok(dir) = std::fs::read_dir(proc) else { return Vec::new() };
+    dir.flatten()
+        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|e| {
+            let path = e.path();
+            let stat = std::fs::read_to_string(path.join("stat")).ok()?;
+            // `pid (comm) S ppid pgrp ...`: the group is the third field after the closing paren.
+            let rest = stat.rsplit_once(')')?.1.split_whitespace().collect::<Vec<_>>();
+            (rest.get(2)?.parse::<i32>().ok()? == group).then_some(())?;
+            let comm = std::fs::read_to_string(path.join("comm")).ok()?.trim().to_string();
+            Some((comm, std::fs::read(path.join("cmdline")).unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// The front, from the members of the group in front (the leader's `comm` first when known).
+pub fn front_of(members: &[(String, Vec<u8>)], leader_comm: Option<&str>) -> Front {
+    let agent = members.iter().find_map(|(comm, cmd)| is_agent_process(comm, cmd));
+    match (leader_comm.map(str::to_string).or_else(|| members.first().map(|m| m.0.clone())), agent) {
+        (None, None) => Front::Unreadable,
+        (name, agent) => Front::Job { name: name.or_else(|| agent.clone()).unwrap_or_default(), agent },
+    }
+}
+
 impl Tty {
-    /// The name of the program in front of the terminal, if a job other than the shell is.
-    pub fn front_program(&self, leader: u32) -> Option<String> {
+    /// What is in front of this terminal, if a job other than the shell is.
+    pub fn front(&self, leader: u32) -> Front {
         if !self.job_in_front(leader) {
-            return None;
+            return Front::Shell;
         }
-        let group = self.foreground()?;
-        std::fs::read_to_string(format!("/proc/{group}/comm")).ok().map(|s| s.trim().to_string())
+        let Some(group) = self.foreground() else { return Front::Unreadable };
+        let proc = std::path::Path::new("/proc");
+        let leader_comm = std::fs::read_to_string(proc.join(group.to_string()).join("comm")).ok().map(|s| s.trim().to_string());
+        front_of(&group_members(proc, group), leader_comm.as_deref())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_agent_program, Tty};
+    use super::{front_of, is_agent_process, is_agent_program, Front, Tty};
+
+    fn cmd(words: &[&str]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.bytes().chain([0])).collect()
+    }
+
+    #[test]
+    fn an_agent_is_known_by_comm_argv0_or_argv1() {
+        assert_eq!(is_agent_process("claude", &[]).as_deref(), Some("claude"));
+        assert_eq!(is_agent_process("node", &cmd(&["node", "/usr/lib/node_modules/.bin/claude", "--x"])).as_deref(), Some("claude"));
+        assert_eq!(is_agent_process("npm", &cmd(&["npx", "codex"])).as_deref(), Some("codex"));
+        assert_eq!(is_agent_process("python3", &cmd(&["python3", "/home/p/.local/bin/aider"])).as_deref(), Some("aider"));
+        assert_eq!(is_agent_process("sh", &cmd(&["/opt/x/goose", "run"])).as_deref(), Some("goose"));
+        assert_eq!(is_agent_process("vim", &cmd(&["vim", "claude.txt"])), None, "an argument is not a program");
+        assert_eq!(is_agent_process("python3", &cmd(&["python3", "-m", "aider"])), None, "only argv[0] and argv[1]");
+    }
+
+    #[test]
+    fn the_whole_group_is_read_not_only_its_leader() {
+        let members = vec![("sh".to_string(), cmd(&["sh", "-c", "x"])), ("node".to_string(), cmd(&["node", "/x/bin/claude"]))];
+        assert_eq!(front_of(&members, Some("sh")), Front::Job { name: "sh".into(), agent: Some("claude".into()) });
+        assert_eq!(front_of(&members[..1], Some("sh")), Front::Job { name: "sh".into(), agent: None });
+        assert_eq!(front_of(&[], None), Front::Unreadable, "nothing could be read");
+    }
 
     #[test]
     fn agent_programs_are_known_by_name() {

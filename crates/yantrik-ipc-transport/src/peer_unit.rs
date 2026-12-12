@@ -39,6 +39,39 @@ use std::path::Path;
 /// `hermes-gateway.service` or a `.scope` beside it is not.
 pub const MIND_CGROUP: &str = "/system.slice/yantrik-mind.service";
 
+/// The unit of Hermes' gateway: a plugin inside it is an agent, with no manifest of ours.
+pub const HERMES_GATEWAY_UNIT: &str = "hermes-gateway.service";
+
+/// Every unit whose processes are an agent harness (#1685): the Mind, Hermes' gateway, and the
+/// harnesses whose manifests (`harnesses/*/harness.yaml`) name the units below. The one list the
+/// Terminal reads to tell a harness from the person, and Private mode reads for Hermes.
+pub const HARNESS_UNITS: &[&str] = &[
+    "yantrik-mind.service",
+    HERMES_GATEWAY_UNIT,
+    "yantrik-pi.service",
+    "yantrik-openclaw.service",
+    "yantrik-deepseek.service",
+];
+
+/// Whether a `/proc/<pid>/cgroup` text puts its process in one of [`HARNESS_UNITS`], or in a
+/// cgroup below one. A process cannot leave its cgroup without privilege, so a rename, a depth of
+/// children or a re-parenting changes nothing. Only the unified (`0::`) line is read.
+pub fn cgroup_is_harness(text: &str) -> bool {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("0::"))
+        .any(|path| path.split('/').any(|segment| HARNESS_UNITS.contains(&segment)))
+}
+
+/// Whether the process `pid` runs in a harness unit: `Some(false)` is the person's, `None` is
+/// "could not be read" (the process is gone, or `/proc` says nothing, or this is not Linux).
+pub fn pid_in_harness_unit(proc: &Path, pid: i32) -> Option<bool> {
+    if pid <= 0 || !cfg!(target_os = "linux") {
+        return None;
+    }
+    let text = std::fs::read_to_string(proc.join(pid.to_string()).join("cgroup")).ok()?;
+    text.lines().any(|l| l.starts_with("0::")).then(|| cgroup_is_harness(&text))
+}
+
 /// `SO_PEERPIDFD` (Linux 6.5), which older `libc` headers may not name.
 const SO_PEERPIDFD: libc::c_int = 77;
 
@@ -87,6 +120,42 @@ fn is_alive(pidfd: &OwnedFd) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harness_cgroups_are_known_by_unit_not_by_name() {
+        for yes in [
+            "0::/system.slice/hermes-gateway.service\n",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/yantrik-pi.service\n",
+            "0::/system.slice/yantrik-mind.service/child\n",
+            "0::/system.slice/yantrik-openclaw.service\n",
+        ] {
+            assert!(cgroup_is_harness(yes), "{yes}");
+        }
+        for no in [
+            "0::/user.slice/user-1000.slice/session-3.scope\n",
+            "0::/system.slice/hermes-gateway.service.scope\n",
+            "1:name=systemd:/system.slice/hermes-gateway.service\n",
+            "0::/\n",
+            "",
+        ] {
+            assert!(!cgroup_is_harness(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_pid_whose_cgroup_cannot_be_read_is_unknown_not_the_persons() {
+        let dir = std::env::temp_dir().join(format!("yos1685-cg-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("7")).unwrap();
+        std::fs::write(dir.join("7/cgroup"), "0::/system.slice/hermes-gateway.service\n").unwrap();
+        std::fs::create_dir_all(dir.join("8")).unwrap();
+        std::fs::write(dir.join("8/cgroup"), "0::/user.slice/session-1.scope\n").unwrap();
+        assert_eq!(pid_in_harness_unit(&dir, 7), Some(true));
+        assert_eq!(pid_in_harness_unit(&dir, 8), Some(false));
+        assert_eq!(pid_in_harness_unit(&dir, 9), None, "gone");
+        assert_eq!(pid_in_harness_unit(&dir, 0), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use std::os::unix::net::UnixStream;
 
     const ACCOUNT: u32 = 990;

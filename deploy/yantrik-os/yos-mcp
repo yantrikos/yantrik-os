@@ -263,12 +263,26 @@ def yos_env():
     return env
 
 
+# Only a selftest sets this, on a module it loaded itself: the bridge never reads it from its
+# environment, so a harness cannot switch the gate off.
+_TOKENLESS_ACT_FOR_TESTS = False
+NOT_ATTACHED = "The desktop has not attached this agent yet; nothing was sent."
+
+
+def is_act(argv):
+    """Whether this `yos` command line is an act (`yos act ...`), the one kind that changes things."""
+    return len(argv) > 1 and argv[1] == "act"
+
+
 def run_yos(argv, timeout, **kw):
     """`subprocess.run` for a `yos` of this bridge's, handing it the agent token (when there is one)
     through a pipe's descriptor named by YANTRIK_AGENT_TOKEN_FD, which `yos` reads once and closes.
     Not through the environment: /proc/<pid>/environ of the child would keep it."""
     env = yos_env()
     if not AGENT_TOKEN:
+        if is_act(argv) and not _TOKENLESS_ACT_FOR_TESTS:
+            # #1685: a bridge with no agent token must not act as the person.
+            return subprocess.CompletedProcess(argv, 1, "", NOT_ATTACHED)
         return subprocess.run(argv, timeout=timeout, env=env, **kw)
     read_end, write_end = os.pipe()
     try:

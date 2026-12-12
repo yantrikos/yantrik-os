@@ -122,8 +122,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 frame::mark_due(m, fx);
             }
         }
-        Command::Run(line) => surface::run(m, fx, line),
-        Command::SendInput(text) => surface::send_input(m, fx, text),
+        Command::Run(line) => surface::run(m, fx, line, None),
+        Command::SendInput(text) => surface::send_input(m, fx, text, None),
         Command::NewTab => tabs::new_tab(m, fx, Why::NewTab, None),
         Command::OpenDirectory(given) => surface::open_directory(m, fx, given, None),
         Command::FromMind(owner, inner) => mind::apply(m, fx, owner, *inner),

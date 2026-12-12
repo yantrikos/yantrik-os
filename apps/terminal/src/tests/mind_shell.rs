@@ -173,3 +173,115 @@ fn input_into_an_agents_session_or_a_full_screen_program_is_refused() {
     assert!(f.act("send_input", json!({ "text": "q" })).unwrap_err().contains("interactive program"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ── #1685, round 2 ──────────────────────────────────────────────────────────────────────────────
+
+/// A live child of the test with a name of its own (`arg0`), standing in for a caller's process.
+fn child_named(arg0: &str) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new("sleep").arg("60").arg0(arg0).spawn().unwrap()
+}
+
+fn call_from(f: &super::Fixture, pid: u32, token: bool, name: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut call = yantrik_testing::Call::new(name, args).from_process(pid as i32);
+    if token {
+        call = call.as_agent(super::AGENT);
+    }
+    let pending = f.app.act_as(call)?;
+    f.settled(pending)
+}
+
+/// B4. `run` dispatched through the intents table, from a live process under the bridge's name:
+/// an unknown program, and nothing is written. The same call with a token goes to the Mind's tab.
+#[test]
+fn a_run_from_under_yos_mcp_without_a_token_is_an_unknown_program() {
+    let f = open();
+    let mut bridge = child_named("yos-mcp");
+    let before = f.screen();
+    for (name, args) in [("run", json!({ "command": "echo FROM_BRIDGE" })), ("send_input", json!({ "text": "echo FROM_BRIDGE\n" }))] {
+        let why = call_from(&f, bridge.id(), false, name, args).unwrap_err();
+        assert_eq!(why, crate::owner::UNKNOWN_PROGRAM, "{name}");
+    }
+    f.quiet();
+    assert!(!f.screen().contains("FROM_BRIDGE") && f.screen() == before, "nothing was written");
+    // With the agent's token, the same call goes to the Mind's own tab.
+    f.agent("new_tab", json!({})).unwrap();
+    let out = call_from(&f, bridge.id(), true, "run", json!({ "command": "echo FROM_BRIDGE_TOKENED" })).unwrap();
+    assert!(out["output"].as_str().unwrap().contains("FROM_BRIDGE_TOKENED"), "{out}");
+    let _ = bridge.kill();
+    let _ = bridge.wait();
+}
+
+/// B1.3. A caller that cannot be identified (its process is gone) is not the person.
+#[test]
+fn an_unidentified_caller_is_not_the_person() {
+    let f = open();
+    let mut gone = child_named("whatever");
+    let pid = gone.id();
+    gone.kill().unwrap();
+    gone.wait().unwrap();
+    for (name, args) in [("run", json!({ "command": "echo FROM_GONE" })), ("send_input", json!({ "text": "echo FROM_GONE\n" }))] {
+        assert_eq!(call_from(&f, pid, false, name, args).unwrap_err(), crate::owner::UNKNOWN_PROGRAM, "{name}");
+    }
+    // A live ordinary process of the person's is the person.
+    let mut plain = child_named("plain-program");
+    let out = call_from(&f, plain.id(), false, "run", json!({ "command": "echo FROM_PERSON" })).unwrap();
+    assert!(out["output"].as_str().unwrap().contains("FROM_PERSON"));
+    let _ = plain.kill();
+    let _ = plain.wait();
+}
+
+/// B3. A full-screen program in a Mind's own tab takes its `q`; the same into the person's is refused.
+#[test]
+fn a_mind_types_into_a_full_screen_program_in_its_own_tab_only() {
+    let f = open();
+    f.act("run", json!({ "command": "printf '\\033[?1049h'; sleep 30" })).unwrap();
+    f.quiet();
+    assert!(f.agent("send_input", json!({ "text": "q" })).is_err(), "the person's tab: refused");
+    assert!(f.act("send_input", json!({ "text": "q" })).unwrap_err().contains("interactive program"), "and the person's own act too");
+    f.app.run(Command::Input(vec![3]));
+    f.quiet();
+    f.agent("new_tab", json!({})).unwrap();
+    f.agent("run", json!({ "command": "printf '\\033[?1049h'; sleep 30" })).unwrap();
+    f.quiet();
+    assert!(f.agent("send_input", json!({ "text": "q" })).is_ok(), "its own tab: delivered");
+}
+
+/// B5 (#1686). Nothing but the person's own dialog closes panes or tabs: an agent that opens two
+/// tabs and shrinks the layout, with a token or without one, leaves all five tabs.
+#[test]
+fn an_agent_shrinking_the_layout_closes_nothing() {
+    let f = open();
+    f.act("new_tab", json!({})).unwrap();
+    f.act("new_tab", json!({})).unwrap();
+    f.app.run(Command::SelectTab(0));
+    f.quiet();
+    f.act("split_pane", json!({ "direction": "right" })).unwrap();
+    f.start_job("sleep 300");
+    let before = f.tabs();
+    f.agent("new_tab", json!({})).unwrap();
+    f.agent("new_tab", json!({})).unwrap();
+    assert_eq!(f.tabs(), before + 2);
+    let total = f.tabs();
+    let bridge = child_named("yos-mcp");
+    for tab in [None, Some(0)] {
+        let args = match tab {
+            Some(t) => json!({ "panes": 1, "tab": t }),
+            None => json!({ "panes": 1 }),
+        };
+        let _ = f.agent("set_layout", args.clone());
+        let _ = call_from(&f, bridge.id(), false, "set_layout", args.clone());
+        // Owner 0: a caller whose process is gone.
+        let mut gone = child_named("x");
+        let pid = gone.id();
+        gone.kill().unwrap();
+        gone.wait().unwrap();
+        let _ = call_from(&f, pid, false, "set_layout", args);
+        f.quiet();
+        assert_eq!(f.tabs(), total, "nothing closed (tab {tab:?})");
+    }
+    assert!(f.app.model(|m| m.tabs.iter().any(|t| t.session.job_in_front())), "the long job still runs");
+    let mut bridge = bridge;
+    let _ = bridge.kill();
+    let _ = bridge.wait();
+}

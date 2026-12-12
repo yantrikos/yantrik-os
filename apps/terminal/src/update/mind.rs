@@ -41,16 +41,16 @@ pub fn apply(m: &mut Model, fx: &mut Fx, owner: Owner, command: Command) {
         // Its own pane in the tab in front is where its input goes, wherever the person's keyboard is.
         Command::Run(line) if panes::mind_target(m, owner).is_some() => {
             let at = panes::mind_target(m, owner).unwrap_or(m.active);
-            surface::run_at(m, fx, line, at)
+            surface::run_at(m, fx, line, at, Some(owner))
         }
         Command::SendInput(text) if panes::mind_target(m, owner).is_some() => {
             let at = panes::mind_target(m, owner).unwrap_or(m.active);
-            surface::send_input_at(m, fx, text, at)
+            surface::send_input_at(m, fx, text, at, Some(owner))
         }
         Command::Run(_) | Command::SendInput(_) if m.tab().is_some_and(|t| t.outside && t.owner != Some(owner)) => refuse(m, fx, NOT_THE_SAME_MIND),
         Command::Run(_) | Command::SendInput(_) if m.tab().is_some() && !active_is_theirs(m, owner) => refuse(m, fx, NOT_YOURS),
-        Command::Run(line) => surface::run(m, fx, line),
-        Command::SendInput(text) => surface::send_input(m, fx, text),
+        Command::Run(line) => surface::run(m, fx, line, Some(owner)),
+        Command::SendInput(text) => surface::send_input(m, fx, text, Some(owner)),
         Command::NewTab => tabs::new_tab(m, fx, Why::NewTab, Some(owner)),
         Command::OpenDirectory(given) => surface::open_directory(m, fx, given, Some(owner)),
         // A pane beside the person's is the Mind's own; it never closes one and never types into
