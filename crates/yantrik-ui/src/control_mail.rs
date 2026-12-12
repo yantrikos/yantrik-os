@@ -459,11 +459,11 @@ mod tests {
             assert!(gate::decide(&authority(mode), "shell", ASKED_ACTION, ASKED_GRADE, ASKED_PURPOSE).is_ok(), "{mode}");
         }
         // Plan mode: the action runs and the card machinery refuses the question it raises.
-        let refused = crate::mind_mode_set::modes_in(Mode::Plan).decide(GRADE, "shell", ACTION, true, "dangerous", Instant::now());
+        let refused = crate::mind_mode_set::modes_in(Mode::Plan).decide("", GRADE, "shell", ACTION, true, "dangerous", Instant::now());
         assert!(matches!(refused, Decision::Refuse { .. }), "plan raises no card and sends nothing");
         // And the card it raises is the one `send_mail` is: sensitive, cannot be undone, asked in every mode but full bypass.
         for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
-            let decide = |m| crate::mind_mode_set::modes_in(m).decide(GRADE, "shell", ACTION, true, "dangerous", Instant::now());
+            let decide = |m| crate::mind_mode_set::modes_in(m).decide("", GRADE, "shell", ACTION, true, "dangerous", Instant::now());
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?}");
         }
     }
