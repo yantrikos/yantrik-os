@@ -6538,6 +6538,28 @@ fd = os.open(sys.argv[1], os.O_RDWR); fcntl.lockf(fd, fcntl.LOCK_EX); open(sys.a
       installed_git() { echo bffacd6e; }; warn() { :; }
       YANTRIK_SELFTEST=1 YANTRIK_SYSTEMD_RUN="$sf" restart_session_verified; rc=$?
       echo "$rc|$(restart_is_waiting bffacd6e && echo yes || echo no)" ) )"
+  # `apply` itself, under `set -u`, through the same-build check and past it (#1676: a variable
+  # declared only inside the --restart-now branch made every normal apply stop there).
+  ap() { # ap <installed git> <installed version> -> what apply says
+    (
+      set -u
+      UPDATES_DIR="$rw/ap-updates"; mkdir -p "$UPDATES_DIR"
+      migrate_if_needed() { :; }; elevate() { :; }; need() { :; }; parse_channel() { CHANNEL=nightly; }
+      give_back_to_owner() { :; }; ensure_writable_tree() { :; }
+      seal_share() { :; }; private_config() { :; }; refresh_session_chrome() { :; }; end_stale_switcher() { :; }
+      local f; for f in $(declare -F | awk '{print $3}' | grep '^reconcile_'); do eval "$f() { :; }"; done
+      local have_git="$1" have_ver="$2"
+      installed_git() { echo "$have_git"; }; installed_version() { echo "$have_ver"; }
+      channel_probe() { printf 'status=ok\nversion=0.4.2\ngit=deadbee\nartifact=nightly.tar.zst\nsha256=abc\n'; }
+      curl() { return 22; }
+      say() { echo "$*"; }; info() { :; }; warn() { :; }; fail() { echo "FAIL: $*"; exit 1; }
+      cmd_apply
+    ) 2>&1
+  }
+  t "apply, already on the channel's build: runs through the same-build check to 'nothing to do'" "Already on deadbee" "$(ap deadbee 0.4.2)"
+  is "and that run is not stopped by an unset variable" "0" "$(ap deadbee 0.4.2 | grep -c 'unbound variable')"
+  t "apply, a new build: past the same-build check, to the download" "Downloading nightly.tar.zst" "$(ap 0000001 0.4.0)"
+  is "and that run is not stopped by an unset variable either" "0" "$(ap 0000001 0.4.0 | grep -c 'unbound variable')"
   # restart-verify under the verifier's lock: it waits for a verify-pending that is running, and then
   # restarts only if the build is still waiting (#1676, round 5).
   if command -v flock >/dev/null 2>&1; then
