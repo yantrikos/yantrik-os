@@ -1479,7 +1479,7 @@ pub fn wire(ui: &App, bridge: std::sync::Arc<crate::bridge::CompanionBridge>) {
             }
             return;
         }
-        // On a conversation card the press is that answer ONLY, no session rule (#1522, B): the rule covers every mind.
+        // On a conversation card the press is that answer ONLY, no session rule (#1522, B): a session rule is one agent's, and this answer is for the conversation, not for an (app, action) pair of one agent.
         let conversation = match approvals::grant_for_session(&id) {
             Ok(()) => {
                 tracing::info!(request = %id, "a person allowed one action for this session");
@@ -1890,6 +1890,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         // Less what the undo row already says (approval_wording::warning_beside).
         warning: warning.into(),
         can_session: card.can_session,
+        session_covers: approvals::session_covers(&card.verified.agent).into(),
         conversation: crate::conversation_allow::offered(&card.id),
         open_ended,
         command,
@@ -2097,7 +2098,9 @@ fn publish_mode(ui: &App) {
     let row = |r: &serde_json::Value, by: &str| {
         let app = r["app"].as_str().unwrap_or_default().to_string();
         let action = r["action"].as_str().unwrap_or_default().to_string();
-        crate::MindRule { label: format!("{app}.{action}{by}").into(), app: app.into(), action: action.into() }
+        // A session rule is one agent's: its row names whose, as `shell.agent_run · Pi (pi:c-151ffa)`.
+        let agent = r["agent"].as_str().filter(|a| !a.is_empty()).map(|a| format!(" \u{b7} {}", crate::approvals::agent_label(a))).unwrap_or_default();
+        crate::MindRule { label: format!("{app}.{action}{agent}{by}").into(), app: app.into(), action: action.into() }
     };
     let mut rules: Vec<crate::MindRule> = snapshot["session_rules"]
         .as_array()

@@ -1360,9 +1360,9 @@ this machine is in auto mode, which asks once before running anything like that 
 run. … Allowed for this session from the card, the calls after it run unasked until the shell
 restarts."*
 
-**What a session rule covers, and for how long.** A rule is per `(app, action)`: allowing
-`terminal.run` for the session lets every mind, child agent, recipe role and raw socket caller run
-any command through it — not only the one that asked. It lasts until the shell restarts, or until
+**What a session rule covers, and for how long.** A rule is per `(app, action, agent)` (#1687):
+allowing `terminal.run` for the session lets the agent that asked run any command through it, and
+no other mind, child agent, recipe role or raw socket caller. It lasts until the shell restarts, or until
 the mode is lowered: Pranab's rule is that a person tightening the mode must not leave looser
 standing answers behind, so any lowering — a person's, the socket's `set_mind_mode`, or a bypass
 running out — clears every session rule (`Modes::clear_rules_for_lowering`). The audit gets one
@@ -1387,10 +1387,10 @@ of "Allow for this session" and the rule check when it is pressed from the app's
 caller's, which can only add caution) — never from a caller's paraphrase, and never from a purpose
 cut to fit the card. So a caller that leaves "cannot be undone" out of its purpose is not offered,
 and cannot store, a standing yes for an irreversible action. The warning for an open-ended action:
-*"What it runs can do anything you can. Allowing it for the session lets any mind or caller on
-this desktop run any command through it, until the shell restarts or the mode is lowered."* The
-session button's own caption reads "covers every mind and caller, until restart or the mode is
-lowered". The bridge reads the whole description, not the line under the signature, and `yos`
+*"What it runs can do anything you can. Allowing it for the session lets Pi (pi:c-151ffa)
+run any command through it, until the shell restarts or the mode is lowered."* (The agent is named.)
+The session button's own caption reads "covers only Pi (pi:c-151ffa), until restart or the mode is
+lowered to ask or plan"; the mode menu lists each rule as `shell.agent_run · Pi (pi:c-151ffa)`. The bridge reads the whole description, not the line under the signature, and `yos`
 indents every line of one that runs to several. It splits `yos`'s text on the newline alone (not
 `splitlines()`, which also breaks on U+2028, U+2029 and `\x85`) and reads an action only from a
 line indented exactly `  act: `; `yos` prints app text — a summary, an argument's description, a

@@ -1219,13 +1219,24 @@ fn cleared_sentence(names: &[String], now_in: Mode) -> String {
     )
 }
 
+/// A session rule as the menu names it: `shell.agent_run · Pi (pi:c-151ffa)`, the agent it covers
+/// after the action (display name where one is known, else the id). A rule from before agents were
+/// told apart has no agent and is just `app.action`.
+fn rule_name(r: &Rule) -> String {
+    if r.agent.is_empty() {
+        format!("{}.{}", r.app, r.action)
+    } else {
+        format!("{}.{} \u{b7} {}", r.app, r.action, approvals::agent_label(&r.agent))
+    }
+}
+
 /// The mode menu's one line about the rules the last lowering cleared, or empty.
 pub fn cleared_note() -> String {
     let guard = locked();
     if guard.cleared().is_empty() {
         return String::new();
     }
-    let names: Vec<String> = guard.cleared().iter().map(|r| format!("{}.{}", r.app, r.action)).collect();
+    let names: Vec<String> = guard.cleared().iter().map(rule_name).collect();
     format!("Cleared when the mode was lowered: {}", names.join(", "))
 }
 
@@ -1553,8 +1564,8 @@ pub fn snapshot() -> serde_json::Value {
         },
         "bypass_until_restart": until_restart,
         "session_rules": serde_json::Value::Array(rules),
-        // What the last lowering of the mode took away: a rule is per (app, action), covers
-        // every caller, and goes when the mode is lowered or the shell restarts.
+        // What the last lowering of the mode took away: a session rule is per (app, action,
+        // agent), covers only that agent, and goes when the mode is lowered or the shell restarts.
         "session_rules_cleared": serde_json::Value::Array(cleared),
         // What this machine's administrator allows without a card from the shell's start, and
         // the file it came from. They answer only in auto and either bypass, never for anything

@@ -769,7 +769,7 @@ pub fn may_offer_session_rule(grade: &str, purpose: &str) -> bool {
 /// the OS's own judgement about the action; the purpose is the app's own sentence about it, and
 /// `delete_event` publishes "It is not recoverable" there. A card that shows the grade but drops
 /// that sentence is the exact failure commit d73760d fixed one layer down.
-pub fn warning_for(grade: &str, purpose: &str) -> String {
+pub fn warning_for(grade: &str, purpose: &str, agent: &str) -> String {
     let unrecoverable = unrecoverable(purpose);
     // Cannot-be-undone wins, at the gate and here: that card offers no standing yes to explain.
     let open = open_ended(purpose) && !unrecoverable;
@@ -781,19 +781,51 @@ pub fn warning_for(grade: &str, purpose: &str) -> String {
         }
         (true, false) => "This is graded dangerous — it can destroy work or state.".into(),
         (false, true) => "The app says this cannot be undone.".into(),
-        (false, false) if open => OPEN_ENDED_WARNING.into(),
+        (false, false) if open => open_ended_warning(agent),
         (false, false) => String::new(),
     }
 }
 
+/// How a session rule names the agent it covers: the display name where the desktop knows one,
+/// with the agent's id after it — `Pi (pi:c-151ffa)` — and the bare id where it knows no name.
+/// The id is `<mind>:<run>`; the name is the mind's, read from the host's registry. Cleaned like
+/// every name a mind gives itself, since the shell repeats it under its own words.
+pub fn agent_label(agent: &str) -> String {
+    let mind = agent.split_once(':').map_or(agent, |(mind, _)| mind);
+    let name = crate::notification_groups::mind_name(&crate::answering::mind_name(mind));
+    if name.is_empty() || name == mind {
+        agent.to_string()
+    } else {
+        format!("{name} ({agent})")
+    }
+}
+
+/// The card row's line saying whose calls "Allow for this session" covers. A rule is per
+/// `(app, action, agent)` (#1687): it covers only the agent that asked, and lasts until the shell
+/// restarts or the mode is lowered to ask or plan (`mind_mode` clears the rules then). A card with
+/// no verified agent offers no session rule today (#1703 removes the option for good); the words
+/// for it stay true in the meantime.
+pub fn session_covers(agent: &str) -> String {
+    let whom = if agent.is_empty() {
+        "callers this desktop could not identify".to_string()
+    } else {
+        agent_label(agent)
+    };
+    format!("covers only {whom}, until restart or the mode is lowered to ask or plan")
+}
+
 /// The warning on a card for an action that runs whatever it is given, saying what "Allow for
-/// this session" would cover: not this command, but every command, from anyone, for a while.
-/// A rule is per `(app, action)` — it covers every mind, child agent, recipe role and raw
-/// socket caller — and it lasts until the shell restarts or the mode is lowered (`mind_mode`
+/// this session" would cover: not this command, but every command, from this agent, for a while.
+/// A rule is per `(app, action, agent)` — it covers only the agent that asked (`r.agent == agent`
+/// in `mind_mode`) — and it lasts until the shell restarts or the mode is lowered (`mind_mode`
 /// clears the rules then).
-pub const OPEN_ENDED_WARNING: &str = "What it runs can do anything you can. Allowing it for the \
-     session lets any mind or caller on this desktop run any command through it, until the \
-     shell restarts or the mode is lowered.";
+pub fn open_ended_warning(agent: &str) -> String {
+    let who = if agent.is_empty() { "this agent".to_string() } else { agent_label(agent) };
+    format!(
+        "What it runs can do anything you can. Allowing it for the session lets {who} run any \
+         command through it, until the shell restarts or the mode is lowered."
+    )
+}
 
 /// Words a request may bring for a decision that is its own: the button labels, one line saying who
 /// asked, and that the answer is for this once. The default is the card as it always was, with
@@ -1235,7 +1267,7 @@ impl Store {
                 // again here would rename the true length the marker names (#137).
                 explained: record.explained.clone(),
                 // From what the app says, not what the caller chose to repeat of it (#504).
-                warning: warning_for(&record.grade, &record.said()),
+                warning: warning_for(&record.grade, &record.said(), &record.verified.agent),
                 // A card that needed a sentence about THIS call to be understood must not offer
                 // a standing yes: the session rule would cover every later call of the action,
                 // and the sentence the person just read explained exactly one (#137).
@@ -2293,8 +2325,9 @@ mod approvals_tests {
         assert_eq!(card.purpose, run, "the purpose block is the app's sentence, alone");
         assert_eq!(card.summary, "Type a command line into the active shell and press Return.");
         assert_eq!(card.caller_says, "list /tmp", "and the mind's words have their own block");
-        assert_eq!(card.warning, OPEN_ENDED_WARNING);
-        assert!(card.warning.contains("any mind or caller") && card.warning.contains("mode is lowered"));
+        assert_eq!(card.warning, open_ended_warning("pi:c-1"));
+        assert!(card.warning.contains("lets pi:c-1 run any command") && card.warning.contains("mode is lowered"));
+        assert!(!card.warning.contains("any mind or caller"), "the rule is the asking agent's alone");
         assert!(card.can_session, "a command may be allowed for the session");
         assert!(card.said.contains("can do anything you can"));
 
@@ -2348,7 +2381,7 @@ mod approvals_tests {
         assert!(card.caller_says.contains("(so the caller says)"), "{}", card.caller_says);
         assert!(!card.caller_says.contains('\n'), "one paragraph, no lines of its own");
         assert!(card.caller_says.chars().count() < CALLER_CHARS + 40, "bounded on its own: {}", card.caller_says.len());
-        assert_eq!(card.warning, OPEN_ENDED_WARNING, "judged from the app's sentence");
+        assert_eq!(card.warning, open_ended_warning(""), "judged from the app's sentence");
         // And a caller that only repeats the app draws no second block.
         let asked = Asked { purpose: published, ..asked };
         let id = store.raise("pi 0.87", Verified::default(), asked, args(serde_json::json!({"from": "b"})), now, "12:06").unwrap().id;
@@ -2395,10 +2428,10 @@ mod approvals_tests {
 
     #[test]
     fn approvals_a_dangerous_grade_always_warns() {
-        assert!(warning_for("dangerous", "Kill a process.").contains("dangerous"));
-        assert!(warning_for("dangerous", "Erase the disk. It is not recoverable.")
+        assert!(warning_for("dangerous", "Kill a process.", "").contains("dangerous"));
+        assert!(warning_for("dangerous", "Erase the disk. It is not recoverable.", "")
             .contains("cannot be undone"));
-        assert!(warning_for("standard", "Open a note.").is_empty());
+        assert!(warning_for("standard", "Open a note.", "").is_empty());
     }
 
     /// The predicate the card draws its warning from is the same one that decides whether a
@@ -2420,7 +2453,7 @@ mod approvals_tests {
                 "a rule must not be offered for `{purpose}`"
             );
             assert!(
-                !warning_for(grade, purpose).is_empty(),
+                !warning_for(grade, purpose, "").is_empty(),
                 "and the card must already be warning about it: `{purpose}`"
             );
         }

@@ -335,7 +335,7 @@ fn agents_row_and_card(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Bo
         target: "".into(),
         explained: "".into(),
         warning: "".into(),
-        can_session: false, conversation: false,
+        can_session: false, session_covers: "covers only pi:c-7f3a91, until restart or the mode is lowered to ask or plan".into(), conversation: false,
         decision: "".into(),
         record: "".into(),
         age_text: "Expires in 2 min, then declined".into(),
