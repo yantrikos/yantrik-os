@@ -401,7 +401,7 @@ An installed machine updates itself with **`yantrik-update`**:
 
 ```bash
 yantrik-update check        # what is installed, versus what the channel has
-yantrik-update apply        # download, verify, install, restart the session
+yantrik-update apply        # download, verify, install; restarts the session only if no window is open (else asks first; --restart-now says yes)
 yantrik-update rollback     # restore the previous build
 yantrik-update status       # channel, host, current build, backups on disk
 yantrik-update set-channel nightly|beta|stable
@@ -420,6 +420,17 @@ manifest's sha256 before a single file is replaced, the current binaries and sha
 shell does not answer its control socket after the restart the update rolls itself back. The
 restart goes through the session unit rather than respawning the shell by hand, so the
 desktop comes back exactly as it does on boot.
+
+**An update never closes your windows without your word.** Restarting the session closes every
+window in it, so when `apply` cannot tell that none are open it installs, verifies, and stops:
+it leaves a root-owned `update-state/restart-waiting` file and says so. The desktop then asks
+once ("Restart now" / "Later"). "Later" restarts nothing; the new build runs from your next
+login, where `yantrik-update verify-pending` checks it and rolls back if it does not answer.
+Only a locked-out answer is not "no windows": a locked screen, a shell that does not answer, or
+**Private mode** (which withholds the window list) all make the update wait, and in Private mode
+the notice says so. `apply --restart-now` carries out a waiting restart and nothing else.
+`--no-restart` is unchanged. The restart and its check run in the transient unit
+`yantrik-update-restart`, outside the session they restart.
 
 Again: `nightly` is the only channel with builds on it. `set-channel stable` will succeed and
 then `check` will tell you the channel is not published, which is the honest answer rather

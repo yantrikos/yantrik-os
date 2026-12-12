@@ -20,7 +20,9 @@ loader = SourceFileLoader("yosmcp_outward", os.path.join(HERE, "yos-mcp"))
 spec = importlib.util.spec_from_loader("yosmcp_outward", loader)
 mcp = importlib.util.module_from_spec(spec)
 loader.exec_module(mcp)
-mcp._TOKENLESS_ACT_FOR_TESTS = True   # these cases drive an act with no agent token (#1685 gate)
+# These cases drive a bridge with no agent token against a fake desktop; the token gate (#1685)
+# has its own cases in yos-mcp-selftest.py. Without this every outward case is refused at the gate.
+mcp._TOKENLESS_ACT_FOR_TESTS = True
 
 FAILED = []
 
