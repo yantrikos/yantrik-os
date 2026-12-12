@@ -1667,10 +1667,13 @@ def resolves_to_shell(target):
     return any(os.path.basename(os.path.realpath(p)) == SHELL_SOCKET for p in socket_candidates(str(target)))
 
 
+ARGS_STDIN_MAX = 1024 * 1024  # what `yos act --args-stdin` reads at most
+
+
 def cmd_act(argv):
     if len(argv) < 2:
-        die("usage: yos act <target> <action> [key=value ...] [--full] [--grant <id>] [--no-ask] "
-            "[--agent-token <t>]")
+        die("usage: yos act <target> <action> [key=value ... | --args-stdin] [--full] [--grant <id>] "
+            "[--no-ask] [--agent-token <t>]")
     # The reply carries a full `describe` of the app as it stands after the action. That is
     # the right thing to send and the wrong thing to print: filling six fields of the
     # installer printed the same 180-line shell state six times, and an agent pays for every
@@ -1694,20 +1697,21 @@ def cmd_act(argv):
     # Beside the arguments, never among them: see the conventions at the top.
     agent_token, argv = take_agent_token(argv)
     if len(argv) < 2:
-        die("usage: yos act <target> <action> [key=value ...] [--full] [--grant <id>] [--no-ask] "
-            "[--agent-token <t>]")
+        die("usage: yos act <target> <action> [key=value ... | --args-stdin] [--full] [--grant <id>] "
+            "[--no-ask] [--agent-token <t>]")
     target, action = argv[0], argv[1]
     pairs = argv[2:]
-    if resolves_to_shell(target) and action == MAIL_ASKED:
+    if args_stdin and pairs:
+        # Nothing comes beside it: an argument on the command line is what --args-stdin is for avoiding (#1695).
+        die("`--args-stdin` takes every argument as one JSON object on stdin. No key=value argument goes beside "
+            "it: what a Mind writes is never on a command line. Nothing was asked.")
+    if resolves_to_shell(target) and action == MAIL_ASKED and not args_stdin:
         # A mail is never an argument (#1672): every process of the person's can read another's command
-        # line while it runs. `--args-stdin` reads one JSON object, and nothing may come beside it.
-        if not args_stdin or pairs:
-            die("`send_mail_asked` takes the mail as one JSON object on stdin: `yos act shell send_mail_asked "
-                "--args-stdin < mail.json`, with account, to, subject and body (and optionally cc, bcc, in_reply_to). "
-                "No key=value argument goes beside it: the mail is never on a command line. Nothing was asked and "
-                "nothing was sent.")
-    elif args_stdin:
-        die("`--args-stdin` is for `shell send_mail_asked` only. Nothing was asked.")
+        # line while it runs.
+        die("`send_mail_asked` takes the mail as one JSON object on stdin: `yos act shell send_mail_asked "
+            "--args-stdin < mail.json`, with account, to, subject and body (and optionally cc, bcc, in_reply_to). "
+            "No key=value argument goes beside it: the mail is never on a command line. Nothing was asked and "
+            "nothing was sent.")
     if resolves_to_shell(target) and action == "send_mail":
         # The shell's `send_mail` is a question and sends nothing. Asked from here it would raise a
         # card, take the person's Allow, spend it on the refusal, and send nothing: a card that leads
@@ -1718,6 +1722,23 @@ def cmd_act(argv):
             "Allow. The person's own mail goes with `yos send-mail < mail.json`, where mail.json is an "
             "object with account, to, subject and body (and optionally cc, bcc, in_reply_to). "
             "Nothing was asked and nothing was sent.")
+    given = None
+    if args_stdin:
+        # Read and judged before any app is started: an invalid, oversized or oddly named body starts nothing.
+        raw = sys.stdin.read(ARGS_STDIN_MAX + 1)
+        if len(raw) > ARGS_STDIN_MAX or len(raw.encode("utf-8", "replace")) > ARGS_STDIN_MAX:
+            die("yos act --args-stdin: stdin is larger than %d bytes. Nothing was asked and nothing was run."
+                % ARGS_STDIN_MAX)
+        try:
+            given = json.loads(raw)
+        except ValueError:
+            die("yos act --args-stdin: stdin is not JSON. Nothing was asked and nothing was sent.")
+        if not isinstance(given, dict):
+            die("yos act --args-stdin: stdin is not one JSON object. Nothing was asked and nothing was sent.")
+        for k in given:
+            if not k or "=" in k:
+                die("yos act --args-stdin: an argument name cannot be empty or contain `=`: %r. "
+                    "Nothing was asked and nothing was run." % k)
     # Before anything else asks the app a question: an app of the framework that is not running is
     # started with no window first, so the typing of the arguments below reads the app itself.
     try:
@@ -1725,14 +1746,14 @@ def cmd_act(argv):
     except StartRefused as e:
         die(str(e), e.code)
     if args_stdin:
-        try:
-            given = json.loads(sys.stdin.read())
-        except ValueError:
-            die("yos act --args-stdin: stdin is not JSON. Nothing was asked and nothing was sent.")
-        if not isinstance(given, dict):
-            die("yos act --args-stdin: stdin is not one JSON object. Nothing was asked and nothing was sent.")
         given.pop("agent_token", None)
-        params = {"action": action, "args": given}
+        # The same arguments the key=value form gives (#1695): each value goes through the text that form
+        # would carry and is read back against the type the app declares, so `id: 67` for a string
+        # parameter stays "67" and "3" for an int parameter is 3, whichever way the call arrived.
+        texts = {k: (v if isinstance(v, str) else json.dumps(v)) for k, v in given.items()}
+        as_pairs = ["%s=%s" % kv for kv in texts.items()]
+        types = declared_types(target, action, as_pairs)
+        params = {"action": action, "args": {k: read_value(t, types.get(k)) for k, t in texts.items()}}
     else:
         params = {"action": action, "args": parse_args(pairs, declared_types(target, action, pairs))}
     # An `expect_revision` is lifted out of the args, because it guards the call rather
