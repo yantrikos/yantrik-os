@@ -1638,14 +1638,23 @@ thread_local! {
     static SHOWN: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
+/// The age of a card as the screen draws it (`age_text` in `row_for`): empty once decided.
+fn age_shown(card: &Card) -> String {
+    if card.status == Status::Pending {
+        approval_wording::expires_text(approvals::REQUEST_TTL.as_secs().saturating_sub(card.age_secs))
+    } else {
+        String::new()
+    }
+}
+
 fn fingerprint(cards: &[Card], pane: &str) -> String {
     let cards = cards
         .iter()
         .map(|c| {
-            // The age only moves on a card that is still waiting, so a screen with nothing
-            // pending settles and stops being rebuilt.
-            let age = if c.status == Status::Pending { c.age_secs } else { 0 };
-            format!("{}:{}:{age}", c.id, c.status.as_str())
+            // What the card draws of its age is the expiry line, which moves once a minute — so
+            // that, never the seconds: a waiting card must not be republished (and its window
+            // repainted) every second for a number nothing draws (#1664).
+            format!("{}:{}:{}", c.id, c.status.as_str(), age_shown(c))
         })
         .collect::<Vec<_>>()
         .join("|");
@@ -1786,6 +1795,8 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     let target = approval_wording::visible(&card.target);
     let explained = approval_wording::visible_sentence(&card.explained);
     let summary = approval_wording::visible(&card.summary);
+    // Worked out before `card`'s fields are moved into the row.
+    let age_text = age_shown(&card);
     crate::ApprovalRequest {
         // What the machine established, first, and the name the caller gave itself, under it
         // and marked unverified: the order the Notifications card already reads its sender in.
@@ -1872,8 +1883,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         session: card.session,
         // Whole minutes and what happens then, so nothing on the card ticks (sign-off item 5).
         age_text: if card.status == Status::Pending {
-            let left = approvals::REQUEST_TTL.as_secs().saturating_sub(card.age_secs);
-            approval_wording::expires_text(left).into()
+            age_text.into()
         } else {
             slint::SharedString::new()
         },
@@ -3062,6 +3072,39 @@ mod control_approvals_tests {
             session: false,
             age_secs: 3,
         }
+    }
+
+    /// #1664: a waiting card is republished (and the window repainted) only when what it draws
+    /// changes. The seconds are not drawn — the expiry line moves once a minute.
+    #[test]
+    fn approvals_a_waiting_card_is_not_republished_between_two_minutes() {
+        use crate::approvals::Status;
+        let at = |secs: u64| {
+            let mut c = card("appr-1", Status::Pending, "pi:c-1");
+            c.age_secs = secs;
+            vec![c]
+        };
+        let ttl = crate::approvals::REQUEST_TTL.as_secs();
+        // Every second inside one drawn expiry line gives one fingerprint.
+        let first = super::fingerprint(&at(1), "");
+        for secs in 1..=59u64.min(ttl) {
+            let same_line = super::age_shown(&at(secs)[0]) == super::age_shown(&at(1)[0]);
+            if same_line {
+                assert_eq!(super::fingerprint(&at(secs), ""), first, "second {secs} redrew nothing");
+            }
+        }
+        assert_eq!(super::fingerprint(&at(1), ""), super::fingerprint(&at(59), ""),
+            "second 1 and second 59 draw the same line");
+        // When the line changes, the fingerprint does, so the screen is still updated.
+        let line = |s| super::age_shown(&at(s)[0]);
+        let moved = (1..ttl).find(|s| line(*s) != line(1)).expect("the line moves before expiry");
+        assert_ne!(super::fingerprint(&at(moved), ""), first);
+        // A decided card carries no age.
+        let mut done = card("appr-2", Status::Granted, "pi:c-1");
+        done.age_secs = 5;
+        let a = super::fingerprint(&[done.clone()], "");
+        done.age_secs = 50;
+        assert_eq!(a, super::fingerprint(&[done], ""));
     }
 
     /// #212: a card shown twice — once in the pane, once in the floating popup — was a card
