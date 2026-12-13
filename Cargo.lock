@@ -12235,6 +12235,7 @@ dependencies = [
  "yantrik-app-build",
  "yantrik-design-tokens",
  "yantrik-ipc-contracts",
+ "yantrik-ipc-transport",
  "yantrik-services",
  "yantrik-testing",
  "yantrik-ui-kit",

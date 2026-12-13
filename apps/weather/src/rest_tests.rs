@@ -1,13 +1,13 @@
 //! Nothing redraws at rest (the kit's rule), measured the way the display pays for it: the
 //! window is drawn whenever it asks to be, over ten minutes of the virtual clock with nobody
-//! touching it, at the size it opens at, with the reading in and the rail on screen.
+//! touching it, at the size it opens at, with the reading in and the assistant on offer.
 //!
 //! On 520 the window at rest cost 42–61 ticks per 30 s, about half of them in the software
-//! rasteriser. Measured here on main (d2d5074d): 170 frames and 190 timer fires in ten minutes.
-//! The rail's four-second fallback tick set its rows to new models each time, which is a new
-//! frame even when every row is the same (150 fires, 150 frames); the 30 s "updated" tick (20
-//! fires, its own words unchanged) asked the rail to refresh 300 ms after it (20 fires, 20
-//! frames). The words that say the age change once a minute at most.
+//! rasteriser. Measured on main (d2d5074d): 170 frames and 190 timer fires in ten minutes, from
+//! the rail's four-second fallback tick and the 30 s "updated" tick. Then the rail's row said
+//! the age and drew once a minute (10 frames, 10 fires). The window has no rail now, and the age
+//! is said only by the corner's line, which says nothing for the first fifteen minutes: the look
+//! at the age still happens when its words are due, and draws only if they changed.
 
 use std::time::Duration;
 
@@ -22,22 +22,24 @@ use crate::UPDATED_TICK;
 const TEN_MINUTES: Duration = Duration::from_secs(10 * 60);
 
 #[test]
-fn a_window_left_alone_draws_once_a_minute_and_only_when_its_words_change() {
+fn a_window_left_alone_draws_nothing_until_its_words_change() {
+    use slint::Model as _;
     let (app, _, mind) = start(FakeWeather::new().forecasting(Ok(forecast_at(12.0))));
     mind.set_reach(Reach::Ready);
     app.seen(Seen::Reach(Reach::Ready));
     app.run_jobs();
     app.resize(1000, 720);
-    assert!(app.ui(|ui| ui.get_rail_shown()), "the rail is on screen at the size the window opens at");
-    // The refresh a landed reading asks of the rail, then nothing more is owed.
+    // The refresh a landed reading asks of the rail model, then nothing more is owed.
     app.advance(Duration::from_secs(1));
-    assert_eq!(app.model(|m| m.rail.suggestions().len()), 1, "the rail has its question");
+    assert_eq!(app.model(|m| m.rail.suggestions().len()), 1, "the assistant has its one question");
+    assert!(app.model(|m| m.rail.context().is_empty()), "no context rows: there is no rail to list them in");
+    assert_eq!(app.ui(|ui| ui.get_agent_suggestions().row_count()), 1, "and the window has its one action");
 
-    // Ten minutes: the rail's "Updated N min ago" changes on each of the reading's minutes, and
-    // that is all that changes. The corner says nothing under fifteen minutes.
+    // Ten minutes: the age is looked at each minute, and the corner says nothing under fifteen,
+    // so nothing is drawn.
     let rest = app.at_rest(TEN_MINUTES, Duration::from_secs(1));
-    assert_eq!(rest, AtRest { frames: 10, fired: 10, jobs: 0 }, "one look and one frame a minute, nothing else");
-    assert_eq!(app.model(|m| m.rail.context()[1].label.clone()), "Updated 10 min ago");
+    assert_eq!(rest, AtRest { frames: 0, fired: 10, jobs: 0 }, "one look a minute and no frame");
+    assert_eq!(app.model(|m| m.last_updated_text()), "Updated 10 min ago");
     // Between two of its minutes the window asks for nothing at all.
     assert_eq!(app.at_rest(Duration::from_secs(58), Duration::from_secs(1)), AtRest::default());
 }
@@ -59,14 +61,13 @@ fn the_age_is_looked_at_when_its_words_change_and_not_between() {
 }
 
 /// A look at the age redraws only the words that changed, in one command, and arms itself once
-/// for the next change: the rail's row from the first minute, the corner's line from fifteen.
+/// for the next change: the corner's line from fifteen minutes, nothing before.
 #[test]
 fn a_look_at_the_age_draws_only_the_words_that_changed() {
     use std::time::Instant;
     use yantrik_app::effects::Effects;
-    use yantrik_app::rail;
 
-    use crate::model::{Model, PART_READING, PART_UPDATED};
+    use crate::model::{Model, PART_UPDATED};
     use crate::update::update;
     use crate::{Command, Weather};
 
@@ -83,18 +84,17 @@ fn a_look_at_the_age_draws_only_the_words_that_changed() {
     m.last_fetch = Some(t0 - s(125));
     m.now = t0 - s(60);
     let (changed, armed) = look(&mut m);
-    assert!(changed.has(rail::PART), "{changed:?}");
-    assert!(!changed.has(PART_UPDATED) && !changed.has(PART_READING), "the corner says nothing yet: {changed:?}");
+    assert!(changed.is_empty(), "the corner says nothing yet and there is no rail row: {changed:?}");
     assert_eq!(armed, ["after"], "one shot for the next change, not a period");
-    assert_eq!(m.rail.context()[0].label, "Updated 2 min ago");
+    assert_eq!(m.last_updated_text(), "Updated 2 min ago");
     // Looked at again straight away: the same words, so nothing redraws.
     let (changed, armed) = look(&mut m);
     assert!(changed.is_empty(), "{changed:?}");
     assert_eq!(armed, ["after"]);
-    // Fifteen minutes: the corner begins to say the age, with the rail's row, in one command.
+    // Fifteen minutes: the corner begins to say the age.
     m.last_fetch = Some(t0 - s(15 * 60) - Duration::from_millis(500));
     m.now = t0 - s(2);
     let (changed, _) = look(&mut m);
-    assert!(changed.has(PART_UPDATED) && changed.has(rail::PART), "{changed:?}");
+    assert!(changed.has(PART_UPDATED), "{changed:?}");
     assert_eq!(m.freshness().line, "Updated 15 min ago");
 }

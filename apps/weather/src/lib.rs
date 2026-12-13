@@ -79,6 +79,7 @@ impl App for Weather {
             last_fetch: None,
             now: std::time::Instant::now(),
             rail: Rail::new(boot.mind.clone()),
+            private: false,
             weather: boot.services.weather.clone(),
             mind: boot.mind.clone(),
             fall_back: !cfg!(test),
@@ -108,6 +109,9 @@ impl App for Weather {
     fn start_service(_: &Model, fx: &mut Effects<Self>) {
         fx.every(REFETCH, REFETCH_EVERY, Command::Refresh);
         fx.then(Command::Refresh);
+        // Private mode is a file: read off the UI thread, once. A change after this is the
+        // framework's `Event::PrivacyChanged`.
+        fx.spawn(|_| Command::Private(yantrik_ipc_transport::privacy::is_private()));
     }
 
     fn update(m: &mut Model, command: Command, fx: &mut Effects<Self>) -> Result<(), Refused> {
@@ -131,6 +135,7 @@ impl App for Weather {
             Event::SettingsChangedOutside(prefs) => Some(Command::PrefsFromFile(prefs)),
             Event::SettingsNotSaved(why) => Some(Command::NotKept(why)),
             Event::SettingsSaved => Some(Command::Kept),
+            Event::PrivacyChanged(on) => Some(Command::Private(on)),
             _ => None,
         }
     }
@@ -151,8 +156,12 @@ mod dead_control_tests {
     }
 
     #[test]
-    fn the_rail_rows_are_not_offered_as_buttons() {
-        assert!(!include_str!("../ui/weather.slint").contains("context-opens: true"));
+    fn the_window_has_no_rail_and_labels_nothing_file() {
+        let ui = include_str!("../ui/weather.slint");
+        assert!(!ui.contains("AgentRail"), "the forecast has the whole window; the assistant is one inline action");
+        assert!(!ui.contains("context-opens"));
+        assert!(!include_str!("rail.rs").contains("\"file\""), "no reading or update time is labelled a file");
+        assert!(!include_str!("../ui/app.slint").contains("rail-shown"));
     }
 }
 
@@ -380,25 +389,97 @@ mod tests {
         assert_eq!(owed.settle().unwrap_err(), "the app is closing");
     }
 
+    fn warm_start(mind: FakeMind) -> (TestApp<Weather>, Arc<FakeMind>) {
+        let mind = Arc::new(mind);
+        let services = Services::fakes().with_weather(Arc::new(FakeWeather::new().forecasting(Ok(forecast_at(12.0)))));
+        let app = TestApp::<Weather>::start_at_with(Paths::temporary(Weather::ID), Vec::new(), mind.clone(), services);
+        (app, mind)
+    }
+
+    fn ready(app: &TestApp<Weather>, mind: &FakeMind) {
+        mind.set_reach(Reach::Ready);
+        app.seen(Seen::Reach(Reach::Ready));
+        app.run_jobs();
+        app.advance(Duration::from_millis(300));
+    }
+
     #[test]
-    fn the_rail_offers_the_one_question_once_there_is_a_reading() {
-        let (app, _, mind) = start(FakeWeather::new().forecasting(Ok(forecast_at(12.0))));
+    fn the_window_offers_the_one_question_once_there_is_a_reading() {
+        use slint::Model as _;
+        let (app, mind) = warm_start(FakeMind::new().answering("Take a coat; it stays cool."));
         mind.set_reach(Reach::Ready);
         app.seen(Seen::Reach(Reach::Ready));
         assert_eq!(app.model(|m| m.rail.suggestions().len()), 0, "no reading yet");
         app.run_jobs();
         app.advance(Duration::from_millis(300));
         assert_eq!(app.model(|m| m.rail.suggestions().len()), 1);
-        assert_eq!(app.model(|m| m.rail.context()[0].label.clone()), "12°C, Overcast");
+        assert!(app.model(|m| m.rail.context().is_empty()), "the conditions are on screen; no row says them again");
+        assert_eq!(app.ui(|ui| ui.get_agent_suggestions().row_count()), 1, "exactly one action");
+        assert_eq!(app.ui(|ui| ui.get_agent_suggestions().row_data(0).unwrap().label.to_string()), "What should I plan for?");
         app.ui(|ui| ui.invoke_agent_suggestion_activated("advise".into()));
+        assert!(app.ui(|ui| ui.get_proposal_working()), "while the question is out the action is disabled and the window says so");
         app.run_jobs();
         let card = app.model(|m| m.rail.proposal().cloned().unwrap());
         assert_eq!(card.verb, "Close");
         assert!(card.applies.is_none(), "an answer to read, nothing to apply");
+        assert!(!card.unanswered);
+        assert!(!app.ui(|ui| ui.get_advice_failed()));
         assert!(mind.prompts()[0].starts_with("It is Overcast at 12°C"));
-        assert_eq!(mind.prompts().len(), 1, "the rail is the one entry point; no app panel asks twice");
+        assert_eq!(mind.prompts().len(), 1, "one press, one question");
+        // The Close on the card dismisses it.
+        app.ui(|ui| ui.invoke_proposal_dismissed());
+        assert!(app.model(|m| m.rail.proposal().is_none()));
         // A failed fetch keeps the last good numbers under its error.
         app.run(Command::FetchFailed("gone".into()));
         assert!(app.model(|m| m.reading.current.is_some() && m.reading.error.is_some()));
+    }
+
+    #[test]
+    fn a_question_that_is_not_answered_says_so_and_keeps_the_forecast() {
+        use yantrik_app::mind::AskError;
+        let (app, _mind) = warm_start(FakeMind::new().answers([Err(AskError::Failed("no model".into()))]));
+        ready(&app, &_mind);
+        app.ui(|ui| ui.invoke_agent_suggestion_activated("advise".into()));
+        app.run_jobs();
+        assert!(app.ui(|ui| ui.get_advice_failed()), "the window says \"Advice is unavailable.\"");
+        assert!(app.model(|m| m.reading.current.is_some()), "the forecast stays");
+    }
+
+    #[test]
+    fn another_place_or_unit_is_another_question_and_yesterdays_answer_is_not_kept() {
+        let (app, _, mind) = start(FakeWeather::new().forecasting(Ok(forecast_at(12.0))));
+        ready(&app, &mind);
+        app.ui(|ui| ui.invoke_agent_suggestion_activated("advise".into()));
+        app.run_jobs();
+        assert!(app.model(|m| m.rail.proposal().is_some()));
+        app.run(Command::SetUnits(true));
+        assert!(app.model(|m| m.rail.proposal().is_none()), "the answer was for the other reading");
+        // A question still out when the place changes is dropped, and its late answer with it.
+        app.run_jobs();
+        app.advance(Duration::from_millis(300));
+        app.ui(|ui| ui.invoke_agent_suggestion_activated("advise".into()));
+        app.run(Command::SetUnits(false));
+        app.run_jobs();
+        assert!(app.model(|m| m.rail.proposal().is_none() && !m.rail.is_working()));
+    }
+
+    #[test]
+    fn private_mode_or_an_assistant_that_is_not_ready_removes_the_action() {
+        use slint::Model as _;
+        let (app, _, mind) = start(FakeWeather::new().forecasting(Ok(forecast_at(12.0))));
+        // Not ready: the forecast is there and the action is not.
+        app.run_jobs();
+        app.advance(Duration::from_millis(300));
+        assert!(app.model(|m| m.reading.current.is_some()));
+        assert_eq!(app.ui(|ui| ui.get_agent_suggestions().row_count()), 0);
+        ready(&app, &mind);
+        assert_eq!(app.ui(|ui| ui.get_agent_suggestions().row_count()), 1);
+        app.run(Command::Private(true));
+        app.advance(Duration::from_millis(300));
+        assert_eq!(app.ui(|ui| ui.get_agent_suggestions().row_count()), 0, "Private mode takes the assistant back");
+        assert!(app.model(|m| m.reading.current.is_some()), "and leaves the forecast");
+        app.run(Command::Private(false));
+        app.advance(Duration::from_millis(300));
+        assert_eq!(app.ui(|ui| ui.get_agent_suggestions().row_count()), 1);
     }
 }

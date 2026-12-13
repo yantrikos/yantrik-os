@@ -78,21 +78,50 @@ fn search_select_open_and_the_way_back() {
     let e = app.act("select", json!({ "path": folder.text("readme.txt") })).unwrap_err();
     assert!(e.contains("not in the library"), "{e}");
 
+    // Choosing is not inspecting: a picture chosen by the `select` action has its details closed.
+    assert!(!app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()));
+
     // The wall's own clear brings every picture back.
     app.ui(|ui| ui.global::<PhotoLibrary>().invoke_clear_ask());
     assert_eq!(tiles(&app), 3);
     assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_answer().to_string()), "");
 
-    // A tile opened is the picture in the viewer, with its folder.
+    // A press on a tile chooses it and opens its details.
     let id = app.ui(|ui| ui.global::<PhotoLibrary>().get_back().id.to_string());
-    app.ui(move |ui| ui.global::<PhotoLibrary>().invoke_open(id.into()));
+    let press = id.clone();
+    app.ui(move |ui| ui.global::<PhotoLibrary>().invoke_select(press.into()));
+    app.run_jobs();
+    assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()));
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_selected().to_string()), id);
+
+    // A tile opened is the picture in the viewer, with its folder.
+    let open = id.clone();
+    app.ui(move |ui| ui.global::<PhotoLibrary>().invoke_open(open.into()));
     app.run_jobs();
     assert!(!app.ui(|ui| ui.get_library()));
     assert_eq!(app.describe()["state"]["file"], json!("a.png"));
-    // And "Library" goes back.
+    // And "Library" goes back, to the same choice with its details as they were.
     app.ui(|ui| ui.invoke_viewer_library());
     app.run_jobs();
     assert!(app.ui(|ui| ui.get_library()));
+    assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()), "the details were open when the viewer was");
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_selected().to_string()), id);
+
+    // Close details: the details go, the choice stays.
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_close_inspector());
+    assert!(!app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()));
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_selected().to_string()), id);
+    // An answer that leaves the choice out closes the details too, and clearing it does not
+    // open them again.
+    let press = id.clone();
+    app.ui(move |ui| ui.global::<PhotoLibrary>().invoke_select(press.into()));
+    app.run_jobs();
+    assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()));
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_ask("b.png".into()));
+    assert!(!app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()), "a.png is not in the answer");
+    assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_selected().to_string()), id, "and is still the chosen one");
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_clear_ask());
+    assert!(!app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()));
     let r = app.act("library", json!({})).unwrap().settle().unwrap();
     assert_eq!(r["mode"], json!("library"));
 }

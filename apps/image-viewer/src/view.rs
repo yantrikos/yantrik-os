@@ -163,7 +163,11 @@ fn wire_library(cx: &Cx<ImageViewer>) {
         lib.set_rows(wall.as_model());
     }
     lib.on_layout(cx.cmd2(|width: f32, density: i32| Command::Layout { width, density }));
-    lib.on_select(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::Select)));
+    // A press chooses the picture and opens its details; the details close on their own button
+    // or Escape, and the choice stays.
+    lib.on_select(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::Choose)));
+    lib.on_close_inspector(cx.cmd(|| Command::CloseInspector));
+    lib.on_viewport(cx.cmd1(|height: f32| Command::Viewport(height)));
     lib.on_open(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::OpenTile)));
     lib.on_ask(cx.cmd1(|text: SharedString| Command::Ask(text.to_string())));
     lib.on_clear_ask(cx.cmd(|| Command::ClearAsk));
@@ -223,6 +227,7 @@ fn render_library(ui: &ImageViewerApp, m: &Model, changed: &Changed) {
         lib.set_river_here(l.river_here.as_str().into());
     }
     if changed.has(PART_BACK) || changed.has(PART_ROWS) {
+        lib.set_inspector_open(l.inspector_open && l.selected.is_some());
         match l.selected.and_then(|id| l.pic(id)) {
             None => {
                 lib.set_selected(SharedString::new());

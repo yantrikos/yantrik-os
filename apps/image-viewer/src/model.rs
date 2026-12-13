@@ -299,8 +299,15 @@ pub enum Command {
     Layout { width: f32, density: i32 },
     /// The layout, once the last width and density asked have settled (see `Layout`).
     Relayout,
-    /// A tile was pressed, or `select`: the back of that picture.
+    /// `select`: that picture is the chosen one. The inspector is not touched.
     Select(u64),
+    /// A tile was pressed: that picture is chosen and its details are opened.
+    Choose(u64),
+    /// The inspector's Close, or Escape: the details close; the chosen picture and the wall's
+    /// place stay.
+    CloseInspector,
+    /// How tall the wall's window onto the pictures is (the layout keeps its place by it).
+    Viewport(f32),
     /// `select` by path.
     SelectPath(PathBuf),
     /// The chosen picture's preview and whether an agent may be shown it.

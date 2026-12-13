@@ -29,11 +29,17 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Weather>) -> Res
                 return Ok(());
             }
             // A fetch that failed keeps the last good numbers under its error, as the screen
-            // keeps them: the rail and the AI button still have conditions to speak about.
+            // keeps them: the assistant still has conditions to speak about.
             let last_good = m.reading.current.take();
+            let asked_about = last_good.as_ref().map(crate::rail::conditions_prompt);
             m.reading = fetched.reading;
             if m.reading.error.is_some() && m.reading.current.is_none() {
                 m.reading.current = last_good;
+            }
+            // An answer belongs to the reading it was asked about: another reading, another
+            // question, and yesterday's answer is not left under it.
+            if asked_about != m.reading.current.as_ref().map(crate::rail::conditions_prompt) {
+                forget_advice(m, fx)?;
             }
             m.source = fetched.source;
             m.loading = false;
@@ -64,12 +70,14 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Weather>) -> Res
                 return Ok(());
             }
             kept(m, fx);
+            forget_advice(m, fx)?;
             start_fetch(m, fx);
         }
         Command::ShowLocationNamed(want) => {
             let row = places::find(&m.prefs, &want)?;
             places::select(&mut m.prefs, row)?;
             kept(m, fx);
+            forget_advice(m, fx)?;
             start_fetch(m, fx);
         }
         Command::AddLocation(query) => {
@@ -89,6 +97,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Weather>) -> Res
             match added {
                 Ok(_) => {
                     kept(m, fx);
+                    forget_advice(m, fx)?;
                     // The intent is answered now, with the place saved; the reading follows.
                     fx.settle(Ok(()));
                     start_fetch(m, fx);
@@ -107,26 +116,27 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Weather>) -> Res
             places::remove(&mut m.prefs, idx)?;
             kept(m, fx);
             if was_active {
+                forget_advice(m, fx)?;
                 start_fetch(m, fx);
             }
         }
         Command::SetUnits(fahrenheit) => {
             m.prefs.fahrenheit = fahrenheit;
             kept(m, fx);
+            forget_advice(m, fx)?;
             start_fetch(m, fx);
         }
         Command::TickUpdated => {
             // The age is looked at when its words are due to change, and only what changed
-            // redraws: the corner's line when it did (it says nothing for the first fifteen
-            // minutes), the rail's row through the rail's own refresh, in this command, so the
-            // two are one frame and the rail's debounce has nothing to follow. Then armed for the
-            // next change, so a window at rest wakes once a minute at most.
+            // redraws: the corner's line, and it says nothing for the first fifteen minutes.
+            // Then armed for the next change, so a window at rest wakes once a minute at most.
             let corner = m.freshness();
             m.now = fx.now();
             if m.freshness() != corner {
                 fx.changed(PART_UPDATED);
+            } else {
+                fx.unchanged();
             }
-            rail::update::<Weather>(m, RailCommand::Refresh, fx)?;
             arm_age_tick(m, fx);
         }
         Command::PrefsFromFile(prefs) => {
@@ -134,6 +144,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Weather>) -> Res
             m.not_kept = None;
             m.prefs = prefs.normalised();
             fx.changed(PART_PLACES);
+            forget_advice(m, fx)?;
             start_fetch(m, fx);
         }
         Command::NotKept(why) => {
@@ -146,7 +157,25 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<Weather>) -> Res
             m.notice.clear();
             fx.changed(PART_NOTICE);
         }
+        Command::Private(on) => {
+            m.private = on;
+            if on {
+                // Private mode takes the assistant back, with an answer already given.
+                forget_advice(m, fx)?;
+            }
+            rail::update::<Weather>(m, RailCommand::Refresh, fx)?;
+        }
         Command::Rail(command) => rail::update::<Weather>(m, command, fx)?,
+    }
+    Ok(())
+}
+
+/// The assistant's question and answer belong to the place and reading they were asked about:
+/// let both go (a late answer to the old question is dropped by the rail), and offer the
+/// question again from the model as it now is.
+fn forget_advice(m: &mut Model, fx: &mut Effects<Weather>) -> Result<(), Refused> {
+    if m.rail.proposal().is_some() || m.rail.is_working() {
+        rail::update::<Weather>(m, RailCommand::Dismiss, fx)?;
     }
     Ok(())
 }
