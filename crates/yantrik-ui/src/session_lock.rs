@@ -749,6 +749,7 @@ mod tests {
     /// client giving up (`released`) does not open it.
     #[test]
     fn the_shells_lock_screen_stays_locked_when_no_lock_client_is_wanted() {
+        let _globals = crate::attention::globals();
         screen_up();
         assert!(is_locked());
         WANTED.store(true, Ordering::SeqCst);

@@ -455,17 +455,50 @@ pub fn expire() -> bool {
 /// 0 unknown (the first pass has not read the screen yet), 1 not onboarding, 2 onboarding.
 static ONBOARDING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// What the shell is doing around the read. Unknown onboarding is Locked: nothing shows until the
-/// shell has looked.
-pub fn gate_now() -> Gate {
-    let onboarding = ONBOARDING.load(Ordering::SeqCst);
-    if onboarding != 1 || crate::session_lock::is_locked() {
+/// The gate from what the shell knows (`onboarding`: 0 not read yet, 1 no, 2 yes). Unknown or
+/// onboarding is Locked: nothing shows until the shell has looked.
+pub fn gate_of(onboarding: u8, locked: bool, private: bool) -> Gate {
+    if onboarding != 1 || locked {
         Gate::Locked
-    } else if crate::private_mode::is_on() {
+    } else if private {
         Gate::Private
     } else {
         Gate::Open
     }
+}
+
+/// What the shell is doing around the read, right now.
+pub fn gate_now() -> Gate {
+    gate_of(ONBOARDING.load(Ordering::SeqCst), crate::session_lock::is_locked(), crate::private_mode::is_on())
+}
+
+/// Whether `describe shell` must say nothing about what waits on the person (locked, onboarding,
+/// Private, or the shell has not yet looked): a mind reads no more than the person sees.
+pub fn describe_gated() -> bool {
+    gate_now() != Gate::Open
+}
+
+/// What each describe field that comes from the approvals, the agents store, the questions or the
+/// recipes says while [`describe_gated`]: what a fresh session shows, with nothing in it.
+pub mod neutral {
+    use serde_json::{json, Value};
+
+    pub fn empty_list() -> Value {
+        json!([])
+    }
+    pub fn agents() -> Value {
+        json!({ "active": 0, "needs_you": 0, "complete": 0, "all": 0, "agents": [] })
+    }
+    pub fn turns() -> Value {
+        json!({ "open_turns": [], "paused": [] })
+    }
+}
+
+/// Serializes the tests, in any module, that move the process-wide lock, onboarding or snapshot state.
+#[cfg(test)]
+pub(crate) fn globals() -> std::sync::MutexGuard<'static, ()> {
+    static GLOBALS: Mutex<()> = Mutex::new(());
+    GLOBALS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The first and every later read of the onboarding screen.
@@ -827,6 +860,7 @@ mod tests {
     /// The only test that touches the live snapshot (a process-wide static), so it runs as one sequence.
     #[test]
     fn the_live_snapshot_is_gated_from_birth_and_never_reuses_a_gated_reading() {
+        let _globals = globals();
         *CURRENT.lock().unwrap() = None;
         ONBOARDING.store(0, Ordering::SeqCst);
         // Born Locked: an approval fed before the shell has read the screen never reaches a reader.
@@ -855,6 +889,62 @@ mod tests {
         assert_eq!(unknown_line(&current().unwrap()), Some("Private mode is on."));
         assert_eq!(panel_note(&current().unwrap()), "Private mode is on.");
         set_gate(Gate::Open);
+    }
+
+    /// The real lock transitions move the snapshot and every describe gate at once, with no tick in
+    /// between, and the way back to Open shows nothing until the sources have been read again.
+    /// (Private is driven through `gate_of` and `set_gate`: `person_set_private` writes the person's own
+    /// file under their home, which a test must not.)
+    #[test]
+    fn locking_and_unlocking_gate_describe_at_once() {
+        let _globals = globals();
+        *CURRENT.lock().unwrap() = None;
+        ONBOARDING.store(0, Ordering::SeqCst);
+        let read_all = |items: Vec<AttentionItem>| {
+            feed(Source::Approvals, Reading::Read(items));
+            for s in [Source::Questions, Source::Terminals, Source::Gateway, Source::Notifications] {
+                feed(s, Reading::Read(Vec::new()));
+            }
+            feed_recipes(Reading::Read(Vec::new()), Vec::new(), false);
+        };
+        // The shell has looked: not onboarding, not locked, not private. Open, and read.
+        assert!(!crate::session_lock::is_locked());
+        note_onboarding(false);
+        assert!(!describe_gated());
+        read_all(vec![approval("a", 0)]);
+        let open = describe_now();
+        assert_eq!((open["coverage"].as_str(), open["count"].as_u64()), (Some("complete"), Some(1)));
+        // The person locks: gated before any tick.
+        crate::session_lock::screen_up();
+        assert!(describe_gated(), "describe is gated the instant the screen locks");
+        let locked = describe_now();
+        assert_eq!((locked["coverage"].as_str(), locked["count"].as_u64(), locked["kind"].is_null()), (Some("locked"), Some(0), true));
+        let bar = crate::control_overlays::bar_minds_for_describe("1 decision", 1, 4, describe_gated());
+        assert_eq!((bar["requests"].as_i64(), bar["working"].as_str(), bar["tooltip"].as_str()), (Some(0), Some(""), Some("")));
+        let room = crate::wire::agents::workroom_gated(true);
+        assert_eq!((room["requests"].as_u64(), room["working"].as_u64(), room["summary"].as_str()), (Some(0), Some(0), Some("Nothing running")));
+        assert_eq!(room["minds"], serde_json::json!([]));
+        // A source feeding behind the lock changes nothing a reader sees.
+        feed(Source::Approvals, Reading::Read(vec![approval("b", 1)]));
+        assert_eq!(describe_now()["count"].as_u64(), Some(0));
+        // Unlock: open again, but every source must be read before an empty state is shown.
+        crate::session_lock::screen_down();
+        assert!(!describe_gated());
+        let back = describe_now();
+        assert_eq!((back["coverage"].as_str(), back["count"].as_u64()), (Some("checking"), Some(0)), "no stale all-clear, and nothing reused from behind the lock");
+        read_all(Vec::new());
+        assert_eq!(describe_now()["coverage"].as_str(), Some("complete"));
+        // Private, onboarding and a screen the shell has not looked at are the same gate.
+        assert_eq!(gate_of(1, false, true), Gate::Private);
+        assert_eq!(gate_of(2, false, false), Gate::Locked);
+        assert_eq!(gate_of(0, false, false), Gate::Locked);
+        assert_eq!(gate_of(1, true, true), Gate::Locked);
+        assert_eq!(gate_of(1, false, false), Gate::Open);
+        assert!(set_gate(Gate::Private));
+        assert_eq!(describe_now()["coverage"].as_str(), Some("private"));
+        assert_eq!(describe_now()["count"].as_u64(), Some(0));
+        *CURRENT.lock().unwrap() = None;
+        ONBOARDING.store(0, Ordering::SeqCst);
     }
 
     #[test]

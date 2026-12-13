@@ -175,6 +175,11 @@ pub fn for_describe() -> serde_json::Value {
     describe(&snapshot())
 }
 
+/// What `recipes` says while locked, onboarding or Private: nothing loaded, nothing in flight.
+pub fn for_describe_gated() -> serde_json::Value {
+    describe(&Snapshot::default())
+}
+
 fn describe(snap: &Snapshot) -> serde_json::Value {
     let views = &snap.views;
     let count = |f: &dyn Fn(&RecipeView) -> bool| views.iter().filter(|v| f(v)).count();

@@ -243,4 +243,17 @@ mod tests {
         assert!(!names.contains_key("a") && !names.contains_key("b"), "two harnesses announcing one name: neither is named");
         assert!(!names.contains_key("d"), "an empty name is no name");
     }
+
+    #[test]
+    fn what_a_gated_describe_says_is_what_a_fresh_session_says() {
+        let room = workroom_gated(false);
+        assert_eq!((room["page"].as_str(), room["requests"].as_u64(), room["working"].as_u64(), room["runs_finished"].as_u64()), (Some("workroom"), Some(0), Some(0), Some(0)));
+        assert_eq!((room["minds"].as_array().map(Vec::len), room["desks"].as_array().map(Vec::len), room["requests_waiting"].as_array().map(Vec::len)), (Some(0), Some(0), Some(0)));
+        let agents = attention::neutral::agents();
+        assert_eq!((agents["needs_you"].as_u64(), agents["agents"].as_array().map(Vec::len)), (Some(0), Some(0)));
+        let recipes = crate::recipes::for_describe_gated();
+        assert_eq!((recipes["loaded"].as_bool(), recipes["in_flight"].as_u64(), recipes["waiting_for_you"].as_u64()), (Some(false), Some(0), Some(0)));
+        assert_eq!(attention::neutral::turns()["open_turns"], serde_json::json!([]));
+        assert_eq!(attention::neutral::empty_list(), serde_json::json!([]));
+    }
 }

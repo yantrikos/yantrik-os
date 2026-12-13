@@ -754,13 +754,15 @@ fn show_choice(g: &MindPanelState<'_>, choice: Choice) {
 /// For `describe shell`.
 pub fn for_describe(ui: &App) -> serde_json::Value {
     let g = ui.global::<MindPanelState>();
+    // Locked, onboarding or Private: where the panel is, never how many agents work or wait.
+    let gated = crate::attention::describe_gated();
     let now = g.get_now();
     let now = Now {
         known: now.known,
         mind: now.mind.to_string(),
         model: now.model.to_string(),
-        running: now.running.max(0) as usize,
-        needs_you: now.needs_you.max(0) as usize,
+        running: if gated { 0 } else { now.running.max(0) as usize },
+        needs_you: if gated { 0 } else { now.needs_you.max(0) as usize },
         recipes_known: now.recipes_known,
         ..Now::default()
     };
@@ -771,8 +773,8 @@ pub fn for_describe(ui: &App) -> serde_json::Value {
         ui.get_app_window_in_front(),
         g.get_peek(),
         &now,
-        g.get_recipes().row_count(),
-        g.get_acts().row_count(),
+        if gated { 0 } else { g.get_recipes().row_count() },
+        if gated { 0 } else { g.get_acts().row_count() },
     )
 }
 
