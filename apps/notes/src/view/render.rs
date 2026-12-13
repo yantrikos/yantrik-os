@@ -59,6 +59,7 @@ pub fn render(ui: &NotesApp, window: WindowId, m: &Model, changed: &Changed) {
         // unsaved until then, so the footer says so in amber.
         let shown = m.shown_in(pane);
         ui.set_opened(current.is_some());
+        ui.set_note_id(current.as_ref().map(|c| c.id().to_string()).unwrap_or_default().into());
         ui.set_note_title(shown.map(|c| c.title()).unwrap_or_default().into());
         ui.set_trashed(current.as_ref().is_some_and(|c| c.trash()));
         ui.set_pinned(shown.is_some_and(|c| c.pinned()));

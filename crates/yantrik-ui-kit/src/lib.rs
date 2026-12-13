@@ -24,6 +24,8 @@ mod colour_roles;
 #[cfg(test)]
 mod menu_slider;
 #[cfg(test)]
+mod menu_cap;
+#[cfg(test)]
 mod see_through_rules;
 #[cfg(test)]
 mod design_lint;
