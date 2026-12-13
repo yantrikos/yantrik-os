@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn what_a_gated_describe_says_is_what_a_fresh_session_says() {
-        let room = workroom_gated(false);
+        let room = crate::wire::agents::workroom_gated(false);
         assert_eq!((room["page"].as_str(), room["requests"].as_u64(), room["working"].as_u64(), room["runs_finished"].as_u64()), (Some("workroom"), Some(0), Some(0), Some(0)));
         assert_eq!((room["minds"].as_array().map(Vec::len), room["desks"].as_array().map(Vec::len), room["requests_waiting"].as_array().map(Vec::len)), (Some(0), Some(0), Some(0)));
         let agents = attention::neutral::agents();
