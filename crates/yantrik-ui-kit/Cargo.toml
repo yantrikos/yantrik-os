@@ -16,4 +16,5 @@ url = { workspace = true }
 [dev-dependencies]
 # Compiles the motion gallery in a test (gallery_compiles): the interpreter's compiler is the
 # same front end slint-viewer uses, with no window or renderer.
+slint = { version = "1.17", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
 slint-interpreter = { version = "=1.17.1", default-features = false, features = ["compat-1-2"] }

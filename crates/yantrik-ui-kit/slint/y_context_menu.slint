@@ -74,6 +74,10 @@ export component YContextMenu inherits Rectangle {
           FocusScope {
             width: 0px;
             height: 0px;
+            // Taken once, when the menu is created already open and capped (the call sites build it
+            // with `if`). The caller hands the keys back when it closes. A menu that is always
+            // present (agents, the gallery) is not capped in practice, and if it were, only the
+            // wheel and a drag scroll it: it does not take the keys when `open` flips.
             init => { if (root.capped) { self.focus(); } }
             key-pressed(event) => {
                 if (!root.capped) { return reject; }
