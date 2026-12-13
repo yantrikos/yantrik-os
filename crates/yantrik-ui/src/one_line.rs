@@ -41,6 +41,8 @@ pub struct Line {
     /// its name as the card says it. The desk's next rows leave that event out.
     pub event: String,
     pub thing: String,
+    /// An outstanding decision (the attention snapshot's), not a notification: no "Not now".
+    pub decision: bool,
 }
 
 impl Line {
@@ -247,7 +249,7 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
         Some(c) if c.ask.is_some() => ("ask", "Show me".to_string()),
         _ => ("", String::new()),
     };
-    Line { id: n.id.clone(), first, second, did, show_label, show: show.into(), more, event: event_key(&c.notice_id), thing }
+    Line { id: n.id.clone(), first, second, did, show_label, show: show.into(), more, event: event_key(&c.notice_id), thing, decision: false }
 }
 
 /// The whole step: the card to draw, or "Nothing needs you right now."

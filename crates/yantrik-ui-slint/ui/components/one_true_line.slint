@@ -29,6 +29,8 @@ export global OneLineState {
     // The calendar event the sentence is about, and its words: the desk's next rows leave it out.
     in property <string> event;
     in property <string> thing;
+    // An outstanding decision, not a notification: it has no "Not now".
+    in property <bool> decision: false;
     callback show-me(string, string);
     callback not-now(string);
     callback open-list();
@@ -160,7 +162,7 @@ export component OneTrueLine inherits Rectangle {
             size: 2;
             clicked => { OneLineState.show-me(OneLineState.id, OneLineState.show); }
         }
-        if OneLineState.id != "" : YButton {
+        if OneLineState.id != "" && !OneLineState.decision : YButton {
             label: "Not now";
             variant: 1;
             size: 2;
