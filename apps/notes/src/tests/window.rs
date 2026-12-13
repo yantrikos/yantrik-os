@@ -386,3 +386,45 @@ fn a_note_opened_from_the_list_takes_the_page_keys() {
     ui(&app, |ui| tap(ui, &SharedString::from(Key::Home)));
     assert_eq!(ui(&app, |ui| ui.get_page_offset()), 0.0);
 }
+
+/// First light 8 (#1723), round 2: the source inspector. It is keyed on the note's id, Escape
+/// closes it when nothing else is there to cancel, and Escape in the editor leaves the editor
+/// holding the keys (the frame's own FocusScope takes no focus).
+#[test]
+fn escape_closes_the_inspector_and_the_editor_keeps_its_focus() {
+    let app = started();
+    let _dir = vault(&app);
+    ui(&app, |ui| {
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 800));
+    });
+    ui(&app, |ui| ui.invoke_action("new:Inspector".into()));
+    settle(&app);
+    let id = current_id(&app);
+    assert_eq!(ui(&app, |ui| ui.get_note_id().to_string()), id, "the window holds the note's id, not its title");
+
+    // Read mode, a note that says Y wrote it: something is selected, and 1280 wide the inspector fits.
+    ui(&app, |ui| {
+        if !ui.get_preview() {
+            ui.invoke_action("preview".into());
+        }
+    });
+    settle(&app);
+    ui(&app, |ui| ui.set_page_by_y("Y wrote this".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "a selection with a source opens the inspector at 1280 wide");
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Escape closes it when nothing else is there to cancel");
+
+    // Write mode: the editor is focused, there is no inspector, and Escape does not take the keys from it.
+    ui(&app, |ui| ui.invoke_action("preview".into()));
+    settle(&app);
+    ui(&app, |ui| ui.invoke_focus_editor());
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    let before = ui(&app, |ui| ui.get_content().to_string());
+    key(&app, false, "q");
+    assert_eq!(
+        ui(&app, |ui| ui.get_content().to_string()),
+        format!("{before}q").replace("\u{1b}", ""),
+        "typing after Escape still lands in the editor"
+    );
+}

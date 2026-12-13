@@ -39,6 +39,11 @@
 //     inspector returns with every selection. An unpinned one is closed for that selection with its
 //     close button and returns for the next. When nothing is selected nothing is drawn, not an
 //     empty explanation of what would have been there.
+//   - closing hides the inspector for that selection even when pinned (the pin is kept for the
+//     next selection); Escape does the same from the inspector's buttons, and an app may call
+//     `dismiss()` from its own Escape when nothing else is there to cancel. Tab order is the tree's:
+//     the work region first, then the inspector's pin and close;
+//   - the inspector yields silently below 920px wide (200 + 420 + 292 + 8 for the keylines);
 //   - all of this is one final layout: the properties below are arithmetic on `width`, there is
 //     no animation of the reflow, and a window at rest draws no frames.
 import { Theme } from "theme.slint";
@@ -57,12 +62,15 @@ export component AppScaffold inherits Rectangle {
     in-out property <bool> pinned: false;
     callback pin-changed(bool);
     callback inspector-closed();
+    // Close wins, pinned or not: the inspector hides for THIS selection. A pin is kept, and the
+    // next selection (a different `selection-key`) opens it again; it is not unpinned by closing.
+    public function dismiss() { root.dismissed-key = root.selection-key; root.inspector-closed(); }
 
     // ── The decisions, from width alone ──
     out property <length> sidebar-width: root.sidebar-fits ? clamp(root.width * 0.2, Theme.scaffold-sidebar-min, Theme.scaffold-sidebar-max) : 0px;
     property <bool> sidebar-fits: root.sidebar-wanted && root.width - Theme.scaffold-sidebar-min >= Theme.scaffold-work-min;
     property <string> dismissed-key: "";
-    property <bool> inspector-wanted: root.has-selection && (root.pinned || root.dismissed-key != root.selection-key);
+    property <bool> inspector-wanted: root.has-selection && root.dismissed-key != root.selection-key;
     out property <bool> inspector-shown: root.inspector-wanted && root.width - root.sidebar-width - Theme.scaffold-inspector-width >= Theme.scaffold-work-min;
     out property <length> inspector-width: root.inspector-shown ? Theme.scaffold-inspector-width : 0px;
     out property <length> inspector-x: root.width - root.inspector-width;
@@ -107,6 +115,14 @@ export component AppScaffold inherits Rectangle {
         border-width: 1px;
         border-color: Theme.edge-floating;
 
+        // Escape, when focus is on the inspector's own buttons, closes it. The scope takes no
+        // focus by itself (no forward-focus, no initial focus), so the editor keeps it.
+        FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.dismiss(); return accept; }
+                return reject;
+            }
+        }
         Text {
             x: Theme.sp-4;
             y: 0px;
@@ -136,7 +152,7 @@ export component AppScaffold inherits Rectangle {
                 icon-path: Icons.close;
                 label: "Close the inspector";
                 variant: 2;
-                clicked => { root.dismissed-key = root.selection-key; root.inspector-closed(); }
+                clicked => { root.dismiss(); }
             }
         }
         Rectangle {

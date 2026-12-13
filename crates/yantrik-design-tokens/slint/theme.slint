@@ -323,7 +323,7 @@ export global Theme {
     out property <color> surface-structural:  Theme.bg-surface;
     out property <color> surface-structural-active: ThemeMode.dark ? #172435 : #ffffff;
     out property <color> surface-floating:    Theme.bg-card;
-    out property <color> edge-window-active:  ThemeMode.dark ? #ffffff66 : #14253b73;
+    out property <color> edge-window-active:  ThemeMode.dark ? #ffffff66 : #14253b8c;
     out property <color> edge-floating:       ThemeMode.dark ? #ffffff2e : #14253b3d;
 
     // ─── Colour has an owner (consult 4.1; DESIGN.md "Colour has an owner") ──
@@ -341,6 +341,11 @@ export global Theme {
     out property <color> paper-ink-secondary: #55605c;
     out property <color> paper-ink-disputed:  #92421a;
     out property <color> paper-link:      #1f5f8f;
+    // Gold, ember and ice as they are drawn ON paper. Paper is the same in both themes, so these are
+    // too: the light-theme role values, 3:1 or better for a bar and 4.5:1 for text (colour_roles.rs).
+    out property <color> paper-role-y:          #8a5a00;
+    out property <color> paper-role-needs-you:  #b3401a;
+    out property <color> paper-role-system:     #1f5f8f;
     out property <color> paper-keyline:   #2328251f;
 
     // ─── Cyan palette ─────────────────────────────────────────────

@@ -65,7 +65,7 @@ export component YContextMenu inherits Rectangle {
                 Rectangle {
                     property <bool> hovered: action-ta.has-hover;
 
-                    height: 32px;
+                    height: Theme.h-regular;
                     border-radius: Theme.r-md;
                     background: hovered && !action.disabled ? Theme.hover-fill : transparent;
                     opacity: action.disabled ? 0.4 : 1.0;

@@ -102,11 +102,11 @@ export component NotePage inherits Rectangle {
             Rectangle { height: 10px; }
             HorizontalLayout {
                 spacing: 10px; alignment: start;
-                if root.by-y-says != "" : Rectangle { width: 3px; border-radius: 1.5px; background: Theme.role-y; }
+                if root.by-y-says != "" : Rectangle { width: 3px; border-radius: 1.5px; background: Theme.paper-role-y; }
                 if root.by-y-says != "" : Text { text: root.by-y-says; color: Theme.paper-ink-secondary; font-size: Theme.fs-caption; }
                 if root.by-y-says != "" : Text { text: "·"; color: Theme.paper-ink-secondary; font-size: Theme.fs-caption; }
                 meta-line := Text {
-                    text: root.meta; color: meta-ta.has-hover ? Theme.paper-ink-secondary : Theme.paper-ink-secondary; font-size: Theme.fs-caption;
+                    text: root.meta; color: meta-ta.has-hover ? Theme.paper-ink : Theme.paper-ink-secondary; font-size: Theme.fs-caption;
                     meta-ta := TouchArea { mouse-cursor: pointer; clicked => { root.edit-meta(); } }
                 }
             }

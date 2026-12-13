@@ -52,6 +52,10 @@ export component NotesApp inherits AppWindow {
  in-out property <string> notebook;
  in-out property <string> tags;
  in property <string> note-title;
+ // The open note's id: what the inspector's "closed for this selection" is keyed on (titles repeat).
+ in property <string> note-id;
+ // The source inspector is on screen (tests read it).
+ out property <bool> inspector-open: frame.inspector-shown;
  in property <string> status:"Opening your library…";
  in property <string> notice;
  in property <bool> busy;
@@ -131,6 +135,8 @@ export component NotesApp inherits AppWindow {
    if(event.text=="q"){root.action("quit");return accept;}
   }
   if(event.text==Key.F5){root.action("reload");return accept;}
+  // Nothing of its own to cancel (no dialog, not in focus mode): Escape closes the source inspector, and the caret stays where it is.
+  if(event.text==Key.Escape&&root.dialog==0&&!root.focus-mode&&frame.inspector-shown){frame.dismiss();return accept;}
   if(event.text==Key.Escape){root.dialog=0;root.focus-mode=false;root.view-changed();root.focus-content();return accept;}
   return reject;
  }
@@ -172,7 +178,7 @@ export component NotesApp inherits AppWindow {
     sidebar-wanted:!root.focus-mode;
     // Selected: a note open on its page that has a source to show, who wrote it or the notes it names.
     has-selection:root.opened&&root.preview&&!root.trashed&&(root.page-by-y!=""||root.page-names.length>0||root.page-named-by.length>0);
-    selection-key:root.note-title;
+    selection-key:root.note-id;
     inspector-title:"Source";
    VerticalLayout {spacing:0px;
     if root.opened : Rectangle {height:54px;background:Theme.surface-structural;
