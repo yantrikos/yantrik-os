@@ -8,6 +8,10 @@ description = "Yantrik OS Alt+Tab: draws labwc's window switcher session as a st
 name = "yantrik-switcher"
 path = "src/main.rs"
 
+[features]
+# YANTRIK_SWITCHER_PREVIEW (off-screen render and timing) in a release build; debug builds have it.
+preview = []
+
 [dependencies]
 yantrik-foundation = { workspace = true }
 slint = { workspace = true }
@@ -18,6 +22,8 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 bitflags = "2"
+# The session's one sample of the local time of day (localtime_r).
+libc = { workspace = true }
 # So build.rs can resolve the shared theme's include path via `links`.
 yantrik-design-tokens = { workspace = true }
 # AppTile and the app icons, the dock's own (and its include path, via `links`); the app names.
