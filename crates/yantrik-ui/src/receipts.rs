@@ -296,7 +296,7 @@ fn read_bounded(path: &Path) -> Option<String> {
 
 /// What a checked read of the send records found (#1708). `Absent` is a first-use ledger that was never
 /// written; every way the data could not be trusted is `Unreadable`, never an empty list.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Checked {
     Read(Vec<Receipt>),
     Absent,

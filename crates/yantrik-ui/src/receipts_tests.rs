@@ -593,7 +593,7 @@ fn a_lone_open_receipt_of_another_helper_is_not_taken_by_a_report() {
 #[test]
 fn a_checked_read_tells_a_first_use_ledger_from_an_unreadable_one() {
     let f = file("checked-absent");
-    assert_eq!(checked_since_at(&f, 0), Checked::Absent);
+    assert!(matches!(checked_since_at(&f, 0), Checked::Absent));
     let id = write_at(&f, draft("mail", "send_mail", None)).unwrap();
     match checked_since_at(&f, 0) {
         Checked::Read(all) => assert_eq!(all.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), vec![id]),
@@ -603,7 +603,7 @@ fn a_checked_read_tells_a_first_use_ledger_from_an_unreadable_one() {
     let mut body = std::fs::read_to_string(&f).unwrap();
     body.push_str("{ torn\n");
     std::fs::write(&f, body).unwrap();
-    assert_eq!(checked_since_at(&f, 0), Checked::Unreadable);
+    assert!(matches!(checked_since_at(&f, 0), Checked::Unreadable));
     // The old reader still folds past it, which is why it cannot answer "no sends".
     assert_eq!(fold(&f).len(), 1);
 }
@@ -614,8 +614,8 @@ fn a_checked_read_does_not_follow_a_link_and_reads_an_empty_file_as_empty() {
     write_at(&f, draft("mail", "send_mail", None)).unwrap();
     let link = f.with_file_name("link.jsonl");
     std::os::unix::fs::symlink(&f, &link).unwrap();
-    assert_eq!(checked_since_at(&link, 0), Checked::Unreadable);
+    assert!(matches!(checked_since_at(&link, 0), Checked::Unreadable));
     let empty = f.with_file_name("empty.jsonl");
     std::fs::write(&empty, "").unwrap();
-    assert_eq!(checked_since_at(&empty, 0), Checked::Read(Vec::new()));
+    assert!(matches!(checked_since_at(&empty, 0), Checked::Read(v) if v.is_empty()));
 }
