@@ -8,6 +8,10 @@ description = "Yantrik OS Alt+Tab: draws labwc's window switcher session as a st
 name = "yantrik-switcher"
 path = "src/main.rs"
 
+[features]
+# YANTRIK_SWITCHER_PREVIEW (off-screen render and timing) in a release build; debug builds have it.
+preview = []
+
 [dependencies]
 yantrik-foundation = { workspace = true }
 slint = { workspace = true }

@@ -82,8 +82,8 @@ const DESIGN: (f32, f32) = (1280.0, 800.0);
 /// two arrive together.
 const MARKER_GLIDE: f32 = CAPTION_OUT + CAPTION_IN;
 /// The caption fades out in this long, changes, and fades in again in CAPTION_IN.
-const CAPTION_OUT: f32 = 0.06;
-const CAPTION_IN: f32 = 0.09;
+const CAPTION_OUT: f32 = 0.07;
+const CAPTION_IN: f32 = 0.11;
 
 /// How quickly a card follows its place (the spring's natural frequency, radians a second).
 /// Critically damped: it arrives without overshoot in about 4 / STIFFNESS seconds, and a new
@@ -331,8 +331,8 @@ struct App {
     viewport: Option<WpViewport>,
     /// The front card's picture area at full size, in output pixels: what pictures are asked at.
     picture_size: (u32, u32),
-    /// What the rail, its labels and the dots were last laid out for: (width, height, session).
-    fixed: (u32, u32, u32),
+    /// The baked rail strips, one per frame size, and what the dots were last set for.
+    rails: Rails,
 }
 
 fn main() {
@@ -342,8 +342,10 @@ fn main() {
     view.global::<AppInitial>().on_of(|id| yantrik_ui_kit::app_tile::initial(&id).into());
     view.show().ok();
     warm_up(&window, &view);
-    // `YANTRIK_SWITCHER_PREVIEW=dir`: render a session of four windows off-screen, time it, and
+    // `YANTRIK_SWITCHER_PREVIEW=dir` (debug builds, or the `preview` feature only, so a stray
+    // variable cannot stop a real session's switcher): render a session of four windows off-screen, time it, and
     // exit; no compositor needed (see `preview`).
+    #[cfg(any(debug_assertions, feature = "preview"))]
     if let Some(dir) = std::env::var_os("YANTRIK_SWITCHER_PREVIEW") {
         preview(&window, &view, std::path::Path::new(&dir));
         return;
@@ -385,7 +387,7 @@ fn main() {
         viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok(),
         viewport: None,
         picture_size: PICTURE,
-        fixed: (0, 0, 0),
+        rails: Rails::default(),
     };
     WaylandSource::new(conn, queue).insert(event_loop.handle()).expect("the Wayland source");
     loop {
@@ -442,6 +444,7 @@ fn warm_up(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView) {
     debug(format_args!("warmed up in {} ms", started.elapsed().as_millis()));
 }
 
+#[cfg(any(debug_assertions, feature = "preview"))]
 /// A window's picture for the preview: a title bar, a sidebar and a few lines, in one hue, at
 /// `w` x `h` (premultiplied, opaque).
 fn sample_picture(w: u32, h: u32, hue: [u8; 3]) -> Image {
@@ -464,6 +467,7 @@ fn sample_picture(w: u32, h: u32, hue: [u8; 3]) -> Image {
     Image::from_rgba8_premultiplied(buf)
 }
 
+#[cfg(any(debug_assertions, feature = "preview"))]
 /// Render a four-window session at 1280x800 off-screen, write `four-windows.ppm` into `dir`, and
 /// print what each kind of frame costs: the first (cold) one, a snapped selection with its
 /// pictures cached, and a half-size glide frame. The times are of this machine and this build.
@@ -496,11 +500,11 @@ fn preview(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView, dir: &std::p
     s.shown = true;
     s.place_springs();
     window.set_size(slint::PhysicalSize::new(w, h));
-    let mut fixed = (0, 0, 0);
+    let mut rails = Rails::default();
     let mut pixels = vec![Bgra::default(); (w * h) as usize];
     let mut render = |s: &mut Session, w: u32, h: u32, gliding: bool, pixels: &mut Vec<Bgra>| -> f64 {
         let t = std::time::Instant::now();
-        fill(view, s, w, h, gliding, &mut fixed);
+        fill(view, s, w, h, gliding, &mut rails);
         window.set_size(slint::PhysicalSize::new(w, h));
         slint::platform::update_timers_and_animations();
         window.request_redraw();
@@ -592,7 +596,7 @@ impl App {
                 s.windows = std::mem::take(&mut s.incoming);
                 s.collecting = false;
                 s.place_springs();
-                self.fixed = (0, 0, 0);
+                self.rails.forget_dots();
                 debug(format_args!("session {session}: {} windows", s.windows.len()));
                 if !s.scheduled {
                     s.scheduled = true;
@@ -816,7 +820,7 @@ impl App {
         let (n, sel) = (s.windows.len(), s.selected_index());
         let started = s.started;
         // Pictures are asked at the front card's slot, at full size.
-        let picture_size = fill(&self.view, s, w, h, gliding, &mut self.fixed);
+        let picture_size = fill(&self.view, s, w, h, gliding, &mut self.rails);
         if !gliding {
             self.picture_size = picture_size;
         }
@@ -880,9 +884,35 @@ impl App {
     }
 }
 
+/// One baked rail strip with its hour labels, for one frame size.
+struct RailStrip {
+    size: (u32, u32),
+    image: Image,
+    strip_h: u32,
+    ticks: Vec<Tick>,
+}
+
+/// What the rail shows: a strip per frame size (full and glide), which of them is on the view, and
+/// what the dots were last set for.
+#[derive(Default)]
+struct Rails {
+    strips: Vec<RailStrip>,
+    shown: Option<(u32, u32)>,
+    dots_for: Option<(u32, u32, u32, usize)>,
+    /// How many strips have been baked (a test reads it).
+    bakes: u32,
+}
+
+impl Rails {
+    /// The list changed: the dots are laid out again on the next draw.
+    fn forget_dots(&mut self) {
+        self.dots_for = None;
+    }
+}
+
 /// Lay the session out on the view at `w` x `h` (a design frame scaled to it): the cards, the rail
 /// and its dots, the marker and the caption. Returns the size to ask pictures at (the front slot).
-fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, fixed: &mut (u32, u32, u32)) -> (u32, u32) {
+fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, rails: &mut Rails) -> (u32, u32) {
     let (sx, sy) = (w as f32 / DESIGN.0, h as f32 / DESIGN.1);
     let scale = sx.min(sy);
     // Slint's `length` is logical pixels as f32; the output is drawn at scale 1.
@@ -982,21 +1012,35 @@ fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, fix
         })
         .collect();
 
-    // The time rail: drawn once for a size and a list (the curve, ticks and shoulders as one
-    // baked strip, the hour labels, a dot at each window's time), not again for a card moving.
-    if *fixed != (w, h, s.id) {
-        *fixed = (w, h, s.id);
+    // The time rail: the curve, ticks and shoulders are one baked strip and the hour labels
+    // belong with it; both depend on the size alone, so each size (full, glide) is baked once and
+    // swapped in when the frame size changes. The dots are cheap and follow the selection.
+    let size = (w, h);
+    if rails.shown != Some(size) {
+        rails.shown = Some(size);
         let strip_h = (model::STRIP.1 * sy).round().max(1.0) as u32;
-        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, strip_h);
-        buf.make_mut_bytes().copy_from_slice(&model::bake_rail(w, strip_h, sx, sy));
-        view.set_rail(Image::from_rgba8_premultiplied(buf));
-        view.set_rail_y(px(model::STRIP.0 * sy));
-        view.set_rail_h(px(strip_h as f32));
-        let ticks: Vec<Tick> = model::rail_marks()
-            .into_iter()
-            .filter_map(|(x, _, label)| label.map(|label| Tick { x: px(x * sx), y: px((model::rail_y(x) + 13.0) * sy), label: label.into() }))
-            .collect();
-        view.set_ticks(ModelRc::new(VecModel::from(ticks)));
+        if !rails.strips.iter().any(|r| r.size == size) {
+            rails.bakes += 1;
+            let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, strip_h);
+            buf.make_mut_bytes().copy_from_slice(&model::bake_rail(w, strip_h, sx, sy));
+            let ticks: Vec<Tick> = model::rail_marks()
+                .into_iter()
+                .filter_map(|(x, _, label)| label.map(|label| Tick { x: px(x * sx), y: px((model::rail_y(x) + 13.0) * sy), label: label.into() }))
+                .collect();
+            if rails.strips.len() >= 4 {
+                rails.strips.remove(0);
+            }
+            rails.strips.push(RailStrip { size, image: Image::from_rgba8_premultiplied(buf), strip_h, ticks });
+        }
+        if let Some(r) = rails.strips.iter().find(|r| r.size == size) {
+            view.set_rail(r.image.clone());
+            view.set_rail_y(px(model::STRIP.0 * sy));
+            view.set_rail_h(px(r.strip_h as f32));
+            view.set_ticks(ModelRc::new(VecModel::from(r.ticks.clone())));
+        }
+    }
+    if rails.dots_for != Some((w, h, s.id, sel)) {
+        rails.dots_for = Some((w, h, s.id, sel));
         let dots: Vec<Dot> = (0..s.windows.len())
             .filter_map(|i| s.rail_x(i).map(|x| Dot { x: px(x * sx), y: px(model::rail_y(x) * sy), on: i == sel }))
             .collect();
@@ -1014,10 +1058,7 @@ fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, fix
     view.set_marker_on(model::rail_point(when).is_some());
     view.set_marker_x(px(marker_x * sx));
     view.set_marker_y(px(model::rail_y(marker_x) * sy));
-    view.set_marker_label(match when {
-        model::LastActive::Today(m) | model::LastActive::Yesterday(m) => model::clock(m).into(),
-        _ => "".into(),
-    });
+    view.set_marker_label(model::marker_label(when).into());
     view.set_cards(ModelRc::new(VecModel::from(cards)));
     view.set_caption_title(model::name(caption).into());
     view.set_caption_where(model::caption_line(caption, s.now).into());
@@ -1167,3 +1208,55 @@ delegate_output!(App);
 delegate_shm!(App);
 delegate_layer!(App);
 delegate_registry!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::Model;
+
+    /// Without a viewport every frame is full size. Tab then moves the accent dot to the newly
+    /// selected window, and the baked rail strip is not made again.
+    #[test]
+    fn tab_moves_the_accent_dot_without_rebaking_the_strip() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::SwappedBuffers);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).expect("one platform");
+        let view = SwitcherView::new().expect("the switcher view");
+        let mut s = Session::new(1, 14.0 * 60.0 + 30.0);
+        let win = |id: u32, idle: u32| model::Window {
+            id,
+            app_id: "yantrik-notes".into(),
+            title: format!("w{id}"),
+            workspace: "Workspace 1".into(),
+            current_workspace: true,
+            minimized: false,
+            focused_at_start: id == 1,
+            idle_ms: idle,
+        };
+        s.windows = vec![win(1, 4 * 60_000), win(2, 90 * 60_000), win(3, 5 * 3_600_000), win(4, 9 * 3_600_000)];
+        s.selected = Some(1);
+        s.shown = true;
+        s.place_springs();
+        let mut rails = Rails::default();
+        let (w, h) = (1280u32, 800u32);
+        let on_dot = |view: &SwitcherView| -> f32 {
+            let dots = view.get_dots();
+            let on: Vec<Dot> = (0..dots.row_count()).filter_map(|i| dots.row_data(i)).filter(|d| d.on).collect();
+            assert_eq!(on.len(), 1, "exactly one accent dot");
+            on[0].x
+        };
+        fill(&view, &mut s, w, h, false, &mut rails);
+        assert_eq!(on_dot(&view), s.rail_x(0).unwrap() * (w as f32 / DESIGN.0));
+        for want in [1usize, 2, 3, 0] {
+            s.select(s.windows[want].id);
+            fill(&view, &mut s, w, h, false, &mut rails);
+            assert_eq!(on_dot(&view), s.rail_x(want).unwrap() * (w as f32 / DESIGN.0), "dot follows the selection to window {want}");
+        }
+        assert_eq!(rails.bakes, 1, "Tab does not bake the full-size strip again");
+        // A glide frame bakes its own strip once; going back to full size reuses the first.
+        fill(&view, &mut s, w / GLIDE_SCALE, h / GLIDE_SCALE, true, &mut rails);
+        fill(&view, &mut s, w, h, false, &mut rails);
+        fill(&view, &mut s, w / GLIDE_SCALE, h / GLIDE_SCALE, true, &mut rails);
+        fill(&view, &mut s, w, h, false, &mut rails);
+        assert_eq!(rails.bakes, 2, "one strip per size");
+    }
+}

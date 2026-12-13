@@ -525,6 +525,17 @@ pub fn clock(minute: f32) -> String {
     format!("{:02}:{:02}", m / 60, m % 60)
 }
 
+/// The word or time over the rail's marker: a clock time only for today; a window from before
+/// today says "yesterday" or "earlier", never a time placed at midnight.
+pub fn marker_label(l: LastActive) -> String {
+    match l {
+        LastActive::Today(m) => clock(m),
+        LastActive::Yesterday(_) => "yesterday".into(),
+        LastActive::Older => "earlier".into(),
+        LastActive::Unknown => String::new(),
+    }
+}
+
 /// The caption's "Last active at 08:42", said plainly for the other cases too.
 pub fn last_active_text(l: LastActive) -> String {
     match l {
@@ -617,6 +628,15 @@ pub fn open_label(w: &Window) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn marker_label_never_puts_an_old_window_at_midnight() {
+        use super::*;
+        assert_eq!(marker_label(LastActive::Today(870.0)), "14:30");
+        assert_eq!(marker_label(LastActive::Yesterday(1.0)), "yesterday");
+        assert_eq!(marker_label(LastActive::Older), "earlier");
+        assert_eq!(marker_label(LastActive::Unknown), "");
+    }
+
     use super::*;
 
     fn win(id: u32, title: &str, idle_ms: u32) -> Window {
