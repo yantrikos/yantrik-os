@@ -698,7 +698,7 @@ fn the_lines_that_say_what_and_where_are_readable() {
     let theme = read("crates/yantrik-design-tokens/slint/theme.slint");
     assert!(
         theme.contains("out property <length> fs-label: 13px * TextScale.factor;")
-            && theme.contains("out property <length> fs-caption: 12px * TextScale.factor;")
+            && theme.contains("out property <length> fs-caption: 13px * TextScale.factor;")
     );
 }
 
@@ -948,4 +948,86 @@ fn the_primary_buttons_ink_reads_on_its_neutral_fill() {
         edge >= 3.0 || button.contains("keyboard.has-focus && !root.filled ? Theme.focus-ring-width"),
         "while focus-ring is {edge:.2}:1 on the primary fill, the edge ring stays off the filled kinds"
     );
+}
+
+/// `#rrggbb` or `#rrggbbaa` laid over an opaque `#rrggbb`, as `#rrggbb`.
+fn over(top: &str, ground: &str) -> String {
+    let (t, g) = (top.trim_start_matches('#'), ground.trim_start_matches('#'));
+    let a = if t.len() == 8 {
+        u8::from_str_radix(&t[6..8], 16).unwrap() as f64 / 255.0
+    } else {
+        1.0
+    };
+    let mix = |at: usize| {
+        let (f, b) = (
+            u8::from_str_radix(&t[at..at + 2], 16).unwrap() as f64,
+            u8::from_str_radix(&g[at..at + 2], 16).unwrap() as f64,
+        );
+        (f * a + b * (1.0 - a)).round() as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", mix(0), mix(2), mix(4))
+}
+
+/// The two literals of `ThemeMode.dark ? #dark : #light` in a token's line, as (dark, light).
+fn pair(theme: &str, name: &str) -> (String, String) {
+    let h = hexes(token(theme, name));
+    assert_eq!(h.len(), 2, "{name} is one colour per theme");
+    (h[0].clone(), h[1].clone())
+}
+
+/// First light 8's colour tokens against the planes they are drawn on, both themes. The ground
+/// literals are the stock ones the surfaces bind to (`bg-deep`, `bg-surface`); a theme file that
+/// moves them moves them under `the_ink_on_an_accent_fill_reads_on_every_accent`'s rules.
+#[test]
+fn the_frames_colour_tokens_read_on_their_surfaces() {
+    let theme = read("crates/yantrik-design-tokens/slint/theme.slint");
+    let (work_d, work_l) = pair(&theme, "bg-deep");
+    let (struct_d, struct_l) = pair(&theme, "bg-surface");
+    // The roles are gold, ember and ice: text-sized marks need 4.5:1, so that is the floor here.
+    for role in ["role-y", "role-needs-you", "role-system"] {
+        let (d, l) = pair(&theme, role);
+        for (mode, c, work, structural) in [("dark", &d, &work_d, &struct_d), ("light", &l, &work_l, &struct_l)] {
+            for (plane, ground) in [("surface-work", work), ("surface-structural", structural)] {
+                let r = contrast(c, ground);
+                assert!(r >= 4.5, "{role} {c} on {plane} {ground} in {mode} is {r:.2}:1");
+            }
+        }
+    }
+    // Paper is one colour in both themes, so what is drawn on it is too.
+    let paper = token(&theme, "paper").trim().to_string();
+    for (name, floor) in [
+        ("paper-ink", 4.5),
+        ("paper-ink-secondary", 4.5),
+        ("paper-ink-disputed", 4.5),
+        ("paper-link", 4.5),
+        ("paper-role-y", 4.5),
+        ("paper-role-needs-you", 4.5),
+        ("paper-role-system", 4.5),
+    ] {
+        let ink = token(&theme, name).trim().to_string();
+        let r = contrast(&ink, &paper);
+        assert!(r >= floor, "{name} {ink} on paper {paper} is {r:.2}:1");
+    }
+    // The bar that says Y wrote a page needs 3:1; the reason paper has its own gold.
+    assert!(contrast("#ffcf79", &paper) < 3.0, "the dark-theme gold is the one that fails on paper");
+    // The active structural plane carries the same ink as the plain one.
+    let (sa_d, sa_l) = pair(&theme, "surface-structural-active");
+    for (c, ink) in [(&sa_d, "#e8eef5"), (&sa_l, "#14253b")] {
+        assert!(contrast(c, ink) >= 4.5, "text on the active structural plane {c}");
+    }
+    // Edges: the active window's is a 3:1 line against the work plane in both themes. The floating
+    // plane's is a hairline: it is the second cue (the plane is also a different fill and sits over
+    // the work), so it has a visible floor of 1.5:1 and is not asked for 3:1.
+    let (ew_d, ew_l) = pair(&theme, "edge-window-active");
+    let (ef_d, ef_l) = pair(&theme, "edge-floating");
+    for (mode, e, work, floor, what) in [
+        ("dark", &ew_d, &work_d, 3.0, "edge-window-active"),
+        ("light", &ew_l, &work_l, 3.0, "edge-window-active"),
+        ("dark", &ef_d, &work_d, 1.5, "edge-floating"),
+        ("light", &ef_l, &work_l, 1.5, "edge-floating"),
+    ] {
+        let seen = over(e, work);
+        let r = contrast(&seen, work);
+        assert!(r >= floor, "{what} {e} on {work} in {mode} is {r:.2}:1 (needs {floor})");
+    }
 }
