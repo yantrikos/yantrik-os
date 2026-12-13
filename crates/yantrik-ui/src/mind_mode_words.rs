@@ -42,7 +42,7 @@ mod tests {
         assert!(menu.contains(crate::assistant_words::mode_words("auto").1));
         assert!(says(&crate::wire::agents_workroom::mode_line(Mode::Bypass)), "Start work's line");
         let refusal = crate::mind_mode::lower_from_socket("nonsense").unwrap_err();
-        assert!(refusal.contains("nothing is asked"), "the socket's refusal: {refusal}");
+        assert!(refusal.contains("nothing will ask"), "the socket's refusal: {refusal}");
         assert!(!Mode::Bypass.meaning().contains("except before"), "no exception is promised");
     }
 }
