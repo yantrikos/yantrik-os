@@ -283,6 +283,9 @@ pub struct Search {
     pub query: String,
     pub active: bool,
     pub count: i32,
+    /// Bumped by every search and every folder load: an answer is shown only if it carries the
+    /// current one, so a slow answer for an earlier query, folder or account is dropped.
+    pub generation: u64,
 }
 
 pub struct Model {

@@ -44,6 +44,12 @@ export component NotePage inherits Rectangle {
     callback write-at(int);             // start writing at a block's line
     callback open-note(string);
     callback open-linked(string);
+    // The page's own title has wholly scrolled above the viewport: the toolbar's reserved slot then
+    // shows the compact title. Measured from the title's wrapped height, never a fixed threshold.
+    callback past-title-changed(bool);
+    property <bool> past-title: -scroller.viewport-y >= page.y + page-title.y + page-title.height;
+    changed past-title => { root.past-title-changed(self.past-title); }
+    init => { root.past-title-changed(self.past-title); }
     callback moved(length);             // where the keys put the page (pixels from its top)
     // Counts the notes opened from the list: each one gives the page the keyboard, whoever had it.
     in property <int> grab;
@@ -89,7 +95,7 @@ export component NotePage inherits Rectangle {
             alignment: start;
             spacing: 0px;
 
-            Text {
+            page-title := Text {
                 text: root.title; color: Theme.text-primary; font-size: Theme.fs-page; font-weight: 600;
                 wrap: word-wrap;
             }

@@ -373,16 +373,53 @@ pub fn compose(
     asking.sort_unstable();
     asking.dedup();
 
+    // Every finished request, newest first: the store's own list of runs, closed ones only.
+    let runs: Vec<Finished> = s
+        .tasks(usize::MAX)
+        .into_iter()
+        .filter_map(|(id, n)| {
+            let a = s.agent(&id)?;
+            finished(a, a.turns.iter().find(|t| t.n == n)?)
+        })
+        .collect();
+    let total = runs.len();
+
     // MINDS: the attached ones, then any mind that has agents on this desktop but is not attached
     // now, which says "Unavailable" rather than disappearing with its history.
-    let mut order: Vec<(String, String)> = minds.to_vec();
-    for a in s.agents() {
-        if !order.iter().any(|(id, _)| id == a.meta.id.harness()) {
-            order.push((a.meta.id.harness().to_string(), a.meta.mind.clone()));
+    // One entry per stable harness identity: two minds with the same display name are two minds,
+    // and one identity named twice is one.
+    let mut order: Vec<(String, String)> = Vec::new();
+    let mut add = |id: &str, name: &str| {
+        if id.trim().is_empty() {
+            return;
         }
+        match order.iter_mut().find(|(known, _)| known == id) {
+            Some((_, known_name)) => {
+                if is_nameless(known_name) {
+                    *known_name = name.to_string();
+                }
+            }
+            None => order.push((id.to_string(), name.to_string())),
+        }
+    };
+    for (id, name) in minds {
+        add(id, name);
+    }
+    for a in s.agents() {
+        add(a.meta.id.harness(), &a.meta.mind);
     }
     let mut nav = Vec::new();
     for (id, name) in order {
+        // A mind with no name and nothing to show for itself (no work, no request, no run) is no
+        // row. A request with no stable identity has no row either: it stays in Needs you.
+        let nameless = is_nameless(&name);
+        let has_part = desks.iter().any(|d| d.mind_id == id)
+            || decisions.iter().any(|d| d.mind_id == id)
+            || runs.iter().any(|r| r.mind_id == id)
+            || s.agents().iter().any(|a| a.meta.id.harness() == id && a.state.live());
+        if nameless && !has_part {
+            continue;
+        }
         let available = attached.iter().any(|h| h == &id);
         let working_here = desks.iter().filter(|d| d.mind_id == id && d.state == "working").count();
         let needs = decisions.iter().filter(|d| d.mind_id == id).count();
@@ -395,7 +432,13 @@ pub fn compose(
         } else {
             "Idle".to_string()
         };
-        nav.push(Nav { kind: "mind", id: id.clone(), label: name, sub, needs, working: working_here > 0, available });
+        // A mind with work but no name of its own is "Unknown mind", told apart by its identifier.
+        let (label, sub) = if nameless {
+            ("Unknown mind".to_string(), crate::wire::agents_working::mind_name(&id))
+        } else {
+            (crate::wire::agents_working::mind_name(&name), sub)
+        };
+        nav.push(Nav { kind: "mind", id: id.clone(), label, sub, needs, working: working_here > 0, available });
         // Its task agents sit under it while they live; finished ones are in History.
         for a in s.agents().iter().filter(|a| a.meta.id.harness() == id && !a.is_plain_main() && a.state.live()) {
             nav.push(Nav {
@@ -417,17 +460,6 @@ pub fn compose(
         }
     }
 
-    // Every finished request, newest first: the store's own list of runs, closed ones only.
-    let runs: Vec<Finished> = s
-        .tasks(usize::MAX)
-        .into_iter()
-        .filter_map(|(id, n)| {
-            let a = s.agent(&id)?;
-            finished(a, a.turns.iter().find(|t| t.n == n)?)
-        })
-        .collect();
-    let total = runs.len();
-
     Workroom {
         working,
         requests: decisions.len(),
@@ -438,6 +470,11 @@ pub fn compose(
         history: runs.into_iter().take(HISTORY_SHOWN).collect(),
         runs: total,
     }
+}
+
+/// A mind whose name is empty once its control and format characters and whitespace are gone.
+fn is_nameless(raw: &str) -> bool {
+    raw.chars().all(|c| c.is_whitespace() || c.is_control() || crate::approvals::is_format_char(c))
 }
 
 /// The workroom as `describe shell` says it. `agent_reading` is another mind reading: the counts,
@@ -826,6 +863,30 @@ mod tests {
     }
 
     #[test]
+    fn a_mind_with_no_name_is_unknown_when_it_has_work_and_absent_when_it_has_none() {
+        let mut s = Store::new();
+        // Anonymous and idle: no row. Anonymous and working: "Unknown mind", told apart by its id.
+        s.upsert_agent(AgentMeta::new(id("quiet:c-1"), "  "));
+        start(&mut s, "anon:c-2", "", "tidy the photos folder");
+        let w = compose_for(&s);
+        assert!(!w.nav.iter().any(|n| n.kind == "mind" && n.id == "quiet"), "an empty identity with nothing to show has no row");
+        let anon = w.nav.iter().find(|n| n.kind == "mind" && n.id == "anon").expect("its work is attributable");
+        assert_eq!((anon.label.as_str(), anon.sub.as_str()), ("Unknown mind", "anon"));
+        assert!(w.nav.iter().all(|n| !n.id.is_empty()), "no row has an empty selection key");
+    }
+
+    #[test]
+    fn two_minds_with_one_display_name_are_two_rows_and_one_identity_is_one_row() {
+        let mut s = Store::new();
+        start(&mut s, "pi:c-1", "pi", "one");
+        start(&mut s, "pi2:c-2", "pi", "two");
+        let w = compose(&s, &[("pi".into(), "pi".into()), ("pi".into(), "pi".into())], &["pi".into()], &[], &[], now());
+        let minds: Vec<&str> = w.nav.iter().filter(|n| n.kind == "mind").map(|n| n.id.as_str()).collect();
+        assert_eq!(minds.iter().filter(|id| **id == "pi").count(), 1);
+        assert_eq!(minds.iter().filter(|id| **id == "pi2").count(), 1);
+    }
+
+    #[test]
     fn a_waiting_question_is_a_decision_and_counts_in_the_header() {
         let mut s = Store::new();
         let a = start(&mut s, "pi:c-1", "pi", "tidy the photos folder");
@@ -1138,9 +1199,15 @@ mod tests {
         for gone in ["Pop out", "pop-out", "ViewSwitch", "AgentDetailsColumn", "New agent", "DETAILS"] {
             assert!(!screen.contains(gone), "the workroom still draws {gone:?}");
         }
-        for drawn in ["Start work", "History", "WorkNav", "WorkroomOverview", "TaskDetail"] {
+        for drawn in ["Start work", "WorkNav", "WorkroomOverview", "TaskDetail"] {
             assert!(screen.contains(drawn), "the workroom does not draw {drawn:?}");
         }
+        // The window frame owns the "Agents" title, and History is the navigation's alone: no
+        // second heading, no header button, no overview link to the same page.
+        assert!(!screen.contains("text: \"Agents\""), "the screen repeats the window's title");
+        assert!(!screen.contains("label: \"History\""), "the header still has a History button");
+        assert!(slint("agents_nav.slint").contains("label: \"History\""), "History is not in the navigation");
+        assert!(!slint("agents_workroom.slint").contains("View history"), "the overview still links to History");
     }
 
     /// A desk shows no picture it does not have. Nothing in the shell says which mind opened which

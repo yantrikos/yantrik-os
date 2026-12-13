@@ -42,7 +42,13 @@ fn step(m: &mut Model, command: Command, fx: &mut Effects<Email>) -> Result<(), 
         Command::Search(query) if m.for_mind => mailbox::search_masked(m, &query, fx),
         Command::Search(query) => mailbox::search(m, &query, fx),
         Command::SearchFor(query) => mailbox::search_for(m, query, fx),
-        Command::Searched { query, outcome } => mailbox::searched(m, &query, outcome, fx),
+        Command::Searched { query, account, folder, generation, outcome } => {
+            if mailbox::search_is_current(m, &account, &folder, generation) {
+                mailbox::searched(m, &query, outcome, fx)
+            } else {
+                fx.settle(Err(Refused::new("superseded", mailbox::REPLACED)));
+            }
+        }
         Command::Triage(idx) => mailbox::triage(m, idx, fx),
         Command::Open(pick) => return message::open(m, &pick, fx),
         Command::Fetched { target, account, outcome, mark_read } => message::fetched(m, target, &account, outcome, mark_read, fx),

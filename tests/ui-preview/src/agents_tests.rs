@@ -453,45 +453,45 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     let idle = redraws(w, width, height);
     assert_eq!(idle, 0, "a settled workroom asked for {idle} redraws in a second");
 
-    // Where things are at 1280×800, read off the first render: the header's buttons along y=32,
-    // the navigation's rows from y=76 down (a mind's row is 64px), the shelf's card at y=121–204,
+    // Where things are at 1280×800, read off the first render: the strip's Start work along y=22,
+    // the navigation's rows from y=56 down (a mind's row is 64px), the shelf's card at y=121–204,
     // and the first desk at x=272–756, y=261–508, its buttons along y=470.
     // Start work opens the sheet.
-    assert!(press_until(w, &range(1150, 1250, 8), &[32], &|| g.get_new_open()), "Start work opens the sheet");
+    assert!(press_until(w, &range(1150, 1250, 8), &[22], &|| g.get_new_open()), "Start work opens the sheet");
     draw();
     save(&draw(), &output.replace(".png", "-start.png"), width, height)?;
     g.set_new_open(false);
     draw();
 
-    // History is the header's; Needs you and a mind are the navigation's.
+    assert!(press_until(w, &[120], &range(150, 180, 6), &|| logged("section:history")), "History is the navigation's: {:?}", log.borrow());
     assert!(press_until(w, &range(1050, 1125, 8), &[32], &|| logged("section:history")), "{:?}", log.borrow());
-    assert!(press_until(w, &[120], &range(126, 156, 6), &|| logged("section:needs_you")), "{:?}", log.borrow());
-    assert!(press_until(w, &[120], &range(262, 290, 6), &|| logged("mind:pi")), "{:?}", log.borrow());
+    assert!(press_until(w, &[120], &range(106, 136, 6), &|| logged("section:needs_you")), "{:?}", log.borrow());
+    assert!(press_until(w, &[120], &range(242, 270, 6), &|| logged("mind:pi")), "{:?}", log.borrow());
 
     // The shelf's action opens the run that is asking; a desk's View desk opens its own.
-    assert!(press_until(w, &range(1115, 1235, 10), &[162], &|| logged(&format!("select:{DEEPSEEK_DESK}"))), "{:?}", log.borrow());
-    assert!(press_until(w, &range(290, 350, 8), &[470], &|| logged(&format!("select:{PI_DESK}"))), "{:?}", log.borrow());
+    assert!(press_until(w, &range(1115, 1235, 10), &[142], &|| logged(&format!("select:{DEEPSEEK_DESK}"))), "{:?}", log.borrow());
+    assert!(press_until(w, &range(290, 350, 8), &[450], &|| logged(&format!("select:{PI_DESK}"))), "{:?}", log.borrow());
     // Chat names the mind, not the run.
-    assert!(press_until(w, &range(380, 420, 8), &[470], &|| logged("chat:pi")), "{:?}", log.borrow());
+    assert!(press_until(w, &range(380, 420, 8), &[450], &|| logged("chat:pi")), "{:?}", log.borrow());
 
     // A desk's menu: View activity opens its run; Stop… asks first, and only Stop stops it. Pause
     // is not offered. The menu's rows are 32px, 4px in from its top.
     let opened = |n: usize| log.borrow().iter().filter(|e| *e == &format!("select:{PI_DESK}")).count() == n;
     assert!(opened(1));
-    assert!(press_until(w, &range(440, 480, 4), &[470], &|| !g.get_menu_key().is_empty()), "the ⋯ opens the menu");
+    assert!(press_until(w, &range(420, 460, 4), &[450], &|| !g.get_menu_key().is_empty()), "the ⋯ opens the menu");
     draw();
     save(&draw(), &output.replace(".png", "-menu.png"), width, height)?;
     let menu_at = (g.get_menu_x() as i32, g.get_menu_y() as i32);
     click(w, (menu_at.0 + 60) as f32, (menu_at.1 + 4 + 16) as f32);
     assert!(opened(2), "View activity opens the run: {:?}", log.borrow());
     assert!(g.get_menu_key().is_empty(), "and the menu goes");
-    assert!(press_until(w, &range(440, 480, 4), &[470], &|| !g.get_menu_key().is_empty()), "the ⋯ opens the menu again");
+    assert!(press_until(w, &range(420, 460, 4), &[450], &|| !g.get_menu_key().is_empty()), "the ⋯ opens the menu again");
     click(w, (menu_at.0 + 60) as f32, (menu_at.1 + 4 + 64 + 16) as f32);
     assert!(!g.get_confirm_stop().is_empty(), "Stop… in the menu asks before it stops");
     assert!(!log.borrow().iter().any(|e| e.starts_with("stop:")), "nothing has been stopped yet: {:?}", log.borrow());
     draw();
     save(&draw(), &output.replace(".png", "-stop.png"), width, height)?;
-    assert!(press_until(w, &range(780, 850, 8), &range(440, 500, 6), &|| log.borrow().iter().any(|e| e.starts_with("stop:"))), "{:?}", log.borrow());
+    assert!(press_until(w, &range(780, 850, 8), &range(420, 480, 6), &|| log.borrow().iter().any(|e| e.starts_with("stop:"))), "{:?}", log.borrow());
     assert!(g.get_confirm_stop().is_empty(), "and the question goes away once it is answered");
 
     // The same screen in the light theme.
@@ -506,10 +506,11 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     draw();
     save(&draw(), &output.replace(".png", "-empty.png"), width, height)?;
     let before = log.borrow().len();
-    // The empty workroom: the sentence, then each result as a 56px row from y=146, then History.
-    assert!(press_until(w, &[400], &[176], &|| log.borrow().iter().skip(before).any(|e| e == "select:pi:main#4")), "a recent result opens its run: {:?}", log.borrow());
+    // The empty workroom: the sentence, then each result as a 56px row from y=126, then the navigation's History.
+    assert!(press_until(w, &[400], &[156], &|| log.borrow().iter().skip(before).any(|e| e == "select:pi:main#4")), "a recent result opens its run: {:?}", log.borrow());
+    // History is reached through the navigation alone: the overview no longer repeats it.
     let seen = log.borrow().iter().filter(|e| *e == "section:history").count();
-    assert!(press_until(w, &range(280, 420, 10), &range(346, 372, 6), &|| log.borrow().iter().filter(|e| *e == "section:history").count() > seen), "View history: {:?}", log.borrow());
+    assert!(press_until(w, &[120], &range(150, 180, 6), &|| log.borrow().iter().filter(|e| *e == "section:history").count() > seen), "History row: {:?}", log.borrow());
 
     // 3. A run opened: ← Workroom, its title and state, the ledger, the folded activity.
     fill_detail(&g);
@@ -519,13 +520,13 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     draw();
     let idle_detail = redraws(w, width, height);
     assert_eq!(idle_detail, 0, "a settled run asked for {idle_detail} redraws in a second");
-    assert!(press_until(w, &range(272, 360, 8), &range(96, 130, 6), &|| logged("back")), "← Workroom goes back");
-    assert!(press_until(w, &range(900, 1250, 10), &range(150, 230, 6), &|| logged("chat:pi:main")), "Chat names the run's mind: {:?}", log.borrow());
-    assert!(press_until(w, &range(900, 1250, 10), &range(150, 230, 6), &|| !g.get_confirm_stop().is_empty()), "Stop… asks first");
+    assert!(press_until(w, &range(272, 360, 8), &range(76, 110, 6), &|| logged("back")), "← Workroom goes back");
+    assert!(press_until(w, &range(900, 1250, 10), &range(130, 210, 6), &|| logged("chat:pi:main")), "Chat names the run's mind: {:?}", log.borrow());
+    assert!(press_until(w, &range(900, 1250, 10), &range(130, 210, 6), &|| !g.get_confirm_stop().is_empty()), "Stop… asks first");
     g.set_confirm_stop("".into());
     draw();
     // A folded line opens and closes its calls.
-    assert!(press_until(w, &range(272, 900, 20), &range(500, 780, 8), &|| logged("toggle:g:t1.2:false")), "{:?}", log.borrow());
+    assert!(press_until(w, &range(272, 900, 20), &range(480, 760, 8), &|| logged("toggle:g:t1.2:false")), "{:?}", log.borrow());
     ui.set_light(true);
     draw();
     std::thread::sleep(std::time::Duration::from_millis(300));

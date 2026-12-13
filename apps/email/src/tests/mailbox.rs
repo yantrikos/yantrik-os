@@ -255,3 +255,13 @@ fn a_stale_unreachable_notice_does_not_survive_a_vault_wait() {
     quiet(&app);
     assert_eq!(mail.asked_for("email.accounts").len(), asked + 1, "asked again once, by the vault wait alone");
 }
+
+#[test]
+fn the_mail_window_draws_one_search_field_in_the_message_list() {
+    let screen = include_str!("../../../../crates/yantrik-ui-slint/ui/email.slint");
+    assert!(!screen.contains("show-search"), "the header draws a second search field");
+    assert_eq!(screen.matches("search-input := TextInput").count(), 1, "one search field");
+    for said in ["Search this folder", "Clear search", "Search mail"] {
+        assert!(screen.contains(said), "the search field does not say {said:?}");
+    }
+}

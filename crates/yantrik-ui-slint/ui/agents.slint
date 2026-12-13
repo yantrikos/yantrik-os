@@ -1112,40 +1112,28 @@ component TaskDetail inherits Rectangle {
     }
 }
 
-// The Agents screen: a 64px header, a 248px navigation, and the page it points at.
+// The Agents screen: a 44px action strip, a 248px navigation, and the page it points at. The
+// window frame owns the "Agents" title; History lives in the navigation.
 export component AgentsScreen inherits Rectangle {
     background: Theme.bg-surface;
 
     VerticalLayout {
         Rectangle {
-            height: 64px;
+            min-height: 44px;
             HorizontalLayout {
                 padding-left: 24px;
                 padding-right: 24px;
+                padding-top: Theme.sp-1;
+                padding-bottom: Theme.sp-1;
                 spacing: 12px;
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
                     Text {
-                        text: "Agents";
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-page;
-                        font-weight: 600;
-                    }
-                    Text {
                         text: AgentsState.summary;
                         color: Theme.text-secondary;
                         font-size: Theme.fs-caption;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    YButton {
-                        label: "History";
-                        icon-path: Icons.history;
-                        variant: 1;
-                        size: 1;
-                        clicked => { AgentsState.show-section("history"); }
+                        wrap: word-wrap;
                     }
                 }
                 VerticalLayout {
@@ -1211,11 +1199,9 @@ export component AgentsScreen inherits Rectangle {
                     request-minds: AgentsState.shelf-minds;
                     desks: AgentsState.desks;
                     recent: AgentsState.recent;
-                    runs: AgentsState.view-runs;
                     narrowed: AgentsState.mind-filter-name;
                     open(key) => { AgentsState.select(key); }
                     view-all-requests => { AgentsState.show-section("needs_you"); }
-                    view-history => { AgentsState.show-section("history"); }
                     chat(mind) => { AgentsState.chat-with(mind); }
                     more(key, x, y) => {
                         AgentsState.menu-key = key;

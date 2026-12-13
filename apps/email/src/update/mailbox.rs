@@ -183,6 +183,7 @@ pub fn load_folder(m: &mut Model, folder: &str, why: Listing, fx: &mut Effects<E
         return Err(no_account(m));
     }
     m.loading = true;
+    m.search.generation += 1;
     fx.changed(part::STATUS);
     let mail = m.mail.clone();
     let folder = folder.to_string();
@@ -301,6 +302,8 @@ pub fn search(m: &mut Model, query: &str, fx: &mut Effects<Email>) {
         return;
     }
     m.search.active = true;
+    m.search.generation += 1;
+    let generation = m.search.generation;
     fx.changed(part::STATUS);
     // The folder on screen is the folder searched: the results are shown beside it, and each
     // row carries the folder it was found in for whatever is done to it next (#288).
@@ -313,7 +316,7 @@ pub fn search(m: &mut Model, query: &str, fx: &mut Effects<Email>) {
         } else {
             calls::search(mail.as_ref(), &account, &folder, &query)
         };
-        Command::Searched { query, outcome }
+        Command::Searched { query, account, folder, generation, outcome }
     });
 }
 
@@ -334,6 +337,12 @@ pub fn search_for(m: &mut Model, query: String, fx: &mut Effects<Email>) {
     m.search.query = query.clone();
     fx.changed(part::SEARCH_TEXT);
     search(m, &query, fx);
+}
+
+/// Whether an answer to a search is still the one wanted: same account, same folder on screen
+/// and no newer search or folder load since it was asked.
+pub fn search_is_current(m: &Model, account: &str, folder: &str, generation: u64) -> bool {
+    m.search.generation == generation && m.account() == account && m.folder == folder
 }
 
 pub fn searched(m: &mut Model, query: &str, outcome: Result<Vec<EmailSummary>, String>, fx: &mut Effects<Email>) {

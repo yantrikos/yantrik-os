@@ -303,8 +303,6 @@ export component EmailClient inherits Rectangle {
             subtitle: root.account-name != ""
                         ? root.account-name + "  -  " + root.email-sync-status
                         : root.email-sync-status;
-            show-search: true;
-            search-placeholder: "Search mail";
             actions: [
                 { id: "refresh", icon: Icons.refresh },
                 { id: "ai",      icon: Icons.spark, label: root.ai-is-working ? "Working" : "Summarize",
@@ -312,8 +310,6 @@ export component EmailClient inherits Rectangle {
             ];
             // One Compose, the sidebar's (art direction, 20 Oct 2026, H): this bar and the empty
             // reader each had a second and a third.
-            search-text <=> root.email-search-query;
-            search-accepted(t) => { root.search-emails(t); }
             action(id) => {
                 if (id == "refresh") { root.sync-emails(); }
                 else if (id == "ai") { root.summarize-email(); }
@@ -571,12 +567,25 @@ export component EmailClient inherits Rectangle {
                 width: 340px;
                 background: Theme.bg-deep;
 
-                VerticalLayout {
+                FocusScope {
+                    key-pressed(event) => {
+                        if (event.modifiers.control && event.text == "f") {
+                            search-input.focus();
+                            search-input.select-all();
+                            return accept;
+                        }
+                        if (event.text == Key.Escape && search-input.has-focus && root.email-search-query == "") {
+                            self.focus();
+                            return accept;
+                        }
+                        reject
+                    }
+                    VerticalLayout {
                     spacing: 0px;
 
                     // Search bar
                     Rectangle {
-                        height: Theme.sp-9;
+                        height: 36px + 2 * Theme.sp-2;
                         background: Theme.bg-surface;
 
                         HorizontalLayout {
@@ -593,9 +602,9 @@ export component EmailClient inherits Rectangle {
                                 animate border-color { duration: Theme.dur-fast; }
 
                                 HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    spacing: 6px;
+                                    padding-left: Theme.sp-2;
+                                    padding-right: Theme.sp-2;
+                                    spacing: Theme.sp-2;
 
                                     // Search icon
                                     Icon {
@@ -607,6 +616,8 @@ export component EmailClient inherits Rectangle {
                                     }
 
                                     search-input := TextInput {
+                                        accessible-role: text-input;
+                                        accessible-label: "Search this folder";
                                         text <=> root.email-search-query;
                                         color: Theme.text-primary;
                                         font-size: Theme.fs-body;
@@ -619,6 +630,14 @@ export component EmailClient inherits Rectangle {
                                             if self.text == "" {
                                                 root.search-emails("");
                                             }
+                                        }
+                                        key-pressed(event) => {
+                                            if (event.text == Key.Escape && self.text != "") {
+                                                root.email-search-query = "";
+                                                root.search-emails("");
+                                                return accept;
+                                            }
+                                            reject
                                         }
                                     }
 
@@ -646,6 +665,8 @@ export component EmailClient inherits Rectangle {
                                         border-radius: 10px;
 
                                         TouchArea {
+                                            accessible-role: button;
+                                            accessible-label: "Clear search";
                                             clicked => {
                                                 root.email-search-query = "";
                                                 root.search-emails("");
@@ -663,7 +684,7 @@ export component EmailClient inherits Rectangle {
                                 }
 
                                 if root.email-search-query == "" : Text {
-                                    x: 10px + 14px + 6px;
+                                    x: Theme.sp-2 + 14px + Theme.sp-2;
                                     height: 100%;
                                     text: "Search mail";
                                     color: Theme.text-dim;
@@ -920,6 +941,7 @@ export component EmailClient inherits Rectangle {
                             }
                         }
                     }
+                }
                 }
             }
 
