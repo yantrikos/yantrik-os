@@ -72,6 +72,7 @@ const FILES: &[&str] = &[
     include_str!("../../../yantrik-design-tokens/themes/lake.toml"),
     include_str!("../../../yantrik-design-tokens/themes/nightfall.toml"),
     include_str!("../../../yantrik-design-tokens/themes/bridge.toml"),
+    include_str!("../../../yantrik-design-tokens/themes/first-light.toml"),
 ];
 
 /// The desks a theme may name. Lake is the default when the key is absent.
@@ -393,7 +394,7 @@ accent = "#000000"
     #[test]
     fn every_shipped_theme_parses_and_names_things_that_exist() {
         assert_eq!(FILES.len(), all().len(), "a theme file that does not parse is left out at run time; here it fails");
-        assert!(all().len() >= 3, "Lake, Nightfall and Bridge");
+        assert!(all().len() >= 4, "Lake, Nightfall, Bridge and First light");
         assert_eq!(all()[0].id, DEFAULT, "the default theme leads the cards");
         for t in all() {
             assert!(crate::wire::settings::WALLPAPER_PRESETS.contains(&t.wallpaper.as_str()), "{} names wallpaper {}", t.id, t.wallpaper);

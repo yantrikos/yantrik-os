@@ -13,6 +13,7 @@
 //! lock screen scales it up smoothly. Nothing here reads the lock's secret or draws anything.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The width a custom wallpaper is shrunk to before it is blurred.
 const WORK_WIDTH: u32 = 480;
@@ -41,6 +42,70 @@ fn preview(id: &str) -> Option<&'static [u8]> {
         "sunset" => p!("sunset"),
         "ocean" => p!("ocean"),
         "nebula" => p!("nebula"),
+        _ => None,
+    }
+}
+
+/// First light is not blurred. Its lock screen is the desk's own painted valley, the same picture
+/// at the same registration, so unlocking cannot move the horizon (design/first-light-2026-12-13,
+/// "Lock and valley"). The plates are made ahead of time by scripts/render-first-light.py and are
+/// the same files the desk draws; what is written to the cache is one of them, byte for byte,
+/// and nothing from the session: no clock, no name, no preview of a window.
+const FIRST_LIGHT: &str = "first-light";
+
+/// The plate sizes First light ships, by name.
+const PLATES: [&str; 3] = ["1280x800", "1920x1080", "2560x1440"];
+
+/// The output's logical size, packed as the shell last saw it. Zero until it is known, when the
+/// plate is the common 1920×1080 one.
+static OUTPUT_W: AtomicU32 = AtomicU32::new(0);
+static OUTPUT_H: AtomicU32 = AtomicU32::new(0);
+
+/// Tell this module how big the output is, in the logical pixels the desk's layout uses.
+pub fn note_output(width: u32, height: u32) {
+    OUTPUT_W.store(width, Ordering::Relaxed);
+    OUTPUT_H.store(height, Ordering::Relaxed);
+}
+
+/// The plate that fits an output. The rule is wallpaper_layer.slint's, so the desk and the lock
+/// pick the same one: a screen no wider than 1.65 times its height (16:10 and squarer) gets the
+/// 1280×800 plate; a wider one gets 1920×1080 up to 1920 wide and 2560×1440 beyond.
+pub fn plate_name(width: u32, height: u32) -> &'static str {
+    if width == 0 || height == 0 {
+        PLATES[1]
+    } else if f64::from(width) <= f64::from(height) * 1.65 {
+        PLATES[0]
+    } else if width <= 1920 {
+        PLATES[1]
+    } else {
+        PLATES[2]
+    }
+}
+
+/// Note the shell window's size, as the desk's layout sees it (logical pixels). Called when the
+/// shell starts and each time the screen locks, just before `refresh_if_stale`, so a lock never
+/// shows a plate cut for another output than the one the desk is drawing.
+pub fn note_window(window: &slint::Window) {
+    let scale = window.scale_factor().max(0.5);
+    let size = window.size();
+    note_output((size.width as f32 / scale).round() as u32, (size.height as f32 / scale).round() as u32);
+}
+
+fn current_plate() -> &'static str {
+    plate_name(OUTPUT_W.load(Ordering::Relaxed), OUTPUT_H.load(Ordering::Relaxed))
+}
+
+/// First light's plate of this name, as the PNG file the desk draws.
+fn plate(name: &str) -> Option<&'static [u8]> {
+    macro_rules! p {
+        ($size:literal) => {
+            Some(include_bytes!(concat!("../../yantrik-ui-slint/ui/wallpapers/first-light/first-light-", $size, ".png")) as &[u8])
+        };
+    }
+    match name {
+        "1280x800" => p!("1280x800"),
+        "1920x1080" => p!("1920x1080"),
+        "2560x1440" => p!("2560x1440"),
         _ => None,
     }
 }
@@ -78,6 +143,10 @@ pub fn ready() -> Option<PathBuf> {
 /// What identifies the source: a preset's id, or a file's path with its size and modified time,
 /// so editing the picture in place counts as a new one.
 fn source_stamp(source: &str) -> String {
+    if source == FIRST_LIGHT {
+        // The plate is part of what the file was made from: a different output wants another.
+        return format!("{source}@{}", current_plate());
+    }
     if preview(source).is_some() || source.is_empty() {
         return source.to_string();
     }
@@ -119,6 +188,14 @@ pub fn build(source: &str, dir: &Path) -> Result<(), String> {
     if source.is_empty() {
         let _ = std::fs::remove_file(&image);
         return std::fs::write(&stamp, "").map_err(|e| e.to_string());
+    }
+    if source == FIRST_LIGHT {
+        // The painted valley as it is: written beside, then renamed in, like the blurred ones.
+        let bytes = plate(current_plate()).ok_or("no plate for this output")?;
+        let tmp = dir.join("lock-wallpaper.png.tmp");
+        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &image).map_err(|e| e.to_string())?;
+        return std::fs::write(&stamp, source_stamp(source)).map_err(|e| e.to_string());
     }
     let (mut rgb, w, h) = match preview(source) {
         Some(bytes) => decode_png(bytes)?,
@@ -334,6 +411,39 @@ mod tests {
         let first = source_stamp(file.to_str().unwrap());
         std::fs::write(&file, b"another length").unwrap();
         assert_ne!(first, source_stamp(file.to_str().unwrap()), "an edited picture is a new one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_lights_lock_is_the_desks_own_plate_for_this_output_and_not_blurred() {
+        // The rule is wallpaper_layer.slint's: shape first, then size.
+        assert_eq!(plate_name(1280, 800), "1280x800");
+        assert_eq!(plate_name(2560, 1600), "1280x800", "16:10 at any size");
+        assert_eq!(plate_name(1024, 768), "1280x800", "squarer than 16:10");
+        assert_eq!(plate_name(1280, 720), "1920x1080");
+        assert_eq!(plate_name(1920, 1080), "1920x1080");
+        assert_eq!(plate_name(2560, 1440), "2560x1440");
+        assert_eq!(plate_name(3840, 2160), "2560x1440");
+        assert_eq!(plate_name(0, 0), "1920x1080", "an unknown output gets the common one");
+        // Every plate decodes at the size it is named for, and is a plain RGB picture the lock can read.
+        for name in PLATES {
+            let bytes = plate(name).unwrap_or_else(|| panic!("no {name} plate"));
+            let (rgb, w, h) = decode_png(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(format!("{w}x{h}"), name);
+            assert_eq!(rgb.len(), w * h * 3);
+            assert!(bytes.len() < 8 * 1024 * 1024, "{name} fits what the lock client will read");
+            assert!(w <= 4096 && h <= 4096, "{name} fits the lock client's side limit");
+        }
+        let dir = scratch("first-light");
+        note_output(1920, 1080);
+        build(FIRST_LIGHT, &dir).expect("the valley is written");
+        let written = std::fs::read(dir.join("lock-wallpaper.png")).unwrap();
+        assert_eq!(written, plate("1920x1080").unwrap(), "the same bytes the desk draws, not a blurred copy");
+        assert_eq!(std::fs::read_to_string(dir.join("lock-wallpaper.source")).unwrap(), "first-light@1920x1080");
+        assert!(!dir.join("lock-wallpaper.png.tmp").exists());
+        note_output(1280, 800);
+        assert_ne!(source_stamp(FIRST_LIGHT), "first-light@1920x1080", "another output makes the file stale");
+        note_output(0, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

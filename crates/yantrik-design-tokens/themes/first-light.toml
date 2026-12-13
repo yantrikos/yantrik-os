@@ -1,0 +1,29 @@
+# First light: the chosen UX direction of 13 Dec 2026 (design/first-light-2026-12-13/). The desk and the
+# lock screen share one painted valley at sunrise (scripts/render-first-light.py), so the grounds are the
+# concept's own night blues (the reading ground #0c1726, the trusted surface #101c2b) and the ink its
+# #f5fbff and #b4c6db.
+#
+# Colour has an owner. Ice #a5dcff is the system, so it is this theme's accent (focus, selection, handles).
+# Gold #ffcf79 is Y: it stays out of the palette, and Theme.presence keeps marking Y's work. Ember #ff956c
+# is "needs you", and the colour system pins that to the one amber on every theme (a test in wire/theme.rs),
+# so the palette keeps #d4a574 rather than a second needs-you orange.
+id = "first-light"
+name = "First light"
+description = "A valley at sunrise, one painted scene for the lock screen and the desk."
+dark = true
+accent = "cyan"
+# The valley plates (ui/wallpapers/first-light/), drawn on the desk and on the lock screen.
+wallpaper = "first-light"
+overrides = true
+
+[palette]
+bg_deep = "#08111d"
+bg_surface = "#0c1726"
+bg_card = "#101c2b"
+bg_elevated = "#18283d"
+amber = "#d4a574"   # needs-you: the same on every theme (colour system)
+cyan = "#38d8cd"    # the minds' teal: the same on every theme (colour system)
+text_primary = "#f5fbff"
+text_secondary = "#b4c6db"
+text_dim = "#94a9c0"
+accent = "#a5dcff"

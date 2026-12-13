@@ -106,25 +106,7 @@ SCENES = {
         ],
         "water_tint": "#0d1622",
     },
-    # The same geometry at first light: colder, higher contrast.
-    "first-light": {
-        "sky": [
-            (0.00, "#0b1a26"),
-            (0.34, "#143047"),
-            (0.58, "#245064"),
-            (0.78, "#4d7f85"),
-            (0.90, "#9cbdaf"),
-            (1.00, "#e2d5b4"),
-        ],
-        "horizon": 0.46,
-        "ridges": [
-            (0.32, "#37505c", 0.60, 5, 4),
-            (0.25, "#253a46", 0.42, 19, 5),
-            (0.20, "#182833", 0.24, 37, 5),
-            (0.15, "#0e1720", 0.09, 59, 6),
-        ],
-        "water_tint": "#08131c",
-    },
+    # "first-light" is not here: it is the painted valley now, rendered by scripts/render-first-light.py.
     # Night. Nearly monochrome, for people who want the desktop to disappear.
     "nightfall": {
         "sky": [
