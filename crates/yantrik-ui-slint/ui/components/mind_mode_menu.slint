@@ -207,7 +207,7 @@ export component MindModeMenu inherits Rectangle {
 
             Text {
                 height: 18px;
-                text: "Bypass: stop asking me, for a while";
+                text: "Turn on Bypass?";
                 color: Theme.color-danger;
                 font-size: Theme.fs-body-strong;
                 font-weight: 600;
@@ -226,15 +226,13 @@ export component MindModeMenu inherits Rectangle {
                 chosen => { root.bypass-kind = "bypass_all"; }
             }
 
-            // 96px is six lines at fs-caption in a 316px column; this is about 300 characters with the
-            // longest ceiling word (the old text, 270, wrapped to five; a greedy wrap that gives
-            // it five gives this six at any width from 58 characters up). Not rendered. Fixed because every
-            // row below has a written-down y: cut the text, never grow the box.
+            // No fixed height: this text is about 310 characters, which is seven to nine lines at
+            // fs-caption (13px) in a 316px column, depending on the ceiling word. A box sized for a
+            // line count clipped when the font grew; the Text takes the height its wrapped lines
+            // need and the layout below it moves down. Never clip this text.
             Text {
-                height: 96px;
-                text: "Nothing will ask, including sending mail, typing into web pages and deleting for good. Plan still refuses, an app opened in Mind View still fails closed, and a Mind never types into your tabs. "
-                    + "Something it reads can steer it. Everything is recorded. "
-                    + "Ceiling (" + root.ceiling + ") holds.";
+                text: "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does. "
+                    + "Actions that make changes are recorded. The computer's limit (" + root.ceiling + ") still applies. Apps a Mind opens open in Mind View. Its browser is Mind View's, not yours.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 wrap: word-wrap;
@@ -251,7 +249,7 @@ export component MindModeMenu inherits Rectangle {
                 pressed => { root.confirming-bypass = false; root.bypass-chosen(root.bypass-kind, "1h"); }
             }
             MenuButton {
-                label: "Until the shell restarts";
+                label: "Until the desktop restarts";
                 danger: true;
                 pressed => { root.confirming-bypass = false; root.bypass-chosen(root.bypass-kind, "restart"); }
             }
@@ -281,7 +279,7 @@ export component MindModeMenu inherits Rectangle {
 
                 ModeRow {
                     label: "Plan";
-                    means: "Reads, doesn't change anything.";
+                    means: "Can read. Cannot make changes.";
                     selected: root.mode == "plan";
                     chosen => { root.mode-chosen("plan"); }
                 }
@@ -300,14 +298,14 @@ export component MindModeMenu inherits Rectangle {
                 // narrower table; change the table.
                 ModeRow {
                     label: "Auto";
-                    means: "Routine actions run. Destructive or outward ones, like sending mail or deleting, still ask.";
+                    means: "Routine actions can run. Dangerous actions and actions that cannot be undone still ask.";
                     selected: root.mode == "auto";
                     chosen => { root.mode-chosen("auto"); }
                 }
                 // While it runs, the row carries the chip's own words ("Bypass 43m").
                 ModeRow {
                     label: root.in-bypass ? root.mode-label : "Bypass";
-                    means: "For a set time. Nothing asks; Plan, the machine's ceiling and Mind View still hold.";
+                    means: "Nothing will ask. This includes sending mail and deleting things for good.";
                     selected: root.in-bypass;
                     danger: true;
                     // Straight into the confirmation, never into the mode.
