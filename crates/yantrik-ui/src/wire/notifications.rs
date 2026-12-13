@@ -715,12 +715,18 @@ fn apply_tick(ui: &App, tick: Tick) {
                 relay_to_features(&plain);
             }
             resync(ui);
+            // The mirror has applied a poll: notifications are read, and healthy.
+            crate::attention::feed(crate::attention::Source::Notifications, crate::attention::Reading::Read(Vec::new()));
             crate::wire::for_you::tick(ui);
             crate::wire::meeting_brief::tick(ui);
         }
         Tick::Down(why) => {
             with_mirror(|m| m.unreachable(why));
             resync(ui);
+            // An explicit failure: no all-clear, and "Notifications are unavailable." with nothing else known.
+            crate::attention::feed(crate::attention::Source::Notifications, crate::attention::Reading::Unavailable);
+            // The desk's line follows (it used to skip this: the picker's old line stayed up).
+            crate::wire::for_you::repaint_line(ui);
             // The briefs are the companion's, not the store's: the card does not wait on it.
             crate::wire::meeting_brief::tick(ui);
         }

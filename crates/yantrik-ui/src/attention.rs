@@ -348,9 +348,9 @@ struct Live {
 
 fn fresh_readings() -> std::collections::BTreeMap<Source, Reading> {
     use Source::*;
-    // Notifications are secondary information and not a decision source until step 5 reads their
-    // health; every decision source starts unread.
-    [Approvals, Questions, Terminals, Gateway, Recipes].into_iter().map(|s| (s, Reading::Pending)).chain([(Notifications, Reading::NotConfigured)]).collect()
+    // Every source starts unread. Notifications are read from the mirror's first applied poll and
+    // from the poll's health after (`wire::notifications::apply_tick`), never from the service being up.
+    [Approvals, Questions, Terminals, Gateway, Recipes, Notifications].into_iter().map(|s| (s, Reading::Pending)).collect()
 }
 
 static CURRENT: Mutex<Option<Live>> = Mutex::new(None);
@@ -708,6 +708,21 @@ mod tests {
         let r = all_read(vec![(Source::Approvals, vec![approval("a", 1)])]);
         let (a, b) = (build(1, Gate::Open, &r, &[], false), build(2, Gate::Open, &r, &[], false));
         assert!(a.same_content(&b));
+    }
+
+    /// The only test that touches the live snapshot (a process-wide static).
+    #[test]
+    fn a_reading_taken_behind_a_gate_is_never_reused() {
+        set_gate(Gate::Open);
+        feed(Source::Approvals, Reading::Read(vec![approval("a", 0)]));
+        assert_eq!(current().unwrap().count(), 1);
+        assert!(set_gate(Gate::Locked));
+        let locked = current().unwrap();
+        assert_eq!((locked.count(), locked.coverage), (0, Coverage::Locked), "no decision shown while locked");
+        assert!(set_gate(Gate::Open));
+        let back = current().unwrap();
+        assert_eq!((back.count(), back.coverage), (0, Coverage::Checking), "every source is read again before an empty state may be shown");
+        assert_eq!(unknown_line(&back), Some("Checking for requests…"));
     }
 
     #[test]

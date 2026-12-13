@@ -117,8 +117,33 @@ pub fn read_recipes(views: Option<Vec<yantrik_companion::recipe_view::RecipeView
     (Reading::Read(items), links, unlinked)
 }
 
-/// Read every source, each on its own, and publish when the snapshot changed.
+/// What the shell is doing around the read: a locked or onboarding desktop shows nothing, Private
+/// shows only that it is on.
+fn gate_now(ui: &App) -> attention::Gate {
+    if crate::session_lock::is_locked() || ui.get_onboarding_step() > 0 {
+        attention::Gate::Locked
+    } else if crate::private_mode::is_on() {
+        attention::Gate::Private
+    } else {
+        attention::Gate::Open
+    }
+}
+
+/// Read every source, each on its own, and publish when the snapshot changed. Every pass revalidates
+/// against the stores (an approval's expiry included: `approvals::cards` reports its effective status),
+/// so an approval that expired while the screen was locked is gone when it opens, and nothing is
+/// granted or renewed by looking.
 pub fn refresh(ui: &App, jobs: &[(crate::agents::AgentId, String)]) {
+    let gate = gate_now(ui);
+    let gate_changed = attention::set_gate(gate);
+    if gate != attention::Gate::Open {
+        // Nothing is read, drawn or kept while locked or private.
+        if gate_changed {
+            super::for_you::repaint_line(ui);
+        }
+        attention::publish(ui);
+        return;
+    }
     // Approvals first, alone: the store's lock is gone before the agents store is read.
     let cards = crate::approvals::cards();
     let pending: BTreeSet<String> = cards.iter().filter(|c| c.status == crate::approvals::Status::Pending).map(|c| c.id.clone()).collect();
