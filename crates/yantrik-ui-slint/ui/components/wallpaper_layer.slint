@@ -50,10 +50,27 @@ export component WallpaperLayer inherits Rectangle {
         source: @image-url("../wallpapers/serenity.png");
         image-fit: fill;
     }
-    if root.wallpaper-path == "first-light" : Image {
+    // First light: the painted valley (scripts/render-first-light.py), baked at three sizes with one
+    // registration: the horizon at 0.675 of the height and the sun at 0.375 of the width in every
+    // plate. One plate is drawn at a time, picked by the output's shape and size, so the desk is one
+    // blit of a picture that is already the right size; nothing is scaled up to it per frame. The
+    // lock screen draws the same plate (lock_wallpaper.rs picks it by the same rule), so unlocking
+    // does not move the horizon. A screen of any other shape covers, which crops the sky and the
+    // shore and never squeezes the planet.
+    if root.wallpaper-path == "first-light" && root.width <= root.height * 1.65 : Image {
         width: 100%; height: 100%;
-        source: @image-url("../wallpapers/first-light.png");
-        image-fit: fill;
+        source: @image-url("../wallpapers/first-light/first-light-1280x800.png");
+        image-fit: cover;
+    }
+    if root.wallpaper-path == "first-light" && root.width > root.height * 1.65 && root.width <= 1920px : Image {
+        width: 100%; height: 100%;
+        source: @image-url("../wallpapers/first-light/first-light-1920x1080.png");
+        image-fit: cover;
+    }
+    if root.wallpaper-path == "first-light" && root.width > root.height * 1.65 && root.width > 1920px : Image {
+        width: 100%; height: 100%;
+        source: @image-url("../wallpapers/first-light/first-light-2560x1440.png");
+        image-fit: cover;
     }
     if root.wallpaper-path == "nightfall" : Image {
         width: 100%; height: 100%;
