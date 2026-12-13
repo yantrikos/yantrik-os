@@ -377,12 +377,66 @@ fn a_note_opened_from_the_list_takes_the_page_keys() {
     ui(&app, move |ui| ui.invoke_choose(id.into()));
     settle(&app);
     assert!(ui(&app, |ui| ui.get_preview() && ui.get_page_blocks().row_count() > 50), "the note is a page");
+    // The toolbar's title slot: empty while the page's own title is on screen, the compact title
+    // once the page has scrolled past it (app.slint: `preview && !page-past-title` is empty).
+    assert!(!ui(&app, |ui| ui.get_page_past_title()), "the page title is visible: the toolbar slot is empty");
     ui(&app, |ui| tap(ui, &SharedString::from(Key::PageDown)));
     let after_page = ui(&app, |ui| ui.get_page_offset());
     assert!(after_page > 100.0, "Page Down moved the page: {after_page}");
     ui(&app, |ui| tap(ui, &SharedString::from(Key::End)));
     let at_foot = ui(&app, |ui| ui.get_page_offset());
     assert!(at_foot > after_page, "End went to the foot: {at_foot}");
+    assert!(ui(&app, |ui| ui.get_page_past_title()), "the title has scrolled past: the toolbar shows the compact title");
+    assert!(!ui(&app, |ui| ui.get_note_title().is_empty()), "there is a title to show");
     ui(&app, |ui| tap(ui, &SharedString::from(Key::Home)));
     assert_eq!(ui(&app, |ui| ui.get_page_offset()), 0.0);
+    assert!(!ui(&app, |ui| ui.get_page_past_title()), "back at the top the toolbar slot is empty again");
+}
+
+/// First light 8 (#1723), round 2: the source inspector. It is keyed on the note's id, Escape
+/// closes it when nothing else is there to cancel, and Escape in the editor leaves the editor
+/// holding the keys (the frame's own FocusScope takes no focus; no inspector exists in write mode, so that case cannot be exercised today).
+#[test]
+fn escape_closes_the_inspector_and_the_editor_keeps_its_focus() {
+    let app = started();
+    let _dir = vault(&app);
+    ui(&app, |ui| {
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1280, 800));
+    });
+    ui(&app, |ui| ui.invoke_action("new:Inspector".into()));
+    settle(&app);
+    let id = current_id(&app);
+    assert_eq!(ui(&app, |ui| ui.get_note_id().to_string()), id, "the window holds the note's id, not its title");
+
+    // Read mode, a note that says Y wrote it: something is selected, and 1280 wide the inspector fits.
+    ui(&app, |ui| {
+        if !ui.get_preview() {
+            ui.invoke_action("preview".into());
+        }
+    });
+    settle(&app);
+    ui(&app, |ui| ui.set_page_by_y("Y wrote this".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "a selection with a source opens the inspector at 1280 wide");
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Escape closes it when nothing else is there to cancel");
+
+    // Write mode: the editor is focused. This does NOT test an inspector shown over a focused
+    // editor, because that cannot occur today: `has-selection` needs the read-mode page, so there
+    // is no inspector (and no scaffold FocusScope) in write mode. What this proves is narrower:
+    // Escape in the editor, with nothing to close, adds nothing to the text, and typing after it
+    // still lands in the editor.
+    ui(&app, |ui| ui.invoke_action("preview".into()));
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "write mode shows no inspector");
+    ui(&app, |ui| ui.invoke_focus_editor());
+    let before = ui(&app, |ui| ui.get_content().to_string());
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert_eq!(ui(&app, |ui| ui.get_content().to_string()), before, "Escape adds nothing to the text");
+    key(&app, false, "q");
+    assert_eq!(
+        ui(&app, |ui| ui.get_content().to_string()),
+        format!("{before}q"),
+        "typing after Escape still lands in the editor"
+    );
 }

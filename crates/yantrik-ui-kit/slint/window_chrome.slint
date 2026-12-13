@@ -19,6 +19,9 @@ export global WindowChrome {
     // edge, dragging a maximised window away), and the button has to show the action it will
     // do next.
     in-out property <bool> maximized: false;
+    // This window is the active one. The surfaces tokens read it: the active window's bar is a step
+    // brighter and its edge a visible neutral (First light 8). True until the runtime reports otherwise.
+    in-out property <bool> active: true;
     // The see-through setting of this window (#1660), set by the framework (`Window::apply_see_through`)
     // and read by AppWindow (the ground) and AppHeader (the menu's slider, in every app). `see-through`
     // is the ground's strength, 1.0 opaque; the slider runs 0..`see-through-max` (0: no slider, as in

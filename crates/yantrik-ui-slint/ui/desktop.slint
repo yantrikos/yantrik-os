@@ -254,6 +254,7 @@ export component DesktopScreen inherits Rectangle {
     callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
+    callback minds-peek-opened();
     callback close-lens();
 
     background: Theme.bg-deep;
@@ -331,6 +332,7 @@ export component DesktopScreen inherits Rectangle {
             date: root.date-text;
             mind-name: root.assistant-name;
             search => { root.lens-open = true; root.open-lens(); }
+            minds-peek-opened => { root.minds-peek-opened(); }
         }
 
         home := DesktopHome {
@@ -706,11 +708,11 @@ export component DesktopScreen inherits Rectangle {
     // One menu for the bare desktop and for an icon; Rust decides the rows from what was clicked.
     if BenchState.menu-open : YContextMenu {
         open: true;
-        // Kept inside the screen when summoned near an edge: the panel is 220px wide and each
-        // row is 32px, so a click in the bottom-right corner would otherwise open a menu mostly
-        // off-screen.
+        // Kept inside the screen when summoned near an edge: the panel is 220px wide, and it keeps
+        // itself on the screen at its real height (rows at `Theme.h-regular`, separators at 1px),
+        // scrolling when the rows are taller than the screen, so only the width is clamped here.
         menu-x: max(0px, min(BenchState.menu-x, root.width - 232px));
-        menu-y: max(0px, min(BenchState.menu-y, root.height - (BenchState.menu-rows.length * 32px + 12px)));
+        menu-y: max(0px, min(BenchState.menu-y, root.height));
         actions: BenchState.menu-rows;
         action-clicked(id) => { BenchState.menu-action(id); }
         // A row that opens a submenu swaps the rows and asks to stay open (menu-keep).

@@ -327,6 +327,23 @@ jobs:
           sys.exit(bad)
           PY
 
+      # The motion patch's tests (packaging/labwc/debian-patches/yantrik-motion.patch, t/motion.c)
+      # never ran anywhere: the Debian build that carries the patch is built with `nocheck`. The
+      # core they test (src/motion-core.c) needs no wlroots, and all three files are new files in
+      # the patch, so they are taken out of it alone and built here with cmocka: the curves and
+      # timings, the launch token's single use and expiry, and every clear path.
+      - name: labwc motion core tests
+        run: |
+          bash .github/apt-update.sh
+          sudo apt-get install -y --no-install-recommends libcmocka-dev
+          patch_file="$PWD/packaging/labwc/debian-patches/yantrik-motion.patch"
+          work="$(mktemp -d)"
+          cd "$work"
+          git apply --include=include/motion-core.h --include=src/motion-core.c --include=t/motion.c "$patch_file"
+          ls include/motion-core.h src/motion-core.c t/motion.c
+          gcc -Wall -Werror -Wno-unused-parameter -Iinclude -o test_motion t/motion.c src/motion-core.c -lcmocka -lm
+          ./test_motion
+
       - name: cloud-init parses
         run: python3 -c "import yaml,sys; yaml.safe_load(open('deploy/yantrik-os/cloud-init/user-data.yaml')); print('user-data.yaml OK')"
 

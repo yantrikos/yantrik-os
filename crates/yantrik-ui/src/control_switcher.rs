@@ -213,6 +213,11 @@ pub fn open(ui: &App, backwards: bool) -> Result<serde_json::Value, String> {
             crate::control::screen_name(screen)
         ));
     }
+    // Ask the coordinator before claiming anything: it puts away what the switcher displaces, and
+    // says no while an approval card waits. Never "raised" for an overlay put back a turn later.
+    if !crate::wire::shell_overlays::OverlayCoordinator::make_room(ui, crate::wire::shell_overlays::Overlay::Switcher) {
+        return Err(crate::wire::shell_overlays::REVIEW_FIRST.to_string());
+    }
     {
         let mut open = lock();
         if let Some(s) = open.as_mut() {
@@ -295,6 +300,12 @@ fn point_at(ui: &App, i: usize) {
             publish(ui, Some(s));
         }
     }
+}
+
+/// Drop the switcher's state without switching: the coordinator put it away, so the next
+/// `open_switcher` must really open rather than step a card nobody can see.
+pub(crate) fn forget() {
+    lock().take();
 }
 
 /// Put the switcher away without switching, and give back the window that was in front.
