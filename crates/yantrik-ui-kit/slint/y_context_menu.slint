@@ -21,6 +21,18 @@ export component YContextMenu inherits Rectangle {
     callback action-clicked(string);
     callback close-menu();
 
+    // The rows' own height, and the most the panel may take: what the screen leaves, less a
+    // margin each side. A menu taller than that scrolls (wheel, or Up/Down/PageUp/PageDown once
+    // it holds the keys) and every row stays reachable. The panel keeps itself on the screen, so
+    // a caller passes the raw anchor and needs no estimate of the rows' height.
+    // Computed from the rows, not read back from the layout (a layout inside a Flickable that is
+    // sized from it is a binding loop). A separator is a hairline drawn over its row's bottom edge,
+    // so it takes no height of its own and the sum is exact.
+    out property <length> content-height: root.actions.length * Theme.h-regular + 2 * Theme.sp-1;
+    out property <length> panel-height: min(root.content-height, max(0px, root.height - 2 * Theme.sp-1));
+    out property <bool> capped: root.content-height > root.panel-height;
+    property <length> panel-y: max(Theme.sp-1, min(root.menu-y, root.height - root.panel-height - Theme.sp-1));
+
     width: 100%;
     height: 100%;
     // Arrival progress (#1618): opacity 0 to 1 and 6px toward the anchor to 0 in `Motion.pop`
@@ -42,22 +54,40 @@ export component YContextMenu inherits Rectangle {
     YShadow { x: panel.x; y: panel.y; width: panel.width; height: panel.height; strength: root.t; }
     panel := Rectangle {
         x: root.menu-x;
-        y: root.menu-y + (root.open ? (1 - root.t) * -6px : 0px);
+        y: root.panel-y + (root.open ? (1 - root.t) * -6px : 0px);
         opacity: root.t;
         width: 220px;
         // Sized to its rows, not to the screen. A Rectangle does not size itself to its children,
         // and with no height this filled the whole parent — so the first time this component was
         // ever instantiated, the menu came up as a 220px column running to the bottom of the
         // display with five items at the top of it.
-        height: items.preferred-height;
+        height: root.panel-height;
         border-radius: Theme.r-lg;
         background: Theme.bg-elevated;
         border-width: 1px;
         border-color: Theme.border-card;
         clip: true;
 
+        scroller := Flickable {
+          viewport-height: root.content-height;
+          interactive: root.capped;
+          FocusScope {
+            width: 0px;
+            height: 0px;
+            init => { if (root.capped) { self.focus(); } }
+            key-pressed(event) => {
+                if (!root.capped) { return reject; }
+                if (event.text == Key.UpArrow) { scroller.viewport-y = min(0px, scroller.viewport-y + Theme.h-regular); return accept; }
+                if (event.text == Key.DownArrow) { scroller.viewport-y = max(scroller.height - root.content-height, scroller.viewport-y - Theme.h-regular); return accept; }
+                if (event.text == Key.PageUp) { scroller.viewport-y = min(0px, scroller.viewport-y + scroller.height); return accept; }
+                if (event.text == Key.PageDown) { scroller.viewport-y = max(scroller.height - root.content-height, scroller.viewport-y - scroller.height); return accept; }
+                if (event.text == Key.Escape) { root.close-menu(); return accept; }
+                return reject;
+            }
+          }
         items := VerticalLayout {
             padding: Theme.sp-1;
+            width: panel.width;
 
             for action[idx] in root.actions : VerticalLayout {
                 spacing: 0;
@@ -77,6 +107,13 @@ export component YContextMenu inherits Rectangle {
                             root.action-clicked(action.id);
                             root.close-menu();
                         }
+                    }
+
+                    // Separator: a hairline over the row's bottom edge, no height of its own.
+                    if action.separator-after : Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.separator;
                     }
 
                     HorizontalLayout {
@@ -108,13 +145,8 @@ export component YContextMenu inherits Rectangle {
                         }
                     }
                 }
-
-                // Separator
-                if action.separator-after : Rectangle {
-                    height: 1px;
-                    background: Theme.separator;
-                }
             }
+        }
         }
     }
 }

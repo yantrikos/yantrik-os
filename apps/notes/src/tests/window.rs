@@ -389,7 +389,7 @@ fn a_note_opened_from_the_list_takes_the_page_keys() {
 
 /// First light 8 (#1723), round 2: the source inspector. It is keyed on the note's id, Escape
 /// closes it when nothing else is there to cancel, and Escape in the editor leaves the editor
-/// holding the keys (the frame's own FocusScope takes no focus).
+/// holding the keys (the frame's own FocusScope takes no focus; no inspector exists in write mode, so that case cannot be exercised today).
 #[test]
 fn escape_closes_the_inspector_and_the_editor_keeps_its_focus() {
     let app = started();
@@ -415,16 +415,22 @@ fn escape_closes_the_inspector_and_the_editor_keeps_its_focus() {
     key(&app, false, &SharedString::from(Key::Escape).to_string());
     assert!(!ui(&app, |ui| ui.get_inspector_open()), "Escape closes it when nothing else is there to cancel");
 
-    // Write mode: the editor is focused, there is no inspector, and Escape does not take the keys from it.
+    // Write mode: the editor is focused. This does NOT test an inspector shown over a focused
+    // editor, because that cannot occur today: `has-selection` needs the read-mode page, so there
+    // is no inspector (and no scaffold FocusScope) in write mode. What this proves is narrower:
+    // Escape in the editor, with nothing to close, adds nothing to the text, and typing after it
+    // still lands in the editor.
     ui(&app, |ui| ui.invoke_action("preview".into()));
     settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "write mode shows no inspector");
     ui(&app, |ui| ui.invoke_focus_editor());
-    key(&app, false, &SharedString::from(Key::Escape).to_string());
     let before = ui(&app, |ui| ui.get_content().to_string());
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert_eq!(ui(&app, |ui| ui.get_content().to_string()), before, "Escape adds nothing to the text");
     key(&app, false, "q");
     assert_eq!(
         ui(&app, |ui| ui.get_content().to_string()),
-        format!("{before}q").replace("\u{1b}", ""),
+        format!("{before}q"),
         "typing after Escape still lands in the editor"
     );
 }

@@ -115,14 +115,6 @@ export component AppScaffold inherits Rectangle {
         border-width: 1px;
         border-color: Theme.edge-floating;
 
-        // Escape, when focus is on the inspector's own buttons, closes it. The scope takes no
-        // focus by itself (no forward-focus, no initial focus), so the editor keeps it.
-        FocusScope {
-            key-pressed(event) => {
-                if (event.text == Key.Escape) { root.dismiss(); return accept; }
-                return reject;
-            }
-        }
         Text {
             x: Theme.sp-4;
             y: 0px;
@@ -135,24 +127,33 @@ export component AppScaffold inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        HorizontalLayout {
+        // The Pin and Close buttons sit inside this scope, so Escape from a focused button reaches
+        // it and closes the inspector in any app. The scope takes no focus by itself (no
+        // forward-focus, no initial focus), so an editor that holds the keys keeps them.
+        FocusScope {
             y: (root.inspector-bar-height - Theme.h-compact) / 2;
             width: 2 * Theme.h-compact + Theme.sp-1;
             x: parent.width - self.width - Theme.sp-2;
             height: Theme.h-compact;
-            spacing: Theme.sp-1;
-            YIconButton {
-                icon-path: Icons.star;
-                label: root.pinned ? "Unpin the inspector" : "Pin the inspector";
-                tooltip: root.pinned ? "Unpin: it will open only when you ask" : "Pin: it opens with every selection";
-                variant: root.pinned ? 1 : 2;
-                clicked => { root.pinned = !root.pinned; root.pin-changed(root.pinned); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.dismiss(); return accept; }
+                return reject;
             }
-            YIconButton {
-                icon-path: Icons.close;
-                label: "Close the inspector";
-                variant: 2;
-                clicked => { root.dismiss(); }
+            HorizontalLayout {
+                spacing: Theme.sp-1;
+                YIconButton {
+                    icon-path: Icons.star;
+                    label: root.pinned ? "Unpin the inspector" : "Pin the inspector";
+                    tooltip: root.pinned ? "Unpin: it will open only when you ask" : "Pin: it opens with every selection";
+                    variant: root.pinned ? 1 : 2;
+                    clicked => { root.pinned = !root.pinned; root.pin-changed(root.pinned); }
+                }
+                YIconButton {
+                    icon-path: Icons.close;
+                    label: "Close the inspector";
+                    variant: 2;
+                    clicked => { root.dismiss(); }
+                }
             }
         }
         Rectangle {
