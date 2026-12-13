@@ -3672,6 +3672,7 @@ export component App inherits Window {
             mind-menu := MindModeMenu {
                 x: parent.width - 352px;
                 y: Theme.status-bar-height + Theme.sp-1;
+                room-max: root.height - self.y - Theme.sp-3;
                 mode: root.mind-mode;
                 mode-label: root.mind-mode-label;
                 ceiling: root.mind-ceiling;

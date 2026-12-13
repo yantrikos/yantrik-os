@@ -151,6 +151,11 @@ export component MindModeMenu inherits Rectangle {
     // The confirmation is a second screen inside the same box rather than a dialog over it, so
     // the geometry stays one panel and a script driving it has one set of coordinates.
     in-out property <bool> confirming-bypass: false;
+    // The most height the panel may take; the rows scroll inside it when they need more.
+    in property <length> room-max: 100000px;
+    // Bottom edge of the last button on the confirmation plus the panel's padding, in the panel's own
+    // coordinates (the panel-contains-its-rows test reads it); 0 when the confirmation is not up.
+    out property <length> last-row-bottom: root.confirming-bypass ? cancel-btn.absolute-position.y + cancel-btn.height - root.absolute-position.y + Theme.sp-3 : 0px;
     in-out property <bool> showing-audit: false;
     // Which bypass the confirmation is about: `bypass` (still asks before what cannot be undone)
     // or `bypass_all` (asks nothing). Reset to the stricter one every time the confirmation
@@ -177,7 +182,7 @@ export component MindModeMenu inherits Rectangle {
     property <bool> in-bypass: root.mode == "bypass_all";
 
     width: 340px;
-    height: body.preferred-height;
+    height: min(body.preferred-height, root.room-max);
     border-radius: Theme.r-lg;
     // Opaque. `glass-card` is for surfaces that sit over the WALLPAPER; this one opens over the
     // desktop's own text, and at 78% the greeting, "All apps" and the Super K hint read straight
@@ -191,9 +196,19 @@ export component MindModeMenu inherits Rectangle {
     // No shadow of its own: whoever places it draws a YShadow under it (app.slint), because a
     // VM draws no `drop-shadow` and a picture shadow has to be drawn before the surface.
 
+    // The panel is as tall as its rows, up to what the screen leaves; past that the rows scroll
+    // inside it, so no button is ever clipped or drawn outside the surface.
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: self.width;
+        viewport-height: body.preferred-height;
+        interactive: body.preferred-height > root.room-max;
+
     body := VerticalLayout {
+        width: parent.width;
         padding: Theme.sp-3;
-        spacing: Theme.sp-2;
+        spacing: 0px;
 
         // ── The confirmation, when one is up ──
         //
@@ -202,7 +217,11 @@ export component MindModeMenu inherits Rectangle {
         // available, then offers the three durations. The durations ARE the answer, so there is no
         // separate "confirm" to press by reflex. Every row is a fixed height; the y of each is
         // in design/mind-modes-2026-09-21.md.
-        if root.confirming-bypass : VerticalLayout {
+        // Always built, and zero tall when not up, so the panel's size and the last button's
+        // edge (`last-row-bottom`) come from one layout in both states.
+        VerticalLayout {
+            height: root.confirming-bypass ? self.preferred-height : 0px;
+            visible: root.confirming-bypass;
             spacing: Theme.sp-2;
 
             Text {
@@ -230,12 +249,18 @@ export component MindModeMenu inherits Rectangle {
             // fs-caption (13px) in a 316px column, depending on the ceiling word. A box sized for a
             // line count clipped when the font grew; the Text takes the height its wrapped lines
             // need and the layout below it moves down. Never clip this text.
-            Text {
+            // Measured at the width it is drawn at: a layout asks a wrapped Text for its height
+            // before it knows its width, and the panel came out two buttons short.
+            Rectangle {
+                height: para.preferred-height;
+                para := Text {
+                    width: root.width - 2 * Theme.sp-3 - 2px;
                 text: "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does. "
                     + "Actions that make changes are recorded. The computer's limit (" + root.ceiling + ") still applies. Apps a Mind opens open in Mind View. Its browser is Mind View's, not yours.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 wrap: word-wrap;
+                }
             }
 
             MenuButton {
@@ -253,7 +278,7 @@ export component MindModeMenu inherits Rectangle {
                 danger: true;
                 pressed => { root.confirming-bypass = false; root.bypass-chosen(root.bypass-kind, "restart"); }
             }
-            MenuButton {
+            cancel-btn := MenuButton {
                 label: "Cancel";
                 pressed => { root.confirming-bypass = false; }
             }
@@ -572,5 +597,6 @@ export component MindModeMenu inherits Rectangle {
                 }
             }
         }
+    }
     }
 }
