@@ -40,15 +40,21 @@
     delivers input anywhere: the picture that travels from it accepts none, and
     is cut at the person's first press, key or touch.
 
-    The compositor offers this global only to a client it has checked itself:
-    a program named by root's own configuration (not the person's), whose file
-    is root's alone and not writable by the group or others, and which is the
-    program the connection really belongs to. No other client sees the global,
-    so a program that has not been installed as part of the system, a Mind
-    included, cannot make an origin, and there is nothing in this protocol for
-    it to forge. An offer can only move a picture the compositor was going to
-    draw anyway; it names no window, grants no access and returns no
-    information about any window.
+    The compositor offers this global to one connection only: the one it made
+    itself for the session's startup command (labwc -s), by creating a
+    socketpair, keeping one end as the client and passing the other to the
+    command as WAYLAND_SOCKET. No file, program name, process id or environment
+    decides it, so a program that connects some other way, or starts the same
+    program itself, is not that connection: it never sees the global, cannot
+    bind it, and has nothing in this protocol to forge. The trust ends when
+    that connection closes and is not given again, so a shell started again
+    without the compositor gets no global and launch origins stop; nothing
+    else is affected.
+
+    The limit, plainly: whatever holds that one connection can make an origin,
+    code running inside the shell included. An offer can only move a picture
+    the compositor was going to draw anyway; it names no window, grants no
+    access and returns no information about any window.
 
     Warning! The protocol described in this file is experimental and
     backward incompatible changes may be made.
@@ -74,6 +80,7 @@
       <entry name="bad_output" value="5" summary="the output is gone or has no name"/>
       <entry name="locked" value="6" summary="the session is locked or not active"/>
       <entry name="throttled" value="7" summary="over 20 offers in the current one-second window"/>
+      <entry name="not_trusted" value="8" summary="this connection is not the one the compositor trusts (it is refused, never disconnected)"/>
     </enum>
 
     <request name="destroy" type="destructor">

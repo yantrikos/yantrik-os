@@ -83,7 +83,7 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '    opcodes of version 1 and 2 are unchanged (yantrikos/yantrik-os#1498).\n'
   printf '  * Motion (1yantrik13): First light window choreography (yantrikos/yantrik-os#1724):\n'
   printf '    open 320, close 260, focus 240 and box 180 ms on the score curves; a one-use launch\n'
-  printf '    origin (zyantrik_launch_origin_v1, offered only to programs root'"'"'s rc.xml names);\n'
+  printf '    origin (zyantrik_launch_origin_v1, offered only to the connection labwc makes for -s);\n'
   printf '    every picture cleared on unmap, lock, inactive session, failed capture, output loss\n'
   printf '    and reconfigure; the shell may ask for a lower tier (motion-request).\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"

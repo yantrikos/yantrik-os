@@ -114,16 +114,16 @@
       A test (crates/yantrik-ipc-contracts framework_apps.rs, private_list_tests) fails when a framework
       app marked `takes_secret` is missing here.
   -->
-  <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager yantrik-email labwc lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter org.gnome.keyring.SystemPrompter org.gnome.keyring.PrivatePrompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 x11-ssh-askpass lxqt-openssh-askpass"
-          launchOrigin="/opt/yantrik/bin/yantrik-ui" />
+  <yantrik locator="/opt/yantrik/bin/yantrik-y" private="yantrik-ui yantrik-lock yantrik-network-manager yantrik-snippet-manager yantrik-email labwc lxpolkit polkit-gnome-authentication-agent-1 polkit-mate-authentication-agent-1 gcr-prompter org.gnome.keyring.SystemPrompter org.gnome.keyring.PrivatePrompter pinentry pinentry-gtk-2 pinentry-gtk pinentry-gnome3 pinentry-qt pinentry-qt4 x11-ssh-askpass lxqt-openssh-askpass" />
 
   <!--
-    launchOrigin (#1724) names the programs that may tell labwc where an object the person just
-    opened is, so the window it opens grows from there (zyantrik_launch_origin_v1: output-local
-    bounds, scale, target app, a short life, used once). One absolute path each, separated by
-    spaces; each must be root's alone in a folder that is root's alone, and the connection must
-    really be that program (checked from its process), so a Mind or any other program cannot make
-    an origin. Add a trusted app by naming it here; the shell is the only one today.
+    Launch origins (#1724; zyantrik_launch_origin_v1: output-local bounds, scale, target app, a
+    short life, used once) are not configured here. labwc offers the global to one connection only,
+    the one it makes itself for its startup command (-s): a socketpair whose other end the command
+    gets as WAYLAND_SOCKET. That is the shell (through yantrik-shell, which gives it to the first
+    shell it starts and to no restart). No file, program name or process id is consulted, so there is
+    nothing to add here, and a Mind or any program the person starts cannot make an origin. The limit:
+    code running inside the shell can. packaging/labwc/README.md has the whole rule.
   -->
 
   <!--

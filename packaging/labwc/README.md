@@ -60,18 +60,24 @@ A focus transition happens only when the view really changes: `desktop_focus_vie
 Wire format (`protocols/yantrik-launch-origin-unstable-v1.xml`, interface `zyantrik_launch_origin_v1`, version 1):
 
 - request `offer(serial: uint, app_id: string, output: wl_output, x: int, y: int, width: int, height: int, scale_120: uint, ttl_ms: uint)`: output-local logical pixels from the output's own corner, the scale the object was drawn at in 120ths (120 is 1.0), and a life of 50 to 2000 ms;
-- events `accepted(serial)` and `refused(serial, reason)`; reasons `bad_app_id`, `bad_bounds`, `bad_scale`, `bad_ttl`, `bad_output`, `locked`, `throttled`. Nothing is reported when an origin is used or dropped, so the issuer learns nothing about which windows exist;
+- events `accepted(serial)` and `refused(serial, reason)`; reasons `bad_app_id`, `bad_bounds`, `bad_scale`, `bad_ttl`, `bad_output`, `locked`, `throttled`, `not_trusted`. Nothing is reported when an origin is used or dropped, so the issuer learns nothing about which windows exist;
 - `destroy`.
 
 Rules (`motion-core.c`, tested in `t/motion.c`): one origin per target app (a second offer replaces the first); at most 8 held, the oldest dropped; **consumed once** by the first map or focus of a window of that app and then discarded, used or not (a restore takes and drops it: a restore comes from the dock; so does a window on another output); gone at expiry, and cleared by a lock, an inactive session, a reconfigure and the loss of its output. It never replaces the minimise target: `away_pose` reads the dock rectangle only. The picture that travels from an origin takes no input (`point_accepts_input` is false) and ends as a cut at the first button press, key press or when the person takes hold of the window (`motion_input`, `cursor_process_button_press`, `keyboard_key_notify`, a grabbed view in `motion_frame_begin`).
 
-Who may issue one (a security note). The global is offered only to a client labwc has checked itself, at the registry, at bind and at every offer:
+Who may issue one (a security note). Not a path, a pid or a name: those say what a process looks like, not who made the connection (a process can connect, fork and exec the trusted program; start it with its own `LD_PRELOAD`; or bind-mount its own file over the trusted path in a namespace, and each of those passes a `/proc/<pid>/exe` check). labwc makes the connection itself, as it does for the window locator:
 
-1. rc.xml must be root's alone as read (the locator's rule), and `<yantrik launchOrigin="/abs/program /abs/other">` names the programs. The person's own `~/.config/labwc/rc.xml` cannot add one; if it is in use the global is not created.
-2. Each program must be root's alone, in a folder that is root's alone (`window_locator_program_is_roots`).
-3. The connection must really be that program: `wl_client_get_credentials` gives the pid and `/proc/<pid>/exe` is resolved and compared. A program replaced on disk since it started reads `(deleted)` and fails.
+1. For the startup command (`-s`) labwc creates a socketpair, makes the `wl_client` of one end (`launch_client_at` in `launch-client.c`) and passes the other end to the command as `WAYLAND_SOCKET`, on descriptor 9. That one `wl_client` is the only one the global is offered to (the registry filter), bound by (checked at bind) and accepted from (checked at every offer, by pointer comparison). No file, program name, pid or environment variable decides anything, so there is no rc.xml list: `<yantrik launchOrigin>` is gone.
+2. The trust ends when that connection closes and is never given again. A shell started again without labwc has no such socket, so it gets no global: launch origins stop and nothing else breaks. An offer from a connection that is not (or no longer) the trusted one is answered `refused(not_trusted)`; it is never a protocol error, which would disconnect the client.
+3. If labwc cannot start the command on its own socket it starts it as it always did (`spawn_async_no_shell`): the shell comes up, with no launch origins.
 
-Only the shell (`/opt/yantrik/bin/yantrik-ui`) is named today; a trusted app is added by naming it in rc.xml. A Mind, a tool it runs and any program the person starts is none of these, never sees the global, and cannot bind it by guessing (the display's filter refuses the bind too), so it cannot forge an origin. What an offer can do is bounded as well: change where a picture labwc was going to draw anyway begins; it names no window and returns nothing about any. Limits, plainly: code running inside a named program (a library it loads, a debugger of the same user attached to it) is trusted as the locator's client is; the picture is still made at layout pixels, so `scale_120` is validated and kept but not yet used to capture at physical scale.
+How the session carries it. `yantrik-session` runs `labwc -s '/opt/yantrik/bin/yantrik-shell /opt/yantrik/config.yaml'` (not the shell itself), so the socket is first the supervisor script's. `yantrik-shell` hands it to the first `yantrik-ui` it starts (`WAYLAND_SOCKET=9`), closes its own copy of descriptor 9 at once (so no later program it runs inherits it) and removes `WAYLAND_SOCKET` from the environment of every restart. **A shell the supervisor starts again after a crash gets no trusted connection and no global**; the next login (labwc started again) gets a new one. What restarts the shell today is `yantrik-shell` itself (a crash, or a deploy's `kill`), never labwc.
+
+The descriptor goes no further. libwayland-client sets close-on-exec on `WAYLAND_SOCKET` and removes the variable when it takes it, and the Rust `wayland-client` the shell uses does the same (not confirmed here: no cargo sources were available offline, so this is the ISO run's to show, and the shell's tests only cover its own spawn paths); the shell's own spawn paths (`mind_view.rs`, `mind_agent_terminal.rs`, `mind_view_close.rs`) remove `WAYLAND_SOCKET` for what they start, and tests there keep it so.
+
+**Which connection will call `offer`.** The one that takes `WAYLAND_SOCKET` first: `Connection::connect_to_env()` uses it on its first call in the shell process, and later calls connect to `WAYLAND_DISPLAY` as ordinary, untrusted clients. Today that first connection is winit's (Slint's window), or `toplevel_watch.rs`'s if that runs first, and neither calls `offer`: no client does yet. The first client that does must be made the process's first `connect_to_env`, or take the socket explicitly and give winit a connection of its own. A second connection of the shell (layer-shell, foreign-toplevel) is untrusted and its offers are refused. That is follow-up work in the shell, not done here.
+
+What an offer can do is bounded as well: it changes where a picture labwc was going to draw anyway begins; it names no window and returns nothing about any. **Limits, plainly:** code running inside the shell can forge an origin, and so can anything the shell hands the descriptor to. A Mind or any program the person starts connects some other way, is never offered the global and cannot bind it. The picture is still made at layout pixels, so `scale_120` is validated and kept but not yet used to capture at physical scale.
 
 ### Every picture clears
 
@@ -83,7 +89,7 @@ All the ways a picture ends early go through one door, `clear_ghosts` in `motion
 
 ### Reduced motion
 
-One file, `$XDG_STATE_HOME/yantrik/motion-reduced` (`yes`/`no`): the shell reads it at start and sets `MotionPrefs.reduced` (`wire/motion.rs`), and `set_reduced` writes it and runs `labwc --reconfigure` on a worker; labwc reads the same file (and rc.xml's `reduced="yes"`) and runs every transition as `fade` at most. There is still no settings screen that calls `set_reduced`: that is #1623.
+One file, `$XDG_STATE_HOME/yantrik/motion-reduced` (`yes`/`no`; labwc reads it, and `motion-request`, with `open(O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC)`, `fstat` saying a regular file, and one `read` of at most 32 bytes, so a FIFO, a link or a huge file in the person's folder cannot hang or fill the compositor: `motion_read_small_file`, tested): the shell reads it at start and sets `MotionPrefs.reduced` (`wire/motion.rs`), and `set_reduced` writes it and runs `labwc --reconfigure` on a worker; labwc reads the same file (and rc.xml's `reduced="yes"`) and runs every transition as `fade` at most. There is still no settings screen that calls `set_reduced`: that is #1623.
 
 ### How Y proves it
 
@@ -239,3 +245,12 @@ To check on the VM (not run where this was written; labwc was not built):
 - Round 5 (the allow list, the empty-app-id rule, rc.xml) has not been run on a machine: the patch was applied to labwc 0.8.3 and the tree checked, but wlroots 0.18 was not reachable where it was written, so labwc was not compiled there (CI's `build-deb.sh` does it).
 - A machine check of Alt+Tab's hold-and-release commit on a real session (the nested runs could only cancel).
 - Upstreaming: a generic version of the switcher hook is to be proposed to labwc (decided 18 Oct, #849).
+
+### After shutdown
+
+`server_finish` runs `motion_finish` before the clients are destroyed, and destroying them unmaps their windows. `motion_finish` sets `files.finished` and frees its pointers (set to NULL): from then on `motion_tier_now` is `off` and reads nothing, and the hooks (`motion_view_mapped`, `motion_view_will_unmap`, `motion_view_box_begin`, `motion_view_focused`, `motion_set_icon`, `motion_reconfigure`) return at once, so no file is read, no picture is taken and no close ghost starts after the shutdown clear. The decision is `motion_shell_files_finish` and `motion_tier_gate` in `motion-core.c`, tested in `t/motion.c` (no read after finish, every tier off, no kind of transition runs); the hooks themselves need wlroots and are proved only by the ISO build.
+
+### Known gaps (recorded, not done here)
+
+- Reduced motion is read at start only; there is no control for it yet (`set_reduced` has no caller): that is #1623.
+- The CPU tier asks labwc for `off` only when `YANTRIK_MOTION_REPAINT_MS` is set, and nothing sets it: the shell has no governor of its own yet, so on the pixman default the effective tier stays `plain`. That governor is follow-up work.

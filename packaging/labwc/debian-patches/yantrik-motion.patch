@@ -1,5 +1,5 @@
 diff --git a/include/config/rcxml.h b/include/config/rcxml.h
-index c905d13..239c70d 100644
+index c905d13..79ba956 100644
 --- a/include/config/rcxml.h
 +++ b/include/config/rcxml.h
 @@ -14,6 +14,7 @@
@@ -10,14 +10,7 @@ index c905d13..239c70d 100644
  #include "resize-indicator.h"
  #include "ssd.h"
  #include "theme.h"
-@@ -178,11 +179,20 @@ struct rcxml {
- 	struct {
- 		char *locator;
- 		char *locator_private;
-+		/* <yantrik launchOrigin="/abs/program /abs/other">: who may offer launch origins */
-+		char *launch_origin;
- 		/* rcxml_read(): files read, and whether any was not root's alone as read */
- 		int config_files_read;
+@@ -183,6 +184,13 @@ struct rcxml {
  		bool config_not_roots;
  	} yantrik;
  
@@ -71,9 +64,27 @@ index a1d2716..483fd71 100644
  
  	struct theme *theme;
  
+diff --git a/include/launch-client.h b/include/launch-client.h
+index d591dad..70581c4 100644
+--- a/include/launch-client.h
++++ b/include/launch-client.h
+@@ -22,4 +22,13 @@ struct wl_client *launch_client(struct server *server, const char *command, cons
+ struct wl_client *launch_client_env(struct server *server, const char *command, const char *what,
+ 	const char *const *kept, const char *const *set);
+ 
++/*
++ * launch_client_env(), with the client's end of the socket placed on the fixed descriptor
++ * `child_fd` (>= 0) in the child instead of whatever number labwc's socketpair got: for a
++ * launcher script that must be able to close its own copy once it has handed the socket to the
++ * one program meant to have it (a shell can close only the single digits). -1: as launch_client_env.
++ */
++struct wl_client *launch_client_at(struct server *server, const char *command, const char *what,
++	const char *const *kept, const char *const *set, int child_fd);
++
+ #endif /* LABWC_LAUNCH_CLIENT_H */
 diff --git a/include/launch-origin.h b/include/launch-origin.h
 new file mode 100644
-index 0000000..b1f6e71
+index 0000000..0a9ef8c
 --- /dev/null
 +++ b/include/launch-origin.h
 @@ -0,0 +1,37 @@
@@ -82,8 +93,9 @@ index 0000000..b1f6e71
 +#define LABWC_LAUNCH_ORIGIN_H
 +
 +/*
-+ * Yantrik OS: launch origins (#1724). The global zyantrik_launch_origin_v1, offered only to
-+ * the programs root's own configuration names (<yantrik launchOrigin="/absolute/program ...">).
++ * Yantrik OS: launch origins (#1724). The global zyantrik_launch_origin_v1, offered only to the
++ * one connection labwc made itself for the startup command (-s): labwc passes the other end of
++ * a socketpair to the command as WAYLAND_SOCKET and trusts that wl_client alone.
 + * What an offer is and how it is kept and used is in motion-core.h (the token) and motion.c.
 + */
 +
@@ -94,32 +106,31 @@ index 0000000..b1f6e71
 +struct wl_global;
 +struct launch_origin;
 +
-+/* Creates the global when <yantrik launchOrigin=""> names at least one program and rc.xml is root's */
++/* Creates the global; nothing is offered to anyone until launch_origin_start trusts a client */
 +void launch_origin_init(struct server *server);
 +void launch_origin_finish(struct server *server);
 +
 +/*
-+ * The global filter: the launch origin global is offered only to a trusted client; everything
-+ * else is untouched.
++ * Runs the startup command (-s). On a socketpair labwc made, so its connection is the trusted
++ * one; if that cannot be done, as labwc always ran it (spawn_async_no_shell), with no launch
++ * origins. Called once, from main.
++ */
++void launch_origin_start(struct server *server, const char *command);
++
++/*
++ * The global filter: the launch origin global is offered only to the trusted connection;
++ * everything else is untouched.
 + */
 +bool launch_origin_global_allowed(struct server *server, const struct wl_client *client,
 +	const struct wl_global *global);
 +
-+/* A program is trusted when its path is one absolute name, root's alone, in a folder root's alone */
-+bool launch_origin_path_trusted(const char *path);
-+
-+/* Whether `exe` (a resolved executable path) is one of the programs in the space-separated
-+ * `list` of absolute paths. A program with a space in its path cannot be named: that is refused,
-+ * not guessed at. Exposed so the rule is the same in tests. */
-+bool launch_origin_list_names(const char *list, const char *exe);
-+
 +#endif /* LABWC_LAUNCH_ORIGIN_H */
 diff --git a/include/motion-core.h b/include/motion-core.h
 new file mode 100644
-index 0000000..a1b8248
+index 0000000..56c71c3
 --- /dev/null
 +++ b/include/motion-core.h
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,368 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_MOTION_CORE_H
 +#define LABWC_MOTION_CORE_H
@@ -446,13 +457,54 @@ index 0000000..a1b8248
 +};
 +bool motion_setting_changed(const struct motion_setting *a, const struct motion_setting *b);
 +
++/*
++ * The two small files the shell writes next to the saved tier (motion-reduced: "yes"; motion-request:
++ * a tier name), as labwc looks at them: when a transition starts, at most once a second.
++ * motion_read_small_file never blocks and never follows a link: the folder is the person's, so
++ * either may be a FIFO, a symlink to one, or a very large file.
++ */
++#define MOTION_SMALL_FILE_MAX 32
++
++/*
++ * Reads at most MOTION_SMALL_FILE_MAX bytes of the regular file `path` into `buf` (NUL
++ * terminated; `size` must be above that), with open(O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC),
++ * fstat() saying S_ISREG, and one read(). Returns the byte count, 0 when there is nothing (also
++ * for a missing file, a link, a FIFO or device, an error), and `buf` is "" then.
++ */
++int motion_read_small_file(const char *path, char *buf, unsigned size);
++
++/* The first word of `text` (leading white space skipped) into `word`; "" when it is not under `size` bytes */
++void motion_first_word(const char *text, char *word, unsigned size);
++
++struct motion_shell_files {
++	bool finished;            /* motion_finish ran: nothing is read, every tier is off */
++	bool reduced;             /* motion-reduced said "yes" */
++	int64_t checked_ms;       /* 0: look again at the next transition */
++	bool has_request;         /* motion-request names a tier */
++	enum motion_tier request; /* ... and it is this one (never "auto") */
++	unsigned reads;           /* counter: polls that opened the files */
++};
++
++/*
++ * Looks at the two files in the folder of `state_file` (the saved-tier file's path) when a second has
++ * passed since the last look. Does nothing, and opens nothing, once finished or with no path.
++ * Returns whether it looked.
++ */
++bool motion_shell_files_poll(struct motion_shell_files *f, const char *state_file, int64_t now_ms);
++
++/* Shutdown: from here nothing is read. */
++void motion_shell_files_finish(struct motion_shell_files *f);
++
++/* The tier a hook acts on: off once finished (no transition starts after the shutdown clear) */
++enum motion_tier motion_tier_gate(const struct motion_shell_files *f, enum motion_tier tier);
++
 +#endif /* LABWC_MOTION_CORE_H */
 diff --git a/include/motion.h b/include/motion.h
 new file mode 100644
-index 0000000..7d067c8
+index 0000000..4785f78
 --- /dev/null
 +++ b/include/motion.h
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,117 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_MOTION_H
 +#define LABWC_MOTION_H
@@ -505,12 +557,9 @@ index 0000000..7d067c8
 +	bool gpu;                      /* the renderer is not pixman */
 +	struct wl_list ghosts;         /* struct motion_ghost.link */
 +	char *state_file;              /* $XDG_STATE_HOME/yantrik/motion-tier */
-+	bool reduced_file;             /* motion-reduced says yes (checked at most once a second) */
-+	int64_t reduced_checked_ms;
++	struct motion_shell_files files; /* motion-reduced and motion-request, and whether motion_finish ran */
 +	struct motion_icons icons;     /* the last rectangle of each of the last 64 apps' buttons */
 +	struct motion_tokens tokens;   /* launch origins offered and not yet used (launch-origin.c) */
-+	bool request_file;             /* motion-request names a tier ceiling (checked with reduced) */
-+	enum motion_tier request;      /* ... and it is this one */
 +	int pending_enters;            /* views waiting for their first picture (rule 4: no walk at rest) */
 +	int64_t started_ms;            /* the session's age is measured from here */
 +	int64_t baseline_us;           /* the usual output commit with no transition */
@@ -593,21 +642,6 @@ index 492628e..f8adf00 100644
  	struct resize_indicator {
  		int width, height;
  		struct wlr_scene_tree *tree;
-diff --git a/include/window-locator.h b/include/window-locator.h
-index 3aa4033..370187d 100644
---- a/include/window-locator.h
-+++ b/include/window-locator.h
-@@ -21,6 +21,10 @@ struct wl_global;
-  */
- 
- /* Create the global and launch the locator, if <yantrik locator=""> is set */
-+/* Whether `path` is one absolute program that is root's alone, in a folder that is root's alone
-+ * (the rule the locator's program is held to; launch-origin.c holds its issuers to it too) */
-+bool window_locator_program_is_roots(const char *path);
-+
- void window_locator_init(struct server *server);
- void window_locator_finish(struct server *server);
- 
 diff --git a/protocols/meson.build b/protocols/meson.build
 index 17ba3d7..231b452 100644
 --- a/protocols/meson.build
@@ -622,10 +656,10 @@ index 17ba3d7..231b452 100644
  server_protos_src = []
 diff --git a/protocols/yantrik-launch-origin-unstable-v1.xml b/protocols/yantrik-launch-origin-unstable-v1.xml
 new file mode 100644
-index 0000000..bfcda3d
+index 0000000..a427f0b
 --- /dev/null
 +++ b/protocols/yantrik-launch-origin-unstable-v1.xml
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,128 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<protocol name="yantrik_launch_origin_unstable_v1">
 +  <copyright>
@@ -668,15 +702,21 @@ index 0000000..bfcda3d
 +    delivers input anywhere: the picture that travels from it accepts none, and
 +    is cut at the person's first press, key or touch.
 +
-+    The compositor offers this global only to a client it has checked itself:
-+    a program named by root's own configuration (not the person's), whose file
-+    is root's alone and not writable by the group or others, and which is the
-+    program the connection really belongs to. No other client sees the global,
-+    so a program that has not been installed as part of the system, a Mind
-+    included, cannot make an origin, and there is nothing in this protocol for
-+    it to forge. An offer can only move a picture the compositor was going to
-+    draw anyway; it names no window, grants no access and returns no
-+    information about any window.
++    The compositor offers this global to one connection only: the one it made
++    itself for the session's startup command (labwc -s), by creating a
++    socketpair, keeping one end as the client and passing the other to the
++    command as WAYLAND_SOCKET. No file, program name, process id or environment
++    decides it, so a program that connects some other way, or starts the same
++    program itself, is not that connection: it never sees the global, cannot
++    bind it, and has nothing in this protocol to forge. The trust ends when
++    that connection closes and is not given again, so a shell started again
++    without the compositor gets no global and launch origins stop; nothing
++    else is affected.
++
++    The limit, plainly: whatever holds that one connection can make an origin,
++    code running inside the shell included. An offer can only move a picture
++    the compositor was going to draw anyway; it names no window, grants no
++    access and returns no information about any window.
 +
 +    Warning! The protocol described in this file is experimental and
 +    backward incompatible changes may be made.
@@ -702,6 +742,7 @@ index 0000000..bfcda3d
 +      <entry name="bad_output" value="5" summary="the output is gone or has no name"/>
 +      <entry name="locked" value="6" summary="the session is locked or not active"/>
 +      <entry name="throttled" value="7" summary="over 20 offers in the current one-second window"/>
++      <entry name="not_trusted" value="8" summary="this connection is not the one the compositor trusts (it is refused, never disconnected)"/>
 +    </enum>
 +
 +    <request name="destroy" type="destructor">
@@ -748,10 +789,10 @@ index 0000000..bfcda3d
 +  </interface>
 +</protocol>
 diff --git a/src/config/rcxml.c b/src/config/rcxml.c
-index 8390881..77069f5 100644
+index 8390881..229b5b7 100644
 --- a/src/config/rcxml.c
 +++ b/src/config/rcxml.c
-@@ -1172,8 +1172,19 @@ entry(xmlNode *node, char *nodename, char *content, struct parser_state *state)
+@@ -1172,6 +1172,15 @@ entry(xmlNode *node, char *nodename, char *content, struct parser_state *state)
  		set_bool(content, &rc.window_switcher.outlines);
  	} else if (!strcasecmp(nodename, "renderer.windowSwitcher")) {
  		xstrdup_replace(rc.window_switcher.renderer, content);
@@ -766,12 +807,8 @@ index 8390881..77069f5 100644
 +		set_bool(content, &rc.yantrik_motion.reduced);
  	} else if (!strcasecmp(nodename, "locator.yantrik")) {
  		xstrdup_replace(rc.yantrik.locator, content);
-+	} else if (!strcasecmp(nodename, "launchOrigin.yantrik")) {
-+		xstrdup_replace(rc.yantrik.launch_origin, content);
  	} else if (!strcasecmp(nodename, "private.yantrik")) {
- 		xstrdup_replace(rc.yantrik.locator_private, content);
- 	} else if (!strcasecmp(nodename, "allWorkspaces.windowSwitcher")) {
-@@ -1500,6 +1511,9 @@ rcxml_init(void)
+@@ -1500,6 +1509,9 @@ rcxml_init(void)
  	rc.snap_top_maximize = true;
  	rc.snap_tiling_events_mode = LAB_TILING_EVENTS_ALWAYS;
  
@@ -781,14 +818,6 @@ index 8390881..77069f5 100644
  	rc.window_switcher.show = true;
  	rc.window_switcher.preview = true;
  	rc.window_switcher.outlines = true;
-@@ -1961,6 +1975,7 @@ rcxml_finish(void)
- 	zfree(rc.window_switcher.renderer);
- 	zfree(rc.yantrik.locator);
- 	zfree(rc.yantrik.locator_private);
-+	zfree(rc.yantrik.launch_origin);
- 	zfree(rc.font_activewindow.name);
- 	zfree(rc.font_inactivewindow.name);
- 	zfree(rc.font_menuheader.name);
 diff --git a/src/desktop.c b/src/desktop.c
 index 233e7f9..cdf5e1e 100644
 --- a/src/desktop.c
@@ -906,37 +935,89 @@ index 27a2a56..c157445 100644
  	/* any new press/release cancels current keybind repeat */
  	keyboard_cancel_keybind_repeat(keyboard);
  
+diff --git a/src/launch-client.c b/src/launch-client.c
+index 79333d1..5adb3eb 100644
+--- a/src/launch-client.c
++++ b/src/launch-client.c
+@@ -100,6 +100,13 @@ launch_client(struct server *server, const char *command, const char *what)
+ struct wl_client *
+ launch_client_env(struct server *server, const char *command, const char *what,
+ 		const char *const *kept, const char *const *set)
++{
++	return launch_client_at(server, command, what, kept, set, -1);
++}
++
++struct wl_client *
++launch_client_at(struct server *server, const char *command, const char *what,
++		const char *const *kept, const char *const *set, int child_fd)
+ {
+ 	GError *err = NULL;
+ 	gchar **argv = NULL;
+@@ -118,8 +125,13 @@ launch_client_env(struct server *server, const char *command, const char *what,
+ 	 * The client's end crosses exec: it is the only fd made inheritable here. labwc
+ 	 * spawns from the event loop, one at a time, and closes it right after fork.
+ 	 */
+-	char **envp = client_env(sv[1], kept, set);
+-	if (!envp || fcntl(sv[1], F_SETFD, 0) < 0) {
++	char **envp = client_env(child_fd >= 0 ? child_fd : sv[1], kept, set);
++	/*
++	 * With a fixed child_fd the end stays close-on-exec here and the child dup2()s it onto
++	 * that number (dup2 clears the flag on the copy only), so no other fd of labwc's can be
++	 * inherited by accident whatever number the socketpair got.
++	 */
++	if (!envp || (child_fd < 0 && fcntl(sv[1], F_SETFD, 0) < 0)) {
+ 		wlr_log(WLR_ERROR, "%s: could not prepare its environment", what);
+ 		free_client_env(envp);
+ 		close(sv[0]);
+@@ -144,6 +156,13 @@ launch_client_env(struct server *server, const char *command, const char *what,
+ 		sigprocmask(SIG_SETMASK, &set, NULL);
+ 		signal(SIGPIPE, SIG_DFL);
+ 		setsid();
++		if (child_fd >= 0) {
++			/* dup2 onto itself does nothing, and leaves close-on-exec set */
++			if (sv[1] == child_fd ? fcntl(sv[1], F_SETFD, 0) < 0
++					: dup2(sv[1], child_fd) < 0) {
++				_exit(127);
++			}
++		}
+ 		execvpe(argv[0], argv, envp);
+ 		_exit(127);
+ 	}
 diff --git a/src/launch-origin.c b/src/launch-origin.c
 new file mode 100644
-index 0000000..3c1b6f1
+index 0000000..a5c31b9
 --- /dev/null
 +++ b/src/launch-origin.c
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,268 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Yantrik OS: launch origins (#1724). See protocols/yantrik-launch-origin-unstable-v1.xml for
 + * the wire format and motion-core.h for what a token is.
 + *
-+ * Who may issue one. A Wayland client can claim any name, so the name proves nothing. The
-+ * compositor decides from what the connection really is:
++ * Who may issue one. A Wayland client can claim any name, and a process's pid, executable path
++ * and environment all say what the process LOOKS like, not who made the connection: a process
++ * can connect and then exec a trusted program, start a trusted program with its own
++ * LD_PRELOAD, or bind-mount its own file over a trusted path in a namespace. So nothing here
++ * asks what a client is. labwc makes the one connection itself:
 + *
-+ *  1. rc.xml must be root's alone as it was read (the same rule as the window locator's), and
-+ *     name the programs in <yantrik launchOrigin="/abs/program /abs/other">. A person's own
-+ *     ~/.config/labwc/rc.xml cannot add one; if it is the file in use the global is not created.
-+ *  2. Each program named must itself be root's alone, in a folder root's alone (a program the
-+ *     person or a Mind can rewrite is not trusted however it is named).
-+ *  3. The connection's process must BE one of them: wl_client_get_credentials gives the pid
-+ *     and /proc/<pid>/exe is resolved and compared with the list. This is checked when the
-+ *     registry is sent and again at bind, and again at every offer (the process could have
-+ *     exec'd something else after it connected).
++ *  - For the startup command (-s) labwc creates a socketpair, makes the wl_client of one end
++ *    (launch-client.c, as for the window locator) and passes the other end to the command as
++ *    WAYLAND_SOCKET. That one wl_client, and no other, is trusted. The global is offered to it
++ *    alone (the registry filter) and bound by it alone (checked again at bind and at every
++ *    offer, as a pointer comparison with that wl_client).
++ *  - The trust ends with the connection (the client's destroy listener) and is never given
++ *    again: a shell that is started again without labwc has no such socket, so it gets no
++ *    global, and launch origins stop, nothing else breaks.
++ *  - No file, name, pid or environment variable decides anything, so there is no rc.xml list.
 + *
-+ * A Mind, a tool a Mind runs, or any program the person starts is none of those programs, so it
-+ * is never offered the global and cannot bind it by guessing its name or number: wl_display's
-+ * filter also refuses a bind to a global the client was not shown. Limits, said plainly: this is
-+ * no defence against code running inside one of the listed programs (a library it loads, a
-+ * debugger of the same user attached to it); that is the same trust the locator rests on.
-+ * What an offer can do is bounded as well: it can only change where a picture that labwc was
-+ * going to draw anyway begins. It names no window and returns nothing about any.
++ * Limits, said plainly: whoever holds that socket is trusted, and that is the program labwc
++ * started and the processes it hands the descriptor to. In the session that is yantrik-shell
++ * (the supervisor), which closes its own copy at once, and the shell's first start: the shell's
++ * Wayland library takes it and marks it close-on-exec, and the shell removes WAYLAND_SOCKET
++ * from what it starts. Code running inside the shell can forge an origin; so can anything the
++ * shell hands the descriptor to. What an offer can do is bounded as well: it can only change
++ * where a picture that labwc was going to draw anyway begins. It names no window and returns
++ * nothing about any.
 + */
 +#include <assert.h>
 +#include <limits.h>
@@ -951,12 +1032,13 @@ index 0000000..3c1b6f1
 +#include <wlr/types/wlr_output_layout.h>
 +#include <wlr/util/log.h>
 +#include "common/mem.h"
++#include "common/spawn.h"
 +#include "config/rcxml.h"
 +#include "labwc.h"
 +#include "launch-origin.h"
 +#include "motion.h"
 +#include "session-lock.h"
-+#include "window-locator.h"
++#include "launch-client.h"
 +#include "yantrik-launch-origin-unstable-v1-protocol.h"
 +
 +#define LAUNCH_ORIGIN_VERSION 1
@@ -966,13 +1048,16 @@ index 0000000..3c1b6f1
 +struct launch_origin {
 +	struct server *server;
 +	struct wl_global *global;
++	/* The one trusted connection: the one labwc made for the startup command, or NULL */
++	struct wl_client *trusted;
++	struct wl_listener trusted_destroy;
++	/* The offer throttle, per connection (there is only one trusted one) */
++	int64_t window_start_ms;
++	int offers_in_window;
 +};
 +
 +struct origin_client {
 +	struct launch_origin *lo;
-+	struct wl_client *client;
-+	int64_t window_start_ms;
-+	int offers_in_window;
 +};
 +
 +static int64_t
@@ -983,72 +1068,11 @@ index 0000000..3c1b6f1
 +	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 +}
 +
-+bool
-+launch_origin_path_trusted(const char *path)
-+{
-+	return path && path[0] == '/' && window_locator_program_is_roots(path);
-+}
-+
-+bool
-+launch_origin_list_names(const char *list, const char *exe)
-+{
-+	if (!list || !exe || exe[0] != '/') {
-+		return false;
-+	}
-+	size_t n = strlen(exe);
-+	const char *p = list;
-+	while (*p) {
-+		while (*p == ' ' || *p == '\t' || *p == '\n') {
-+			p++;
-+		}
-+		const char *end = p;
-+		while (*end && *end != ' ' && *end != '\t' && *end != '\n') {
-+			end++;
-+		}
-+		/* a whole word, absolute, equal to the process's resolved program */
-+		if (end > p && p[0] == '/' && (size_t)(end - p) == n && !memcmp(p, exe, n)) {
-+			return true;
-+		}
-+		p = end;
-+	}
-+	return false;
-+}
-+
-+/* The program behind this connection, resolved, or NULL. */
-+static char *
-+client_program(const struct wl_client *client)
-+{
-+	pid_t pid = 0;
-+	uid_t uid;
-+	gid_t gid;
-+	wl_client_get_credentials((struct wl_client *)client, &pid, &uid, &gid);
-+	if (pid <= 0) {
-+		return NULL;
-+	}
-+	char link[64];
-+	snprintf(link, sizeof(link), "/proc/%d/exe", (int)pid);
-+	return realpath(link, NULL);
-+}
-+
-+/* rc.xml is root's and names this connection's program, and that program is root's alone. */
++/* The connection labwc made for the startup command, and no other. */
 +static bool
-+client_trusted(const struct wl_client *client)
++client_trusted(struct launch_origin *lo, const struct wl_client *client)
 +{
-+	if (!rc.yantrik.launch_origin || !rc.yantrik.launch_origin[0]) {
-+		return false;
-+	}
-+	if (rc.yantrik.config_files_read == 0 || rc.yantrik.config_not_roots) {
-+		return false;
-+	}
-+	char *exe = client_program(client);
-+	if (!exe) {
-+		return false;
-+	}
-+	/* a path the kernel marks "(deleted)" is a program replaced on disk since it started */
-+	bool ok = launch_origin_list_names(rc.yantrik.launch_origin, exe)
-+		&& launch_origin_path_trusted(exe);
-+	free(exe);
-+	return ok;
++	return lo && lo->trusted && client == lo->trusted;
 +}
 +
 +static void
@@ -1072,21 +1096,22 @@ index 0000000..3c1b6f1
 +	if (!oc) {
 +		return;
 +	}
-+	struct server *server = oc->lo->server;
-+	/* Checked at every offer: the program behind the connection may no longer be a listed one */
-+	if (!client_trusted(client)) {
-+		wlr_log(WLR_ERROR, "launch origin: offer refused: the client is no longer a trusted "
-+			"program");
-+		wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_OBJECT,
-+			"launch origin: not a trusted program");
++	struct launch_origin *lo = oc->lo;
++	struct server *server = lo->server;
++	/*
++	 * Checked at every offer. Never a protocol error: that would disconnect the client, and
++	 * an offer from a connection that is not (or no longer) the trusted one is only refused.
++	 */
++	if (!client_trusted(lo, client)) {
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_NOT_TRUSTED);
 +		return;
 +	}
 +	int64_t t = now_ms();
-+	if (t - oc->window_start_ms >= 1000) {
-+		oc->window_start_ms = t;
-+		oc->offers_in_window = 0;
++	if (t - lo->window_start_ms >= 1000) {
++		lo->window_start_ms = t;
++		lo->offers_in_window = 0;
 +	}
-+	if (++oc->offers_in_window > OFFERS_PER_SECOND) {
++	if (++lo->offers_in_window > OFFERS_PER_SECOND) {
 +		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_THROTTLED);
 +		return;
 +	}
@@ -1141,7 +1166,7 @@ index 0000000..3c1b6f1
 +{
 +	struct launch_origin *lo = data;
 +	/* The filter keeps untrusted clients from seeing or binding the global; this is the belt */
-+	if (!client_trusted(client)) {
++	if (!client_trusted(lo, client)) {
 +		wl_client_post_implementation_error(client, "launch origin: not offered to this client");
 +		return;
 +	}
@@ -1153,7 +1178,6 @@ index 0000000..3c1b6f1
 +	}
 +	struct origin_client *oc = znew(*oc);
 +	oc->lo = lo;
-+	oc->client = client;
 +	wl_resource_set_implementation(resource, &impl, oc, handle_resource_destroy);
 +}
 +
@@ -1165,22 +1189,15 @@ index 0000000..3c1b6f1
 +	if (!lo || global != lo->global) {
 +		return true;
 +	}
-+	return client_trusted(client);
++	return client_trusted(lo, client);
 +}
 +
 +void
 +launch_origin_init(struct server *server)
 +{
-+	if (!rc.yantrik.launch_origin || !rc.yantrik.launch_origin[0]) {
-+		return;
-+	}
-+	if (rc.yantrik.config_files_read == 0 || rc.yantrik.config_not_roots) {
-+		wlr_log(WLR_ERROR, "launch origin: not started: an rc.xml labwc read was not root's "
-+			"alone (in a folder that is root's alone) when it was read");
-+		return;
-+	}
 +	struct launch_origin *lo = znew(*lo);
 +	lo->server = server;
++	wl_list_init(&lo->trusted_destroy.link);
 +	lo->global = wl_global_create(server->wl_display, &zyantrik_launch_origin_v1_interface,
 +		LAUNCH_ORIGIN_VERSION, lo, handle_bind);
 +	if (!lo->global) {
@@ -1188,7 +1205,42 @@ index 0000000..3c1b6f1
 +		return;
 +	}
 +	server->launch_origin = lo;
-+	wlr_log(WLR_INFO, "launch origin: offered to %s", rc.yantrik.launch_origin);
++}
++
++static void
++handle_trusted_destroy(struct wl_listener *listener, void *data)
++{
++	struct launch_origin *lo = wl_container_of(listener, lo, trusted_destroy);
++	wl_list_remove(&lo->trusted_destroy.link);
++	wl_list_init(&lo->trusted_destroy.link);
++	lo->trusted = NULL;
++	wlr_log(WLR_INFO, "launch origin: the trusted connection has closed; none is trusted now");
++}
++
++/* The descriptor number the startup command finds its socket on (yantrik-shell closes its copy) */
++#define STARTUP_FD 9
++
++void
++launch_origin_start(struct server *server, const char *command)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (!lo || lo->trusted) {
++		spawn_async_no_shell(command);
++		return;
++	}
++	struct wl_client *client = launch_client_at(server, command, "startup command", NULL,
++		NULL, STARTUP_FD);
++	if (!client) {
++		/* Run as labwc always did: the shell comes up, and launch origins are off */
++		wlr_log(WLR_ERROR, "launch origin: the startup command could not be started on its "
++			"own socket; starting it without one (no launch origins)");
++		spawn_async_no_shell(command);
++		return;
++	}
++	lo->trusted = client;
++	lo->trusted_destroy.notify = handle_trusted_destroy;
++	wl_client_add_destroy_listener(client, &lo->trusted_destroy);
++	wlr_log(WLR_INFO, "launch origin: offered to the startup command's own connection only");
 +}
 +
 +void
@@ -1198,10 +1250,34 @@ index 0000000..3c1b6f1
 +	if (!lo) {
 +		return;
 +	}
++	/* The destroy listener goes first: the client outlives us and its destroy must not reach a freed lo */
++	wl_list_remove(&lo->trusted_destroy.link);
++	lo->trusted = NULL;
 +	wl_global_destroy(lo->global);
 +	server->launch_origin = NULL;
 +	free(lo);
 +}
+diff --git a/src/main.c b/src/main.c
+index 403589f..d9837b9 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -10,6 +10,7 @@
+ #include "common/spawn.h"
+ #include "config/session.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "theme.h"
+ #include "menu/menu.h"
+ 
+@@ -105,7 +106,7 @@ idle_callback(void *data)
+ 
+ 	session_autostart_init(ctx->server);
+ 	if (ctx->startup_cmd) {
+-		spawn_async_no_shell(ctx->startup_cmd);
++		launch_origin_start(ctx->server, ctx->startup_cmd);
+ 	}
+ }
+ 
 diff --git a/src/meson.build b/src/meson.build
 index 39fa0e8..0b7647c 100644
 --- a/src/meson.build
@@ -1218,12 +1294,18 @@ index 39fa0e8..0b7647c 100644
    'debug.c',
 diff --git a/src/motion-core.c b/src/motion-core.c
 new file mode 100644
-index 0000000..1689346
+index 0000000..fe57b3a
 --- /dev/null
 +++ b/src/motion-core.c
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,743 @@
 +// SPDX-License-Identifier: GPL-2.0-only
++#define _GNU_SOURCE
++#include <ctype.h>
++#include <errno.h>
++#include <fcntl.h>
 +#include <math.h>
++#include <sys/stat.h>
++#include <unistd.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -1858,12 +1940,113 @@ index 0000000..1689346
 +	}
 +	return p;
 +}
++
++/* ---- the shell's two small files ------------------------------------------------------ */
++
++int
++motion_read_small_file(const char *path, char *buf, unsigned size)
++{
++	if (!buf || size <= MOTION_SMALL_FILE_MAX) {
++		return 0;
++	}
++	buf[0] = '\0';
++	if (!path) {
++		return 0;
++	}
++	/* O_NONBLOCK: opening a FIFO with no writer must not wait; O_NOFOLLOW: a link is refused */
++	int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
++	if (fd < 0) {
++		return 0;
++	}
++	struct stat st;
++	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
++		close(fd);
++		return 0;
++	}
++	ssize_t n;
++	do {
++		n = read(fd, buf, MOTION_SMALL_FILE_MAX);
++	} while (n < 0 && errno == EINTR);
++	close(fd);
++	if (n <= 0) {
++		return 0;
++	}
++	buf[n] = '\0';
++	/* a NUL inside it ends it there: the rest is not text */
++	return (int)strlen(buf);
++}
++
++void
++motion_first_word(const char *text, char *word, unsigned size)
++{
++	word[0] = '\0';
++	while (*text && isspace((unsigned char)*text)) {
++		text++;
++	}
++	unsigned n = 0;
++	while (text[n] && !isspace((unsigned char)text[n])) {
++		n++;
++	}
++	if (n == 0 || n >= size) {
++		return;
++	}
++	memcpy(word, text, n);
++	word[n] = '\0';
++}
++
++bool
++motion_shell_files_poll(struct motion_shell_files *f, const char *state_file, int64_t now_ms)
++{
++	if (f->finished || !state_file) {
++		return false;
++	}
++	if (!(now_ms - f->checked_ms >= 1000 || f->checked_ms == 0)) {
++		return false;
++	}
++	f->checked_ms = now_ms;
++	char path[1100];
++	if (snprintf(path, sizeof(path), "%s", state_file) >= (int)sizeof(path)) {
++		return false;
++	}
++	char *slash = strrchr(path, '/');
++	if (!slash) {
++		return false;
++	}
++	size_t room = sizeof(path) - (size_t)(slash - path);
++	char text[MOTION_SMALL_FILE_MAX + 1];
++	char word[16];
++	f->reads++;
++	snprintf(slash, room, "/motion-reduced");
++	motion_read_small_file(path, text, sizeof(text));
++	motion_first_word(text, word, sizeof(word));
++	f->reduced = !strcasecmp(word, "yes");
++	snprintf(slash, room, "/motion-request");
++	motion_read_small_file(path, text, sizeof(text));
++	motion_first_word(text, word, sizeof(word));
++	bool automatic = false;
++	f->has_request = word[0] && motion_tier_parse(word, &f->request, &automatic) && !automatic;
++	return true;
++}
++
++void
++motion_shell_files_finish(struct motion_shell_files *f)
++{
++	f->finished = true;
++	f->reduced = false;
++	f->has_request = false;
++}
++
++enum motion_tier
++motion_tier_gate(const struct motion_shell_files *f, enum motion_tier tier)
++{
++	return f->finished ? MOTION_OFF : tier;
++}
 diff --git a/src/motion.c b/src/motion.c
 new file mode 100644
-index 0000000..640c513
+index 0000000..4f23ff5
 --- /dev/null
 +++ b/src/motion.c
-@@ -0,0 +1,1199 @@
+@@ -0,0 +1,1187 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Yantrik OS: windows come from the dock (#1597; design/motion-and-light-2026-12-10.md rules 2-7).
@@ -2099,70 +2282,34 @@ index 0000000..640c513
 + * no timer, nothing at rest.
 + */
 +static void
-+read_state_word(const char *state_file, const char *name, char *word, size_t size)
-+{
-+	word[0] = '\0';
-+	if (!state_file) {
-+		return;
-+	}
-+	char path[1100];
-+	snprintf(path, sizeof(path), "%s", state_file);
-+	char *slash = strrchr(path, '/');
-+	if (!slash) {
-+		return;
-+	}
-+	snprintf(slash, sizeof(path) - (size_t)(slash - path), "/%s", name);
-+	FILE *f = fopen(path, "r");
-+	if (f) {
-+		char fmt[16];
-+		snprintf(fmt, sizeof(fmt), "%%%zus", size - 1);
-+		if (fscanf(f, fmt, word) != 1) {
-+			word[0] = '\0';
-+		}
-+		fclose(f);
-+	}
-+}
-+
-+/*
-+ * The two small files the shell writes, looked at when a transition starts, at most once a
-+ * second: motion-reduced ("yes": the person's reduce motion) and motion-request (a tier name: the
-+ * most the shell will let labwc do, "off" on the slowest machine). Neither is a timer.
-+ */
-+static void
 +read_shell_files(struct server *server)
 +{
 +	struct motion_server *m = &server->motion;
-+	int64_t t = now_ms();
-+	if (!(t - m->reduced_checked_ms >= 1000 || m->reduced_checked_ms == 0)) {
-+		return;
-+	}
-+	m->reduced_checked_ms = t;
-+	char word[16];
-+	read_state_word(m->state_file, "motion-reduced", word, sizeof(word));
-+	m->reduced_file = !strcasecmp(word, "yes");
-+	read_state_word(m->state_file, "motion-request", word, sizeof(word));
-+	bool automatic = false;
-+	m->request_file = word[0] && motion_tier_parse(word, &m->request, &automatic) && !automatic;
++	motion_shell_files_poll(&m->files, m->state_file, now_ms());
 +}
 +
 +static bool
 +reduced_now(struct server *server)
 +{
 +	read_shell_files(server);
-+	return rc.yantrik_motion.reduced || server->motion.reduced_file;
++	return rc.yantrik_motion.reduced || server->motion.files.reduced;
 +}
 +
 +enum motion_tier
 +motion_tier_now(struct server *server)
 +{
++	/* After motion_finish nothing is read and nothing runs: every hook sees "off" */
++	if (server->motion.files.finished) {
++		return MOTION_OFF;
++	}
 +	enum motion_tier tier = server->motion.gov.tier;
 +	if (!rc.yantrik_motion.automatic) {
 +		tier = rc.yantrik_motion.tier;
 +	}
 +	bool reduced = reduced_now(server);
 +	/* The shell may ask for less (never more): "off" on the slowest machine */
-+	if (server->motion.request_file && server->motion.request < tier) {
-+		tier = server->motion.request;
++	if (server->motion.files.has_request && server->motion.files.request < tier) {
++		tier = server->motion.files.request;
 +	}
 +	return motion_tier_effective(tier, reduced);
 +}
@@ -2530,6 +2677,9 @@ index 0000000..640c513
 +void
 +motion_set_icon(struct view *view, struct wlr_box box)
 +{
++	if (view->server->motion.files.finished) {
++		return;
++	}
 +	view->motion.icon = box;
 +	view->motion.has_icon = !wlr_box_empty(&box);
 +	/* an empty rectangle also removes the app's own entry */
@@ -2652,6 +2802,9 @@ index 0000000..640c513
 +motion_view_mapped(struct view *view)
 +{
 +	struct server *server = view->server;
++	if (server->motion.files.finished) {
++		return;
++	}
 +	enum motion_kind kind = view->motion.restoring ? MOTION_RESTORE : MOTION_OPEN;
 +	/* A launch origin for this app is used up by this map, whether or not it can be used */
 +	take_origin(view, kind == MOTION_OPEN);
@@ -2671,6 +2824,10 @@ index 0000000..640c513
 +void
 +motion_view_will_unmap(struct view *view, bool client_request)
 +{
++	if (view->server->motion.files.finished) {
++		view_clear(view, MOTION_CLEAR_SHUTDOWN);
++		return;
++	}
 +	set_pending(view, false);
 +	enum motion_tier tier = motion_tier_now(view->server);
 +	enum motion_kind kind = client_request ? MOTION_CLOSE : MOTION_MINIMIZE;
@@ -2718,6 +2875,9 @@ index 0000000..640c513
 +void
 +motion_view_box_begin(struct view *view)
 +{
++	if (view->server->motion.files.finished) {
++		return;
++	}
 +	struct motion_view *m = &view->motion;
 +	/* Several steps of one change (a snap that first unmaximizes) take one picture */
 +	if (m->box_snap && now_ms() - m->box_snap_ms < 100) {
@@ -2859,10 +3019,13 @@ index 0000000..640c513
 +void
 +motion_reconfigure(struct server *server)
 +{
++	if (server->motion.files.finished) {
++		return;
++	}
 +	struct motion_server *m = &server->motion;
 +	motion_cut_all(server, MOTION_CLEAR_RECONFIGURE);
 +	log_counters(server);
-+	m->reduced_checked_ms = 0;
++	m->files.checked_ms = 0;
 +	struct motion_setting now = { rc.yantrik_motion.automatic, rc.yantrik_motion.tier,
 +		reduced_now(server) };
 +	if (motion_setting_changed(&m->setting, &now)) {
@@ -2892,6 +3055,9 @@ index 0000000..640c513
 +motion_view_focused(struct view *view, bool changes)
 +{
 +	struct server *server = view->server;
++	if (server->motion.files.finished) {
++		return;
++	}
 +	struct motion_view *m = &view->motion;
 +	/* A map is the open's business (take_origin ran there); a window not on screen has no picture */
 +	if (m->enter_pending || m->restoring || !view->mapped || view->minimized) {
@@ -3060,8 +3226,13 @@ index 0000000..640c513
 +		wl_list_remove(&m->session_active.link);
 +	}
 +	motion_icons_finish(&m->icons);
++	/* The clients are destroyed after this (server_finish): their unmaps reach the hooks, which
++	 * must read nothing, start nothing and touch nothing freed here */
++	motion_shell_files_finish(&m->files);
 +	free(m->state_file);
++	m->state_file = NULL;
 +	free(m->os_version);
++	m->os_version = NULL;
 +}
 diff --git a/src/output.c b/src/output.c
 index cafc193..7a1ae26 100644
@@ -3131,7 +3302,7 @@ index cafc193..7a1ae26 100644
  	regions_destroy(seat, &output->regions);
  	if (seat->overlay.active.output == output) {
 diff --git a/src/server.c b/src/server.c
-index 7e11733..911c516 100644
+index 7e11733..1d1c872 100644
 --- a/src/server.c
 +++ b/src/server.c
 @@ -39,6 +39,8 @@
@@ -3159,7 +3330,7 @@ index 7e11733..911c516 100644
  	if (!window_locator_global_allowed(server, client, global)) {
  		return false;
  	}
-+	/* The launch origin global: only the programs root's rc.xml names (launch-origin.c) */
++	/* The launch origin global: only the connection labwc made for the startup command (launch-origin.c) */
 +	if (!launch_origin_global_allowed(server, client, global)) {
 +		return false;
 +	}
@@ -3301,20 +3472,6 @@ index af02d2f..a0106b1 100644
  
  	if (view->mappable.connected) {
  		mappable_disconnect(&view->mappable);
-diff --git a/src/window-locator.c b/src/window-locator.c
-index a7ccbec..ff224bb 100644
---- a/src/window-locator.c
-+++ b/src/window-locator.c
-@@ -1073,3 +1073,9 @@ window_locator_global_allowed(struct server *server,
- 	}
- 	return true;
- }
-+
-+bool
-+window_locator_program_is_roots(const char *path)
-+{
-+	return path && root_only_file(path);
-+}
 diff --git a/src/xdg.c b/src/xdg.c
 index cd2200f..1ff8e14 100644
 --- a/src/xdg.c
@@ -3380,10 +3537,10 @@ index eb997fe..6bf40f5 100644
      'test_@0@'.format(t),
 diff --git a/t/motion.c b/t/motion.c
 new file mode 100644
-index 0000000..840c14c
+index 0000000..7a63d23
 --- /dev/null
 +++ b/t/motion.c
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,772 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <math.h>
 +#include <stdio.h>
@@ -3392,6 +3549,11 @@ index 0000000..840c14c
 +#include <stddef.h>
 +#include <cmocka.h>
 +#include <string.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdlib.h>
++#include <sys/stat.h>
++#include <unistd.h>
 +#include "motion-core.h"
 +
 +static void
@@ -3938,6 +4100,180 @@ index 0000000..840c14c
 +	assert_true(motion_setting_changed(&b, &c));
 +}
 +
++/* ---- the shell's two small files ------------------------------------------------------ */
++
++static void
++write_file(const char *path, const char *text)
++{
++	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++	assert_true(fd >= 0);
++	assert_int_equal((size_t)write(fd, text, strlen(text)), strlen(text));
++	close(fd);
++}
++
++static void
++test_small_file_regular_missing_and_oversize(void **state)
++{
++	char dir[] = "/tmp/motion-test-XXXXXX";
++	assert_non_null(mkdtemp(dir));
++	char path[200], buf[MOTION_SMALL_FILE_MAX + 1];
++	snprintf(path, sizeof(path), "%s/f", dir);
++	write_file(path, "yes\n");
++	assert_int_equal(motion_read_small_file(path, buf, sizeof(buf)), 4);
++	assert_string_equal(buf, "yes\n");
++	/* nothing there: empty, not an error */
++	unlink(path);
++	assert_int_equal(motion_read_small_file(path, buf, sizeof(buf)), 0);
++	assert_string_equal(buf, "");
++	/* a long file is read for 32 bytes and no more, and ends where the buffer does */
++	char big[4096];
++	memset(big, 'a', sizeof(big) - 1);
++	big[sizeof(big) - 1] = '\0';
++	write_file(path, big);
++	assert_int_equal(motion_read_small_file(path, buf, sizeof(buf)), MOTION_SMALL_FILE_MAX);
++	assert_int_equal(strlen(buf), MOTION_SMALL_FILE_MAX);
++	/* a buffer too small to hold 32 bytes and the end is refused, not overrun */
++	char tiny[8];
++	assert_int_equal(motion_read_small_file(path, tiny, sizeof(tiny)), 0);
++	/* a NUL inside ends it there */
++	write_file(path, "ab");
++	int fd = open(path, O_WRONLY | O_APPEND);
++	assert_true(write(fd, "\0cd", 3) == 3);
++	close(fd);
++	assert_int_equal(motion_read_small_file(path, buf, sizeof(buf)), 2);
++	unlink(path);
++	rmdir(dir);
++}
++
++static void
++test_small_file_fifo_and_symlink_never_block(void **state)
++{
++	char dir[] = "/tmp/motion-test-XXXXXX";
++	assert_non_null(mkdtemp(dir));
++	char fifo[200], link[200], real[200], buf[MOTION_SMALL_FILE_MAX + 1];
++	snprintf(fifo, sizeof(fifo), "%s/fifo", dir);
++	snprintf(link, sizeof(link), "%s/link", dir);
++	snprintf(real, sizeof(real), "%s/real", dir);
++	assert_int_equal(mkfifo(fifo, 0600), 0);
++	/* no writer: a blocking fopen() would wait here for ever; this returns at once, empty */
++	assert_int_equal(motion_read_small_file(fifo, buf, sizeof(buf)), 0);
++	assert_string_equal(buf, "");
++	/* a writer with data in the pipe is still not a regular file */
++	int rd = open(fifo, O_RDONLY | O_NONBLOCK);
++	int wr = open(fifo, O_WRONLY | O_NONBLOCK);
++	assert_true(rd >= 0 && wr >= 0);
++	assert_true(write(wr, "yes\n", 4) == 4);
++	assert_int_equal(motion_read_small_file(fifo, buf, sizeof(buf)), 0);
++	close(rd);
++	close(wr);
++	/* a symlink is refused (O_NOFOLLOW), to a good file and to the FIFO */
++	write_file(real, "yes\n");
++	assert_int_equal(symlink(real, link), 0);
++	assert_int_equal(motion_read_small_file(link, buf, sizeof(buf)), 0);
++	unlink(link);
++	assert_int_equal(symlink(fifo, link), 0);
++	assert_int_equal(motion_read_small_file(link, buf, sizeof(buf)), 0);
++	/* a directory and a device are not regular files either */
++	assert_int_equal(motion_read_small_file(dir, buf, sizeof(buf)), 0);
++	assert_int_equal(motion_read_small_file("/dev/zero", buf, sizeof(buf)), 0);
++	unlink(link);
++	unlink(real);
++	unlink(fifo);
++	rmdir(dir);
++}
++
++static void
++test_first_word(void **state)
++{
++	char w[16];
++	motion_first_word("  yes\n", w, sizeof(w));
++	assert_string_equal(w, "yes");
++	motion_first_word("off extra", w, sizeof(w));
++	assert_string_equal(w, "off");
++	motion_first_word("", w, sizeof(w));
++	assert_string_equal(w, "");
++	motion_first_word("   \n\t ", w, sizeof(w));
++	assert_string_equal(w, "");
++	/* a word that does not fit is not a word (it was cut to 15 characters before) */
++	motion_first_word("abcdefghijklmnopqrstuvwxyz", w, sizeof(w));
++	assert_string_equal(w, "");
++}
++
++static void
++test_shell_files_poll_reads_the_two_files_once_a_second(void **state)
++{
++	char dir[] = "/tmp/motion-test-XXXXXX";
++	assert_non_null(mkdtemp(dir));
++	char tier[200], red[200], req[200];
++	snprintf(tier, sizeof(tier), "%s/motion-tier", dir);
++	snprintf(red, sizeof(red), "%s/motion-reduced", dir);
++	snprintf(req, sizeof(req), "%s/motion-request", dir);
++	write_file(red, "yes\n");
++	write_file(req, "plain\n");
++	struct motion_shell_files f = { 0 };
++	assert_true(motion_shell_files_poll(&f, tier, 5000));
++	assert_true(f.reduced);
++	assert_true(f.has_request);
++	assert_int_equal(f.request, MOTION_PLAIN);
++	/* within the second: no look, even though the file changed */
++	write_file(red, "no\n");
++	assert_false(motion_shell_files_poll(&f, tier, 5500));
++	assert_true(f.reduced);
++	assert_true(motion_shell_files_poll(&f, tier, 6000));
++	assert_false(f.reduced);
++	assert_int_equal(f.reads, 2);
++	/* "auto" and nonsense are no request */
++	write_file(req, "auto\n");
++	assert_true(motion_shell_files_poll(&f, tier, 7000));
++	assert_false(f.has_request);
++	write_file(req, "fullspeed\n");
++	assert_true(motion_shell_files_poll(&f, tier, 8000));
++	assert_false(f.has_request);
++	/* no path: nothing to look at */
++	assert_false(motion_shell_files_poll(&f, NULL, 9000));
++	unlink(red);
++	unlink(req);
++	rmdir(dir);
++}
++
++static void
++test_after_finish_nothing_is_read_and_no_transition_runs(void **state)
++{
++	char dir[] = "/tmp/motion-test-XXXXXX";
++	assert_non_null(mkdtemp(dir));
++	char tier[200], red[200], req[200];
++	snprintf(tier, sizeof(tier), "%s/motion-tier", dir);
++	snprintf(red, sizeof(red), "%s/motion-reduced", dir);
++	snprintf(req, sizeof(req), "%s/motion-request", dir);
++	/* FIFOs would be harmless to read now, but a counter shows no look was even taken */
++	write_file(red, "yes\n");
++	write_file(req, "full\n");
++	struct motion_shell_files f = { 0 };
++	assert_true(motion_shell_files_poll(&f, tier, 5000));
++	assert_int_equal(motion_tier_gate(&f, MOTION_FULL), MOTION_FULL);
++	motion_shell_files_finish(&f);
++	/* the shutdown order: motion_finish, then the clients are destroyed and each unmap asks */
++	unsigned reads = f.reads;
++	for (int64_t t = 6000; t < 60000; t += 7000) {
++		assert_false(motion_shell_files_poll(&f, tier, t));
++		assert_false(motion_shell_files_poll(&f, NULL, t));
++	}
++	assert_int_equal(f.reads, reads);
++	assert_false(f.reduced);
++	assert_false(f.has_request);
++	/* every tier the hook could see is off, so no kind of transition (no close ghost) starts */
++	for (int tr = MOTION_OFF; tr <= MOTION_FULL; tr++) {
++		enum motion_tier gated = motion_tier_gate(&f, (enum motion_tier)tr);
++		assert_int_equal(gated, MOTION_OFF);
++		for (int k = MOTION_OPEN; k <= MOTION_FOCUS; k++) {
++			assert_false(motion_tier_runs(gated, (enum motion_kind)k));
++		}
++	}
++	unlink(red);
++	unlink(req);
++	rmdir(dir);
++}
++
 +int
 +main(void)
 +{
@@ -3969,6 +4305,11 @@ index 0000000..840c14c
 +		cmocka_unit_test(test_cost_is_what_motion_added),
 +		cmocka_unit_test(test_saved_tier_round_trip_and_os_update),
 +		cmocka_unit_test(test_setting_change),
++		cmocka_unit_test(test_small_file_regular_missing_and_oversize),
++		cmocka_unit_test(test_small_file_fifo_and_symlink_never_block),
++		cmocka_unit_test(test_first_word),
++		cmocka_unit_test(test_shell_files_poll_reads_the_two_files_once_a_second),
++		cmocka_unit_test(test_after_finish_nothing_is_read_and_no_transition_runs),
 +	};
 +	return cmocka_run_group_tests(tests, NULL, NULL);
 +}
