@@ -256,6 +256,11 @@ fn receipt_of(v: &Value) -> Option<Receipt> {
 /// The receipts in `path`, oldest first, with the lines that came later folded in.
 fn fold(path: &Path) -> Vec<Receipt> {
     let Some(body) = read_bounded(path) else { return Vec::new() };
+    fold_str(&body)
+}
+
+/// [`fold`] over a body already read.
+fn fold_str(body: &str) -> Vec<Receipt> {
     let mut all: Vec<Receipt> = Vec::new();
     for v in body.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         match v["kind"].as_str() {
@@ -335,7 +340,7 @@ fn checked_since_at(file: &Path, since: u64) -> Checked {
                 return Checked::Unreadable;
             }
         }
-        all.extend(fold(f));
+        all.extend(fold_str(&body));
     }
     if !any {
         return Checked::Absent;

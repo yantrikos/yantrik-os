@@ -128,7 +128,9 @@ pub struct AttentionItem {
     /// The name the shell verified for the asker, if it did. Never a claimed or model-written name.
     pub verified_actor: Option<String>,
     pub destination: Destination,
-    pub waiting_since: Option<u64>,
+    /// Where the source presents this decision (an approval's index in `cards()`). Not a clock: a
+    /// time would change every second and bump the generation with nothing new to read.
+    pub shown_at: Option<u64>,
     /// Unix seconds; `Instant` cannot be compared across snapshots in a test.
     pub deadline: Option<u64>,
 }
@@ -180,12 +182,12 @@ impl AttentionSnapshot {
 }
 
 fn order(a: &AttentionItem, b: &AttentionItem) -> std::cmp::Ordering {
-    // Ascending priority, then earliest deadline (none last), oldest waiting (none last), stable key.
+    // Ascending priority, then earliest deadline (none last), the source's own order (none last). The sort is stable and never compares ids
+    // ("appr-10" < "appr-9"), so equal items keep the order they were read in.
     let none_last = |x: Option<u64>| (x.is_none(), x.unwrap_or(0));
     a.kind.priority().cmp(&b.kind.priority())
         .then(none_last(a.deadline).cmp(&none_last(b.deadline)))
-        .then(none_last(a.waiting_since).cmp(&none_last(b.waiting_since)))
-        .then(a.key.cmp(&b.key))
+        .then(none_last(a.shown_at).cmp(&none_last(b.shown_at)))
 }
 
 /// Fold every source's reading into one snapshot.
@@ -331,16 +333,18 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The line id the desk uses for a decision, so its buttons know they are not a notification's.
 pub const LINE_ID: &str = "attention";
 
-fn approval_kind(app: &str, action: &str, named: bool) -> DecisionKind {
+fn approval_kind(app: &str, action: &str, named: bool, open_ended: bool) -> DecisionKind {
     match (app, action) {
         ("shell", "send_mail") => DecisionKind::MailApproval,
         ("shell", "agent_run") if named => DecisionKind::CommandApproval,
+        // Terminal and keystroke actions run whatever they are given: a command, for a verified agent.
+        _ if named && open_ended => DecisionKind::CommandApproval,
         _ => DecisionKind::OtherApproval,
     }
 }
 
 /// The decision an approval card is: mail, a command run for a verified agent, or any other request.
-pub fn approval_item(card: &crate::approvals::Card, now_secs: u64) -> AttentionItem {
+pub fn approval_item(card: &crate::approvals::Card, index: usize) -> AttentionItem {
     // Only the agent the shell verified (the token, believed only for a descendant of its harness) is
     // named; the requester string is the caller's own word and never is.
     let named = if card.verified.agent.is_empty() {
@@ -352,10 +356,10 @@ pub fn approval_item(card: &crate::approvals::Card, now_secs: u64) -> AttentionI
     };
     AttentionItem {
         key: DecisionKey::Approval(card.id.clone()),
-        kind: approval_kind(&card.app, &card.action, named.is_some()),
+        kind: approval_kind(&card.app, &card.action, named.is_some(), card.open_ended),
         verified_actor: named,
         destination: Destination::Approval,
-        waiting_since: Some(now_secs.saturating_sub(card.age_secs)),
+        shown_at: Some(index as u64),
         deadline: None,
     }
 }
@@ -364,8 +368,8 @@ pub fn approval_item(card: &crate::approvals::Card, now_secs: u64) -> AttentionI
 /// sources are not fed yet, so they are outside coverage and the snapshot claims no more than the
 /// approvals. Returns whether anything a reader would see changed.
 pub fn feed_approvals(cards: &[crate::approvals::Card]) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let items: Vec<AttentionItem> = cards.iter().filter(|c| c.status == crate::approvals::Status::Pending).map(|c| approval_item(c, now)).collect();
+    // In the order the store presents them, which is the order the host shows the first one.
+    let items: Vec<AttentionItem> = cards.iter().enumerate().filter(|(_, c)| c.status == crate::approvals::Status::Pending).map(|(i, c)| approval_item(c, i)).collect();
     let readings: Vec<(Source, Reading)> = vec![(Source::Approvals, Reading::Read(items))];
     let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
     let fresh = build(0, Gate::Open, &readings, &[], false);
@@ -411,7 +415,7 @@ mod tests {
     use super::*;
 
     fn item(key: DecisionKey, kind: DecisionKind, dest: Destination, since: Option<u64>) -> AttentionItem {
-        AttentionItem { key, kind, verified_actor: None, destination: dest, waiting_since: since, deadline: None }
+        AttentionItem { key, kind, verified_actor: None, destination: dest, shown_at: since, deadline: None }
     }
     fn approval(id: &str, since: u64) -> AttentionItem {
         item(DecisionKey::Approval(id.into()), DecisionKind::CommandApproval, Destination::Approval, Some(since))
@@ -465,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn approvals_lead_questions_and_older_leads_newer() {
+    fn approvals_lead_questions_and_earlier_shown_leads() {
         let r = all_read(vec![(Source::Questions, vec![question("r", "q")]), (Source::Approvals, vec![approval("new", 9), approval("old", 2)])]);
         let s = build(1, Gate::Open, &r, &[], false);
         assert_eq!(s.items[0].key, DecisionKey::Approval("old".into()));
@@ -567,11 +571,30 @@ mod tests {
 
     #[test]
     fn mail_and_verified_commands_are_told_apart() {
-        assert_eq!(approval_kind("shell", "send_mail", false), DecisionKind::MailApproval);
-        assert_eq!(approval_kind("shell", "agent_run", true), DecisionKind::CommandApproval);
+        assert_eq!(approval_kind("shell", "send_mail", false, false), DecisionKind::MailApproval);
+        assert_eq!(approval_kind("shell", "agent_run", true, false), DecisionKind::CommandApproval);
         // A command request with no verified agent is the generic line, never a guessed name.
-        assert_eq!(approval_kind("shell", "agent_run", false), DecisionKind::OtherApproval);
-        assert_eq!(approval_kind("calendar", "delete_event", true), DecisionKind::OtherApproval);
+        assert_eq!(approval_kind("shell", "agent_run", false, true), DecisionKind::OtherApproval);
+        assert_eq!(approval_kind("calendar", "delete_event", true, false), DecisionKind::OtherApproval);
+    }
+
+    #[test]
+    fn an_open_ended_action_for_a_verified_agent_is_a_command() {
+        for (app, action) in [("terminal", "run"), ("keyboard", "type_keys")] {
+            assert_eq!(approval_kind(app, action, true, true), DecisionKind::CommandApproval);
+            assert_eq!(approval_kind(app, action, false, true), DecisionKind::OtherApproval, "never a guessed name");
+            assert_eq!(approval_kind(app, action, true, false), DecisionKind::OtherApproval);
+        }
+    }
+
+    #[test]
+    fn the_line_names_the_card_the_host_shows_first() {
+        // Equal age, ids that sort the other way as text: the store's order decides, not the id.
+        let r = all_read(vec![(Source::Approvals, vec![approval("appr-9", 0), approval("appr-10", 1)])]);
+        let s = build(1, Gate::Open, &r, &[], false);
+        assert_eq!(s.items[0].key, DecisionKey::Approval("appr-9".into()));
+        let r = all_read(vec![(Source::Approvals, vec![approval("appr-10", 0), approval("appr-9", 1)])]);
+        assert_eq!(build(1, Gate::Open, &r, &[], false).items[0].key, DecisionKey::Approval("appr-10".into()));
     }
 
     #[test]
