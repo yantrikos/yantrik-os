@@ -1,13 +1,7 @@
-//! The preview mode (debug builds, or `--features preview`): `YANTRIK_SWITCHER_PREVIEW=dir`
-//! renders a synthetic four-window session off-screen, writes a still and prints frame times. It
-//! never touches real windows or the compositor.
+//! `YANTRIK_SWITCHER_PREVIEW`: an off-screen render for timing and a still (debug builds, or the
+//! `preview` feature).
 
-use std::rc::Rc;
-
-use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-
-use super::{fill, model, Bgra, Rails, Session, SwitcherView, APPEAR, DESIGN, GLIDE_SCALE, STIFFNESS};
+use super::*;
 
 /// A window's picture for the preview: a title bar, a sidebar and a few lines, in one hue, at
 /// `w` x `h` (premultiplied, opaque).
@@ -34,7 +28,7 @@ fn sample_picture(w: u32, h: u32, hue: [u8; 3]) -> Image {
 /// Render a four-window session at 1280x800 off-screen, write `four-windows.ppm` into `dir`, and
 /// print what each kind of frame costs: the first (cold) one, a snapped selection with its
 /// pictures cached, and a half-size glide frame. The times are of this machine and this build.
-pub fn run(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView, dir: &std::path::Path) {
+pub fn preview(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView, dir: &std::path::Path) {
     let (w, h) = (DESIGN.0 as u32, DESIGN.1 as u32);
     // 14:30 on the session's clock; Notes was in use 4 minutes ago, the terminal an hour and a
     // half ago, the browser has no known time, and the editor was last used the day before.
@@ -124,4 +118,3 @@ pub fn run(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView, dir: &std::p
     let (a, b, c, d) = stats(&mut glides);
     println!("glide frame, {}x{} (half), n=24: min {a:.2} median {b:.2} p95 {c:.2} max {d:.2} ms", w / 2, h / 2);
 }
-
