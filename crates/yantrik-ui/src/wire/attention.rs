@@ -162,8 +162,13 @@ mod tests {
         let a = AgentId(agent.to_string());
         s.upsert_agent(AgentMeta::new(a.clone(), "pi"));
         s.open_turn(&a, "do the thing");
-        s.event(&a, &Event::Request { request_id: request.into(), prompt: "Which?".into(), options: vec![], recommended: None }, Provenance::Reported);
+        ask_more(s, &a, request);
         a
+    }
+
+    /// Another question from an agent already in a turn.
+    fn ask_more(s: &mut Store, a: &AgentId, request: &str) {
+        s.event(a, &Event::Request { request_id: request.into(), prompt: "Which?".into(), options: vec![], recommended: None }, Provenance::Reported);
     }
 
     fn recipe(id: &str, name: &str) -> RecipeView {
@@ -213,13 +218,12 @@ mod tests {
     #[test]
     fn two_questions_are_two_and_a_question_riding_an_approval_is_that_approval() {
         let mut s = Store::new();
-        agent_asking(&mut s, "pi:c-1", "q1");
-        agent_asking(&mut s, "pi:c-1", "q2");
-        let a2 = agent_asking(&mut s, "pi:c-2", "appr-7");
+        let a1 = agent_asking(&mut s, "pi:c-1", "q1");
+        ask_more(&mut s, &a1, "q2");
+        agent_asking(&mut s, "pi:c-2", "appr-7");
         let read = read_agents(&s, &["appr-7".to_string()].into(), &[]);
         assert_eq!(read.questions.len(), 2, "q1 and q2; appr-7 is the approval's, counted there");
         assert!(read.agents_with_a_decision.contains("pi:c-1"));
-        let _ = a2;
         // A terminal prompt is its own decision, and its agent has one.
         let job = read_agents(&s, &BTreeSet::new(), &[(AgentId("pi:c-3".into()), "j1".into())]);
         assert_eq!((job.terminals.len(), job.agents_with_a_decision.contains("pi:c-3")), (1, true));
