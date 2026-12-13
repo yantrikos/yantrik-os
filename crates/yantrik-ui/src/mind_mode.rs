@@ -1317,10 +1317,10 @@ pub fn decide(agent: &str, grade: &str, app: &str, action: &str, declared: impl 
 pub fn lower_from_socket(mode: &str) -> Result<Mode, String> {
     let Some(wanted) = Mode::parse(mode) else {
         return Err(format!(
-            "`{mode}` is not a mode. This desktop has four: plan (read only), ask (you are asked \
-             about anything that matters), auto (routine actions run; destructive or outward ones are asked about) \
-             and bypass_all, shown as Bypass (nothing is asked; everything under the ceiling runs and is recorded). `bypass` is \
-             Auto. From here you can only tighten it."
+            "`{mode}` is not a mode. This desktop has four: plan (can read, cannot make changes), ask (you are asked \
+             about anything that matters), auto (routine actions can run; dangerous actions and actions that cannot be undone \
+             still ask) and bypass_all, shown as Bypass (nothing will ask; the computer's limit still applies and changes are recorded). \
+             `bypass` is Auto. From here you can only tighten it."
         ));
     };
     let settled = locked().lower_from_socket(wanted, Instant::now())?;

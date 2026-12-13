@@ -18,8 +18,6 @@ export component ModeChip inherits Rectangle {
     in property <string> mode: "ask";
     in property <string> mode-label: "Ask";
     in property <bool> private-mode: false;
-    // What the person called the assistant; "Yantrik" when they have not.
-    in property <string> assistant-name: "Yantrik";
     callback clicked();
 
     property <bool> in-bypass: root.mode == "bypass_all";
