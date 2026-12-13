@@ -217,7 +217,7 @@ export component SwitcherView inherits Window {
         horizontal-alignment: center;
         text: tick.label;
         color: Theme.text-dim;
-        font-size: 12px * root.scale;
+        font-size: Theme.fs-caption * root.scale;
     }
     for dot in root.dots: Rectangle {
         x: dot.x - 4px * root.scale;
@@ -256,7 +256,7 @@ export component SwitcherView inherits Window {
         vertical-alignment: center;
         text: root.marker-label;
         color: Theme.text-primary;
-        font-size: 14px * root.scale;
+        font-size: Theme.fs-body-strong * root.scale;
         font-weight: 600;
     }
 
@@ -283,7 +283,7 @@ export component SwitcherView inherits Window {
         vertical-alignment: center;
         text: root.caption-title;
         color: Theme.text-primary.with-alpha(root.caption-alpha);
-        font-size: 22px * root.scale;
+        font-size: Theme.fs-display * root.scale;
         font-weight: 600;
         overflow: elide;
     }
@@ -295,7 +295,7 @@ export component SwitcherView inherits Window {
         vertical-alignment: center;
         text: root.caption-where;
         color: Theme.text-secondary.with-alpha(root.caption-alpha);
-        font-size: 14px * root.scale;
+        font-size: Theme.fs-body * root.scale;
         overflow: elide;
     }
     for glyph[i] in ["‹", "›"]: Rectangle {
@@ -310,7 +310,7 @@ export component SwitcherView inherits Window {
         Text {
             text: glyph;
             color: Theme.text-primary;
-            font-size: 22px * root.scale;
+            font-size: Theme.fs-display * root.scale;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -325,7 +325,7 @@ export component SwitcherView inherits Window {
         Text {
             text: root.open-label;
             color: Theme.bg-deep;
-            font-size: 15px * root.scale;
+            font-size: Theme.fs-headline * root.scale;
             font-weight: 600;
             horizontal-alignment: center;
             vertical-alignment: center;

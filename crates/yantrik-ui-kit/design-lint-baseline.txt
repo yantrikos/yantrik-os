@@ -57,7 +57,7 @@ px-font 20 apps/notes/ui/app.slint
 px-font 2 apps/spreadsheet/ui/sheet_dialog.slint
 px-font 7 apps/studio/ui/app.slint
 px-font 15 apps/text-editor/ui/app.slint
-px-font 7 crates/yantrik-switcher/ui/switcher.slint
+px-font 3 crates/yantrik-switcher/ui/switcher.slint
 px-font 1 crates/yantrik-ui-kit/slint/line_chart.slint
 px-font 1 crates/yantrik-ui-slint/ui/desktop.slint
 px-font 2 crates/yantrik-ui-slint/ui/document_editor.slint
