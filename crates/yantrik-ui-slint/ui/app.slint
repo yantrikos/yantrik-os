@@ -3749,7 +3749,7 @@ export component App inherits Window {
             open: true;
             actions: root.taskbar-menu-actions;
             menu-x: min(root.taskbar-menu-x, root.width - 232px);
-            menu-y: min(root.taskbar-menu-y, root.height - 200px);
+            menu-y: root.taskbar-menu-y; // the menu keeps itself on the screen at its real height
             action-clicked(id) => {
                 root.window-menu-action(id, root.taskbar-menu-title, root.taskbar-menu-app-id);
             }

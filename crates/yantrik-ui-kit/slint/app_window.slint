@@ -177,6 +177,6 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         border-width: 1px;
-        border-color: Theme.window-edge;
+        border-color: WindowChrome.active ? Theme.edge-window-active : Theme.window-edge;
     }
 }
