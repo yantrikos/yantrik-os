@@ -184,6 +184,9 @@ pub fn load_folder(m: &mut Model, folder: &str, why: Listing, fx: &mut Effects<E
     }
     m.loading = true;
     m.search.generation += 1;
+    if why != Listing::SearchCleared {
+        reset_search(m, fx);
+    }
     fx.changed(part::STATUS);
     let mail = m.mail.clone();
     let folder = folder.to_string();
@@ -198,6 +201,16 @@ pub fn load_folder(m: &mut Model, folder: &str, why: Listing, fx: &mut Effects<E
         Command::Listed { why, folder, outcome }
     });
     Ok(())
+}
+
+/// A folder or account change ends the search: the box, the active flag and the count badge
+/// must not describe a folder that is no longer shown.
+fn reset_search(m: &mut Model, fx: &mut Effects<Email>) {
+    m.search.active = false;
+    m.search.query.clear();
+    m.search.count = 0;
+    fx.changed(part::SEARCH_TEXT);
+    fx.changed(part::STATUS);
 }
 
 /// A folder of the sidebar, pressed.
@@ -249,6 +262,9 @@ pub fn listed(m: &mut Model, why: Listing, folder: String, outcome: Result<Vec<E
         Ok(messages) => {
             let count = messages.len();
             m.folder = folder.clone();
+            if why != Listing::SearchCleared {
+                reset_search(m, fx);
+            }
             set_rows(m, &messages, fx);
             m.sync_status = "Synced".into();
             // The listing after a send is the app's own refresh: what the send said stays said.

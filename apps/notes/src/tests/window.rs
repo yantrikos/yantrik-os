@@ -377,12 +377,18 @@ fn a_note_opened_from_the_list_takes_the_page_keys() {
     ui(&app, move |ui| ui.invoke_choose(id.into()));
     settle(&app);
     assert!(ui(&app, |ui| ui.get_preview() && ui.get_page_blocks().row_count() > 50), "the note is a page");
+    // The toolbar's title slot: empty while the page's own title is on screen, the compact title
+    // once the page has scrolled past it (app.slint: `preview && !page-past-title` is empty).
+    assert!(!ui(&app, |ui| ui.get_page_past_title()), "the page title is visible: the toolbar slot is empty");
     ui(&app, |ui| tap(ui, &SharedString::from(Key::PageDown)));
     let after_page = ui(&app, |ui| ui.get_page_offset());
     assert!(after_page > 100.0, "Page Down moved the page: {after_page}");
     ui(&app, |ui| tap(ui, &SharedString::from(Key::End)));
     let at_foot = ui(&app, |ui| ui.get_page_offset());
     assert!(at_foot > after_page, "End went to the foot: {at_foot}");
+    assert!(ui(&app, |ui| ui.get_page_past_title()), "the title has scrolled past: the toolbar shows the compact title");
+    assert!(!ui(&app, |ui| ui.get_note_title().is_empty()), "there is a title to show");
     ui(&app, |ui| tap(ui, &SharedString::from(Key::Home)));
     assert_eq!(ui(&app, |ui| ui.get_page_offset()), 0.0);
+    assert!(!ui(&app, |ui| ui.get_page_past_title()), "back at the top the toolbar slot is empty again");
 }

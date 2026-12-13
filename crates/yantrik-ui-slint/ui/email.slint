@@ -343,6 +343,17 @@ export component EmailClient inherits Rectangle {
             }
         }
 
+        // Ctrl+F finds in mail wherever mail browsing owns focus: the list, the reader pane and
+        // the sidebar all bubble an unhandled key up to here.
+        FocusScope {
+          key-pressed(event) => {
+            if ((event.modifiers.control || event.modifiers.meta) && (event.text == "f" || event.text == "F" || event.text == "\u{6}")) {
+                search-input.focus();
+                search-input.select-all();
+                return accept;
+            }
+            reject
+          }
         HorizontalLayout {
             spacing: 0px;
 
@@ -569,7 +580,7 @@ export component EmailClient inherits Rectangle {
 
                 FocusScope {
                     key-pressed(event) => {
-                        if (event.modifiers.control && event.text == "f") {
+                        if ((event.modifiers.control || event.modifiers.meta) && (event.text == "f" || event.text == "F" || event.text == "\u{6}")) {
                             search-input.focus();
                             search-input.select-all();
                             return accept;
@@ -1728,6 +1739,7 @@ export component EmailClient inherits Rectangle {
                     description: "Your conversation will appear here.";
                 }
             }
+        }
         }
 
         // ── Status Bar ──

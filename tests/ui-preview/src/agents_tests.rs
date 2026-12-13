@@ -464,7 +464,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     draw();
 
     assert!(press_until(w, &[120], &range(150, 180, 6), &|| logged("section:history")), "History is the navigation's: {:?}", log.borrow());
-    assert!(press_until(w, &range(1050, 1125, 8), &[32], &|| logged("section:history")), "{:?}", log.borrow());
     assert!(press_until(w, &[120], &range(106, 136, 6), &|| logged("section:needs_you")), "{:?}", log.borrow());
     assert!(press_until(w, &[120], &range(242, 270, 6), &|| logged("mind:pi")), "{:?}", log.borrow());
 

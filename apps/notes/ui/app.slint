@@ -45,7 +45,7 @@ export component NotesApp inherits AppWindow {
  in-out property <int> page-grab;
  in-out property <length> page-offset;
  // Read mode: the page's own title is out of sight, so the toolbar's slot shows the compact one.
- property <bool> page-past-title: false;
+ in-out property <bool> page-past-title: false;
  in-out property <string> content;
  in-out property <string> query;
  in-out property <string> notebook;
