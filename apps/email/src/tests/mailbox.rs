@@ -293,8 +293,27 @@ fn a_folder_switch_clears_the_search_and_a_search_asked_before_it_is_not_applied
     assert_eq!(listed(&app).len(), 3, "the folder's rows, not the search's");
 
     // A newer search replaces an older one: only the newer is applied.
+    mail.set_for_query("email.search", "invoice", Ok(json!([message("102", "INBOX", "Invoice R0093", "Billing <b@example.net>", true, true)])));
+    mail.set_for_query(
+        "email.search",
+        "receipt",
+        Ok(json!([
+            message("201", "INBOX", "Receipt A", "Shop <s@example.net>", true, true),
+            message("202", "INBOX", "Receipt B", "Shop <s@example.net>", true, true),
+        ])),
+    );
     app.ui(|ui| ui.invoke_search_emails("invoice".into()));
     app.ui(|ui| ui.invoke_search_emails("receipt".into()));
     quiet(&app);
     assert!(app.ui(|ui| ui.get_email_search_active()));
+    assert_eq!(app.ui(|ui| ui.get_email_search_count()), 2, "the count is the newer query's rows");
+    assert_eq!(listed(&app).len(), 2, "only the newer query's rows are shown");
+}
+
+#[test]
+fn ctrl_f_does_nothing_while_composing() {
+    let screen = include_str!("../../../../crates/yantrik-ui-slint/ui/email.slint");
+    let at = screen.find("Ctrl+F finds in mail").expect("the Ctrl+F scope");
+    let scope = &screen[at..at + 700];
+    assert!(scope.contains("!root.is-composing &&"), "the Ctrl+F handler is not guarded by is-composing");
 }

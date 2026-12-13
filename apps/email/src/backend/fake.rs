@@ -95,6 +95,16 @@ impl FakeMail {
 
     /// `method` answers this when it is asked about `folder`, before what it answers for every
     /// folder: each mailbox lists its own messages.
+    pub fn set_for_query(&self, method: &str, query: &str, answer: Answer) {
+        self.0.lock().unwrap().always.insert(format!("{method}?{query}"), answer);
+    }
+
+    /// `method` answers this when it is asked with this `query`, before the folder and method answers.
+    pub fn answering_query(self, method: &str, query: &str, value: Value) -> FakeMail {
+        self.set_for_query(method, query, Ok(value));
+        self
+    }
+
     pub fn set_for(&self, method: &str, folder: &str, answer: Answer) {
         self.0.lock().unwrap().always.insert(format!("{method}@{folder}"), answer);
     }
@@ -134,8 +144,10 @@ impl MailService for FakeMail {
             panic!("the fake mail service was told to panic on {method}");
         }
         let folder = script.asked.last().and_then(|(_, p)| p["folder"].as_str()).map(|f| format!("{method}@{f}"));
-        folder
+        let query = script.asked.last().and_then(|(_, p)| p["query"].as_str()).map(|q| format!("{method}?{q}"));
+        query
             .and_then(|key| script.always.get(&key))
+            .or_else(|| folder.and_then(|key| script.always.get(&key)))
             .or_else(|| script.always.get(method))
             .cloned()
             .unwrap_or_else(|| Err(UNREACHABLE.into()))
