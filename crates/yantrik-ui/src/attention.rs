@@ -320,6 +320,92 @@ pub fn describe(s: &AttentionSnapshot) -> serde_json::Value {
     })
 }
 
+// ── The live snapshot (step 1: fed from the approval store) ─────────────────────────────────────
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static CURRENT: Mutex<Option<AttentionSnapshot>> = Mutex::new(None);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The line id the desk uses for a decision, so its buttons know they are not a notification's.
+pub const LINE_ID: &str = "attention";
+
+fn approval_kind(app: &str, action: &str, named: bool) -> DecisionKind {
+    match (app, action) {
+        ("shell", "send_mail") => DecisionKind::MailApproval,
+        ("shell", "agent_run") if named => DecisionKind::CommandApproval,
+        _ => DecisionKind::OtherApproval,
+    }
+}
+
+/// The decision an approval card is: mail, a command run for a verified agent, or any other request.
+pub fn approval_item(card: &crate::approvals::Card, now_secs: u64) -> AttentionItem {
+    // Only the agent the shell verified (the token, believed only for a descendant of its harness) is
+    // named; the requester string is the caller's own word and never is.
+    let named = if card.verified.agent.is_empty() {
+        None
+    } else {
+        let mind = card.verified.agent.split_once(':').map_or(card.verified.agent.as_str(), |(m, _)| m);
+        let name = crate::notification_groups::mind_name(&crate::answering::mind_name(mind));
+        (!name.trim().is_empty()).then_some(name)
+    };
+    AttentionItem {
+        key: DecisionKey::Approval(card.id.clone()),
+        kind: approval_kind(&card.app, &card.action, named.is_some()),
+        verified_actor: named,
+        destination: Destination::Approval,
+        waiting_since: Some(now_secs.saturating_sub(card.age_secs)),
+        deadline: None,
+    }
+}
+
+/// Fold what the approval store holds into the snapshot. Only `Pending` cards count; the other
+/// sources are not fed yet, so they are outside coverage and the snapshot claims no more than the
+/// approvals. Returns whether anything a reader would see changed.
+pub fn feed_approvals(cards: &[crate::approvals::Card]) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let items: Vec<AttentionItem> = cards.iter().filter(|c| c.status == crate::approvals::Status::Pending).map(|c| approval_item(c, now)).collect();
+    let readings: Vec<(Source, Reading)> = vec![(Source::Approvals, Reading::Read(items))];
+    let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = build(0, Gate::Open, &readings, &[], false);
+    let fresh = AttentionSnapshot { generation: cur.as_ref().map_or(1, |c| c.generation), ..fresh };
+    if cur.as_ref().is_some_and(|c| c.same_content(&fresh)) {
+        return false;
+    }
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    *cur = Some(AttentionSnapshot { generation, ..fresh });
+    true
+}
+
+/// The snapshot as last published, or `None` before the first feed.
+pub fn current() -> Option<AttentionSnapshot> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The words before any source has been read: never an all-clear.
+pub const CHECKING: &str = "Checking for requests…";
+
+/// What the desk's line says about the snapshot, ahead of any notification: a leading decision, or
+/// "Checking for requests…" with no snapshot yet. `None` means no decision is pending, so the
+/// notification picker may speak.
+pub fn desk_line(s: Option<&AttentionSnapshot>) -> Option<crate::one_line::Line> {
+    use crate::one_line::Line;
+    let Some(s) = s else {
+        return Some(Line { first: CHECKING.into(), ..Line::default() });
+    };
+    let lead = s.items.first()?;
+    Some(Line {
+        id: LINE_ID.into(),
+        first: headline(lead),
+        did: more_line(s).unwrap_or_default(),
+        show_label: action(lead).into(),
+        show: LINE_ID.into(),
+        decision: true,
+        ..Line::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,6 +548,30 @@ mod tests {
         assert_eq!(headline(&q), "Pi has a question for you.");
         let m = item(DecisionKey::Approval("m".into()), DecisionKind::MailApproval, Destination::Approval, None);
         assert_eq!((headline(&m).as_str(), action(&m)), ("An email needs your approval.", "Review email"));
+    }
+
+    #[test]
+    fn the_desk_says_what_is_pending_and_never_an_all_clear_without_a_snapshot() {
+        let none = desk_line(None).unwrap();
+        assert_eq!((none.first.as_str(), none.show.as_str()), ("Checking for requests…", ""));
+        let pending = |n: usize| {
+            let items: Vec<AttentionItem> = (0..n).map(|i| approval(&format!("a{i}"), i as u64)).collect();
+            build(1, Gate::Open, &all_read(vec![(Source::Approvals, items)]), &[], false)
+        };
+        assert!(desk_line(Some(&pending(0))).is_none(), "nothing pending: the notification line may speak");
+        let one = desk_line(Some(&pending(1))).unwrap();
+        assert_eq!((one.first.as_str(), one.show_label.as_str(), one.did.as_str()), ("A request needs your approval.", "Review request", ""));
+        let two = desk_line(Some(&pending(2))).unwrap();
+        assert_eq!((two.first.as_str(), two.did.as_str()), ("A request needs your approval.", "1 more decision"));
+    }
+
+    #[test]
+    fn mail_and_verified_commands_are_told_apart() {
+        assert_eq!(approval_kind("shell", "send_mail", false), DecisionKind::MailApproval);
+        assert_eq!(approval_kind("shell", "agent_run", true), DecisionKind::CommandApproval);
+        // A command request with no verified agent is the generic line, never a guessed name.
+        assert_eq!(approval_kind("shell", "agent_run", false), DecisionKind::OtherApproval);
+        assert_eq!(approval_kind("calendar", "delete_event", true), DecisionKind::OtherApproval);
     }
 
     #[test]
