@@ -1,10 +1,9 @@
 use super::*;
 
-/// The Weather screen at the app's own default window (issue #220): at 1000×720 with the
-/// context rail open the content is 720px wide, which holds three measured pairs to a row; a
-/// window wide enough never gets fewer. The old check watched a tile grid run under the rail;
-/// the redesign has no grid to run, so the check is that the pairs keep three columns there,
-/// that the content keeps its width, and that the rail is open.
+/// The Weather screen at the app's own default window (issue #220, then #1711): there is no rail,
+/// so the forecast has the whole window at every width. At 1000×720 and at 1400 the content is
+/// the window's own width and the measured pairs keep three to a row; the assistant's one action
+/// is drawn once, under the conditions, while the question is on offer.
 pub fn run(window: &MinimalSoftwareWindow) -> Result<(), Box<dyn std::error::Error>> {
     let ui = WeatherProbe::new()?;
     fixture(&ui);
@@ -22,28 +21,36 @@ pub fn run(window: &MinimalSoftwareWindow) -> Result<(), Box<dyn std::error::Err
     settle(1000, 720);
     let mut problems: Vec<String> = vec![];
 
-    if !ui.get_rail_shown() {
-        problems.push("at 1000x720 the context rail is hidden; it has content and the window is wide enough".into());
-    }
     let columns = ui.get_pairs_columns();
     if columns != 3 {
-        problems.push(format!("at 1000x720 with the rail open the measured pairs are {columns} to a row; the 720px of content holds three"));
+        problems.push(format!("at 1000x720 the measured pairs are {columns} to a row; the whole window holds three"));
     }
     let content = ui.get_content_width();
-    if !(700.0..=740.0).contains(&content) {
-        problems.push(format!("at 1000x720 the content is {content}px wide; the rail leaves 720"));
+    if (content - 1000.0).abs() > 1.0 {
+        problems.push(format!("at 1000x720 the content is {content}px wide; with no rail it is the window's 1000"));
+    }
+    if !ui.get_advice_shown() {
+        problems.push("at 1000x720 with the question on offer the assistant's action is not drawn".into());
     }
 
-    // A wide window keeps three columns and the rail.
+    // A wide window keeps three columns and the whole width.
     ui.set_canvas_width(1400.0);
     window.set_size(slint::PhysicalSize::new(1400, 720));
     settle(1400, 720);
-    if ui.get_pairs_columns() != 3 || !ui.get_rail_shown() {
-        problems.push("at 1400 wide the pairs or the rail changed; nothing should".into());
+    let content = ui.get_content_width();
+    if ui.get_pairs_columns() != 3 || (content - 1400.0).abs() > 1.0 {
+        problems.push(format!("at 1400 wide the pairs ({}) or the content ({content}px) are not three columns over the whole window", ui.get_pairs_columns()));
+    }
+
+    // Nothing on offer: no action, and no space held for one.
+    ui.set_agent_suggestions(slint::ModelRc::new(slint::VecModel::from(Vec::<AgentSuggestion>::new())));
+    settle(1400, 720);
+    if ui.get_advice_shown() {
+        problems.push("with no question on offer the assistant's block is still drawn".into());
     }
 
     assert!(problems.is_empty(), "Weather at the default window:\n{}", problems.join("\n"));
-    println!("PASS: Weather keeps three measured pairs to a row beside the open rail at 1000x720 and at 1400");
+    println!("PASS: Weather gives the forecast the whole window, three measured pairs a row, at 1000x720 and at 1400");
     Ok(())
 }
 
@@ -97,17 +104,18 @@ fn fixture(ui: &WeatherProbe) {
         })
         .collect();
     ui.set_daily(slint::ModelRc::new(slint::VecModel::from(days)));
-    ui.set_agent_context(slint::ModelRc::new(slint::VecModel::from(vec![AgentContextItem {
-        id: "ctx-now".into(),
-        label: "22°C, Partly cloudy".into(),
-        detail: "23°C".into(),
-        source: "file".into(),
+    ui.set_agent_suggestions(slint::ModelRc::new(slint::VecModel::from(vec![AgentSuggestion {
+        id: "advise".into(),
+        label: "What should I plan for?".into(),
+        detail: "reads today's conditions".into(),
+        icon: "spark".into(),
+        running: false,
+        proposes: false,
     }])));
 }
 
 /// Weather snapped to the layouts labwc offers (#505): a half, a quarter, a third. The measured
-/// pairs fall to two a row where three would not fit, the rail steps aside under 900px, and the
-/// content keeps the window's width. One still per size.
+/// pairs fall to two a row where three would not fit, the forecast keeps the window's whole width. One still per size.
 pub fn snapped(window: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::error::Error>> {
     let ui = WeatherProbe::new()?;
     fixture(&ui);
@@ -132,13 +140,8 @@ pub fn snapped(window: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<d
         e.set_depth(png::BitDepth::Eight);
         e.write_header()?.write_image_data(p.as_bytes())?;
         let columns = ui.get_pairs_columns();
-        let rail = ui.get_rail_shown();
-        let expect_rail = w >= 900;
-        let room = w as f32 - if expect_rail { 280.0 } else { 0.0 };
+        let room = w as f32;
         let expect_columns = if room < 560.0 + 48.0 { 2 } else { 3 };
-        if rail != expect_rail {
-            problems.push(format!("{name} ({w}x{h}): the rail is {}; at this width it should be {}", if rail { "shown" } else { "hidden" }, if expect_rail { "shown" } else { "hidden" }));
-        }
         if columns != expect_columns {
             problems.push(format!("{name} ({w}x{h}): {columns} pairs to a row; {expect_columns} fit"));
         }
@@ -146,7 +149,7 @@ pub fn snapped(window: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<d
         if (content - room).abs() > 1.0 {
             problems.push(format!("{name} ({w}x{h}): the content is {content}px wide, not the {room}px the window leaves"));
         }
-        println!("{name} {w}x{h}: {columns} pairs a row, content {content:.0}px, rail {}", if rail { "shown" } else { "hidden" });
+        println!("{name} {w}x{h}: {columns} pairs a row, content {content:.0}px");
     }
     assert!(problems.is_empty(), "Weather at snapped sizes:\n{}", problems.join("\n"));
     println!("PASS: Weather reads at a half, a quarter and a third of the screen");

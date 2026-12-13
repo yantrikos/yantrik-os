@@ -138,6 +138,7 @@ impl Source for Model {
                     destructive: false,
                     verb: "Replace".into(),
                     applies: Some(Apply { intent: "set_content".into(), args: json!({ "text": answer }) }),
+                    unanswered: false,
                 }
             }
             _ => Proposal {
@@ -148,6 +149,7 @@ impl Source for Model {
                 destructive: false,
                 verb: "Close".into(),
                 applies: None,
+                unanswered: false,
             },
         }
     }

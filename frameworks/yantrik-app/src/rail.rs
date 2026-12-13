@@ -101,6 +101,9 @@ pub struct Proposal {
     pub verb: String,
     /// What applying does. `None` for an answer to read.
     pub applies: Option<Apply>,
+    /// The Mind did not answer: this card says so, instead of an answer. An app that draws the
+    /// answer in its own words reads this to say its own sentence for the failure.
+    pub unanswered: bool,
 }
 
 impl Proposal {
@@ -110,6 +113,7 @@ impl Proposal {
             title: "The companion did not answer".into(),
             body: why.to_string(),
             verb: "Close".into(),
+            unanswered: true,
             ..Default::default()
         }
     }

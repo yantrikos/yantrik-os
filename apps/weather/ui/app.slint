@@ -20,6 +20,7 @@ export component WeatherApp inherits AppWindow {
     in property <[AgentContextItem]> agent-context <=> dash.agent-context;
     in property <[AgentSuggestion]> agent-suggestions <=> dash.agent-suggestions;
     in property <string> agent-unavailable <=> dash.agent-unavailable;
+    in property <bool> advice-failed <=> dash.advice-failed;
     callback agent-context-activated <=> dash.agent-context-activated;
     callback agent-suggestion-activated <=> dash.agent-suggestion-activated;
     in property <AgentProposal> proposal <=> dash.proposal;
@@ -74,7 +75,6 @@ export component WeatherApp inherits AppWindow {
     // The probe's geometry (tests/ui-preview).
     out property <int> pairs-columns <=> dash.pairs-columns;
     out property <length> content-width <=> dash.content-width;
-    out property <bool> rail-shown <=> dash.rail-shown;
 
     dash := WeatherDashboard {
         window-bar: true;

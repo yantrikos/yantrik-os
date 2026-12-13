@@ -35,6 +35,11 @@ pub const HERE_EVERY: Duration = Duration::from_millis(100);
 const HERE_LATER: TimerId = TimerId("image-viewer.river-here");
 /// The layout waits for the last width asked (a timer of no delay, replaced by the next ask).
 const LAYOUT_LATER: TimerId = TimerId("image-viewer.layout");
+/// How long a press waits before its details open: Slint's default double-click interval
+/// (`platform().click_interval()`, 500 ms). The details change the wall's width or cover its right
+/// side, so opening them before a possible second press would send that press to another tile.
+pub const CLICK_INTERVAL: Duration = Duration::from_millis(500);
+const INSPECT_LATER: TimerId = TimerId("image-viewer.inspect");
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) -> Result<(), Refused> {
     match command {
@@ -42,6 +47,11 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             m.library.on = true;
             m.library.closing = false;
             fx.changed(PART_MODE);
+            // The wall comes back where it was left, with its choice and its details as they were.
+            if m.library.ready {
+                set_scroll(m, m.library.scroll_y);
+                fx.changed(PART_SCROLL);
+            }
             refresh(m, fx);
             if matches!(fx.origin(), Origin::Surface { .. }) {
                 crate::update::raise(m, fx);
@@ -53,6 +63,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             }
             match outcome {
                 Ok((pics, capped)) => {
+                    let place = m.library.anchor();
                     m.library.set_pics(pics);
                     m.library.capped = capped;
                     m.library.ready = true;
@@ -64,9 +75,18 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
                     if m.library.selected.is_some_and(|id| m.library.pic(id).is_none()) {
                         m.library.selected = None;
                         m.library.preview = None;
+                        m.library.inspector_open = false;
                         fx.changed(PART_BACK);
                     }
                     m.library.relayout();
+                    m.library.settle_inspector();
+                    // A listing that adds or drops pictures keeps the wall where it was.
+                    if let Some(y) = place.and_then(|a| m.library.keep_place(a)) {
+                        if m.library.question.is_none() {
+                            set_scroll(m, y);
+                            fx.changed(PART_SCROLL);
+                        }
+                    }
                     fx.changed(PART_ROWS);
                 }
                 Err(why) => {
@@ -86,19 +106,59 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
         }
         Command::Layout { width, density } => {
             // Only the last value asked is laid out: a drag of the window's edge asks for many.
+            // A width the rows are already laid out for asks for nothing (the wall asks again when
+            // it is made, and when a window is dragged back to where it was).
             m.library.width = width;
             m.library.density = density;
+            fx.unchanged();
             if m.library.ready {
-                fx.after(LAYOUT_LATER, Duration::ZERO, Command::Relayout);
+                if m.library.laid == Some((width, density)) {
+                    fx.stop_timer(LAYOUT_LATER);
+                } else {
+                    fx.after(LAYOUT_LATER, Duration::ZERO, Command::Relayout);
+                }
             }
         }
         Command::Relayout => {
             if m.library.ready {
-                m.library.relayout();
+                if let Some(y) = m.library.reflow() {
+                    set_scroll(m, y);
+                    fx.changed(PART_SCROLL);
+                }
                 fx.changed(PART_ROWS);
             }
         }
+        Command::Viewport(height) => {
+            m.library.view_h = height;
+            fx.unchanged();
+        }
         Command::Select(id) => select(m, fx, id)?,
+        Command::Choose(id) => {
+            select(m, fx, id)?;
+            fx.after(INSPECT_LATER, CLICK_INTERVAL, Command::Inspect(id));
+        }
+        Command::ChooseNow(id) => {
+            fx.stop_timer(INSPECT_LATER);
+            select(m, fx, id)?;
+            m.library.inspector_open = true;
+        }
+        Command::Inspect(id) => {
+            if m.library.selected == Some(id) && !m.library.inspector_open {
+                m.library.inspector_open = true;
+                fx.changed(PART_BACK);
+            } else {
+                fx.unchanged();
+            }
+        }
+        Command::CloseInspector => {
+            fx.stop_timer(INSPECT_LATER);
+            if m.library.inspector_open {
+                m.library.inspector_open = false;
+                fx.changed(PART_BACK);
+            } else {
+                fx.unchanged();
+            }
+        }
         Command::SelectPath(path) => {
             // An agent is told one thing for "not in the library" and "not shown to an agent":
             // a refusal must not say whether a path is in the library.
@@ -126,6 +186,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             let Some(path) = m.library.pic(id).map(|p| p.path.clone()) else {
                 return Err(Refused::new("not_in_library", "that picture is not in the library"));
             };
+            fx.stop_timer(INSPECT_LATER);
             crate::update::start_open(m, fx, path, OpenAs::Asked);
         }
         Command::Ask(text) => {
@@ -133,7 +194,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             // What is on the wall now is by name, folder and day; the words in pictures follow.
             look_up_words(m, fx);
             m.library.relayout();
+            m.library.settle_inspector();
             m.library.scroll_to = 0.0;
+            m.library.scroll_y = 0.0;
             // The answer is shown from its top: that is where the river says the wall is.
             m.library.river_here = m.library.month_at(0.0).to_string();
             fx.changed(PART_HERE);
@@ -157,6 +220,9 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             if let Some(q) = m.library.question.take().filter(|q| q.asked.words == terms) {
                 m.library.ask(&q.text, q.by_agent);
                 m.library.relayout();
+                if m.library.settle_inspector() {
+                    fx.changed(PART_BACK);
+                }
                 fx.changed(PART_ROWS);
             }
             // Asked for again while this ran: the answer catches up with what was read since.
@@ -243,6 +309,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             }
         }
         Command::Scrolled(y) => {
+            // Where the wall is, at once: the layout keeps its place by this.
+            m.library.scroll_y = y;
             let now = Instant::now();
             match m.here_set {
                 Some(last) if now.duration_since(last) < HERE_EVERY => {
@@ -273,6 +341,14 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
         _ => unreachable!("not a library command"),
     }
     Ok(())
+}
+
+/// Tell the wall to scroll to `y`. The wall moves when the number changes, so a second ask for
+/// the same place after the person scrolled away is a hair different.
+fn set_scroll(m: &mut Model, y: f32) {
+    m.library.scroll_flip = !m.library.scroll_flip;
+    m.library.scroll_to = y + if m.library.scroll_flip { 0.01 } else { 0.0 };
+    m.library.scroll_y = y;
 }
 
 /// Read the index (once), then list the folders and bring it up to date.

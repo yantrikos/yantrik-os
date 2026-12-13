@@ -63,6 +63,8 @@ pub struct Model {
     /// moment it is read, so the words change on the tick and nowhere between.
     pub now: Instant,
     pub rail: Rail,
+    /// The person is in Private mode: no agent sees this window, so the assistant is not offered.
+    pub private: bool,
     pub weather: Arc<dyn WeatherApi>,
     pub mind: Arc<dyn Mind>,
     /// Whether Open-Meteo may be read directly when the service does not answer. Never under
@@ -138,6 +140,7 @@ impl Model {
             last_fetch: None,
             now: Instant::now(),
             rail: Rail::new(Arc::new(yantrik_app::mind::fake::FakeMind::new())),
+            private: false,
             weather: Arc::new(yantrik_services::weather::FakeWeather::new()),
             mind: Arc::new(yantrik_app::mind::fake::FakeMind::new()),
             fall_back: false,
@@ -193,6 +196,8 @@ pub enum Command {
     Kept,
     /// The notice, read and closed.
     DismissNotice,
+    /// Whether Private mode is on, as read at start or as the framework says it changed.
+    Private(bool),
     Rail(RailCommand),
 }
 

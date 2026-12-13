@@ -154,6 +154,7 @@ impl Source for Model {
             destructive: suggestion == "wipe",
             verb: verb.into(),
             applies: Some(applies),
+            unanswered: false,
         }
     }
 }

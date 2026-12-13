@@ -41,6 +41,8 @@ pub fn render(ui: &WeatherApp, m: &Model, changed: &Changed) {
     }
     if changed.has(rail::PART) {
         ui.render_rail(&m.rail);
+        // The card the Mind did not answer: the window says it in its own words.
+        ui.set_advice_failed(m.rail.proposal().is_some_and(|p| p.unanswered));
     }
 }
 
