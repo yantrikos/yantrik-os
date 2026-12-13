@@ -574,8 +574,8 @@ export component SystemMonitorProbe inherits Window {
 }
 
 // The Weather screen at the app's own default window size (#220) and snapped (#505), filled
-// with fixture data by src/weather_tests.rs. The running app fills the agent rail's context, so
-// the rail is open — 280px — at 1000×720. The screen is the app's (apps/weather/ui, on the
+// with fixture data by src/weather_tests.rs. The window has no rail: the forecast has the whole
+// width, and the assistant is one optional action under the conditions. The screen is the app's (apps/weather/ui, on the
 // include path), redesigned to design/weather-redesign-2026-10-21.md: the checks read how many
 // measured pairs share a row and that the content keeps its width.
 import { WeatherDashboard, WeatherCurrent, WeatherHourly, WeatherDaily } from "weather.slint";
@@ -592,12 +592,12 @@ export component WeatherProbe inherits Window {
     in property <WeatherCurrent> current;
     in property <[WeatherHourly]> hourly;
     in property <[WeatherDaily]> daily;
-    in property <[AgentContextItem]> agent-context;
+    in property <[AgentSuggestion]> agent-suggestions;
     // The screen's geometry, mirrored out for the checks.
     out property <int> pairs-columns: dash.pairs-columns;
     out property <length> content-width: dash.content-width;
     out property <length> hour-column-width: dash.hour-column-width;
-    out property <bool> rail-shown: dash.rail-shown;
+    out property <bool> advice-shown: dash.advice-shown;
     dash := WeatherDashboard {
         width: 100%;
         height: 100%;
@@ -605,7 +605,7 @@ export component WeatherProbe inherits Window {
         current: root.current;
         hourly: root.hourly;
         daily: root.daily;
-        agent-context: root.agent-context;
+        agent-suggestions: root.agent-suggestions;
         freshness: "Updated 19 min ago";
     }
 }

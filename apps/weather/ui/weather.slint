@@ -9,7 +9,8 @@
 import { Theme } from "@yantrik-design/theme.slint";
 import { Icon, Icons } from "@yantrik-kit/icon.slint";
 import { AppHeader } from "@yantrik-kit/app_header.slint";
-import { AgentRail, AgentContextItem, AgentSuggestion } from "@yantrik-kit/agent_rail.slint";
+import { AgentContextItem, AgentSuggestion } from "@yantrik-kit/agent_rail.slint";
+import { YButton } from "@yantrik-kit/y_button.slint";
 import { AgentProposalCard, AgentProposal } from "@yantrik-kit/agent_proposal.slint";
 import { YNoticeBar } from "@yantrik-kit/notice_bar.slint";
 import { YListItem } from "@yantrik-kit/y_list_item.slint";
@@ -232,7 +233,13 @@ export component WeatherDashboard inherits Rectangle {
     in property <bool> window-bar: false;
     in property <bool> show-back: true;
 
-    // ── The agent layer ──
+    // ── The assistant: one optional question under the conditions, its answer beneath ──
+    // `agent-suggestions` holds the question when it is on offer (a reading, a ready assistant,
+    // not Private); it is empty otherwise. `agent-context` and `agent-unavailable` are the
+    // framework's, kept for its window contract and not drawn: this window has no rail.
+    in property <bool> advice-failed: false;
+    out property <bool> advice-shown: root.agent-suggestions.length > 0 || root.proposal-working
+        || root.advice-failed || root.proposal.body != "";
     in property <[AgentContextItem]> agent-context: [];
     in property <[AgentSuggestion]> agent-suggestions: [];
     in property <string> agent-unavailable: "";
@@ -304,13 +311,11 @@ export component WeatherDashboard inherits Rectangle {
 
     background: Theme.bg-deep;
 
-    // The rail steps aside below this width, so the forecast keeps the window.
-    property <bool> narrow: root.width < 900px;
-    out property <bool> rail-shown: !root.narrow;
-    // The measured pairs: three to a row, or two when the content is narrow (the rail open at
-    // 1000×720, or a half-screen window). Decided from the window's width and the rail's, not
-    // from the content's own width: that would be a binding loop, since the grid is the content.
-    property <length> content-estimate: root.width - (root.narrow ? 0px : 280px);
+    // The forecast has the whole window at every width: there is no rail beside it.
+    // The measured pairs: three to a row from 608px of forecast, two below (a half-screen
+    // window). Decided from the window's width, not from the content's own: that would be a
+    // binding loop, since the grid is the content.
+    property <length> content-estimate: root.width;
     out property <int> pairs-columns: root.content-estimate < 560px + 2 * Theme.sp-6 ? 2 : 3;
     // One column's width: the content less its padding and the gaps, shared equally.
     out property <length> pair-column: (root.content-estimate - 2 * Theme.sp-6 - (root.pairs-columns - 1) * Theme.sp-6) / root.pairs-columns;
@@ -490,6 +495,50 @@ export component WeatherDashboard inherits Rectangle {
                         overflow: elide;
                     }
 
+                    // ── The one question the assistant offers about this forecast ──
+                    if root.advice-shown : Rectangle { height: Theme.sp-4; }
+                    if root.advice-shown : VerticalLayout {
+                        max-width: 640px;
+                        spacing: Theme.sp-3;
+                        if root.agent-suggestions.length > 0 : HorizontalLayout {
+                            alignment: start;
+                            YButton {
+                                variant: 1;
+                                size: 2;
+                                label: root.agent-suggestions[0].label;
+                                disabled: root.proposal-working;
+                                clicked => { root.agent-suggestion-activated(root.agent-suggestions[0].id); }
+                            }
+                        }
+                        if root.proposal-working : Text {
+                            text: "Checking the forecast…";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-caption;
+                            wrap: word-wrap;
+                        }
+                        if !root.proposal-working && root.advice-failed : Text {
+                            text: "Advice is unavailable.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.fs-caption;
+                            wrap: word-wrap;
+                        }
+                        if !root.proposal-working && root.advice-failed : HorizontalLayout {
+                            alignment: start;
+                            YButton {
+                                variant: 1;
+                                size: 2;
+                                label: "Close";
+                                clicked => { root.proposal-dismissed(); }
+                            }
+                        }
+                        if !root.proposal-working && !root.advice-failed && root.proposal.body != "" : AgentProposalCard {
+                            data: root.proposal;
+                            working: root.proposal-working;
+                            apply => { root.proposal-applied(); }
+                            dismiss => { root.proposal-dismissed(); }
+                        }
+                    }
+
                     // ── Today ──
                     Rectangle { height: Theme.sp-7; }
                     HorizontalLayout {
@@ -548,31 +597,6 @@ export component WeatherDashboard inherits Rectangle {
                         }
                     }
 
-                    // ── What the companion is proposing, when the rail has stepped aside ──
-                    if root.narrow && root.proposal.title != "" : Rectangle { height: Theme.sp-7; }
-                    if root.narrow && root.proposal.title != "" : AgentProposalCard {
-                        data: root.proposal;
-                        working: root.proposal-working;
-                        apply => { root.proposal-applied(); }
-                        dismiss => { root.proposal-dismissed(); }
-                    }
-                }
-            }
-
-            // ── What Yantrik knows about this ──
-            if !root.narrow : VerticalLayout {
-                if root.proposal.title != "" : AgentProposalCard {
-                    data: root.proposal;
-                    working: root.proposal-working;
-                    apply => { root.proposal-applied(); }
-                    dismiss => { root.proposal-dismissed(); }
-                }
-                AgentRail {
-                    context-items: root.agent-context;
-                    suggestions: root.agent-suggestions;
-                    unavailable: root.agent-unavailable;
-                    context-activated(id) => { root.agent-context-activated(id); }
-                    suggestion-activated(id) => { root.agent-suggestion-activated(id); }
                 }
             }
         }

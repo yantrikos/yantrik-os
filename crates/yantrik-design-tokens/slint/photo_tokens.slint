@@ -1,0 +1,8 @@
+// Photos' library: the two widths the wall and its inspector are laid out by (#1711). Their own
+// file, as theme.slint is long enough. Read by apps/image-viewer/ui/photo_wall.slint.
+export global PhotoTokens {
+    // The inspector beside the wall (or over it, as a sheet, when the window is too narrow).
+    out property <length> inspector-width: 320px;
+    // The least width a wall keeps beside an open inspector. Under it the inspector is a sheet.
+    out property <length> min-wall: 480px;
+}

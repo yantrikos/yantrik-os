@@ -4,14 +4,17 @@
 // The idea (design: "Ask your pictures", 10 Dec 2026): you ask by what you remember, and the
 // pictures never leave the machine. So the wall is dense (no empty rows: every picture stands
 // in a justified row, and a day is a label on its first picture, not a section), the back of a
-// picture is always open beside it (where it came from, the words in it, what happened that
-// day), and every answer says why a picture matched.
+// picture opens beside it on a press (where it came from, the words in it, what happened that
+// day), and every answer says why a picture matched. The wall has the whole window; the back of
+// the chosen picture is the inspector, which opens beside it on a press and closes on its button
+// or Escape.
 //
 // Who does what: Rust owns the library and the arithmetic. It reads the folders, keeps the index,
 // makes the thumbnails, and lays the rows out for the wall's width (`layout`): this file draws
 // the rows it is given and reports presses. Nothing here moves by itself, and nothing is read or
 // drawn for a row that is not in view (the list makes only the rows on the screen).
 import { Theme } from "@yantrik-design/theme.slint";
+import { PhotoTokens } from "@yantrik-design/photo_tokens.slint";
 import { AppHeader } from "@yantrik-kit/app_header.slint";
 import { AppLabel } from "@yantrik-kit/app_label.slint";
 import { Icon, Icons } from "@yantrik-kit/icon.slint";
@@ -99,8 +102,16 @@ export global PhotoLibrary {
     in property <string> y-line: "";
     in property <string> y-source: "";
     in property <string> y-action: "";
-    // The promise at the foot, true by construction: nothing here sends a picture anywhere.
-    in property <string> foot: "Understood on this machine. No picture has left it.";
+    // The foot says what the library does with pictures: it reads their details (names, dates, the
+    // words in them) with programs on this computer. It says nothing of what other parts of the
+    // desktop do with a picture.
+    in property <string> foot: "Picture details are read on this computer.";
+    // The chosen picture's details are open. Apart from `selected`: a picture can be chosen with
+    // them closed.
+    in property <bool> inspector-open: false;
+    callback close-inspector();
+    // How tall the wall's window onto the pictures is, so a layout can keep the wall's place.
+    callback viewport(length);
 
     // ── What the person does ──
     // 0 dense, 1 wall, 2 large.
@@ -108,6 +119,8 @@ export global PhotoLibrary {
     // The wall's width changed, or the density: lay the rows out again.
     callback layout(length, int);
     callback select(string);
+    // `select` for a press where opening the details moves nothing: they open at once.
+    callback select-now(string);
     // Open in the viewer.
     callback open(string);
     callback ask(string);
@@ -182,6 +195,109 @@ component BackLabel inherits Text {
     letter-spacing: 1.5px;
 }
 
+// The inspector: the back of the chosen picture, beside the wall or (in a window too narrow to
+// keep the wall beside it) a sheet over its right-hand side. Opaque either way.
+component PhotoInspector inherits Rectangle {
+    border-radius: Theme.r-lg;
+    background: Theme.bg-surface;
+    border-width: 1px;
+    border-color: Theme.border-default;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: "Photo details";
+
+    VerticalLayout {
+        // The title and its close, always in view; the details scroll under them.
+        HorizontalLayout {
+            padding-left: Theme.sp-4;
+            padding-right: Theme.sp-2;
+            padding-top: Theme.sp-3;
+            spacing: Theme.sp-2;
+            Text {
+                horizontal-stretch: 1;
+                text: "Photo details";
+                color: Theme.text-primary;
+                font-size: Theme.fs-body;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            YButton { label: "Close details"; size: 0; clicked => { PhotoLibrary.close-inspector(); } }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            viewport-height: col.preferred-height;
+                col := VerticalLayout {
+                    alignment: start;
+                    padding: Theme.sp-4;
+                    spacing: Theme.sp-3;
+
+                    Rectangle {
+                        height: 188px;
+                        border-radius: Theme.r-md;
+                        background: Theme.bg-deep;
+                        clip: true;
+                        Image { width: 100%; height: 100%; source: PhotoLibrary.back.picture; image-fit: contain; }
+                    }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: PhotoLibrary.back.name; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; overflow: elide; }
+                        Text { text: PhotoLibrary.back.when; color: Theme.text-secondary; font-size: Theme.fs-caption; overflow: elide; }
+                    }
+
+                    VerticalLayout {
+                        spacing: Theme.sp-1;
+                        BackLabel { text: "CAME FROM"; }
+                        Text { text: PhotoLibrary.back.source; color: Theme.text-primary; font-size: Theme.fs-body; wrap: word-wrap; }
+                    }
+                    if PhotoLibrary.back.event != "" : VerticalLayout {
+                        spacing: Theme.sp-1;
+                        BackLabel { text: "THAT DAY"; }
+                        Text { text: PhotoLibrary.back.event; color: Theme.text-primary; font-size: Theme.fs-body; wrap: word-wrap; }
+                    }
+                    VerticalLayout {
+                        spacing: Theme.sp-1;
+                        BackLabel { text: "WORDS IN IT"; }
+                        // Selectable: the words are the person's to copy.
+                        if PhotoLibrary.back.words != "" : TextInput {
+                            text: PhotoLibrary.back.words;
+                            read-only: true;
+                            wrap: word-wrap;
+                            color: Theme.text-primary;
+                            font-size: Theme.fs-caption;
+                            font-family: Theme.font-mono;
+                            height: min(self.preferred-height, 120px);
+                        }
+                        if PhotoLibrary.back.words == "" : Text {
+                            text: PhotoLibrary.back.read ? "None." : "Not read yet.";
+                            color: Theme.text-dim;
+                            font-size: Theme.fs-caption;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        for f in PhotoLibrary.back.facts : HorizontalLayout {
+                            Text { text: f.label; color: Theme.text-dim; font-size: Theme.fs-caption; }
+                            Text { text: f.value; color: Theme.text-secondary; font-size: Theme.fs-caption; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Theme.sp-2;
+                        YButton { label: "Open"; size: 0; clicked => { PhotoLibrary.open(PhotoLibrary.back.id); } }
+                        // "Show in folder" was here. On the test machine (11 Dec 2026) it opened the
+                        // folder as a raw listing in the web browser: the app hands the folder to
+                        // `xdg-open`, and nothing on this OS is registered to open a folder, so the
+                        // browser takes it. A button that does that is worse than no button. It comes
+                        // back when an app can ask the shell to show a folder in Files (#1642); the
+                        // callback and the command stay, so that is a one-line change here.
+                    }
+                }
+
+        }
+    }
+}
+
 export component PhotoWall inherits Rectangle {
     in property <bool> window-bar: false;
     in property <bool> show-window-controls: false;
@@ -190,15 +306,45 @@ export component PhotoWall inherits Rectangle {
     callback toggle-maximize();
     callback close-window();
 
-    property <length> back-width: 320px;
     property <length> gap: 4px;
-    property <length> wall-width: max(0px, self.width - self.back-width - 2 * Theme.sp-3 - Theme.sp-3);
+    // The wall's room: the window less its side padding. The whole of it while no details are open.
+    property <length> available: max(0px, self.width - 2 * Theme.sp-3);
+    // The details open for the chosen picture. A picture that is not on the wall has none.
+    property <bool> inspecting: PhotoLibrary.inspector-open && PhotoLibrary.has-back && PhotoLibrary.rows.length > 0;
+    // Beside the wall when the wall keeps its least width; over it, as a sheet, when not.
+    property <bool> beside: self.available >= PhotoTokens.min-wall + Theme.sp-3 + PhotoTokens.inspector-width;
+    property <length> wall-width: self.inspecting && self.beside
+        ? self.available - PhotoTokens.inspector-width - Theme.sp-3
+        : self.available;
 
     background: Theme.bg-deep;
     changed wall-width => { PhotoLibrary.layout(self.wall-width, PhotoLibrary.density); }
     property <length> scroll-to: PhotoLibrary.scroll-to;
     changed scroll-to => { wall.viewport-y = -self.scroll-to; }
-    init => { PhotoLibrary.layout(self.wall-width, PhotoLibrary.density); }
+    // Made again (the way back from a picture): where the wall was left.
+    init => {
+        PhotoLibrary.layout(self.wall-width, PhotoLibrary.density);
+        PhotoLibrary.viewport(wall.height);
+        wall.viewport-y = -PhotoLibrary.scroll-to;
+    }
+
+    // Keys reach the wall from anywhere inside it: Escape closes the details (the choice and the
+    // place stay), Enter opens the chosen picture in the viewer. A key a field or button takes
+    // for itself never gets here.
+    keys := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(e) => {
+            if (e.text == Key.Escape && root.inspecting) {
+                PhotoLibrary.close-inspector();
+                return accept;
+            }
+            if (e.text == Key.Return && PhotoLibrary.selected != "" && !e.repeat) {
+                PhotoLibrary.open(PhotoLibrary.selected);
+                return accept;
+            }
+            reject
+        }
 
     VerticalLayout {
         AppHeader {
@@ -283,133 +429,74 @@ export component PhotoWall inherits Rectangle {
             }
         }
 
-        HorizontalLayout {
+        // The wall and, beside it or over it, the details of the chosen picture.
+        Rectangle {
             vertical-stretch: 1;
-            padding-left: Theme.sp-3;
-            padding-right: Theme.sp-3;
-            spacing: Theme.sp-3;
+            HorizontalLayout {
+                padding-left: Theme.sp-3;
+                padding-right: Theme.sp-3;
+                spacing: Theme.sp-3;
 
-            // ── The wall ──
-            Rectangle {
-                horizontal-stretch: 1;
-                if !PhotoLibrary.ready : Text {
-                    text: "Looking through your pictures…";
-                    color: Theme.text-secondary;
-                    font-size: Theme.fs-body;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                if PhotoLibrary.ready && PhotoLibrary.rows.length == 0 : YEmptyState {
-                    icon-path: Icons.image;
-                    title: PhotoLibrary.answer != "" ? "No picture matches that" : "No pictures yet";
-                    description: PhotoLibrary.answer != "" ? "Try a word you remember being in it, or the day." : "Pictures in your Pictures folder, your screenshots and your downloads show here.";
-                }
-                wall := ListView {
-                    visible: PhotoLibrary.rows.length > 0;
-                    changed viewport-y => { PhotoLibrary.scrolled(-self.viewport-y); }
-                    for row in PhotoLibrary.rows : Rectangle {
-                        height: row.height + root.gap;
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: root.gap;
-                            height: row.height;
-                            for tile in row.tiles : Tile {
-                                width: tile.width;
+                // ── The wall ──
+                Rectangle {
+                    horizontal-stretch: 1;
+                    if !PhotoLibrary.ready : Text {
+                        text: "Looking through your pictures…";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-body;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if PhotoLibrary.ready && PhotoLibrary.rows.length == 0 : YEmptyState {
+                        icon-path: Icons.image;
+                        title: PhotoLibrary.answer != "" ? "No picture matches that" : "No pictures yet";
+                        description: PhotoLibrary.answer != "" ? "Try a word you remember being in it, or the day." : "Pictures in your Pictures folder, your screenshots and your downloads show here.";
+                    }
+                    wall := ListView {
+                        visible: PhotoLibrary.rows.length > 0;
+                        changed viewport-y => { PhotoLibrary.scrolled(-self.viewport-y); }
+                        changed height => { PhotoLibrary.viewport(self.height); }
+                        for row in PhotoLibrary.rows : Rectangle {
+                            height: row.height + root.gap;
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: root.gap;
                                 height: row.height;
-                                tile: tile;
-                                selected: PhotoLibrary.selected == tile.id;
-                                chosen => { PhotoLibrary.select(tile.id); }
-                                opened => { PhotoLibrary.open(tile.id); }
+                                for tile in row.tiles : Tile {
+                                    width: tile.width;
+                                    height: row.height;
+                                    tile: tile;
+                                    selected: PhotoLibrary.selected == tile.id;
+                                    // The details open after the double-click interval, unless that
+                                    // changes nothing under the pointer: they are open already, or
+                                    // they are a sheet and this tile lies clear of it.
+                                    chosen => {
+                                        keys.focus();
+                                        if (PhotoLibrary.inspector-open || (!root.beside && self.x + self.width <= root.available - min(PhotoTokens.inspector-width, root.available))) {
+                                            PhotoLibrary.select-now(tile.id);
+                                        } else {
+                                            PhotoLibrary.select(tile.id);
+                                        }
+                                    }
+                                    opened => { PhotoLibrary.open(tile.id); }
+                                }
                             }
                         }
                     }
                 }
+
+                // ── The details, beside the wall ──
+                if root.inspecting && root.beside : PhotoInspector {
+                    width: PhotoTokens.inspector-width;
+                }
             }
 
-            // ── The back of the picture ──
-            Rectangle {
-                width: root.back-width;
-                border-radius: Theme.r-lg;
-                background: Theme.bg-surface;
-                border-width: 1px;
-                border-color: Theme.border-default;
-                clip: true;
-
-                if !PhotoLibrary.has-back : Text {
-                    x: Theme.sp-4;
-                    width: parent.width - 2 * Theme.sp-4;
-                    text: "Choose a picture to see its back: where it came from, the words in it, and what that day held.";
-                    color: Theme.text-secondary;
-                    font-size: Theme.fs-body;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                }
-                if PhotoLibrary.has-back : VerticalLayout {
-                    alignment: start;
-                    padding: Theme.sp-4;
-                    spacing: Theme.sp-3;
-
-                    Rectangle {
-                        height: 188px;
-                        border-radius: Theme.r-md;
-                        background: Theme.bg-deep;
-                        clip: true;
-                        Image { width: 100%; height: 100%; source: PhotoLibrary.back.picture; image-fit: contain; }
-                    }
-                    VerticalLayout {
-                        spacing: 2px;
-                        Text { text: PhotoLibrary.back.name; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; overflow: elide; }
-                        Text { text: PhotoLibrary.back.when; color: Theme.text-secondary; font-size: Theme.fs-caption; overflow: elide; }
-                    }
-
-                    VerticalLayout {
-                        spacing: Theme.sp-1;
-                        BackLabel { text: "CAME FROM"; }
-                        Text { text: PhotoLibrary.back.source; color: Theme.text-primary; font-size: Theme.fs-body; wrap: word-wrap; }
-                    }
-                    if PhotoLibrary.back.event != "" : VerticalLayout {
-                        spacing: Theme.sp-1;
-                        BackLabel { text: "THAT DAY"; }
-                        Text { text: PhotoLibrary.back.event; color: Theme.text-primary; font-size: Theme.fs-body; wrap: word-wrap; }
-                    }
-                    VerticalLayout {
-                        spacing: Theme.sp-1;
-                        BackLabel { text: "WORDS IN IT"; }
-                        // Selectable: the words are the person's to copy.
-                        if PhotoLibrary.back.words != "" : TextInput {
-                            text: PhotoLibrary.back.words;
-                            read-only: true;
-                            wrap: word-wrap;
-                            color: Theme.text-primary;
-                            font-size: Theme.fs-caption;
-                            font-family: Theme.font-mono;
-                            height: min(self.preferred-height, 120px);
-                        }
-                        if PhotoLibrary.back.words == "" : Text {
-                            text: PhotoLibrary.back.read ? "None." : "Not read yet.";
-                            color: Theme.text-dim;
-                            font-size: Theme.fs-caption;
-                        }
-                    }
-                    VerticalLayout {
-                        spacing: 3px;
-                        for f in PhotoLibrary.back.facts : HorizontalLayout {
-                            Text { text: f.label; color: Theme.text-dim; font-size: Theme.fs-caption; }
-                            Text { text: f.value; color: Theme.text-secondary; font-size: Theme.fs-caption; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; }
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: Theme.sp-2;
-                        YButton { label: "Open"; size: 0; clicked => { PhotoLibrary.open(PhotoLibrary.back.id); } }
-                        // "Show in folder" was here. On the test machine (11 Dec 2026) it opened the
-                        // folder as a raw listing in the web browser: the app hands the folder to
-                        // `xdg-open`, and nothing on this OS is registered to open a folder, so the
-                        // browser takes it. A button that does that is worse than no button. It comes
-                        // back when an app can ask the shell to show a folder in Files (#1642); the
-                        // callback and the command stay, so that is a one-line change here.
-                    }
-                }
+            // ── The details, over the wall's right-hand side when it has no room beside it ──
+            if root.inspecting && !root.beside : PhotoInspector {
+                x: parent.width - self.width - Theme.sp-3;
+                width: min(PhotoTokens.inspector-width, root.available);
+                height: parent.height;
+                z: 2;
             }
         }
 
@@ -465,5 +552,6 @@ export component PhotoWall inherits Rectangle {
                 font-size: Theme.fs-keycap;
             }
         }
+    }
     }
 }

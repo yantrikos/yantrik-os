@@ -61,6 +61,17 @@ fn test_roots(data: &std::path::Path) -> Option<Roots> {
     Some(Roots { pictures: Some(PathBuf::from(dir.trim())), ..Roots::default() })
 }
 
+/// What keeps the wall's place across a change of its rows.
+#[derive(Debug, Clone)]
+pub struct Anchor {
+    pub id: u64,
+    /// How far below the window's top the picture's row began.
+    pub offset: f32,
+    /// The pictures in the order they were shown, for a neighbour to take the place of one that
+    /// has gone.
+    pub before: Vec<u64>,
+}
+
 /// An answer shown on the wall.
 #[derive(Debug, Clone, Default)]
 pub struct Question {
@@ -136,6 +147,15 @@ pub struct Library {
     pub scroll_to: f32,
     pub scroll_flip: bool,
     pub selected: Option<u64>,
+    /// The chosen picture's details are open beside (or over) the wall. Kept apart from
+    /// `selected`: a picture can be chosen with its details closed.
+    pub inspector_open: bool,
+    /// How far down the wall is, as the wall last said, and how tall its window onto the rows is.
+    pub scroll_y: f32,
+    pub view_h: f32,
+    /// The width and density the rows were last laid out for, and how many layouts that was.
+    pub laid: Option<(f32, i32)>,
+    pub layouts: u32,
     /// The chosen picture's 640 px preview, when it has arrived.
     pub preview: Option<(u64, Pixels)>,
     /// Whether an agent may be shown the chosen picture (read off the UI thread).
@@ -239,6 +259,81 @@ impl Library {
             }
             None => Vec::new(),
         };
+    }
+
+    /// Lay out again for the width and density now asked and keep the wall's place: the picture
+    /// at the top of the window (or the chosen one, when it is in view) stays where it was, to
+    /// the pixel, unless the end of the wall is nearer. Returns where the wall should now be
+    /// scrolled to, when there was a place to keep.
+    pub fn reflow(&mut self) -> Option<f32> {
+        let anchor = self.anchor();
+        self.relayout();
+        self.layouts += 1;
+        self.laid = Some((self.width, self.density));
+        self.keep_place(anchor?)
+    }
+
+    /// Where the wall should be scrolled to for `anchor` (taken before the rows changed) to stay
+    /// where it was: its picture, or the nearest of its neighbours still on the wall.
+    pub fn keep_place(&self, anchor: Anchor) -> Option<f32> {
+        let Anchor { id, offset, before } = anchor;
+        // The picture itself, or the nearest of its neighbours that is still on the wall.
+        let mut row_of: HashMap<u64, usize> = HashMap::new();
+        for (r, row) in self.rows.iter().enumerate() {
+            for t in &row.tiles {
+                row_of.insert(self.pic_data[self.shown[t.index]].id, r);
+            }
+        }
+        let at = before.iter().position(|i| *i == id)?;
+        let row = (0..before.len()).find_map(|d| {
+            let earlier = at.checked_sub(d).and_then(|i| row_of.get(&before[i]));
+            let later = before.get(at + d).and_then(|id| row_of.get(id));
+            earlier.or(later).copied()
+        })?;
+        let total: f32 = self.rows.iter().map(|r| r.height + rows::GAP).sum::<f32>() - rows::GAP;
+        let last = if self.view_h > 0.0 { (total - self.view_h).max(0.0) } else { f32::MAX };
+        Some((self.top_of(row) - offset).clamp(0.0, last))
+    }
+
+    /// What keeps the wall's place across a layout: the chosen picture when its row is in the
+    /// window, else the first row in it; its id, how far its row's top is below the window's top,
+    /// and the pictures in the order shown (for a neighbour to take its place).
+    pub fn anchor(&self) -> Option<Anchor> {
+        let id_of = |index: usize| self.pic_data[self.shown[index]].id;
+        let (top, bottom) = (self.scroll_y, self.scroll_y + self.view_h);
+        let (mut y, mut first, mut chosen) = (0.0, None, None);
+        for row in &self.rows {
+            if y >= bottom.max(top + 1.0) {
+                break;
+            }
+            if y + row.height > top {
+                first = first.or(row.tiles.first().map(|t| (id_of(t.index), y - top)));
+                if let Some(sel) = self.selected {
+                    if row.tiles.iter().any(|t| id_of(t.index) == sel) {
+                        chosen = chosen.or(Some((sel, y - top)));
+                    }
+                }
+            }
+            y += row.height + rows::GAP;
+        }
+        // Scrolled past the end: the last row is the place.
+        let (id, offset) = chosen.or(first).or_else(|| {
+            let row = self.rows.last()?;
+            Some((id_of(row.tiles.first()?.index), self.top_of(self.rows.len() - 1) - top))
+        })?;
+        Some(Anchor { id, offset, before: self.shown.iter().map(|&i| self.pic_data[i].id).collect() })
+    }
+
+    /// The details close when the chosen picture is not on the wall (an answer left it out).
+    /// The choice stays while the picture is in the library; showing everything again does not
+    /// open the details again.
+    pub fn settle_inspector(&mut self) -> bool {
+        let on_wall = self.selected.is_some_and(|id| self.shown.iter().any(|&i| self.pic_data[i].id == id));
+        if self.inspector_open && !on_wall {
+            self.inspector_open = false;
+            return true;
+        }
+        false
     }
 
     /// The why of each tile, in the order of `shown`.

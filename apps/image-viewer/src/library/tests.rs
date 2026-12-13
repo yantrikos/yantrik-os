@@ -216,3 +216,99 @@ fn words_stored_while_a_lookup_runs_are_looked_for_again_when_it_ends() {
     assert_eq!(m.library.question.as_ref().unwrap().hits.len(), 1, "the picture read meanwhile answers");
     assert_eq!(m.library.looking, None);
 }
+
+/// `n` pictures of one shape, a day apart, newest first.
+fn many(n: u64) -> Library {
+    let mut l = Library { width: 1000.0, density: 1, view_h: 600.0, ..Library::default() };
+    l.set_pics((0..n).map(|i| pic(i + 1, &format!("/h/Pictures/p{i}.jpg"), at(2026, 12, 1) - 86_400 * i as i64, "From Pictures")).collect());
+    l.relayout();
+    l
+}
+
+/// Where the top of the picture `id` is, from the top of the wall.
+fn top_of_picture(l: &Library, id: u64) -> f32 {
+    let row = l.rows.iter().position(|r| r.tiles.iter().any(|t| t.id == id)).unwrap();
+    l.top_of(row)
+}
+
+#[test]
+fn a_new_width_keeps_the_chosen_picture_where_it_was_to_the_pixel() {
+    let mut l = many(500);
+    // Scrolled partway, with a picture in view chosen.
+    l.scroll_y = l.top_of(l.rows.len() / 2) + 37.0;
+    let chosen = l.rows[l.rows.len() / 2 + 1].tiles[0].id;
+    l.selected = Some(chosen);
+    let offset = top_of_picture(&l, chosen) - l.scroll_y;
+    assert!(offset > 0.0 && offset < l.view_h, "the choice is in the window");
+    for width in [1256.0, 924.0, 1256.0, 700.0, 924.0] {
+        l.width = width;
+        let y = l.reflow().expect("a place to keep");
+        l.scroll_y = y;
+        let drift = (top_of_picture(&l, chosen) - l.scroll_y - offset).abs();
+        assert!(drift <= 2.0, "at {width} the chosen picture moved {drift}px");
+    }
+    assert_eq!(l.layouts, 5, "one layout for each width asked");
+}
+
+#[test]
+fn without_a_choice_in_view_the_first_picture_in_view_keeps_its_place() {
+    let mut l = many(500);
+    l.scroll_y = l.top_of(40) + 11.0;
+    let first = l.rows[40].tiles[0].id;
+    let offset = top_of_picture(&l, first) - l.scroll_y;
+    // A choice far above the window is not the place.
+    l.selected = Some(l.rows[2].tiles[0].id);
+    l.width = 800.0;
+    let y = l.reflow().unwrap();
+    l.scroll_y = y;
+    assert!((top_of_picture(&l, first) - l.scroll_y - offset).abs() <= 2.0);
+}
+
+#[test]
+fn the_place_is_clamped_to_the_wall_and_the_top_stays_the_top() {
+    let mut l = many(60);
+    // At the top: still at the top after a new width.
+    l.width = 600.0;
+    assert_eq!(l.reflow(), Some(0.0));
+    // At the very end: the end of the narrower wall, not past it.
+    l.scroll_y = l.rows.iter().map(|r| r.height + rows::GAP).sum::<f32>() - rows::GAP - l.view_h;
+    l.width = 1400.0;
+    let y = l.reflow().unwrap();
+    let total = l.rows.iter().map(|r| r.height + rows::GAP).sum::<f32>() - rows::GAP;
+    assert!(y >= 0.0 && y <= (total - l.view_h).max(0.0) + 0.001, "{y} of {total}");
+}
+
+#[test]
+fn a_place_whose_picture_has_gone_is_kept_by_its_nearest_neighbour() {
+    let mut l = many(300);
+    l.scroll_y = l.top_of(30);
+    let gone = l.rows[30].tiles[0].id;
+    // Its nearest neighbour on the wall (the one before it: the picture after it ties, and the earlier wins).
+    let neighbour = l.rows[29].tiles.last().unwrap().id;
+    let offset = top_of_picture(&l, gone) - l.scroll_y;
+    // The picture goes from the library between layouts (a listing without it).
+    let anchor = l.anchor().unwrap();
+    assert_eq!(anchor.id, gone);
+    let kept: Vec<Picture> = l.pics.iter().filter(|p| p.id != gone).cloned().collect();
+    l.set_pics(kept);
+    l.relayout();
+    let y = l.keep_place(anchor).expect("the neighbour keeps the place");
+    l.scroll_y = y;
+    assert!((top_of_picture(&l, neighbour) - l.scroll_y - offset).abs() <= 2.0, "the neighbour {neighbour} holds the place");
+}
+
+#[test]
+fn details_close_when_the_choice_is_not_on_the_wall_and_the_choice_stays() {
+    let mut l = lib();
+    l.selected = Some(1);
+    l.inspector_open = true;
+    assert!(!l.settle_inspector(), "on the wall: nothing to settle");
+    l.ask("beach", false);
+    l.relayout();
+    assert!(l.settle_inspector());
+    assert!(!l.inspector_open);
+    assert_eq!(l.selected, Some(1), "the choice is kept while the picture is in the library");
+    l.question = None;
+    l.relayout();
+    assert!(!l.settle_inspector() && !l.inspector_open, "showing everything again opens nothing");
+}

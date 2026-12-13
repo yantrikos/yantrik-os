@@ -1,6 +1,7 @@
-//! What the agent rail knows and offers here: the conditions on screen, and the one question
-//! worth asking about a forecast — not what the numbers are, they are right there, but what to
-//! do about them.
+//! What the assistant offers here: the one question worth asking about a forecast — not what
+//! the numbers are, they are right there, but what to do about them. The window draws it as one
+//! action under the conditions (`weather.slint`), not as a rail; the framework's rail model
+//! still asks the Mind and keeps the answer.
 
 use yantrik_app::mind::Reach;
 use yantrik_app::rail::{ContextItem, HasRail, Prompt, Proposal, Rail, Source, Suggestion};
@@ -8,8 +9,8 @@ use yantrik_app::rail::{ContextItem, HasRail, Prompt, Proposal, Rail, Source, Su
 use crate::forecast::Current;
 use crate::model::Model;
 
-/// The one question, built from the reading on screen. Shared by the rail's suggestion and the
-/// header's AI Insights button, so the two cannot come to differ.
+/// The one question, built from the reading on screen. The suggestion's prompt and the only
+/// place the question is written.
 pub fn conditions_prompt(c: &Current) -> String {
     format!(
         "It is {} at {}, feels like {}. In at most three short lines say what to plan for \
@@ -19,33 +20,15 @@ pub fn conditions_prompt(c: &Current) -> String {
 }
 
 impl Source for Model {
+    /// Nothing: the window has no rail. What it knows (the temperature, when it was read) is
+    /// on the screen already, and a row that says so again is not the assistant's to list.
     fn context(&self) -> Vec<ContextItem> {
-        let mut context = Vec::new();
-        if let Some(c) = &self.reading.current {
-            if !c.temperature.is_empty() {
-                context.push(ContextItem {
-                    id: "now".into(),
-                    label: format!("{}, {}", c.temperature, c.condition),
-                    detail: c.feels_like.clone(),
-                    source: "file".into(),
-                });
-            }
-        }
-        let updated = self.last_updated_text();
-        if !updated.is_empty() {
-            context.push(ContextItem {
-                id: "updated".into(),
-                label: updated,
-                detail: "last updated".into(),
-                source: "file".into(),
-            });
-        }
-        context
+        Vec::new()
     }
 
     fn suggestions(&self, reach: Reach) -> Vec<Suggestion> {
         let has_reading = self.reading.current.as_ref().is_some_and(|c| !c.temperature.is_empty());
-        if reach != Reach::Ready || !has_reading {
+        if reach != Reach::Ready || !has_reading || self.private {
             return Vec::new();
         }
         vec![Suggestion {
