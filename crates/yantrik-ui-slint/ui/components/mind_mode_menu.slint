@@ -233,7 +233,7 @@ export component MindModeMenu inherits Rectangle {
             Text {
                 height: 96px;
                 text: "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does. "
-                    + "Actions that make changes are recorded. The computer's limit (" + root.ceiling + ") still applies. Apps opened in Mind View stay there. A Mind cannot type into your browser tabs.";
+                    + "Actions that make changes are recorded. The computer's limit (" + root.ceiling + ") still applies. Apps a Mind opens open in Mind View. Its browser is Mind View's, not yours.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 wrap: word-wrap;
@@ -299,7 +299,7 @@ export component MindModeMenu inherits Rectangle {
                 // narrower table; change the table.
                 ModeRow {
                     label: "Auto";
-                    means: "Routine actions can run. Dangerous actions and actions that cannot be undone still ask. Commands need permission.";
+                    means: "Routine actions can run. Dangerous actions and actions that cannot be undone still ask.";
                     selected: root.mode == "auto";
                     chosen => { root.mode-chosen("auto"); }
                 }

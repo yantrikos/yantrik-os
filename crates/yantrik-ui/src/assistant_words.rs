@@ -202,7 +202,7 @@ pub fn mode_words(mode: &str) -> (&'static str, &'static str) {
         Mode::Ask => ("Ask", yantrik_ipc_contracts::action_kind::ask_line()),
         Mode::Auto => (
             "Auto",
-            "Routine actions can run. Dangerous actions and actions that cannot be undone still ask. Commands need permission.",
+            "Routine actions can run. Dangerous actions and actions that cannot be undone still ask.",
         ),
         Mode::Bypass => (
             "Bypass",
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(mode_words("plan"), ("Plan", "Can read. Cannot make changes."));
         assert_eq!(mode_words("ask").0, "Ask");
         assert_eq!(mode_words("auto").0, "Auto");
-        assert!(mode_words("auto").1.contains("Commands need permission."));
+        assert!(!mode_words("auto").1.contains("Commands need permission"));
         assert_eq!(
             mode_words("bypass_all"),
             ("Bypass", "Nothing will ask. This includes sending mail and deleting things for good.")

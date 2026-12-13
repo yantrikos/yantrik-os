@@ -198,8 +198,8 @@ impl Mode {
         match self {
             Mode::Plan => "Can read. Cannot make changes.",
             Mode::Ask => yantrik_ipc_contracts::action_kind::ask_meaning(), // chosen by `NOT_YET_DECLARED.is_empty()` (#1576)
-            Mode::Auto => "Routine actions can run. Dangerous actions and actions that cannot be undone still ask. Commands need permission.",
-            Mode::Bypass => "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does. Actions that make changes are recorded. The computer's limits still apply. Apps opened in Mind View stay there. A Mind cannot type into your browser tabs.",
+            Mode::Auto => "Routine actions can run. Dangerous actions and actions that cannot be undone still ask.",
+            Mode::Bypass => "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does. Actions that make changes are recorded. The computer's limits still apply. Apps a Mind opens open in Mind View. Its browser is Mind View's, not yours.",
         }
     }
 
@@ -2024,6 +2024,8 @@ mod mind_mode_tests {
         assert!(!said.contains("once per session before it runs commands"), "{said}");
         assert!(said.contains("This machine's administrator allows shell.agent_run without asking"), "{said}");
         assert!(said.contains("still ask."), "{said}");
+        assert!(!said.contains("Commands need permission"), "{said}");
+        assert!(!Mode::Auto.meaning().contains("Commands need permission"));
         let bypass = Mode::Bypass.meaning_with(&modes.standing_in_force(now));
         assert_eq!(bypass, Mode::Bypass.meaning());
         // No rule in force: the sentence is the one it always was.
