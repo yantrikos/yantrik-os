@@ -190,6 +190,8 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
         | Command::Relayout
         | Command::Select(_)
         | Command::Choose(_)
+        | Command::ChooseNow(_)
+        | Command::Inspect(_)
         | Command::CloseInspector
         | Command::Viewport(_)
         | Command::SelectPath(_)

@@ -119,6 +119,8 @@ export global PhotoLibrary {
     // The wall's width changed, or the density: lay the rows out again.
     callback layout(length, int);
     callback select(string);
+    // `select` for a press where opening the details moves nothing: they open at once.
+    callback select-now(string);
     // Open in the viewer.
     callback open(string);
     callback ask(string);
@@ -322,6 +324,7 @@ export component PhotoWall inherits Rectangle {
     // Made again (the way back from a picture): where the wall was left.
     init => {
         PhotoLibrary.layout(self.wall-width, PhotoLibrary.density);
+        PhotoLibrary.viewport(wall.height);
         wall.viewport-y = -PhotoLibrary.scroll-to;
     }
 
@@ -464,7 +467,17 @@ export component PhotoWall inherits Rectangle {
                                     height: row.height;
                                     tile: tile;
                                     selected: PhotoLibrary.selected == tile.id;
-                                    chosen => { keys.focus(); PhotoLibrary.select(tile.id); }
+                                    // The details open after the double-click interval, unless that
+                                    // changes nothing under the pointer: they are open already, or
+                                    // they are a sheet and this tile lies clear of it.
+                                    chosen => {
+                                        keys.focus();
+                                        if (PhotoLibrary.inspector-open || (!root.beside && self.x + self.width <= root.available - min(PhotoTokens.inspector-width, root.available))) {
+                                            PhotoLibrary.select-now(tile.id);
+                                        } else {
+                                            PhotoLibrary.select(tile.id);
+                                        }
+                                    }
                                     opened => { PhotoLibrary.open(tile.id); }
                                 }
                             }

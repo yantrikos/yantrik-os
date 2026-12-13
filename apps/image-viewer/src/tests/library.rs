@@ -90,6 +90,7 @@ fn search_select_open_and_the_way_back() {
     let id = app.ui(|ui| ui.global::<PhotoLibrary>().get_back().id.to_string());
     let press = id.clone();
     app.ui(move |ui| ui.global::<PhotoLibrary>().invoke_select(press.into()));
+    app.advance(crate::library::update::CLICK_INTERVAL);
     app.run_jobs();
     assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()));
     assert_eq!(app.ui(|ui| ui.global::<PhotoLibrary>().get_selected().to_string()), id);
@@ -115,6 +116,7 @@ fn search_select_open_and_the_way_back() {
     // open them again.
     let press = id.clone();
     app.ui(move |ui| ui.global::<PhotoLibrary>().invoke_select(press.into()));
+    app.advance(crate::library::update::CLICK_INTERVAL);
     app.run_jobs();
     assert!(app.ui(|ui| ui.global::<PhotoLibrary>().get_inspector_open()));
     app.ui(|ui| ui.global::<PhotoLibrary>().invoke_ask("b.png".into()));
@@ -189,4 +191,59 @@ fn a_mind_is_told_only_of_pictures_it_may_be_shown_and_never_of_the_persons_word
     assert!(!d.to_string().contains("secret-plans"), "{d}");
     let own = app.describe();
     assert!(own["state"]["library_answer"].as_str().unwrap().contains("secret-plans"), "the person's own view keeps it");
+}
+
+/// The ids of the first two pictures on the wall, in the order of the rows.
+fn two_ids(app: &TestApp<ImageViewer>) -> (u64, u64) {
+    app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
+    app.advance(std::time::Duration::ZERO);
+    app.model(|m| (m.library.pics[0].id, m.library.pics[1].id))
+}
+
+#[test]
+fn a_double_click_opens_the_picture_pressed_first_and_not_with_the_details_open() {
+    use crate::library::update::CLICK_INTERVAL;
+    let folder = Folder::new("double");
+    let app = library_over(&folder);
+    let (a, b) = two_ids(&app);
+    // First press: chosen at once, details not yet (the wall must not move under a second press).
+    app.run(crate::model::Command::Choose(a));
+    assert_eq!(app.model(|m| (m.library.selected, m.library.inspector_open)), (Some(a), false));
+    // Second press of the double-click, inside the interval: the viewer opens `a`.
+    app.advance(CLICK_INTERVAL / 2);
+    app.run(crate::model::Command::Choose(a));
+    app.run(crate::model::Command::OpenTile(a));
+    app.run_jobs();
+    assert_eq!(app.describe()["state"]["file"], json!(app.model(move |m| m.library.pic(a).unwrap().path.file_name().unwrap().to_string_lossy().into_owned())));
+    // The timer was stopped: the details did not open behind the viewer.
+    app.advance(CLICK_INTERVAL * 2);
+    assert!(!app.model(|m| m.library.inspector_open), "the details are not open when the viewer starts");
+    assert_eq!(app.model(|m| m.library.selected), Some(a));
+
+    // A single press opens the details once the interval has passed, and only if still chosen.
+    app.ui(|ui| ui.invoke_viewer_library());
+    app.run_jobs();
+    app.run(crate::model::Command::Choose(a));
+    app.run(crate::model::Command::Select(b));
+    app.advance(CLICK_INTERVAL);
+    assert!(!app.model(|m| m.library.inspector_open), "the choice moved on: a's details do not open");
+    app.run(crate::model::Command::Choose(b));
+    app.advance(CLICK_INTERVAL);
+    assert!(app.model(|m| m.library.inspector_open));
+}
+
+#[test]
+fn a_press_that_moves_nothing_opens_the_details_at_once_and_a_double_click_still_opens_it() {
+    // What the wall sends when the details are open already, or are a sheet clear of the tile.
+    let folder = Folder::new("sheet");
+    let app = library_over(&folder);
+    let (a, b) = two_ids(&app);
+    app.run(crate::model::Command::ChooseNow(a));
+    assert_eq!(app.model(|m| (m.library.selected, m.library.inspector_open)), (Some(a), true));
+    app.run(crate::model::Command::ChooseNow(b));
+    assert_eq!(app.model(|m| (m.library.selected, m.library.inspector_open)), (Some(b), true));
+    app.run(crate::model::Command::OpenTile(b));
+    app.run_jobs();
+    assert!(!app.ui(|ui| ui.get_library()), "the viewer opened");
+    assert_eq!(app.model(|m| m.library.selected), Some(b));
 }

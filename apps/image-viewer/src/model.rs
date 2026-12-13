@@ -301,8 +301,15 @@ pub enum Command {
     Relayout,
     /// `select`: that picture is the chosen one. The inspector is not touched.
     Select(u64),
-    /// A tile was pressed: that picture is chosen and its details are opened.
+    /// A tile was pressed: that picture is chosen at once; its details open after the double-click
+    /// interval (`Inspect`), so a second press of a double-click lands on the same tile.
     Choose(u64),
+    /// A tile was pressed where opening the details cannot move anything (they are open, or lie
+    /// clear of the tile): chosen, and the details open at once.
+    ChooseNow(u64),
+    /// The double-click interval passed after `Choose`: the details open if that picture is still
+    /// the chosen one.
+    Inspect(u64),
     /// The inspector's Close, or Escape: the details close; the chosen picture and the wall's
     /// place stay.
     CloseInspector,

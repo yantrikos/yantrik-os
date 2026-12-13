@@ -166,6 +166,7 @@ fn wire_library(cx: &Cx<ImageViewer>) {
     // A press chooses the picture and opens its details; the details close on their own button
     // or Escape, and the choice stays.
     lib.on_select(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::Choose)));
+    lib.on_select_now(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::ChooseNow)));
     lib.on_close_inspector(cx.cmd(|| Command::CloseInspector));
     lib.on_viewport(cx.cmd1(|height: f32| Command::Viewport(height)));
     lib.on_open(cx.try_cmd1(|id: SharedString| picture_id(&id).map(Command::OpenTile)));

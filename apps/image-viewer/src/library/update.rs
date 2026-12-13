@@ -35,6 +35,11 @@ pub const HERE_EVERY: Duration = Duration::from_millis(100);
 const HERE_LATER: TimerId = TimerId("image-viewer.river-here");
 /// The layout waits for the last width asked (a timer of no delay, replaced by the next ask).
 const LAYOUT_LATER: TimerId = TimerId("image-viewer.layout");
+/// How long a press waits before its details open: Slint's default double-click interval
+/// (`platform().click_interval()`, 500 ms). The details change the wall's width or cover its right
+/// side, so opening them before a possible second press would send that press to another tile.
+pub const CLICK_INTERVAL: Duration = Duration::from_millis(500);
+const INSPECT_LATER: TimerId = TimerId("image-viewer.inspect");
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) -> Result<(), Refused> {
     match command {
@@ -130,9 +135,23 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
         Command::Select(id) => select(m, fx, id)?,
         Command::Choose(id) => {
             select(m, fx, id)?;
+            fx.after(INSPECT_LATER, CLICK_INTERVAL, Command::Inspect(id));
+        }
+        Command::ChooseNow(id) => {
+            fx.stop_timer(INSPECT_LATER);
+            select(m, fx, id)?;
             m.library.inspector_open = true;
         }
+        Command::Inspect(id) => {
+            if m.library.selected == Some(id) && !m.library.inspector_open {
+                m.library.inspector_open = true;
+                fx.changed(PART_BACK);
+            } else {
+                fx.unchanged();
+            }
+        }
         Command::CloseInspector => {
+            fx.stop_timer(INSPECT_LATER);
             if m.library.inspector_open {
                 m.library.inspector_open = false;
                 fx.changed(PART_BACK);
@@ -167,6 +186,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Effects<ImageViewer>) ->
             let Some(path) = m.library.pic(id).map(|p| p.path.clone()) else {
                 return Err(Refused::new("not_in_library", "that picture is not in the library"));
             };
+            fx.stop_timer(INSPECT_LATER);
             crate::update::start_open(m, fx, path, OpenAs::Asked);
         }
         Command::Ask(text) => {
