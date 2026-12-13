@@ -106,11 +106,6 @@ export component DesktopScreen inherits Rectangle {
     /// The Lens's mind's own questions (#25).
     in property <[QuestionRequest]> questions: [];
     callback question-answer(string, string, string, bool);
-    // The desktop menu closed, however it closed: the shell takes the keys back (a capped menu
-    // holds them while it is open).
-    callback menu-dismissed();
-    property <bool> menu-shown: BenchState.menu-open;
-    changed menu-shown => { if (!root.menu-shown) { root.menu-dismissed(); } }
     callback open-run(string);
     callback lens-retry();
     callback approval-allow(string);

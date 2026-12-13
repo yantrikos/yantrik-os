@@ -26,16 +26,13 @@ fn the_panel_is_capped_to_the_screen_and_the_rows_scroll() {
 }
 
 #[test]
-fn the_panel_keeps_itself_on_the_screen_and_the_arrows_scroll() {
+fn the_panel_keeps_itself_on_the_screen_and_takes_no_keys() {
     let c = compact();
     assert!(
         c.contains("panel-y: max(Theme.sp-1, min(root.menu-y, root.height - root.panel-height - Theme.sp-1));"),
         "the anchor is clamped by the real height, so no caller estimates the rows"
     );
-    for k in ["Key.UpArrow", "Key.DownArrow", "Key.PageUp", "Key.PageDown", "Key.Escape"] {
-        assert!(c.contains(k), "{k} is handled when the menu scrolls");
-    }
-    assert!(c.contains("if (root.capped) { self.focus(); }"), "the menu takes the keys only when it has to scroll");
+    assert!(!c.contains("FocusScope") && !c.contains("key-pressed") && !c.contains(".focus()"), "the menu takes no keys (#1733)");
     assert!(c.contains("height: Theme.h-regular;"), "rows are the control height");
 }
 
@@ -86,16 +83,14 @@ fn the_menu_compiles_with_a_24_row_list() {
     assert!(24.0 * 36.0 + 8.0 > 600.0 - 8.0);
 }
 
-/// The dismiss paths of a capped menu, run in a real (software, displayless) window with the
-/// kit's own `YContextMenu`. The probe's key owner closes the menu the way the terminal, desktop
-/// and taskbar call sites do (one `changed` handler hands the keys back), then a typed key must
-/// reach the owner after Escape and after a click on the backdrop. The terminal workbench itself
-/// imports the shell's component tree, which the kit cannot build, so the probe stands in for it.
+/// An uncapped and a capped `YContextMenu` open and close over a focused text field, in a real
+/// (software, displayless) window: the field has the focus before, while, and after. Nothing about
+/// focus differs from a build without the menu (#1725 round 5).
 #[test]
-fn keys_return_to_the_owner_after_escape_and_after_a_backdrop_click() {
+fn a_menu_leaves_focus_where_it_was_capped_or_not() {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-    use slint::platform::{Key, PointerEventButton, WindowAdapter, WindowEvent};
-    use slint::{ComponentHandle, LogicalPosition, SharedString};
+    use slint::platform::{PointerEventButton, WindowAdapter, WindowEvent};
+    use slint::{ComponentHandle, LogicalPosition};
     use slint_interpreter::{Compiler, Value};
     use std::future::Future;
     use std::rc::Rc;
@@ -111,25 +106,28 @@ fn keys_return_to_the_owner_after_escape_and_after_a_backdrop_click() {
     slint::platform::set_platform(Box::new(P(window.clone()))).expect("one platform for this test binary");
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let rows: Vec<String> = (0..24).map(|i| format!("{{ id: \"r{i}\", label: \"Row {i}\" }}")).collect();
+    let rows = |n: usize| (0..n).map(|i| format!("{{ id: \"r{i}\", label: \"Row {i}\" }}")).collect::<Vec<_>>().join(", ");
     let src = format!(
         r#"import {{ YContextMenu }} from "y_context_menu.slint";
 export component Probe inherits Window {{
     width: 800px; height: 600px;
-    in-out property <bool> menu-open: false;
-    in-out property <string> typed: "";
-    changed menu-open => {{ if (!root.menu-open) {{ keys.focus(); }} }}
-    keys := FocusScope {{
-        init => {{ self.focus(); }}
-        key-pressed(e) => {{ root.typed += e.text; return accept; }}
-    }}
-    if root.menu-open : YContextMenu {{
+    in-out property <bool> short-open: false;
+    in-out property <bool> tall-open: false;
+    out property <bool> field-focused: field.has-focus;
+    field := TextInput {{ x: 10px; y: 10px; width: 200px; height: 30px; text: "ask"; }}
+    if root.short-open : YContextMenu {{
         open: true; menu-x: 300px; menu-y: 100px;
         actions: [{}];
-        close-menu => {{ root.menu-open = false; }}
+        close-menu => {{ root.short-open = false; }}
+    }}
+    if root.tall-open : YContextMenu {{
+        open: true; menu-x: 300px; menu-y: 100px;
+        actions: [{}];
+        close-menu => {{ root.tall-open = false; }}
     }}
 }}"#,
-        rows.join(", ")
+        rows(4),
+        rows(24)
     );
     let mut compiler = Compiler::default();
     compiler.set_include_paths(vec![root.join("crates/yantrik-design-tokens/slint"), root.join("crates/yantrik-ui-kit/slint")]);
@@ -144,83 +142,31 @@ export component Probe inherits Window {{
     probe.window().set_size(slint::PhysicalSize::new(800, 600));
     probe.show().unwrap();
 
-    let key = |c: char| {
-        let t = SharedString::from(c.to_string());
-        probe.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
-        probe.window().dispatch_event(WindowEvent::KeyReleased { text: t });
+    let click = |x: f32, y: f32| {
+        let at = LogicalPosition::new(x, y);
+        probe.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+        probe.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
     };
-    let typed = || probe.get_property("typed").unwrap();
-    let open = || {
-        probe.set_property("menu-open", Value::Bool(true)).unwrap();
+    let flag = |name: &str| probe.get_property(name).unwrap() == Value::Bool(true);
+
+    click(20.0, 20.0);
+    assert!(flag("field-focused"), "the field takes focus from a click");
+
+    for prop in ["short-open", "tall-open"] {
+        // Closed by a click on the backdrop.
+        probe.set_property(prop, Value::Bool(true)).unwrap();
         slint::platform::update_timers_and_animations();
-    };
-    let is_open = || probe.get_property("menu-open").unwrap() == Value::Bool(true);
+        assert!(flag(prop));
+        assert!(flag("field-focused"), "{prop}: the field keeps focus while the menu is open");
+        click(600.0, 500.0);
+        assert!(!flag(prop), "{prop}: a click outside closes the menu");
+        assert!(flag("field-focused"), "{prop}: the field keeps focus after the backdrop click");
 
-    key('a');
-    assert_eq!(typed(), Value::String("a".into()), "the owner has the keys before the menu opens");
-
-    // Escape: the capped menu holds the keys, closes, and the owner has them back.
-    open();
-    assert!(is_open());
-    probe.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
-    probe.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Escape.into() });
-    assert!(!is_open(), "Escape closes a capped menu");
-    key('b');
-    assert_eq!(typed(), Value::String("ab".into()), "a typed key reaches the owner after Escape");
-
-    // A click on the backdrop, away from the panel.
-    open();
-    assert!(is_open());
-    let at = LogicalPosition::new(40.0, 40.0);
-    probe.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
-    probe.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
-    assert!(!is_open(), "a click outside closes the menu");
-    key('c');
-    assert_eq!(typed(), Value::String("abc".into()), "a typed key reaches the owner after a backdrop click");
-}
-
-#[test]
-fn each_call_site_hands_the_keys_back_from_one_place() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |f: &str| strip(&std::fs::read_to_string(root.join(format!("crates/yantrik-ui-slint/ui/{f}.slint"))).unwrap());
-    let t = read("terminal_workbench");
-    assert_eq!(t.matches("changed menu-open").count(), 1);
-    assert!(t.contains("if (!root.menu-open) { terminal-keys.focus(); }"));
-    let a = read("app");
-    assert!(a.contains("changed taskbar-menu-open => { if (!root.taskbar-menu-open) { global-keys.focus(); } }"));
-    assert!(a.contains("menu-dismissed => { global-keys.focus(); }"));
-    let d = read("desktop");
-    assert!(d.contains("changed menu-shown => { if (!root.menu-shown) { root.menu-dismissed(); } }"));
-}
-
-/// The three call sites compile with the hand-back handlers (the interpreter's front end, no renderer).
-#[test]
-fn the_call_sites_compile() {
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let ui = root.join("crates/yantrik-ui-slint/ui");
-    for f in ["terminal_workbench", "desktop", "app"] {
-        let mut compiler = slint_interpreter::Compiler::default();
-        compiler.set_include_paths(vec![
-            ui.clone(),
-            root.join("crates/yantrik-design-tokens/slint"),
-            root.join("crates/yantrik-ui-kit/slint"),
-        ]);
-        let path = ui.join(format!("{f}.slint"));
-        let src = std::fs::read_to_string(&path).unwrap();
-        let mut fut = Box::pin(compiler.build_from_source(src, path));
-        let mut cx = Context::from_waker(Waker::noop());
-        let result = loop {
-            if let Poll::Ready(r) = fut.as_mut().poll(&mut cx) {
-                break r;
-            }
-        };
-        let errors: Vec<String> = result
-            .diagnostics()
-            .filter(|d| d.level() == slint_interpreter::DiagnosticLevel::Error)
-            .map(|d| d.to_string())
-            .collect();
-        assert!(errors.is_empty(), "{f}.slint does not compile:\n  {}", errors.join("\n  "));
+        // Closed by a row (the first row, inside the panel at 300,100).
+        probe.set_property(prop, Value::Bool(true)).unwrap();
+        slint::platform::update_timers_and_animations();
+        click(400.0, 100.0 + 4.0 + 18.0);
+        assert!(!flag(prop), "{prop}: a row click closes the menu");
+        assert!(flag("field-focused"), "{prop}: the field keeps focus after a row click");
     }
 }

@@ -22,9 +22,10 @@ export component YContextMenu inherits Rectangle {
     callback close-menu();
 
     // The rows' own height, and the most the panel may take: what the screen leaves, less a
-    // margin each side. A menu taller than that scrolls (wheel, or Up/Down/PageUp/PageDown once
-    // it holds the keys) and every row stays reachable. The panel keeps itself on the screen, so
-    // a caller passes the raw anchor and needs no estimate of the rows' height.
+    // margin each side. A menu taller than that scrolls with the wheel or by dragging, and every
+    // row stays reachable. It never takes the keyboard: whoever had focus keeps it while the menu
+    // is open and after it closes. Keyboard navigation for menus is #1733.
+    // The panel keeps itself on the screen, so a caller passes the raw anchor and needs no estimate of the rows' height.
     // Computed from the rows, not read back from the layout (a layout inside a Flickable that is
     // sized from it is a binding loop). A separator is a hairline drawn over its row's bottom edge,
     // so it takes no height of its own and the sum is exact.
@@ -71,24 +72,6 @@ export component YContextMenu inherits Rectangle {
         scroller := Flickable {
           viewport-height: root.content-height;
           interactive: root.capped;
-          FocusScope {
-            width: 0px;
-            height: 0px;
-            // Taken once, when the menu is created already open and capped (the call sites build it
-            // with `if`). The caller hands the keys back when it closes. A menu that is always
-            // present (agents, the gallery) is not capped in practice, and if it were, only the
-            // wheel and a drag scroll it: it does not take the keys when `open` flips.
-            init => { if (root.capped) { self.focus(); } }
-            key-pressed(event) => {
-                if (!root.capped) { return reject; }
-                if (event.text == Key.UpArrow) { scroller.viewport-y = min(0px, scroller.viewport-y + Theme.h-regular); return accept; }
-                if (event.text == Key.DownArrow) { scroller.viewport-y = max(scroller.height - root.content-height, scroller.viewport-y - Theme.h-regular); return accept; }
-                if (event.text == Key.PageUp) { scroller.viewport-y = min(0px, scroller.viewport-y + scroller.height); return accept; }
-                if (event.text == Key.PageDown) { scroller.viewport-y = max(scroller.height - root.content-height, scroller.viewport-y - scroller.height); return accept; }
-                if (event.text == Key.Escape) { root.close-menu(); return accept; }
-                return reject;
-            }
-          }
         items := VerticalLayout {
             padding: Theme.sp-1;
             width: panel.width;

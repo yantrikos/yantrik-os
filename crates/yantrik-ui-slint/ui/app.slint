@@ -1751,7 +1751,6 @@ export component App inherits Window {
 
         // Desktop (the main experience)
         if current-screen == 1 : DesktopScreen {
-            menu-dismissed => { global-keys.focus(); }
             width: 100%; height: 100%;
             agent-mode: root.agent-mode;
             ambient-interval-ms: root.ambient-interval-ms;
@@ -3734,10 +3733,6 @@ export component App inherits Window {
     callback lens-opened();
 
     /// Same for the switcher: its own scope held the keys and goes away with it.
-    /// The taskbar's window menu: a capped one takes the keys, so however it closes (a row, Escape,
-    /// a click outside) they go back to the shell's scope from this one place.
-    changed taskbar-menu-open => { if (!root.taskbar-menu-open) { global-keys.focus(); } }
-
     changed alt-tab-open => {
         if (!root.alt-tab-open) { global-keys.focus(); root.shell-overlay-closed(); }
     }

@@ -75,9 +75,6 @@ export component TerminalWorkbench inherits Rectangle {
     public function copy-text(text: string) { clipboard.text = text; clipboard.select-all(); clipboard.copy(); clipboard.text = ""; }
     // The right-press menu: where it was opened, in this screen's pixels.
     property <bool> menu-open: false;
-    // Every way the menu closes (a row, Escape, a click outside) ends here, so the keys go back
-    // to the terminal from one place: a capped menu takes them, and a destroyed menu returns none.
-    changed menu-open => { if (!root.menu-open) { terminal-keys.focus(); } }
     property <length> menu-x: 0px;
     property <length> menu-y: 0px;
     public function paste-clipboard() { clipboard.text = ""; clipboard.paste(); root.paste-text(clipboard.text); clipboard.text = ""; }
@@ -266,6 +263,7 @@ export component TerminalWorkbench inherits Rectangle {
         ];
         action-clicked(id) => {
             if (id == "paste") { root.paste-clipboard(); } else { root.action(id); }
+            terminal-keys.focus();
         }
         close-menu => { root.menu-open = false; }
     }
