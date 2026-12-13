@@ -97,8 +97,15 @@ fn open_launcher(ui: &crate::App) -> Result<serde_json::Value, String> {
     // The launcher is drawn over whatever is on the screen, so it waits for a decision card like
     // every other thing that comes over the shell (card_watch).
     crate::card_watch::hold_windows("open_launcher")?;
-    // Through the dock's own arm, so there is one account of how the launcher opens.
+    // Through the dock's own arm, so there is one account of how the launcher opens. A waiting
+    // card keeps the front: the answer says so rather than claiming an open that is undone.
+    if ui.get_pending_approvals().row_count() > 0 {
+        return Err(format!("the launcher did not open: {}", crate::wire::shell_overlays::REVIEW_FIRST));
+    }
     ui.invoke_launch_app("launchpad".into());
+    if !ui.get_app_grid_open() {
+        return Err("the launcher did not open".into());
+    }
     let mut answer = serde_json::json!({
         "launcher_open": ui.get_app_grid_open(),
         "screen": screen_name(ui.get_current_screen()),

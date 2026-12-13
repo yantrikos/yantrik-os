@@ -349,6 +349,8 @@ export component DeskBridge inherits Rectangle {
     // The room a pinned Minds panel takes at the right edge: the right column stands clear of it.
     in property <length> right-inset: 0px;
     callback search();
+    /// The Minds station set the peek: the shell announces it like every other overlay (#1709).
+    callback minds-peek-opened();
 
     // A wide screen gets wider stations and one step larger words: at 1920 px the 1280 px desk
     // shrank into its corners and the sky between was empty again.
@@ -554,8 +556,8 @@ export component DeskBridge inherits Rectangle {
                     mouse-cursor: pointer;
                     accessible-role: button;
                     accessible-label: "Minds: open the Minds panel";
-                    accessible-action-default => { MindPanelState.peek = true; }
-                    clicked => { MindPanelState.peek = true; }
+                    accessible-action-default => { MindPanelState.peek = true; root.minds-peek-opened(); }
+                    clicked => { MindPanelState.peek = true; root.minds-peek-opened(); }
                 }
             }
 

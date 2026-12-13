@@ -254,6 +254,7 @@ export component DesktopScreen inherits Rectangle {
     callback lens-submit(string);
     callback lens-result-selected(string);
     callback open-lens();
+    callback minds-peek-opened();
     callback close-lens();
 
     background: Theme.bg-deep;
@@ -331,6 +332,7 @@ export component DesktopScreen inherits Rectangle {
             date: root.date-text;
             mind-name: root.assistant-name;
             search => { root.lens-open = true; root.open-lens(); }
+            minds-peek-opened => { root.minds-peek-opened(); }
         }
 
         home := DesktopHome {

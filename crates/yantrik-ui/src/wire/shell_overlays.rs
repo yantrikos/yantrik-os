@@ -157,6 +157,40 @@ pub(crate) struct OverlayCoordinator;
 /// What an ordinary opener says when a card is waiting.
 pub(crate) const REVIEW_FIRST: &str = "Review the request first.";
 
+thread_local! {
+    /// The card (by id) the person was last told to review first.
+    static LAST_TOLD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether to say `REVIEW_FIRST` now: once per pending card. `None` (no card waits) forgets.
+pub(crate) fn should_tell(last: &mut Option<String>, card: Option<&str>) -> bool {
+    match card {
+        None => {
+            *last = None;
+            false
+        }
+        Some(c) if last.as_deref() == Some(c) => false,
+        Some(c) => {
+            *last = Some(c.to_string());
+            true
+        }
+    }
+}
+
+pub(crate) fn review_first_toast() -> crate::ToastData {
+    crate::ToastData {
+        id: "local:review-first".into(),
+        app_name: "Yantrik".into(),
+        summary: REVIEW_FIRST.into(),
+        body: "".into(),
+        urgency: 1,
+        icon_char: "!".into(),
+        actions: slint::ModelRc::new(slint::VecModel::<crate::ToastActionData>::default()),
+        thumbnail: Default::default(),
+        has_thumbnail: false,
+    }
+}
+
 impl OverlayCoordinator {
     pub(crate) fn open_now(ui: &App) -> Vec<Overlay> {
         Overlay::ALL.into_iter().filter(|o| o.is_open(ui)).collect()
@@ -165,9 +199,33 @@ impl OverlayCoordinator {
     /// A caller that is about to open `overlay` itself (the control surface, the dock) puts away
     /// what it displaces first, so its answer, and `describe shell`, are true on return rather
     /// than one event-loop turn later. The announcement from app.slint then finds nothing to do.
-    pub(crate) fn make_room(ui: &App, overlay: Overlay) {
+    ///
+    /// Returns whether `overlay` may open. While an approval card waits, nothing but the Lens
+    /// (which hosts the card in chat mode) may: no room is cleared, the blocked opener is told
+    /// once per card (`REVIEW_FIRST` through the toast queue), and the answer is `false`. A caller
+    /// that gets `false` must not open its overlay.
+    #[must_use]
+    pub(crate) fn make_room(ui: &App, overlay: Overlay) -> bool {
+        if Self::blocked_by_card(ui, overlay) {
+            Self::tell_review_first(ui);
+            return false;
+        }
         for other in displaced_by(overlay, &Self::open_now(ui)) {
             other.put_away(ui);
+        }
+        true
+    }
+
+    fn blocked_by_card(ui: &App, overlay: Overlay) -> bool {
+        ui.get_pending_approvals().row_count() > 0 && overlay != Overlay::Lens
+    }
+
+    /// Say `REVIEW_FIRST` once per pending card, never on every key press.
+    fn tell_review_first(ui: &App) {
+        let card = ui.get_pending_approvals().row_data(0).map(|r| r.id.to_string()).unwrap_or_default();
+        let first = LAST_TOLD.with(|last| should_tell(&mut last.borrow_mut(), Some(&card)));
+        if first {
+            crate::wire::toast::push(ui, review_first_toast(), 1);
         }
     }
 
@@ -175,10 +233,13 @@ impl OverlayCoordinator {
     /// ordinary opener is put straight back (the card owns the front), and nothing else changes.
     pub(crate) fn opened(ui: &App, kind: &str) {
         let Some(opened) = Overlay::from_name(kind) else { return };
-        if ui.get_pending_approvals().row_count() > 0 && opened != Overlay::Lens {
+        if Self::blocked_by_card(ui, opened) {
             opened.put_away(ui);
-            tracing::debug!(kind, "{}", REVIEW_FIRST);
+            Self::tell_review_first(ui);
             return;
+        }
+        if ui.get_pending_approvals().row_count() == 0 {
+            LAST_TOLD.with(|last| should_tell(&mut last.borrow_mut(), None));
         }
         for other in displaced_by(opened, &Self::open_now(ui)) {
             other.put_away(ui);
@@ -391,6 +452,57 @@ mod coordinator_tests {
             );
             assert_eq!(Overlay::from_name(o.name()), Some(o));
         }
+        // Every place that sets the Minds peek announces it, in app.slint or through the desk
+        // bridge's `minds-peek-opened` (wired to the same announcement).
+        let bridge = include_str!("../../../yantrik-ui-slint/ui/components/desk_bridge.slint");
+        for (name, text) in [("app.slint", app), ("desk_bridge.slint", bridge)] {
+            for stmt in text.split(';').filter(|s| s.contains("MindPanelState.peek = true")) {
+                let rest = &text[text.find(stmt).unwrap() + stmt.len()..];
+                let next = rest[1..].split(';').next().unwrap_or("");
+                assert!(
+                    next.contains("ordinary-overlay-opened(\"minds-peek\")") || next.contains("minds-peek-opened()"),
+                    "{name} sets the peek without announcing it: {stmt};{next}"
+                );
+            }
+        }
+        assert!(app.contains("minds-peek-opened => { root.ordinary-overlay-opened(\"minds-peek\"); }"));
+    }
+
+    /// A blocked opener is told, through the toast queue, once per card.
+    #[test]
+    fn a_blocked_opener_is_told_once_per_card() {
+        let mut last = None;
+        assert!(should_tell(&mut last, Some("a")));
+        assert!(!should_tell(&mut last, Some("a")), "not on every key press");
+        assert!(should_tell(&mut last, Some("b")), "a new card is told again");
+        assert!(!should_tell(&mut last, None));
+        assert!(should_tell(&mut last, Some("b")), "after the card is gone");
+        assert_eq!(review_first_toast().summary.as_str(), REVIEW_FIRST);
+    }
+
+    /// The blocked path pushes the toast and clears no room; every caller checks the answer.
+    #[test]
+    fn the_blocked_path_pushes_the_toast_and_clears_nothing() {
+        let src = include_str!("shell_overlays.rs");
+        let body = &src[src.find("pub(crate) fn make_room").unwrap()..];
+        let body = &body[..body.find("fn blocked_by_card").unwrap()];
+        let blocked = body.find("blocked_by_card(ui, overlay)").unwrap();
+        let tell = body.find("tell_review_first(ui)").unwrap();
+        let ret = body.find("return false").unwrap();
+        let clears = body.find("put_away").unwrap();
+        assert!(blocked < tell && tell < ret && ret < clears, "{body}");
+        let t = &src[src.find("fn tell_review_first").unwrap()..];
+        let t = &t[..t.find("\n    }\n").unwrap()];
+        assert!(t.contains("toast::push(ui, review_first_toast(), 1)"), "{t}");
+        for (file, text) in [
+            ("control_overlays.rs", include_str!("../control_overlays.rs")),
+            ("control.rs", include_str!("../control.rs")),
+            ("wire/dock.rs", include_str!("dock.rs")),
+        ] {
+            for line in text.lines().filter(|l| l.contains("OverlayCoordinator::make_room(") && !l.contains("assert")) {
+                assert!(line.contains("if ") || !line.trim_end().ends_with(';'), "{file} ignores make_room's answer: {line}");
+            }
+        }
     }
 
     /// Escape in the mode menu takes the confirmation, then the audit view, then the menu; it
@@ -399,7 +511,7 @@ mod coordinator_tests {
     fn escape_in_the_mode_menu_goes_innermost_first_and_chooses_nothing() {
         let app = include_str!("../../../yantrik-ui-slint/ui/app.slint");
         let at = app.find("if root.mind-menu-open && event.text == Key.Escape").expect("the mode menu's Escape");
-        let body = &app[at..at + 420];
+        let body = &app[at..at + app[at..].find("return accept;").expect("the handler's end")];
         let c = body.find("mind-menu-confirming = false").unwrap();
         let a = body.find("mind-menu-audit-open = false").unwrap();
         let m = body.find("else { root.mind-menu-open = false; }").unwrap();

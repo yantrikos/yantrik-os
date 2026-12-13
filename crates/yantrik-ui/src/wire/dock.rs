@@ -842,12 +842,17 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // that is where the answer is built and the raise can be reported with it; a person
             // reaching this arm from the desktop's own menu is already looking at the shell.
             Launch::Launchpad => {
-                show(1);
-                if let Some(ui) = ui_weak.upgrade() {
+                // A waiting card keeps the front: no room is cleared and the launcher stays shut.
+                let may_open = ui_weak.upgrade().map_or(true, |ui| {
                     // The mode menu, a panel or the Lens is put away in this turn, so the
                     // launcher never opens under one (#1709).
-                    super::shell_overlays::OverlayCoordinator::make_room(&ui, super::shell_overlays::Overlay::Launcher);
-                    ui.set_app_grid_open(true);
+                    super::shell_overlays::OverlayCoordinator::make_room(&ui, super::shell_overlays::Overlay::Launcher)
+                });
+                if may_open {
+                    show(1);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_app_grid_open(true);
+                    }
                 }
             }
             // A browser is a window like any other, so it goes through the one launcher: the

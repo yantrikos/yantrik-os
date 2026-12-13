@@ -1950,6 +1950,7 @@ export component App inherits Window {
             lens-submit(text) => { root.lens-submit(text); }
             lens-result-selected(id) => { root.lens-result-selected(id); }
             open-lens => { root.open-lens(); }
+            minds-peek-opened => { root.ordinary-overlay-opened("minds-peek"); }
             close-lens => { root.close-lens(); }
         }
 
@@ -3247,7 +3248,7 @@ export component App inherits Window {
                     }
                     // A kept, folded panel comes back on the desktop; peek (focus mode) only on the opening click.
                     if (root.mind-panel-kept) { MindPanelState.set-expanded("desktop", true);
-                        if (root.focus-mode && !root.lens-open) { MindPanelState.peek = true; } }
+                        if (root.focus-mode && !root.lens-open) { MindPanelState.peek = true; root.ordinary-overlay-opened("minds-peek"); } }
                     root.lens-open = !root.lens-open;
                     root.open-lens();
                 }

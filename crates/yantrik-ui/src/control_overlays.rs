@@ -162,7 +162,9 @@ fn open_panel(ui: &App, panel: Panel) -> Result<serde_json::Value, String> {
     }
     // One ordinary overlay in front (#1709): the coordinator puts away whatever this displaces,
     // the other panels and the launcher, the menus and the rest, not only the other panels.
-    crate::wire::shell_overlays::OverlayCoordinator::make_room(ui, panel.overlay());
+    if !crate::wire::shell_overlays::OverlayCoordinator::make_room(ui, panel.overlay()) {
+        return Err(format!("the {} did not open: {}", panel.name(), crate::wire::shell_overlays::REVIEW_FIRST));
+    }
     panel.set(ui, true);
     let mut answer = serde_json::json!({
         "open": panel.flag(ui),
