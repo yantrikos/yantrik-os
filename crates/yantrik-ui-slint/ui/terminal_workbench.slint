@@ -255,7 +255,7 @@ export component TerminalWorkbench inherits Rectangle {
     if root.menu-open : YContextMenu {
         open: true;
         menu-x: max(0px, min(root.menu-x, root.width - 232px));
-        menu-y: max(0px, min(root.menu-y, root.height - 120px));
+        menu-y: max(0px, root.menu-y); // the menu keeps itself in the window at its real height
         actions: [
             { id: "copy", icon: "", label: root.has-selection ? "Copy" : "Copy screen", shortcut: "Ctrl+Shift+C", disabled: false, separator-after: false, is-danger: false },
             { id: "paste", icon: "", label: "Paste", shortcut: "Ctrl+Shift+V", disabled: !root.alive, separator-after: false, is-danger: false },
