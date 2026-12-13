@@ -69,7 +69,7 @@ import { MindsPanel, ProviderGroup, AccountRow, AccountMeter, AddChoice } from "
 export { ProviderGroup, AccountRow, AccountMeter, AddChoice }
 import { WhisperCardItem } from "components/whisper_card.slint";
 // The Lens's For you inbox and Settings → Minds → Initiative read globals the shell fills.
-export { InboxState, OneLineState, NoticeCardData, MeetingBriefState, MeetingBriefData, BriefLineData } from "components/for_you.slint";
+export { InboxState, OneLineState, AttentionState, NoticeCardData, MeetingBriefState, MeetingBriefData, BriefLineData } from "components/for_you.slint";
 export { DeskNextState, DeskNextRow } from "components/desk_next.slint";
 export { BridgeState, BridgeEvent, BridgeLine, BridgeGauge } from "components/desk_bridge.slint";
 export { InitiativeState, FamilyRowData, BindingRowData } from "components/initiative_settings.slint";
@@ -3045,14 +3045,12 @@ export component App inherits Window {
             }
             // The minds: one chip, from the approvals and requests the Agents workroom counts. A
             // click opens Agents, on Needs you when something does.
-            minds-needing: AgentsState.request-minds;
-            minds-requests: AgentsState.needs-count;
-            // Every approval card waiting, the corner card's for a caller that is no agent
-            // included (control_approvals::publish): the chip reads "1 approval" in amber.
-            minds-approvals: root.cards-pending;
+            // The chip reads the attention snapshot (#1708): decisions, never minds or cards counted twice.
+            minds-decisions: AttentionState.chip;
+            minds-known: AttentionState.known;
             minds-clicked => {
                 root.today-open = false;
-                AgentsState.show-section(AgentsState.needs-count > 0 ? "needs_you" : "workroom");
+                AgentsState.show-section(AttentionState.count > 0 || AgentsState.needs-count > 0 ? "needs_you" : "workroom");
                 root.current-screen = 34;
                 root.navigate(34);
             }

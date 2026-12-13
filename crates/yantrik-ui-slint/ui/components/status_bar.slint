@@ -46,11 +46,10 @@ export component StatusBar inherits Rectangle {
     in property <bool> today-open: false;
     callback clock-clicked();
 
-    // The minds: how many have an unresolved request, and how many requests that is.
-    in property <int> minds-needing: 0;
-    in property <int> minds-requests: 0;
-    // Approval cards waiting, wherever they are drawn — the corner card's included.
-    in property <int> minds-approvals: 0;
+    // The attention snapshot's chip text ("2 decisions"); "" hides the chip. `minds-known` is false
+    // for "Requests unavailable", drawn neutral.
+    in property <string> minds-decisions: "";
+    in property <bool> minds-known: true;
     callback minds-clicked();
 
     // #30: the one visible line about an assistant with no model. Non-empty only while the
@@ -134,11 +133,10 @@ export component StatusBar inherits Rectangle {
         // Only when something needs the person: an approval card waiting, or a mind's request. An
         // idle "Minds" beside the bar's "Mind ·" permission chip said the noun twice and told
         // nobody anything (art direction, 20 Oct 2026, A). Agents is in the launcher.
-        if root.minds-approvals > 0 || root.minds-needing > 0 : BarSlot {
+        if root.minds-decisions != "" : BarSlot {
             MindsChip {
-                needing: root.minds-needing;
-                requests: root.minds-requests;
-                approvals: root.minds-approvals;
+                decisions: root.minds-decisions;
+                known: root.minds-known;
                 clicked => { root.minds-clicked(); }
             }
         }

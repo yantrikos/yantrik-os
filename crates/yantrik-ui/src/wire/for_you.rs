@@ -249,6 +249,7 @@ pub(crate) fn repaint_line(ui: &App) {
             .unwrap_or_else(crate::one_line::Line::nothing)
     });
     paint_line(ui, &line);
+    crate::attention::publish(ui);
 }
 
 /// Pressing a decision's button: the trusted approval card is already drawn over every screen by

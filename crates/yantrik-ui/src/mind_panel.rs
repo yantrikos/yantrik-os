@@ -557,6 +557,9 @@ pub struct Inputs {
     /// `None` until the companion has counted.
     pub memory_count: Option<i64>,
     pub working: Working,
+    /// Decisions in the attention snapshot (#1708), or `None` before it has one. The panel's "needs
+    /// you" is this and no sum of its own: an agent waiting and its question are one decision.
+    pub decisions: Option<usize>,
     /// `None` until the companion's worker has read them.
     pub recipes: Option<Vec<RecipeLine>>,
     pub acts: Vec<ActLine>,
@@ -650,8 +653,9 @@ pub fn build(input: &Inputs) -> Panel {
             memory_known,
             minds,
             running: input.working.running,
-            // Agents waiting on the person, and recipes whose agents are.
-            needs_you: input.working.needs_you + recipes.iter().filter(|r| r.needs_you).count(),
+            // The snapshot's decisions. Without one yet, the agents waiting on the person and the
+            // recipes whose agents are, as before.
+            needs_you: input.decisions.unwrap_or_else(|| input.working.needs_you + recipes.iter().filter(|r| r.needs_you).count()),
             more_agents: input.working.more,
             recipes_known: input.recipes.is_some(),
             services,
@@ -888,6 +892,7 @@ fn refresh(ui: &App) {
                 minds: minds_seen(),
                 status: Some(crate::picker::panel_status()),
                 working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
+                decisions: crate::attention::current().map(|s| s.count()),
                 recipes: recipes(),
                 // Read past the rows shown: failures older than a day are dropped from what is read,
                 // and the panel should still fill its rows with what is current.
@@ -1068,6 +1073,17 @@ mod tests {
             recipes: Some(Vec::new()),
             ..Inputs::default()
         }
+    }
+
+    #[test]
+    fn needs_you_is_the_snapshots_decisions_not_a_sum_of_our_own() {
+        let mut i = input();
+        i.working.needs_you = 2;
+        assert_eq!(build(&i).now.needs_you, 2, "no snapshot yet: the agents waiting, as before");
+        i.decisions = Some(1);
+        assert_eq!(build(&i).now.needs_you, 1, "two waiting runs behind one decision are one");
+        i.decisions = Some(0);
+        assert_eq!(build(&i).now.needs_you, 0);
     }
 
     #[test]

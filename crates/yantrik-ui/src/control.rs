@@ -1054,9 +1054,9 @@ pub fn publish(
                 // The bar's Minds chip: what it says and where a click goes, read from the same two
                 // numbers it draws, so "does anything need me" does not need a screenshot.
                 .with("bar_minds", crate::control_overlays::bar_minds_for_describe(
-                    ui.global::<crate::AgentsState>().get_request_minds(),
+                    ui.global::<crate::AttentionState>().get_chip().as_str(),
+                    ui.global::<crate::AttentionState>().get_count(),
                     ui.global::<crate::AgentsState>().get_needs_count(),
-                    ui.get_cards_pending(),
                 ))
                 .with("quick_settings", crate::control_overlays::panel_for_describe(ui.get_quick_settings_open(), screen, "close_quick_settings"))
                 .with("power_menu", crate::control_overlays::panel_for_describe(ui.get_power_menu_open(), screen, "close_power_menu"))

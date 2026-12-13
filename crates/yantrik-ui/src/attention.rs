@@ -382,6 +382,22 @@ pub fn feed_approvals(cards: &[crate::approvals::Card]) -> bool {
     true
 }
 
+/// Hand the snapshot to the `AttentionState` global, touching a property only when it changed: every
+/// surface that counts decisions reads these, so they all show one generation.
+pub fn publish(ui: &crate::App) {
+    use slint::ComponentHandle;
+    let g = ui.global::<crate::AttentionState>();
+    let cur = current();
+    let (generation, count, chip, known) = match &cur {
+        Some(s) => (s.generation as i32, s.count() as i32, chip(s).unwrap_or_default(), s.count() > 0 || s.coverage == Coverage::Complete),
+        None => (0, 0, String::new(), true),
+    };
+    if g.get_generation() != generation { g.set_generation(generation); }
+    if g.get_count() != count { g.set_count(count); }
+    if g.get_chip() != chip.as_str() { g.set_chip(chip.into()); }
+    if g.get_known() != known { g.set_known(known); }
+}
+
 /// The snapshot as last published, or `None` before the first feed.
 pub fn current() -> Option<AttentionSnapshot> {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
