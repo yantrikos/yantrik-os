@@ -78,8 +78,9 @@ use protocol::zlabwc_window_switcher_renderer_v1::{self as zr, ZlabwcWindowSwitc
 const MOST_TYPED: usize = 24;
 /// The frame the design was drawn in; the output is scaled from it.
 const DESIGN: (f32, f32) = (1280.0, 800.0);
-/// The time line's marker moves to a new window's time in this long.
-const MARKER_GLIDE: f32 = 0.18;
+/// The rail's marker moves to a new window's time in the time the caption takes to change, so the
+/// two arrive together.
+const MARKER_GLIDE: f32 = CAPTION_OUT + CAPTION_IN;
 /// The caption fades out in this long, changes, and fades in again in CAPTION_IN.
 const CAPTION_OUT: f32 = 0.06;
 const CAPTION_IN: f32 = 0.09;
@@ -190,16 +191,24 @@ struct Session {
     springs: HashMap<u32, model::Spring>,
     /// The frame loop is running: cards are moving.
     animating: bool,
-    /// The time line's selected marker, in design pixels.
+    /// The rail's selected marker, its x in design pixels.
     marker: model::Tween,
+    /// The local minute of the day (0..1440) the list was sampled at: every window's time of day
+    /// is this less how long ago labwc says it was focused.
+    now: f32,
+    /// Pictures scaled to a card's size at rest, by window id and size: a card behind is then
+    /// blitted 1:1 instead of being resampled by every frame. Dropped with the picture.
+    scaled: HashMap<(u32, u32, u32), Image>,
+    /// A coalesced draw is queued (`App::coalesce`).
+    draw_queued: bool,
     /// The window whose caption is fading out, and how long since the selection changed.
     caption_was: Option<u32>,
     caption_t: f32,
 }
 
 impl Session {
-    fn new(id: u32) -> Session {
-        Session { id, windows: Vec::new(), incoming: Vec::new(), collecting: false, selected: None, scheduled: false, shown: false, typed: String::new(), started: std::time::Instant::now(), pictures: HashMap::new(), live: false, springs: HashMap::new(), animating: false, marker: model::Tween::at(140.0, MARKER_GLIDE), caption_was: None, caption_t: f32::MAX }
+    fn new(id: u32, now: f32) -> Session {
+        Session { now, scaled: HashMap::new(), draw_queued: false, id, windows: Vec::new(), incoming: Vec::new(), collecting: false, selected: None, scheduled: false, shown: false, typed: String::new(), started: std::time::Instant::now(), pictures: HashMap::new(), live: false, springs: HashMap::new(), animating: false, marker: model::Tween::at(model::rail_x(now), MARKER_GLIDE), caption_was: None, caption_t: f32::MAX }
     }
 
     fn selected_index(&self) -> usize {
@@ -232,9 +241,14 @@ impl Session {
             springs.insert(w.id, sp);
         }
         self.springs = springs;
-        if sel < self.windows.len() {
-            self.marker = model::Tween::at(model::line_ys(&self.windows)[sel], MARKER_GLIDE);
+        if let Some(x) = self.rail_x(sel) {
+            self.marker = model::Tween::at(x, MARKER_GLIDE);
         }
+    }
+
+    /// Where window `i` is on the rail (design x): None when its time is not known.
+    fn rail_x(&self, i: usize) -> Option<f32> {
+        self.windows.get(i).and_then(|w| model::rail_point(model::last_active(w.idle_ms, self.now)))
     }
 
     /// Nothing left to move: every card at its place, the marker at its time, the caption in.
@@ -254,7 +268,8 @@ impl Session {
             return;
         }
         let animate = self.shown;
-        let to = model::line_ys(&self.windows)[sel];
+        // A window with no known time leaves the marker where it is (it is not drawn for it).
+        let to = self.rail_x(sel).unwrap_or(self.marker.value());
         if animate {
             self.marker.retarget(to);
             if was != Some(id) {
@@ -316,6 +331,8 @@ struct App {
     viewport: Option<WpViewport>,
     /// The front card's picture area at full size, in output pixels: what pictures are asked at.
     picture_size: (u32, u32),
+    /// What the rail, its labels and the dots were last laid out for: (width, height, session).
+    fixed: (u32, u32, u32),
 }
 
 fn main() {
@@ -325,6 +342,12 @@ fn main() {
     view.global::<AppInitial>().on_of(|id| yantrik_ui_kit::app_tile::initial(&id).into());
     view.show().ok();
     warm_up(&window, &view);
+    // `YANTRIK_SWITCHER_PREVIEW=dir`: render a session of four windows off-screen, time it, and
+    // exit; no compositor needed (see `preview`).
+    if let Some(dir) = std::env::var_os("YANTRIK_SWITCHER_PREVIEW") {
+        preview(&window, &view, std::path::Path::new(&dir));
+        return;
+    }
 
     // WAYLAND_SOCKET when labwc launched us, which is the only way the protocol is offered.
     let Ok(conn) = Connection::connect_to_env() else {
@@ -362,6 +385,7 @@ fn main() {
         viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok(),
         viewport: None,
         picture_size: PICTURE,
+        fixed: (0, 0, 0),
     };
     WaylandSource::new(conn, queue).insert(event_loop.handle()).expect("the Wayland source");
     loop {
@@ -379,7 +403,7 @@ fn warm_up(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView) {
     let (w, h) = (DESIGN.0 as u32, DESIGN.1 as u32);
     let card = |icon: &str| Card {
         x: 80.0,
-        y: 240.0,
+        y: 224.0,
         w: 640.0,
         h: 400.0,
         dim: 0.3,
@@ -395,7 +419,13 @@ fn warm_up(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView) {
         panes: ModelRc::new(VecModel::from(vec![Pane { x: 0.0, y: 0.0, w: 640.0, h: 60.0 }, Pane { x: 500.0, y: 60.0, w: 140.0, h: 340.0 }])),
     };
     view.set_cards(ModelRc::new(VecModel::from(vec![card("notes"), card("unknown")])));
-    view.set_dots(ModelRc::new(VecModel::from(vec![Dot { y: 200.0, label: "Notes".into(), on: true }])));
+    view.set_dots(ModelRc::new(VecModel::from(vec![Dot { x: 200.0, y: 720.0, on: true }])));
+    view.set_ticks(ModelRc::new(VecModel::from(vec![Tick { x: 640.0, y: 730.0, label: "12:00".into() }])));
+    view.set_marker_on(true);
+    view.set_marker_x(640.0);
+    view.set_marker_y(716.0);
+    view.set_marker_label("12:00".into());
+    view.set_open_label("Open Notes".into());
     view.set_caption_icon("terminal".into());
     view.set_caption_alpha(0.5);
     view.set_caption_title("Warming up".into());
@@ -412,13 +442,129 @@ fn warm_up(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView) {
     debug(format_args!("warmed up in {} ms", started.elapsed().as_millis()));
 }
 
+/// A window's picture for the preview: a title bar, a sidebar and a few lines, in one hue, at
+/// `w` x `h` (premultiplied, opaque).
+fn sample_picture(w: u32, h: u32, hue: [u8; 3]) -> Image {
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
+    let px = buf.make_mut_slice();
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+            let mut c = [(hue[0] as f32 * (0.35 + 0.3 * v)) as u8, (hue[1] as f32 * (0.35 + 0.3 * v)) as u8, (hue[2] as f32 * (0.35 + 0.3 * v)) as u8];
+            if y < h / 14 {
+                c = [24, 32, 46];
+            } else if u < 0.2 {
+                c = [20, 28, 40];
+            } else if (y * 20 / h) % 3 == 1 && u > 0.26 && u < 0.26 + 0.5 * (1.0 - ((y * 20 / h) % 7) as f32 / 9.0) && y > h / 6 {
+                c = [235, 240, 248];
+            }
+            px[(y * w + x) as usize] = Rgba8Pixel { r: c[0], g: c[1], b: c[2], a: 255 };
+        }
+    }
+    Image::from_rgba8_premultiplied(buf)
+}
+
+/// Render a four-window session at 1280x800 off-screen, write `four-windows.ppm` into `dir`, and
+/// print what each kind of frame costs: the first (cold) one, a snapped selection with its
+/// pictures cached, and a half-size glide frame. The times are of this machine and this build.
+fn preview(window: &Rc<MinimalSoftwareWindow>, view: &SwitcherView, dir: &std::path::Path) {
+    let (w, h) = (DESIGN.0 as u32, DESIGN.1 as u32);
+    // 14:30 on the session's clock; Notes was in use 4 minutes ago, the terminal an hour and a
+    // half ago, the browser has no known time, and the editor was last used the day before.
+    let mut s = Session::new(1, 14.0 * 60.0 + 30.0);
+    let win = |id: u32, app: &str, title: &str, idle: u32| model::Window {
+        id,
+        app_id: app.into(),
+        title: title.into(),
+        workspace: "Workspace 1".into(),
+        current_workspace: true,
+        minimized: false,
+        focused_at_start: id == 1,
+        idle_ms: idle,
+    };
+    s.windows = vec![
+        win(1, "yantrik-notes", "Garden irrigation plan", 4 * 60_000),
+        win(2, "yantrik-terminal", "Terminal", 90 * 60_000),
+        win(3, "chromium", "Aster Valley weather - Chromium", 0),
+        win(4, "yantrik-editor", "handover.md - Editor", 17 * 3_600_000),
+    ];
+    s.pictures.insert(1, (sample_picture(640, 400, [70, 120, 190]), (640, 400)));
+    s.pictures.insert(2, (sample_picture(640, 360, [60, 150, 110]), (640, 360)));
+    s.pictures.insert(3, (sample_picture(640, 400, [190, 120, 70]), (640, 400)));
+    s.pictures.insert(4, (sample_picture(500, 400, [150, 100, 180]), (500, 400)));
+    s.selected = Some(1);
+    s.shown = true;
+    s.place_springs();
+    window.set_size(slint::PhysicalSize::new(w, h));
+    let mut fixed = (0, 0, 0);
+    let mut pixels = vec![Bgra::default(); (w * h) as usize];
+    let mut render = |s: &mut Session, w: u32, h: u32, gliding: bool, pixels: &mut Vec<Bgra>| -> f64 {
+        let t = std::time::Instant::now();
+        fill(view, s, w, h, gliding, &mut fixed);
+        window.set_size(slint::PhysicalSize::new(w, h));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        window.draw_if_needed(|r| {
+            r.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            r.render(pixels, w as usize);
+        });
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    let cold = render(&mut s, w, h, false, &mut pixels);
+    // Selection moves to window 2 (a snap: the list is laid out and painted once).
+    let mut snaps = Vec::new();
+    for k in 0..24 {
+        let id = (k % 4 + 1) as u32;
+        s.shown = false;
+        s.select(id);
+        s.caption_t = f32::MAX;
+        snaps.push(render(&mut s, w, h, false, &mut pixels));
+    }
+    // The front card the picture of, then the still we keep: window 1 selected again.
+    s.select(1);
+    render(&mut s, w, h, false, &mut pixels);
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    for p in &pixels {
+        ppm.extend_from_slice(&[p.r, p.g, p.b]);
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join("four-windows.ppm");
+    match std::fs::write(&path, ppm) {
+        Ok(()) => println!("wrote {}", path.display()),
+        Err(e) => eprintln!("could not write {}: {e}", path.display()),
+    }
+    // A glide frame: half size, cards between places.
+    s.shown = true;
+    s.select(2);
+    s.animating = true;
+    let mut glides = Vec::new();
+    for _ in 0..24 {
+        for sp in s.springs.values_mut() {
+            sp.step(0.016, STIFFNESS, APPEAR, 4);
+        }
+        s.marker.step(0.016);
+        s.caption_t = (s.caption_t + 0.016).min(1.0);
+        let mut half = vec![Bgra::default(); ((w / 2) * (h / 2)) as usize];
+        glides.push(render(&mut s, w / GLIDE_SCALE, h / GLIDE_SCALE, true, &mut half));
+    }
+    let stats = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        (v[0], v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1])
+    };
+    let (a, b, c, d) = stats(&mut snaps);
+    println!("cold full frame (first, fonts warm): {cold:.2} ms");
+    println!("snapped selection, full {w}x{h}, whole repaint, n=24: min {a:.2} median {b:.2} p95 {c:.2} max {d:.2} ms");
+    let (a, b, c, d) = stats(&mut glides);
+    println!("glide frame, {}x{} (half), n=24: min {a:.2} median {b:.2} p95 {c:.2} max {d:.2} ms", w / 2, h / 2);
+}
+
 impl App {
     fn on_event(&mut self, event: zr::Event) {
         match event {
             zr::Event::SessionStart { session } => {
                 debug(format_args!("session {session} started"));
                 self.hide();
-                self.session = Some(Session::new(session));
+                self.session = Some(Session::new(session, local_minute()));
             }
             zr::Event::Window { session, id, app_id, title, workspace, flags, idle_ms } => {
                 let Some(s) = self.session.as_mut().filter(|s| s.id == session) else { return };
@@ -446,6 +592,7 @@ impl App {
                 s.windows = std::mem::take(&mut s.incoming);
                 s.collecting = false;
                 s.place_springs();
+                self.fixed = (0, 0, 0);
                 debug(format_args!("session {session}: {} windows", s.windows.len()));
                 if !s.scheduled {
                     s.scheduled = true;
@@ -467,8 +614,9 @@ impl App {
                 if missing {
                     self.capture(session, &[id]);
                 }
-                self.animate();
-                self.draw();
+                // One snap per batch of selections: a held Tab can bring several in one go, and the
+                // stack is laid out and painted once for the last of them.
+                self.coalesce();
             }
             zr::Event::Key { session, keysym: _, utf8 } => {
                 let Some(s) = self.session.as_mut().filter(|s| s.id == session) else { return };
@@ -490,6 +638,7 @@ impl App {
                 match picture(fd, width, height, stride).filter(|_| listed) {
                     Some(image) => {
                         s.pictures.insert(id, (image, (width, height)));
+                        s.scaled.retain(|k, _| k.0 != id);
                         self.draw();
                     }
                     None => debug(format_args!("session {session}: a picture of {id} could not be read")),
@@ -592,6 +741,25 @@ impl App {
         });
     }
 
+    /// Draw once for however many selections arrive before the loop next runs: the timer is due
+    /// at once but runs after the events already read, so they are all folded in first.
+    fn coalesce(&mut self) {
+        let Some(s) = self.session.as_mut() else { return };
+        if s.draw_queued {
+            return;
+        }
+        s.draw_queued = true;
+        let session = s.id;
+        let _ = self.loop_handle.insert_source(Timer::immediate(), move |_, _, app| {
+            if let Some(s) = app.session.as_mut().filter(|s| s.id == session) {
+                s.draw_queued = false;
+                app.animate();
+                app.draw();
+            }
+            TimeoutAction::Drop
+        });
+    }
+
     /// Ask labwc for pictures of these windows (protocol 2; an older labwc has none to give).
     fn capture(&self, session: u32, ids: &[u32]) {
         if self.renderer.version() < 2 {
@@ -631,7 +799,7 @@ impl App {
 
     fn draw(&mut self) {
         let frame_started = std::time::Instant::now();
-        let Some(s) = self.session.as_ref() else { return };
+        let Some(s) = self.session.as_mut() else { return };
         let Some((layer, (w, h))) = self.layer.as_ref() else { return };
         let (out_w, out_h) = (*w, *h);
         // Gliding: a smaller frame, scaled up by the compositor. Everything below is laid out
@@ -645,118 +813,13 @@ impl App {
         if w == 0 || h == 0 || s.windows.is_empty() {
             return;
         }
-        let (sx, sy) = (w as f32 / DESIGN.0, h as f32 / DESIGN.1);
-        let scale = sx.min(sy);
-        // Slint's `length` is logical pixels as f32; the output is drawn at scale 1.
-        let px = |v: f32| v;
-        let n = s.windows.len();
-        let sel = s.selected_index();
-
-        // Cards, deepest first so the front one is painted last; a card leaving past the front
-        // (depth below 0) is painted over everything.
-        let drawn = s.drawn();
-        let mut cards: Vec<(f32, (f32, f32, f32, f32), Card)> = s
-            .windows
-            .iter()
-            .enumerate()
-            .filter_map(|(i, win)| {
-                let (d, appear) = drawn[i];
-                (d > -1.0 && d < model::VISIBLE as f32).then(|| {
-                    let p = model::place_at(d);
-                    let slot = (p.x * sx, p.y * sy, p.w * scale, p.h * scale);
-                    let pic = s.pictures.get(&win.id);
-                    let aspect = pic.map(|(_, (pw, ph))| *pw as f32 / *ph as f32).unwrap_or(DESIGN.0 / DESIGN.1);
-                    let (mut x, mut y, mut cw, mut ch) = model::fit(slot, aspect, d);
-                    // At rest in front, the card is the picture's own size, so it is drawn 1:1.
-                    if let Some((_, (pw, ph))) = pic.filter(|_| !gliding && d.abs() < 1e-3) {
-                        let (pw, ph) = (*pw as f32, *ph as f32);
-                        if (pw - cw).abs() <= 2.0 && (ph - ch).abs() <= 2.0 {
-                            (cw, ch) = (pw, ph);
-                            y = slot.1 + slot.3 - ph;
-                        }
-                    }
-                    (x, y, cw, ch) = (x.round(), y.round(), cw.round(), ch.round());
-                    let k = model::chosen(d);
-                    let note = match (pic.is_some(), !win.current_workspace, win.minimized) {
-                        (true, _, _) | (false, false, false) => "",
-                        (false, true, true) => "on another desktop · minimized",
-                        (false, true, false) => "on another desktop",
-                        (false, false, true) => "minimized",
-                    };
-                    (
-                        d,
-                        (x, y, cw, ch),
-                        Card {
-                            x: px(x),
-                            y: px(y),
-                            w: px(cw),
-                            h: px(ch),
-                            dim: model::dim(d),
-                            fade: model::fade(d) * appear,
-                            front: d < 0.5,
-                            edge_width: if k > 0.5 { 2.0 * scale } else { scale.max(1.0) },
-                            chosen: k,
-                            icon_id: model::icon_id(win).into(),
-                            name: model::name(win).into(),
-                            note: note.into(),
-                            picture: pic.map(|(image, _)| image.clone()).unwrap_or_default(),
-                            has_picture: pic.is_some(),
-                            panes: ModelRc::default(),
-                        },
-                    )
-                })
-            })
-            .collect();
-        cards.sort_by(|a, b| b.0.total_cmp(&a.0));
-        // Each card is drawn only where the nearest opaque card in front of it leaves it showing
-        // (a card fading in or out hides nothing).
-        let cover: Vec<Option<(f32, f32, f32, f32)>> =
-            (0..cards.len()).map(|k| cards[k + 1..].iter().find(|(_, _, c)| c.fade >= 0.999).map(|(_, rect, _)| *rect)).collect();
-        let cards: Vec<Card> = cards
-            .into_iter()
-            .zip(cover)
-            .map(|((_, rect, mut c), cover)| {
-                let panes: Vec<Pane> =
-                    model::uncovered(rect, cover, 12.0 * scale).into_iter().map(|(x, y, w, h)| Pane { x, y, w, h }).collect();
-                c.panes = ModelRc::new(VecModel::from(panes));
-                c
-            })
-            .collect();
-
-        // The time line: each window at its time, moved apart from its neighbours only as far as
-        // keeps their names from touching.
-        let ys = model::line_ys(&s.windows);
-        let dots: Vec<Dot> = s
-            .windows
-            .iter()
-            .enumerate()
-            .map(|(i, win)| Dot { y: px(ys[i] * sy), label: model::clean(&model::name(win), 28).into(), on: i == sel })
-            .collect();
-        let ticks: Vec<Tick> = model::ticks().into_iter().map(|(label, pos)| Tick { y: px((140.0 + pos * 480.0) * sy), label: label.into() }).collect();
-
-        // The caption: the window going, fading out, then the selected one fading in.
-        let (caption, caption_alpha) = match s.caption_was.and_then(|id| s.windows.iter().find(|w| w.id == id)) {
-            Some(was) if s.caption_t < CAPTION_OUT => (was, 1.0 - s.caption_t / CAPTION_OUT),
-            _ => (&s.windows[sel], ((s.caption_t - CAPTION_OUT) / CAPTION_IN).clamp(0.0, 1.0)),
-        };
+        let (n, sel) = (s.windows.len(), s.selected_index());
+        let started = s.started;
         // Pictures are asked at the front card's slot, at full size.
+        let picture_size = fill(&self.view, s, w, h, gliding, &mut self.fixed);
         if !gliding {
-            let front = model::place_at(0.0);
-            self.picture_size = (((front.w * scale).round() as u32).max(16), ((front.h * scale).round() as u32).max(16));
+            self.picture_size = picture_size;
         }
-        self.view.set_cards(ModelRc::new(VecModel::from(cards)));
-        self.view.set_dots(ModelRc::new(VecModel::from(dots)));
-        self.view.set_ticks(ModelRc::new(VecModel::from(ticks)));
-        self.view.set_marker_y(px(s.marker.value() * sy));
-        self.view.set_caption_title(model::name(caption).into());
-        self.view.set_caption_where(model::whereabouts(caption).into());
-        self.view.set_caption_icon(model::icon_id(caption).into());
-        self.view.set_caption_alpha(caption_alpha);
-        self.view.set_typed(s.typed.clone().into());
-        self.view.set_sx(sx);
-        self.view.set_sy(sy);
-        self.view.set_scale(scale);
-
         self.window.set_size(slint::PhysicalSize::new(w, h));
         slint::platform::update_timers_and_animations();
         let surface = layer.wl_surface().clone();
@@ -813,7 +876,174 @@ impl App {
         surface.commit();
         frame.busy = true;
         self.frames[set].next = 1 - i;
-        debug(format_args!("drew {w}x{h}, {n} windows, selected {sel}, {} ms into the session, frame {} ms", s.started.elapsed().as_millis(), frame_started.elapsed().as_millis()));
+        debug(format_args!("drew {w}x{h}, {n} windows, selected {sel}, {} ms into the session, frame {} ms", started.elapsed().as_millis(), frame_started.elapsed().as_millis()));
+    }
+}
+
+/// Lay the session out on the view at `w` x `h` (a design frame scaled to it): the cards, the rail
+/// and its dots, the marker and the caption. Returns the size to ask pictures at (the front slot).
+fn fill(view: &SwitcherView, s: &mut Session, w: u32, h: u32, gliding: bool, fixed: &mut (u32, u32, u32)) -> (u32, u32) {
+    let (sx, sy) = (w as f32 / DESIGN.0, h as f32 / DESIGN.1);
+    let scale = sx.min(sy);
+    // Slint's `length` is logical pixels as f32; the output is drawn at scale 1.
+    let px = |v: f32| v;
+    let sel = s.selected_index();
+    let at_rest = !gliding && !s.animating;
+
+    // Cards, deepest first so the front one is painted last; a card leaving past the front
+    // (depth below 0) is painted over everything.
+    let drawn = s.drawn();
+    let mut cards: Vec<(f32, (f32, f32, f32, f32), Card)> = Vec::new();
+    for (i, win) in s.windows.iter().enumerate() {
+        let (d, appear) = drawn[i];
+        if !(d > -1.0 && d < model::VISIBLE as f32) {
+            continue;
+        }
+        let p = model::place_at(d);
+        let slot = (p.x * sx, p.y * sy, p.w * scale, p.h * scale);
+        let pic = s.pictures.get(&win.id);
+        let aspect = pic.map(|(_, (pw, ph))| *pw as f32 / *ph as f32).unwrap_or(DESIGN.0 / DESIGN.1);
+        let (mut x, mut y, mut cw, mut ch) = model::fit(slot, aspect, d);
+        // At rest in front, the card is the picture's own size, so it is drawn 1:1.
+        if let Some((_, (pw, ph))) = pic.filter(|_| !gliding && d.abs() < 1e-3) {
+            let (pw, ph) = (*pw as f32, *ph as f32);
+            if (pw - cw).abs() <= 2.0 && (ph - ch).abs() <= 2.0 {
+                (cw, ch) = (pw, ph);
+                y = slot.1 + slot.3 - ph;
+            }
+        }
+        (x, y, cw, ch) = (x.round(), y.round(), cw.round(), ch.round());
+        // A card at rest is drawn from a copy scaled to its size (made once per picture and size),
+        // so painting it is a blit and not a resample.
+        let mut picture = pic.map(|(image, _)| image.clone()).unwrap_or_default();
+        if let Some((image, (pw, ph))) = pic.filter(|_| at_rest && (d - d.round()).abs() < 1e-3) {
+            let (tw, th) = (cw as u32, ch as u32);
+            if tw > 0 && th > 0 && (tw < *pw || th < *ph) {
+                if s.scaled.len() > 32 {
+                    s.scaled.clear();
+                }
+                if !s.scaled.contains_key(&(win.id, tw, th)) {
+                    let scaled = image.to_rgba8_premultiplied().and_then(|b| {
+                        let bytes = b.as_bytes();
+                        model::scale_down(bytes, *pw, *ph, tw, th)
+                    });
+                    if let Some(bytes) = scaled {
+                        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(tw, th);
+                        buf.make_mut_bytes().copy_from_slice(&bytes);
+                        s.scaled.insert((win.id, tw, th), Image::from_rgba8_premultiplied(buf));
+                    }
+                }
+                if let Some(img) = s.scaled.get(&(win.id, tw, th)) {
+                    picture = img.clone();
+                }
+            }
+        }
+        let k = model::chosen(d);
+        let note = match (pic.is_some(), !win.current_workspace, win.minimized) {
+            (true, _, _) | (false, false, false) => "",
+            (false, true, true) => "on another desktop · minimized",
+            (false, true, false) => "on another desktop",
+            (false, false, true) => "minimized",
+        };
+        cards.push((
+            d,
+            (x, y, cw, ch),
+            Card {
+                x: px(x),
+                y: px(y),
+                w: px(cw),
+                h: px(ch),
+                dim: model::dim(d),
+                fade: model::fade(d) * appear,
+                front: d < 0.5,
+                edge_width: if k > 0.5 { 2.0 * scale } else { scale.max(1.0) },
+                chosen: k,
+                icon_id: model::icon_id(win).into(),
+                name: model::name(win).into(),
+                note: note.into(),
+                picture,
+                has_picture: pic.is_some(),
+                panes: ModelRc::default(),
+            },
+        ));
+    }
+    cards.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Each card is drawn only where the nearest opaque card in front of it leaves it showing
+    // (a card fading in or out hides nothing).
+    let cover: Vec<Option<(f32, f32, f32, f32)>> =
+        (0..cards.len()).map(|k| cards[k + 1..].iter().find(|(_, _, c)| c.fade >= 0.999).map(|(_, rect, _)| *rect)).collect();
+    let cards: Vec<Card> = cards
+        .into_iter()
+        .zip(cover)
+        .map(|((_, rect, mut c), cover)| {
+            let panes: Vec<Pane> = model::uncovered(rect, cover, 12.0 * scale).into_iter().map(|(x, y, w, h)| Pane { x, y, w, h }).collect();
+            c.panes = ModelRc::new(VecModel::from(panes));
+            c
+        })
+        .collect();
+
+    // The time rail: drawn once for a size and a list (the curve, ticks and shoulders as one
+    // baked strip, the hour labels, a dot at each window's time), not again for a card moving.
+    if *fixed != (w, h, s.id) {
+        *fixed = (w, h, s.id);
+        let strip_h = (model::STRIP.1 * sy).round().max(1.0) as u32;
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, strip_h);
+        buf.make_mut_bytes().copy_from_slice(&model::bake_rail(w, strip_h, sx, sy));
+        view.set_rail(Image::from_rgba8_premultiplied(buf));
+        view.set_rail_y(px(model::STRIP.0 * sy));
+        view.set_rail_h(px(strip_h as f32));
+        let ticks: Vec<Tick> = model::rail_marks()
+            .into_iter()
+            .filter_map(|(x, _, label)| label.map(|label| Tick { x: px(x * sx), y: px((model::rail_y(x) + 13.0) * sy), label: label.into() }))
+            .collect();
+        view.set_ticks(ModelRc::new(VecModel::from(ticks)));
+        let dots: Vec<Dot> = (0..s.windows.len())
+            .filter_map(|i| s.rail_x(i).map(|x| Dot { x: px(x * sx), y: px(model::rail_y(x) * sy), on: i == sel }))
+            .collect();
+        view.set_dots(ModelRc::new(VecModel::from(dots)));
+    }
+
+    // The caption: the window going, fading out, then the selected one fading in. The marker's
+    // time is the caption's window's, so the two change at the same moment.
+    let (caption, caption_alpha) = match s.caption_was.and_then(|id| s.windows.iter().find(|w| w.id == id)) {
+        Some(was) if s.caption_t < CAPTION_OUT => (was, 1.0 - s.caption_t / CAPTION_OUT),
+        _ => (&s.windows[sel], ((s.caption_t - CAPTION_OUT) / CAPTION_IN).clamp(0.0, 1.0)),
+    };
+    let when = model::last_active(caption.idle_ms, s.now);
+    let marker_x = s.marker.value();
+    view.set_marker_on(model::rail_point(when).is_some());
+    view.set_marker_x(px(marker_x * sx));
+    view.set_marker_y(px(model::rail_y(marker_x) * sy));
+    view.set_marker_label(match when {
+        model::LastActive::Today(m) | model::LastActive::Yesterday(m) => model::clock(m).into(),
+        _ => "".into(),
+    });
+    view.set_cards(ModelRc::new(VecModel::from(cards)));
+    view.set_caption_title(model::name(caption).into());
+    view.set_caption_where(model::caption_line(caption, s.now).into());
+    view.set_caption_icon(model::icon_id(caption).into());
+    view.set_caption_alpha(caption_alpha);
+    view.set_open_label(model::open_label(caption).into());
+    view.set_typed(s.typed.clone().into());
+    view.set_sx(sx);
+    view.set_sy(sy);
+    view.set_scale(scale);
+    let front = model::place_at(0.0);
+    (((front.w * scale).round() as u32).max(16), ((front.h * scale).round() as u32).max(16))
+}
+
+/// The local minute of the day (0..1440, with the seconds as a fraction): the session's one
+/// sample of the clock, which every window's time of day is worked from.
+fn local_minute() -> f32 {
+    // Safety: `time` takes no pointer here, and `localtime_r` fills the `tm` it is given and
+    // keeps no reference to it.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return 0.0;
+        }
+        tm.tm_hour as f32 * 60.0 + tm.tm_min as f32 + tm.tm_sec as f32 / 60.0
     }
 }
 

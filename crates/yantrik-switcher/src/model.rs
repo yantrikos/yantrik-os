@@ -37,24 +37,25 @@ pub struct Place {
 /// The slot at depth `d` (GPT-6 Astra's art direction, 20 Oct 2026): each step back is a tenth
 /// smaller and moves up and right by less than the last (144, 128, 112, 96 across; 64, 56, 48,
 /// 40 up), so every card behind the front one shows a band of its top and a strip of its right
-/// side, its own window content rather than a stack of title bars:
+/// side, its own window content rather than a stack of title bars. The whole stack sits 16 px
+/// higher than it did, to leave the caption and the time rail room under it (First light, #1719):
 ///
 /// | depth | x   | y   | w   | h   |
 /// |-------|-----|-----|-----|-----|
-/// | 0     | 80  | 240 | 640 | 400 |
-/// | 1     | 224 | 176 | 576 | 360 |
-/// | 2     | 352 | 120 | 512 | 320 |
-/// | 3     | 464 | 72  | 448 | 280 |
-/// | 4     | 560 | 32  | 384 | 240 |
+/// | 0     | 80  | 224 | 640 | 400 |
+/// | 1     | 224 | 160 | 576 | 360 |
+/// | 2     | 352 | 104 | 512 | 320 |
+/// | 3     | 464 | 56  | 448 | 280 |
+/// | 4     | 560 | 16  | 384 | 240 |
 ///
 /// `d` may be fractional (mid-glide), past the last drawn depth (fading out at the back) or
 /// below 0: the card that was in front, leaving past the viewer, grows a tenth by -1 and drifts
 /// a little left and up, which reads as coming toward you without any perspective.
 pub fn place_at(d: f32) -> Place {
     let (x, y) = if d < 0.0 {
-        (80.0 + 40.0 * d, 240.0 + 14.0 * d)
+        (80.0 + 40.0 * d, 224.0 + 14.0 * d)
     } else {
-        (80.0 + 144.0 * d - 8.0 * d * (d - 1.0), 240.0 - 64.0 * d + 4.0 * d * (d - 1.0))
+        (80.0 + 144.0 * d - 8.0 * d * (d - 1.0), 224.0 - 64.0 * d + 4.0 * d * (d - 1.0))
     };
     let k = (1.0 - 0.1 * d).max(0.3);
     Place { x, y, w: 640.0 * k, h: 400.0 * k, depth: d.max(0.0).round() as usize }
@@ -133,6 +134,86 @@ pub fn uncovered(card: (f32, f32, f32, f32), cover: Option<(f32, f32, f32, f32)>
     piece(0.0, t, l, b - t);
     piece(r, t, cw - r, b - t);
     out
+}
+
+/// The rail's strip in the design frame: its top and height. It holds the curve, its shoulders
+/// and the ticks; the labels and dots are drawn over it.
+pub const STRIP: (f32, f32) = (700.0, 60.0);
+
+/// The rail's curve, shoulders and ticks as one transparent premultiplied RGBA strip, `w` x `h`
+/// pixels for an output `sx`, `sy` times the design frame, drawn once and blitted (DESIGN.md: "bake
+/// ticks and shoulders into a transparent strip"). The line is 1.3 design px, with a faint shoulder
+/// of 5 px and a fainter one of 15 below it; quarter-hour ticks are 4 px and hour ticks 9.
+pub fn bake_rail(w: u32, h: u32, sx: f32, sy: f32) -> Vec<u8> {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let top = STRIP.0 * sy;
+    // Source-over of a colour at `a` (0..1) onto a premultiplied pixel.
+    let mut put = |x: i32, y: i32, c: [f32; 3], a: f32| {
+        if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || a <= 0.0 {
+            return;
+        }
+        let i = ((y as u32 * w + x as u32) * 4) as usize;
+        let k = 1.0 - a.min(1.0);
+        for j in 0..3 {
+            px[i + j] = (px[i + j] as f32 * k + c[j] * a * 255.0).round().min(255.0) as u8;
+        }
+        px[i + 3] = (px[i + 3] as f32 * k + a * 255.0).round().min(255.0) as u8;
+    };
+    let line = [0.455, 0.620, 0.769]; // #749ec4
+    let tick = [0.659, 0.843, 1.0]; // #a8d7ff
+    let (x0, x1) = (RAIL_X.0 * sx, RAIL_X.1 * sx);
+    for xi in (x0.floor() as i32)..=(x1.ceil() as i32) {
+        let y = rail_y((xi as f32 + 0.5) / sx) * sy - top;
+        let thick = 1.3 * sy;
+        // Shoulders under the line, then the line, by how much of each pixel they cover.
+        for yi in ((y - 15.0 * sy).floor() as i32)..=((y + thick).ceil() as i32) {
+            let (a, b) = (yi as f32, yi as f32 + 1.0);
+            let cover = |lo: f32, hi: f32| (b.min(hi) - a.max(lo)).max(0.0);
+            put(xi, yi, line, 0.05 * cover(y + thick, y + 15.0 * sy));
+            put(xi, yi, line, 0.09 * cover(y + thick, y + 5.0 * sy));
+            put(xi, yi, line, cover(y, y + thick));
+        }
+    }
+    for (x, hour, _) in rail_marks() {
+        let xi = (x * sx).round() as i32;
+        let y = rail_y(x) * sy - top + 1.3 * sy;
+        let len = (if hour { 9.0 } else { 4.0 } * sy).round() as i32;
+        for k in 0..len {
+            put(xi, (y + 1.0).round() as i32 + k, tick, 0.6);
+        }
+    }
+    px
+}
+
+/// A picture scaled to `tw` x `th` by averaging the source pixels each lands on (premultiplied
+/// RGBA, `sw` x `sh`): done once per picture and size when the stack is still, so a card behind
+/// is then blitted 1:1 and never resampled while it is drawn. None for a size that cannot be had.
+pub fn scale_down(src: &[u8], sw: u32, sh: u32, tw: u32, th: u32) -> Option<Vec<u8>> {
+    if sw == 0 || sh == 0 || tw == 0 || th == 0 || tw > sw || th > sh || src.len() != (sw as usize) * (sh as usize) * 4 {
+        return None;
+    }
+    let mut out = vec![0u8; (tw * th * 4) as usize];
+    for ty in 0..th {
+        let (y0, y1) = ((ty * sh / th) as usize, (((ty + 1) * sh).div_ceil(th)).min(sh) as usize);
+        for tx in 0..tw {
+            let (x0, x1) = ((tx * sw / tw) as usize, (((tx + 1) * sw).div_ceil(tw)).min(sw) as usize);
+            let mut sum = [0u32; 4];
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * sw as usize + x) * 4;
+                    for (c, v) in sum.iter_mut().enumerate() {
+                        *v += src[i + c] as u32;
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)).max(1) as u32;
+            let o = ((ty * tw + tx) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = ((sum[c] + n / 2) / n) as u8;
+            }
+        }
+    }
+    Some(out)
 }
 
 /// A value easing to a new one over `dur` seconds (cubic ease-out), retargeted from wherever it
@@ -371,58 +452,99 @@ pub fn icon_id(w: &Window) -> String {
     }
 }
 
-/// How long ago, to the minute (yantrik_foundation::time::ago_precise): "just now", "4 min ago",
-/// "2 h 15 min ago". `None` when labwc never saw the window focused.
-pub fn ago(idle_ms: u32) -> Option<String> {
-    (idle_ms != 0).then(|| {
-        yantrik_foundation::time::ago_precise(std::time::Duration::from_millis(u64::from(idle_ms)))
-    })
+/// Minutes in a day.
+pub const DAY: f32 = 1440.0;
+
+/// Where a window was last active, against the local day the session sample (`now`) is in. There
+/// is no wall clock in the protocol, only how long ago (`idle_ms`), so the time of day is the
+/// sample's local minute less that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LastActive {
+    /// labwc never saw the window focused (`idle_ms` 0): no time, so no point on the rail.
+    Unknown,
+    /// Today, at this minute of the day (0..1440, fractional).
+    Today(f32),
+    /// Before today's midnight, at this minute of the day before it; not more than a day back.
+    Yesterday(f32),
+    /// More than a day before today's midnight.
+    Older,
 }
 
-/// The time line runs from now (top) to two hours ago (bottom) on a log scale, so the last few
-/// minutes, where most switching happens, get most of the room. Older than two hours sits in the
-/// "earlier" band at the very bottom. Returns 0.0 (now) to 1.0 (earlier).
-pub fn timeline_pos(idle_ms: u32) -> f32 {
-    let min = idle_ms as f32 / 60_000.0;
-    if min > 120.0 {
-        return 1.0;
+/// When a window last had focus, from how long ago and the session sample's local minute of the
+/// day (0..1440).
+pub fn last_active(idle_ms: u32, now: f32) -> LastActive {
+    if idle_ms == 0 {
+        return LastActive::Unknown;
     }
-    0.92 * (1.0 + min).log10() / 121f32.log10()
-}
-
-/// Nudge positions apart so no two labels on the time line are closer than `gap`: each keeps its
-/// order and moves down only as far as it must. Returned in the input's order.
-pub fn spread(ys: Vec<f32>, gap: f32) -> Vec<f32> {
-    let mut order: Vec<usize> = (0..ys.len()).collect();
-    order.sort_by(|&a, &b| ys[a].partial_cmp(&ys[b]).unwrap_or(std::cmp::Ordering::Equal));
-    let mut out = ys.clone();
-    let mut last: Option<f32> = None;
-    for i in order {
-        let y = match last {
-            Some(prev) if ys[i] < prev + gap => prev + gap,
-            _ => ys[i],
-        };
-        out[i] = y;
-        last = Some(y);
+    let now = now.clamp(0.0, DAY);
+    let back = idle_ms as f32 / 60_000.0;
+    if back <= now {
+        return LastActive::Today(now - back);
     }
-    out
+    let before_midnight = back - now;
+    if before_midnight <= DAY {
+        LastActive::Yesterday(DAY - before_midnight)
+    } else {
+        LastActive::Older
+    }
 }
 
-/// Where on the time line (design pixels, from the frame's top) a window last used `idle_ms` ago
-/// sits: "now" at 140, "earlier" at 620.
-pub fn time_y(idle_ms: u32) -> f32 {
-    140.0 + timeline_pos(idle_ms) * 480.0
+/// The rail's left and right ends in the 1280x800 design frame; the local day runs across it
+/// (the desk's day arc, DESIGN.md: x = 60 + 1160 * minute / 1440).
+pub const RAIL_X: (f32, f32) = (60.0, 1220.0);
+/// The rail's top at its middle (noon) and how far its ends sit below that: the desk's arc, but
+/// shallower (the desk's falls 0.0002 * 580^2 = 67 px over the same run), so it fits a strip
+/// under the caption.
+pub const RAIL_APEX: f32 = 716.0;
+pub const RAIL_DROP: f32 = 26.0;
+
+/// The x of a minute of the day on the rail (design pixels), clamped to the day.
+pub fn rail_x(minute: f32) -> f32 {
+    RAIL_X.0 + (RAIL_X.1 - RAIL_X.0) * minute.clamp(0.0, DAY) / DAY
 }
 
-/// Each window's place on the time line, in design pixels: its time (`time_y`), spread so no two
-/// names are closer than 22 px. In the windows' order.
-pub fn line_ys(windows: &[Window]) -> Vec<f32> {
-    spread(windows.iter().map(|w| time_y(w.idle_ms)).collect(), 22.0)
+/// The y of the rail's curve at design x.
+pub fn rail_y(x: f32) -> f32 {
+    let u = (x - 640.0) / ((RAIL_X.1 - RAIL_X.0) / 2.0);
+    RAIL_APEX + RAIL_DROP * u * u
 }
 
-/// The time line's marks: label and position.
-pub fn ticks() -> Vec<(&'static str, f32)> {
-    vec![("now", 0.0), ("1 min", timeline_pos(60_000)), ("10 min", timeline_pos(600_000)), ("1 h", timeline_pos(3_600_000)), ("earlier", 1.0)]
+/// Where a window's dot goes on the rail: its time today; a window from before today at the day's
+/// true boundary (midnight, the rail's left end); none for an unknown time.
+pub fn rail_point(l: LastActive) -> Option<f32> {
+    match l {
+        LastActive::Unknown => None,
+        LastActive::Today(m) => Some(rail_x(m)),
+        LastActive::Yesterday(_) | LastActive::Older => Some(rail_x(0.0)),
+    }
+}
+
+/// "08:42" for a minute of the day.
+pub fn clock(minute: f32) -> String {
+    let m = (minute.clamp(0.0, DAY - 1.0)).floor() as u32;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// The caption's "Last active at 08:42", said plainly for the other cases too.
+pub fn last_active_text(l: LastActive) -> String {
+    match l {
+        LastActive::Unknown => "Last active time unknown".into(),
+        LastActive::Today(m) => format!("Last active at {}", clock(m)),
+        LastActive::Yesterday(m) => format!("Last active yesterday at {}", clock(m)),
+        LastActive::Older => "Last active before yesterday".into(),
+    }
+}
+
+/// The rail's marks: every quarter hour (96 and the day's end), longer on the hour, labelled
+/// every third hour. (design x, on the hour, label)
+pub fn rail_marks() -> Vec<(f32, bool, Option<String>)> {
+    (0..=96u32)
+        .map(|i| {
+            let minute = i as f32 * 15.0;
+            let label = (i % 12 == 0).then(|| if i == 96 { "24:00".to_string() } else { clock(minute) });
+            (rail_x(minute), i % 4 == 0, label)
+        })
+        .collect()
 }
 
 /// The window type-to-jump goes to: the first, from the selected one onwards in labwc's order,
@@ -441,8 +563,8 @@ pub fn jump(windows: &[Window], selected: usize, typed: &str) -> Option<usize> {
     })
 }
 
-/// The caption's second line: where the window is and when it was last used.
-pub fn whereabouts(w: &Window) -> String {
+/// Where a window is: its app when the title does not say it, its desktop, and "minimized".
+pub fn place(w: &Window) -> Vec<String> {
     let mut parts = Vec::new();
     // The app, when the title does not already say it: "Notes · this desktop" for a note.
     // One of ours is said by its name, never by the id it declares: its windows declare their
@@ -466,11 +588,31 @@ pub fn whereabouts(w: &Window) -> String {
     if w.minimized {
         parts.push("minimized".into());
     }
-    // Focused within the last minute is "in use", read off the time and not the words for it.
-    if let Some(a) = ago(w.idle_ms) {
-        parts.push(if w.idle_ms < 60_000 { "in use".into() } else { format!("used {a}") });
-    }
+    parts
+}
+
+/// The caption on the stack: "Last active at 14:26 · this desktop", `now` being the session
+/// sample's minute of the local day.
+pub fn caption_line(w: &Window, now: f32) -> String {
+    let mut parts = vec![last_active_text(last_active(w.idle_ms, now))];
+    parts.extend(place(w));
     parts.join(" · ")
+}
+
+/// The primary button: "Open Notes". The app's name for one of ours, else the id it declared
+/// (cleaned, short), else "window". Never the title: a title is anyone's to write.
+pub fn open_label(w: &Window) -> String {
+    let icon = icon_id(w);
+    let app = yantrik_ui_kit::app_names::APP_NAMES
+        .iter()
+        .find(|(id, _)| *id == icon)
+        .map(|(_, n)| n.to_string())
+        .unwrap_or_else(|| clean(&w.app_id, 24));
+    if app.is_empty() {
+        "Open window".into()
+    } else {
+        format!("Open {app}")
+    }
 }
 
 #[cfg(test)]
@@ -497,7 +639,7 @@ mod tests {
         assert_eq!(depth(1, 2, 5), 4, "the one before the selection is the deepest");
         let (front, back) = (place_at(0.0), place_at(4.0));
         assert!(back.w < front.w && back.x > front.x && back.y < front.y);
-        assert_eq!((front.x, front.y, front.w, front.h), (80.0, 240.0, 640.0, 400.0));
+        assert_eq!((front.x, front.y, front.w, front.h), (80.0, 224.0, 640.0, 400.0));
     }
 
     #[test]
@@ -519,21 +661,113 @@ mod tests {
         assert_eq!(icon_id(&w), "foot");
     }
 
+    // 14:30 on the session's clock.
+    const NOW: f32 = 14.0 * 60.0 + 30.0;
+
     #[test]
-    fn age_is_said_plainly_and_unknown_is_not_made_up() {
-        assert_eq!(ago(0), None);
-        assert_eq!(ago(5_000).as_deref(), Some("just now"));
-        assert_eq!(ago(4 * 60_000).as_deref(), Some("4 min ago"));
-        assert_eq!(ago(60 * 60_000).as_deref(), Some("1 h ago"));
-        assert_eq!(ago(135 * 60_000).as_deref(), Some("2 h 15 min ago"));
+    fn a_known_time_sits_where_the_day_puts_it() {
+        // 4 minutes ago at 14:30 is 14:26, on the rail's day axis: 60 + 1160 * 866 / 1440.
+        let l = last_active(4 * 60_000, NOW);
+        assert_eq!(l, LastActive::Today(866.0));
+        let x = rail_point(l).unwrap();
+        assert!((x - (60.0 + 1160.0 * 866.0 / 1440.0)).abs() < 1e-3, "{x}");
+        assert_eq!(last_active_text(l), "Last active at 14:26");
+        // Noon is the middle of the rail, and its curve's top.
+        assert_eq!(rail_x(720.0), 640.0);
+        assert_eq!(rail_y(640.0), RAIL_APEX);
+        assert!(rail_y(60.0) > rail_y(640.0) && (rail_y(60.0) - rail_y(1220.0)).abs() < 1e-3);
+        assert_eq!(rail_y(60.0), RAIL_APEX + RAIL_DROP);
     }
 
     #[test]
-    fn the_time_line_gives_recent_minutes_most_of_the_room() {
-        let (one, ten, hour) = (timeline_pos(60_000), timeline_pos(600_000), timeline_pos(3_600_000));
-        assert!(timeline_pos(0) == 0.0 && one > 0.0 && ten > one && hour > ten && hour < 1.0);
-        assert!(one > 0.1, "the first minute is not squeezed to nothing: {one}");
-        assert_eq!(timeline_pos(10 * 3_600_000), 1.0, "older than two hours is 'earlier'");
+    fn an_unknown_time_gets_no_point() {
+        let l = last_active(0, NOW);
+        assert_eq!(l, LastActive::Unknown);
+        assert_eq!(rail_point(l), None, "not 'now', not midnight: nowhere");
+        assert_eq!(last_active_text(l), "Last active time unknown");
+    }
+
+    #[test]
+    fn a_window_older_than_today_sits_on_the_day_boundary() {
+        // 15 h ago at 14:30 is 23:30 yesterday; 3 days ago is just older.
+        let y = last_active(15 * 3_600_000, NOW);
+        assert_eq!(y, LastActive::Yesterday(23.0 * 60.0 + 30.0));
+        assert_eq!(rail_point(y), Some(RAIL_X.0), "midnight's end of the rail");
+        assert_eq!(last_active_text(y), "Last active yesterday at 23:30");
+        let o = last_active(3 * 24 * 3_600_000, NOW);
+        assert_eq!(o, LastActive::Older);
+        assert_eq!(rail_point(o), Some(RAIL_X.0));
+        // Exactly midnight is still today; a minute before it is not.
+        assert_eq!(last_active((NOW as u32) * 60_000, NOW), LastActive::Today(0.0));
+        assert!(matches!(last_active((NOW as u32 + 1) * 60_000, NOW), LastActive::Yesterday(_)));
+        // The clock itself is a sample: before midnight and after it are both in the day.
+        assert_eq!(last_active(60_000, 0.5), LastActive::Yesterday(1439.5));
+    }
+
+    #[test]
+    fn the_rail_marks_every_quarter_hour_and_labels_every_third_hour() {
+        let marks = rail_marks();
+        assert_eq!(marks.len(), 97);
+        assert_eq!(marks.iter().filter(|m| m.1).count(), 25, "an hour tick each hour, 0 to 24");
+        let labels: Vec<_> = marks.iter().filter_map(|m| m.2.clone()).collect();
+        assert_eq!(labels, ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "24:00"]);
+        assert_eq!((marks[0].0, marks[96].0), RAIL_X);
+    }
+
+    #[test]
+    fn the_baked_rail_has_a_line_ticks_and_nothing_else() {
+        let (w, h) = (1280u32, 60u32);
+        let px = bake_rail(w, h, 1.0, 1.0);
+        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+        let top = STRIP.0;
+        // The line at noon, a hair above it empty, outside the rail's ends empty.
+        let ly = (rail_y(640.0) - top) as u32;
+        assert!(alpha(640, ly) > 200 && alpha(640, ly - 2) == 0);
+        assert_eq!(alpha(20, ly), 0);
+        // An hour tick under 06:00 is 9 px long, a quarter tick 4.
+        let col = |x: u32| (0..h).filter(|&y| alpha(x, y) >= 150).count();
+        let hour = rail_x(360.0).round() as u32;
+        let quarter = rail_x(375.0).round() as u32;
+        assert!(col(hour) >= 9 + 1 && col(hour) > col(quarter) + 3, "{} {}", col(hour), col(quarter));
+    }
+
+    #[test]
+    fn a_scaled_picture_keeps_its_average_and_refuses_to_grow() {
+        let src: Vec<u8> = (0..4 * 4).flat_map(|i| [i as u8 * 10, 0, 0, 255]).collect();
+        let out = scale_down(&src, 4, 4, 2, 2).unwrap();
+        // The top-left 2x2 of source reds (0, 10, 40, 50) average 25.
+        assert_eq!(out[0], 25);
+        assert_eq!(out[3], 255);
+        assert!(scale_down(&src, 4, 4, 8, 8).is_none());
+        assert!(scale_down(&src[..10], 4, 4, 2, 2).is_none());
+    }
+
+    /// The stack for a list of `n` windows: one slot per card shown, front first.
+    fn stack(n: usize) -> Vec<(Place, f32, f32)> {
+        (0..n.min(VISIBLE)).map(|d| (place_at(d as f32), dim(d as f32), fade(d as f32))).collect()
+    }
+
+    #[test]
+    fn the_depth_layout_holds_for_1_2_4_and_8_windows() {
+        for (n, shown) in [(1usize, 1usize), (2, 2), (4, 4), (8, 5)] {
+            let s = stack(n);
+            assert_eq!(s.len(), shown, "{n} windows");
+            // The front card is whole: no veil, in its slot, 100% opaque.
+            assert_eq!((s[0].0.x, s[0].0.y, s[0].0.w, s[0].0.h, s[0].1, s[0].2), (80.0, 224.0, 640.0, 400.0, 0.0, 1.0));
+            for pair in s.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                assert!(b.0.w < a.0.w && b.0.h < a.0.h, "deeper is smaller ({n})");
+                assert!(b.0.y < a.0.y, "deeper is higher ({n})");
+                assert!(b.1 > a.1, "deeper is darker ({n})");
+            }
+            // Solid, never see-through: every shown card is fully opaque and its veil is partial.
+            assert!(s.iter().all(|c| c.2 == 1.0 && c.1 < 0.5), "{n} windows");
+            // And all of it is on the 1280x800 frame, above the caption (y 636).
+            assert!(s.iter().all(|c| c.0.y >= 0.0 && c.0.y + c.0.h <= 636.0 && c.0.x + c.0.w <= 1280.0), "{n} windows");
+        }
+        // The stack is one parameter: depth 1.5 is between depths 1 and 2 in every quantity.
+        let (a, m, b) = (place_at(1.0), place_at(1.5), place_at(2.0));
+        assert!(m.w < a.w && m.w > b.w && m.y < a.y && m.y > b.y && dim(1.5) > dim(1.0) && dim(1.5) < dim(2.0));
     }
 
     #[test]
@@ -547,22 +781,13 @@ mod tests {
     }
 
     #[test]
-    fn the_caption_says_where_and_when() {
+    fn the_caption_says_where() {
         let mut w = win(1, "Weather", 4 * 60_000);
-        assert_eq!(whereabouts(&w), "this desktop · used 4 min ago");
+        assert_eq!(place(&w).join(" · "), "this desktop");
         w.current_workspace = false;
         w.workspace = "Workspace 2".into();
         w.minimized = true;
-        assert_eq!(whereabouts(&w), "Workspace 2 · minimized · used 4 min ago");
-    }
-
-    #[test]
-    fn labels_at_the_same_moment_do_not_sit_on_each_other() {
-        let out = spread(vec![120.0, 120.0, 300.0, 125.0], 18.0);
-        assert_eq!(out[0], 120.0);
-        assert_eq!(out[1], 138.0);
-        assert_eq!(out[3], 156.0, "the third at 'now' goes below the second");
-        assert_eq!(out[2], 300.0, "one far away is left alone");
+        assert_eq!(place(&w).join(" · "), "Workspace 2 · minimized");
     }
 
     #[test]
@@ -581,11 +806,22 @@ mod tests {
     }
 
     #[test]
+    fn the_caption_says_when_by_the_clock_and_the_button_names_the_app() {
+        let mut w = win(1, "Handover", 4 * 60_000);
+        w.app_id = "yantrik-notes".into();
+        assert_eq!(caption_line(&w, NOW), "Last active at 14:26 · Notes · this desktop");
+        assert_eq!(open_label(&w), "Open Notes");
+        let w = win(2, "Evil\u{202e}Title", 0);
+        assert_eq!(caption_line(&w, NOW), "Last active time unknown · this desktop");
+        assert_eq!(open_label(&w), "Open window", "a title is never the button's text");
+    }
+
+    #[test]
     fn a_note_says_which_app_it_is_in() {
         let w = win(1, "Handover - Editor", 2 * 60_000);
-        assert_eq!(whereabouts(&w), "this desktop · used 2 min ago", "the title already says Editor");
+        assert_eq!(place(&w).join(" · "), "this desktop", "the title already says Editor");
         let w = win(1, "Notes", 2 * 60_000);
-        assert_eq!(whereabouts(&w), "this desktop · used 2 min ago");
+        assert_eq!(place(&w).join(" · "), "this desktop");
     }
 
     /// Our windows declare their program now. The caption says the app's name where the title
@@ -594,26 +830,26 @@ mod tests {
     fn one_of_ours_is_said_by_its_name_and_never_by_the_id_it_declares() {
         let mut w = win(1, "Calendar", 2 * 60_000);
         w.app_id = "yantrik-calendar".into();
-        assert_eq!(whereabouts(&w), "this desktop · used 2 min ago", "the title already says Calendar");
+        assert_eq!(place(&w).join(" · "), "this desktop", "the title already says Calendar");
         let mut w = win(2, "Handover", 2 * 60_000);
         w.app_id = "yantrik-notes".into();
-        assert_eq!(whereabouts(&w), "Notes · this desktop · used 2 min ago");
+        assert_eq!(place(&w).join(" · "), "Notes · this desktop");
         let mut w = win(3, "CPU", 2 * 60_000);
         w.app_id = "yantrik-system-monitor".into();
-        assert_eq!(whereabouts(&w), "System Monitor · this desktop · used 2 min ago");
+        assert_eq!(place(&w).join(" · "), "System Monitor · this desktop");
         let mut w = win(4, "report.pdf", 2 * 60_000);
         w.app_id = "evince".into();
-        assert_eq!(whereabouts(&w), "evince · this desktop · used 2 min ago", "anyone else's app is said as it said itself");
+        assert_eq!(place(&w).join(" · "), "evince · this desktop", "anyone else's app is said as it said itself");
     }
 
     #[test]
     fn the_slots_are_the_art_directions() {
         let want = [
-            (80.0, 240.0, 640.0, 400.0),
-            (224.0, 176.0, 576.0, 360.0),
-            (352.0, 120.0, 512.0, 320.0),
-            (464.0, 72.0, 448.0, 280.0),
-            (560.0, 32.0, 384.0, 240.0),
+            (80.0, 224.0, 640.0, 400.0),
+            (224.0, 160.0, 576.0, 360.0),
+            (352.0, 104.0, 512.0, 320.0),
+            (464.0, 56.0, 448.0, 280.0),
+            (560.0, 16.0, 384.0, 240.0),
         ];
         for (d, (x, y, w, h)) in want.into_iter().enumerate() {
             let p = place_at(d as f32);
@@ -626,7 +862,7 @@ mod tests {
         }
         // Leaving past the front: a tenth bigger by -1, a little left and up.
         let out = place_at(-1.0);
-        assert_eq!((out.x, out.y, out.w, out.h), (40.0, 226.0, 704.0, 440.0));
+        assert_eq!((out.x, out.y, out.w, out.h), (40.0, 210.0, 704.0, 440.0));
         let mid = place_at(0.5);
         assert!(mid.w < place_at(0.0).w && mid.w > place_at(1.0).w);
     }
