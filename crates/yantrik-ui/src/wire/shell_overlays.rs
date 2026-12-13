@@ -127,7 +127,10 @@ impl Overlay {
             Overlay::Palette => ui.set_command_palette_open(false),
             Overlay::TaskbarMenu => ui.set_taskbar_menu_open(false),
             Overlay::MindsPeek => ui.global::<crate::MindPanelState>().set_peek(false),
-            Overlay::Switcher => ui.set_alt_tab_open(false),
+            Overlay::Switcher => {
+                crate::control_switcher::forget();
+                ui.set_alt_tab_open(false)
+            }
         }
     }
 }
@@ -456,12 +459,16 @@ mod coordinator_tests {
         // bridge's `minds-peek-opened` (wired to the same announcement).
         let bridge = include_str!("../../../yantrik-ui-slint/ui/components/desk_bridge.slint");
         for (name, text) in [("app.slint", app), ("desk_bridge.slint", bridge)] {
-            for stmt in text.split(';').filter(|s| s.contains("MindPanelState.peek = true")) {
-                let rest = &text[text.find(stmt).unwrap() + stmt.len()..];
-                let next = rest[1..].split(';').next().unwrap_or("");
+            // Every occurrence, not only the first.
+            let sites: Vec<usize> = text.match_indices("MindPanelState.peek = true").map(|(at, _)| at).collect();
+            assert!(!sites.is_empty() || name == "app.slint", "{name}: read the peek's setters");
+            for at in sites {
+                let rest = &text[at..];
+                let after = rest.split_once(';').map_or("", |(_, r)| r);
+                let next = after.split(';').next().unwrap_or("");
                 assert!(
                     next.contains("ordinary-overlay-opened(\"minds-peek\")") || next.contains("minds-peek-opened()"),
-                    "{name} sets the peek without announcing it: {stmt};{next}"
+                    "{name} sets the peek without announcing it: at byte {at}: {next}"
                 );
             }
         }
@@ -503,6 +510,82 @@ mod coordinator_tests {
                 assert!(line.contains("if ") || !line.trim_end().ends_with(';'), "{file} ignores make_room's answer: {line}");
             }
         }
+    }
+
+    /// Every Rust place that sets an ordinary overlay's open flag to true asks the coordinator in
+    /// the same function (`make_room`, and acts on the answer), or is listed here with why it need
+    /// not. A path that never asks, and is not listed, fails.
+    #[test]
+    fn every_place_that_opens_an_ordinary_overlay_asks_the_coordinator() {
+        const FLAGS: [&str; 14] = [
+            "set_app_grid_open", "set_lens_open", "set_today_open", "set_quick_settings_open", "set_network_open",
+            "set_battery_popover_open", "set_power_menu_open", "set_clip_panel_open", "set_cheat_sheet_open",
+            "set_mind_menu_open", "set_minds_panel_open", "set_command_palette_open", "set_taskbar_menu_open",
+            "set_alt_tab_open",
+        ];
+        // (file, flag, how many sites): opened from a click, key or UI event, never from a control
+        // answer that claims what is on the screen. The `changed` hook in app.slint announces the
+        // opening, which puts the rest away and puts a blocked one straight back with the toast
+        // (`opened`). The Lens is never blocked by a card (it hosts it).
+        const UI_EVENT_OPENERS: [(&str, &str, usize); 13] = [
+            ("picker/mod.rs", "set_lens_open", 1),
+            ("wire/minds_panel.rs", "set_lens_open", 1),
+            ("wire/command_palette.rs", "set_quick_settings_open", 1),
+            ("wire/command_palette.rs", "set_power_menu_open", 1),
+            ("wire/command_palette.rs", "set_lens_open", 1),
+            ("wire/command_palette.rs", "set_command_palette_open", 1),
+            ("wire/lens.rs", "set_command_palette_open", 1),
+            ("wire/launcher.rs", "set_lens_open", 1),
+            ("wire/onboarding.rs", "set_lens_open", 1),
+            ("wire/window_switcher.rs", "set_taskbar_menu_open", 1),
+            ("wire/for_you.rs", "set_lens_open", 1),
+            ("wire/callbacks.rs", "set_lens_open", 2),
+            // `publish` draws the card for a switcher that `open` has already asked room for.
+            ("control_switcher.rs", "set_alt_tab_open", 1),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![root.clone()];
+        let mut seen: std::collections::HashMap<(String, &str), usize> = Default::default();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let file = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                let text = std::fs::read_to_string(&path).unwrap();
+                // Test modules and this file's own lists are not openers.
+                let text = text.split("#[cfg(test)]").next().unwrap_or("");
+                let lines: Vec<&str> = text.lines().collect();
+                for (n, line) in lines.iter().enumerate() {
+                    let Some(flag) = FLAGS.iter().find(|f| line.contains(&format!("{f}(true)"))) else { continue };
+                    let before = lines[n.saturating_sub(60)..n].join("\n");
+                    if before.contains("OverlayCoordinator::make_room(") {
+                        continue;
+                    }
+                    *seen.entry((file.clone(), *flag)).or_default() += 1;
+                }
+            }
+        }
+        for ((file, flag), n) in &seen {
+            let allowed = UI_EVENT_OPENERS.iter().find(|(f, g, _)| f == file && g == flag).map_or(0, |e| e.2);
+            assert!(
+                *n <= allowed,
+                "{file} opens an ordinary overlay with {flag}(true) ({n} place(s), {allowed} listed) without asking OverlayCoordinator::make_room first"
+            );
+        }
+        // The two the review named, by name.
+        let sw = include_str!("../control_switcher.rs");
+        assert!(sw[sw.find("pub fn open(").unwrap()..].contains("OverlayCoordinator::make_room(ui, crate::wire::shell_overlays::Overlay::Switcher)"));
+        let ap = include_str!("../control_approvals.rs");
+        assert!(ap.contains("make_room(&ui, crate::wire::shell_overlays::Overlay::ModeMenu)"));
+        // And putting the switcher away drops its state.
+        let me = include_str!("shell_overlays.rs");
+        assert!(me.contains("crate::control_switcher::forget();"));
     }
 
     /// Escape in the mode menu takes the confirmation, then the audit view, then the menu; it

@@ -1519,7 +1519,10 @@ pub fn publish(
                     ui.invoke_lens_query(text.clone().into());
                 }
 
-                ui.set_lens_open(true);
+                // The Lens is never held back by a card (it hosts it), but it displaces the rest.
+                if crate::wire::shell_overlays::OverlayCoordinator::make_room(&ui, crate::wire::shell_overlays::Overlay::Lens) {
+                    ui.set_lens_open(true);
+                }
                 ui.invoke_open_lens();
 
                 // Whoever calls this is, by construction, somewhere else: Ctrl+K already works

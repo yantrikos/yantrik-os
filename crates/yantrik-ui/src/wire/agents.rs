@@ -433,7 +433,9 @@ fn chat_with(ui: &App, id: &str) -> Result<(), String> {
         ui.set_current_screen(1);
         ui.invoke_navigate(1);
     }
-    ui.set_lens_open(true);
+    if super::shell_overlays::OverlayCoordinator::make_room(ui, super::shell_overlays::Overlay::Lens) {
+        ui.set_lens_open(true);
+    }
     ui.invoke_open_lens();
     Ok(())
 }

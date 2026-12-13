@@ -637,6 +637,9 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 // opening it while a card waits covers the decision with a list (final review of
                 // the card fix). The record is still in `describe shell`.
                 crate::card_watch::hold_windows("show_mind_audit")?;
+                if !crate::wire::shell_overlays::OverlayCoordinator::make_room(&ui, crate::wire::shell_overlays::Overlay::ModeMenu) {
+                    return Err(crate::wire::shell_overlays::REVIEW_FIRST.to_string());
+                }
                 ui.set_mind_menu_confirming(false);
                 ui.set_mind_menu_audit_open(true);
                 ui.set_mind_menu_open(true);
