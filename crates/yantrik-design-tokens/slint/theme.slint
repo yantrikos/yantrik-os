@@ -312,6 +312,37 @@ export global Theme {
     // accent. Fixed across themes, like the brand mark.
     out property <color> presence:          #E4B368;
 
+    // ─── The three surfaces (First light 8, consult 4.1) ──────────
+    // Work: documents, photographs, results, reading; the quietest plane. Structural: header and
+    // navigation, continuous with one another. Floating: menus, inspectors, approvals; opaque,
+    // one edge, one radius. They bind to the existing ground levels, so no app's colours move;
+    // an app now names the role, not the level. The ACTIVE window's structural plane is a step
+    // brighter and its edge is a visible neutral, so it is recognisable in a grayscale screenshot;
+    // an inactive window has neither (`WindowChrome.active` picks).
+    out property <color> surface-work:        Theme.bg-deep;
+    out property <color> surface-structural:  Theme.bg-surface;
+    out property <color> surface-structural-active: ThemeMode.dark ? #172435 : #ffffff;
+    out property <color> surface-floating:    Theme.bg-card;
+    out property <color> edge-window-active:  ThemeMode.dark ? #ffffff66 : #14253b73;
+    out property <color> edge-floating:       ThemeMode.dark ? #ffffff2e : #14253b3d;
+
+    // ─── Colour has an owner (consult 4.1; DESIGN.md "Colour has an owner") ──
+    // Semantic roles, fixed across accent presets. Y wrote or prepared this: gold. A person's
+    // decision is pending: ember. System action, focus, selection and a person's own edit: ice.
+    out property <color> role-y:          ThemeMode.dark ? #ffcf79 : #8a5a00;
+    out property <color> role-needs-you:  ThemeMode.dark ? #ff956c : #b3401a;
+    out property <color> role-system:     ThemeMode.dark ? #a5dcff : #1f5f8f;
+    out property <color> role-person:     Theme.role-system;   // a blue edit edge, paired with "Your correction"
+
+    // ─── Paper (DESIGN.md "Paper") ────────────────────────────────
+    // A page read in an app: warm stock and dark ink, in either theme, with its own disputed ink.
+    out property <color> paper:           #fbf7e8;
+    out property <color> paper-ink:       #232f2c;
+    out property <color> paper-ink-secondary: #55605c;
+    out property <color> paper-ink-disputed:  #92421a;
+    out property <color> paper-link:      #1f5f8f;
+    out property <color> paper-keyline:   #2328251f;
+
     // ─── Cyan palette ─────────────────────────────────────────────
     // The same crisp cyan as the default accent: most of what reads "cyan" here is the accent
     // written before AccentPreset existed, and the two must not drift apart.
@@ -500,16 +531,17 @@ export global Theme {
     // It was 36, a size the ask field under it matched in weight; at 44 the greeting is the one
     // large thing on the desktop and the field reads as what you do next.
     out property <length> fs-greeting: 44px * TextScale.factor;
-    out property <length> fs-reading: 15px * TextScale.factor;
+    out property <length> fs-reading: 16px * TextScale.factor;      // 16 on a 24px line (lh-reading), was 15 (First light 8)
+    out property <length> lh-reading: 24px * TextScale.factor;
     out property <int>    fw-hero: 600;
     out property <length> fs-hero-sub: 17px * TextScale.factor;
     out property <int>    fw-hero-sub: 400;
-    out property <length> fs-page: 24px * TextScale.factor;         // A screen's own title: Agents, History
+    out property <length> fs-page: 27px * TextScale.factor;         // A screen's own title: Agents, History (was 24; First light 8: 26-28)
     out property <length> fs-display: 20px * TextScale.factor;      // Panel titles, major headers
     out property <int>    fw-display: 600;
     out property <length> fs-title-1: 18px * TextScale.factor;      // App titles, large section headers
     out property <int>    fw-title-1: 600;
-    out property <length> fs-title-2: 16px * TextScale.factor;      // Sub-section headers
+    out property <length> fs-title-2: 17px * TextScale.factor;      // Sub-section headers, semibold (was 16; First light 8: 17-18)
     out property <int>    fw-title-2: 600;
     out property <length> fs-headline: 15px * TextScale.factor;     // Toolbar titles, emphasized text
     out property <int>    fw-headline: 600;
@@ -517,7 +549,7 @@ export global Theme {
     out property <int>    fw-body: 400;
     out property <length> fs-body-strong: 14px * TextScale.factor;  // Emphasized body text, buttons
     out property <int>    fw-body-strong: 500;
-    out property <length> fs-caption: 12px * TextScale.factor;      // Status bar, metadata, timestamps
+    out property <length> fs-caption: 13px * TextScale.factor;      // Status bar, metadata, timestamps
     out property <int>    fw-caption: 400;
     // Fine detail, badges. 12, not 11: the art direction (20 Oct 2026, section 2) found the 9-11px
     // metadata the largest single thing making the OS look like a scaled-down prototype. 11 is for
@@ -531,6 +563,8 @@ export global Theme {
     // lh-label is one line of it rounded up to whole pixels (Inter's line box is 1.21em, 15.7px
     // here; Barlow's was 1.2em), so whatever a layout stacks under a label still starts on a
     // whole pixel.
+    // Navigation labels (sidebar rows) are 14: `fs-nav`. `fs-label` stays 13, it is AppLabel's whole-pixel line.
+    out property <length> fs-nav: 14px * TextScale.factor;
     out property <length> fs-label: 13px * TextScale.factor;
     out property <int>    fw-label: 500;
     out property <length> lh-label: 16px * TextScale.factor;
@@ -622,9 +656,18 @@ export global Theme {
     out property <easing> ease-standard: Motion.arrive;
 
     // ─── Control height tokens ────────────────────────────────────
-    out property <length> h-compact: 28px;
-    out property <length> h-regular: 32px;
-    out property <length> h-prominent: 36px;
+    // First light 8 (consult 4.4): dense 32, ordinary 36, prominent 40 (were 28, 32, 36). Buttons,
+    // inputs and rows read these three, so they all move together; a row grows with its text.
+    out property <length> h-compact: 32px;
+    out property <length> h-regular: 36px;
+    out property <length> h-prominent: 40px;
+    // The frame's measures (AppScaffold): a sidebar of 200 to 240 with 36px rows, an inspector,
+    // and the narrowest work area worth keeping beside them.
+    out property <length> scaffold-sidebar-min: 200px;
+    out property <length> scaffold-sidebar-max: 240px;
+    out property <length> h-nav-row: 36px;
+    out property <length> scaffold-inspector-width: 292px;
+    out property <length> scaffold-work-min: 420px;
 
     // The app header. One number, because every app wears the same frame: AppFrame in the UI
     // kit reads it, and nothing else is allowed to decide how tall an app's top edge is. It was

@@ -154,7 +154,24 @@ export component AppHeader inherits Rectangle {
 
     // Keep frequent actions on the bar; every remaining action has a named,
     // keyboard-accessible menu entry. Never hide commands in a horizontal scroll.
-    property <int> inline-count: root.actions.length > 4 || root.width < 900px ? min(2, root.actions.length) : root.actions.length;
+    //
+    // How many actions stay on the bar is decided by the width that is left, not by a count and a
+    // 900px breakpoint (First light 8). The title is measured (`title-measure`); the frame's fixed
+    // parts, the search field and the leading actions are subtracted; what remains is divided by
+    // what an action costs: 40px as an icon, 104px with its words. The title has priority over the
+    // secondary actions, so a long object name wins the space a fourth action would have taken.
+    property <length> fixed-width: (root.show-back ? 48px : 16px) + (root.icon != "" ? 40px : 0px)
+        + (root.controls-shown ? 120px : 12px) + (root.show-search ? search-w + 12px : 0px)
+        + root.leading-actions.length * 44px + (root.modified ? 15px : 0px) + (root.status != "" ? 100px : 0px);
+    property <length> search-w: max(140px, min(240px, root.width * 0.18));
+    property <length> title-want: min(title-measure.preferred-width + 8px, 320px);
+    property <length> action-cost: root.width < 720px ? 40px : 104px;
+    property <length> more-cost: 88px;
+    // The fewest the bar shows: the first (the primary, by convention) while any room is left.
+    property <int> inline-fit: max(0, floor((root.width - root.fixed-width - root.title-want - root.more-cost) / root.action-cost));
+    property <int> inline-count: root.inline-fit >= root.actions.length ? root.actions.length : min(root.inline-fit, root.actions.length);
+    // What the title may take: all the width the inline actions leave it, never under 120px.
+    property <length> title-w: min(title-measure.preferred-width + 8px, max(120px, root.width - root.fixed-width - root.inline-count * root.action-cost - (root.has-overflow ? root.more-cost : 0px)));
     // A slider at the foot of the More menu, for one setting an app keeps beside its commands
     // (the Terminal's see-through background, #1578). No label, no slider. `menu-slider-value`
     // runs 0..`menu-slider-max`; `menu-slider-readout` is what the person reads beside it.
@@ -191,8 +208,19 @@ export component AppHeader inherits Rectangle {
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    background: Theme.bg-surface;
+    // The window's bar is the structural surface, a step brighter while the window is the active one.
+    background: root.window-bar && WindowChrome.active ? Theme.surface-structural-active : Theme.surface-structural;
     vertical-stretch: 0;
+
+    // The title's own width, unwrapped, for `title-want`: invisible, and out of every layout.
+    title-measure := Text {
+        visible: false;
+        text: root.title;
+        font-size: Theme.fs-headline;
+        font-weight: 600;
+        x: 0px;
+        y: 0px;
+    }
 
     if root.show-divider : Rectangle {
         y: parent.height - 1px;
@@ -272,7 +300,7 @@ export component AppHeader inherits Rectangle {
                 alignment: center;
                 spacing: 1px;
                 horizontal-stretch: 0;
-                width: min(180px, root.width * 0.20);
+                width: root.title-w;
 
                 Text {
                     text: root.title;
@@ -281,7 +309,6 @@ export component AppHeader inherits Rectangle {
                     font-weight: 600;
                     overflow: elide;
                     min-width: 0px;
-                    max-width: 180px;
                 }
 
                 if root.subtitle != "" : Text {
@@ -290,7 +317,6 @@ export component AppHeader inherits Rectangle {
                     font-size: Theme.fs-micro;
                     overflow: elide;
                     min-width: 0px;
-                    max-width: 180px;
                 }
             }
 

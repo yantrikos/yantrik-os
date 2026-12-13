@@ -30,7 +30,8 @@ export component YNavRow inherits Rectangle {
     public function focus-row() { keys.focus(); }
     forward-focus: keys;
 
-    height: Theme.h-regular;
+    // 36px at least (Theme.h-nav-row); a label that wraps its scale grows the row, it never clips.
+    height: max(Theme.h-nav-row, label-text.preferred-height + Theme.sp-3);
     border-radius: Theme.r-md;
     background: root.active ? Theme.control-fill
               : touch.has-hover ? Theme.hover-fill
@@ -87,10 +88,10 @@ export component YNavRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
 
-        Text {
+        label-text := Text {
             text: root.label;
             color: root.active ? Theme.text-primary : Theme.text-secondary;
-            font-size: Theme.fs-label;
+            font-size: Theme.fs-nav;
             font-weight: root.active ? 600 : Theme.fw-body;
             vertical-alignment: center;
             horizontal-stretch: 1;

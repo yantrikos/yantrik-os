@@ -11,6 +11,7 @@ import { ScrollView } from "std-widgets.slint";
 import { YInk } from "y_ink.slint";
 import { InkTokens } from "ink_tokens.slint";
 import { Reveal } from "reveal.slint";
+import { AppScaffold } from "app_scaffold.slint";
 import { NotePage, PageBlock, PageLink } from "note_page.slint";
 export { PageBlock, PageLink }
 export { ThemeMode, AccentPreset }
@@ -163,8 +164,87 @@ export component NotesApp inherits AppWindow {
     if root.outside==2 : YButton{label:root.outside-edited?"Discard":"Let it go";variant:3;size:0;clicked=>{root.action("let-go");}}
    }
   }
-  HorizontalLayout {spacing:0px;
-   Rectangle {width:root.focus-mode?0px:268px;clip:true;background:Theme.bg-surface;
+  // The body is AppScaffold's (First light 8, #1723): the frame decides the sidebar's width (200 to 240px,
+  // and none when it would crush the page), the work region and the source inspector, in one layout.
+  // The library and the inspector are laid in the rectangles it reports.
+  Rectangle {vertical-stretch:1;
+   frame:=AppScaffold {width:parent.width;height:parent.height;
+    sidebar-wanted:!root.focus-mode;
+    // Selected: a note open on its page that has a source to show, who wrote it or the notes it names.
+    has-selection:root.opened&&root.preview&&!root.trashed&&(root.page-by-y!=""||root.page-names.length>0||root.page-named-by.length>0);
+    selection-key:root.note-title;
+    inspector-title:"Source";
+   VerticalLayout {spacing:0px;
+    if root.opened : Rectangle {height:54px;background:Theme.surface-structural;
+     HorizontalLayout{padding-left:20px;padding-right:14px;spacing:6px;
+      Text{text:(root.preview&&!root.page-past-title)?"":root.note-title;color:Theme.text-primary;font-weight:600;font-size:Theme.fs-headline;overflow:elide;horizontal-stretch:1;vertical-alignment:center;}
+      YIconButton{icon-path:Icons.star;variant:root.pinned?1:2;clicked=>{root.action("pin");}}
+      YIconButton{icon-path:Icons.window;label:"Open in new window";tooltip:"Open in new window (Ctrl+Shift+N)";variant:2;clicked=>{root.action("new-window");}}
+      YButton{label:root.preview?"Write":"Read";variant:root.preview?1:2;size:0;clicked=>{root.action("preview");}}
+      YIconButton{icon-path:Icons.export;variant:2;clicked=>{root.action("export");}}
+      YIconButton{icon-path:root.trashed?Icons.refresh:Icons.trash;variant:2;clicked=>{root.action(root.trashed?"restore":"trash");}}
+     }
+    }
+    if root.opened && !root.trashed && !root.preview : Rectangle {height:44px;
+     HorizontalLayout{padding-left:24px;padding-right:24px;spacing:10px;
+      Text{text:"Notebook";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
+      YInput{value<=>root.notebook;placeholder:"Unfiled";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
+      if root.width>850px : Text{text:"Tags";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
+      if root.width>850px : YInput{value<=>root.tags;placeholder:"Comma separated";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
+     }
+    }
+    Rectangle {vertical-stretch:1;clip:true;background:root.opened?Theme.paper:transparent;
+     if !root.opened : VerticalLayout {padding:50px;alignment:center;spacing:18px;
+      HorizontalLayout{alignment:center; Icon{commands:Icons.notes;size:46px;tint:Theme.amber;} }
+      Text{text:"A little space to think.";color:Theme.text-primary;font-size:30px;font-weight:600;wrap:word-wrap;horizontal-alignment:center;}
+      Text{text:"Gather ideas. Keep the details. Make something of them.\nChoose a note, or start a fresh page.";color:Theme.text-secondary;font-size:14px;wrap:word-wrap;horizontal-alignment:center;}
+      HorizontalLayout{alignment:center;YButton{label:"Create a note";variant:0;clicked=>{root.action("new");}}}
+      Text{text:"Ctrl+N  New     Ctrl+F  Search     Ctrl+E  Focus";color:Theme.text-dim;font-size:11px;horizontal-alignment:center;}
+     }
+     writing:=ScrollView {visible:root.opened&&!root.preview;width:parent.width;height:parent.height;
+      viewport-width:self.visible-width;viewport-height:max(self.visible-height,editor.preferred-height+72px);
+      Rectangle {width:writing.viewport-width;height:writing.viewport-height;
+       editor:=TextInput {
+        x:max(28px,(writing.visible-width - 720px)/2);y:30px;width:min(720px,writing.visible-width - 56px);height:max(self.preferred-height,writing.visible-height - 60px);
+        text<=>root.content;single-line:false;wrap:word-wrap;font-size:Theme.fs-reading;color:Theme.paper-ink;
+        read-only:!root.opened||root.trashed||root.dialog!=0||root.read-only||root.recovering;
+        selection-background-color:Theme.accent;selection-foreground-color:Theme.bg-deep;page-height:writing.visible-height;
+        edited=>{root.edited(self.text);}key-pressed(event)=>{return root.shortcut(event);}
+        changed has-focus=>{if(self.has-focus){root.activated();}}
+        cursor-position-changed(pos)=>{
+         if(pos.y+60px > -writing.viewport-y+writing.visible-height){writing.viewport-y=min(0px,writing.visible-height - pos.y - 60px);}
+         if(pos.y+24px < -writing.viewport-y){writing.viewport-y=-pos.y;}
+        }
+       }
+      }
+     }
+     if root.opened&&root.preview : NotePage {
+      width:parent.width;height:parent.height;
+      title:root.note-title;meta:root.page-meta;by-y-says:root.page-by-y;words:root.words;
+      blocks:root.page-blocks;names:root.page-names;named-by:root.page-named-by;
+      tick(line)=>{root.tick(line);}
+      write-at(line)=>{root.write-at(line);}
+      open-note(id)=>{root.open-named(id);}
+      open-linked(url)=>{root.open-linked(url);}
+      scrolled(key,offset,view,content)=>{return root.page-scrolled(key,offset,view,content);}
+      grab:root.page-grab;
+      moved(y)=>{root.page-offset=y;}
+      past-title-changed(p)=>{root.page-past-title=p;}
+      init=>{if(!search.typing){self.take-keys();}}
+      edit-meta=>{root.action("preview");}
+     }
+    }
+    Rectangle{height:1px;background:Theme.separator;}
+    Rectangle {height:38px;background:Theme.surface-structural;
+     HorizontalLayout{padding-left:24px;padding-right:16px;spacing:14px;
+      Text{text:root.opened?"\{root.words} words":"Ready when you are";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
+      Text{text:root.trashed?"In Trash · Restore to keep writing":root.status;color:root.modified?Theme.amber:Theme.text-secondary;font-size:11px;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
+      if root.modified : YButton{label:"Save a copy";variant:2;size:0;clicked=>{root.action("copy");}}
+     }
+    }
+   }
+   }
+   Rectangle {x:0px;y:0px;width:frame.sidebar-width;height:parent.height;clip:true;
     VerticalLayout {padding:14px;spacing:10px;
      Text{text:"YOUR LIBRARY";color:Theme.text-dim;font-size:10px;font-weight:600;letter-spacing:1.6px;height:24px;}
      HorizontalLayout {spacing:5px;
@@ -173,9 +253,9 @@ export component NotesApp inherits AppWindow {
       YIconButton{icon-path:Icons.trash;variant:root.folder=="trash"?1:2;clicked=>{root.folder="trash";root.filter();}}
      }
      search:=YInput{value<=>root.query;mode:1;placeholder:"Search title, text, tags";edited(_)=>{root.filter();}cleared=>{root.filter();}}
-     if root.books.length>0 : ScrollView {height:min(112px,root.books.length*30px);viewport-width:self.visible-width;
+     if root.books.length>0 : ScrollView {height:min(152px,root.books.length*38px);viewport-width:self.visible-width;
       VerticalLayout {spacing:2px;alignment:start;
-       for book in root.books : YNavRow {height:28px;icon:Icons.folder;label:book.name;badge:"\{book.count}";active:book.selected;
+       for book in root.books : YNavRow {icon:Icons.folder;label:book.name;badge:"\{book.count}";active:book.selected;
         clicked=>{root.folder="book:"+book.name;root.filter();}
        }
       }
@@ -210,73 +290,21 @@ export component NotesApp inherits AppWindow {
      Text{text:"Markdown files · Stored on this device";color:Theme.text-dim;font-size:10px;height:20px;vertical-alignment:center;}
     }
    }
-   Rectangle{width:1px;background:Theme.seam;}
-   VerticalLayout {spacing:0px;horizontal-stretch:1;
-    if root.opened : Rectangle {height:54px;background:Theme.bg-surface;
-     HorizontalLayout{padding-left:20px;padding-right:14px;spacing:6px;
-      Text{text:(root.preview&&!root.page-past-title)?"":root.note-title;color:Theme.text-primary;font-weight:600;font-size:Theme.fs-headline;overflow:elide;horizontal-stretch:1;vertical-alignment:center;}
-      YIconButton{icon-path:Icons.star;variant:root.pinned?1:2;clicked=>{root.action("pin");}}
-      YIconButton{icon-path:Icons.window;label:"Open in new window";tooltip:"Open in new window (Ctrl+Shift+N)";variant:2;clicked=>{root.action("new-window");}}
-      YButton{label:root.preview?"Write":"Read";variant:root.preview?1:2;size:0;clicked=>{root.action("preview");}}
-      YIconButton{icon-path:Icons.export;variant:2;clicked=>{root.action("export");}}
-      YIconButton{icon-path:root.trashed?Icons.refresh:Icons.trash;variant:2;clicked=>{root.action(root.trashed?"restore":"trash");}}
-     }
-    }
-    if root.opened && !root.trashed && !root.preview : Rectangle {height:44px;
-     HorizontalLayout{padding-left:24px;padding-right:24px;spacing:10px;
-      Text{text:"Notebook";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
-      YInput{value<=>root.notebook;placeholder:"Unfiled";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
-      if root.width>850px : Text{text:"Tags";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
-      if root.width>850px : YInput{value<=>root.tags;placeholder:"Comma separated";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
-     }
-    }
-    Rectangle {vertical-stretch:1;clip:true;
-     if !root.opened : VerticalLayout {padding:50px;alignment:center;spacing:18px;
-      HorizontalLayout{alignment:center; Icon{commands:Icons.notes;size:46px;tint:Theme.amber;} }
-      Text{text:"A little space to think.";color:Theme.text-primary;font-size:30px;font-weight:600;wrap:word-wrap;horizontal-alignment:center;}
-      Text{text:"Gather ideas. Keep the details. Make something of them.\nChoose a note, or start a fresh page.";color:Theme.text-secondary;font-size:14px;wrap:word-wrap;horizontal-alignment:center;}
-      HorizontalLayout{alignment:center;YButton{label:"Create a note";variant:0;clicked=>{root.action("new");}}}
-      Text{text:"Ctrl+N  New     Ctrl+F  Search     Ctrl+E  Focus";color:Theme.text-dim;font-size:11px;horizontal-alignment:center;}
-     }
-     writing:=ScrollView {visible:root.opened&&!root.preview;width:parent.width;height:parent.height;
-      viewport-width:self.visible-width;viewport-height:max(self.visible-height,editor.preferred-height+72px);
-      Rectangle {width:writing.viewport-width;height:writing.viewport-height;
-       editor:=TextInput {
-        x:max(28px,(writing.visible-width - 720px)/2);y:30px;width:min(720px,writing.visible-width - 56px);height:max(self.preferred-height,writing.visible-height - 60px);
-        text<=>root.content;single-line:false;wrap:word-wrap;font-size:16px;color:Theme.text-primary;
-        read-only:!root.opened||root.trashed||root.dialog!=0||root.read-only||root.recovering;
-        selection-background-color:Theme.accent;selection-foreground-color:Theme.bg-deep;page-height:writing.visible-height;
-        edited=>{root.edited(self.text);}key-pressed(event)=>{return root.shortcut(event);}
-        changed has-focus=>{if(self.has-focus){root.activated();}}
-        cursor-position-changed(pos)=>{
-         if(pos.y+60px > -writing.viewport-y+writing.visible-height){writing.viewport-y=min(0px,writing.visible-height - pos.y - 60px);}
-         if(pos.y+24px < -writing.viewport-y){writing.viewport-y=-pos.y;}
-        }
-       }
+   // The source inspector: only while something is selected and it fits (AppScaffold). Authorship is
+   // the record's (page-by-y), never read from the text; no per-block authorship exists yet, so no block
+   // wears an edge.
+   if frame.inspector-shown : Rectangle {x:frame.inspector-x;y:frame.inspector-body-y;width:frame.inspector-width;height:parent.height - self.y;clip:true;
+    ScrollView {viewport-width:self.visible-width;
+     VerticalLayout {padding:Theme.sp-4;spacing:Theme.sp-4;alignment:start;
+      if root.page-by-y!="" : HorizontalLayout {spacing:Theme.sp-2;
+       Rectangle {width:3px;border-radius:1.5px;background:Theme.role-y;}
+       Text {text:root.page-by-y;color:Theme.text-primary;font-size:Theme.fs-body;wrap:word-wrap;horizontal-stretch:1;}
       }
-     }
-     if root.opened&&root.preview : NotePage {
-      width:parent.width;height:parent.height;
-      title:root.note-title;meta:root.page-meta;by-y-says:root.page-by-y;words:root.words;
-      blocks:root.page-blocks;names:root.page-names;named-by:root.page-named-by;
-      tick(line)=>{root.tick(line);}
-      write-at(line)=>{root.write-at(line);}
-      open-note(id)=>{root.open-named(id);}
-      open-linked(url)=>{root.open-linked(url);}
-      scrolled(key,offset,view,content)=>{return root.page-scrolled(key,offset,view,content);}
-      grab:root.page-grab;
-      moved(y)=>{root.page-offset=y;}
-      past-title-changed(p)=>{root.page-past-title=p;}
-      init=>{if(!search.typing){self.take-keys();}}
-      edit-meta=>{root.action("preview");}
-     }
-    }
-    Rectangle{height:1px;background:Theme.separator;}
-    Rectangle {height:38px;background:Theme.bg-surface;
-     HorizontalLayout{padding-left:24px;padding-right:16px;spacing:14px;
-      Text{text:root.opened?"\{root.words} words":"Ready when you are";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
-      Text{text:root.trashed?"In Trash · Restore to keep writing":root.status;color:root.modified?Theme.amber:Theme.text-secondary;font-size:11px;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
-      if root.modified : YButton{label:"Save a copy";variant:2;size:0;clicked=>{root.action("copy");}}
+      Text {text:root.page-meta;color:Theme.text-secondary;font-size:Theme.fs-caption;wrap:word-wrap;}
+      if root.page-names.length>0 : Text {text:"THIS NOTE NAMES";color:Theme.text-dim;font-size:Theme.fs-keycap;letter-spacing:1.2px;font-weight:600;}
+      for l in root.page-names : YNavRow {icon:Icons.notes;label:l.title;clicked=>{root.open-named(l.id);}}
+      if root.page-named-by.length>0 : Text {text:"NAMED BY";color:Theme.text-dim;font-size:Theme.fs-keycap;letter-spacing:1.2px;font-weight:600;}
+      for l in root.page-named-by : YNavRow {icon:Icons.notes;label:l.title;clicked=>{root.open-named(l.id);}}
      }
     }
    }

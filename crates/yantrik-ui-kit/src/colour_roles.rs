@@ -698,7 +698,7 @@ fn the_lines_that_say_what_and_where_are_readable() {
     let theme = read("crates/yantrik-design-tokens/slint/theme.slint");
     assert!(
         theme.contains("out property <length> fs-label: 13px * TextScale.factor;")
-            && theme.contains("out property <length> fs-caption: 12px * TextScale.factor;")
+            && theme.contains("out property <length> fs-caption: 13px * TextScale.factor;")
     );
 }
 

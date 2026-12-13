@@ -1,0 +1,148 @@
+// app_scaffold.slint — the shape of an application: sidebar, work region, inspector
+// ═══════════════════════════════════════════════════════════════════════════════════════
+//
+// First light slice 8 (#1723). The kit specified each control thoroughly and never said what
+// shape an application is, so every app drew its own sidebar width, its own content gutter and
+// its own panel, and each one drifted. AppScaffold is that shape, once, above AppWindow, AppHeader,
+// YSidebar and YPaneFrame:
+//
+//   ┌ AppWindow's bar: app or current object · one search · one primary · … · ─ □ × ┐
+//   ├──────────────┬─────────────────────────────────────────┬──────────────────────┤
+//   │ sidebar      │ work region                             │ inspector (optional) │
+//   │ 200–240px    │ (the @children)                         │ 292px                │
+//   └──────────────┴─────────────────────────────────────────┴──────────────────────┘
+//
+// The header's layout is AppHeader's: it chooses what stays on the bar from the width that is
+// measured to be left (`inline-count` there), and the window's bar is AppWindow's. This frame is
+// everything under it.
+//
+// How an app uses it. The scaffold draws the three planes (the surfaces of Theme: structural for
+// the sidebar, work for the content, floating for the inspector), their keylines and the
+// inspector's own bar. It places the @children in the work region. The sidebar's and the
+// inspector's contents are the app's, laid in the rectangles this frame reports:
+//
+//   frame := AppScaffold { has-selection: root.opened; selection-key: root.note-id;
+//       VerticalLayout { …the work… } }
+//   Rectangle { x: 0px; width: frame.sidebar-width; height: frame.height; …the sidebar… }
+//   if frame.inspector-shown : Rectangle { x: frame.inspector-x; y: frame.inspector-body-y;
+//       width: frame.inspector-width; height: frame.height - self.y; …the inspector… }
+//
+// (Slint gives a component one @children. The two siblings are why the geometry is public.)
+//
+// What it decides, from the width it is given and nothing else:
+//
+//   - the sidebar is 200 to 240px, a fifth of the window between those, and it yields (width 0, no
+//     keyline) when keeping it would leave the work region under `scaffold-work-min`;
+//   - the inspector appears only when `has-selection`; it is `scaffold-inspector-width` wide, and
+//     it too yields when it does not fit, the sidebar having yielded first;
+//   - whether the inspector was pinned is `pinned`, an in-out property the app can keep. A pinned
+//     inspector returns with every selection. An unpinned one is closed for that selection with its
+//     close button and returns for the next. When nothing is selected nothing is drawn, not an
+//     empty explanation of what would have been there.
+//   - all of this is one final layout: the properties below are arithmetic on `width`, there is
+//     no animation of the reflow, and a window at rest draws no frames.
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { YButton, YIconButton } from "y_button.slint";
+
+export component AppScaffold inherits Rectangle {
+    // The person's own choice (a Focus mode, a Library toggle). The frame may still yield.
+    in property <bool> sidebar-wanted: true;
+    // Something is selected that the inspector can say more about. Nothing selected, nothing drawn.
+    in property <bool> has-selection: false;
+    // Identifies the selection, so closing the inspector applies to this one and not the next.
+    in property <string> selection-key: "";
+    in property <string> inspector-title: "Source";
+    // Pinned: the inspector comes back with every selection. Kept by the app between sessions.
+    in-out property <bool> pinned: false;
+    callback pin-changed(bool);
+    callback inspector-closed();
+
+    // ── The decisions, from width alone ──
+    out property <length> sidebar-width: root.sidebar-fits ? clamp(root.width * 0.2, Theme.scaffold-sidebar-min, Theme.scaffold-sidebar-max) : 0px;
+    property <bool> sidebar-fits: root.sidebar-wanted && root.width - Theme.scaffold-sidebar-min >= Theme.scaffold-work-min;
+    property <string> dismissed-key: "";
+    property <bool> inspector-wanted: root.has-selection && (root.pinned || root.dismissed-key != root.selection-key);
+    out property <bool> inspector-shown: root.inspector-wanted && root.width - root.sidebar-width - Theme.scaffold-inspector-width >= Theme.scaffold-work-min;
+    out property <length> inspector-width: root.inspector-shown ? Theme.scaffold-inspector-width : 0px;
+    out property <length> inspector-x: root.width - root.inspector-width;
+    // The inspector's own bar is the frame's; the app's content starts under it.
+    out property <length> inspector-bar-height: Theme.h-nav-row + Theme.sp-1;
+    out property <length> inspector-body-y: root.inspector-bar-height;
+    out property <length> work-x: root.sidebar-width + (root.sidebar-width > 0px ? 1px : 0px);
+    out property <length> work-width: root.inspector-x - root.work-x - (root.inspector-width > 0px ? 1px : 0px);
+
+    background: Theme.surface-work;
+
+    // The structural plane, continuous with the bar above it.
+    if root.sidebar-width > 0px : Rectangle {
+        x: 0px;
+        width: root.sidebar-width;
+        height: root.height;
+        background: Theme.surface-structural;
+    }
+    if root.sidebar-width > 0px : Rectangle {
+        x: root.sidebar-width;
+        width: 1px;
+        height: root.height;
+        background: Theme.seam;
+    }
+
+    // The work region.
+    Rectangle {
+        x: root.work-x;
+        width: max(0px, root.work-width);
+        height: root.height;
+        clip: true;
+        background: Theme.surface-work;
+        @children
+    }
+
+    // The floating plane: opaque, one keyline, no blur and no shadow (the CPU tier).
+    if root.inspector-shown : Rectangle {
+        x: root.inspector-x - 1px;
+        width: root.inspector-width + 1px;
+        height: root.height;
+        background: Theme.surface-floating;
+        border-width: 1px;
+        border-color: Theme.edge-floating;
+
+        Text {
+            x: Theme.sp-4;
+            y: 0px;
+            width: parent.width - 3 * Theme.sp-3 - 2 * Theme.h-compact;
+            height: root.inspector-bar-height;
+            text: root.inspector-title;
+            color: Theme.text-primary;
+            font-size: Theme.fs-headline;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            y: (root.inspector-bar-height - Theme.h-compact) / 2;
+            width: 2 * Theme.h-compact + Theme.sp-1;
+            x: parent.width - self.width - Theme.sp-2;
+            height: Theme.h-compact;
+            spacing: Theme.sp-1;
+            YIconButton {
+                icon-path: Icons.star;
+                label: root.pinned ? "Unpin the inspector" : "Pin the inspector";
+                tooltip: root.pinned ? "Unpin: it will open only when you ask" : "Pin: it opens with every selection";
+                variant: root.pinned ? 1 : 2;
+                clicked => { root.pinned = !root.pinned; root.pin-changed(root.pinned); }
+            }
+            YIconButton {
+                icon-path: Icons.close;
+                label: "Close the inspector";
+                variant: 2;
+                clicked => { root.dismissed-key = root.selection-key; root.inspector-closed(); }
+            }
+        }
+        Rectangle {
+            y: root.inspector-bar-height - 1px;
+            height: 1px;
+            background: Theme.seam;
+        }
+    }
+}
