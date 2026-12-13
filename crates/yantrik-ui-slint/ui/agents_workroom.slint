@@ -448,12 +448,10 @@ export component WorkroomOverview inherits Rectangle {
     in property <int> request-minds;
     in property <[DeskCardData]> desks;
     in property <[ResultData]> recent;
-    in property <int> runs;
     // The mind the workroom is narrowed to, by name, when one is chosen.
     in property <string> narrowed;
     callback open(string);
     callback view-all-requests();
-    callback view-history();
     callback chat(string);
     callback more(string, length, length);
 
@@ -516,25 +514,6 @@ export component WorkroomOverview inherits Rectangle {
                         for r in root.recent : ResultRow {
                             data: r;
                             clicked => { root.open(r.key); }
-                        }
-                    }
-                    if root.runs > 0 : Rectangle {
-                        height: Theme.h-regular;
-                        accessible-role: button;
-                        accessible-label: "View history, " + root.runs + " runs";
-                        HorizontalLayout {
-                            alignment: start;
-                            Text {
-                                text: "View history · " + root.runs + (root.runs == 1 ? " run" : " runs");
-                                color: Theme.text-primary;
-                                font-size: Theme.fs-body;
-                                font-weight: Theme.fw-headline;
-                                vertical-alignment: center;
-                            }
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.view-history(); }
                         }
                     }
                 }
