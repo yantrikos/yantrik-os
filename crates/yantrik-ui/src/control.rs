@@ -99,7 +99,7 @@ fn open_launcher(ui: &crate::App) -> Result<serde_json::Value, String> {
     crate::card_watch::hold_windows("open_launcher")?;
     // Through the dock's own arm, so there is one account of how the launcher opens. A waiting
     // card keeps the front: the answer says so rather than claiming an open that is undone.
-    if ui.get_pending_approvals().row_count() > 0 {
+    if slint::Model::row_count(&ui.get_pending_approvals()) > 0 {
         return Err(format!("the launcher did not open: {}", crate::wire::shell_overlays::REVIEW_FIRST));
     }
     ui.invoke_launch_app("launchpad".into());
