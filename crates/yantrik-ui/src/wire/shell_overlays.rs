@@ -402,7 +402,7 @@ mod coordinator_tests {
         let body = &app[at..at + 420];
         let c = body.find("mind-menu-confirming = false").unwrap();
         let a = body.find("mind-menu-audit-open = false").unwrap();
-        let m = body.find("mind-menu-open = false;\n").unwrap();
+        let m = body.find("else { root.mind-menu-open = false; }").unwrap();
         assert!(c < a && a < m, "{body}");
         assert!(!body.contains("chosen"), "Escape chooses nothing: {body}");
     }
