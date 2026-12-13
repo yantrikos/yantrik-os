@@ -294,6 +294,56 @@ fn read_bounded(path: &Path) -> Option<String> {
     file.take(FILE_MAX * 2).read_to_string(&mut body).ok().map(|_| body)
 }
 
+/// What a checked read of the send records found (#1708). `Absent` is a first-use ledger that was never
+/// written; every way the data could not be trusted is `Unreadable`, never an empty list.
+#[derive(Debug, PartialEq)]
+pub enum Checked {
+    Read(Vec<Receipt>),
+    Absent,
+    Unreadable,
+}
+
+/// [`since`] that tells a missing first-use ledger from one that cannot be read, was cut short by the size
+/// bound, or holds a line that is not valid JSON. Same no-follow, bounded read. Not cached: the caller
+/// re-reads on a local-day rollover and when the file changes.
+pub fn checked_since(since: u64) -> Checked {
+    checked_since_at(&path(), since)
+}
+
+fn checked_since_at(file: &Path, since: u64) -> Checked {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut files: Vec<PathBuf> = renamed(file).into_iter().filter(|(at, _)| *at >= since).map(|(_, p)| p).collect();
+    files.push(file.to_path_buf());
+    let mut all: Vec<Receipt> = Vec::new();
+    let mut any = false;
+    for f in &files {
+        let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(f);
+        let handle = match opened {
+            Ok(h) => h,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Checked::Unreadable,
+        };
+        any = true;
+        let mut body = String::new();
+        // Read one byte past the bound so a file that does not fit is seen as truncated, not as a shorter one.
+        if handle.take(FILE_MAX * 2 + 1).read_to_string(&mut body).is_err() || body.len() as u64 > FILE_MAX * 2 {
+            return Checked::Unreadable;
+        }
+        for line in body.lines().filter(|l| !l.trim().is_empty()) {
+            if serde_json::from_str::<Value>(line).is_err() {
+                return Checked::Unreadable;
+            }
+        }
+        all.extend(fold(f));
+    }
+    if !any {
+        return Checked::Absent;
+    }
+    all.retain(|r| r.unix >= since);
+    Checked::Read(all)
+}
+
 /// The files renamed whole beside `live` (`receipts-<unix>.jsonl`), oldest first, with when each was renamed.
 fn renamed(live: &Path) -> Vec<(u64, PathBuf)> {
     let mut files: Vec<(u64, PathBuf)> = Vec::new();

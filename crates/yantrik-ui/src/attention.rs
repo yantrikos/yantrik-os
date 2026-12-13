@@ -1,0 +1,480 @@
+//! One answer to "does anything need me?" (#1708).
+//!
+//! The shell owns one immutable, versioned [`AttentionSnapshot`] of outstanding human decisions. The
+//! stores keep owning their requests and their resolution; this module only folds what each source
+//! reports into typed, de-duplicated decisions and says honestly how much of the picture it has.
+//! Identity is always a typed key: no model-written text, title or display name is ever one.
+//!
+//! This file is pure (no locks, no I/O) so every rule is testable. Feeding it from the live stores is
+//! the caller's job; each source is read on its own and never while another source's lock is held.
+
+use std::collections::BTreeSet;
+
+/// What a decision is identified by. Two reports with one key are one decision.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DecisionKey {
+    Approval(String),
+    Question { agent: String, run: String, request: String },
+    Job { agent: String, job: String },
+    Gateway(String),
+    Recipe { recipe: String, execution: String, step: String },
+}
+
+/// Where Review / Answer leads. Navigation only: reaching a destination approves nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Approval,
+    Question,
+    Terminal,
+    Gateway,
+    Recipe,
+}
+
+impl Destination {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Destination::Approval => "approval",
+            Destination::Question => "question",
+            Destination::Terminal => "terminal",
+            Destination::Gateway => "gateway",
+            Destination::Recipe => "recipe",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DecisionKind {
+    MailApproval,
+    CommandApproval,
+    OtherApproval,
+    Question,
+    GatewayChoice,
+    Recipe,
+    TerminalPrompt,
+}
+
+impl DecisionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DecisionKind::MailApproval => "mail_approval",
+            DecisionKind::CommandApproval => "command_approval",
+            DecisionKind::OtherApproval => "other_approval",
+            DecisionKind::Question => "question",
+            DecisionKind::GatewayChoice => "gateway_choice",
+            DecisionKind::Recipe => "recipe",
+            DecisionKind::TerminalPrompt => "terminal_prompt",
+        }
+    }
+
+    /// 1 is most urgent (the table in the issue, section 1.5).
+    pub fn priority(self) -> u8 {
+        match self {
+            DecisionKind::MailApproval | DecisionKind::CommandApproval | DecisionKind::OtherApproval => 1,
+            DecisionKind::Question | DecisionKind::GatewayChoice => 2,
+            DecisionKind::Recipe | DecisionKind::TerminalPrompt => 3,
+        }
+    }
+}
+
+/// The sources the snapshot is built from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    Approvals,
+    Questions,
+    Terminals,
+    Gateway,
+    Recipes,
+    Notifications,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::Approvals => "approvals",
+            Source::Questions => "questions",
+            Source::Terminals => "terminals",
+            Source::Gateway => "gateway",
+            Source::Recipes => "recipes",
+            Source::Notifications => "notifications",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    Checking,
+    Complete,
+    Partial,
+    Private,
+    Locked,
+}
+
+impl Coverage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Coverage::Checking => "checking",
+            Coverage::Complete => "complete",
+            Coverage::Partial => "partial",
+            Coverage::Private => "private",
+            Coverage::Locked => "locked",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttentionItem {
+    pub key: DecisionKey,
+    pub kind: DecisionKind,
+    /// The name the shell verified for the asker, if it did. Never a claimed or model-written name.
+    pub verified_actor: Option<String>,
+    pub destination: Destination,
+    pub waiting_since: Option<u64>,
+    /// Unix seconds; `Instant` cannot be compared across snapshots in a test.
+    pub deadline: Option<u64>,
+}
+
+/// How a source answered when it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Read successfully (an empty list is a real answer).
+    Read(Vec<AttentionItem>),
+    /// Explicitly failed, lost its worker or missed a heartbeat.
+    Unavailable,
+    /// Deliberately off or never configured; outside coverage.
+    NotConfigured,
+    /// Not read yet.
+    Pending,
+}
+
+/// What the shell is doing around the read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    Open,
+    Private,
+    Locked,
+}
+
+/// A recipe wait that is known to be an agent's own pending approval or question (the typed
+/// `waiting_on`). It adds context to that decision and never a second one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecipeLink(pub DecisionKey);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttentionSnapshot {
+    pub generation: u64,
+    pub coverage: Coverage,
+    pub items: Vec<AttentionItem>,
+    pub unavailable: Vec<Source>,
+}
+
+impl AttentionSnapshot {
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Two snapshots that differ only in `generation` are the same to a reader: publish a new model
+    /// only when this is false.
+    pub fn same_content(&self, other: &AttentionSnapshot) -> bool {
+        self.coverage == other.coverage && self.items == other.items && self.unavailable == other.unavailable
+    }
+}
+
+fn order(a: &AttentionItem, b: &AttentionItem) -> std::cmp::Ordering {
+    // Ascending priority, then earliest deadline (none last), oldest waiting (none last), stable key.
+    let none_last = |x: Option<u64>| (x.is_none(), x.unwrap_or(0));
+    a.kind.priority().cmp(&b.kind.priority())
+        .then(none_last(a.deadline).cmp(&none_last(b.deadline)))
+        .then(none_last(a.waiting_since).cmp(&none_last(b.waiting_since)))
+        .then(a.key.cmp(&b.key))
+}
+
+/// Fold every source's reading into one snapshot.
+///
+/// * Items with one key are one decision (the first reported wins, in `Source` order, so an approval
+///   outranks a mirror of itself).
+/// * A recipe `link` that names a decision already present adds nothing; a recipe that waits but
+///   cannot be linked stays its own item, and `unlinked_recipe_waits` marks the count incomplete.
+/// * Locked and Private show nothing: no items, no unavailable list.
+pub fn build(generation: u64, gate: Gate, readings: &[(Source, Reading)], links: &[RecipeLink], unlinked_recipe_waits: bool) -> AttentionSnapshot {
+    match gate {
+        Gate::Locked => return AttentionSnapshot { generation, coverage: Coverage::Locked, items: Vec::new(), unavailable: Vec::new() },
+        Gate::Private => return AttentionSnapshot { generation, coverage: Coverage::Private, items: Vec::new(), unavailable: Vec::new() },
+        Gate::Open => {}
+    }
+    let mut sorted: Vec<&(Source, Reading)> = readings.iter().collect();
+    sorted.sort_by_key(|(s, _)| *s);
+    let mut seen: BTreeSet<DecisionKey> = BTreeSet::new();
+    let mut items = Vec::new();
+    let mut unavailable = Vec::new();
+    let mut pending = false;
+    for (source, reading) in sorted {
+        match reading {
+            Reading::Read(list) => {
+                for item in list {
+                    if seen.insert(item.key.clone()) {
+                        items.push(item.clone());
+                    }
+                }
+            }
+            Reading::Unavailable => unavailable.push(*source),
+            Reading::NotConfigured => {}
+            Reading::Pending => pending = true,
+        }
+    }
+    // A link to a decision that is not in the list is context for something that resolved; it is not a decision.
+    let _ = links;
+    items.sort_by(order);
+    if unlinked_recipe_waits && !unavailable.contains(&Source::Recipes) {
+        unavailable.push(Source::Recipes);
+    }
+    let coverage = if !unavailable.is_empty() {
+        Coverage::Partial
+    } else if pending {
+        Coverage::Checking
+    } else {
+        Coverage::Complete
+    };
+    AttentionSnapshot { generation, coverage, items, unavailable }
+}
+
+/// The Desk headline for the leading decision (section 1.5). `name` is the verified actor only.
+pub fn headline(item: &AttentionItem) -> String {
+    let named = item.verified_actor.as_deref().filter(|n| !n.trim().is_empty());
+    match (item.kind, named) {
+        (DecisionKind::MailApproval, _) => "An email needs your approval.".into(),
+        (DecisionKind::CommandApproval, Some(n)) => format!("{n} needs permission to run a command."),
+        (DecisionKind::CommandApproval, None) | (DecisionKind::OtherApproval, _) => "A request needs your approval.".into(),
+        (DecisionKind::Question, Some(n)) => format!("{n} has a question for you."),
+        (DecisionKind::Question, None) => "A question needs your answer.".into(),
+        (DecisionKind::GatewayChoice, _) => "Choose how to continue this answer.".into(),
+        (DecisionKind::Recipe, Some(n)) => format!("{n} needs your answer."),
+        (DecisionKind::Recipe, None) => "A recipe needs your answer.".into(),
+        (DecisionKind::TerminalPrompt, _) => "A command is waiting for your input.".into(),
+    }
+}
+
+/// The button on the leading decision.
+pub fn action(item: &AttentionItem) -> &'static str {
+    match item.kind {
+        DecisionKind::MailApproval => "Review email",
+        DecisionKind::CommandApproval | DecisionKind::OtherApproval => "Review request",
+        DecisionKind::Question => "Answer",
+        DecisionKind::GatewayChoice => "Review choices",
+        DecisionKind::Recipe => "Review recipe",
+        DecisionKind::TerminalPrompt => "Open terminal",
+    }
+}
+
+/// What the Desk says when there is no decision to lead with, or `None` when a decision leads (or the
+/// caller should fall through to the secondary notice, which only a complete, empty snapshot allows).
+pub fn unknown_line(s: &AttentionSnapshot) -> Option<&'static str> {
+    match (s.coverage, s.items.is_empty()) {
+        (Coverage::Locked, _) => None,
+        (Coverage::Private, _) => Some("Private mode is on."),
+        (Coverage::Checking, true) => Some("Checking for requests…"),
+        (Coverage::Partial, true) if s.unavailable == [Source::Notifications] => Some("Notifications are unavailable."),
+        (Coverage::Partial, true) => Some("Some requests could not be checked."),
+        (Coverage::Complete, true) => Some("No decisions are waiting."),
+        _ => None,
+    }
+}
+
+/// "1 more decision" / "{n} more decisions"; `None` when nothing is left over.
+pub fn more_line(s: &AttentionSnapshot) -> Option<String> {
+    match s.items.len() {
+        0 | 1 => None,
+        2 => Some("1 more decision".into()),
+        n => Some(format!("{} more decisions", n - 1)),
+    }
+}
+
+/// The note added under a known decision when coverage is incomplete.
+pub fn incomplete_note(s: &AttentionSnapshot) -> Option<&'static str> {
+    (s.coverage == Coverage::Partial && !s.items.is_empty()).then_some("Other requests could not be checked.")
+}
+
+/// The bar chip text, or `None` to hide it. Shown for decisions only; unknown without a positive says so.
+pub fn chip(s: &AttentionSnapshot) -> Option<String> {
+    let n = s.items.len();
+    match (s.coverage, n) {
+        (Coverage::Locked | Coverage::Private, _) => None,
+        (Coverage::Partial, 0) | (Coverage::Checking, 0) => Some("Requests unavailable".into()),
+        (Coverage::Partial, 1) => Some("At least 1 decision".into()),
+        (Coverage::Partial, n) => Some(format!("At least {n} decisions")),
+        (_, 0) => None,
+        (_, 1) => Some("1 decision".into()),
+        (_, n) => Some(format!("{n} decisions")),
+    }
+}
+
+/// The `attention` object of `describe shell`: counts and kinds only, never a name or a summary.
+pub fn describe(s: &AttentionSnapshot) -> serde_json::Value {
+    let lead = s.items.first();
+    serde_json::json!({
+        "generation": s.generation,
+        "coverage": s.coverage.as_str(),
+        "count": s.items.len(),
+        "kind": lead.map(|i| i.kind.as_str()),
+        "destination": lead.map(|i| i.destination.as_str()),
+        "unavailable": s.unavailable.iter().map(|u| u.as_str()).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(key: DecisionKey, kind: DecisionKind, dest: Destination, since: Option<u64>) -> AttentionItem {
+        AttentionItem { key, kind, verified_actor: None, destination: dest, waiting_since: since, deadline: None }
+    }
+    fn approval(id: &str, since: u64) -> AttentionItem {
+        item(DecisionKey::Approval(id.into()), DecisionKind::CommandApproval, Destination::Approval, Some(since))
+    }
+    fn question(run: &str, req: &str) -> AttentionItem {
+        item(DecisionKey::Question { agent: "pi".into(), run: run.into(), request: req.into() }, DecisionKind::Question, Destination::Question, Some(5))
+    }
+    fn all_read(mut v: Vec<(Source, Vec<AttentionItem>)>) -> Vec<(Source, Reading)> {
+        for s in [Source::Approvals, Source::Questions, Source::Terminals, Source::Gateway, Source::Recipes, Source::Notifications] {
+            if !v.iter().any(|(x, _)| *x == s) {
+                v.push((s, Vec::new()));
+            }
+        }
+        v.into_iter().map(|(s, l)| (s, Reading::Read(l))).collect()
+    }
+
+    #[test]
+    fn two_approvals_for_one_agent_are_two_decisions() {
+        let r = all_read(vec![(Source::Approvals, vec![approval("a", 1), approval("b", 2)])]);
+        let s = build(1, Gate::Open, &r, &[], false);
+        assert_eq!((s.count(), s.coverage), (2, Coverage::Complete));
+        assert_eq!(chip(&s).as_deref(), Some("2 decisions"));
+        assert_eq!(more_line(&s).as_deref(), Some("1 more decision"));
+    }
+
+    #[test]
+    fn an_approval_seen_by_two_sources_is_one_decision() {
+        let r = all_read(vec![(Source::Approvals, vec![approval("a", 1)]), (Source::Questions, vec![approval("a", 1)])]);
+        assert_eq!(build(1, Gate::Open, &r, &[], false).count(), 1);
+    }
+
+    #[test]
+    fn two_questions_from_one_agent_are_two_decisions() {
+        let r = all_read(vec![(Source::Questions, vec![question("r1", "q1"), question("r1", "q2")])]);
+        assert_eq!(build(1, Gate::Open, &r, &[], false).count(), 2);
+    }
+
+    #[test]
+    fn a_recipe_link_to_a_present_decision_adds_none() {
+        let linked = DecisionKey::Approval("a".into());
+        let r = all_read(vec![(Source::Approvals, vec![approval("a", 1)])]);
+        assert_eq!(build(1, Gate::Open, &r, &[RecipeLink(linked)], false).count(), 1);
+    }
+
+    #[test]
+    fn an_unlinkable_recipe_wait_makes_the_count_incomplete() {
+        let r = all_read(vec![]);
+        let s = build(1, Gate::Open, &r, &[], true);
+        assert_eq!(s.coverage, Coverage::Partial);
+        assert_eq!(unknown_line(&s), Some("Some requests could not be checked."));
+    }
+
+    #[test]
+    fn approvals_lead_questions_and_older_leads_newer() {
+        let r = all_read(vec![(Source::Questions, vec![question("r", "q")]), (Source::Approvals, vec![approval("new", 9), approval("old", 2)])]);
+        let s = build(1, Gate::Open, &r, &[], false);
+        assert_eq!(s.items[0].key, DecisionKey::Approval("old".into()));
+        assert_eq!(s.items[2].kind, DecisionKind::Question);
+    }
+
+    #[test]
+    fn an_earlier_deadline_leads_within_a_priority() {
+        let mut a = approval("a", 1);
+        let mut b = approval("b", 9);
+        a.deadline = None;
+        b.deadline = Some(100);
+        let s = build(1, Gate::Open, &all_read(vec![(Source::Approvals, vec![a, b])]), &[], false);
+        assert_eq!(s.items[0].key, DecisionKey::Approval("b".into()));
+    }
+
+    #[test]
+    fn empty_is_all_clear_only_when_every_source_was_read() {
+        let s = build(1, Gate::Open, &all_read(vec![]), &[], false);
+        assert_eq!(unknown_line(&s), Some("No decisions are waiting."));
+        let mut r = all_read(vec![]);
+        r[0].1 = Reading::Unavailable;
+        let s = build(2, Gate::Open, &r, &[], false);
+        assert_eq!(s.coverage, Coverage::Partial);
+        assert_eq!(unknown_line(&s), Some("Some requests could not be checked."));
+        assert_eq!(chip(&s).as_deref(), Some("Requests unavailable"));
+        let mut r = all_read(vec![]);
+        r[1].1 = Reading::Pending;
+        let s = build(3, Gate::Open, &r, &[], false);
+        assert_eq!(unknown_line(&s), Some("Checking for requests…"));
+    }
+
+    #[test]
+    fn only_notifications_down_says_so() {
+        let mut r = all_read(vec![]);
+        r.iter_mut().find(|(s, _)| *s == Source::Notifications).unwrap().1 = Reading::Unavailable;
+        let s = build(1, Gate::Open, &r, &[], false);
+        assert_eq!(unknown_line(&s), Some("Notifications are unavailable."));
+    }
+
+    #[test]
+    fn a_known_decision_with_a_dead_source_still_leads_and_counts_at_least() {
+        let mut r = all_read(vec![(Source::Approvals, vec![approval("a", 1)])]);
+        r.iter_mut().find(|(s, _)| *s == Source::Gateway).unwrap().1 = Reading::Unavailable;
+        let s = build(1, Gate::Open, &r, &[], false);
+        assert_eq!(unknown_line(&s), None);
+        assert_eq!(chip(&s).as_deref(), Some("At least 1 decision"));
+        assert_eq!(incomplete_note(&s), Some("Other requests could not be checked."));
+    }
+
+    #[test]
+    fn a_source_not_configured_is_outside_coverage() {
+        let mut r = all_read(vec![]);
+        r.iter_mut().find(|(s, _)| *s == Source::Terminals).unwrap().1 = Reading::NotConfigured;
+        assert_eq!(build(1, Gate::Open, &r, &[], false).coverage, Coverage::Complete);
+    }
+
+    #[test]
+    fn private_and_locked_show_nothing() {
+        let r = all_read(vec![(Source::Approvals, vec![approval("a", 1)])]);
+        for (gate, cov) in [(Gate::Private, Coverage::Private), (Gate::Locked, Coverage::Locked)] {
+            let s = build(1, gate, &r, &[], false);
+            assert_eq!((s.coverage, s.count(), s.unavailable.len()), (cov, 0, 0));
+            assert_eq!(chip(&s), None);
+        }
+        assert_eq!(unknown_line(&build(1, Gate::Private, &r, &[], false)), Some("Private mode is on."));
+        assert_eq!(unknown_line(&build(1, Gate::Locked, &r, &[], false)), None);
+    }
+
+    #[test]
+    fn the_copy_is_the_table() {
+        let mut c = approval("a", 1);
+        assert_eq!(headline(&c), "A request needs your approval.");
+        c.verified_actor = Some("Pi".into());
+        assert_eq!(headline(&c), "Pi needs permission to run a command.");
+        assert_eq!(action(&c), "Review request");
+        let mut q = question("r", "q");
+        assert_eq!(headline(&q), "A question needs your answer.");
+        q.verified_actor = Some("Pi".into());
+        assert_eq!(headline(&q), "Pi has a question for you.");
+        let m = item(DecisionKey::Approval("m".into()), DecisionKind::MailApproval, Destination::Approval, None);
+        assert_eq!((headline(&m).as_str(), action(&m)), ("An email needs your approval.", "Review email"));
+    }
+
+    #[test]
+    fn same_content_ignores_the_generation() {
+        let r = all_read(vec![(Source::Approvals, vec![approval("a", 1)])]);
+        let (a, b) = (build(1, Gate::Open, &r, &[], false), build(2, Gate::Open, &r, &[], false));
+        assert!(a.same_content(&b));
+    }
+
+    #[test]
+    fn describe_carries_counts_and_kinds_only() {
+        let r = all_read(vec![(Source::Approvals, vec![approval("a", 1)])]);
+        let v = describe(&build(42, Gate::Open, &r, &[], false));
+        assert_eq!(v, serde_json::json!({"generation": 42, "coverage": "complete", "count": 1, "kind": "command_approval", "destination": "approval", "unavailable": []}));
+    }
+}
