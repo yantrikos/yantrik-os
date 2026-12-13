@@ -539,7 +539,7 @@ mod coordinator_tests {
             ("wire/onboarding.rs", "set_lens_open", 1),
             ("wire/window_switcher.rs", "set_taskbar_menu_open", 1),
             ("wire/for_you.rs", "set_lens_open", 1),
-            ("wire/callbacks.rs", "set_lens_open", 2),
+            ("wire/callbacks.rs", "set_lens_open", 3),
             // `publish` draws the card for a switcher that `open` has already asked room for.
             ("control_switcher.rs", "set_alt_tab_open", 1),
         ];
