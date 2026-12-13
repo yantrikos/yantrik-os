@@ -192,28 +192,29 @@ pub fn destination_line(line: &str) -> String {
     line.to_string()
 }
 
-/// The words of the permission menu: the label and the one line under it, by mode id.
+/// The words of the permission menu: the label and the one line under it, by mode id (#1712).
+/// One vocabulary: Plan, Ask, Auto, Bypass. The legacy `bypass` parses as Auto, as in
+/// `Mode::parse`; an unrecognised id reads as the strictest-sounding fallback, Ask.
 pub fn mode_words(mode: &str) -> (&'static str, &'static str) {
-    match mode {
-        "plan" => ("Look only", "Reads, doesn\u{2019}t change anything."),
-        "ask" => ("Ask me first", yantrik_ipc_contracts::action_kind::ask_line()),
-        "auto" => (
-            "Do the small things",
-            "Asks before anything that can\u{2019}t be undone.",
+    use crate::mind_mode::Mode;
+    match Mode::parse(mode).unwrap_or(Mode::Ask) {
+        Mode::Plan => ("Plan", "Can read. Cannot make changes."),
+        Mode::Ask => ("Ask", yantrik_ipc_contracts::action_kind::ask_line()),
+        Mode::Auto => (
+            "Auto",
+            "Routine actions can run. Dangerous actions and actions that cannot be undone still ask. Commands need permission.",
         ),
-        _ => (
-            "Don\u{2019}t ask for a while",
-            "For a set time. Destructive actions still ask.",
+        Mode::Bypass => (
+            "Bypass",
+            "Nothing will ask. This includes sending mail and deleting things for good.",
         ),
     }
 }
 
-/// The status chip: "Pi asks first".
-pub fn chip_words(name: &str, mode: &str) -> String {
-    match mode {
-        "ask" => format!("{} asks first", assistant_name(Some(name), "")),
-        other => mode_words(other).0.to_string(),
-    }
+/// The status chip: the mode's own word, the same as the menu's. The assistant's name no longer
+/// appears on it; `name` is kept so callers need not change.
+pub fn chip_words(_name: &str, mode: &str) -> String {
+    mode_words(mode).0.to_string()
 }
 
 /// "What Pi is doing", the quick-settings tile that was "Mind View".
@@ -359,25 +360,16 @@ mod tests {
 
     #[test]
     fn the_menus_four_labels() {
+        assert_eq!(mode_words("plan"), ("Plan", "Can read. Cannot make changes."));
+        assert_eq!(mode_words("ask").0, "Ask");
+        assert_eq!(mode_words("auto").0, "Auto");
+        assert!(mode_words("auto").1.contains("Commands need permission."));
         assert_eq!(
-            mode_words("plan"),
-            ("Look only", "Reads, doesn\u{2019}t change anything.")
+            mode_words("bypass_all"),
+            ("Bypass", "Nothing will ask. This includes sending mail and deleting things for good.")
         );
-        assert_eq!(mode_words("ask").0, "Ask me first");
-        assert_eq!(
-            mode_words("auto"),
-            (
-                "Do the small things",
-                "Asks before anything that can\u{2019}t be undone."
-            )
-        );
-        assert_eq!(
-            mode_words("bypass"),
-            (
-                "Don\u{2019}t ask for a while",
-                "For a set time. Destructive actions still ask."
-            )
-        );
+        // The legacy value is Auto, never Bypass.
+        assert_eq!(mode_words("bypass"), mode_words("auto"));
     }
 
     #[test]
@@ -394,8 +386,8 @@ mod tests {
         assert_eq!(assistant_name(None, "Pi"), "Pi");
         assert_eq!(assistant_name(None, "  "), "Yantrik");
         assert_eq!(assistant_name(Some(" "), ""), "Yantrik");
-        assert_eq!(chip_words("Pi", "ask"), "Pi asks first");
-        assert_eq!(chip_words("", "ask"), "Yantrik asks first");
+        assert_eq!(chip_words("Pi", "ask"), "Ask");
+        assert_eq!(chip_words("", "ask"), "Ask");
         assert_eq!(doing_tile("Pi"), "What Pi is doing");
         assert_eq!(doing_tile(""), "What Yantrik is doing");
     }

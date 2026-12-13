@@ -57,7 +57,7 @@ fn the_take_back_flag_changes_nothing_for_an_action_off_the_list() {
     }
 }
 
-/// Ask me first: "Add Dentist on Tuesday at 3" is made with no card; "Move Dentist to 4", the delete and "Send it
+/// Ask: "Add Dentist on Tuesday at 3" is made with no card; "Move Dentist to 4", the delete and "Send it
 /// to Priya" ask.
 #[test]
 fn in_ask_a_make_runs_and_a_change_a_delete_and_a_send_ask() {
@@ -125,7 +125,7 @@ fn the_shell_answers_the_make_vectors_the_bridge_is_held_to() {
     assert_eq!(covered, wanted, "make-vectors.json must cover MAKES x every mode x take_back true and false");
 }
 
-/// #1576: what Ask me first does by the kind an action declares, held to the vectors the bridge answers
+/// #1576: what Ask does by the kind an action declares, held to the vectors the bridge answers
 /// (`yos-mcp-selftest-kinds.py`). Both read one kind from the app's `describe`; neither keeps a list.
 #[test]
 fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
@@ -148,7 +148,7 @@ fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
     }
 }
 
-/// An undeclared kind in a declared table reaches the shell as `change` (`table_kind`), so it asks in Ask me first.
+/// An undeclared kind in a declared table reaches the shell as `change` (`table_kind`), so it asks in Ask.
 #[test]
 fn an_action_with_no_kind_in_a_declared_table_asks_in_ask() {
     let reply = serde_json::json!({ "actions": [{ "name": "search", "kind": "read" }, { "name": "append" }] }); // a table that declares kinds, and one action in it that does not
@@ -160,7 +160,7 @@ fn an_action_with_no_kind_in_a_declared_table_asks_in_ask() {
     }
 }
 
-/// #1576: the words of Ask me first say only what is true while apps are on `NOT_YET_DECLARED`, and the mode menu's own
+/// #1576: the words of Ask say only what is true while apps are on `NOT_YET_DECLARED`, and the mode menu's own
 /// copy (a literal in `mind_mode_menu.slint`) is the sentence the list chooses: when the list empties this fails until the
 /// menu says the stronger one.
 #[test]
@@ -169,7 +169,7 @@ fn the_ask_words_everywhere_are_the_one_the_list_chooses() {
     assert_eq!(Mode::Ask.meaning(), ask_meaning());
     assert_eq!(crate::assistant_words::mode_words("ask").1, ask_line());
     let menu = include_str!("../../yantrik-ui-slint/ui/components/mind_mode_menu.slint");
-    assert!(menu.contains(&format!("means: \"{}\";", ask_meaning())), "the mode menu's Ask me first line is not the one the list chooses");
+    assert!(menu.contains(&format!("means: \"{}\";", ask_meaning())), "the mode menu's Ask line is not the one the list chooses");
     assert_eq!(NOT_YET_DECLARED.is_empty(), ask_meaning().starts_with("It asks before it changes"));
     assert!(!ask_meaning().contains("anything sensitive") || !NOT_YET_DECLARED.is_empty());
 }
