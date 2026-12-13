@@ -82,9 +82,9 @@ pub fn plate_name(width: u32, height: u32) -> &'static str {
     }
 }
 
-/// Note the shell window's size, as the desk's layout sees it (logical pixels). Called when the
-/// shell starts and each time the screen locks, just before `refresh_if_stale`, so a lock never
-/// shows a plate cut for another output than the one the desk is drawing.
+/// Note the shell window's size, as the desk's layout sees it (logical pixels). Called from a
+/// shown window (each time the screen locks, which is after the window is up), never from
+/// `AppContext::init`, where the window has no size yet.
 pub fn note_window(window: &slint::Window) {
     let scale = window.scale_factor().max(0.5);
     let size = window.size();
@@ -134,6 +134,41 @@ fn stamp_path() -> PathBuf {
     cache_dir().join("lock-wallpaper.source")
 }
 
+fn first_light_stamp(plate_name: &str) -> String {
+    format!("{FIRST_LIGHT}@{plate_name}")
+}
+
+/// Write First light's plate `name` as the lock's file, and the stamp that says which. The name
+/// is taken once by the caller, so the bytes and the stamp can never name different plates.
+fn write_first_light(name: &str, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cache folder: {e}"))?;
+    let bytes = plate(name).ok_or("no plate for this output")?;
+    // Written beside, then renamed in, like the blurred ones.
+    let tmp = dir.join("lock-wallpaper.png.tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dir.join("lock-wallpaper.png")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("lock-wallpaper.source"), first_light_stamp(name)).map_err(|e| e.to_string())
+}
+
+/// Make the lock's file current, on the calling thread, before the lock is shown. First light's
+/// plate is a copy of an embedded slice (3.4 MB at most), a few milliseconds, so it is chosen
+/// from the output as it is now and written here, whatever the stamp says: no spawned rebuild
+/// on the lock path. The other wallpapers are blurred off-thread as before.
+pub fn prepare_for_lock(source: &str) {
+    prepare_for_lock_in(source, &cache_dir());
+}
+
+fn prepare_for_lock_in(source: &str, dir: &Path) {
+    if source == FIRST_LIGHT {
+        let name = current_plate();
+        if let Err(e) = write_first_light(name, dir) {
+            tracing::warn!(error = %e, "Could not write the lock-screen valley");
+        }
+    } else {
+        refresh_if_stale(source);
+    }
+}
+
 /// The blurred wallpaper, if one has been made. `None` means the lock draws its solid charcoal.
 pub fn ready() -> Option<PathBuf> {
     let path = image_path();
@@ -145,7 +180,7 @@ pub fn ready() -> Option<PathBuf> {
 fn source_stamp(source: &str) -> String {
     if source == FIRST_LIGHT {
         // The plate is part of what the file was made from: a different output wants another.
-        return format!("{source}@{}", current_plate());
+        return first_light_stamp(current_plate());
     }
     if preview(source).is_some() || source.is_empty() {
         return source.to_string();
@@ -190,12 +225,8 @@ pub fn build(source: &str, dir: &Path) -> Result<(), String> {
         return std::fs::write(&stamp, "").map_err(|e| e.to_string());
     }
     if source == FIRST_LIGHT {
-        // The painted valley as it is: written beside, then renamed in, like the blurred ones.
-        let bytes = plate(current_plate()).ok_or("no plate for this output")?;
-        let tmp = dir.join("lock-wallpaper.png.tmp");
-        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &image).map_err(|e| e.to_string())?;
-        return std::fs::write(&stamp, source_stamp(source)).map_err(|e| e.to_string());
+        // The painted valley as it is.
+        return write_first_light(current_plate(), dir);
     }
     let (mut rgb, w, h) = match preview(source) {
         Some(bytes) => decode_png(bytes)?,
@@ -443,6 +474,23 @@ mod tests {
         assert!(!dir.join("lock-wallpaper.png.tmp").exists());
         note_output(1280, 800);
         assert_ne!(source_stamp(FIRST_LIGHT), "first-light@1920x1080", "another output makes the file stale");
+        note_output(0, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_lock_gets_this_outputs_plate_even_when_the_stamp_is_stale() {
+        let dir = scratch("lock-plate");
+        // A file and stamp left by a 1280x800 output...
+        note_output(1280, 800);
+        prepare_for_lock_in(FIRST_LIGHT, &dir);
+        assert_eq!(std::fs::read(dir.join("lock-wallpaper.png")).unwrap(), plate("1280x800").unwrap());
+        // ...then the output is a 2560x1440 one. The stamp on disk is stale; the lock's file is
+        // the current output's plate by the time prepare returns, on this thread.
+        note_output(2560, 1440);
+        prepare_for_lock_in(FIRST_LIGHT, &dir);
+        assert_eq!(std::fs::read(dir.join("lock-wallpaper.png")).unwrap(), plate(plate_name(2560, 1440)).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("lock-wallpaper.source")).unwrap(), "first-light@2560x1440", "bytes and stamp name one plate");
         note_output(0, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

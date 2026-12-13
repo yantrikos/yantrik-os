@@ -26,9 +26,7 @@ screen's blurred fallback, taken from the 1280x800 plate.
 
 Usage:  python3 scripts/render-first-light.py [--concept PATH] [--chromium PATH]
 Needs:  Pillow, and a Chromium or Chrome binary (found on PATH, or in /opt/pw-browsers).
-The concept lives on branch design/first-light until its pull request merges:
-    git show origin/design/first-light:design/first-light-2026-12-13/concept.html > /tmp/concept.html
-    python3 scripts/render-first-light.py --concept /tmp/concept.html
+The concept is design/first-light-2026-12-13/concept.html on main, and --concept defaults to it.
 """
 import argparse
 import base64
@@ -102,7 +100,7 @@ def main():
     ap.add_argument("--chromium")
     args = ap.parse_args()
     if not args.concept.is_file():
-        sys.exit(f"{args.concept} is not there yet (it is on branch design/first-light); see --help")
+        sys.exit(f"{args.concept} not found; pass --concept PATH")
     page = PAGE % dict(
         painter=painter(args.concept),
         plates="[" + ",".join(f"[{w},{h}]" for w, h in PLATES) + "]",
@@ -113,6 +111,7 @@ def main():
         html.write_text(page)
         run = subprocess.run(
             [find_chromium(args.chromium), "--headless", "--no-sandbox", "--disable-gpu",
+             "--disable-background-networking", "--disable-component-update", "--no-first-run",
              "--force-device-scale-factor=1", "--virtual-time-budget=120000", "--dump-dom", html.as_uri()],
             capture_output=True, text=True, timeout=300,
         )

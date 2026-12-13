@@ -25,5 +25,5 @@ amber = "#d4a574"   # needs-you: the same on every theme (colour system)
 cyan = "#38d8cd"    # the minds' teal: the same on every theme (colour system)
 text_primary = "#f5fbff"
 text_secondary = "#b4c6db"
-text_dim = "#94a9c0"
+text_dim = "#94a9c0"   # the concept's --sub, dimmed to the slot's contrast
 accent = "#a5dcff"

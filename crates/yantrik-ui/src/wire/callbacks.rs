@@ -93,10 +93,10 @@ fn wire_lock(ui: &App, ctx: &AppContext) {
             let name = lock_name(&ui);
             ui.set_lock_initial(lock_initial(&name).into());
             ui.set_lock_user_name(name.clone().into());
-            // First light's lock is the desk's own plate: made again, off this thread, if the
-            // output is no longer the one it was cut for.
+            // First light's lock is the desk's own plate for the output as it is now, written
+            // here before the lock is handed to the views and the compositor.
             crate::lock_wallpaper::note_window(ui.window());
-            crate::lock_wallpaper::refresh_if_stale(&ui.get_wallpaper_path());
+            crate::lock_wallpaper::prepare_for_lock(&ui.get_wallpaper_path());
             let wallpaper = crate::lock_wallpaper::ready();
             // The shell's own screen loads the same small PNG the lock client does.
             let image = wallpaper.as_deref().and_then(|p| slint::Image::load_from_path(p).ok());

@@ -136,7 +136,6 @@ impl AppContext {
         // community override file on top: a person's own file is the last word.
         crate::wire::theme::restore(ui);
         // The lock screen's blurred wallpaper, made if it is missing or is for another wallpaper.
-        crate::lock_wallpaper::note_window(ui.window());
         crate::lock_wallpaper::refresh_if_stale(&ui.get_wallpaper_path());
         load_theme_overrides(ui);
 

@@ -218,6 +218,7 @@ component ThemeCard inherits Rectangle {
     accessible-label: root.theme.name + ". " + root.theme.description;
     accessible-action-default => { root.chosen(); }
     preferred-width: 360px;
+    // 200, not 240: the four theme cards (Lake, Nightfall, Bridge, First light) must fit one row.
     min-width: 200px;
     max-width: 380px;
     border-radius: Theme.r-xl;
