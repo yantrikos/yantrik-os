@@ -844,6 +844,9 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             Launch::Launchpad => {
                 show(1);
                 if let Some(ui) = ui_weak.upgrade() {
+                    // The mode menu, a panel or the Lens is put away in this turn, so the
+                    // launcher never opens under one (#1709).
+                    super::shell_overlays::OverlayCoordinator::make_room(&ui, super::shell_overlays::Overlay::Launcher);
                     ui.set_app_grid_open(true);
                 }
             }

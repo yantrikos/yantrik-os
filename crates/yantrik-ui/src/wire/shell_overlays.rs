@@ -16,25 +16,209 @@
 //! stack first, so the close does not put the old front window back over the chosen one. While an
 //! approval card waits, closing does nothing: the card owns what is in front.
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 use crate::app_context::AppContext;
 use crate::App;
 
-/// Whether the Lens, a bar panel, the launcher, the switcher or the palette is open now: the set
-/// the mind panel treats as covering (`mind-panel-covered`), checked against it by a test.
+/// Every ordinary shell overlay (#1709): at most one is the foreground interaction.
+///
+/// Pending approvals, vault prompts, login and lock are not here: they are trusted surfaces with
+/// their own cancellation rules, and nothing in this file can approve, decline or dismiss one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Overlay {
+    Launcher,
+    Lens,
+    Today,
+    QuickSettings,
+    Network,
+    Battery,
+    PowerMenu,
+    Clipboard,
+    CheatSheet,
+    ModeMenu,
+    MindsPopover,
+    Palette,
+    TaskbarMenu,
+    MindsPeek,
+    Switcher,
+}
+
+impl Overlay {
+    pub(crate) const ALL: [Overlay; 15] = [
+        Overlay::Launcher,
+        Overlay::Lens,
+        Overlay::Today,
+        Overlay::QuickSettings,
+        Overlay::Network,
+        Overlay::Battery,
+        Overlay::PowerMenu,
+        Overlay::Clipboard,
+        Overlay::CheatSheet,
+        Overlay::ModeMenu,
+        Overlay::MindsPopover,
+        Overlay::Palette,
+        Overlay::TaskbarMenu,
+        Overlay::MindsPeek,
+        Overlay::Switcher,
+    ];
+
+    /// The name `ordinary-overlay-opened` is fired with, and `describe shell` reports.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Overlay::Launcher => "launcher",
+            Overlay::Lens => "lens",
+            Overlay::Today => "today",
+            Overlay::QuickSettings => "quick-settings",
+            Overlay::Network => "network",
+            Overlay::Battery => "battery",
+            Overlay::PowerMenu => "power-menu",
+            Overlay::Clipboard => "clipboard",
+            Overlay::CheatSheet => "cheat-sheet",
+            Overlay::ModeMenu => "mode-menu",
+            Overlay::MindsPopover => "minds-popover",
+            Overlay::Palette => "palette",
+            Overlay::TaskbarMenu => "taskbar-menu",
+            Overlay::MindsPeek => "minds-peek",
+            Overlay::Switcher => "switcher",
+        }
+    }
+
+    fn from_name(kind: &str) -> Option<Overlay> {
+        Overlay::ALL.into_iter().find(|o| o.name() == kind)
+    }
+
+    fn is_open(self, ui: &App) -> bool {
+        match self {
+            Overlay::Launcher => ui.get_app_grid_open(),
+            Overlay::Lens => ui.get_lens_open(),
+            Overlay::Today => ui.get_today_open(),
+            Overlay::QuickSettings => ui.get_quick_settings_open(),
+            Overlay::Network => ui.get_network_open(),
+            Overlay::Battery => ui.get_battery_popover_open(),
+            Overlay::PowerMenu => ui.get_power_menu_open(),
+            Overlay::Clipboard => ui.get_clip_panel_open(),
+            Overlay::CheatSheet => ui.get_cheat_sheet_open(),
+            Overlay::ModeMenu => ui.get_mind_menu_open(),
+            Overlay::MindsPopover => ui.get_minds_panel_open(),
+            Overlay::Palette => ui.get_command_palette_open(),
+            Overlay::TaskbarMenu => ui.get_taskbar_menu_open(),
+            Overlay::MindsPeek => ui.global::<crate::MindPanelState>().get_peek(),
+            Overlay::Switcher => ui.get_alt_tab_open(),
+        }
+    }
+
+    /// Put it away. Closing the mode menu clears its confirmation and audit view from the
+    /// property's own `changed` handler in app.slint, so every way of closing does. The Lens's
+    /// draft and conversation are not touched: only its open flag is.
+    fn put_away(self, ui: &App) {
+        match self {
+            Overlay::Launcher => ui.set_app_grid_open(false),
+            Overlay::Lens => ui.set_lens_open(false),
+            Overlay::Today => ui.set_today_open(false),
+            Overlay::QuickSettings => ui.set_quick_settings_open(false),
+            Overlay::Network => ui.set_network_open(false),
+            Overlay::Battery => ui.set_battery_popover_open(false),
+            Overlay::PowerMenu => ui.set_power_menu_open(false),
+            Overlay::Clipboard => ui.set_clip_panel_open(false),
+            Overlay::CheatSheet => ui.set_cheat_sheet_open(false),
+            Overlay::ModeMenu => ui.set_mind_menu_open(false),
+            Overlay::MindsPopover => ui.set_minds_panel_open(false),
+            Overlay::Palette => ui.set_command_palette_open(false),
+            Overlay::TaskbarMenu => ui.set_taskbar_menu_open(false),
+            Overlay::MindsPeek => ui.global::<crate::MindPanelState>().set_peek(false),
+            Overlay::Switcher => ui.set_alt_tab_open(false),
+        }
+    }
+}
+
+/// The one account of which ordinary overlays an opening displaces. Pure, so the invariant is
+/// tested for every ordered pair without a window.
+///
+/// Two overlays are hosted by another and stay: the mode menu opens from the Lens's own mode
+/// chip, so the Lens remains under it; and the Lens opening in focus mode shows the Minds look
+/// beside it on purpose (it is covered while the Lens is up, see `mind-panel-covered`).
+pub(crate) fn displaced_by(opened: Overlay, open_now: &[Overlay]) -> Vec<Overlay> {
+    open_now
+        .iter()
+        .copied()
+        .filter(|o| *o != opened)
+        .filter(|o| !(opened == Overlay::ModeMenu && *o == Overlay::Lens))
+        .filter(|o| !(opened == Overlay::Lens && *o == Overlay::MindsPeek))
+        .collect()
+}
+
+/// The shell's overlay coordinator (#1709). Every ordinary overlay announces its opening through
+/// `ordinary-overlay-opened` (the `changed` hooks in app.slint, which every way of opening goes
+/// through: a click, a key, the dock, the control surface), and this puts the others away in the
+/// same event-loop turn, before the next frame.
+pub(crate) struct OverlayCoordinator;
+
+/// What an ordinary opener says when a card is waiting.
+pub(crate) const REVIEW_FIRST: &str = "Review the request first.";
+
+impl OverlayCoordinator {
+    pub(crate) fn open_now(ui: &App) -> Vec<Overlay> {
+        Overlay::ALL.into_iter().filter(|o| o.is_open(ui)).collect()
+    }
+
+    /// A caller that is about to open `overlay` itself (the control surface, the dock) puts away
+    /// what it displaces first, so its answer, and `describe shell`, are true on return rather
+    /// than one event-loop turn later. The announcement from app.slint then finds nothing to do.
+    pub(crate) fn make_room(ui: &App, overlay: Overlay) {
+        for other in displaced_by(overlay, &Self::open_now(ui)) {
+            other.put_away(ui);
+        }
+    }
+
+    /// `opened` just came up: put away what it displaces. While an approval card waits, an
+    /// ordinary opener is put straight back (the card owns the front), and nothing else changes.
+    pub(crate) fn opened(ui: &App, kind: &str) {
+        let Some(opened) = Overlay::from_name(kind) else { return };
+        if ui.get_pending_approvals().row_count() > 0 && opened != Overlay::Lens {
+            opened.put_away(ui);
+            tracing::debug!(kind, "{}", REVIEW_FIRST);
+            return;
+        }
+        for other in displaced_by(opened, &Self::open_now(ui)) {
+            other.put_away(ui);
+        }
+    }
+
+    /// `describe shell` under `overlay`: the foreground overlay, its child view, and where the
+    /// keyboard is.
+    pub(crate) fn describe(ui: &App) -> serde_json::Value {
+        let open = Self::open_now(ui);
+        // The Lens hosting the mode menu is the one pair that may both be up; the menu is in front.
+        let kind = open.iter().rev().find(|o| **o != Overlay::Lens).or(open.first()).map(|o| o.name()).unwrap_or("none");
+        let child = if ui.get_mind_menu_open() && ui.get_mind_menu_confirming() {
+            "bypass confirmation"
+        } else if ui.get_mind_menu_open() && ui.get_mind_menu_audit_open() {
+            "audit"
+        } else if ui.get_minds_panel_open() && ui.get_minds_panel_adding() {
+            "add account"
+        } else {
+            ""
+        };
+        let focus = match kind {
+            "launcher" | "palette" | "clipboard" | "cheat-sheet" | "lens" => "search",
+            "none" => "shell",
+            _ => "overlay",
+        };
+        serde_json::json!({
+            "kind": kind,
+            "child": child,
+            "focus": focus,
+            "open": open.iter().map(|o| o.name()).collect::<Vec<_>>(),
+            "blocked_by_approval": ui.get_pending_approvals().row_count() > 0,
+        })
+    }
+}
+
+/// Whether any ordinary overlay is open now: the set the mind panel treats as covering
+/// (`mind-panel-covered`) plus the menus, derived from the same list as the coordinator.
 fn any_overlay_open(ui: &App) -> bool {
-    ui.get_lens_open()
-        || ui.get_today_open()
-        || ui.get_network_open()
-        || ui.get_quick_settings_open()
-        || ui.get_battery_popover_open()
-        || ui.get_power_menu_open()
-        || ui.get_clip_panel_open()
-        || ui.get_cheat_sheet_open()
-        || ui.get_app_grid_open()
-        || ui.get_alt_tab_open()
-        || ui.get_command_palette_open()
+    !OverlayCoordinator::open_now(ui).is_empty()
 }
 
 #[cfg(test)]
@@ -62,16 +246,27 @@ mod close_hook_tests {
         let wire = &src_of_wire();
         assert!(wire.contains("timer_census::upgrade"), "the close hook runs one turn after the close");
         let src = include_str!("shell_overlays.rs");
-        let body = &src[src.find("fn any_overlay_open").unwrap()..];
-        let body = &body[..body.find("#[cfg(test)]").unwrap()];
+        // Both come from the one list: `any_overlay_open` asks the coordinator, and the
+        // coordinator's `is_open` names each property.
+        let body = &src[src.find("fn is_open").unwrap()..];
+        let body = &body[..body.find("fn put_away").unwrap()];
         for n in names {
             let getter = format!("get_{}()", n.replace('-', "_"));
-            assert!(body.contains(&getter), "any_overlay_open does not name {n}");
+            assert!(body.contains(&getter), "the coordinator's list does not name {n}");
         }
     }
 }
 
 pub fn wire(ui: &App, ctx: &AppContext) {
+    // Every ordinary overlay's opening, from any path, puts the others away (#1709).
+    {
+        let weak = ui.as_weak();
+        ui.on_ordinary_overlay_opened(move |kind| {
+            if let Some(ui) = weak.upgrade() {
+                OverlayCoordinator::opened(&ui, kind.as_str());
+            }
+        });
+    }
     let clip = ctx.clip_history.clone();
     // The Lens, a bar panel, the launcher, the switcher or the palette closed (#1653), however it
     // was closed: the shell stops covering the apps on purpose, so the apps that were visible are
@@ -153,5 +348,62 @@ mod tests {
         let source = include_str!("clipboard.rs");
         let code = source.split("#[cfg(test)]").next().unwrap();
         assert!(!code.contains("Timer"), "a timer watching `clip-panel-open` wakes the shell for nothing; the open hook does this");
+    }
+}
+
+#[cfg(test)]
+mod coordinator_tests {
+    use super::*;
+
+    /// The invariant, for every ordered pair: after `b` opens over `a`, at most one ordinary
+    /// overlay is left in front, except the two hosted pairs.
+    #[test]
+    fn opening_any_overlay_leaves_one_in_front() {
+        for a in Overlay::ALL {
+            for b in Overlay::ALL {
+                let displaced = displaced_by(b, &[a, b]);
+                let left: Vec<Overlay> = [a, b].into_iter().filter(|o| !displaced.contains(o)).collect::<Vec<_>>();
+                let mut left = left;
+                left.dedup();
+                let hosted = (b == Overlay::ModeMenu && a == Overlay::Lens) || (b == Overlay::Lens && a == Overlay::MindsPeek);
+                assert!(left.len() <= 1 || hosted, "{a:?} then {b:?} leaves {left:?}");
+                assert!(left.contains(&b), "{b:?} is the one that stays");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_the_same_overlay_again_displaces_nothing() {
+        for a in Overlay::ALL {
+            assert!(displaced_by(a, &[a]).is_empty());
+        }
+    }
+
+    /// Every overlay `mind-panel-covered` and the menus draw has a name the hook is fired with.
+    #[test]
+    fn every_overlay_announces_its_opening() {
+        let app = include_str!("../../../yantrik-ui-slint/ui/app.slint");
+        for o in Overlay::ALL {
+            assert!(
+                app.contains(&format!("ordinary-overlay-opened(\"{}\")", o.name())),
+                "app.slint never announces `{}`",
+                o.name()
+            );
+            assert_eq!(Overlay::from_name(o.name()), Some(o));
+        }
+    }
+
+    /// Escape in the mode menu takes the confirmation, then the audit view, then the menu; it
+    /// sets none of the choices (`mind-mode-chosen`, `mind-bypass-chosen`).
+    #[test]
+    fn escape_in_the_mode_menu_goes_innermost_first_and_chooses_nothing() {
+        let app = include_str!("../../../yantrik-ui-slint/ui/app.slint");
+        let at = app.find("if root.mind-menu-open && event.text == Key.Escape").expect("the mode menu's Escape");
+        let body = &app[at..at + 420];
+        let c = body.find("mind-menu-confirming = false").unwrap();
+        let a = body.find("mind-menu-audit-open = false").unwrap();
+        let m = body.find("mind-menu-open = false;\n").unwrap();
+        assert!(c < a && a < m, "{body}");
+        assert!(!body.contains("chosen"), "Escape chooses nothing: {body}");
     }
 }

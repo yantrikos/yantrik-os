@@ -296,6 +296,21 @@ export component App inherits Window {
     /// `close_mind_menu` is the socket's way to put it away without moving.
     /// Tells the shell which screen was just shown, so a timer serving one starts then and not before (#1615).
     callback screen-shown(int);
+    /// An ordinary shell overlay (launcher, Lens, a bar panel, a menu, the palette, the switcher,
+    /// a Minds peek) just opened. Rust's `OverlayCoordinator` puts every other one away in the
+    /// same turn, so one ordinary overlay is in front at a time (#1709).
+    callback ordinary-overlay-opened(string);
+    changed mind-menu-open => {
+        if (root.mind-menu-open) { root.ordinary-overlay-opened("mode-menu"); }
+        else { root.mind-menu-confirming = false; root.mind-menu-audit-open = false; }
+    }
+    changed minds-panel-open => {
+        if (root.minds-panel-open) { root.ordinary-overlay-opened("minds-popover"); }
+        else { root.minds-panel-adding = false; }
+    }
+    changed taskbar-menu-open => {
+        if (root.taskbar-menu-open) { root.ordinary-overlay-opened("taskbar-menu"); }
+    }
     changed current-screen => {
         root.screen-shown(root.current-screen);
         root.mind-menu-open = false;
@@ -306,6 +321,25 @@ export component App inherits Window {
         // reason (#232) — and a lock is a screen change, so a menu can never survive onto the
         // lock screen, where its Close would act on a machine nobody has unlocked.
         root.taskbar-menu-open = false;
+        // Overlays that cannot outlive the screen they were opened over (#1709). The launcher,
+        // the Lens and the palette are drawn on the desktop only; a lock, login, boot or
+        // onboarding screen clears every ordinary overlay. The Lens's draft is not touched.
+        if (root.current-screen != 1) {
+            root.app-grid-open = false;
+            root.lens-open = false;
+            root.command-palette-open = false;
+        }
+        if (root.current-screen == 0 || root.current-screen == 2 || root.current-screen == 3 || root.current-screen == 32) {
+            root.today-open = false;
+            root.network-open = false;
+            root.quick-settings-open = false;
+            root.battery-popover-open = false;
+            root.power-menu-open = false;
+            root.clip-panel-open = false;
+            root.cheat-sheet-open = false;
+            root.alt-tab-open = false;
+            MindPanelState.peek = false;
+        }
     }
     /// These three are the only way this desktop becomes MORE permissive. They are callbacks,
     /// reached by a pointer; nothing on the control surface can raise the mode or make a rule.
@@ -489,28 +523,29 @@ export component App inherits Window {
             self.battery-popover-open = false;
             self.quick-settings-open = false;
             self.power-menu-open = false;
+            self.ordinary-overlay-opened("today");
             self.shell-overlay-opened("today");
         } else {
             self.shell-overlay-closed();
         }
     }
     changed network-open => {
-        if (self.network-open) { self.shell-overlay-opened("network"); } else { self.shell-overlay-closed(); }
+        if (self.network-open) { self.ordinary-overlay-opened("network"); self.shell-overlay-opened("network"); } else { self.shell-overlay-closed(); }
     }
     changed quick-settings-open => {
-        if (self.quick-settings-open) { self.shell-overlay-opened("quick-settings"); } else { self.shell-overlay-closed(); }
+        if (self.quick-settings-open) { self.ordinary-overlay-opened("quick-settings"); self.shell-overlay-opened("quick-settings"); } else { self.shell-overlay-closed(); }
     }
     changed battery-popover-open => {
-        if (self.battery-popover-open) { self.shell-overlay-opened("battery"); } else { self.shell-overlay-closed(); }
+        if (self.battery-popover-open) { self.ordinary-overlay-opened("battery"); self.shell-overlay-opened("battery"); } else { self.shell-overlay-closed(); }
     }
     changed power-menu-open => {
-        if (self.power-menu-open) { self.shell-overlay-opened("power-menu"); } else { self.shell-overlay-closed(); }
+        if (self.power-menu-open) { self.ordinary-overlay-opened("power-menu"); self.shell-overlay-opened("power-menu"); } else { self.shell-overlay-closed(); }
     }
     changed clip-panel-open => {
-        if (self.clip-panel-open) { self.shell-overlay-opened("clipboard"); } else { self.shell-overlay-closed(); }
+        if (self.clip-panel-open) { self.ordinary-overlay-opened("clipboard"); self.shell-overlay-opened("clipboard"); } else { self.shell-overlay-closed(); }
     }
     changed cheat-sheet-open => {
-        if (self.cheat-sheet-open) { self.shell-overlay-opened("cheat-sheet"); } else { self.shell-overlay-closed(); }
+        if (self.cheat-sheet-open) { self.ordinary-overlay-opened("cheat-sheet"); self.shell-overlay-opened("cheat-sheet"); } else { self.shell-overlay-closed(); }
     }
 
     // Keyboard cheat sheet (Super+/): rows generated from rc.xml, filtered by the search box.
@@ -546,13 +581,14 @@ export component App inherits Window {
     // of them are pure Slint, so watching the property is the only hook that catches all three.
     callback app-grid-opened();
     changed app-grid-open => {
-        if (self.app-grid-open) { self.app-grid-opened(); } else { self.shell-overlay-closed(); }
+        if (self.app-grid-open) { self.ordinary-overlay-opened("launcher"); self.app-grid-opened(); } else { self.shell-overlay-closed(); }
     }
     // The palette closed, whether it was put away or a command ran: the apps that were visible are
     // visible again (#1653). The shell acts on it one event-loop turn later, so a command that closes
     // the palette and shows a screen in the same turn has fed the screen to the stack first, and a
     // command that opens an app tells the stack before that.
     changed command-palette-open => {
+        if (self.command-palette-open) { self.ordinary-overlay-opened("palette"); }
         if (!self.command-palette-open) { self.shell-overlay-closed(); }
     }
     in property <[AppGridItem]> grid-apps: [];
@@ -1555,6 +1591,20 @@ export component App inherits Window {
                 // whichever entry opened the menu, the key walks up to here.
                 if root.taskbar-menu-open && event.text == Key.Escape {
                     root.taskbar-menu-open = false;
+                    return accept;
+                }
+                // The mode menu and the Minds popover (#1709): Escape closes the innermost
+                // confirmation or sub-view first and the menu on the next press. It only puts
+                // something away; it never chooses a mode or a bypass.
+                if root.mind-menu-open && event.text == Key.Escape {
+                    if root.mind-menu-confirming { root.mind-menu-confirming = false; }
+                    else if root.mind-menu-audit-open { root.mind-menu-audit-open = false; }
+                    else { root.mind-menu-open = false; }
+                    return accept;
+                }
+                if root.minds-panel-open && event.text == Key.Escape {
+                    if root.minds-panel-adding { root.minds-panel-adding = false; }
+                    else { root.minds-panel-open = false; }
                     return accept;
                 }
                 // Ctrl+Space as voice hotkey (more reliable than Super across platforms)
@@ -3633,7 +3683,7 @@ export component App inherits Window {
                 private: root.private-mode;
                 private-chosen(on) => { root.mind-private-chosen(on); root.mind-menu-open = false; }
                 mind-view-chosen(on) => { root.mind-view-chosen(on); }
-                show-panel => { root.mind-menu-open = false; MindPanelState.peek = true; }
+                show-panel => { root.mind-menu-open = false; MindPanelState.peek = true; root.ordinary-overlay-opened("minds-peek"); }
             }
         }
 
@@ -3725,7 +3775,7 @@ export component App inherits Window {
     /// A `changed` handler rather than a line in each close path, because the Lens is closed from
     /// five places, one of which is Rust setting the property directly.
     changed lens-open => {
-        if (root.lens-open) { root.lens-opened(); } else { global-keys.focus(); root.lens-closed(); }
+        if (root.lens-open) { root.ordinary-overlay-opened("lens"); root.lens-opened(); } else { global-keys.focus(); root.lens-closed(); }
     }
     /// The Lens just closed: the shell stops covering the apps on purpose (#1653).
     callback lens-closed();
@@ -3734,6 +3784,7 @@ export component App inherits Window {
 
     /// Same for the switcher: its own scope held the keys and goes away with it.
     changed alt-tab-open => {
+        if (root.alt-tab-open) { root.ordinary-overlay-opened("switcher"); }
         if (!root.alt-tab-open) { global-keys.focus(); root.shell-overlay-closed(); }
     }
 

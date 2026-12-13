@@ -52,6 +52,17 @@ impl Panel {
         }
     }
 
+    fn overlay(self) -> crate::wire::shell_overlays::Overlay {
+        use crate::wire::shell_overlays::Overlay;
+        match self {
+            Panel::Today => Overlay::Today,
+            Panel::QuickSettings => Overlay::QuickSettings,
+            Panel::PowerMenu => Overlay::PowerMenu,
+            Panel::Clipboard => Overlay::Clipboard,
+            Panel::CheatSheet => Overlay::CheatSheet,
+        }
+    }
+
     fn flag(self, ui: &App) -> bool {
         match self {
             Panel::Today => ui.get_today_open(),
@@ -149,11 +160,9 @@ fn open_panel(ui: &App, panel: Panel) -> Result<serde_json::Value, String> {
             crate::control::screen_name(screen)
         ));
     }
-    for other in Panel::ALL {
-        if other != panel {
-            other.set(ui, false);
-        }
-    }
+    // One ordinary overlay in front (#1709): the coordinator puts away whatever this displaces,
+    // the other panels and the launcher, the menus and the rest, not only the other panels.
+    crate::wire::shell_overlays::OverlayCoordinator::make_room(ui, panel.overlay());
     panel.set(ui, true);
     let mut answer = serde_json::json!({
         "open": panel.flag(ui),
@@ -443,8 +452,20 @@ mod tests {
     /// Opening one puts the others away, so the answer and `describe` are unambiguous.
     #[test]
     fn opening_one_panel_puts_the_others_away() {
+        use crate::wire::shell_overlays::{displaced_by, Overlay};
+        // Opening a panel goes through the coordinator, which displaces every other ordinary
+        // overlay, not just the other four panels...
         let body = function("open_panel");
-        assert!(body.contains("other.set(ui, false)"), "the other panels are closed. As written:\n{body}");
+        assert!(body.contains("OverlayCoordinator::make_room(ui, panel.overlay())"), "open_panel asks the coordinator. As written:\n{body}");
+        // ...and the coordinator's answer, for each panel, leaves nothing else up.
+        for panel in Panel::ALL {
+            let opened = panel.overlay();
+            let everything: Vec<Overlay> = Overlay::ALL.to_vec();
+            let displaced = displaced_by(opened, &everything);
+            for o in Overlay::ALL {
+                assert!(o == opened || displaced.contains(&o), "{} leaves {o:?} up", panel.name());
+            }
+        }
     }
 
     /// Closing a panel must not lower the shell: the person is looking at it.

@@ -50,7 +50,7 @@ mod files_gone;
 pub mod open_with;
 pub(crate) mod chat;
 mod clipboard;
-mod shell_overlays;
+pub(crate) mod shell_overlays;
 mod cheat_sheet;
 pub mod network;
 pub mod wifi_reconnect;

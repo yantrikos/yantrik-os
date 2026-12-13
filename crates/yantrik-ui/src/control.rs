@@ -1079,6 +1079,8 @@ pub fn publish(
                         screen,
                     ),
                 )
+                // The one ordinary overlay in front: its kind, child view and focus (#1709).
+                .with("overlay", crate::wire::shell_overlays::OverlayCoordinator::describe(&ui))
                 .with("incognito", ui.get_settings_incognito_mode() || crate::private_mode::is_on())
                 // Private mode: only the person ever reads this as true. While it is on, an agent
                 // is refused before describe runs (`yantrik_ipc_transport::privacy`).

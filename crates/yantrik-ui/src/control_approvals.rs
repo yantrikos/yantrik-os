@@ -2698,8 +2698,15 @@ mod control_approvals_tests {
         let app = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../yantrik-ui-slint/ui/app.slint")).unwrap();
         let at = app.find("changed current-screen =>").expect("app.slint closes the menu when the screen changes");
         let body = &app[at..at + app[at..].find('}').unwrap()];
-        for set in ["root.mind-menu-open = false;", "root.mind-menu-confirming = false;", "root.mind-menu-audit-open = false;"] {
+        for set in ["root.mind-menu-open = false;", "root.minds-panel-open = false;", "root.taskbar-menu-open = false;"] {
             assert!(body.contains(set), "the screen change does not `{set}`: {body}");
+        }
+        // The confirmation and the audit view are the menu's children: they clear whenever the
+        // menu closes, by whatever path, from the property's own `changed` handler (#1709).
+        let at = app.find("changed mind-menu-open =>").expect("the menu's own close handler");
+        let handler = &app[at..at + app[at..].find("changed minds-panel-open").unwrap()];
+        for set in ["root.mind-menu-confirming = false;", "root.mind-menu-audit-open = false;"] {
+            assert!(handler.contains(set), "closing the menu does not `{set}`: {handler}");
         }
     }
 
