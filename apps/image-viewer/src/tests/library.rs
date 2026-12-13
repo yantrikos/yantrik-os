@@ -56,7 +56,7 @@ fn started_with_a_file_it_is_the_viewer_as_before() {
 
 #[test]
 fn search_select_open_and_the_way_back() {
-    let folder = Folder::new("ask");
+    let folder = Folder::new("library-ask");
     let app = library_over(&folder);
     app.ui(|ui| ui.global::<PhotoLibrary>().invoke_layout(800.0, 1));
     app.advance(std::time::Duration::ZERO);

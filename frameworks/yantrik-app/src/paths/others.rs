@@ -131,6 +131,8 @@ pub const ENTRIES: &[Entry] = &[
     other(State, "doors", "yantrik-door (a door's copies, manifest and run folder, #1444)"),
     other(State, "default-mind.json", "shell"),
     other(State, "update-notified", "shell"),
+    other(State, "motion-reduced", "shell writes, labwc reads (reduce motion, wire/motion.rs)"),
+    other(State, "motion-request", "shell writes, labwc reads (the most motion labwc may do, wire/motion.rs)"),
     other(State, "session-notice-shown", "shell (the notice yantrik-update leaves when the desktop moves to system files)"),
     other(State, "quarantine", "yantrik-ml private_dir (antivirus)"),
     other(State, "provider-pages", "yantrik-ml private_dir (a browser profile) (S)"),

@@ -97,8 +97,15 @@ fn open_launcher(ui: &crate::App) -> Result<serde_json::Value, String> {
     // The launcher is drawn over whatever is on the screen, so it waits for a decision card like
     // every other thing that comes over the shell (card_watch).
     crate::card_watch::hold_windows("open_launcher")?;
-    // Through the dock's own arm, so there is one account of how the launcher opens.
+    // Through the dock's own arm, so there is one account of how the launcher opens. A waiting
+    // card keeps the front: the answer says so rather than claiming an open that is undone.
+    if slint::Model::row_count(&ui.get_pending_approvals()) > 0 {
+        return Err(format!("the launcher did not open: {}", crate::wire::shell_overlays::REVIEW_FIRST));
+    }
     ui.invoke_launch_app("launchpad".into());
+    if !ui.get_app_grid_open() {
+        return Err("the launcher did not open".into());
+    }
     let mut answer = serde_json::json!({
         "launcher_open": ui.get_app_grid_open(),
         "screen": screen_name(ui.get_current_screen()),
@@ -1083,6 +1090,8 @@ pub fn publish(
                         screen,
                     ),
                 )
+                // The one ordinary overlay in front: its kind, child view and focus (#1709).
+                .with("overlay", crate::wire::shell_overlays::OverlayCoordinator::describe(&ui))
                 .with("incognito", ui.get_settings_incognito_mode() || crate::private_mode::is_on())
                 // Private mode: only the person ever reads this as true. While it is on, an agent
                 // is refused before describe runs (`yantrik_ipc_transport::privacy`).
@@ -1514,7 +1523,10 @@ pub fn publish(
                     ui.invoke_lens_query(text.clone().into());
                 }
 
-                ui.set_lens_open(true);
+                // The Lens is never held back by a card (it hosts it), but it displaces the rest.
+                if crate::wire::shell_overlays::OverlayCoordinator::make_room(&ui, crate::wire::shell_overlays::Overlay::Lens) {
+                    ui.set_lens_open(true);
+                }
                 ui.invoke_open_lens();
 
                 // Whoever calls this is, by construction, somewhere else: Ctrl+K already works

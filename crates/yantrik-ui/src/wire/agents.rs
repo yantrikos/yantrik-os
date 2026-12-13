@@ -436,7 +436,9 @@ fn chat_with(ui: &App, id: &str) -> Result<(), String> {
         ui.set_current_screen(1);
         ui.invoke_navigate(1);
     }
-    ui.set_lens_open(true);
+    if super::shell_overlays::OverlayCoordinator::make_room(ui, super::shell_overlays::Overlay::Lens) {
+        ui.set_lens_open(true);
+    }
     ui.invoke_open_lens();
     Ok(())
 }
@@ -664,7 +666,14 @@ fn refresh(ui: &App, state: &Shared, force: bool) {
         st.main.run = st.run;
         draw(&g, &mut st.main, s, selected.as_ref(), &seen, force);
 
-        publish_workroom(&g, &room_now(s, &seen, &jobs), st.mind.as_deref());
+        let room = room_now(s, &seen, &jobs);
+        // A narrowed mind whose row is gone (a nameless one with nothing left) returns to the Workroom.
+        if st.mind.as_deref().is_some_and(|m| !room.nav.iter().any(|n| n.kind == "mind" && n.id == m)) {
+            st.mind = None;
+            g.set_mind_filter("".into());
+            g.set_mind_filter_name("".into());
+        }
+        publish_workroom(&g, &room, st.mind.as_deref());
         publish_lens(&g, s);
     });
     let mode_line = workroom::mode_line(crate::mind_mode::current());

@@ -167,11 +167,32 @@ term_rest() {
   wait_gone "$pids" "$TERM_REST_SECS"
 }
 
+# The compositor's socket (#1724). labwc starts this script with `-s` on a socketpair it made, and
+# the other end is on descriptor 9 (WAYLAND_SOCKET=9): the one connection labwc trusts with launch
+# origins. It goes to the FIRST shell only. This script runs nothing else while that shell lives and
+# closes its own copy as soon as it ends, so nothing it runs afterwards inherits it, and every
+# restart is started without it: a shell that comes back
+# after a crash has no trusted connection (launch origins stop, nothing else breaks) and never
+# reuses a socket whose first client has gone.
+SOCK="${WAYLAND_SOCKET:-}"
+unset WAYLAND_SOCKET
+
 supervise() {
   exits=""
+  first=1
   while :; do
-    "$BIN" "$@"
-    code=$?
+    if [ "$first" = 1 ] && [ "$SOCK" = 9 ]; then
+      first=0
+      WAYLAND_SOCKET=9 "$BIN" "$@"
+      code=$?
+      # the shell has gone: close this copy now, which ends the trust (the connection closes), and
+      # before anything else is run from here (nothing was while the shell ran)
+      exec 9>&-
+    else
+      first=0
+      "$BIN" "$@" 9>&-
+      code=$?
+    fi
     stop_recordings
     if display_gone; then
       echo "yantrik-shell: the shell ended ($code) and the display has gone with it; the session is over"
@@ -211,6 +232,8 @@ selftest() {
 #!/bin/sh
 dir="$(dirname "$0")"
 echo run >>"$dir/runs"
+echo "${WAYLAND_SOCKET:-none}" >>"$dir/sockets"
+if [ -e /proc/self/fd/9 ]; then echo open >>"$dir/fd9"; else echo closed >>"$dir/fd9"; fi
 code=$(head -n1 "$dir/codes" 2>/dev/null)
 sed -i '1d' "$dir/codes" 2>/dev/null
 [ -n "$code" ] || code=0
@@ -275,6 +298,24 @@ FAKE
   # 4. A deploy's `kill` (143) with the display still there brings the new binary up.
   printf '143\n0\n' >"$root/codes"
   run 2 5; check "a shell killed on purpose comes back" 2 0 $?
+  rm -f "$root/sockets" "$root/fd9"
+
+  # 4b. The compositor's socket (#1724): on descriptor 9 and named in WAYLAND_SOCKET, only the FIRST
+  #    shell gets it; the restart has neither the variable nor the descriptor.
+  display
+  printf '101\n0\n' >"$root/codes"
+  ( exec 9<"$root/fake"; WAYLAND_SOCKET=9 GONE_AFTER=2 YANTRIK_SHELL_MAX_CRASHES=5 \
+      YANTRIK_SHELL_BIN="$root/fake" YANTRIK_SHELL_SYSTEMCTL="$root/systemctl" \
+      WAYLAND_DISPLAY="$root/display" sh "$0" config >/dev/null 2>&1 )
+  if [ "$(cat "$root/sockets" 2>/dev/null | tr '\n' ' ')" = "9 none " ] \
+      && [ "$(cat "$root/fd9" 2>/dev/null | tr '\n' ' ')" = "open closed " ]; then
+    echo "  ok    only the first shell gets the compositor's socket; a restart gets none"
+  else
+    echo "  FAIL  socket handed on: WAYLAND_SOCKET $(tr '\n' ' ' <"$root/sockets" 2>/dev/null), fd 9 $(tr '\n' ' ' <"$root/fd9" 2>/dev/null)"
+    fails=$((fails + 1))
+  fi
+  rm -f "$root/runs" "$root/codes" "$root/sockets" "$root/fd9" "$root/stops"
+  display
 
   # 5. The session's end: a program that saves on SIGTERM is asked, not killed, and waited for.
   #    The fake takes a moment to "save", then writes its clean-exit mark and exits.
