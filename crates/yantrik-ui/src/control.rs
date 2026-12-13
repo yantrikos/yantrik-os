@@ -1053,6 +1053,10 @@ pub fn publish(
                 .with("today", crate::control_overlays::panel_for_describe(ui.get_today_open(), screen, "close_today"))
                 // The bar's Minds chip: what it says and where a click goes, read from the same two
                 // numbers it draws, so "does anything need me" does not need a screenshot.
+                // The one snapshot of outstanding decisions: its generation, coverage, count and the kind
+                // and destination of the leading one. Counts and kinds only: no name, no summary, and
+                // nothing a caller could approve with (#1708).
+                .with("attention", crate::attention::describe_now())
                 .with("bar_minds", crate::control_overlays::bar_minds_for_describe(
                     ui.global::<crate::AttentionState>().get_chip().as_str(),
                     ui.global::<crate::AttentionState>().get_count(),

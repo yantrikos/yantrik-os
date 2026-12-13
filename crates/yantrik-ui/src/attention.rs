@@ -322,6 +322,15 @@ pub fn describe(s: &AttentionSnapshot) -> serde_json::Value {
     })
 }
 
+/// `describe shell`'s `attention` object for the snapshot as last published; before the first feed it
+/// says `checking`, never an empty complete picture.
+pub fn describe_now() -> serde_json::Value {
+    match current() {
+        Some(s) => describe(&s),
+        None => serde_json::json!({"generation": 0, "coverage": "checking", "count": 0, "kind": null, "destination": null, "unavailable": []}),
+    }
+}
+
 // ── The live snapshot (step 1: fed from the approval store) ─────────────────────────────────────
 
 use std::sync::atomic::{AtomicU64, Ordering};
