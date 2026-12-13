@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="yantrik_launch_origin_unstable_v1">
+  <copyright>
+    Copyright © 2026 Yantrik OS contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="where the thing the person just opened is, for the window it opens">
+    "Everything comes from somewhere": when the person opens an object (a paper
+    preview on the desk, a Lens card, a receipt), the window that opens grows
+    from that object and not from the dock. This protocol lets a trusted client
+    tell the compositor where the object is, once, for one window.
+
+    The offer is a launch origin: the object's bounds in the coordinates of one
+    output (logical pixels from that output's top left corner), the scale the
+    client drew it at, the app id of the window it is for, and a short time to
+    live. The compositor keeps it until a window of that app maps or takes
+    focus, uses it for that window's transition, and discards it, used or not.
+    It is used once. It does not outlive its time to live, a lock, a change of
+    session, a reconfigure or the loss of its output. It never changes where a
+    window minimises to: that stays the dock button's rectangle. It never
+    delivers input anywhere: the picture that travels from it accepts none, and
+    is cut at the person's first press, key or touch.
+
+    The compositor offers this global only to a client it has checked itself:
+    a program named by root's own configuration (not the person's), whose file
+    is root's alone and not writable by the group or others, and which is the
+    program the connection really belongs to. No other client sees the global,
+    so a program that has not been installed as part of the system, a Mind
+    included, cannot make an origin, and there is nothing in this protocol for
+    it to forge. An offer can only move a picture the compositor was going to
+    draw anyway; it names no window, grants no access and returns no
+    information about any window.
+
+    Warning! The protocol described in this file is experimental and
+    backward incompatible changes may be made.
+  </description>
+
+  <interface name="zyantrik_launch_origin_v1" version="1">
+    <description summary="offers launch origins to the compositor">
+      offer is answered by exactly one accepted or refused event carrying the
+      same serial, in order. A refused offer stores nothing and changes no
+      offer already held.
+
+      At most one origin is held per target app: a second offer for the same
+      app replaces the first. At most 8 are held in all; a ninth drops the
+      oldest. A client may make at most 20 offers a second; more are refused
+      throttled.
+    </description>
+
+    <enum name="refusal">
+      <entry name="bad_app_id" value="1" summary="empty, 128 bytes or longer, or has a control character"/>
+      <entry name="bad_bounds" value="2" summary="no width or height, a negative corner, or larger than 16384 in any direction"/>
+      <entry name="bad_scale" value="3" summary="scale_120 below 120 (1.0) or above 960 (8.0)"/>
+      <entry name="bad_ttl" value="4" summary="ttl_ms below 50 or above 2000"/>
+      <entry name="bad_output" value="5" summary="the output is gone or has no name"/>
+      <entry name="locked" value="6" summary="the session is locked or not active"/>
+      <entry name="throttled" value="7" summary="over 20 offers in the current one-second window"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="no more offers">
+        Origins already offered stay held until used or expired.
+      </description>
+    </request>
+
+    <request name="offer">
+      <description summary="the object the person opened, for the window of one app">
+        Hands the compositor one launch origin. The bounds are in logical
+        pixels from the output's own top left corner, so they stay right when
+        outputs are rearranged. scale_120 is the scale the client drew the
+        object at, in 120ths (120 is 1.0, 240 is 2.0), as wp_fractional_scale
+        counts. ttl_ms is how long the offer may wait for its window.
+      </description>
+      <arg name="serial" type="uint" summary="chosen by the client; echoed by accepted or refused"/>
+      <arg name="app_id" type="string" summary="the app id of the window this is for"/>
+      <arg name="output" type="object" interface="wl_output" summary="the output the bounds are local to"/>
+      <arg name="x" type="int" summary="left, output-local logical px"/>
+      <arg name="y" type="int" summary="top, output-local logical px"/>
+      <arg name="width" type="int" summary="width, logical px"/>
+      <arg name="height" type="int" summary="height, logical px"/>
+      <arg name="scale_120" type="uint" summary="the scale the object was drawn at, in 120ths"/>
+      <arg name="ttl_ms" type="uint" summary="time to live, 50 to 2000 ms"/>
+    </request>
+
+    <event name="accepted">
+      <description summary="the offer is held">
+        Held, not used: whether a window takes it is up to the person and the
+        app. It is never reported when it is used or discarded, so the client
+        learns nothing about which windows exist.
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the offer was not kept">
+        The reason carries nothing about any window.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="reason" type="uint" enum="refusal"/>
+    </event>
+  </interface>
+</protocol>

@@ -89,6 +89,7 @@ mod power;
 pub mod screenshot;
 pub mod capture_bar;
 pub mod settings;
+pub mod motion;
 pub mod theme;
 pub mod theme_files;
 mod system_poll;

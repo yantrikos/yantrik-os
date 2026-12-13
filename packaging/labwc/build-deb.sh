@@ -19,7 +19,7 @@ BINARY="$(apt-cache policy labwc | sed -n 's/^ *Candidate: //p')"
 # Raised by one whenever debian-patches/ changes, so a machine with the last build installs the
 # new one (the updater installs a version it does not have). It still sorts below any later
 # Debian build: 0.8.3-1yantrik4 < 0.8.3-1+deb13u1.
-REVISION=12
+REVISION=13
 # Our patches, in the order debian-patches/series gives (the locator builds on the switcher's
 # shared launch and capture code). Every .patch there must be listed exactly once, so a patch is
 # never left out of a build, or applied twice, without failing it.
@@ -80,7 +80,12 @@ STAMP="$(dpkg-parsechangelog -S Date)"
   printf '    from the log of menu, mousebind and window-rule refusals (yantrikos/yantrik-os#1483).\n'
   printf '  * Locator (1yantrik10): protocol version 3 adds a client event, the pid of the window'"'"'s\n'
   printf '    Wayland client, sent before its window event and last in the interface so the\n'
-  printf '    opcodes of version 1 and 2 are unchanged (yantrikos/yantrik-os#1498).\n\n'
+  printf '    opcodes of version 1 and 2 are unchanged (yantrikos/yantrik-os#1498).\n'
+  printf '  * Motion (1yantrik13): First light window choreography (yantrikos/yantrik-os#1724):\n'
+  printf '    open 320, close 260, focus 240 and box 180 ms on the score curves; a one-use launch\n'
+  printf '    origin (zyantrik_launch_origin_v1, offered only to programs root'"'"'s rc.xml names);\n'
+  printf '    every picture cleared on unmap, lock, inactive session, failed capture, output loss\n'
+  printf '    and reconfigure; the shell may ask for a lower tier (motion-request).\n\n'
   printf ' -- Yantrik OS <dev@yantrikos.com>  %s\n\n' "$STAMP"
   cat debian/changelog
 } > debian/changelog.new

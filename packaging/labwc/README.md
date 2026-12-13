@@ -10,10 +10,11 @@ Debian's labwc 0.8.3-1 with three patches:
 |---|---|
 | `labwc-window-switcher-renderer-unstable-v1.xml` | The switcher protocol. The one copy: `crates/yantrik-switcher` generates its bindings from it. |
 | `yantrik-window-locator-unstable-v1.xml` | The locator protocol. The patch carries the same bytes. |
+| `yantrik-launch-origin-unstable-v1.xml` | The launch origin protocol (#1724). The motion patch carries the same bytes. |
 | `debian-patches/series` | The order the patches apply in. `build-deb.sh` fails if a `.patch` here is not listed exactly once. |
 | `debian-patches/yantrik-window-switcher-renderer.patch` | The switcher change, and the launch and capture code both patches use (18 files, ~1,400 lines). |
 | `debian-patches/yantrik-window-locator.patch` | The locator change, on top of the first (16 files, ~1,600 lines). |
-| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik10_amd64.deb` (`REVISION` in the script, now 10; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
+| `build-deb.sh` | Builds `labwc_0.8.3-1yantrik13_amd64.deb` (`REVISION` in the script, now 13; raise it when a patch changes) in a Debian 13 system with deb-src. CI runs it for every published build (`iso.yml`), and the bundle ships the .deb. |
 | `test/switcher-probe.c` | A renderer that only logs. Used to test the switcher protocol without the real UI. |
 | `test/locator-probe.c` | A locator that only logs, driven from a command file. Used to test the locator protocol without the real UI. |
 
@@ -23,7 +24,7 @@ Debian's labwc 0.8.3-1 with three patches:
 
 - **How.** A transition never repaints a client. labwc takes one picture of the window (its scene subtree with borders and titlebar, rendered at its own size into an ARGB8888 buffer labwc owns; if the renderer cannot give one the transition is a cut) and moves that picture as a `wlr_scene_buffer` above the windows: place, size and opacity set on each output frame (`output_frame_notify` calls `motion_frame_begin/end`). The real window is in its final state from the first frame and takes the input; the picture has `point_accepts_input` returning false. While the picture stands in for it the real window's buffers are made see-through and its decorations hidden (again on every frame, so a subsurface or decoration made meanwhile is hidden too), then restored at the end. A close works after the client's surface is gone, because the picture is labwc's own copy.
 - **A real window is never left see-through.** Every way a transition can end without its last frame finishes it as a cut and makes the real window visible at once: the output being destroyed or unusable, the two early returns of `output_frame_notify` (session not active, no scene output), the session going inactive (a listener on `wlr_session.events.active`), the view being destroyed (a close outlives it, an open does not), the view moving to another output, an unmap while a transition runs, the tier going to `off`, the compositor reconfiguring (`reload_config_and_theme`), and shutdown. All call `motion_cut_output` / `motion_cut_all` / `view_cut` in `motion.c`.
-- **What moves.** Open (view_impl_map: first map; the picture is taken at the next output frame, once the first buffer is in), close (before the scene node is disabled in `xdg_toplevel_view_unmap`/`xwayland_view_unmap`), minimise and restore (`_minimize` sets `view->motion.restoring`), and box changes: maximise, restore size, snap to an edge or region, and the fullscreen toggle (`motion_view_box_begin` is called from `view_maximize`, `view_snap_to_edge`, `view_snap_to_region` and `view_set_fullscreen`; the next `view_moved` starts the picture from the old box to the new). A drag-resize is not one of them: it follows the pointer and stays a cut. 200 ms open/close, 260 ms minimise/restore, 180 ms box change, in `include/motion-core.h`. A new transition on a window takes over from the picture's current box and opacity.
+- **What moves.** Open (view_impl_map: first map; the picture is taken at the next output frame, once the first buffer is in), close (before the scene node is disabled in `xdg_toplevel_view_unmap`/`xwayland_view_unmap`), minimise and restore (`_minimize` sets `view->motion.restoring`), and box changes: maximise, restore size, snap to an edge or region, and the fullscreen toggle (`motion_view_box_begin` is called from `view_maximize`, `view_snap_to_edge`, `view_snap_to_region` and `view_set_fullscreen`; the next `view_moved` starts the picture from the old box to the new). A drag-resize is not one of them: it follows the pointer and stays a cut. Timings are in `include/motion-core.h`; First light changed them (below). A new transition on a window takes over from the picture's current box and opacity.
 - **The curve is a choice.** One ease-out `cubic-bezier(0.2, 0, 0, 1)` for every transition, not a spring. The design's "springs, not linear ramps" is read as "no linear ramps": a spring would need a state per transition and the curve already gives the fast start and soft landing. Changing it is one constant block.
 - **Icon rectangles.** `zwlr_foreign_toplevel_handle_v1.set_rectangle` (ignored before) is stored per view and per app id: a ring of the last 64 apps (the oldest is overwritten; an empty rectangle removes the app's entry), so a window opening in an app that has an earlier rectangle gets the button's place. `set_rectangle` has no `since` in `wlr-foreign-toplevel-management-unstable-v1.xml` (read in the wlr-protocols repository), so it exists from version 1 of the handle. The surface the request names is the dock's client's, on a connection that is not the shell window's, so a surface that is not one of our windows is read as relative to the origin of the output the window is on (where the fullscreen shell window sits). No rectangle known: the window grows from 92 % of its own size at its own centre.
 - **Tiers.** `full` scale, move, fade; `plain` move and fade, the picture keeps its size; `fade` opacity only; `off` cuts. `<yantrikMotion tier="auto|full|plain|fade|off" reduced="yes|no" />` in rc.xml. Auto starts `full` with a GPU renderer and `plain` with pixman.
@@ -33,6 +34,64 @@ Debian's labwc 0.8.3-1 with three patches:
 - **Log.** One debug line per transition: `motion: kind=open tier=full frames=12 worst_us=3400` (`worst_us` is the cost above). Counters `frames_with_motion` and `frames_scheduled` in `server->motion`.
 - **Zero at rest.** No timer. A frame is requested (`wlr_output_schedule_frame`) when a transition starts and, after each frame, only while a picture is still moving on that output. `motion_frame_begin` returns at once when there is no picture and no view waiting for its first one (a count), so a frame at rest does not walk the views.
 - **Known limits.** Pictures are at layout pixels, not the output's scale (soft on a scaled output while moving). Decorations are hidden for the length of a transition, so a titlebar click in the first 200 ms of an open goes to nothing. Popups are not in the picture. A window on an output with no `wlr_output` is cut. Not seen running: the black-corner fix (finding 3 of the review) and everything else in the list "What a machine test must still show" in the PR.
+
+## First light 7: window choreography (#1724)
+
+`yantrik-motion.patch` now carries the First light motion score (`design/first-light-2026-12-13/DESIGN.md`, "Motion score" and "What labwc already does and what must change", items 1 and 2).
+
+### Timings, old and new
+
+| Transition | Before | Now | Curve now |
+|---|---|---|---|
+| Open | 200 ms | **320 ms** (grows from the object's rectangle, else the dock icon, else its own centre at 92 %) | Travel `(0.2, 0, 0, 1)`, as before |
+| Close | 200 ms | **260 ms** (into the dock icon) | Travel |
+| Minimise | 260 ms | 260 ms | Travel |
+| Restore | 260 ms | 260 ms | Travel |
+| Box change (maximise, snap, restore size, fullscreen) | 180 ms | 180 ms | **Arrive `(0.16, 1, 0.3, 1)`**, was Travel |
+| Focus (a visible window coming forward) | none | **240 ms**, from 97 % of its size and 12 px low | Arrive |
+| Drag-resize | direct | direct | none |
+
+The curve table in `motion-core.c` holds Travel, Arrive, Vista and Trace (the score's four window-relevant curves; Feedback is the kit's). Each kind of transition names its curve (`motion_kind_curve`), so the compositor and the kit read one table. `t/motion.c` pins every duration, curve, and the poses.
+
+A focus transition happens only when the view really changes: `desktop_focus_view` is told whether the window was already the keyboard focus and in front (`motion_view_focused`); a map is the open's business, a restore is the restore's, and a window already travelling or being dragged is left alone. A focus that uses a launch origin runs as an open (320 Travel from the object), not as a settle.
+
+### The launch origin
+
+Wire format (`protocols/yantrik-launch-origin-unstable-v1.xml`, interface `zyantrik_launch_origin_v1`, version 1):
+
+- request `offer(serial: uint, app_id: string, output: wl_output, x: int, y: int, width: int, height: int, scale_120: uint, ttl_ms: uint)`: output-local logical pixels from the output's own corner, the scale the object was drawn at in 120ths (120 is 1.0), and a life of 50 to 2000 ms;
+- events `accepted(serial)` and `refused(serial, reason)`; reasons `bad_app_id`, `bad_bounds`, `bad_scale`, `bad_ttl`, `bad_output`, `locked`, `throttled`. Nothing is reported when an origin is used or dropped, so the issuer learns nothing about which windows exist;
+- `destroy`.
+
+Rules (`motion-core.c`, tested in `t/motion.c`): one origin per target app (a second offer replaces the first); at most 8 held, the oldest dropped; **consumed once** by the first map or focus of a window of that app and then discarded, used or not (a restore takes and drops it: a restore comes from the dock; so does a window on another output); gone at expiry, and cleared by a lock, an inactive session, a reconfigure and the loss of its output. It never replaces the minimise target: `away_pose` reads the dock rectangle only. The picture that travels from an origin takes no input (`point_accepts_input` is false) and ends as a cut at the first button press, key press or when the person takes hold of the window (`motion_input`, `cursor_process_button_press`, `keyboard_key_notify`, a grabbed view in `motion_frame_begin`).
+
+Who may issue one (a security note). The global is offered only to a client labwc has checked itself, at the registry, at bind and at every offer:
+
+1. rc.xml must be root's alone as read (the locator's rule), and `<yantrik launchOrigin="/abs/program /abs/other">` names the programs. The person's own `~/.config/labwc/rc.xml` cannot add one; if it is in use the global is not created.
+2. Each program must be root's alone, in a folder that is root's alone (`window_locator_program_is_roots`).
+3. The connection must really be that program: `wl_client_get_credentials` gives the pid and `/proc/<pid>/exe` is resolved and compared. A program replaced on disk since it started reads `(deleted)` and fails.
+
+Only the shell (`/opt/yantrik/bin/yantrik-ui`) is named today; a trusted app is added by naming it in rc.xml. A Mind, a tool it runs and any program the person starts is none of these, never sees the global, and cannot bind it by guessing (the display's filter refuses the bind too), so it cannot forge an origin. What an offer can do is bounded as well: change where a picture labwc was going to draw anyway begins; it names no window and returns nothing about any. Limits, plainly: code running inside a named program (a library it loads, a debugger of the same user attached to it) is trusted as the locator's client is; the picture is still made at layout pixels, so `scale_120` is validated and kept but not yet used to capture at physical scale.
+
+### Every picture clears
+
+All the ways a picture ends early go through one door, `clear_ghosts` in `motion.c`, whose rules are the table `motion_clear_effect` (tested for every reason): every one destroys the picture and makes the real window solid with its decorations back. Reasons: unmap (a coming-forward picture is ended and the close starts from the real window), inactive session (`output_frame_notify` and the session's `active` signal; every output and every waiting origin), failed capture (`snapshot` returns nothing: the window is just there, a cut), output loss (`output_destroy_notify`, an unusable output, no scene output; that output's pictures and its origins), lock (`handle_new_session_lock`; everything, origins included), reconfigure (`reload_config_and_theme`; everything), first interaction (travelling pictures only; origins waiting for a window stay), tier off, shutdown. A view waiting for its first picture stops waiting.
+
+### The CPU tier
+
+`off` makes every kind a cut (`motion_tier_runs`). `fade` (reduce motion) keeps the fades of open, close, minimise and restore and cuts a focus and a box change; `plain` and `full` run all. **What the pixman default does today:** with a pixman renderer `auto` starts at `plain` (`motion_start_tier(false)`), which still moves a picture, and the governor steps it down to `fade` and then `off` only after three transitions in a row cost over 16 ms each (none counted in the first 20 s). It is a start, not a promise. The shell can ask for less: it writes a tier name to `$XDG_STATE_HOME/yantrik/motion-request` (labwc reads it with the reduced file, at most once a second, and never goes above it). `wire/motion.rs` writes `off` there when it is told the machine is the slowest (a CPU renderer whose full repaint costs 96 ms or more; `YANTRIK_MOTION_REPAINT_MS` carries a measurement, because the shell has no measuring governor of its own yet) and removes it otherwise.
+
+### Reduced motion
+
+One file, `$XDG_STATE_HOME/yantrik/motion-reduced` (`yes`/`no`): the shell reads it at start and sets `MotionPrefs.reduced` (`wire/motion.rs`), and `set_reduced` writes it and runs `labwc --reconfigure` on a worker; labwc reads the same file (and rc.xml's `reduced="yes"`) and runs every transition as `fade` at most. There is still no settings screen that calls `set_reduced`: that is #1623.
+
+### How Y proves it
+
+- **Frame counters.** labwc prints a line on every `--reconfigure` and when it ends: `motion: counters frames_with_motion=… frames_scheduled=… open=… close=… minimize=… restore=… box=… focus=… cut=… origins_used=… origins_dropped=… tier=…` (INFO; see "Where the lines go"). A still desktop must show the same `frames_scheduled` between two reconfigures.
+- **CPU tier on test VM 541.** Install the build, write `off` to `$XDG_STATE_HOME/yantrik/motion-request` (or `YANTRIK_MOTION_REPAINT_MS=120` for the shell), run `labwc --reconfigure`, open an app, switch focus and maximise: `open=0 focus=0 box=0` and `cut` unchanged, `tier=off`. Remove the file and reconfigure: `tier=plain` (pixman's default), the three counters rise by one per action.
+- **GPU tier on the Mac mini**, only with the owner's permission: the same sequence with `tier=full`, `frames_with_motion` about 19 for an open (320 ms at 60 Hz), 14 for a focus, and an open from a paper preview with `origins_used` up by one and `origins_dropped` unchanged.
+
+Nothing in this was run on a machine: wlroots 0.18 was not reachable where it was written (`motion.c` and the new files were syntax-checked against wlroots 0.17 headers; the errors that remain are 0.17 against 0.18 in code this patch did not touch), so CI's `build-deb.sh` is the first compile. The motion core's tests do run in CI now (`labwc motion core tests` in `ci.yml`): the Debian build uses `nocheck`.
 
 ## Building
 

@@ -1,5 +1,5 @@
 diff --git a/include/config/rcxml.h b/include/config/rcxml.h
-index c905d13..79ba956 100644
+index c905d13..239c70d 100644
 --- a/include/config/rcxml.h
 +++ b/include/config/rcxml.h
 @@ -14,6 +14,7 @@
@@ -10,7 +10,14 @@ index c905d13..79ba956 100644
  #include "resize-indicator.h"
  #include "ssd.h"
  #include "theme.h"
-@@ -183,6 +184,13 @@ struct rcxml {
+@@ -178,11 +179,20 @@ struct rcxml {
+ 	struct {
+ 		char *locator;
+ 		char *locator_private;
++		/* <yantrik launchOrigin="/abs/program /abs/other">: who may offer launch origins */
++		char *launch_origin;
+ 		/* rcxml_read(): files read, and whether any was not root's alone as read */
+ 		int config_files_read;
  		bool config_not_roots;
  	} yantrik;
  
@@ -37,7 +44,7 @@ index 7be87b3..6dc5bcc 100644
  		} on;
  
 diff --git a/include/labwc.h b/include/labwc.h
-index a1d2716..706ad39 100644
+index a1d2716..483fd71 100644
 --- a/include/labwc.h
 +++ b/include/labwc.h
 @@ -10,6 +10,7 @@
@@ -56,12 +63,63 @@ index a1d2716..706ad39 100644
  	struct wl_display *wl_display;
  	struct wl_event_loop *wl_event_loop;  /* Can be used for timer events */
  	struct wlr_renderer *renderer;
+@@ -394,6 +396,7 @@ struct server {
+ 
+ 	struct switcher_renderer *switcher_renderer;
+ 	struct window_locator *window_locator;
++	struct launch_origin *launch_origin; /* Yantrik OS (launch-origin.c) */
+ 
+ 	struct theme *theme;
+ 
+diff --git a/include/launch-origin.h b/include/launch-origin.h
+new file mode 100644
+index 0000000..b1f6e71
+--- /dev/null
++++ b/include/launch-origin.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_LAUNCH_ORIGIN_H
++#define LABWC_LAUNCH_ORIGIN_H
++
++/*
++ * Yantrik OS: launch origins (#1724). The global zyantrik_launch_origin_v1, offered only to
++ * the programs root's own configuration names (<yantrik launchOrigin="/absolute/program ...">).
++ * What an offer is and how it is kept and used is in motion-core.h (the token) and motion.c.
++ */
++
++#include <stdbool.h>
++
++struct server;
++struct wl_client;
++struct wl_global;
++struct launch_origin;
++
++/* Creates the global when <yantrik launchOrigin=""> names at least one program and rc.xml is root's */
++void launch_origin_init(struct server *server);
++void launch_origin_finish(struct server *server);
++
++/*
++ * The global filter: the launch origin global is offered only to a trusted client; everything
++ * else is untouched.
++ */
++bool launch_origin_global_allowed(struct server *server, const struct wl_client *client,
++	const struct wl_global *global);
++
++/* A program is trusted when its path is one absolute name, root's alone, in a folder root's alone */
++bool launch_origin_path_trusted(const char *path);
++
++/* Whether `exe` (a resolved executable path) is one of the programs in the space-separated
++ * `list` of absolute paths. A program with a space in its path cannot be named: that is refused,
++ * not guessed at. Exposed so the rule is the same in tests. */
++bool launch_origin_list_names(const char *list, const char *exe);
++
++#endif /* LABWC_LAUNCH_ORIGIN_H */
 diff --git a/include/motion-core.h b/include/motion-core.h
 new file mode 100644
-index 0000000..0701f15
+index 0000000..a1b8248
 --- /dev/null
 +++ b/include/motion-core.h
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,327 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_MOTION_CORE_H
 +#define LABWC_MOTION_CORE_H
@@ -75,19 +133,35 @@ index 0000000..0701f15
 +#include <stdbool.h>
 +#include <stdint.h>
 +
-+/* One ease-out curve for every transition: cubic-bezier(0.2, 0, 0, 1). The only place it is stated. */
-+#define MOTION_CURVE_X1 0.2
-+#define MOTION_CURVE_Y1 0.0
-+#define MOTION_CURVE_X2 0.0
-+#define MOTION_CURVE_Y2 1.0
++/*
++ * The First light motion score's curves (design/first-light-2026-12-13/DESIGN.md, "Motion score"):
++ * the one table where they are stated. `Arrive` is the kit's Motion.arrive, `Travel` is the curve
++ * labwc has always used, `Vista` and `Trace` are the shell's own and are here so the compositor and
++ * the kit read one table. Feedback (linear, CSS ease for colour) is the kit's, never a window's.
++ */
++enum motion_curve {
++	MOTION_CURVE_TRAVEL = 0,   /* cubic-bezier(0.2, 0, 0, 1) */
++	MOTION_CURVE_ARRIVE,       /* cubic-bezier(0.16, 1, 0.3, 1) */
++	MOTION_CURVE_VISTA,        /* cubic-bezier(0.22, 0.7, 0.13, 1) */
++	MOTION_CURVE_TRACE,        /* cubic-bezier(0.3, 0, 0.3, 1) */
++	MOTION_CURVE_COUNT,
++};
 +
-+/* Durations, ms. */
-+#define MOTION_OPEN_CLOSE_MS 200
++/* Durations, ms (the score: grow from the origin 320 Travel; minimise or close into the dock 260
++ * Travel; a window coming forward 240 Arrive; resize 180 Arrive). Before First light: open and
++ * close 200, minimise and restore 260, box 180, all on Travel, and no focus transition. */
++#define MOTION_OPEN_MS 320
++#define MOTION_CLOSE_MS 260
 +#define MOTION_MINIMIZE_MS 260
++#define MOTION_RESTORE_MS 260
 +#define MOTION_BOX_MS 180
++#define MOTION_FOCUS_MS 240
 +
 +/* A window that grows from nowhere in particular starts at this much of its size. */
 +#define MOTION_FALLBACK_SCALE 0.92
++/* A window coming forward starts at this much of its size, this far (px) below its place. */
++#define MOTION_FOCUS_SCALE 0.97
++#define MOTION_FOCUS_RISE_PX 12.0
 +
 +/* A transition frame's budget, µs: GPU renderer, pixman. */
 +#define MOTION_BUDGET_GPU_US 8000
@@ -109,6 +183,7 @@ index 0000000..0701f15
 +	MOTION_MINIMIZE,
 +	MOTION_RESTORE,
 +	MOTION_BOX,
++	MOTION_FOCUS,    /* a visible window coming forward */
 +};
 +
 +struct motion_box {
@@ -121,10 +196,22 @@ index 0000000..0701f15
 +	double opacity;
 +};
 +
-+/* The curve at t in [0,1] (clamped): 0 at 0, 1 at 1, never below 0 or above 1. */
++/* The named curve at t in [0,1] (clamped): 0 at 0, 1 at 1, never below 0 or above 1. */
++double motion_ease_curve(enum motion_curve curve, double t);
++const char *motion_curve_name(enum motion_curve curve);
++/* The curve at t on Travel, the compositor's long-standing curve. */
 +double motion_ease(double t);
 +
 +int motion_duration_ms(enum motion_kind kind);
++/* Which curve a kind of transition runs on. */
++enum motion_curve motion_kind_curve(enum motion_kind kind);
++
++/*
++ * What a tier lets a kind of transition do. Off cuts everything. Map, focus and box changes
++ * need position (plain) at least: a fade-only tier cuts a focus (its opacity does not change) and
++ * keeps the open and close fades. Minimise, restore and close keep working down to fade.
++ */
++bool motion_tier_runs(enum motion_tier tier, enum motion_kind kind);
 +
 +/* What the tier keeps of a transition: a scaled buffer needs FULL, a move PLAIN, a fade FADE. */
 +bool motion_tier_scales(enum motion_tier tier);
@@ -146,12 +233,16 @@ index 0000000..0701f15
 +/* The effective tier: reduce motion is a fade, never more; a tier that does less stays. */
 +enum motion_tier motion_tier_effective(enum motion_tier tier, bool reduced);
 +
-+/* The pose at `t` in [0,1] of the way from `from` to `to`, on the curve. */
++/* The pose at `t` in [0,1] of the way from `from` to `to`, on `curve`. */
 +struct motion_pose motion_pose_at(const struct motion_pose *from, const struct motion_pose *to,
-+	double t);
++	double t, enum motion_curve curve);
 +
 +/* The pose with the box shrunk about its centre to `scale` of its size. */
 +struct motion_box motion_box_scaled(struct motion_box box, double scale);
++
++/* The pose a window coming forward starts from: 97 % of its size about its centre, 12 px low,
++ * fully opaque (plain keeps the size and the 12 px; fade is cut by motion_tier_runs). */
++struct motion_pose motion_focus_from(struct motion_box final, enum motion_tier tier);
 +
 +/* One transition in flight. Times are ms on one monotonic clock. */
 +struct motion_anim {
@@ -219,6 +310,117 @@ index 0000000..0701f15
 +/* The usual commit time, from frames with no transition: a running mean, 0 until the first. */
 +int64_t motion_baseline_update(int64_t baseline_us, int64_t commit_us);
 +
++/* ---- every way a picture is cleared ---------------------------------------------------- */
++
++/*
++ * Every way a transition ends without its last frame. They all go through one door in motion.c
++ * (motion_clear*), and this table says what each does, so the rule "clear every picture and
++ * restore real opacity" is one thing to test and not twelve places to remember.
++ */
++enum motion_clear_reason {
++	MOTION_CLEAR_UNMAP = 0,      /* the view went away without a transition that can carry on */
++	MOTION_CLEAR_SESSION,        /* the session is not active: nothing is being drawn */
++	MOTION_CLEAR_CAPTURE,        /* the picture could not be made */
++	MOTION_CLEAR_OUTPUT,         /* the output was lost or cannot draw */
++	MOTION_CLEAR_LOCK,           /* the session was locked */
++	MOTION_CLEAR_RECONFIGURE,    /* rc.xml was read again */
++	MOTION_CLEAR_INTERACTION,    /* the person pressed, typed or began a drag: the picture is not input's */
++	MOTION_CLEAR_TIER_OFF,       /* the tier is off now */
++	MOTION_CLEAR_SHUTDOWN,
++	MOTION_CLEAR_COUNT,
++};
++
++struct motion_clear_effect {
++	bool pictures;       /* every picture it covers is destroyed */
++	bool real_opacity;   /* every real window it covers is solid and its decorations are back */
++	bool all_outputs;    /* it covers every output, not just the one that was lost */
++	bool tokens;         /* launch origins not yet used are discarded too */
++	bool only_travelling_origin; /* it takes only pictures that were given a travelling origin
++	                              * or a focus (the ones that sit where the window is not) */
++};
++
++struct motion_clear_effect motion_clear_effect(enum motion_clear_reason reason);
++const char *motion_clear_name(enum motion_clear_reason reason);
++
++/* ---- the launch origin ------------------------------------------------------------------ */
++
++/*
++ * "Everything comes from somewhere": a trusted client (the shell, a trusted app) tells labwc
++ * where the thing the person just opened is on screen, for exactly one window to come from.
++ * The wire format is src/launch-origin.c / yantrik-launch-origin-unstable-v1.xml; this is the
++ * part that needs no wlroots.
++ *
++ *  - one token per target app: a second offer for the same app replaces the first;
++ *  - at most MOTION_TOKEN_MAX tokens held: the oldest is dropped for a new one;
++ *  - consumed once, by the first map or focus of a window of that app, and then gone, used or not
++ *    (a window that cannot use it, a restore for one, still discards it);
++ *  - expires MOTION_TOKEN_TTL_MIN_MS..MOTION_TOKEN_TTL_MAX_MS after it was offered;
++ *  - the bounds are output-local (logical pixels from the output's own corner), so they stay right
++ *    when outputs move; labwc adds the output's place when the token is consumed.
++ */
++#define MOTION_TOKEN_MAX 8
++#define MOTION_TOKEN_TTL_MIN_MS 50
++#define MOTION_TOKEN_TTL_MAX_MS 2000
++#define MOTION_TOKEN_APP_MAX 128
++#define MOTION_TOKEN_OUTPUT_MAX 64
++/* 120 is 1.0 (the fractional-scale unit); 1 to 8 times is accepted. */
++#define MOTION_TOKEN_SCALE_UNIT 120
++#define MOTION_TOKEN_SCALE_MAX (8 * MOTION_TOKEN_SCALE_UNIT)
++/* A rectangle taller or wider than this (logical px) is not an object on a screen. */
++#define MOTION_TOKEN_BOUNDS_MAX 16384
++
++enum motion_token_result {
++	MOTION_TOKEN_OK = 0,
++	MOTION_TOKEN_BAD_APP,      /* empty, too long, or has a control character */
++	MOTION_TOKEN_BAD_OUTPUT,   /* empty or too long */
++	MOTION_TOKEN_BAD_BOUNDS,   /* no size, negative origin, or beyond the limit */
++	MOTION_TOKEN_BAD_SCALE,
++	MOTION_TOKEN_BAD_TTL,
++};
++
++struct motion_token {
++	bool used_slot;
++	char app[MOTION_TOKEN_APP_MAX];
++	char output[MOTION_TOKEN_OUTPUT_MAX];
++	struct motion_box bounds;   /* output-local, logical px */
++	unsigned scale_120;
++	int64_t offered_ms;
++	int64_t expires_ms;
++	uint64_t serial;            /* order of offers, newest highest */
++};
++
++struct motion_tokens {
++	struct motion_token slot[MOTION_TOKEN_MAX];
++	uint64_t next;
++};
++
++/* Validates and stores. On anything but OK nothing is stored and nothing held is changed. */
++enum motion_token_result motion_token_offer(struct motion_tokens *t, const char *app,
++	const char *output, struct motion_box bounds, unsigned scale_120, unsigned ttl_ms,
++	int64_t now_ms);
++
++/*
++ * The origin for a window of `app`: true once, then never again. An expired token is discarded and
++ * false. Only the output's own place is missing from `*out`; see motion_token_to_layout.
++ */
++bool motion_token_take(struct motion_tokens *t, const char *app, int64_t now_ms,
++	struct motion_token *out);
++
++/* Drops what has run out of time; returns how many are still held. */
++int motion_token_expire(struct motion_tokens *t, int64_t now_ms);
++int motion_token_count(const struct motion_tokens *t);
++/* Drops every token (lock, inactive session, reconfigure) or those for one output (it was lost). */
++void motion_token_clear_all(struct motion_tokens *t);
++void motion_token_clear_output(struct motion_tokens *t, const char *output);
++
++/* The bounds in layout coordinates, from the place of the output they are local to. */
++struct motion_box motion_token_to_layout(const struct motion_token *token, int output_x, int output_y);
++
++/* What a window travelling from an origin starts as: the whole window grown from the object's
++ * rectangle (full), or the window's own size moved to the object's centre (plain). Opacity 0. */
++struct motion_pose motion_origin_from(struct motion_box origin, struct motion_box final,
++	enum motion_tier tier);
++
 +/* ---- the saved tier -------------------------------------------------------------------- */
 +
 +/* The tier a machine starts at, from its renderer, before anything is learned. */
@@ -247,10 +449,10 @@ index 0000000..0701f15
 +#endif /* LABWC_MOTION_CORE_H */
 diff --git a/include/motion.h b/include/motion.h
 new file mode 100644
-index 0000000..9d4bec2
+index 0000000..7d067c8
 --- /dev/null
 +++ b/include/motion.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,120 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_MOTION_H
 +#define LABWC_MOTION_H
@@ -263,6 +465,7 @@ index 0000000..9d4bec2
 +#include <stdbool.h>
 +#include <stdint.h>
 +#include <wayland-server-core.h>
++#include <wlr/types/wlr_output.h>
 +#include <wlr/util/box.h>
 +#include "motion-core.h"
 +
@@ -273,6 +476,14 @@ index 0000000..9d4bec2
 +
 +/* Per view. */
 +struct motion_view {
++	/*
++	 * The launch origin this window may grow from, taken (and so used up) from the token table at
++	 * its map or focus: layout coordinates, one use. Cleared when it has been used or dropped.
++	 */
++	bool has_origin;
++	struct motion_box origin;
++	char origin_output[MOTION_TOKEN_OUTPUT_MAX]; /* the output it was offered on */
++	unsigned origin_scale_120;
 +	/* The dock button's rectangle from set_rectangle, in layout coordinates */
 +	struct wlr_box icon;
 +	bool has_icon;
@@ -297,6 +508,9 @@ index 0000000..9d4bec2
 +	bool reduced_file;             /* motion-reduced says yes (checked at most once a second) */
 +	int64_t reduced_checked_ms;
 +	struct motion_icons icons;     /* the last rectangle of each of the last 64 apps' buttons */
++	struct motion_tokens tokens;   /* launch origins offered and not yet used (launch-origin.c) */
++	bool request_file;             /* motion-request names a tier ceiling (checked with reduced) */
++	enum motion_tier request;      /* ... and it is this one */
 +	int pending_enters;            /* views waiting for their first picture (rule 4: no walk at rest) */
 +	int64_t started_ms;            /* the session's age is measured from here */
 +	int64_t baseline_us;           /* the usual output commit with no transition */
@@ -306,6 +520,10 @@ index 0000000..9d4bec2
 +	bool session_listening;
 +	int64_t frames_with_motion;    /* counter: output frames that ticked a transition */
 +	int64_t frames_scheduled;      /* counter: frames motion asked for (zero at rest) */
++	int64_t transitions_started[MOTION_FOCUS + 1]; /* counter: by kind (README: frame counters) */
++	int64_t transitions_cut;       /* counter: pictures cleared before their last frame */
++	int64_t origins_used;          /* counter: transitions that began at a launch origin */
++	int64_t origins_dropped;       /* counter: origins taken by a window that could not use them */
 +};
 +
 +void motion_init(struct server *server);
@@ -316,6 +534,20 @@ index 0000000..9d4bec2
 +
 +/* set_rectangle: the rectangle in layout coordinates, for this view (and its app) */
 +void motion_set_icon(struct view *view, struct wlr_box box);
++
++/*
++ * A trusted client's offer (launch-origin.c): the bounds are output-local, logical pixels.
++ * Returns why it was refused, or MOTION_TOKEN_OK when it is held until used or expired.
++ */
++enum motion_token_result motion_origin_offer(struct server *server, const char *app_id,
++	struct wlr_output *output, struct motion_box bounds, unsigned scale_120, unsigned ttl_ms);
++
++/* The view is being focused (desktop_focus_view); `changes` is false when it already has focus and
++ * is in front, which is no transition. */
++void motion_view_focused(struct view *view, bool changes);
++
++/* The person pressed a button or a key (cursor.c, keyboard.c): pictures on their way cut. */
++void motion_input(struct server *server);
 +
 +/* Hooks from the view code. */
 +void motion_view_mapped(struct view *view);          /* view_impl_map */
@@ -336,8 +568,8 @@ index 0000000..9d4bec2
 + * A real window is never left see-through: every way a transition can end without its last
 + * frame finishes it as a cut. All of them call these.
 + */
-+void motion_cut_output(struct output *output);   /* the output went away, or cannot draw */
-+void motion_cut_all(struct server *server);      /* reconfigure, the session going inactive */
++void motion_cut_output(struct output *output, enum motion_clear_reason reason); /* the output went away, or cannot draw */
++void motion_cut_all(struct server *server, enum motion_clear_reason reason);    /* reconfigure, the session going inactive, a lock */
 +void motion_reconfigure(struct server *server);  /* rc.xml was read again */
 +
 +#endif /* LABWC_MOTION_H */
@@ -361,11 +593,165 @@ index 492628e..f8adf00 100644
  	struct resize_indicator {
  		int width, height;
  		struct wlr_scene_tree *tree;
+diff --git a/include/window-locator.h b/include/window-locator.h
+index 3aa4033..370187d 100644
+--- a/include/window-locator.h
++++ b/include/window-locator.h
+@@ -21,6 +21,10 @@ struct wl_global;
+  */
+ 
+ /* Create the global and launch the locator, if <yantrik locator=""> is set */
++/* Whether `path` is one absolute program that is root's alone, in a folder that is root's alone
++ * (the rule the locator's program is held to; launch-origin.c holds its issuers to it too) */
++bool window_locator_program_is_roots(const char *path);
++
+ void window_locator_init(struct server *server);
+ void window_locator_finish(struct server *server);
+ 
+diff --git a/protocols/meson.build b/protocols/meson.build
+index 17ba3d7..231b452 100644
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -28,6 +28,7 @@ server_protocols = [
+ 	'wlr-output-power-management-unstable-v1.xml',
+ 	'labwc-window-switcher-renderer-unstable-v1.xml',
+ 	'yantrik-window-locator-unstable-v1.xml',
++	'yantrik-launch-origin-unstable-v1.xml',
+ ]
+ 
+ server_protos_src = []
+diff --git a/protocols/yantrik-launch-origin-unstable-v1.xml b/protocols/yantrik-launch-origin-unstable-v1.xml
+new file mode 100644
+index 0000000..bfcda3d
+--- /dev/null
++++ b/protocols/yantrik-launch-origin-unstable-v1.xml
+@@ -0,0 +1,121 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="yantrik_launch_origin_unstable_v1">
++  <copyright>
++    Copyright © 2026 Yantrik OS contributors
++
++    Permission is hereby granted, free of charge, to any person obtaining a
++    copy of this software and associated documentation files (the "Software"),
++    to deal in the Software without restriction, including without limitation
++    the rights to use, copy, modify, merge, publish, distribute, sublicense,
++    and/or sell copies of the Software, and to permit persons to whom the
++    Software is furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice (including the next
++    paragraph) shall be included in all copies or substantial portions of the
++    Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++    DEALINGS IN THE SOFTWARE.
++  </copyright>
++
++  <description summary="where the thing the person just opened is, for the window it opens">
++    "Everything comes from somewhere": when the person opens an object (a paper
++    preview on the desk, a Lens card, a receipt), the window that opens grows
++    from that object and not from the dock. This protocol lets a trusted client
++    tell the compositor where the object is, once, for one window.
++
++    The offer is a launch origin: the object's bounds in the coordinates of one
++    output (logical pixels from that output's top left corner), the scale the
++    client drew it at, the app id of the window it is for, and a short time to
++    live. The compositor keeps it until a window of that app maps or takes
++    focus, uses it for that window's transition, and discards it, used or not.
++    It is used once. It does not outlive its time to live, a lock, a change of
++    session, a reconfigure or the loss of its output. It never changes where a
++    window minimises to: that stays the dock button's rectangle. It never
++    delivers input anywhere: the picture that travels from it accepts none, and
++    is cut at the person's first press, key or touch.
++
++    The compositor offers this global only to a client it has checked itself:
++    a program named by root's own configuration (not the person's), whose file
++    is root's alone and not writable by the group or others, and which is the
++    program the connection really belongs to. No other client sees the global,
++    so a program that has not been installed as part of the system, a Mind
++    included, cannot make an origin, and there is nothing in this protocol for
++    it to forge. An offer can only move a picture the compositor was going to
++    draw anyway; it names no window, grants no access and returns no
++    information about any window.
++
++    Warning! The protocol described in this file is experimental and
++    backward incompatible changes may be made.
++  </description>
++
++  <interface name="zyantrik_launch_origin_v1" version="1">
++    <description summary="offers launch origins to the compositor">
++      offer is answered by exactly one accepted or refused event carrying the
++      same serial, in order. A refused offer stores nothing and changes no
++      offer already held.
++
++      At most one origin is held per target app: a second offer for the same
++      app replaces the first. At most 8 are held in all; a ninth drops the
++      oldest. A client may make at most 20 offers a second; more are refused
++      throttled.
++    </description>
++
++    <enum name="refusal">
++      <entry name="bad_app_id" value="1" summary="empty, 128 bytes or longer, or has a control character"/>
++      <entry name="bad_bounds" value="2" summary="no width or height, a negative corner, or larger than 16384 in any direction"/>
++      <entry name="bad_scale" value="3" summary="scale_120 below 120 (1.0) or above 960 (8.0)"/>
++      <entry name="bad_ttl" value="4" summary="ttl_ms below 50 or above 2000"/>
++      <entry name="bad_output" value="5" summary="the output is gone or has no name"/>
++      <entry name="locked" value="6" summary="the session is locked or not active"/>
++      <entry name="throttled" value="7" summary="over 20 offers in the current one-second window"/>
++    </enum>
++
++    <request name="destroy" type="destructor">
++      <description summary="no more offers">
++        Origins already offered stay held until used or expired.
++      </description>
++    </request>
++
++    <request name="offer">
++      <description summary="the object the person opened, for the window of one app">
++        Hands the compositor one launch origin. The bounds are in logical
++        pixels from the output's own top left corner, so they stay right when
++        outputs are rearranged. scale_120 is the scale the client drew the
++        object at, in 120ths (120 is 1.0, 240 is 2.0), as wp_fractional_scale
++        counts. ttl_ms is how long the offer may wait for its window.
++      </description>
++      <arg name="serial" type="uint" summary="chosen by the client; echoed by accepted or refused"/>
++      <arg name="app_id" type="string" summary="the app id of the window this is for"/>
++      <arg name="output" type="object" interface="wl_output" summary="the output the bounds are local to"/>
++      <arg name="x" type="int" summary="left, output-local logical px"/>
++      <arg name="y" type="int" summary="top, output-local logical px"/>
++      <arg name="width" type="int" summary="width, logical px"/>
++      <arg name="height" type="int" summary="height, logical px"/>
++      <arg name="scale_120" type="uint" summary="the scale the object was drawn at, in 120ths"/>
++      <arg name="ttl_ms" type="uint" summary="time to live, 50 to 2000 ms"/>
++    </request>
++
++    <event name="accepted">
++      <description summary="the offer is held">
++        Held, not used: whether a window takes it is up to the person and the
++        app. It is never reported when it is used or discarded, so the client
++        learns nothing about which windows exist.
++      </description>
++      <arg name="serial" type="uint"/>
++    </event>
++
++    <event name="refused">
++      <description summary="the offer was not kept">
++        The reason carries nothing about any window.
++      </description>
++      <arg name="serial" type="uint"/>
++      <arg name="reason" type="uint" enum="refusal"/>
++    </event>
++  </interface>
++</protocol>
 diff --git a/src/config/rcxml.c b/src/config/rcxml.c
-index 8390881..229b5b7 100644
+index 8390881..77069f5 100644
 --- a/src/config/rcxml.c
 +++ b/src/config/rcxml.c
-@@ -1172,6 +1172,15 @@ entry(xmlNode *node, char *nodename, char *content, struct parser_state *state)
+@@ -1172,8 +1172,19 @@ entry(xmlNode *node, char *nodename, char *content, struct parser_state *state)
  		set_bool(content, &rc.window_switcher.outlines);
  	} else if (!strcasecmp(nodename, "renderer.windowSwitcher")) {
  		xstrdup_replace(rc.window_switcher.renderer, content);
@@ -380,8 +766,12 @@ index 8390881..229b5b7 100644
 +		set_bool(content, &rc.yantrik_motion.reduced);
  	} else if (!strcasecmp(nodename, "locator.yantrik")) {
  		xstrdup_replace(rc.yantrik.locator, content);
++	} else if (!strcasecmp(nodename, "launchOrigin.yantrik")) {
++		xstrdup_replace(rc.yantrik.launch_origin, content);
  	} else if (!strcasecmp(nodename, "private.yantrik")) {
-@@ -1500,6 +1509,9 @@ rcxml_init(void)
+ 		xstrdup_replace(rc.yantrik.locator_private, content);
+ 	} else if (!strcasecmp(nodename, "allWorkspaces.windowSwitcher")) {
+@@ -1500,6 +1511,9 @@ rcxml_init(void)
  	rc.snap_top_maximize = true;
  	rc.snap_tiling_events_mode = LAB_TILING_EVENTS_ALWAYS;
  
@@ -391,6 +781,29 @@ index 8390881..229b5b7 100644
  	rc.window_switcher.show = true;
  	rc.window_switcher.preview = true;
  	rc.window_switcher.outlines = true;
+@@ -1961,6 +1975,7 @@ rcxml_finish(void)
+ 	zfree(rc.window_switcher.renderer);
+ 	zfree(rc.yantrik.locator);
+ 	zfree(rc.yantrik.locator_private);
++	zfree(rc.yantrik.launch_origin);
+ 	zfree(rc.font_activewindow.name);
+ 	zfree(rc.font_inactivewindow.name);
+ 	zfree(rc.font_menuheader.name);
+diff --git a/src/desktop.c b/src/desktop.c
+index 233e7f9..cdf5e1e 100644
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -81,6 +81,10 @@ desktop_focus_view(struct view *view, bool raise)
+ 	 * under labwc since it's disallowed at the wlroots level.
+ 	 */
+ 	struct seat *seat = &view->server->seat;
++	/* Yantrik OS: a window that comes forward (or is the one the person opened an object for)
++	 * travels a short way; one already in front, and in focus, does not (motion.c) */
++	motion_view_focused(view, view->surface != seat->seat->keyboard_state.focused_surface
++		|| (raise && view != desktop_topmost_focusable_view(view->server)));
+ 	if (view->surface != seat->seat->keyboard_state.focused_surface) {
+ 		seat_focus_surface(seat, view->surface);
+ 	}
 diff --git a/src/foreign-toplevel/wlr-foreign.c b/src/foreign-toplevel/wlr-foreign.c
 index 76eb01e..e911174 100644
 --- a/src/foreign-toplevel/wlr-foreign.c
@@ -464,25 +877,351 @@ index 76eb01e..e911174 100644
  	wlr_toplevel->on.handle_destroy.notify = handle_handle_destroy;
  	wl_signal_add(&wlr_toplevel->handle->events.destroy, &wlr_toplevel->on.handle_destroy);
  
+diff --git a/src/input/cursor.c b/src/input/cursor.c
+index edb3210..da2ee1d 100644
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -1025,6 +1025,8 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 
+ 	/* Yantrik OS: whether this press (the first of a drag) came from a physical pointer */
+ 	window_locator_press_note(button, ctx.surface);
++	/* Yantrik OS: the person's first press is not for a picture that is on its way (motion.c) */
++	motion_input(server);
+ 
+ 	if (ctx.view || ctx.surface) {
+ 		/* Store cursor context for later action processing */
+diff --git a/src/input/keyboard.c b/src/input/keyboard.c
+index 27a2a56..c157445 100644
+--- a/src/input/keyboard.c
++++ b/src/input/keyboard.c
+@@ -661,6 +661,11 @@ keyboard_key_notify(struct wl_listener *listener, void *data)
+ 	struct wlr_seat *wlr_seat = seat->seat;
+ 	idle_manager_notify_activity(seat->seat);
+ 
++	/* Yantrik OS: the person's first key is not for a picture that is on its way (motion.c) */
++	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
++		motion_input(seat->server);
++	}
++
+ 	/* any new press/release cancels current keybind repeat */
+ 	keyboard_cancel_keybind_repeat(keyboard);
+ 
+diff --git a/src/launch-origin.c b/src/launch-origin.c
+new file mode 100644
+index 0000000..3c1b6f1
+--- /dev/null
++++ b/src/launch-origin.c
+@@ -0,0 +1,290 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Yantrik OS: launch origins (#1724). See protocols/yantrik-launch-origin-unstable-v1.xml for
++ * the wire format and motion-core.h for what a token is.
++ *
++ * Who may issue one. A Wayland client can claim any name, so the name proves nothing. The
++ * compositor decides from what the connection really is:
++ *
++ *  1. rc.xml must be root's alone as it was read (the same rule as the window locator's), and
++ *     name the programs in <yantrik launchOrigin="/abs/program /abs/other">. A person's own
++ *     ~/.config/labwc/rc.xml cannot add one; if it is the file in use the global is not created.
++ *  2. Each program named must itself be root's alone, in a folder root's alone (a program the
++ *     person or a Mind can rewrite is not trusted however it is named).
++ *  3. The connection's process must BE one of them: wl_client_get_credentials gives the pid
++ *     and /proc/<pid>/exe is resolved and compared with the list. This is checked when the
++ *     registry is sent and again at bind, and again at every offer (the process could have
++ *     exec'd something else after it connected).
++ *
++ * A Mind, a tool a Mind runs, or any program the person starts is none of those programs, so it
++ * is never offered the global and cannot bind it by guessing its name or number: wl_display's
++ * filter also refuses a bind to a global the client was not shown. Limits, said plainly: this is
++ * no defence against code running inside one of the listed programs (a library it loads, a
++ * debugger of the same user attached to it); that is the same trust the locator rests on.
++ * What an offer can do is bounded as well: it can only change where a picture that labwc was
++ * going to draw anyway begins. It names no window and returns nothing about any.
++ */
++#include <assert.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++#include <wayland-server-core.h>
++#include <wlr/backend/session.h>
++#include <wlr/types/wlr_output.h>
++#include <wlr/types/wlr_output_layout.h>
++#include <wlr/util/log.h>
++#include "common/mem.h"
++#include "config/rcxml.h"
++#include "labwc.h"
++#include "launch-origin.h"
++#include "motion.h"
++#include "session-lock.h"
++#include "window-locator.h"
++#include "yantrik-launch-origin-unstable-v1-protocol.h"
++
++#define LAUNCH_ORIGIN_VERSION 1
++/* offers a client may make in a second */
++#define OFFERS_PER_SECOND 20
++
++struct launch_origin {
++	struct server *server;
++	struct wl_global *global;
++};
++
++struct origin_client {
++	struct launch_origin *lo;
++	struct wl_client *client;
++	int64_t window_start_ms;
++	int offers_in_window;
++};
++
++static int64_t
++now_ms(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++bool
++launch_origin_path_trusted(const char *path)
++{
++	return path && path[0] == '/' && window_locator_program_is_roots(path);
++}
++
++bool
++launch_origin_list_names(const char *list, const char *exe)
++{
++	if (!list || !exe || exe[0] != '/') {
++		return false;
++	}
++	size_t n = strlen(exe);
++	const char *p = list;
++	while (*p) {
++		while (*p == ' ' || *p == '\t' || *p == '\n') {
++			p++;
++		}
++		const char *end = p;
++		while (*end && *end != ' ' && *end != '\t' && *end != '\n') {
++			end++;
++		}
++		/* a whole word, absolute, equal to the process's resolved program */
++		if (end > p && p[0] == '/' && (size_t)(end - p) == n && !memcmp(p, exe, n)) {
++			return true;
++		}
++		p = end;
++	}
++	return false;
++}
++
++/* The program behind this connection, resolved, or NULL. */
++static char *
++client_program(const struct wl_client *client)
++{
++	pid_t pid = 0;
++	uid_t uid;
++	gid_t gid;
++	wl_client_get_credentials((struct wl_client *)client, &pid, &uid, &gid);
++	if (pid <= 0) {
++		return NULL;
++	}
++	char link[64];
++	snprintf(link, sizeof(link), "/proc/%d/exe", (int)pid);
++	return realpath(link, NULL);
++}
++
++/* rc.xml is root's and names this connection's program, and that program is root's alone. */
++static bool
++client_trusted(const struct wl_client *client)
++{
++	if (!rc.yantrik.launch_origin || !rc.yantrik.launch_origin[0]) {
++		return false;
++	}
++	if (rc.yantrik.config_files_read == 0 || rc.yantrik.config_not_roots) {
++		return false;
++	}
++	char *exe = client_program(client);
++	if (!exe) {
++		return false;
++	}
++	/* a path the kernel marks "(deleted)" is a program replaced on disk since it started */
++	bool ok = launch_origin_list_names(rc.yantrik.launch_origin, exe)
++		&& launch_origin_path_trusted(exe);
++	free(exe);
++	return ok;
++}
++
++static void
++send_refused(struct wl_resource *resource, uint32_t serial, uint32_t reason)
++{
++	zyantrik_launch_origin_v1_send_refused(resource, serial, reason);
++}
++
++static void
++handle_destroy(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++static void
++handle_offer(struct wl_client *client, struct wl_resource *resource, uint32_t serial,
++		const char *app_id, struct wl_resource *output_resource, int32_t x, int32_t y,
++		int32_t width, int32_t height, uint32_t scale_120, uint32_t ttl_ms)
++{
++	struct origin_client *oc = wl_resource_get_user_data(resource);
++	if (!oc) {
++		return;
++	}
++	struct server *server = oc->lo->server;
++	/* Checked at every offer: the program behind the connection may no longer be a listed one */
++	if (!client_trusted(client)) {
++		wlr_log(WLR_ERROR, "launch origin: offer refused: the client is no longer a trusted "
++			"program");
++		wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_OBJECT,
++			"launch origin: not a trusted program");
++		return;
++	}
++	int64_t t = now_ms();
++	if (t - oc->window_start_ms >= 1000) {
++		oc->window_start_ms = t;
++		oc->offers_in_window = 0;
++	}
++	if (++oc->offers_in_window > OFFERS_PER_SECOND) {
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_THROTTLED);
++		return;
++	}
++	if (!server->session_lock_manager || server->session_lock_manager->locked
++			|| (server->session && !server->session->active)) {
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_LOCKED);
++		return;
++	}
++	struct wlr_output *output = output_resource ? wlr_output_from_resource(output_resource) : NULL;
++	if (!output || !output->name || !output->name[0]) {
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_BAD_OUTPUT);
++		return;
++	}
++	/* negative sizes and corners are refused by the token itself (bad bounds) */
++	enum motion_token_result r = motion_origin_offer(server, app_id, output,
++		(struct motion_box){ x, y, width, height }, scale_120, ttl_ms);
++	switch (r) {
++	case MOTION_TOKEN_OK:
++		zyantrik_launch_origin_v1_send_accepted(resource, serial);
++		return;
++	case MOTION_TOKEN_BAD_APP:
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_BAD_APP_ID);
++		return;
++	case MOTION_TOKEN_BAD_OUTPUT:
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_BAD_OUTPUT);
++		return;
++	case MOTION_TOKEN_BAD_BOUNDS:
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_BAD_BOUNDS);
++		return;
++	case MOTION_TOKEN_BAD_SCALE:
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_BAD_SCALE);
++		return;
++	case MOTION_TOKEN_BAD_TTL:
++		send_refused(resource, serial, ZYANTRIK_LAUNCH_ORIGIN_V1_REFUSAL_BAD_TTL);
++		return;
++	}
++}
++
++static const struct zyantrik_launch_origin_v1_interface impl = {
++	.destroy = handle_destroy,
++	.offer = handle_offer,
++};
++
++static void
++handle_resource_destroy(struct wl_resource *resource)
++{
++	free(wl_resource_get_user_data(resource));
++}
++
++static void
++handle_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	struct launch_origin *lo = data;
++	/* The filter keeps untrusted clients from seeing or binding the global; this is the belt */
++	if (!client_trusted(client)) {
++		wl_client_post_implementation_error(client, "launch origin: not offered to this client");
++		return;
++	}
++	struct wl_resource *resource = wl_resource_create(client,
++		&zyantrik_launch_origin_v1_interface, version, id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	struct origin_client *oc = znew(*oc);
++	oc->lo = lo;
++	oc->client = client;
++	wl_resource_set_implementation(resource, &impl, oc, handle_resource_destroy);
++}
++
++bool
++launch_origin_global_allowed(struct server *server, const struct wl_client *client,
++		const struct wl_global *global)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (!lo || global != lo->global) {
++		return true;
++	}
++	return client_trusted(client);
++}
++
++void
++launch_origin_init(struct server *server)
++{
++	if (!rc.yantrik.launch_origin || !rc.yantrik.launch_origin[0]) {
++		return;
++	}
++	if (rc.yantrik.config_files_read == 0 || rc.yantrik.config_not_roots) {
++		wlr_log(WLR_ERROR, "launch origin: not started: an rc.xml labwc read was not root's "
++			"alone (in a folder that is root's alone) when it was read");
++		return;
++	}
++	struct launch_origin *lo = znew(*lo);
++	lo->server = server;
++	lo->global = wl_global_create(server->wl_display, &zyantrik_launch_origin_v1_interface,
++		LAUNCH_ORIGIN_VERSION, lo, handle_bind);
++	if (!lo->global) {
++		free(lo);
++		return;
++	}
++	server->launch_origin = lo;
++	wlr_log(WLR_INFO, "launch origin: offered to %s", rc.yantrik.launch_origin);
++}
++
++void
++launch_origin_finish(struct server *server)
++{
++	struct launch_origin *lo = server->launch_origin;
++	if (!lo) {
++		return;
++	}
++	wl_global_destroy(lo->global);
++	server->launch_origin = NULL;
++	free(lo);
++}
 diff --git a/src/meson.build b/src/meson.build
-index 39fa0e8..67200bc 100644
+index 39fa0e8..0b7647c 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -3,6 +3,8 @@ labwc_sources = files(
+@@ -3,6 +3,9 @@ labwc_sources = files(
    'launch-client.c',
    'scene-capture.c',
    'window-locator.c',
 +  'motion.c',
 +  'motion-core.c',
++  'launch-origin.c',
    'action.c',
    'buffer.c',
    'debug.c',
 diff --git a/src/motion-core.c b/src/motion-core.c
 new file mode 100644
-index 0000000..fde3dfd
+index 0000000..1689346
 --- /dev/null
 +++ b/src/motion-core.c
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,636 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <math.h>
 +#include <stdio.h>
@@ -490,6 +1229,14 @@ index 0000000..fde3dfd
 +#include <string.h>
 +#include <strings.h>
 +#include "motion-core.h"
++
++/* The score's curves: control points x1, y1, x2, y2. The only place they are stated. */
++static const struct { const char *name; double x1, y1, x2, y2; } curves[MOTION_CURVE_COUNT] = {
++	[MOTION_CURVE_TRAVEL] = { "travel", 0.2, 0.0, 0.0, 1.0 },
++	[MOTION_CURVE_ARRIVE] = { "arrive", 0.16, 1.0, 0.3, 1.0 },
++	[MOTION_CURVE_VISTA] = { "vista", 0.22, 0.7, 0.13, 1.0 },
++	[MOTION_CURVE_TRACE] = { "trace", 0.3, 0.0, 0.3, 1.0 },
++};
 +
 +/* x(s) or y(s) of the cubic bezier with end points (0,0), (1,1) and controls p1, p2. */
 +static double
@@ -500,8 +1247,11 @@ index 0000000..fde3dfd
 +}
 +
 +double
-+motion_ease(double t)
++motion_ease_curve(enum motion_curve curve, double t)
 +{
++	if ((unsigned)curve >= MOTION_CURVE_COUNT) {
++		curve = MOTION_CURVE_TRAVEL;
++	}
 +	if (!(t > 0.0)) {
 +		return 0.0;
 +	}
@@ -512,30 +1262,72 @@ index 0000000..fde3dfd
 +	double lo = 0.0, hi = 1.0, s = t;
 +	for (int i = 0; i < 40; i++) {
 +		s = (lo + hi) / 2.0;
-+		if (bezier(s, MOTION_CURVE_X1, MOTION_CURVE_X2) < t) {
++		if (bezier(s, curves[curve].x1, curves[curve].x2) < t) {
 +			lo = s;
 +		} else {
 +			hi = s;
 +		}
 +	}
-+	double y = bezier(s, MOTION_CURVE_Y1, MOTION_CURVE_Y2);
++	double y = bezier(s, curves[curve].y1, curves[curve].y2);
 +	return y < 0.0 ? 0.0 : (y > 1.0 ? 1.0 : y);
++}
++
++const char *
++motion_curve_name(enum motion_curve curve)
++{
++	return (unsigned)curve < MOTION_CURVE_COUNT ? curves[curve].name : "travel";
++}
++
++double
++motion_ease(double t)
++{
++	return motion_ease_curve(MOTION_CURVE_TRAVEL, t);
 +}
 +
 +int
 +motion_duration_ms(enum motion_kind kind)
 +{
 +	switch (kind) {
++	case MOTION_OPEN: return MOTION_OPEN_MS;
++	case MOTION_CLOSE: return MOTION_CLOSE_MS;
++	case MOTION_MINIMIZE: return MOTION_MINIMIZE_MS;
++	case MOTION_RESTORE: return MOTION_RESTORE_MS;
++	case MOTION_BOX: return MOTION_BOX_MS;
++	case MOTION_FOCUS: return MOTION_FOCUS_MS;
++	}
++	return MOTION_OPEN_MS;
++}
++
++enum motion_curve
++motion_kind_curve(enum motion_kind kind)
++{
++	switch (kind) {
 +	case MOTION_OPEN:
 +	case MOTION_CLOSE:
-+		return MOTION_OPEN_CLOSE_MS;
 +	case MOTION_MINIMIZE:
 +	case MOTION_RESTORE:
-+		return MOTION_MINIMIZE_MS;
++		return MOTION_CURVE_TRAVEL;
 +	case MOTION_BOX:
-+		return MOTION_BOX_MS;
++	case MOTION_FOCUS:
++		return MOTION_CURVE_ARRIVE;
 +	}
-+	return MOTION_OPEN_CLOSE_MS;
++	return MOTION_CURVE_TRAVEL;
++}
++
++bool
++motion_tier_runs(enum motion_tier tier, enum motion_kind kind)
++{
++	switch (kind) {
++	case MOTION_OPEN:
++	case MOTION_CLOSE:
++	case MOTION_MINIMIZE:
++	case MOTION_RESTORE:
++		return tier >= MOTION_FADE;
++	case MOTION_BOX:
++	case MOTION_FOCUS:
++		return tier >= MOTION_PLAIN;
++	}
++	return false;
 +}
 +
 +bool
@@ -577,6 +1369,7 @@ index 0000000..fde3dfd
 +	case MOTION_MINIMIZE: return "minimize";
 +	case MOTION_RESTORE: return "restore";
 +	case MOTION_BOX: return "box";
++	case MOTION_FOCUS: return "focus";
 +	}
 +	return "?";
 +}
@@ -624,9 +1417,10 @@ index 0000000..fde3dfd
 +}
 +
 +struct motion_pose
-+motion_pose_at(const struct motion_pose *from, const struct motion_pose *to, double t)
++motion_pose_at(const struct motion_pose *from, const struct motion_pose *to, double t,
++		enum motion_curve curve)
 +{
-+	double e = motion_ease(t);
++	double e = motion_ease_curve(curve, t);
 +	return (struct motion_pose){
 +		.box = {
 +			lerp(from->box.x, to->box.x, e), lerp(from->box.y, to->box.y, e),
@@ -641,6 +1435,17 @@ index 0000000..fde3dfd
 +{
 +	double w = box.w * scale, h = box.h * scale;
 +	return (struct motion_box){ box.x + (box.w - w) / 2.0, box.y + (box.h - h) / 2.0, w, h };
++}
++
++struct motion_pose
++motion_focus_from(struct motion_box final, enum motion_tier tier)
++{
++	struct motion_pose p = { final, 1.0 };
++	if (tier >= MOTION_FULL) {
++		p.box = motion_box_scaled(final, MOTION_FOCUS_SCALE);
++	}
++	p.box.y += MOTION_FOCUS_RISE_PX;
++	return p;
 +}
 +
 +void
@@ -660,7 +1465,7 @@ index 0000000..fde3dfd
 +	double t = anim->duration_ms > 0
 +		? (double)(now_ms - anim->start_ms) / (double)anim->duration_ms : 1.0;
 +	*done = t >= 1.0;
-+	return motion_pose_at(&anim->from, &anim->to, t);
++	return motion_pose_at(&anim->from, &anim->to, t, motion_kind_curve(anim->kind));
 +}
 +
 +int64_t
@@ -837,12 +1642,228 @@ index 0000000..fde3dfd
 +	return a->automatic != b->automatic || a->reduced != b->reduced
 +		|| (!a->automatic && a->tier != b->tier);
 +}
++
++/* ---- clearing -------------------------------------------------------------------------- */
++
++struct motion_clear_effect
++motion_clear_effect(enum motion_clear_reason reason)
++{
++	/* Whatever the reason, a picture goes and the real window comes back solid. */
++	struct motion_clear_effect e = { .pictures = true, .real_opacity = true, .all_outputs = true };
++	switch (reason) {
++	case MOTION_CLEAR_UNMAP:
++	case MOTION_CLEAR_CAPTURE:
++		/* one view's: the others carry on */
++		e.all_outputs = false;
++		break;
++	case MOTION_CLEAR_OUTPUT:
++		/* the lost output's pictures; its tokens name an output that is gone */
++		e.all_outputs = false;
++		e.tokens = true;
++		break;
++	case MOTION_CLEAR_SESSION:
++	case MOTION_CLEAR_LOCK:
++	case MOTION_CLEAR_RECONFIGURE:
++	case MOTION_CLEAR_SHUTDOWN:
++		/* nothing may stand across these, an offer made before them included */
++		e.tokens = true;
++		break;
++	case MOTION_CLEAR_INTERACTION:
++		/* the pointer or keyboard is the person's now: pictures that sit where the window is not
++		 * go, the rest finish; an offer for a window not yet open is still good */
++		e.only_travelling_origin = true;
++		break;
++	case MOTION_CLEAR_TIER_OFF:
++		break;
++	case MOTION_CLEAR_COUNT:
++		break;
++	}
++	return e;
++}
++
++const char *
++motion_clear_name(enum motion_clear_reason reason)
++{
++	switch (reason) {
++	case MOTION_CLEAR_UNMAP: return "unmap";
++	case MOTION_CLEAR_SESSION: return "session";
++	case MOTION_CLEAR_CAPTURE: return "capture";
++	case MOTION_CLEAR_OUTPUT: return "output";
++	case MOTION_CLEAR_LOCK: return "lock";
++	case MOTION_CLEAR_RECONFIGURE: return "reconfigure";
++	case MOTION_CLEAR_INTERACTION: return "interaction";
++	case MOTION_CLEAR_TIER_OFF: return "tier-off";
++	case MOTION_CLEAR_SHUTDOWN: return "shutdown";
++	case MOTION_CLEAR_COUNT: break;
++	}
++	return "?";
++}
++
++/* ---- the launch origin ----------------------------------------------------------------- */
++
++static bool
++text_ok(const char *s, size_t max)
++{
++	if (!s || !s[0]) {
++		return false;
++	}
++	size_t n = 0;
++	for (; s[n]; n++) {
++		if (n + 1 >= max || (unsigned char)s[n] < 0x20 || s[n] == 0x7f) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static bool
++bounds_ok(struct motion_box b)
++{
++	/* The comparisons are written so that NaN fails them */
++	return b.x >= 0 && b.y >= 0 && b.w > 0 && b.h > 0
++		&& b.w <= MOTION_TOKEN_BOUNDS_MAX && b.h <= MOTION_TOKEN_BOUNDS_MAX
++		&& b.x <= MOTION_TOKEN_BOUNDS_MAX && b.y <= MOTION_TOKEN_BOUNDS_MAX;
++}
++
++enum motion_token_result
++motion_token_offer(struct motion_tokens *t, const char *app, const char *output,
++		struct motion_box bounds, unsigned scale_120, unsigned ttl_ms, int64_t now_ms)
++{
++	if (!text_ok(app, MOTION_TOKEN_APP_MAX)) {
++		return MOTION_TOKEN_BAD_APP;
++	}
++	if (!text_ok(output, MOTION_TOKEN_OUTPUT_MAX)) {
++		return MOTION_TOKEN_BAD_OUTPUT;
++	}
++	if (!bounds_ok(bounds)) {
++		return MOTION_TOKEN_BAD_BOUNDS;
++	}
++	if (scale_120 < MOTION_TOKEN_SCALE_UNIT || scale_120 > MOTION_TOKEN_SCALE_MAX) {
++		return MOTION_TOKEN_BAD_SCALE;
++	}
++	if (ttl_ms < MOTION_TOKEN_TTL_MIN_MS || ttl_ms > MOTION_TOKEN_TTL_MAX_MS) {
++		return MOTION_TOKEN_BAD_TTL;
++	}
++	motion_token_expire(t, now_ms);
++	/* the same app's slot, else a free one, else the oldest */
++	int pick = -1, oldest = 0;
++	for (int i = 0; i < MOTION_TOKEN_MAX; i++) {
++		if (t->slot[i].used_slot && !strcmp(t->slot[i].app, app)) {
++			pick = i;
++			break;
++		}
++		if (pick < 0 && !t->slot[i].used_slot) {
++			pick = i;
++		}
++		if (t->slot[i].serial < t->slot[oldest].serial) {
++			oldest = i;
++		}
++	}
++	if (pick < 0) {
++		pick = oldest;
++	}
++	struct motion_token *k = &t->slot[pick];
++	memset(k, 0, sizeof(*k));
++	k->used_slot = true;
++	snprintf(k->app, sizeof(k->app), "%s", app);
++	snprintf(k->output, sizeof(k->output), "%s", output);
++	k->bounds = bounds;
++	k->scale_120 = scale_120;
++	k->offered_ms = now_ms;
++	k->expires_ms = now_ms + (int64_t)ttl_ms;
++	k->serial = ++t->next;
++	return MOTION_TOKEN_OK;
++}
++
++bool
++motion_token_take(struct motion_tokens *t, const char *app, int64_t now_ms, struct motion_token *out)
++{
++	if (!app || !app[0]) {
++		return false;
++	}
++	for (int i = 0; i < MOTION_TOKEN_MAX; i++) {
++		struct motion_token *k = &t->slot[i];
++		if (!k->used_slot || strcmp(k->app, app) != 0) {
++			continue;
++		}
++		bool live = now_ms >= k->offered_ms && now_ms < k->expires_ms;
++		if (live && out) {
++			*out = *k;
++		}
++		/* used or run out: either way it is gone */
++		memset(k, 0, sizeof(*k));
++		return live;
++	}
++	return false;
++}
++
++int
++motion_token_expire(struct motion_tokens *t, int64_t now_ms)
++{
++	int held = 0;
++	for (int i = 0; i < MOTION_TOKEN_MAX; i++) {
++		struct motion_token *k = &t->slot[i];
++		if (k->used_slot && (now_ms >= k->expires_ms || now_ms < k->offered_ms)) {
++			memset(k, 0, sizeof(*k));
++		}
++		held += t->slot[i].used_slot;
++	}
++	return held;
++}
++
++int
++motion_token_count(const struct motion_tokens *t)
++{
++	int held = 0;
++	for (int i = 0; i < MOTION_TOKEN_MAX; i++) {
++		held += t->slot[i].used_slot;
++	}
++	return held;
++}
++
++void
++motion_token_clear_all(struct motion_tokens *t)
++{
++	memset(t->slot, 0, sizeof(t->slot));
++}
++
++void
++motion_token_clear_output(struct motion_tokens *t, const char *output)
++{
++	for (int i = 0; i < MOTION_TOKEN_MAX; i++) {
++		if (t->slot[i].used_slot && output && !strcmp(t->slot[i].output, output)) {
++			memset(&t->slot[i], 0, sizeof(t->slot[i]));
++		}
++	}
++}
++
++struct motion_box
++motion_token_to_layout(const struct motion_token *token, int output_x, int output_y)
++{
++	struct motion_box b = token->bounds;
++	b.x += output_x;
++	b.y += output_y;
++	return b;
++}
++
++struct motion_pose
++motion_origin_from(struct motion_box origin, struct motion_box final, enum motion_tier tier)
++{
++	struct motion_pose p = { final, 0.0 };
++	if (tier >= MOTION_FULL) {
++		p.box = origin;
++	} else if (tier >= MOTION_PLAIN) {
++		p.box.x = origin.x + origin.w / 2.0 - final.w / 2.0;
++		p.box.y = origin.y + origin.h / 2.0 - final.h / 2.0;
++	}
++	return p;
++}
 diff --git a/src/motion.c b/src/motion.c
 new file mode 100644
-index 0000000..45d01a9
+index 0000000..640c513
 --- /dev/null
 +++ b/src/motion.c
-@@ -0,0 +1,971 @@
+@@ -0,0 +1,1199 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Yantrik OS: windows come from the dock (#1597; design/motion-and-light-2026-12-10.md rules 2-7).
@@ -863,6 +1884,12 @@ index 0000000..45d01a9
 + *  - Tiers: full (scale, move, fade), plain (move and fade, the picture keeps its size), fade
 + *    (opacity only), off (cuts). The governor steps one tier down after 3 transitions in a row
 + *    whose worst frame was over budget, and remembers it in $XDG_STATE_HOME/yantrik/motion-tier.
++ *
++ * First light (#1724): open, close, minimise, restore, box change and focus each have their own
++ * timing and curve (motion-core.h, from DESIGN.md's motion score). A trusted client may offer a
++ * one-use launch origin (launch-origin.c): the window that opens (or is brought forward) for that
++ * app grows from the object the person opened, once, and never replaces the dock rectangle that
++ * minimise goes to. Every way a picture can end early goes through clear_ghosts() below.
 + *
 + * Not done here (see packaging/labwc/README.md): the picture is made at layout pixels, not at the
 + * output's scale, so on a scaled output it is a little soft while it moves.
@@ -907,6 +1934,8 @@ index 0000000..45d01a9
 +	bool real_hidden;                /* the view's own buffers and decorations are hidden */
 +	bool ticked;                     /* moved on this output frame */
 +	bool interrupted;                /* taken over by another transition: not counted by the governor */
++	bool travelling;                 /* sits where the real window is not (a launch origin, a focus):
++	                                  * the person's first press or key ends it */
 +	int frames;
 +	int64_t worst_us;
 +};
@@ -1033,6 +2062,7 @@ index 0000000..45d01a9
 +}
 +
 +static void cut_all_for_session(struct wl_listener *listener, void *data);
++static void log_counters(struct server *server);
 +
 +void
 +motion_init(struct server *server)
@@ -1068,30 +2098,58 @@ index 0000000..45d01a9
 + * `labwc --reconfigure`). The file is looked at when a transition starts, at most once a second:
 + * no timer, nothing at rest.
 + */
-+static bool
-+reduced_now(struct server *server)
++static void
++read_state_word(const char *state_file, const char *name, char *word, size_t size)
++{
++	word[0] = '\0';
++	if (!state_file) {
++		return;
++	}
++	char path[1100];
++	snprintf(path, sizeof(path), "%s", state_file);
++	char *slash = strrchr(path, '/');
++	if (!slash) {
++		return;
++	}
++	snprintf(slash, sizeof(path) - (size_t)(slash - path), "/%s", name);
++	FILE *f = fopen(path, "r");
++	if (f) {
++		char fmt[16];
++		snprintf(fmt, sizeof(fmt), "%%%zus", size - 1);
++		if (fscanf(f, fmt, word) != 1) {
++			word[0] = '\0';
++		}
++		fclose(f);
++	}
++}
++
++/*
++ * The two small files the shell writes, looked at when a transition starts, at most once a
++ * second: motion-reduced ("yes": the person's reduce motion) and motion-request (a tier name: the
++ * most the shell will let labwc do, "off" on the slowest machine). Neither is a timer.
++ */
++static void
++read_shell_files(struct server *server)
 +{
 +	struct motion_server *m = &server->motion;
 +	int64_t t = now_ms();
-+	if (t - m->reduced_checked_ms >= 1000 || m->reduced_checked_ms == 0) {
-+		m->reduced_checked_ms = t;
-+		m->reduced_file = false;
-+		if (m->state_file) {
-+			char path[1100];
-+			snprintf(path, sizeof(path), "%s", m->state_file);
-+			char *slash = strrchr(path, '/');
-+			if (slash) {
-+				snprintf(slash, sizeof(path) - (size_t)(slash - path), "/motion-reduced");
-+				FILE *f = fopen(path, "r");
-+				char word[8] = { 0 };
-+				if (f) {
-+					m->reduced_file = fscanf(f, "%7s", word) == 1 && !strcasecmp(word, "yes");
-+					fclose(f);
-+				}
-+			}
-+		}
++	if (!(t - m->reduced_checked_ms >= 1000 || m->reduced_checked_ms == 0)) {
++		return;
 +	}
-+	return rc.yantrik_motion.reduced || m->reduced_file;
++	m->reduced_checked_ms = t;
++	char word[16];
++	read_state_word(m->state_file, "motion-reduced", word, sizeof(word));
++	m->reduced_file = !strcasecmp(word, "yes");
++	read_state_word(m->state_file, "motion-request", word, sizeof(word));
++	bool automatic = false;
++	m->request_file = word[0] && motion_tier_parse(word, &m->request, &automatic) && !automatic;
++}
++
++static bool
++reduced_now(struct server *server)
++{
++	read_shell_files(server);
++	return rc.yantrik_motion.reduced || server->motion.reduced_file;
 +}
 +
 +enum motion_tier
@@ -1101,7 +2159,12 @@ index 0000000..45d01a9
 +	if (!rc.yantrik_motion.automatic) {
 +		tier = rc.yantrik_motion.tier;
 +	}
-+	return motion_tier_effective(tier, reduced_now(server));
++	bool reduced = reduced_now(server);
++	/* The shell may ask for less (never more): "off" on the slowest machine */
++	if (server->motion.request_file && server->motion.request < tier) {
++		tier = server->motion.request;
++	}
++	return motion_tier_effective(tier, reduced);
 +}
 +
 +/* ---- rendering the picture ----------------------------------------------------------- */
@@ -1358,6 +2421,7 @@ index 0000000..45d01a9
 +static void
 +ghost_cut(struct motion_ghost *g)
 +{
++	g->server->motion.transitions_cut++;
 +	set_real_visible(g, true);
 +	ghost_free(g);
 +}
@@ -1444,10 +2508,12 @@ index 0000000..45d01a9
 +	motion_anim_start(&g->anim, kind, from, to, now_ms());
 +	wlr_scene_node_raise_to_top(&g->scene_buffer->node);
 +	ghost_place(g, &from);
-+	/* Open, restore and box changes: the real window waits behind the picture */
-+	if (kind == MOTION_OPEN || kind == MOTION_RESTORE || kind == MOTION_BOX) {
++	/* Open, restore, focus and box changes: the real window waits behind the picture */
++	if (kind == MOTION_OPEN || kind == MOTION_RESTORE || kind == MOTION_BOX
++			|| kind == MOTION_FOCUS) {
 +		hide_real(g);
 +	}
++	server->motion.transitions_started[kind]++;
 +	schedule(g->output);
 +	server->motion.frames_scheduled++;
 +}
@@ -1482,14 +2548,102 @@ index 0000000..45d01a9
 +	view->server->motion.pending_enters += pending ? 1 : -1;
 +}
 +
++static void
++forget_origin(struct view *view)
++{
++	view->motion.has_origin = false;
++}
++
 +/* A transition on this view ends now, as a cut: the real window is solid, the picture gone. */
 +static void
-+view_cut(struct view *view)
++view_clear(struct view *view, enum motion_clear_reason reason)
 +{
++	wlr_log(WLR_DEBUG, "motion: clear view (%s)", motion_clear_name(reason));
 +	set_pending(view, false);
++	forget_origin(view);
 +	if (view->motion.ghost) {
 +		ghost_cut(view->motion.ghost);
 +	}
++}
++
++/*
++ * The one door for every way pictures end early (motion_clear_effect says what each does, and
++ * is tested): the pictures on `output` (every output when `output` is NULL or the reason covers
++ * them all) are cut, the real windows are solid again, views still waiting for their first picture
++ * stop waiting, and an offer not yet used is dropped when the reason says so.
++ */
++static void
++clear_ghosts(struct server *server, enum motion_clear_reason reason, struct wlr_output *output)
++{
++	struct motion_server *m = &server->motion;
++	struct motion_clear_effect e = motion_clear_effect(reason);
++	struct motion_ghost *g, *tmp;
++	wl_list_for_each_safe(g, tmp, &m->ghosts, link) {
++		if (output && !e.all_outputs && g->output != output) {
++			continue;
++		}
++		if (e.only_travelling_origin && !g->travelling) {
++			continue;
++		}
++		ghost_cut(g);
++	}
++	struct view *view;
++	wl_list_for_each(view, &server->views, link) {
++		if (output && !e.all_outputs && !(view->output && view->output->wlr_output == output)) {
++			continue;
++		}
++		bool travelling = view->motion.has_origin
++			|| (view->motion.enter_pending && view->motion.enter_kind == MOTION_FOCUS);
++		if (e.only_travelling_origin && !travelling) {
++			continue;
++		}
++		if (view->motion.enter_pending || view->motion.has_origin) {
++			set_pending(view, false);
++			forget_origin(view);
++		}
++	}
++	if (e.tokens) {
++		if (output && !e.all_outputs && output->name) {
++			motion_token_clear_output(&m->tokens, output->name);
++		} else {
++			motion_token_clear_all(&m->tokens);
++		}
++	}
++}
++
++/*
++ * A window of this app is mapping or taking focus: the launch origin offered for the app, if
++ * there is a live one, is consumed (discarded from the table either way). It is kept on the view
++ * only when `usable` (a first map or a focus; a restore comes from the dock) and the origin's
++ * output is the one the window is on; the bounds are put in layout coordinates here.
++ */
++static void
++take_origin(struct view *view, bool usable)
++{
++	struct server *server = view->server;
++	struct motion_view *mv = &view->motion;
++	mv->has_origin = false;
++	const char *app = view->impl->get_string_prop(view, "app_id");
++	struct motion_token token;
++	if (!motion_token_take(&server->motion.tokens, app, now_ms(), &token)) {
++		return;
++	}
++	struct wlr_output *wo = view->output ? view->output->wlr_output : NULL;
++	struct wlr_box lb;
++	if (!usable || !wo || !wo->name || strcmp(wo->name, token.output) != 0
++			|| !server->output_layout) {
++		server->motion.origins_dropped++;
++		return;
++	}
++	wlr_output_layout_get_box(server->output_layout, wo, &lb);
++	if (wlr_box_empty(&lb)) {
++		server->motion.origins_dropped++;
++		return;
++	}
++	mv->origin = motion_token_to_layout(&token, lb.x, lb.y);
++	snprintf(mv->origin_output, sizeof(mv->origin_output), "%s", token.output);
++	mv->origin_scale_120 = token.scale_120;
++	mv->has_origin = true;
 +}
 +
 +/* The view has appeared (first map, or restored from minimized): the picture is taken at the
@@ -1497,12 +2651,16 @@ index 0000000..45d01a9
 +void
 +motion_view_mapped(struct view *view)
 +{
-+	if (motion_tier_now(view->server) == MOTION_OFF) {
-+		view_cut(view);
++	struct server *server = view->server;
++	enum motion_kind kind = view->motion.restoring ? MOTION_RESTORE : MOTION_OPEN;
++	/* A launch origin for this app is used up by this map, whether or not it can be used */
++	take_origin(view, kind == MOTION_OPEN);
++	if (!motion_tier_runs(motion_tier_now(server), kind)) {
++		view_clear(view, MOTION_CLEAR_TIER_OFF);
 +		return;
 +	}
 +	set_pending(view, true);
-+	view->motion.enter_kind = view->motion.restoring ? MOTION_RESTORE : MOTION_OPEN;
++	view->motion.enter_kind = kind;
 +	if (view->output) {
 +		wlr_output_schedule_frame(view->output->wlr_output);
 +		view->server->motion.frames_scheduled++;
@@ -1515,12 +2673,19 @@ index 0000000..45d01a9
 +{
 +	set_pending(view, false);
 +	enum motion_tier tier = motion_tier_now(view->server);
++	enum motion_kind kind = client_request ? MOTION_CLOSE : MOTION_MINIMIZE;
 +	/* An unmap the client did not ask for is a minimize; anything else that is not is a cut */
-+	if (tier == MOTION_OFF || !view->mapped || (!client_request && !view->minimized)) {
-+		view_cut(view);
++	if (!motion_tier_runs(tier, kind) || !view->mapped || (!client_request && !view->minimized)) {
++		view_clear(view, !motion_tier_runs(tier, kind) ? MOTION_CLEAR_TIER_OFF
++			: MOTION_CLEAR_UNMAP);
 +		return;
 +	}
-+	enum motion_kind kind = client_request ? MOTION_CLOSE : MOTION_MINIMIZE;
++	/* A window coming forward is not carried into a close: it ends, and the close starts from
++	 * the real window as it is */
++	if (view->motion.ghost && view->motion.ghost->anim.kind == MOTION_FOCUS) {
++		view_clear(view, MOTION_CLEAR_UNMAP);
++	}
++	forget_origin(view);
 +	struct wlr_box box;
 +	struct wlr_buffer *picture = NULL;
 +	struct motion_pose from;
@@ -1531,6 +2696,8 @@ index 0000000..45d01a9
 +	} else {
 +		picture = snapshot(view, &box);
 +		if (!picture) {
++			/* no picture: the window goes as a cut */
++			view_clear(view, MOTION_CLEAR_CAPTURE);
 +			return;
 +		}
 +		from = (struct motion_pose){ to_box(box), 1.0 };
@@ -1560,7 +2727,8 @@ index 0000000..45d01a9
 +		wlr_buffer_drop(m->box_snap);
 +		m->box_snap = NULL;
 +	}
-+	if (motion_tier_now(view->server) < MOTION_PLAIN || !view->mapped || view->minimized
++	if (!motion_tier_runs(motion_tier_now(view->server), MOTION_BOX) || !view->mapped
++			|| view->minimized
 +			|| view->motion.ghost || view->server->grabbed_view == view) {
 +		return;
 +	}
@@ -1576,7 +2744,7 @@ index 0000000..45d01a9
 +	struct motion_ghost *g = m->ghost;
 +	if (g && view->output && g->output != view->output->wlr_output) {
 +		/* moved to another output while it ran: the picture is on the wrong one */
-+		view_cut(view);
++		view_clear(view, MOTION_CLEAR_OUTPUT);
 +		return;
 +	}
 +	if (g && g->anim.kind != MOTION_CLOSE && g->anim.kind != MOTION_MINIMIZE) {
@@ -1592,8 +2760,8 @@ index 0000000..45d01a9
 +	struct wlr_box old = m->box_snap_geo;
 +	struct wlr_box now = view_full_box(view);
 +	enum motion_tier tier = motion_tier_now(view->server);
-+	if (now_ms() - m->box_snap_ms > 500 || wlr_box_equal(&old, &now) || tier < MOTION_PLAIN
-+			|| !view->mapped || view->minimized) {
++	if (now_ms() - m->box_snap_ms > 500 || wlr_box_equal(&old, &now)
++			|| !motion_tier_runs(tier, MOTION_BOX) || !view->mapped || view->minimized) {
 +		wlr_buffer_drop(picture);
 +		return;
 +	}
@@ -1629,34 +2797,27 @@ index 0000000..45d01a9
 +/* ---- ways a transition ends without its last frame ------------------------------------- */
 +
 +void
-+motion_cut_output(struct output *output)
++motion_cut_output(struct output *output, enum motion_clear_reason reason)
 +{
-+	struct motion_ghost *g, *tmp;
-+	wl_list_for_each_safe(g, tmp, &output->server->motion.ghosts, link) {
-+		if (g->output == output->wlr_output) {
-+			ghost_cut(g);
-+		}
-+	}
-+	/* waiting views on it come up without a picture */
-+	struct view *view;
-+	wl_list_for_each(view, &output->server->views, link) {
-+		if (view->motion.enter_pending && view->output == output) {
-+			set_pending(view, false);
-+		}
-+	}
++	clear_ghosts(output->server, reason, output->wlr_output);
 +}
 +
 +void
-+motion_cut_all(struct server *server)
++motion_cut_all(struct server *server, enum motion_clear_reason reason)
 +{
-+	struct motion_ghost *g, *tmp;
-+	wl_list_for_each_safe(g, tmp, &server->motion.ghosts, link) {
-+		ghost_cut(g);
++	clear_ghosts(server, reason, NULL);
++}
++
++/* The person's first press or key: a picture that sits where its window is not stops there, and
++ * the real window, which was taking the input all along, is what they meet. */
++void
++motion_input(struct server *server)
++{
++	struct motion_server *m = &server->motion;
++	if (wl_list_empty(&m->ghosts) && m->pending_enters == 0) {
++		return;
 +	}
-+	struct view *view;
-+	wl_list_for_each(view, &server->views, link) {
-+		set_pending(view, false);
-+	}
++	clear_ghosts(server, MOTION_CLEAR_INTERACTION, NULL);
 +}
 +
 +static void
@@ -1665,20 +2826,42 @@ index 0000000..45d01a9
 +	struct motion_server *m = wl_container_of(listener, m, session_active);
 +	struct server *server = wl_container_of(m, server, motion);
 +	if (server->session && !server->session->active) {
-+		motion_cut_all(server);
++		motion_cut_all(server, MOTION_CLEAR_SESSION);
 +	}
++}
++
++/* labwc's own counters, one line: what `labwc --reconfigure` and the end of a session print, so
++ * a test machine can read them (README, "How Y proves it") */
++static void
++log_counters(struct server *server)
++{
++	struct motion_server *m = &server->motion;
++	wlr_log(WLR_INFO, "motion: counters frames_with_motion=%lld frames_scheduled=%lld "
++		"open=%lld close=%lld minimize=%lld restore=%lld box=%lld focus=%lld cut=%lld "
++		"origins_used=%lld origins_dropped=%lld tier=%s",
++		(long long)m->frames_with_motion, (long long)m->frames_scheduled,
++		(long long)m->transitions_started[MOTION_OPEN],
++		(long long)m->transitions_started[MOTION_CLOSE],
++		(long long)m->transitions_started[MOTION_MINIMIZE],
++		(long long)m->transitions_started[MOTION_RESTORE],
++		(long long)m->transitions_started[MOTION_BOX],
++		(long long)m->transitions_started[MOTION_FOCUS], (long long)m->transitions_cut,
++		(long long)m->origins_used, (long long)m->origins_dropped,
++		motion_tier_name(motion_tier_now(server)));
 +}
 +
 +/*
 + * rc.xml was read again. When the person's choice changed (the tier, auto, reduce motion) what
 + * the governor learned is forgotten: the machine starts again from what its renderer allows.
-+ * Transitions in flight are cut, so none is left half way across a change.
++ * Transitions in flight are cut, and offers not yet used dropped, so none is left half way across
++ * a change.
 + */
 +void
 +motion_reconfigure(struct server *server)
 +{
 +	struct motion_server *m = &server->motion;
-+	motion_cut_all(server);
++	motion_cut_all(server, MOTION_CLEAR_RECONFIGURE);
++	log_counters(server);
 +	m->reduced_checked_ms = 0;
 +	struct motion_setting now = { rc.yantrik_motion.automatic, rc.yantrik_motion.tier,
 +		reduced_now(server) };
@@ -1689,6 +2872,47 @@ index 0000000..45d01a9
 +			motion_tier_name(m->gov.tier));
 +	}
 +	m->setting = now;
++}
++
++enum motion_token_result
++motion_origin_offer(struct server *server, const char *app_id, struct wlr_output *output,
++		struct motion_box bounds, unsigned scale_120, unsigned ttl_ms)
++{
++	return motion_token_offer(&server->motion.tokens, app_id, output ? output->name : NULL,
++		bounds, scale_120, ttl_ms, now_ms());
++}
++
++/*
++ * A view is being focused. An existing window that is not already the one in front and in
++ * focus comes forward with a short settle (motion score: 12 px from 97 % over 240 Arrive), only
++ * when the view really changes; and if a launch origin was offered for its app, it is used
++ * (and used up) here: the window grows from the object instead, like an open.
++ */
++void
++motion_view_focused(struct view *view, bool changes)
++{
++	struct server *server = view->server;
++	struct motion_view *m = &view->motion;
++	/* A map is the open's business (take_origin ran there); a window not on screen has no picture */
++	if (m->enter_pending || m->restoring || !view->mapped || view->minimized) {
++		return;
++	}
++	take_origin(view, true);
++	enum motion_kind kind = m->has_origin ? MOTION_OPEN : MOTION_FOCUS;
++	if (!m->has_origin && !changes) {
++		return;
++	}
++	if (m->ghost || server->grabbed_view == view
++			|| !motion_tier_runs(motion_tier_now(server), kind)) {
++		forget_origin(view);
++		return;
++	}
++	set_pending(view, true);
++	m->enter_kind = kind;
++	if (view->output) {
++		wlr_output_schedule_frame(view->output->wlr_output);
++		server->motion.frames_scheduled++;
++	}
 +}
 +
 +/* ---- the frame ----------------------------------------------------------------------- */
@@ -1702,17 +2926,39 @@ index 0000000..45d01a9
 +	}
 +	set_pending(view, false);
 +	enum motion_tier tier = motion_tier_now(view->server);
-+	if (tier == MOTION_OFF) {
++	enum motion_kind kind = m->enter_kind;
++	bool from_origin = kind == MOTION_OPEN && m->has_origin;
++	if (!motion_tier_runs(tier, kind) || view->server->grabbed_view == view) {
++		forget_origin(view);
 +		return;
 +	}
 +	struct wlr_box box;
 +	struct wlr_buffer *picture = view->motion.ghost ? NULL : snapshot(view, &box);
 +	if (!picture && !view->motion.ghost) {
++		/* failed capture: no picture, so the window is just there (a cut) */
++		view_clear(view, MOTION_CLEAR_CAPTURE);
 +		return;
 +	}
++	struct motion_box final_box = to_box(view_full_box(view));
 +	struct motion_pose to = final_pose(view);
-+	struct motion_pose from = away_pose(view, view_full_box(view), tier);
-+	ghost_begin(view, m->enter_kind, tier, picture, from, to);
++	struct motion_pose from;
++	if (kind == MOTION_FOCUS) {
++		from = motion_focus_from(final_box, tier);
++	} else if (from_origin) {
++		from = motion_origin_from(m->origin, final_box, tier);
++	} else {
++		from = away_pose(view, view_full_box(view), tier);
++	}
++	ghost_begin(view, kind, tier, picture, from, to);
++	if (view->motion.ghost) {
++		/* an origin or a coming-forward picture sits where the window is not: it ends at the
++		 * person's first interaction (motion_input) */
++		view->motion.ghost->travelling = from_origin || kind == MOTION_FOCUS;
++		if (from_origin) {
++			view->server->motion.origins_used++;
++		}
++	}
++	forget_origin(view);
 +}
 +
 +/* Returns what motion's own work in this frame cost, µs (0 at rest). */
@@ -1741,6 +2987,11 @@ index 0000000..45d01a9
 +			continue;
 +		}
 +		bool done;
++		if (g->travelling && g->view && server->grabbed_view == g->view) {
++			/* the person took hold of the window: they meet the window, not its picture */
++			ghost_cut(g);
++			continue;
++		}
 +		/* An open, restore or box change ends on the real window, wherever it has got to */
 +		if (g->view && g->anim.kind != MOTION_CLOSE && g->anim.kind != MOTION_MINIMIZE) {
 +			g->anim.to.box = to_box(view_full_box(g->view));
@@ -1803,10 +3054,8 @@ index 0000000..45d01a9
 +motion_finish(struct server *server)
 +{
 +	struct motion_server *m = &server->motion;
-+	struct motion_ghost *g, *tmp;
-+	wl_list_for_each_safe(g, tmp, &m->ghosts, link) {
-+		ghost_cut(g);
-+	}
++	motion_cut_all(server, MOTION_CLEAR_SHUTDOWN);
++	log_counters(server);
 +	if (m->session_listening) {
 +		wl_list_remove(&m->session_active.link);
 +	}
@@ -1815,7 +3064,7 @@ index 0000000..45d01a9
 +	free(m->os_version);
 +}
 diff --git a/src/output.c b/src/output.c
-index cafc193..95a32c2 100644
+index cafc193..7a1ae26 100644
 --- a/src/output.c
 +++ b/src/output.c
 @@ -23,6 +23,7 @@
@@ -1835,7 +3084,7 @@ index cafc193..95a32c2 100644
 +	 * output as a cut, so a window is never left see-through behind a picture nobody draws.
 +	 */
  	if (!output_is_usable(output)) {
-+		motion_cut_output(output);
++		motion_cut_output(output, MOTION_CLEAR_OUTPUT);
  		return;
  	}
  
@@ -1843,7 +3092,7 @@ index cafc193..95a32c2 100644
  	 * skip painting the session when it exists but is not active.
  	 */
  	if (output->server->session && !output->server->session->active) {
-+		motion_cut_output(output);
++		motion_cut_all(output->server, MOTION_CLEAR_SESSION);
  		return;
  	}
  
@@ -1851,7 +3100,7 @@ index cafc193..95a32c2 100644
  		 *       creating them on new_output_notify() only.
  		 */
  		wlr_log(WLR_INFO, "Failed to render new frame: no scene-output");
-+		motion_cut_output(output);
++		motion_cut_output(output, MOTION_CLEAR_OUTPUT);
  		return;
  	}
  
@@ -1877,35 +3126,47 @@ index cafc193..95a32c2 100644
  {
  	struct output *output = wl_container_of(listener, output, destroy);
  	struct seat *seat = &output->server->seat;
-+	motion_cut_output(output);
++	motion_cut_output(output, MOTION_CLEAR_OUTPUT);
  	regions_evacuate_output(output);
  	regions_destroy(seat, &output->regions);
  	if (seat->overlay.active.output == output) {
 diff --git a/src/server.c b/src/server.c
-index 7e11733..4da54b1 100644
+index 7e11733..911c516 100644
 --- a/src/server.c
 +++ b/src/server.c
-@@ -39,6 +39,7 @@
+@@ -39,6 +39,8 @@
  #include "idle.h"
  #include "input/keyboard.h"
  #include "labwc.h"
++#include "launch-origin.h"
 +#include "motion.h"
  #include "layers.h"
  #include "magnifier.h"
  #include "menu/menu.h"
-@@ -68,8 +69,11 @@ static void
+@@ -68,8 +70,11 @@ static void
  reload_config_and_theme(struct server *server)
  {
  	scaled_scene_buffer_invalidate_sharing();
 +	/* Yantrik OS: no transition is left half way across a reconfigure (motion.c) */
-+	motion_cut_all(server);
++	motion_cut_all(server, MOTION_CLEAR_RECONFIGURE);
  	rcxml_finish();
  	rcxml_read(rc.config_file);
 +	motion_reconfigure(server);
  	theme_finish(server->theme);
  	theme_init(server->theme, server, rc.theme_name);
  
-@@ -550,6 +554,8 @@ server_init(struct server *server)
+@@ -301,6 +306,10 @@ server_global_filter(const struct wl_client *client, const struct wl_global *glo
+ 	if (!window_locator_global_allowed(server, client, global)) {
+ 		return false;
+ 	}
++	/* The launch origin global: only the programs root's rc.xml names (launch-origin.c) */
++	if (!launch_origin_global_allowed(server, client, global)) {
++		return false;
++	}
+ 
+ #if HAVE_XWAYLAND
+ 	struct wl_client *xwayland_client = (server->xwayland && server->xwayland->server)
+@@ -550,6 +559,8 @@ server_init(struct server *server)
  		exit(EXIT_FAILURE);
  	}
  
@@ -1914,14 +3175,37 @@ index 7e11733..4da54b1 100644
  	wl_list_init(&server->views);
  	wl_list_init(&server->unmanaged_surfaces);
  
-@@ -758,6 +764,7 @@ server_finish(struct server *server)
+@@ -751,13 +762,16 @@ server_start(struct server *server)
+ 
+ 	switcher_renderer_init(server);
+ 	window_locator_init(server);
++	launch_origin_init(server);
+ }
+ 
+ void
+ server_finish(struct server *server)
  {
  	switcher_renderer_finish(server);
++	launch_origin_finish(server);
  	window_locator_finish(server);
 +	motion_finish(server);
  #if HAVE_XWAYLAND
  	xwayland_server_finish(server);
  #endif
+diff --git a/src/session-lock.c b/src/session-lock.c
+index effb27d..77b9b5f 100644
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -331,6 +331,9 @@ handle_new_session_lock(struct wl_listener *listener, void *data)
+ 	}
+ 	assert(wl_list_empty(&manager->lock_outputs));
+ 
++	/* Yantrik OS: no picture or waiting launch origin stands across a lock (motion.c) */
++	motion_cut_all(manager->server, MOTION_CLEAR_LOCK);
++
+ 	/*
+ 	 * A lock ends a window switcher session, cancelled: nothing is captured or selected
+ 	 * behind the lock, and Alt's release behind it focuses nothing.
 diff --git a/src/view-impl-common.c b/src/view-impl-common.c
 index 0731122..3ce33d0 100644
 --- a/src/view-impl-common.c
@@ -2017,6 +3301,20 @@ index af02d2f..a0106b1 100644
  
  	if (view->mappable.connected) {
  		mappable_disconnect(&view->mappable);
+diff --git a/src/window-locator.c b/src/window-locator.c
+index a7ccbec..ff224bb 100644
+--- a/src/window-locator.c
++++ b/src/window-locator.c
+@@ -1073,3 +1073,9 @@ window_locator_global_allowed(struct server *server,
+ 	}
+ 	return true;
+ }
++
++bool
++window_locator_program_is_roots(const char *path)
++{
++	return path && root_only_file(path);
++}
 diff --git a/src/xdg.c b/src/xdg.c
 index cd2200f..1ff8e14 100644
 --- a/src/xdg.c
@@ -2082,10 +3380,10 @@ index eb997fe..6bf40f5 100644
      'test_@0@'.format(t),
 diff --git a/t/motion.c b/t/motion.c
 new file mode 100644
-index 0000000..707fed8
+index 0000000..840c14c
 --- /dev/null
 +++ b/t/motion.c
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,588 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <math.h>
 +#include <stdio.h>
@@ -2124,11 +3422,117 @@ index 0000000..707fed8
 +static void
 +test_durations(void **state)
 +{
-+	assert_int_equal(motion_duration_ms(MOTION_OPEN), 200);
-+	assert_int_equal(motion_duration_ms(MOTION_CLOSE), 200);
++	/* First light's motion score (DESIGN.md): before it these were 200, 200, 260, 260, 180, none */
++	assert_int_equal(motion_duration_ms(MOTION_OPEN), 320);
++	assert_int_equal(motion_duration_ms(MOTION_CLOSE), 260);
 +	assert_int_equal(motion_duration_ms(MOTION_MINIMIZE), 260);
 +	assert_int_equal(motion_duration_ms(MOTION_RESTORE), 260);
 +	assert_int_equal(motion_duration_ms(MOTION_BOX), 180);
++	assert_int_equal(motion_duration_ms(MOTION_FOCUS), 240);
++}
++
++static void
++test_each_kind_has_its_curve(void **state)
++{
++	assert_int_equal(motion_kind_curve(MOTION_OPEN), MOTION_CURVE_TRAVEL);
++	assert_int_equal(motion_kind_curve(MOTION_CLOSE), MOTION_CURVE_TRAVEL);
++	assert_int_equal(motion_kind_curve(MOTION_MINIMIZE), MOTION_CURVE_TRAVEL);
++	assert_int_equal(motion_kind_curve(MOTION_RESTORE), MOTION_CURVE_TRAVEL);
++	assert_int_equal(motion_kind_curve(MOTION_BOX), MOTION_CURVE_ARRIVE);
++	assert_int_equal(motion_kind_curve(MOTION_FOCUS), MOTION_CURVE_ARRIVE);
++	assert_string_equal(motion_curve_name(MOTION_CURVE_TRAVEL), "travel");
++	assert_string_equal(motion_curve_name(MOTION_CURVE_ARRIVE), "arrive");
++	assert_string_equal(motion_curve_name(MOTION_CURVE_VISTA), "vista");
++	assert_string_equal(motion_curve_name(MOTION_CURVE_TRACE), "trace");
++	/* the animation samples the curve of its kind */
++	struct motion_pose from = { { 0, 0, 100, 100 }, 0.0 }, to = { { 100, 0, 100, 100 }, 1.0 };
++	struct motion_anim travel, arrive;
++	motion_anim_start(&travel, MOTION_OPEN, from, to, 0);
++	motion_anim_start(&arrive, MOTION_BOX, from, to, 0);
++	assert_int_equal(travel.duration_ms, 320);
++	assert_int_equal(arrive.duration_ms, 180);
++	bool done;
++	double xt = motion_anim_sample(&travel, 320 / 10, &done).box.x / 100.0;
++	double xa = motion_anim_sample(&arrive, 180 / 10, &done).box.x / 100.0;
++	assert_true(fabs(xt - motion_ease_curve(MOTION_CURVE_TRAVEL, 0.1)) < 1e-9);
++	assert_true(fabs(xa - motion_ease_curve(MOTION_CURVE_ARRIVE, 0.1)) < 1e-9);
++}
++
++static void
++test_every_curve_is_a_curve(void **state)
++{
++	/* the score's four: pinned at the ends, never backwards, never outside 0..1 */
++	for (int c = 0; c < MOTION_CURVE_COUNT; c++) {
++		assert_true(motion_ease_curve(c, 0.0) == 0.0);
++		assert_true(motion_ease_curve(c, 1.0) == 1.0);
++		assert_true(motion_ease_curve(c, -3.0) == 0.0);
++		assert_true(motion_ease_curve(c, 3.0) == 1.0);
++		double prev = 0.0;
++		for (int i = 1; i <= 200; i++) {
++			double e = motion_ease_curve(c, i / 200.0);
++			assert_true(e >= prev - 1e-12 && e <= 1.0);
++			prev = e;
++		}
++	}
++	/* Arrive lands harder and earlier than Travel: that is why a settle uses it */
++	assert_true(motion_ease_curve(MOTION_CURVE_ARRIVE, 0.25) > motion_ease_curve(MOTION_CURVE_TRAVEL, 0.25));
++	/* Trace, cubic-bezier(0.3, 0, 0.3, 1), leaves slowly (a stroke starts at Y) and lands softly */
++	assert_true(motion_ease_curve(MOTION_CURVE_TRACE, 0.25) < 0.3);
++	assert_true(motion_ease_curve(MOTION_CURVE_TRACE, 0.8) > 0.95);
++	/* Vista: cubic-bezier(0.22, 0.7, 0.13, 1), a long soft landing */
++	assert_true(motion_ease_curve(MOTION_CURVE_VISTA, 0.5) > 0.8);
++	/* motion_ease is Travel */
++	assert_true(motion_ease(0.3) == motion_ease_curve(MOTION_CURVE_TRAVEL, 0.3));
++	/* a value out of the table is Travel, not a read past it */
++	assert_true(motion_ease_curve((enum motion_curve)99, 0.3) == motion_ease(0.3));
++}
++
++static void
++test_tiers_run_the_kinds_they_can(void **state)
++{
++	/* the slowest VM asks for off: every kind is a cut */
++	for (int k = MOTION_OPEN; k <= MOTION_FOCUS; k++) {
++		assert_false(motion_tier_runs(MOTION_OFF, k));
++		assert_true(motion_tier_runs(MOTION_FULL, k));
++		assert_true(motion_tier_runs(MOTION_PLAIN, k));
++	}
++	/* fade (reduce motion): open, close, minimise and restore fade; a focus and a box change are cuts */
++	assert_true(motion_tier_runs(MOTION_FADE, MOTION_OPEN));
++	assert_true(motion_tier_runs(MOTION_FADE, MOTION_CLOSE));
++	assert_true(motion_tier_runs(MOTION_FADE, MOTION_MINIMIZE));
++	assert_true(motion_tier_runs(MOTION_FADE, MOTION_RESTORE));
++	assert_false(motion_tier_runs(MOTION_FADE, MOTION_FOCUS));
++	assert_false(motion_tier_runs(MOTION_FADE, MOTION_BOX));
++	/* reduced motion reaches the same place through the effective tier */
++	assert_false(motion_tier_runs(motion_tier_effective(MOTION_FULL, true), MOTION_FOCUS));
++	assert_true(motion_tier_runs(motion_tier_effective(MOTION_FULL, true), MOTION_OPEN));
++}
++
++static void
++test_focus_pose(void **state)
++{
++	struct motion_box win = { 100, 100, 400, 300 };
++	struct motion_pose f = motion_focus_from(win, MOTION_FULL);
++	assert_true(fabs(f.box.w - 388.0) < 1e-9 && fabs(f.box.h - 291.0) < 1e-9);   /* 97 % */
++	assert_true(fabs((f.box.x + f.box.w / 2) - 300.0) < 1e-9);                      /* same centre */
++	assert_true(fabs((f.box.y + f.box.h / 2) - (250.0 + 12.0)) < 1e-9);             /* 12 px low */
++	assert_true(f.opacity == 1.0);
++	/* plain keeps the size and the 12 px */
++	f = motion_focus_from(win, MOTION_PLAIN);
++	assert_true(f.box.w == 400 && f.box.h == 300 && f.box.x == 100 && f.box.y == 112);
++}
++
++static void
++test_origin_pose_by_tier(void **state)
++{
++	struct motion_box origin = { 40, 60, 120, 80 }, win = { 300, 200, 600, 400 };
++	struct motion_pose p = motion_origin_from(origin, win, MOTION_FULL);
++	assert_true(p.box.x == 40 && p.box.y == 60 && p.box.w == 120 && p.box.h == 80 && p.opacity == 0.0);
++	p = motion_origin_from(origin, win, MOTION_PLAIN);
++	assert_true(p.box.w == 600 && p.box.h == 400);                 /* never a scaled picture */
++	assert_true(fabs((p.box.x + 300) - 100.0) < 1e-9 && fabs((p.box.y + 200) - 100.0) < 1e-9);
++	p = motion_origin_from(origin, win, MOTION_FADE);
++	assert_true(p.box.x == 300 && p.box.y == 200 && p.opacity == 0.0);   /* in place */
 +}
 +
 +static void
@@ -2174,12 +3578,12 @@ index 0000000..707fed8
 +{
 +	struct motion_pose a = { { 0, 0, 100, 100 }, 0.0 };
 +	struct motion_pose b = { { 100, 50, 300, 200 }, 1.0 };
-+	struct motion_pose p = motion_pose_at(&a, &b, 0.0);
++	struct motion_pose p = motion_pose_at(&a, &b, 0.0, MOTION_CURVE_TRAVEL);
 +	assert_true(p.box.x == 0 && p.box.w == 100 && p.opacity == 0.0);
-+	p = motion_pose_at(&a, &b, 1.0);
++	p = motion_pose_at(&a, &b, 1.0, MOTION_CURVE_TRAVEL);
 +	assert_true(p.box.x == 100 && p.box.y == 50 && p.box.w == 300 && p.box.h == 200);
 +	assert_true(p.opacity == 1.0);
-+	p = motion_pose_at(&a, &b, 0.5);
++	p = motion_pose_at(&a, &b, 0.5, MOTION_CURVE_TRAVEL);
 +	assert_true(p.box.x > 50 && p.box.x < 100);   /* eased, ahead of linear */
 +	struct motion_box s = motion_box_scaled((struct motion_box){ 10, 20, 100, 200 }, 0.92);
 +	assert_true(fabs(s.w - 92.0) < 1e-9 && fabs(s.h - 184.0) < 1e-9);
@@ -2194,7 +3598,7 @@ index 0000000..707fed8
 +	struct motion_anim a;
 +	motion_anim_start(&a, MOTION_OPEN, from, to, 1000);
 +	bool done;
-+	struct motion_pose mid = motion_anim_sample(&a, 1100, &done);
++	struct motion_pose mid = motion_anim_sample(&a, 1100, &done);   /* 100 of 320 ms in */
 +	assert_false(done);
 +	/* a close takes over from where the open had got to, not from its end */
 +	struct motion_anim b;
@@ -2202,7 +3606,7 @@ index 0000000..707fed8
 +	struct motion_pose first = motion_anim_sample(&b, 1100, &done);
 +	assert_true(first.box.x == mid.box.x && first.opacity == mid.opacity);
 +	assert_false(done);
-+	motion_anim_sample(&b, 1100 + 200, &done);
++	motion_anim_sample(&b, 1100 + 260, &done);
 +	assert_true(done);
 +	struct motion_pose end = motion_anim_sample(&b, 5000, &done);
 +	assert_true(end.box.x == 0 && end.opacity == 0.0);
@@ -2293,6 +3697,181 @@ index 0000000..707fed8
 +	motion_icons_finish(&t);
 +}
 +
++
++static struct motion_box
++obj(void)
++{
++	return (struct motion_box){ 200, 120, 260, 160 };
++}
++
++static void
++test_token_is_used_once(void **state)
++{
++	struct motion_tokens t = { 0 };
++	struct motion_token got;
++	assert_int_equal(motion_token_offer(&t, "yantrik-review", "eDP-1", obj(), 240, 800, 10000),
++		MOTION_TOKEN_OK);
++	assert_int_equal(motion_token_count(&t), 1);
++	/* another app's window cannot take it, and does not use it up */
++	assert_false(motion_token_take(&t, "yantrik-notes", 10100, &got));
++	assert_int_equal(motion_token_count(&t), 1);
++	assert_true(motion_token_take(&t, "yantrik-review", 10100, &got));
++	assert_string_equal(got.app, "yantrik-review");
++	assert_string_equal(got.output, "eDP-1");
++	assert_true(got.bounds.x == 200 && got.bounds.w == 260 && got.scale_120 == 240);
++	/* once: the second window of that app finds nothing */
++	assert_false(motion_token_take(&t, "yantrik-review", 10101, &got));
++	assert_int_equal(motion_token_count(&t), 0);
++	assert_false(motion_token_take(&t, NULL, 10101, &got));
++	assert_false(motion_token_take(&t, "", 10101, &got));
++}
++
++static void
++test_token_expires(void **state)
++{
++	struct motion_tokens t = { 0 };
++	struct motion_token got;
++	assert_int_equal(motion_token_offer(&t, "a", "o", obj(), 120, 500, 1000), MOTION_TOKEN_OK);
++	assert_true(motion_token_take(&t, "a", 1499, &got));                 /* the last ms it lives */
++	assert_int_equal(motion_token_offer(&t, "a", "o", obj(), 120, 500, 1000), MOTION_TOKEN_OK);
++	assert_false(motion_token_take(&t, "a", 1500, &got));                /* expired: refused ... */
++	assert_int_equal(motion_token_count(&t), 0);                          /* ... and discarded */
++	/* the clock going backwards is not a longer life */
++	assert_int_equal(motion_token_offer(&t, "a", "o", obj(), 120, 500, 5000), MOTION_TOKEN_OK);
++	assert_false(motion_token_take(&t, "a", 4000, &got));
++	/* expiry sweeps what it finds */
++	motion_token_offer(&t, "x", "o", obj(), 120, 100, 1000);
++	motion_token_offer(&t, "y", "o", obj(), 120, 900, 1000);
++	assert_int_equal(motion_token_expire(&t, 1500), 1);
++	assert_false(motion_token_take(&t, "x", 1500, &got));
++	assert_true(motion_token_take(&t, "y", 1500, &got));
++}
++
++static void
++test_token_refuses_what_is_not_an_origin(void **state)
++{
++	struct motion_tokens t = { 0 };
++	char longname[300];
++	memset(longname, 'a', sizeof(longname));
++	longname[299] = '\0';
++	assert_int_equal(motion_token_offer(&t, "", "o", obj(), 120, 500, 0), MOTION_TOKEN_BAD_APP);
++	assert_int_equal(motion_token_offer(&t, NULL, "o", obj(), 120, 500, 0), MOTION_TOKEN_BAD_APP);
++	assert_int_equal(motion_token_offer(&t, longname, "o", obj(), 120, 500, 0), MOTION_TOKEN_BAD_APP);
++	assert_int_equal(motion_token_offer(&t, "a\nb", "o", obj(), 120, 500, 0), MOTION_TOKEN_BAD_APP);
++	assert_int_equal(motion_token_offer(&t, "a", "", obj(), 120, 500, 0), MOTION_TOKEN_BAD_OUTPUT);
++	assert_int_equal(motion_token_offer(&t, "a", longname, obj(), 120, 500, 0), MOTION_TOKEN_BAD_OUTPUT);
++	struct motion_box bad[] = {
++		{ 0, 0, 0, 10 }, { 0, 0, 10, 0 }, { -1, 0, 10, 10 }, { 0, -1, 10, 10 },
++		{ 0, 0, 20000, 10 }, { 0, 0, 10, 20000 }, { 20000, 0, 10, 10 }, { NAN, 0, 10, 10 },
++		{ 0, 0, NAN, 10 }, { 0, 0, INFINITY, 10 },
++	};
++	for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
++		assert_int_equal(motion_token_offer(&t, "a", "o", bad[i], 120, 500, 0), MOTION_TOKEN_BAD_BOUNDS);
++	}
++	assert_int_equal(motion_token_offer(&t, "a", "o", obj(), 0, 500, 0), MOTION_TOKEN_BAD_SCALE);
++	assert_int_equal(motion_token_offer(&t, "a", "o", obj(), 119, 500, 0), MOTION_TOKEN_BAD_SCALE);
++	assert_int_equal(motion_token_offer(&t, "a", "o", obj(), 961, 500, 0), MOTION_TOKEN_BAD_SCALE);
++	assert_int_equal(motion_token_offer(&t, "a", "o", obj(), 960, 500, 0), MOTION_TOKEN_OK);
++	assert_int_equal(motion_token_offer(&t, "b", "o", obj(), 120, 49, 0), MOTION_TOKEN_BAD_TTL);
++	assert_int_equal(motion_token_offer(&t, "b", "o", obj(), 120, 0, 0), MOTION_TOKEN_BAD_TTL);
++	assert_int_equal(motion_token_offer(&t, "b", "o", obj(), 120, 2001, 0), MOTION_TOKEN_BAD_TTL);
++	assert_int_equal(motion_token_offer(&t, "b", "o", obj(), 120, 4000000000u, 0), MOTION_TOKEN_BAD_TTL);
++	assert_int_equal(motion_token_offer(&t, "b", "o", obj(), 120, 2000, 0), MOTION_TOKEN_OK);
++	/* a refusal stores nothing and changes nothing held */
++	assert_int_equal(motion_token_count(&t), 2);
++}
++
++static void
++test_token_one_per_app_and_bounded(void **state)
++{
++	struct motion_tokens t = { 0 };
++	struct motion_token got;
++	/* the second offer for an app replaces the first */
++	motion_token_offer(&t, "a", "o", (struct motion_box){ 1, 1, 10, 10 }, 120, 1000, 0);
++	motion_token_offer(&t, "a", "o", (struct motion_box){ 2, 2, 20, 20 }, 120, 1000, 1);
++	assert_int_equal(motion_token_count(&t), 1);
++	assert_true(motion_token_take(&t, "a", 2, &got) && got.bounds.x == 2);
++	/* a full table drops the oldest, never grows */
++	char name[16];
++	for (int i = 0; i < MOTION_TOKEN_MAX + 3; i++) {
++		snprintf(name, sizeof(name), "app%d", i);
++		assert_int_equal(motion_token_offer(&t, name, "o", obj(), 120, 2000, 10 + i), MOTION_TOKEN_OK);
++	}
++	assert_int_equal(motion_token_count(&t), MOTION_TOKEN_MAX);
++	assert_false(motion_token_take(&t, "app0", 100, &got));
++	assert_false(motion_token_take(&t, "app2", 100, &got));
++	assert_true(motion_token_take(&t, "app3", 100, &got));
++	assert_true(motion_token_take(&t, "app10", 100, &got));
++}
++
++static void
++test_token_clears(void **state)
++{
++	struct motion_tokens t = { 0 };
++	struct motion_token got;
++	motion_token_offer(&t, "a", "eDP-1", obj(), 120, 1000, 0);
++	motion_token_offer(&t, "b", "HDMI-A-1", obj(), 120, 1000, 0);
++	motion_token_clear_output(&t, "HDMI-A-1");                /* an output was lost */
++	assert_int_equal(motion_token_count(&t), 1);
++	assert_false(motion_token_take(&t, "b", 1, &got));
++	motion_token_clear_output(&t, NULL);
++	motion_token_clear_output(&t, "nope");
++	assert_int_equal(motion_token_count(&t), 1);
++	motion_token_offer(&t, "c", "eDP-1", obj(), 120, 1000, 0);
++	motion_token_clear_all(&t);                               /* lock, inactive session, reconfigure */
++	assert_int_equal(motion_token_count(&t), 0);
++	assert_false(motion_token_take(&t, "a", 1, &got));
++	assert_false(motion_token_take(&t, "c", 1, &got));
++}
++
++static void
++test_token_bounds_are_output_local(void **state)
++{
++	struct motion_tokens t = { 0 };
++	struct motion_token got;
++	motion_token_offer(&t, "a", "HDMI-A-1", (struct motion_box){ 30, 40, 100, 50 }, 180, 1000, 0);
++	assert_true(motion_token_take(&t, "a", 1, &got));
++	/* the second output sits at x = 1920 in the layout */
++	struct motion_box b = motion_token_to_layout(&got, 1920, 0);
++	assert_true(b.x == 1950 && b.y == 40 && b.w == 100 && b.h == 50);
++	b = motion_token_to_layout(&got, -1280, 200);
++	assert_true(b.x == -1250 && b.y == 240);
++}
++
++static void
++test_every_clear_path_clears_pictures_and_restores_opacity(void **state)
++{
++	for (int r = 0; r < MOTION_CLEAR_COUNT; r++) {
++		struct motion_clear_effect e = motion_clear_effect(r);
++		assert_true(e.pictures);        /* every path destroys the picture ... */
++		assert_true(e.real_opacity);    /* ... and makes the real window solid again */
++		assert_string_not_equal(motion_clear_name(r), "?");
++	}
++	/* the ones the issue names reach every picture on every output */
++	enum motion_clear_reason everywhere[] = {
++		MOTION_CLEAR_SESSION, MOTION_CLEAR_LOCK, MOTION_CLEAR_RECONFIGURE, MOTION_CLEAR_SHUTDOWN,
++		MOTION_CLEAR_TIER_OFF,
++	};
++	for (unsigned i = 0; i < sizeof(everywhere) / sizeof(everywhere[0]); i++) {
++		assert_true(motion_clear_effect(everywhere[i]).all_outputs);
++	}
++	/* and they discard an offer that was waiting, so nothing outlives a lock or a reconfigure */
++	assert_true(motion_clear_effect(MOTION_CLEAR_SESSION).tokens);
++	assert_true(motion_clear_effect(MOTION_CLEAR_LOCK).tokens);
++	assert_true(motion_clear_effect(MOTION_CLEAR_RECONFIGURE).tokens);
++	assert_true(motion_clear_effect(MOTION_CLEAR_OUTPUT).tokens);
++	assert_false(motion_clear_effect(MOTION_CLEAR_OUTPUT).all_outputs);   /* only the lost one's */
++	/* an unmap or a failed picture is one view's; an unrelated unmap must not eat a waiting offer */
++	assert_false(motion_clear_effect(MOTION_CLEAR_UNMAP).all_outputs);
++	assert_false(motion_clear_effect(MOTION_CLEAR_UNMAP).tokens);
++	assert_false(motion_clear_effect(MOTION_CLEAR_CAPTURE).all_outputs);
++	assert_false(motion_clear_effect(MOTION_CLEAR_CAPTURE).tokens);
++	/* the person's first press or key cuts the travelling pictures and keeps the offers */
++	assert_true(motion_clear_effect(MOTION_CLEAR_INTERACTION).only_travelling_origin);
++	assert_false(motion_clear_effect(MOTION_CLEAR_INTERACTION).tokens);
++	assert_false(motion_clear_effect(MOTION_CLEAR_LOCK).only_travelling_origin);
++}
++
 +static void
 +test_governor_counts_only_what_it_may_learn_from(void **state)
 +{
@@ -2366,6 +3945,18 @@ index 0000000..707fed8
 +		cmocka_unit_test(test_curve_endpoints_and_range),
 +		cmocka_unit_test(test_curve_is_ease_out),
 +		cmocka_unit_test(test_durations),
++		cmocka_unit_test(test_each_kind_has_its_curve),
++		cmocka_unit_test(test_every_curve_is_a_curve),
++		cmocka_unit_test(test_tiers_run_the_kinds_they_can),
++		cmocka_unit_test(test_focus_pose),
++		cmocka_unit_test(test_origin_pose_by_tier),
++		cmocka_unit_test(test_token_is_used_once),
++		cmocka_unit_test(test_token_expires),
++		cmocka_unit_test(test_token_refuses_what_is_not_an_origin),
++		cmocka_unit_test(test_token_one_per_app_and_bounded),
++		cmocka_unit_test(test_token_clears),
++		cmocka_unit_test(test_token_bounds_are_output_local),
++		cmocka_unit_test(test_every_clear_path_clears_pictures_and_restores_opacity),
 +		cmocka_unit_test(test_tier_parse),
 +		cmocka_unit_test(test_tier_capabilities_and_reduce_motion),
 +		cmocka_unit_test(test_box_interpolation),
