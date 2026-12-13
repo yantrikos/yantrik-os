@@ -91,6 +91,7 @@ export struct MindPanelNow {
     minds: string,        // "3 can answer · 2 remember"
     running: int,         // agents at work, including those waiting for the person
     needs-you: int,
+    needs-note: string,   // "At least 2 need you", "Requests unavailable", "Private mode is on."; "" for the plain count
     more-agents: int,     // at work but not listed here
     recipes-known: bool,
     services: string,     // "6 running · perception failed"
@@ -434,7 +435,14 @@ component MindCard inherits Rectangle {
                     color: working-ta.has-hover ? Theme.text-secondary : Theme.text-dim;
                     horizontal-stretch: 1;
                 }
-                if root.now.needs-you > 0 : Text {
+                if root.now.needs-note != "" : Text {
+                    text: root.now.needs-note;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                if root.now.needs-note == "" && root.now.needs-you > 0 : Text {
                     text: root.now.needs-you + " need" + (root.now.needs-you == 1 ? "s" : "") + " you";
                     color: Theme.amber;
                     font-size: Theme.fs-caption;

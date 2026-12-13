@@ -1068,6 +1068,7 @@ pub fn publish(
                     ui.global::<crate::AttentionState>().get_chip().as_str(),
                     ui.global::<crate::AttentionState>().get_count(),
                     ui.global::<crate::AgentsState>().get_needs_count(),
+                    crate::attention::current().is_none_or(|s| matches!(s.coverage, crate::attention::Coverage::Locked | crate::attention::Coverage::Private)),
                 ))
                 .with("quick_settings", crate::control_overlays::panel_for_describe(ui.get_quick_settings_open(), screen, "close_quick_settings"))
                 .with("power_menu", crate::control_overlays::panel_for_describe(ui.get_power_menu_open(), screen, "close_power_menu"))

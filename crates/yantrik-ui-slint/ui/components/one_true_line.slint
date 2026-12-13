@@ -25,6 +25,8 @@ export global AttentionState {
     in property <string> chip: "";
     // False while the chip is a doubt (no decision known and some source unread): a neutral treatment.
     in property <bool> known: true;
+    // Where the leading decision is answered: approval | question | terminal | gateway | recipe; "" for none.
+    in property <string> destination: "";
 }
 
 export global OneLineState {

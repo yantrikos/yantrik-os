@@ -108,6 +108,8 @@ pub fn is_locked() -> bool {
 /// The person locked the screen: the shell's lock screen is up.
 pub fn screen_up() {
     SCREEN_UP.store(true, Ordering::SeqCst);
+    // The attention snapshot is gated at once, so nothing a mind reads says what waits behind the lock.
+    crate::attention::refresh_gate();
 }
 
 /// The screen unlocked: the shell's lock screen is gone.
@@ -115,6 +117,7 @@ pub fn screen_down() {
     SCREEN_UP.store(false, Ordering::SeqCst);
     LOCK_ASKED.store(false, Ordering::SeqCst);
     NO_SESSION_LOCK.store(false, Ordering::SeqCst);
+    crate::attention::refresh_gate();
 }
 
 /// Asks the shell to lock, from any thread. Set once at startup by [`install_lock_hook`].

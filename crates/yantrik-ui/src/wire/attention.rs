@@ -8,13 +8,6 @@ use crate::agents::model::Item;
 use crate::attention::{self, AttentionItem, DecisionKey, DecisionKind, Destination, Reading, RecipeLink, Source};
 use crate::App;
 
-/// The mind's name as the shell knows it (the harness that holds the agent), never a title the agent
-/// or a model wrote.
-fn mind_of(harness: &str) -> Option<String> {
-    let name = crate::notification_groups::mind_name(&crate::answering::mind_name(harness));
-    (!name.trim().is_empty()).then_some(name)
-}
-
 /// What the agents store holds that waits on the person: questions and terminal prompts, and the set
 /// of agents that have any decision at all (so a recipe waiting on one adds nothing). `approved` are
 /// the ids of approval cards still pending: a question carrying one is that approval, counted once.
@@ -42,7 +35,7 @@ pub fn read_agents(s: &crate::agents::Store, pending_cards: &BTreeSet<String>, j
                 out.questions.push(AttentionItem {
                     key: DecisionKey::Question { agent: id.clone(), run: turn.n.to_string(), request: q.request.clone() },
                     kind: DecisionKind::Question,
-                    verified_actor: mind_of(a.meta.id.harness()),
+                    verified_actor: attention::actor_of(&a.meta.id.0),
                     destination: Destination::Question,
                     shown_at: Some(n as u64),
                     deadline: None,
@@ -96,7 +89,8 @@ pub fn read_recipes(views: Option<Vec<yantrik_companion::recipe_view::RecipeView
         let item = |step: String| AttentionItem {
             key: DecisionKey::Recipe { recipe: v.id.clone(), execution: execution.clone(), step },
             kind: DecisionKind::Recipe,
-            verified_actor: Some(v.name.clone()).filter(|n| !n.trim().is_empty()),
+            // A recipe's title is model-written; the desk says only "A recipe needs your answer."
+            verified_actor: None,
             destination: Destination::Recipe,
             shown_at: Some(i as u64),
             deadline: None,
@@ -117,16 +111,10 @@ pub fn read_recipes(views: Option<Vec<yantrik_companion::recipe_view::RecipeView
     (Reading::Read(items), links, unlinked)
 }
 
-/// What the shell is doing around the read: a locked or onboarding desktop shows nothing, Private
-/// shows only that it is on.
-fn gate_now(ui: &App) -> attention::Gate {
-    if crate::session_lock::is_locked() || ui.get_onboarding_step() > 0 {
-        attention::Gate::Locked
-    } else if crate::private_mode::is_on() {
-        attention::Gate::Private
-    } else {
-        attention::Gate::Open
-    }
+/// The attached harnesses as (id, announced name, built-in), read here and never inside a store's
+/// lock: the host has its own.
+fn attached_names() -> Vec<(String, String, bool)> {
+    crate::wire::harness::host().map(|h| h.list().into_iter().map(|e| (e.id, e.name, e.builtin)).collect()).unwrap_or_default()
 }
 
 /// Read every source, each on its own, and publish when the snapshot changed. Every pass revalidates
@@ -134,8 +122,8 @@ fn gate_now(ui: &App) -> attention::Gate {
 /// so an approval that expired while the screen was locked is gone when it opens, and nothing is
 /// granted or renewed by looking.
 pub fn refresh(ui: &App, jobs: &[(crate::agents::AgentId, String)]) {
-    let gate = gate_now(ui);
-    let gate_changed = attention::set_gate(gate);
+    let gate_changed = attention::note_onboarding(ui.get_onboarding_step() > 0);
+    let gate = attention::gate_now();
     if gate != attention::Gate::Open {
         // Nothing is read, drawn or kept while locked or private.
         if gate_changed {
@@ -144,6 +132,8 @@ pub fn refresh(ui: &App, jobs: &[(crate::agents::AgentId, String)]) {
         attention::publish(ui);
         return;
     }
+    // Who may be named, taken from the host before any store is read or locked.
+    attention::set_roster(attention::verified_names(&attached_names()));
     // Approvals first, alone: the store's lock is gone before the agents store is read.
     let cards = crate::approvals::cards();
     let pending: BTreeSet<String> = cards.iter().filter(|c| c.status == crate::approvals::Status::Pending).map(|c| c.id.clone()).collect();
@@ -152,10 +142,101 @@ pub fn refresh(ui: &App, jobs: &[(crate::agents::AgentId, String)]) {
     changed |= attention::feed(Source::Questions, Reading::Read(agents.questions));
     changed |= attention::feed(Source::Terminals, Reading::Read(agents.terminals));
     changed |= attention::feed(Source::Gateway, read_gateway());
+    // A source that stayed unread past the deadline is down, not "checking".
+    changed |= attention::expire();
     let (reading, links, unlinked) = read_recipes(crate::recipes::in_flight(), &agents.agents_with_a_decision);
     changed |= attention::feed_recipes(reading, links, unlinked);
     if changed {
         super::for_you::repaint_line(ui);
     }
     attention::publish(ui);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::{AgentId, AgentMeta, Event, Provenance, Store};
+    use yantrik_companion::recipe_view::{Controls, QuestionView, RecipeView};
+
+    fn agent_asking(s: &mut Store, agent: &str, request: &str) -> AgentId {
+        let a = AgentId(agent.to_string());
+        s.upsert_agent(AgentMeta::new(a.clone(), "pi"));
+        s.open_turn(&a, "do the thing");
+        s.event(&a, &Event::Request { request_id: request.into(), prompt: "Which?".into(), options: vec![], recommended: None }, Provenance::Reported);
+        a
+    }
+
+    fn recipe(id: &str, name: &str) -> RecipeView {
+        RecipeView { id: id.into(), name: name.into(), status: "waiting".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_recipes_title_is_never_the_actor() {
+        let mut v = recipe("r1", "Your bank");
+        v.can = Controls { answer: true, ..Default::default() };
+        v.question = Some(QuestionView { step: 2, text: "Which?".into(), choices: vec![], store_as: "x".into() });
+        let (Reading::Read(items), _, _) = read_recipes(Some(vec![v]), &BTreeSet::new()) else { panic!("read") };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].verified_actor, None);
+        assert_eq!(attention::headline(&items[0]), "A recipe needs your answer.");
+    }
+
+    #[test]
+    fn a_recipe_waiting_on_an_agents_own_decision_adds_none() {
+        let mut v = recipe("r1", "Digest");
+        v.needs_you = Some("your Allow on the card".into());
+        v.waiting_on = vec!["pi:1".into()];
+        let with: BTreeSet<String> = ["pi:1".to_string()].into();
+        let (reading, _, unlinked) = read_recipes(Some(vec![v.clone()]), &with);
+        assert_eq!((reading, unlinked), (Reading::Read(Vec::new()), false));
+        // The agent's decision is gone: the wait is no longer linked, and says so.
+        let (reading, _, unlinked) = read_recipes(Some(vec![v]), &BTreeSet::new());
+        assert!(unlinked);
+        assert!(matches!(reading, Reading::Read(items) if items.len() == 1));
+    }
+
+    #[test]
+    fn a_put_off_start_is_never_dropped() {
+        // `waiting_on` is empty for a start put off (recipe_view), so it cannot be mistaken for a link.
+        let mut v = recipe("r1", "Digest");
+        v.needs_you = Some("a place: the desktop is running 6 agents".into());
+        let (reading, _, unlinked) = read_recipes(Some(vec![v]), &["pi:1".to_string()].into());
+        assert!(unlinked, "marks the count incomplete");
+        assert!(matches!(reading, Reading::Read(items) if items.len() == 1), "and stays listed");
+    }
+
+    #[test]
+    fn recipes_not_yet_published_are_pending_not_empty() {
+        assert_eq!(read_recipes(None, &BTreeSet::new()).0, Reading::Pending);
+    }
+
+    #[test]
+    fn two_questions_are_two_and_a_question_riding_an_approval_is_that_approval() {
+        let mut s = Store::new();
+        agent_asking(&mut s, "pi:c-1", "q1");
+        agent_asking(&mut s, "pi:c-1", "q2");
+        let a2 = agent_asking(&mut s, "pi:c-2", "appr-7");
+        let read = read_agents(&s, &["appr-7".to_string()].into(), &[]);
+        assert_eq!(read.questions.len(), 2, "q1 and q2; appr-7 is the approval's, counted there");
+        assert!(read.agents_with_a_decision.contains("pi:c-1"));
+        let _ = a2;
+        // A terminal prompt is its own decision, and its agent has one.
+        let job = read_agents(&s, &BTreeSet::new(), &[(AgentId("pi:c-3".into()), "j1".into())]);
+        assert_eq!((job.terminals.len(), job.agents_with_a_decision.contains("pi:c-3")), (1, true));
+    }
+
+    #[test]
+    fn an_asker_is_named_only_when_the_shell_can_vouch_for_the_name() {
+        let names = attention::verified_names(&[
+            ("companion".into(), "Yantrik".into(), true),
+            ("a".into(), "Claude".into(), false),
+            ("b".into(), "claude".into(), false),
+            ("c".into(), "Hermes".into(), false),
+            ("d".into(), "   ".into(), false),
+        ]);
+        assert_eq!(names.get("companion").map(String::as_str), Some("Yantrik"));
+        assert_eq!(names.get("c").map(String::as_str), Some("Hermes"));
+        assert!(!names.contains_key("a") && !names.contains_key("b"), "two harnesses announcing one name: neither is named");
+        assert!(!names.contains_key("d"), "an empty name is no name");
+    }
 }

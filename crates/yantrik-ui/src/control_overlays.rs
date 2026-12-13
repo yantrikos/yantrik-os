@@ -104,12 +104,13 @@ pub fn panel_for_describe(open: bool, screen: i32, close_with: &str) -> serde_js
 /// ("Minds · 2 need you", "1 mind has 3 requests"), and `opens` says where a click goes: Agents, on
 /// Needs you when there is something to answer. A mind that reads this knows what the person is
 /// looking at without being told what any request says.
-pub fn bar_minds_for_describe(chip: &str, decisions: i32, requests: i32) -> serde_json::Value {
-    let (decisions, requests) = (decisions.max(0), requests.max(0));
+pub fn bar_minds_for_describe(chip: &str, decisions: i32, requests: i32, gated: bool) -> serde_json::Value {
+    // Locked or Private: a mind reads no more than the person sees, which is nothing about what waits.
+    let (decisions, requests) = if gated { (0, 0) } else { (decisions.max(0), requests.max(0)) };
     let shown = !chip.is_empty();
-    let tooltip = if chip.is_empty() { "No decisions are waiting".to_string() } else if decisions > 0 { format!("{chip} waiting for you") } else { chip.to_string() };
+    let tooltip = if gated { String::new() } else if chip.is_empty() { "No decisions are waiting".to_string() } else if decisions > 0 { format!("{chip} waiting for you") } else { chip.to_string() };
     // Who is working, as the "working" chip beside it says (wire::agents_working).
-    let working = crate::wire::agents_working::words_now();
+    let working = if gated { String::new() } else { crate::wire::agents_working::words_now() };
     serde_json::json!({
         "working": working,
         "working_opens": if working.is_empty() { "" } else { "mind_view: forward and focused" },
@@ -425,15 +426,25 @@ mod tests {
     /// The chip says what it draws: minds counted, requests in the tooltip, and the door it opens.
     #[test]
     fn the_minds_chip_is_described_in_its_own_words() {
-        let none = bar_minds_for_describe("", 0, 0);
+        let none = bar_minds_for_describe("", 0, 0, false);
         assert_eq!((none["shown"].as_bool(), none["label"].as_str()), (Some(false), Some("")), "not drawn when nothing needs you");
-        let one = bar_minds_for_describe("1 decision", 1, 0);
+        let one = bar_minds_for_describe("1 decision", 1, 0, false);
         assert_eq!((one["shown"].as_bool(), one["label"].as_str(), one["tooltip"].as_str()), (Some(true), Some("1 decision"), Some("1 decision waiting for you")));
         assert_eq!(one["opens"], "agents: needs_you");
-        let two = bar_minds_for_describe("At least 2 decisions", 2, 5);
+        let two = bar_minds_for_describe("At least 2 decisions", 2, 5, false);
         assert_eq!((two["label"].as_str(), two["decisions"].as_i64()), (Some("At least 2 decisions"), Some(2)));
-        let doubt = bar_minds_for_describe("Requests unavailable", 0, 0);
+        let doubt = bar_minds_for_describe("Requests unavailable", 0, 0, false);
         assert_eq!((doubt["shown"].as_bool(), doubt["tooltip"].as_str(), doubt["opens"].as_str()), (Some(true), Some("Requests unavailable"), Some("agents: workroom")));
+    }
+
+    /// A mind reads `describe shell` too: while the screen is locked or Private it learns nothing about
+    /// what waits, which the person cannot see either (#1708).
+    #[test]
+    fn a_mind_reads_no_requests_and_no_working_names_while_locked_or_private() {
+        let v = bar_minds_for_describe("", 3, 5, true);
+        assert_eq!((v["requests"].as_i64(), v["decisions"].as_i64(), v["working"].as_str(), v["opens"].as_str()), (Some(0), Some(0), Some(""), Some("agents: workroom")));
+        assert_eq!(v["working_opens"], "");
+        assert_eq!((v["shown"].as_bool(), v["tooltip"].as_str()), (Some(false), Some("")), "no all-clear said while locked either");
     }
 
     /// Opening one puts the others away, so the answer and `describe` are unambiguous.

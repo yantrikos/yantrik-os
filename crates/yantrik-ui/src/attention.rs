@@ -295,12 +295,26 @@ pub fn incomplete_note(s: &AttentionSnapshot) -> Option<&'static str> {
     (s.coverage == Coverage::Partial && !s.items.is_empty()).then_some("Other requests could not be checked.")
 }
 
+/// What the Minds panel says when it cannot honestly say a plain count, or `""` for the plain count.
+pub fn panel_note(s: &AttentionSnapshot) -> String {
+    match (s.coverage, s.items.len()) {
+        (Coverage::Private, _) => "Private mode is on.".into(),
+        (Coverage::Checking, 0) => "Checking…".into(),
+        (Coverage::Partial, 0) => "Requests unavailable".into(),
+        (Coverage::Partial, 1) => "At least 1 needs you".into(),
+        (Coverage::Partial, n) => format!("At least {n} need you"),
+        _ => String::new(),
+    }
+}
+
 /// The bar chip text, or `None` to hide it. Shown for decisions only; unknown without a positive says so.
 pub fn chip(s: &AttentionSnapshot) -> Option<String> {
     let n = s.items.len();
     match (s.coverage, n) {
         (Coverage::Locked | Coverage::Private, _) => None,
-        (Coverage::Partial, 0) | (Coverage::Checking, 0) => Some("Requests unavailable".into()),
+        // Still looking is not trouble: no chip until a source is really down (or the deadline passes).
+        (Coverage::Checking, 0) => None,
+        (Coverage::Partial, 0) => Some("Requests unavailable".into()),
         (Coverage::Partial, 1) => Some("At least 1 decision".into()),
         (Coverage::Partial, n) => Some(format!("At least {n} decisions")),
         (_, 0) => None,
@@ -343,7 +357,21 @@ struct Live {
     links: Vec<RecipeLink>,
     unlinked_recipe_waits: bool,
     gate: Gate,
+    /// When the sources last started being read from nothing (boot, or the way back to Open).
+    pending_since: std::time::Instant,
     snapshot: Option<AttentionSnapshot>,
+}
+
+/// A source still unread this long after reading began is down, not "checking".
+pub const PENDING_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A source that never answered inside the deadline is `Unavailable`; until then it is `Pending`.
+fn expire_pending(readings: &mut [(Source, Reading)], waited: std::time::Duration) {
+    if waited >= PENDING_DEADLINE {
+        for (_, r) in readings.iter_mut().filter(|(_, r)| *r == Reading::Pending) {
+            *r = Reading::Unavailable;
+        }
+    }
 }
 
 fn fresh_readings() -> std::collections::BTreeMap<Source, Reading> {
@@ -358,13 +386,15 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn with_live<R>(f: impl FnOnce(&mut Live) -> R) -> R {
     let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-    let live = cur.get_or_insert_with(|| Live { readings: fresh_readings(), links: Vec::new(), unlinked_recipe_waits: false, gate: Gate::Open, snapshot: None });
+    // Born Locked: until the shell has read whether it is locked, onboarding or private, nothing shows.
+    let live = cur.get_or_insert_with(|| Live { readings: fresh_readings(), links: Vec::new(), unlinked_recipe_waits: false, gate: Gate::Locked, pending_since: std::time::Instant::now(), snapshot: None });
     f(live)
 }
 
 /// Fold again. Returns whether anything a reader would see changed (and then bumps the generation).
 fn refold(live: &mut Live) -> bool {
-    let readings: Vec<(Source, Reading)> = live.readings.iter().map(|(s, r)| (*s, r.clone())).collect();
+    let mut readings: Vec<(Source, Reading)> = live.readings.iter().map(|(s, r)| (*s, r.clone())).collect();
+    expire_pending(&mut readings, live.pending_since.elapsed());
     let fresh = build(0, live.gate, &readings, &live.links, live.unlinked_recipe_waits);
     if live.snapshot.as_ref().is_some_and(|c| c.same_content(&fresh)) {
         return false;
@@ -405,12 +435,95 @@ pub fn set_gate(gate: Gate) -> bool {
         }
         if gate == Gate::Open {
             l.readings = fresh_readings();
+            l.pending_since = std::time::Instant::now();
             l.links.clear();
             l.unlinked_recipe_waits = false;
         }
         l.gate = gate;
         refold(l)
     })
+}
+
+/// Fold again so a source that has stayed unread past the deadline turns `Unavailable`. Cheap; the
+/// pass that reads the sources calls it every time.
+pub fn expire() -> bool {
+    with_live(refold)
+}
+
+// ── The gate, from the shell's own state ────────────────────────────────────────────────────────
+
+/// 0 unknown (the first pass has not read the screen yet), 1 not onboarding, 2 onboarding.
+static ONBOARDING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// What the shell is doing around the read. Unknown onboarding is Locked: nothing shows until the
+/// shell has looked.
+pub fn gate_now() -> Gate {
+    let onboarding = ONBOARDING.load(Ordering::SeqCst);
+    if onboarding != 1 || crate::session_lock::is_locked() {
+        Gate::Locked
+    } else if crate::private_mode::is_on() {
+        Gate::Private
+    } else {
+        Gate::Open
+    }
+}
+
+/// The first and every later read of the onboarding screen.
+pub fn note_onboarding(on: bool) -> bool {
+    ONBOARDING.store(if on { 2 } else { 1 }, Ordering::SeqCst);
+    set_gate(gate_now())
+}
+
+/// Called from the lock, unlock and Private transitions themselves, so a snapshot a mind can read
+/// through `describe` is gated at once and not on the next tick. Does nothing before the first read
+/// of the screen (the snapshot is Locked until then).
+pub fn refresh_gate() -> bool {
+    ONBOARDING.load(Ordering::SeqCst) != 0 && set_gate(gate_now())
+}
+
+// ── Who is asking ───────────────────────────────────────────────────────────────────────────────
+
+static ROSTER: Mutex<Option<std::collections::BTreeMap<String, String>>> = Mutex::new(None);
+
+fn clean_name(raw: &str) -> String {
+    crate::notification_groups::mind_name(&crate::answering::mind_name(raw))
+}
+
+/// The names the shell may say aloud for a harness, by harness id: the built-in minds', and an
+/// attached harness's only when its announced name is unique among everything attached (after the same
+/// cleaning every other name gets). A harness chooses its own announced name; two can choose one, and
+/// one can choose another's. Where it cannot be told which, the line is the neutral one.
+/// `entries`: (id, announced name, built-in).
+pub fn verified_names(entries: &[(String, String, bool)]) -> std::collections::BTreeMap<String, String> {
+    let cleaned: Vec<(&str, String, bool)> = entries.iter().map(|(id, name, builtin)| (id.as_str(), clean_name(name), *builtin)).collect();
+    let mut out = std::collections::BTreeMap::new();
+    for (id, name, _builtin) in &cleaned {
+        if name.trim().is_empty() {
+            continue;
+        }
+        let same = cleaned.iter().filter(|(_, other, _)| other.trim().to_lowercase() == name.trim().to_lowercase()).count();
+        if same == 1 {
+            out.insert((*id).to_string(), name.clone());
+        }
+    }
+    out
+}
+
+/// Replace the roster the names are taken from. Returns whether it changed.
+pub fn set_roster(names: std::collections::BTreeMap<String, String>) -> bool {
+    let mut cur = ROSTER.lock().unwrap_or_else(|e| e.into_inner());
+    if cur.as_ref() == Some(&names) {
+        return false;
+    }
+    *cur = Some(names);
+    true
+}
+
+/// The name of the mind holding an agent (`<mind>:<conversation>`), or `None` when it is not one the
+/// shell can vouch for.
+pub fn actor_of(agent: &str) -> Option<String> {
+    let mind = agent.split_once(':').map_or(agent, |(m, _)| m);
+    ROSTER.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(mind).cloned()
 }
 
 /// The line id the desk uses for a decision, so its buttons know they are not a notification's.
@@ -430,13 +543,7 @@ fn approval_kind(app: &str, action: &str, named: bool, open_ended: bool) -> Deci
 pub fn approval_item(card: &crate::approvals::Card, index: usize) -> AttentionItem {
     // Only the agent the shell verified (the token, believed only for a descendant of its harness) is
     // named; the requester string is the caller's own word and never is.
-    let named = if card.verified.agent.is_empty() {
-        None
-    } else {
-        let mind = card.verified.agent.split_once(':').map_or(card.verified.agent.as_str(), |(m, _)| m);
-        let name = crate::notification_groups::mind_name(&crate::answering::mind_name(mind));
-        (!name.trim().is_empty()).then_some(name)
-    };
+    let named = if card.verified.agent.is_empty() { None } else { actor_of(&card.verified.agent) };
     AttentionItem {
         key: DecisionKey::Approval(card.id.clone()),
         kind: approval_kind(&card.app, &card.action, named.is_some(), card.open_ended),
@@ -461,10 +568,17 @@ pub fn publish(ui: &crate::App) {
     use slint::ComponentHandle;
     let g = ui.global::<crate::AttentionState>();
     let cur = current();
-    let (generation, count, chip, known) = match &cur {
-        Some(s) => (s.generation as i32, s.count() as i32, chip(s).unwrap_or_default(), s.count() > 0 || s.coverage == Coverage::Complete),
-        None => (0, 0, String::new(), true),
+    let (generation, count, chip, known, destination) = match &cur {
+        Some(s) => (
+            s.generation as i32,
+            s.count() as i32,
+            chip(s).unwrap_or_default(),
+            s.count() > 0 || s.coverage == Coverage::Complete,
+            s.items.first().map_or("", |i| i.destination.as_str()).to_string(),
+        ),
+        None => (0, 0, String::new(), true, String::new()),
     };
+    if g.get_destination() != destination.as_str() { g.set_destination(destination.into()); }
     if g.get_generation() != generation { g.set_generation(generation); }
     if g.get_count() != count { g.set_count(count); }
     if g.get_chip() != chip.as_str() { g.set_chip(chip.into()); }
@@ -710,19 +824,64 @@ mod tests {
         assert!(a.same_content(&b));
     }
 
-    /// The only test that touches the live snapshot (a process-wide static).
+    /// The only test that touches the live snapshot (a process-wide static), so it runs as one sequence.
     #[test]
-    fn a_reading_taken_behind_a_gate_is_never_reused() {
-        set_gate(Gate::Open);
+    fn the_live_snapshot_is_gated_from_birth_and_never_reuses_a_gated_reading() {
+        *CURRENT.lock().unwrap() = None;
+        ONBOARDING.store(0, Ordering::SeqCst);
+        // Born Locked: an approval fed before the shell has read the screen never reaches a reader.
+        feed(Source::Approvals, Reading::Read(vec![approval("early", 0)]));
+        let born = current().unwrap();
+        assert_eq!((born.count(), born.coverage), (0, Coverage::Locked));
+        assert_eq!(chip(&born), None);
+        assert!(!refresh_gate(), "no gate change is made before the first read of the screen");
+        // The screen is read: not locked, not onboarding, not private.
+        assert!(set_gate(Gate::Open));
         feed(Source::Approvals, Reading::Read(vec![approval("a", 0)]));
         assert_eq!(current().unwrap().count(), 1);
+        // Locked: nothing, and a feed during the lock shows nothing either.
         assert!(set_gate(Gate::Locked));
+        feed(Source::Approvals, Reading::Read(vec![approval("b", 1)]));
         let locked = current().unwrap();
         assert_eq!((locked.count(), locked.coverage), (0, Coverage::Locked), "no decision shown while locked");
+        // The way back to Open drops what was read behind the gate and reads everything again.
         assert!(set_gate(Gate::Open));
         let back = current().unwrap();
         assert_eq!((back.count(), back.coverage), (0, Coverage::Checking), "every source is read again before an empty state may be shown");
         assert_eq!(unknown_line(&back), Some("Checking for requests…"));
+        assert_eq!(chip(&back), None, "still looking is not trouble: no chip, never 'Requests unavailable'");
+        // Private says only that it is on.
+        assert!(set_gate(Gate::Private));
+        assert_eq!(unknown_line(&current().unwrap()), Some("Private mode is on."));
+        assert_eq!(panel_note(&current().unwrap()), "Private mode is on.");
+        set_gate(Gate::Open);
+    }
+
+    #[test]
+    fn a_source_unread_past_the_deadline_is_down_not_checking() {
+        let mut r = all_read(vec![]);
+        r[2].1 = Reading::Pending;
+        let mut early = r.clone();
+        expire_pending(&mut early, PENDING_DEADLINE - std::time::Duration::from_secs(1));
+        assert_eq!(build(1, Gate::Open, &early, &[], false).coverage, Coverage::Checking);
+        assert_eq!(chip(&build(1, Gate::Open, &early, &[], false)), None, "Checking never says unavailable");
+        let mut late = r;
+        expire_pending(&mut late, PENDING_DEADLINE);
+        let s = build(2, Gate::Open, &late, &[], false);
+        assert_eq!(s.coverage, Coverage::Partial);
+        assert_eq!(chip(&s).as_deref(), Some("Requests unavailable"));
+    }
+
+    #[test]
+    fn the_panel_never_shows_a_bare_count_for_doubt() {
+        let s = build(1, Gate::Open, &all_read(vec![(Source::Approvals, vec![approval("a", 1), approval("b", 2)])]), &[], false);
+        assert_eq!(panel_note(&s), "");
+        let mut r = all_read(vec![(Source::Approvals, vec![approval("a", 1), approval("b", 2)])]);
+        r[3].1 = Reading::Unavailable;
+        assert_eq!(panel_note(&build(1, Gate::Open, &r, &[], false)), "At least 2 need you");
+        let mut r = all_read(vec![]);
+        r[3].1 = Reading::Unavailable;
+        assert_eq!(panel_note(&build(1, Gate::Open, &r, &[], false)), "Requests unavailable");
     }
 
     #[test]

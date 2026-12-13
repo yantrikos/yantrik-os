@@ -332,7 +332,7 @@ pub fn view(recipe: &Recipe, steps: &[StoredStep], vars: &Vars) -> RecipeView {
     let needs_you = put_off.as_ref().map(|(_, why)| why.clone()).or_else(|| {
         runs.values().filter(|r| r.working()).find_map(|r| r.needs_you.clone())
     }).filter(|_| in_flight);
-    let waiting_on: Vec<String> = runs.values().filter(|r| r.working() && r.needs_you.is_some()).map(|r| r.agent.clone()).filter(|_| in_flight).collect();
+    let waiting_on: Vec<String> = runs.values().filter(|r| r.working() && r.needs_you.is_some()).map(|r| r.agent.clone()).filter(|_| in_flight && put_off.is_none()).collect();
     let formation = steps.iter().any(|s| crate::recipe::step_hands_off(&s.step));
     let template = recipe.id.starts_with("builtin_") && recipe.status == RecipeStatus::Pending && !any_touched;
     let inputs = if recipe.id.starts_with("builtin_") { inputs_of(&recipe.id) } else { Vec::new() };
