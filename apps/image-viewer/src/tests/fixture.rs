@@ -17,7 +17,12 @@ impl Folder {
     /// `a.png` (3 × 2, every pixel different), `b.png` (2 × 2), `notes.png` (text named like a
     /// picture) and `readme.txt` (not a picture, so not in the folder's list).
     pub fn new(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("yantrik-viewer-{name}-{}", std::process::id()));
+        // Tests run in parallel in one process, and two may pick the same name ("ask" did, in
+        // library.rs and viewing.rs): the first to finish removed the other's pictures mid-test.
+        // A number per folder keeps every test's folder its own.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("yantrik-viewer-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.png"), png(3, 2, pixel)).unwrap();
