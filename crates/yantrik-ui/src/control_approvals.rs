@@ -1933,6 +1933,10 @@ fn publish(ui: &App, cards: Vec<Card>, pane: &str, lens: &str) {
     // Every waiting card, wherever it is drawn: the taskbar's count. `pending_approvals` below
     // holds only the one card on screen.
     ui.set_cards_pending(waiting as i32);
+    // The desk's one line reads the same pending cards: an approval waiting is never "Nothing needs you".
+    if crate::attention::feed_approvals(&cards) {
+        crate::wire::for_you::repaint_line(ui);
+    }
 
     // The same answers, in the pane of the agent each request was for: one request id, so
     // answering in either place settles both, and an expiry or a withdrawal reaches the pane on

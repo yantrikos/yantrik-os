@@ -247,6 +247,7 @@ mod test_home;
 mod notifications;
 // The For you inbox: which mind notices show, which toast, and what their one button may open.
 mod notice_inbox;
+mod attention;
 mod one_line;
 mod prepare_moment;
 mod prepare_work;

@@ -79,11 +79,15 @@ pub fn wire(ui: &App) {
             "open_folder" => more_action(&ui, id.as_str(), "open_folder"),
             "open" => open_action(&ui, id.as_str()),
             "ask" => ask_action(&ui, id.as_str()),
+            "attention" => review_decision(&ui),
             _ => {}
         }
     });
     let weak = ui.as_weak();
     line.on_not_now(move |id| {
+        if id.as_str() == crate::attention::LINE_ID {
+            return;
+        }
         if let Some(ui) = weak.upgrade() {
             give_feedback(&ui, id.as_str(), FeedbackKind::NotNow);
         }
@@ -225,14 +229,37 @@ pub fn tick(ui: &App) {
         state.set_cards(ModelRc::new(VecModel::from(cards)));
     }
     // The desktop's one true line (#1524): one sentence about the most pressing card.
-    let line = with_mirror(|m| {
-        crate::one_line::line(m.all(), now, crate::prepare_work::running_item().as_deref())
-    }).unwrap_or_else(crate::one_line::Line::nothing);
-    paint_line(ui, &line);
+    repaint_line(ui);
     if state.get_more() != more as i32 {
         state.set_more(more as i32);
     }
     crate::wire::initiative::refresh(ui);
+}
+
+/// The line the desk says: a pending decision first, from the attention snapshot, and only with
+/// none the notification picker's. No snapshot yet is "Checking for requests…", never an all-clear.
+pub(crate) fn repaint_line(ui: &App) {
+    if crate::attention::current().is_none() {
+        // Seeded from the approval store on its own, here and never inside another lock.
+        crate::attention::feed_approvals(&crate::approvals::cards());
+    }
+    let line = crate::attention::desk_line(crate::attention::current().as_ref()).unwrap_or_else(|| {
+        let now = chrono::Utc::now();
+        with_mirror(|m| crate::one_line::line(m.all(), now, crate::prepare_work::running_item().as_deref()))
+            .unwrap_or_else(crate::one_line::Line::nothing)
+    });
+    paint_line(ui, &line);
+}
+
+/// Pressing a decision's button: the trusted approval card is already drawn over every screen by
+/// `control_approvals`; this takes the person where the bar's chip does, so the card and what is
+/// behind it are both in front.
+fn review_decision(ui: &App) {
+    use crate::AgentsState;
+    let state = ui.global::<AgentsState>();
+    state.invoke_show_section(if state.get_needs_count() > 0 { "needs_you" } else { "workroom" }.into());
+    ui.set_current_screen(34);
+    ui.invoke_navigate(34);
 }
 
 /// Hand the line to the desktop, touching a property only when it changed.
@@ -245,6 +272,7 @@ fn paint_line(ui: &App, l: &crate::one_line::Line) {
     if g.get_did() != did { g.set_did(did.into()); }
     if g.get_show_label() != label { g.set_show_label(label.into()); }
     if g.get_show() != show { g.set_show(show.into()); }
+    if g.get_decision() != l.decision { g.set_decision(l.decision); }
     if g.get_more() != l.more as i32 { g.set_more(l.more as i32); }
     // The sentence's own event stays off the desk's next rows.
     if g.get_event() != l.event.as_str() { g.set_event(l.event.as_str().into()); }
