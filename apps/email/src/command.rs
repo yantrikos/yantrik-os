@@ -158,7 +158,7 @@ pub enum Command {
     Search(String),
     /// `search`: the box is set to the query, then searched.
     SearchFor(String),
-    Searched { query: String, outcome: Result<Vec<EmailSummary>, String> },
+    Searched { query: String, account: String, folder: String, generation: u64, outcome: Result<Vec<EmailSummary>, String> },
     Triage(i32),
     // ── A message ──
     Open(Pick),

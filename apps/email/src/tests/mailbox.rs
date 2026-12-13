@@ -255,3 +255,65 @@ fn a_stale_unreachable_notice_does_not_survive_a_vault_wait() {
     quiet(&app);
     assert_eq!(mail.asked_for("email.accounts").len(), asked + 1, "asked again once, by the vault wait alone");
 }
+
+#[test]
+fn the_mail_window_draws_one_search_field_in_the_message_list() {
+    let screen = include_str!("../../../../crates/yantrik-ui-slint/ui/email.slint");
+    assert!(!screen.contains("show-search"), "the header draws a second search field");
+    assert_eq!(screen.matches("search-input := TextInput").count(), 1, "one search field");
+    for said in ["Search this folder", "Clear search", "Search mail"] {
+        assert!(screen.contains(said), "the search field does not say {said:?}");
+    }
+}
+
+#[test]
+fn a_folder_switch_clears_the_search_and_a_search_asked_before_it_is_not_applied() {
+    let mail = with_inbox().answering("email.search", json!([message("102", "INBOX", "Invoice R0093", "Billing <b@example.net>", true, true)]));
+    let app = started(&mail);
+    act(&app, "search", json!({ "query": "invoice" })).unwrap();
+    assert!(app.ui(|ui| ui.get_email_search_active()));
+    assert_eq!(app.ui(|ui| ui.get_email_search_count()), 1);
+
+    // A folder switch clears the box, the active flag and the count.
+    app.ui(|ui| ui.invoke_folder_clicked(1));
+    quiet(&app);
+    assert_eq!(state(&app)["folder"], "Archive");
+    assert_eq!(app.ui(|ui| ui.get_email_search_query()), "");
+    assert!(!app.ui(|ui| ui.get_email_search_active()));
+    assert_eq!(app.ui(|ui| ui.get_email_search_count()), 0);
+
+    // A search asked for, then a folder switch before the answer lands: the old rows are not applied.
+    app.ui(|ui| ui.invoke_search_emails("invoice".into()));
+    app.ui(|ui| ui.invoke_folder_clicked(0));
+    quiet(&app);
+    assert_eq!(state(&app)["folder"], "INBOX");
+    assert!(!app.ui(|ui| ui.get_email_search_active()), "no search state is left behind");
+    assert_eq!(app.ui(|ui| ui.get_email_search_query()), "");
+    assert_eq!(app.ui(|ui| ui.get_email_search_count()), 0);
+    assert_eq!(listed(&app).len(), 3, "the folder's rows, not the search's");
+
+    // A newer search replaces an older one: only the newer is applied.
+    mail.set_for_query("email.search", "invoice", Ok(json!([message("102", "INBOX", "Invoice R0093", "Billing <b@example.net>", true, true)])));
+    mail.set_for_query(
+        "email.search",
+        "receipt",
+        Ok(json!([
+            message("201", "INBOX", "Receipt A", "Shop <s@example.net>", true, true),
+            message("202", "INBOX", "Receipt B", "Shop <s@example.net>", true, true),
+        ])),
+    );
+    app.ui(|ui| ui.invoke_search_emails("invoice".into()));
+    app.ui(|ui| ui.invoke_search_emails("receipt".into()));
+    quiet(&app);
+    assert!(app.ui(|ui| ui.get_email_search_active()));
+    assert_eq!(app.ui(|ui| ui.get_email_search_count()), 2, "the count is the newer query's rows");
+    assert_eq!(listed(&app).len(), 2, "only the newer query's rows are shown");
+}
+
+#[test]
+fn ctrl_f_does_nothing_while_composing() {
+    let screen = include_str!("../../../../crates/yantrik-ui-slint/ui/email.slint");
+    let at = screen.find("Ctrl+F finds in mail").expect("the Ctrl+F scope");
+    let scope = &screen[at..at + 700];
+    assert!(scope.contains("!root.is-composing &&"), "the Ctrl+F handler is not guarded by is-composing");
+}
