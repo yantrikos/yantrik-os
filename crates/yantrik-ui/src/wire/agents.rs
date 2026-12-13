@@ -323,6 +323,9 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             if plan.lens_steps {
                 publish_lens_steps(&ui);
             }
+            // The one snapshot of what waits on the person: each source read on its own, here, so the
+            // chip, the Minds panel and the desk's line are one generation (#1708).
+            crate::wire::attention::refresh(&ui, &waiting_jobs);
             if plan.workroom {
                 refresh(&ui, &state, false);
             } else if beat.replace(beat.get().wrapping_add(1)) % 4 == 3 || EVERY.with(Cell::get) > TICK {
@@ -2061,7 +2064,7 @@ fn stopped(turn: &crate::agents::model::Turn) -> bool {
 }
 
 /// The agent terminal's jobs sitting at a prompt: `(agent, job)`.
-fn waiting_input_jobs() -> Vec<(AgentId, String)> {
+pub(crate) fn waiting_input_jobs() -> Vec<(AgentId, String)> {
     crate::control_agent_terminal::running_jobs()
         .into_iter()
         .filter(|(_, job)| job["waiting_for_input"] == true)

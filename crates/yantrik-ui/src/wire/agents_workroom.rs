@@ -60,6 +60,9 @@ pub struct Decision {
     pub text: String,
     pub age_secs: u64,
     pub action: String,
+    /// The shell's own guess that a run is stuck, not a request anyone made: listed after the real
+    /// ones and never counted as something that needs the person (#1708).
+    pub advisory: bool,
 }
 
 /// A row under MINDS: the mind, or one of its live task agents.
@@ -111,11 +114,12 @@ impl Workroom {
     pub fn narrowed(&self, mind_id: &str) -> Workroom {
         let desks: Vec<Desk> = self.desks.iter().filter(|d| d.mind_id == mind_id).cloned().collect();
         let decisions: Vec<Decision> = self.decisions.iter().filter(|d| d.mind_id == mind_id).cloned().collect();
+        let requests = decisions.iter().filter(|d| !d.advisory).count();
         let history: Vec<Finished> = self.history.iter().filter(|r| r.mind_id == mind_id).cloned().collect();
         Workroom {
             working: desks.iter().filter(|d| d.state == "working").count(),
-            requests: decisions.len(),
-            request_minds: usize::from(!decisions.is_empty()),
+            requests,
+            request_minds: usize::from(requests > 0),
             runs: history.len(),
             desks,
             decisions,
@@ -238,6 +242,7 @@ fn decisions_of(s: &Store, cards: &[approvals::Card], jobs: &[(AgentId, String)]
                 text: one_line(if card.summary.is_empty() { &card.purpose } else { &card.summary }, REQUEST_CHARS),
                 age_secs: card.age_secs,
                 action: action_label(&card.app, &card.action).to_string(),
+                advisory: false,
             });
         }
         for turn in &a.turns {
@@ -253,6 +258,7 @@ fn decisions_of(s: &Store, cards: &[approvals::Card], jobs: &[(AgentId, String)]
                             text: one_line(&q.prompt, REQUEST_CHARS),
                             age_secs: now.saturating_sub(q.asked),
                             action: "Answer question".to_string(),
+                            advisory: false,
                         });
                     }
                 }
@@ -268,6 +274,7 @@ fn decisions_of(s: &Store, cards: &[approvals::Card], jobs: &[(AgentId, String)]
                 text: "A command it started is waiting at a prompt.".to_string(),
                 age_secs: now.saturating_sub(a.touched),
                 action: "Open the run".to_string(),
+                advisory: false,
             });
         }
         if let Some(why) = progress::of(a, now).and_then(|p| p.stuck).filter(|_| a.state.working()) {
@@ -280,12 +287,14 @@ fn decisions_of(s: &Store, cards: &[approvals::Card], jobs: &[(AgentId, String)]
                 text: format!("Looks stuck: {}", one_line(&why, 100)),
                 age_secs: now.saturating_sub(a.touched),
                 action: "Open the run".to_string(),
+                advisory: true,
             });
         }
     }
     out.extend(loose_approvals(s, cards));
-    // Oldest first: the one that has waited longest is the one to look at.
-    out.sort_by(|x, y| y.age_secs.cmp(&x.age_secs));
+    // Real requests first, oldest first: the one that has waited longest is the one to look at. The
+    // shell's "looks stuck" guesses follow, still visible, never counted.
+    out.sort_by(|x, y| x.advisory.cmp(&y.advisory).then(y.age_secs.cmp(&x.age_secs)));
     out
 }
 
@@ -308,6 +317,7 @@ fn loose_approvals(s: &Store, cards: &[approvals::Card]) -> Vec<Decision> {
             text: one_line(if card.summary.is_empty() { &card.purpose } else { &card.summary }, REQUEST_CHARS),
             age_secs: card.age_secs,
             action: action_label(&card.app, &card.action).to_string(),
+            advisory: false,
         })
         .collect()
 }
@@ -369,7 +379,7 @@ pub fn compose(
 
     let decisions = decisions_of(s, cards, jobs, now);
     // Minds only: a card no agent holds is a request, not a mind asking.
-    let mut asking: Vec<&str> = decisions.iter().filter(|d| !d.mind_id.is_empty()).map(|d| d.mind.as_str()).collect();
+    let mut asking: Vec<&str> = decisions.iter().filter(|d| !d.advisory && !d.mind_id.is_empty()).map(|d| d.mind.as_str()).collect();
     asking.sort_unstable();
     asking.dedup();
 
@@ -385,7 +395,7 @@ pub fn compose(
     for (id, name) in order {
         let available = attached.iter().any(|h| h == &id);
         let working_here = desks.iter().filter(|d| d.mind_id == id && d.state == "working").count();
-        let needs = decisions.iter().filter(|d| d.mind_id == id).count();
+        let needs = decisions.iter().filter(|d| !d.advisory && d.mind_id == id).count();
         let sub = if !available {
             "Unavailable".to_string()
         } else if working_here > 0 {
@@ -428,9 +438,10 @@ pub fn compose(
         .collect();
     let total = runs.len();
 
+    let requests = decisions.iter().filter(|d| !d.advisory).count();
     Workroom {
         working,
-        requests: decisions.len(),
+        requests,
         request_minds: asking.len(),
         desks,
         decisions,
@@ -878,6 +889,26 @@ mod tests {
         assert_eq!(loose.mind, "sshd-session", "named by the kernel's word, not \"design-sweep\"");
         assert!(loose.key.is_empty() && loose.mind_id.is_empty(), "no run to open, no mind");
         assert_eq!(w.decisions.iter().filter(|d| d.request == "held").count(), 1, "the agent's card once");
+    }
+
+    #[test]
+    fn a_looks_stuck_guess_is_listed_but_never_counted() {
+        let mk = |advisory| Decision {
+            key: String::new(),
+            request: String::new(),
+            mind_id: "pi".into(),
+            mind: "pi".into(),
+            task: String::new(),
+            text: String::new(),
+            age_secs: 1,
+            action: String::new(),
+            advisory,
+        };
+        let room = Workroom { requests: 1, request_minds: 1, decisions: vec![mk(false), mk(true)], ..Default::default() };
+        let one = room.narrowed("pi");
+        assert_eq!((one.requests, one.decisions.len()), (1, 2), "both are listed, one is counted");
+        let only_advice = Workroom { decisions: vec![mk(true)], ..Default::default() }.narrowed("pi");
+        assert_eq!((only_advice.requests, only_advice.request_minds), (0, 0));
     }
 
     #[test]

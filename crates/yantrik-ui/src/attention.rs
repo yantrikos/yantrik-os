@@ -336,8 +336,82 @@ pub fn describe_now() -> serde_json::Value {
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-static CURRENT: Mutex<Option<AttentionSnapshot>> = Mutex::new(None);
+/// What each source last reported, and the snapshot folded from them. Every source is read on its own
+/// and fed here; this lock is held only to fold, never while a source's own lock is held.
+struct Live {
+    readings: std::collections::BTreeMap<Source, Reading>,
+    links: Vec<RecipeLink>,
+    unlinked_recipe_waits: bool,
+    gate: Gate,
+    snapshot: Option<AttentionSnapshot>,
+}
+
+fn fresh_readings() -> std::collections::BTreeMap<Source, Reading> {
+    use Source::*;
+    // Notifications are secondary information and not a decision source until step 5 reads their
+    // health; every decision source starts unread.
+    [Approvals, Questions, Terminals, Gateway, Recipes].into_iter().map(|s| (s, Reading::Pending)).chain([(Notifications, Reading::NotConfigured)]).collect()
+}
+
+static CURRENT: Mutex<Option<Live>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn with_live<R>(f: impl FnOnce(&mut Live) -> R) -> R {
+    let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    let live = cur.get_or_insert_with(|| Live { readings: fresh_readings(), links: Vec::new(), unlinked_recipe_waits: false, gate: Gate::Open, snapshot: None });
+    f(live)
+}
+
+/// Fold again. Returns whether anything a reader would see changed (and then bumps the generation).
+fn refold(live: &mut Live) -> bool {
+    let readings: Vec<(Source, Reading)> = live.readings.iter().map(|(s, r)| (*s, r.clone())).collect();
+    let fresh = build(0, live.gate, &readings, &live.links, live.unlinked_recipe_waits);
+    if live.snapshot.as_ref().is_some_and(|c| c.same_content(&fresh)) {
+        return false;
+    }
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    live.snapshot = Some(AttentionSnapshot { generation, ..fresh });
+    true
+}
+
+/// One source's reading. Returns whether the snapshot changed.
+pub fn feed(source: Source, reading: Reading) -> bool {
+    with_live(|l| {
+        if l.readings.get(&source) == Some(&reading) && l.snapshot.is_some() {
+            return false;
+        }
+        l.readings.insert(source, reading);
+        refold(l)
+    })
+}
+
+/// The recipes' reading together with what linked to an agent's own decision and whether a wait could
+/// not be linked.
+pub fn feed_recipes(reading: Reading, links: Vec<RecipeLink>, unlinked: bool) -> bool {
+    with_live(|l| {
+        l.readings.insert(Source::Recipes, reading);
+        l.links = links;
+        l.unlinked_recipe_waits = unlinked;
+        refold(l)
+    })
+}
+
+/// Locked or Private show nothing; on the way back to Open every source is read again before an
+/// empty state may be shown, so a reading taken under the gate is never reused.
+pub fn set_gate(gate: Gate) -> bool {
+    with_live(|l| {
+        if l.gate == gate {
+            return false;
+        }
+        if gate == Gate::Open {
+            l.readings = fresh_readings();
+            l.links.clear();
+            l.unlinked_recipe_waits = false;
+        }
+        l.gate = gate;
+        refold(l)
+    })
+}
 
 /// The line id the desk uses for a decision, so its buttons know they are not a notification's.
 pub const LINE_ID: &str = "attention";
@@ -373,22 +447,12 @@ pub fn approval_item(card: &crate::approvals::Card, index: usize) -> AttentionIt
     }
 }
 
-/// Fold what the approval store holds into the snapshot. Only `Pending` cards count; the other
-/// sources are not fed yet, so they are outside coverage and the snapshot claims no more than the
-/// approvals. Returns whether anything a reader would see changed.
+/// Fold what the approval store holds into the snapshot. Only `Pending` cards count. Returns whether
+/// anything a reader would see changed.
 pub fn feed_approvals(cards: &[crate::approvals::Card]) -> bool {
     // In the order the store presents them, which is the order the host shows the first one.
     let items: Vec<AttentionItem> = cards.iter().enumerate().filter(|(_, c)| c.status == crate::approvals::Status::Pending).map(|(i, c)| approval_item(c, i)).collect();
-    let readings: Vec<(Source, Reading)> = vec![(Source::Approvals, Reading::Read(items))];
-    let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-    let fresh = build(0, Gate::Open, &readings, &[], false);
-    let fresh = AttentionSnapshot { generation: cur.as_ref().map_or(1, |c| c.generation), ..fresh };
-    if cur.as_ref().is_some_and(|c| c.same_content(&fresh)) {
-        return false;
-    }
-    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    *cur = Some(AttentionSnapshot { generation, ..fresh });
-    true
+    feed(Source::Approvals, Reading::Read(items))
 }
 
 /// Hand the snapshot to the `AttentionState` global, touching a property only when it changed: every
@@ -409,7 +473,7 @@ pub fn publish(ui: &crate::App) {
 
 /// The snapshot as last published, or `None` before the first feed.
 pub fn current() -> Option<AttentionSnapshot> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|l| l.snapshot.clone())
 }
 
 /// The words before any source has been read: never an all-clear.
@@ -423,10 +487,19 @@ pub fn desk_line(s: Option<&AttentionSnapshot>) -> Option<crate::one_line::Line>
     let Some(s) = s else {
         return Some(Line { first: CHECKING.into(), ..Line::default() });
     };
-    let lead = s.items.first()?;
+    let Some(lead) = s.items.first() else {
+        // Nothing to lead with: a doubt is said, a locked screen says nothing, and only a complete,
+        // empty picture lets the notification picker speak (and, with none, "No decisions are waiting.").
+        return match s.coverage {
+            Coverage::Locked => Some(Line::default()),
+            Coverage::Complete => None,
+            _ => unknown_line(s).map(|t| Line { first: t.into(), ..Line::default() }),
+        };
+    };
     Some(Line {
         id: LINE_ID.into(),
         first: headline(lead),
+        second: incomplete_note(s).unwrap_or_default().into(),
         did: more_line(s).unwrap_or_default(),
         show_label: action(lead).into(),
         show: LINE_ID.into(),
@@ -587,7 +660,15 @@ mod tests {
             let items: Vec<AttentionItem> = (0..n).map(|i| approval(&format!("a{i}"), i as u64)).collect();
             build(1, Gate::Open, &all_read(vec![(Source::Approvals, items)]), &[], false)
         };
-        assert!(desk_line(Some(&pending(0))).is_none(), "nothing pending: the notification line may speak");
+        assert!(desk_line(Some(&pending(0))).is_none(), "nothing pending and every source read: the notification line may speak");
+        let mut doubt = all_read(vec![]);
+        doubt[0].1 = Reading::Unavailable;
+        let doubted = desk_line(Some(&build(1, Gate::Open, &doubt, &[], false))).unwrap();
+        assert_eq!(doubted.first, "Some requests could not be checked.", "a source that could not be read is never an all-clear");
+        let private = desk_line(Some(&build(1, Gate::Private, &doubt, &[], false))).unwrap();
+        assert_eq!(private.first, "Private mode is on.");
+        let locked = desk_line(Some(&build(1, Gate::Locked, &doubt, &[], false))).unwrap();
+        assert!(locked.first.is_empty() && locked.show.is_empty(), "locked: no text and no target");
         let one = desk_line(Some(&pending(1))).unwrap();
         assert_eq!((one.first.as_str(), one.show_label.as_str(), one.did.as_str()), ("A request needs your approval.", "Review request", ""));
         let two = desk_line(Some(&pending(2))).unwrap();
