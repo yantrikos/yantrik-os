@@ -291,7 +291,7 @@ fn send_asked(args: &serde_json::Value, ui: &slint::Weak<App>) -> Result<serde_j
     let id = match reply["status"].as_str() {
         // Only full bypass asks nobody, and the service then records the mail and sends. Any other
         // mode answering "not needed" is not an Allow, and nothing goes on it.
-        Some("not_needed") if crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll => None,
+        Some("not_needed") if crate::mind_mode::current() == crate::mind_mode::Mode::Bypass => None,
         Some("not_needed") => return Err("the shell answered that nobody needs to be asked, which only full bypass does, so nothing was asked and nothing was sent.".to_string()),
         _ => Some(reply["request_id"].as_str().map(str::to_string).ok_or("the shell did not say which request this is, so nothing was asked and nothing was sent.")?),
     };
@@ -407,12 +407,12 @@ mod tests {
     fn the_shell_asks_in_every_mode_but_full_bypass_and_refuses_in_plan() {
         let (grade, said) = published();
         let cannot_be_undone = gate::unrecoverable(&said);
-        let decide = |mode| crate::mind_mode_set::modes_in(mode).decide(&grade, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        let decide = |mode| crate::mind_mode_set::modes_in(mode).decide("", &grade, "shell", ACTION, cannot_be_undone, "dangerous", Instant::now());
+        for mode in [Mode::Ask, Mode::Auto] {
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?} did not ask");
         }
         assert!(matches!(decide(Mode::Plan), Decision::Refuse { .. }), "plan");
-        assert!(matches!(decide(Mode::BypassAll), Decision::Run { .. }), "full bypass asks nothing (decision D)");
+        assert!(matches!(decide(Mode::Bypass), Decision::Run { .. }), "full bypass asks nothing (decision D)");
         // The wire gate answers for it below: `send_mail` is `always_asked`, which every mode but full bypass asks.
         // The wire gate agrees, on the same values.
         for mode in ["ask", "auto", "bypass", "plan"] {
@@ -459,11 +459,11 @@ mod tests {
             assert!(gate::decide(&authority(mode), "shell", ASKED_ACTION, ASKED_GRADE, ASKED_PURPOSE).is_ok(), "{mode}");
         }
         // Plan mode: the action runs and the card machinery refuses the question it raises.
-        let refused = crate::mind_mode_set::modes_in(Mode::Plan).decide(GRADE, "shell", ACTION, true, "dangerous", Instant::now());
+        let refused = crate::mind_mode_set::modes_in(Mode::Plan).decide("", GRADE, "shell", ACTION, true, "dangerous", Instant::now());
         assert!(matches!(refused, Decision::Refuse { .. }), "plan raises no card and sends nothing");
-        // And the card it raises is the one `send_mail` is: sensitive, cannot be undone, asked in every mode but full bypass.
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
-            let decide = |m| crate::mind_mode_set::modes_in(m).decide(GRADE, "shell", ACTION, true, "dangerous", Instant::now());
+        // And the card it raises is the one `send_mail` is: sensitive, cannot be undone, asked in every mode but Bypass, which asks nothing (#1687).
+        for mode in [Mode::Ask, Mode::Auto] {
+            let decide = |m| crate::mind_mode_set::modes_in(m).decide("", GRADE, "shell", ACTION, true, "dangerous", Instant::now());
             assert!(matches!(decide(mode), Decision::Ask), "{mode:?}");
         }
     }
@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn a_not_needed_that_is_not_full_bypass_sends_nothing() {
         let production = include_str!("control_mail.rs").split("#[cfg(test)]").next().unwrap();
-        assert!(production.contains("Some(\"not_needed\") if crate::mind_mode::current() == crate::mind_mode::Mode::BypassAll => None"));
+        assert!(production.contains("Some(\"not_needed\") if crate::mind_mode::current() == crate::mind_mode::Mode::Bypass => None"));
         assert!(production.contains("which only full bypass does"));
     }
 }

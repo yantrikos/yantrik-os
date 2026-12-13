@@ -66,7 +66,7 @@ fn the_import_asks_every_time_and_no_rule_answers_it() {
     ruled
         .mode
         .session_rules
-        .push(("shell".into(), IMPORT.into()));
+        .push(("shell".into(), IMPORT.into(), String::new()));
     ruled
         .mode
         .standing_rules

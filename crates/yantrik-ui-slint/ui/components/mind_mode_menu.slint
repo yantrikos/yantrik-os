@@ -155,7 +155,7 @@ export component MindModeMenu inherits Rectangle {
     // Which bypass the confirmation is about: `bypass` (still asks before what cannot be undone)
     // or `bypass_all` (asks nothing). Reset to the stricter one every time the confirmation
     // opens, so full bypass is always a choice made on this screen, never one left over.
-    in-out property <string> bypass-kind: "bypass";
+    in-out property <string> bypass-kind: "bypass_all";
 
     callback mode-chosen(string);      // plan | ask | auto
     callback bypass-chosen(string, string);    // bypass | bypass_all, then 15m | 1h | restart
@@ -174,7 +174,7 @@ export component MindModeMenu inherits Rectangle {
     callback show-panel();
 
     // A bypass of either kind: the red chip, the red edge, the selected Bypass row.
-    property <bool> in-bypass: root.mode == "bypass" || root.mode == "bypass_all";
+    property <bool> in-bypass: root.mode == "bypass_all";
 
     width: 340px;
     height: body.preferred-height;
@@ -207,7 +207,7 @@ export component MindModeMenu inherits Rectangle {
 
             Text {
                 height: 18px;
-                text: "Stop asking me, for a while";
+                text: "Bypass: stop asking me, for a while";
                 color: Theme.color-danger;
                 font-size: Theme.fs-body-strong;
                 font-weight: 600;
@@ -215,29 +215,13 @@ export component MindModeMenu inherits Rectangle {
                 wrap: no-wrap;
             }
 
-            // The two bypasses first, as two rows of the same shape as the modes. Both are
-            // danger-red; the difference is one line each, and it is exactly what the gate
-            // enforces (`Mode::asks_before_what_cannot_be_undone`): an action whose own published
-            // description says it cannot be undone still raises a card in bypass, and nothing
-            // does in full bypass. Not "payments, sends and deletes" — only what an app marks.
-            // And an action that says it runs whatever it is given (`gate::open_ended`, a
-            // command) asks once, in bypass as in auto, a session rule answering the rest.
-            //
-            // First, and above the paragraph, for the pointer's sake: the menu's Bypass row is at
-            // y 216…260, and a double-click there must land on nothing that acts. Here that is
-            // the paragraph (178…274); every duration starts below it. See the y-table in
-            // design/mind-modes-2026-09-21.md.
+            // Bypass is one thing (#1687): it asks nothing, as Claude Code's bypass mode. The old
+            // "asks before what can't be undone" kind is Auto now, in the menu above. One row, as
+            // the modes are, above the paragraph and the durations; the durations are the answer.
             ModeRow {
-                label: "Don't ask for a while";
-                means: "Asks before what can't be undone; commands once.";
-                selected: root.bypass-kind == "bypass";
-                danger: true;
-                chosen => { root.bypass-kind = "bypass"; }
-            }
-            ModeRow {
-                label: "Full bypass";
+                label: "Bypass";
                 means: "Asks nothing; see the note.";
-                selected: root.bypass-kind == "bypass_all";
+                selected: true;
                 danger: true;
                 chosen => { root.bypass-kind = "bypass_all"; }
             }
@@ -248,7 +232,7 @@ export component MindModeMenu inherits Rectangle {
             // row below has a written-down y: cut the text, never grow the box.
             Text {
                 height: 96px;
-                text: "Bypass asks before what can't be undone, sending mail, typing into web pages and the rest of the always-asked list; commands run unasked. Full bypass: nothing will ask, including those, except an app opened in Mind View, which keeps asking. "
+                text: "Nothing will ask, including sending mail, typing into web pages and deleting for good. Plan still refuses, an app opened in Mind View still fails closed, and a Mind never types into your tabs. "
                     + "Something it reads can steer it. Everything is recorded. "
                     + "Ceiling (" + root.ceiling + ") holds.";
                 color: Theme.text-secondary;
@@ -296,13 +280,13 @@ export component MindModeMenu inherits Rectangle {
                 spacing: Theme.sp-1;
 
                 ModeRow {
-                    label: "Look only";
+                    label: "Plan";
                     means: "Reads, doesn't change anything.";
                     selected: root.mode == "plan";
                     chosen => { root.mode-chosen("plan"); }
                 }
                 ModeRow {
-                    label: "Ask me first";
+                    label: "Ask";
                     means: "It asks before anything sensitive, and before every change, send or delete in Calendar, Email and Notes. A new event, note or draft it makes can be taken back.";
                     selected: root.mode == "ask";
                     chosen => { root.mode-chosen("ask"); }
@@ -315,22 +299,19 @@ export component MindModeMenu inherits Rectangle {
                 // anything an app says cannot be undone. Do not soften this line to match a
                 // narrower table; change the table.
                 ModeRow {
-                    label: "Do the small things";
-                    means: "Asks before anything that can't be undone.";
+                    label: "Auto";
+                    means: "Routine actions run. Destructive or outward ones, like sending mail or deleting, still ask.";
                     selected: root.mode == "auto";
                     chosen => { root.mode-chosen("auto"); }
                 }
-                // One row for both bypasses: the confirmation it opens is where the two are told
-                // apart. While either runs, the row carries the chip's own words ("Full bypass
-                // 43m").
+                // While it runs, the row carries the chip's own words ("Bypass 43m").
                 ModeRow {
-                    label: root.in-bypass ? root.mode-label : "Don't ask for a while";
-                    means: "For a set time. Destructive actions still ask.";
+                    label: root.in-bypass ? root.mode-label : "Bypass";
+                    means: "For a set time. Nothing asks; Plan, the machine's ceiling and Mind View still hold.";
                     selected: root.in-bypass;
                     danger: true;
-                    // Straight into the confirmation, never into the mode — and always on the
-                    // stricter of the two, so full bypass is a choice made there.
-                    chosen => { root.bypass-kind = "bypass"; root.confirming-bypass = true; }
+                    // Straight into the confirmation, never into the mode.
+                    chosen => { root.bypass-kind = "bypass_all"; root.confirming-bypass = true; }
                 }
             }
 

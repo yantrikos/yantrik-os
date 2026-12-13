@@ -25,8 +25,8 @@ def run(authority, grade, purpose, fail=False):
 
 
 class TestUnasked(unittest.TestCase):
-    def test_either_bypass_hands_the_shell_the_whole_call(self):
-        for mode in ("bypass", "bypass_all"):
+    def test_bypass_hands_the_shell_the_whole_call(self):
+        for mode in ("bypass_all",):
             got, heard = run(at(mode), "sensitive", RUN)
             self.assertIsNone(got, mode)
             self.assertEqual(heard, [(mode, {"command": "ls"})])
@@ -35,7 +35,7 @@ class TestUnasked(unittest.TestCase):
         self.assertEqual(len(heard), 1)
 
     def test_no_shell_no_run(self):
-        for mode in ("bypass", "bypass_all"):
+        for mode in ("bypass_all",):
             got, _ = run(at(mode), "sensitive", RUN, fail=True)
             self.assertTrue(got.startswith("NOT RUN"), mode)
 
@@ -43,7 +43,7 @@ class TestUnasked(unittest.TestCase):
         got, heard = run(at("bypass_all"), "safe", RUN, fail=True)
         self.assertIsNone(got)
         self.assertEqual(heard, [])
-        granted = at("bypass")
+        granted = at("bypass_all")
         granted.granted = True
         got, heard = run(granted, "sensitive", RUN, fail=True)
         self.assertIsNone(got)
@@ -54,15 +54,22 @@ class TestUnasked(unittest.TestCase):
             _, heard = run(at(mode), "sensitive", RUN)
             self.assertEqual(heard, [], mode)
 
+    def test_bypass_records_every_action_above_a_read(self):
+        # #1687: Bypass asks nothing, so a routine action is written down too, not only what `ask` stops.
+        for grade, purpose in (("standard", "Move a file."), ("sensitive", RUN), ("dangerous", GONE)):
+            got, heard = run(at("bypass_all"), grade, purpose)
+            self.assertIsNone(got)
+            self.assertEqual(len(heard), 1, grade)
+
     def test_the_gates_own_call_carries_no_token_and_waits_half_a_second_at_most(self):
-        params = unasked.request_params("terminal", "run", "sensitive", "bypass", {"command": "ls"})
+        params = unasked.request_params("terminal", "run", "sensitive", "bypass_all", {"command": "ls"})
         self.assertNotIn("agent_token", params)
         self.assertNotIn("agent_token", params["args"])
         self.assertLessEqual(unasked.ROUNDTRIP, 0.5)
 
     def test_a_silent_shell_means_no_run(self):
         # Nothing listens on the shell's socket here: the call fails, and what fails is refused.
-        self.assertFalse(unasked.ask_the_shell("terminal", "run", "sensitive", "bypass", {}))
+        self.assertFalse(unasked.ask_the_shell("terminal", "run", "sensitive", "bypass_all", {}))
 
     def test_a_reply_has_to_say_it_was_written(self):
         ok = {"result": {"result": {"written": True}}}

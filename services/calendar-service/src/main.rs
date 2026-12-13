@@ -982,7 +982,7 @@ mod tests {
     /// and the proof is the same in all four: the event lands.
     #[test]
     fn add_event_reaches_its_handler_in_every_mode_without_a_grant() {
-        for mode in ["plan", "ask", "auto", "bypass"] {
+        for mode in ["plan", "ask", "auto"] {
             let (handler, dir) = scratch();
             let answer = handler
                 .act(
@@ -1014,7 +1014,7 @@ mod tests {
                         serde_json::json!({ "title": "Standup", "start": days_from_now(2), "end": days_from_now(3) }),
                         grant,
                     ),
-                    at("safe", "bypass"),
+                    at("safe", "bypass_all"),
                 )
                 .unwrap_err();
             assert!(
@@ -1233,7 +1233,7 @@ mod tests {
         for spec in calendar_actions() {
             let outcome = handler.act(
                 &act_params(&spec.name, serde_json::json!({}), None),
-                at("dangerous", "bypass"),
+                at("dangerous", "bypass_all"),
             );
             if let Err(err) = outcome {
                 // `list_events` answers; the two that need arguments refuse for them. Neither

@@ -318,7 +318,7 @@ fn the_real_dispatch_refuses_an_agents_set_backend_in_every_mode() {
     let settings = f.world.places.settings.clone().unwrap();
     let before = std::fs::read(&settings).unwrap();
 
-    for mode in ["plan", "ask", "auto", "bypass", "bypass_all"] {
+    for mode in ["plan", "ask", "auto", "bypass_all"] {
         for granted in [false, true] {
             let mut call = Call::new(
                 "set_backend",

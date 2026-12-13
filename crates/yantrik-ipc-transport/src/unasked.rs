@@ -8,7 +8,7 @@
 //! the shell cannot be reached, or cannot write the line, the call is refused: what cannot be
 //! recorded does not run. A call a person allowed (a grant) is not here: a card was the record.
 
-use crate::gate::{decide, Authority, Mode};
+use crate::gate::{decide, Authority};
 use serde_json::Value;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -42,14 +42,12 @@ pub fn write_with(write: impl Fn(&Record<'_>) -> Result<(), String> + Send + Syn
     let _ = WRITER.set(Box::new(write));
 }
 
-/// Whether `authority` lets this call run unasked: in either bypass, with no grant, where the `ask`
-/// mode (no rule of any kind, the same ceiling, the same hold) would have refused it.
-pub fn is_unasked(authority: &Authority, app: &str, action: &str, graded: &str, purpose: &str) -> bool {
-    if authority.granted || !matches!(authority.mode.name.as_str(), "bypass" | "bypass_all") {
-        return false;
-    }
-    let strict = Authority { ceiling: authority.ceiling.clone(), mode: Mode::named("ask"), granted: false, asks_above: authority.asks_above };
-    decide(&strict, app, action, graded, purpose).is_err()
+/// Whether `authority` lets this call run unasked, so that it has to be written down: in Bypass,
+/// with no grant, for anything above a read. Bypass asks nothing (#1687), so every action it takes
+/// is recorded, not only the ones `ask` mode would have stopped for; a read (`safe`) changes
+/// nothing and is the one thing left out.
+pub fn is_unasked(authority: &Authority, _app: &str, _action: &str, graded: &str, _purpose: &str) -> bool {
+    !authority.granted && authority.mode.name == crate::gate::BYPASS && crate::gate::grade(graded).is_some_and(|rank| rank > 0)
 }
 
 /// [`decide`], and the record of the call when it runs unasked. `Err` carries the refusal, or that
@@ -121,6 +119,7 @@ pub fn recorded_in_reply(reply: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gate::Mode;
     use serde_json::json;
     use std::cell::RefCell;
 
@@ -140,8 +139,8 @@ mod tests {
     }
 
     #[test]
-    fn either_bypass_writes_the_line_for_a_command_and_for_what_cannot_be_undone() {
-        for mode in ["bypass", "bypass_all"] {
+    fn bypass_writes_the_line_for_a_command_and_for_what_cannot_be_undone() {
+        for mode in ["bypass_all"] {
             let (got, heard) = run(&at(mode, "dangerous"), "sensitive", RUN, false);
             assert!(got.is_ok() && heard.len() == 1, "{mode}: {got:?} {heard:?}");
             assert!(heard[0].contains("\"command\":\"ls\""), "the whole call is handed over");
@@ -152,7 +151,7 @@ mod tests {
 
     #[test]
     fn no_shell_no_run() {
-        for mode in ["bypass", "bypass_all"] {
+        for mode in ["bypass_all"] {
             let (got, _) = run(&at(mode, "dangerous"), "sensitive", RUN, true);
             assert!(got.unwrap_err().contains("NOT RUN"), "{mode}");
         }

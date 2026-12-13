@@ -28,7 +28,7 @@ pub(crate) fn vectors() -> Vec<serde_json::Value> {
             for granted in [false, true] {
                 let authority = Authority {
                     ceiling: "dangerous".into(),
-                    mode: Mode { name: mode.to_string(), session_rules: Vec::new(), standing_rules: Vec::new() },
+                    mode: Mode { name: mode.to_string(), session_rules: Vec::new(), agent: String::new(), standing_rules: Vec::new() },
                     granted,
                     asks_above: None,
                 };

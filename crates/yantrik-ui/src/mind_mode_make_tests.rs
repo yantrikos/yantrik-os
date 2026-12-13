@@ -4,7 +4,7 @@ use std::time::Instant;
 use yantrik_ipc_transport::make_list::MAKES;
 
 const GONE: Declared = Declared { cannot_be_undone: true, open_ended: false, take_back: false, kind: None };
-const MODES: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll];
+const MODES: [Mode; 5] = [Mode::Plan, Mode::Ask, Mode::Auto, Mode::Bypass, Mode::Bypass];
 
 fn in_mode(mode: Mode, now: Instant) -> Modes {
     let mut modes = Modes::new(Mode::Ask);
@@ -13,7 +13,7 @@ fn in_mode(mode: Mode, now: Instant) -> Modes {
 }
 
 fn decide(modes: &Modes, grade: &str, app: &str, action: &str, declared: Declared, now: Instant) -> Decision {
-    modes.decide(grade, app, action, declared, "dangerous", now)
+    modes.decide("", grade, app, action, declared, "dangerous", now)
 }
 
 /// Every listed make whose app publishes its take-back (`Declared::take_back`) runs without a card in Ask and Auto,
@@ -33,13 +33,13 @@ fn a_listed_make_runs_without_a_card_only_while_its_app_publishes_the_take_back(
                     assert_eq!(with, Decision::Run { unasked: false }, "{mode:?}: {}.{}", m.app, m.action);
                     assert_eq!(without, Decision::Ask, "{mode:?}: {}.{} publishes no take-back", m.app, m.action);
                 }
-                Mode::Bypass | Mode::BypassAll => {
+                Mode::Bypass => {
                     assert!(matches!(with, Decision::Run { .. }) && matches!(without, Decision::Run { .. }), "{mode:?}");
                 }
             }
         }
         let mut ruled = in_mode(Mode::Ask, now);
-        ruled.person_add_rule_at(m.app, m.action, "standard", "Make one", now).unwrap();
+        ruled.person_add_rule_at("", m.app, m.action, "standard", "Make one", now).unwrap();
         assert_eq!(decide(&ruled, "standard", m.app, m.action, Declared::default(), now), Decision::Run { unasked: true }, "a session rule answers it");
     }
 }
@@ -75,7 +75,7 @@ fn in_ask_a_make_runs_and_a_change_a_delete_and_a_send_ask() {
 #[test]
 fn a_send_and_a_delete_ask_in_every_mode_below_full_bypass() {
     let now = Instant::now();
-    for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+    for mode in [Mode::Ask, Mode::Auto] {
         let modes = in_mode(mode, now);
         assert_eq!(decide(&modes, "sensitive", "shell", "send_mail", Declared::default(), now), Decision::Ask, "{mode:?} send");
         assert_eq!(decide(&modes, "sensitive", "calendar", "delete_event", GONE, now), Decision::Ask, "{mode:?} delete");
@@ -101,7 +101,7 @@ fn the_shell_answers_the_make_vectors_the_bridge_is_held_to() {
         // The person's "Allow for this session", granted first: a fail-closed ask is answered like any other `standard` ask.
         let rule = v["rule"].as_bool().unwrap_or(false);
         if rule {
-            modes.person_add_rule_at(app, action, "standard", "Make one", now).unwrap();
+            modes.person_add_rule_at("", app, action, "standard", "Make one", now).unwrap();
         } else {
             covered.insert((app.to_string(), action.to_string(), mode.as_str(), take_back));
         }
@@ -133,7 +133,7 @@ fn the_shell_answers_the_kind_vectors_the_bridge_is_held_to() {
     let file: serde_json::Value = serde_json::from_str(include_str!("../../../deploy/yantrik-os/kind-vectors.json")).unwrap();
     let now = Instant::now();
     let vectors = file["vectors"].as_array().unwrap();
-    assert!(vectors.len() >= 45);
+    assert!(vectors.len() >= 36);
     assert!(yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED.contains(&"weather") && crate::mind_mode::snapshot()["kinds_not_declared"].as_array().is_some_and(|l| l.len() == yantrik_ipc_contracts::action_kind::NOT_YET_DECLARED.len()), "the shell publishes the list the vectors rely on");
     for v in vectors {
         let mode = Mode::parse(v["mode"].as_str().unwrap()).expect("a mode");

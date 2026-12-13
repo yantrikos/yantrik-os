@@ -71,7 +71,7 @@ mod tests {
         }
         assert!(decide(&authority("bypass_all"), "shell", ACTION, "sensitive", &s.description).is_ok(), "full bypass asks nothing");
         let mut ruled = authority("ask");
-        ruled.mode.session_rules.push(("shell".into(), ACTION.into()));
+        ruled.mode.session_rules.push(("shell".into(), ACTION.into(), String::new()));
         ruled.mode.standing_rules.push(("shell".into(), ACTION.into()));
         assert!(decide(&ruled, "shell", ACTION, "sensitive", &s.description).is_err(), "a rule does not cover it");
         let granted = Authority { granted: true, ..authority("bypass") };

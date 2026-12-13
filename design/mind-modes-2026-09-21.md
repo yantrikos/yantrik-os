@@ -1360,9 +1360,9 @@ this machine is in auto mode, which asks once before running anything like that 
 run. … Allowed for this session from the card, the calls after it run unasked until the shell
 restarts."*
 
-**What a session rule covers, and for how long.** A rule is per `(app, action)`: allowing
-`terminal.run` for the session lets every mind, child agent, recipe role and raw socket caller run
-any command through it — not only the one that asked. It lasts until the shell restarts, or until
+**What a session rule covers, and for how long.** A rule is per `(app, action, agent)` (#1687):
+allowing `terminal.run` for the session lets the agent that asked run any command through it, and
+no other mind, child agent, recipe role or raw socket caller. It lasts until the shell restarts, or until
 the mode is lowered: Pranab's rule is that a person tightening the mode must not leave looser
 standing answers behind, so any lowering — a person's, the socket's `set_mind_mode`, or a bypass
 running out — clears every session rule (`Modes::clear_rules_for_lowering`). The audit gets one
@@ -1387,10 +1387,10 @@ of "Allow for this session" and the rule check when it is pressed from the app's
 caller's, which can only add caution) — never from a caller's paraphrase, and never from a purpose
 cut to fit the card. So a caller that leaves "cannot be undone" out of its purpose is not offered,
 and cannot store, a standing yes for an irreversible action. The warning for an open-ended action:
-*"What it runs can do anything you can. Allowing it for the session lets any mind or caller on
-this desktop run any command through it, until the shell restarts or the mode is lowered."* The
-session button's own caption reads "covers every mind and caller, until restart or the mode is
-lowered". The bridge reads the whole description, not the line under the signature, and `yos`
+*"What it runs can do anything you can. Allowing it for the session lets Pi (pi:c-151ffa)
+run any command through it, until the shell restarts or the mode is lowered."* (The agent is named.)
+The session button's own caption reads "covers only Pi (pi:c-151ffa), until restart or the mode is
+lowered to ask or plan"; the mode menu lists each rule as `shell.agent_run · Pi (pi:c-151ffa)`. The bridge reads the whole description, not the line under the signature, and `yos`
 indents every line of one that runs to several. It splits `yos`'s text on the newline alone (not
 `splitlines()`, which also breaks on U+2028, U+2029 and `\x85`) and reads an action only from a
 line indented exactly `  act: `; `yos` prints app text — a summary, an argument's description, a
@@ -1581,3 +1581,29 @@ The bridge asks the shell first in both bypasses, so the line does not depend on
 
 **Vectors.** `mind_mode_write_vectors` fails when the committed vectors are not what the generator
 writes.
+
+
+## 12 December 2026 — Bypass means bypass (#1687, round 2)
+
+Pranab's revised decision on #1687: Bypass works like Claude Code's bypass mode. The person turns it on
+on purpose and from then on nothing asks; what holds is the sandbox and raises no card.
+
+- **Four modes, as the person sees them:** Plan, Ask, Auto, Bypass. Bypass is the old `bypass_all`
+  (socket and file name kept); the old `bypass`, which asked before what cannot be undone, is Auto, and a
+  file or shell that still says `bypass` is read as `auto`. `Mode::Bypass` is the one time-boxed mode.
+- **Bypass asks nothing:** hand-offs, mail, web typing, deleting for good, taint. No "Asked even in
+  Bypass" card and no `asked_in_bypass_because`. Plan refuses, the machine ceiling, Mind View and
+  isolation (#1685, #1690) stay, as refusals with a sentence.
+- **Time box:** 15 min / 1 h / until stopped; the chip carries the time left (`chip_label`, as before) and
+  the bar has a one-press Stop (`person_stop_bypass`, `BypassStop` in `bar/mode_chip.slint`).
+- **Recorded:** `Decision::Run { unasked: true }` for every action above a read, so
+  `unasked_audit::at_decision` writes each one to the record behind "done on your behalf"; the door's
+  `unasked::is_unasked` does the same for an app's own gate.
+- **Session rules are keyed agent + app + action** (`Rule.agent`, `Modes::decide(agent, ..)`,
+  `Mode.agent` at the door, `[app, action, agent]` in the published file and the vectors). The standing
+  rules of an unattended machine name no agent and cover every caller, as before.
+- **Ending Bypass clears the session rules**, whether by Stop, the clock, or a lowering from the socket,
+  and wherever it lands (Auto included).
+- **One decider:** the shell. The bridge keeps its copy of the table as a pre-filter, held to it by
+  `mind-mode-vectors.json` (now with `agent`, `other_agent` rule cases and Bypass rows), and asks the
+  shell whenever Bypass or a session rule would let a call run; the shell's answer wins.

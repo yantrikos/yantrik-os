@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn no_session_rule_answers_one() {
         let mut bypass = authority("bypass");
-        bypass.mode.session_rules.push(("shell".into(), "report_problem".into()));
+        bypass.mode.session_rules.push(("shell".into(), "report_problem".into(), String::new()));
         bypass.mode.standing_rules.push(("shell".into(), "report_problem".into()));
         assert!(decide(&bypass, "shell", "report_problem", "sensitive", SAID).is_err(), "a rule does not cover it");
     }

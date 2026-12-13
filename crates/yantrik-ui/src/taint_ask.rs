@@ -1,24 +1,21 @@
-//! A tainted outward action raises the card in every mode, bar the one answer a conversation gives
-//! in plain Bypass (#1521).
+//! A tainted outward action raises the card in every mode but Bypass, which asks nothing (#1687).
 //!
 //! The MCP bridge (`deploy/yantrik-os/yos-mcp`) knows when a conversation has read the person's
 //! private state, and then a hand-off to another mind, a command, or a web address it has not
 //! been to can carry that state out. It says so on `request_approval` with `tainted: true`.
 //!
-//! # Full bypass asks nothing
+//! # Bypass asks nothing
 //!
-//! Full bypass (`bypass_all`) answers `Run` to everything under the machine's ceiling, taint
-//! included (the owner's decision D on #1353, 22 November 2026: it had been the one named
-//! exception). In every other mode a tainted call that the table would run is asked instead,
+//! Bypass (`bypass_all` on the socket) answers `Run` to everything under the machine's ceiling,
+//! taint included (the owner's decision D on #1353, 22 November 2026, and #1687: Bypass works like
+//! Claude Code's bypass mode, so no hand-off, no mail, no web typing and no delete raises a card). In every other mode a tainted call that the table would run is asked instead,
 //! whatever session rule or standing rule covers it, and never run unasked.
 //!
-//! # One answer per conversation (#1521)
+//! # One answer per conversation (#1521): retired
 //!
-//! In plain Bypass the person may answer a tainted command's card with "Allow for the rest of this
-//! conversation" (`conversation_allow`). From then on [`resolve_in`] runs that conversation's tainted
-//! *commands* unasked, each audited with its whole arguments. It ends with the conversation or when the
-//! mode leaves Bypass. Hand-offs, new web addresses, always-asked and can't-be-undone actions are
-//! untouched, and so is every other mode.
+//! The answer was only ever given on a card raised in the old plain Bypass. That mode is Auto now
+//! and Bypass raises no card (#1687), so nothing offers it; [`resolve_in`] still reads a
+//! `conversation_allowed` argument, which is false outside the tests.
 //!
 //! # What this cannot do
 //!
@@ -137,6 +134,14 @@ pub fn resolve_in(
     settle(decision, tainted || always_asks(purposes))
 }
 
+/// Bypass asks nothing for a command in the agent's own space, tainted scope or not (#1687): there
+/// is no card in Bypass at all, so the answer there is simply true. `conversation_answered` is the
+/// one-answer-per-conversation record (#1521), which no mode now raises a card for; it stays false
+/// everywhere in practice and is read only so a stale answer cannot loosen anything.
+pub fn command_runs_unasked(in_bypass: bool, conversation_answered: bool) -> bool {
+    in_bypass || conversation_answered
+}
+
 /// Whether the request says its call is tainted. Only a boolean `true` (or the text `true`, as a
 /// command line spells it) counts; anything else is an untainted call, decided exactly as before.
 pub fn flagged(value: Option<&serde_json::Value>) -> bool {
@@ -168,7 +173,7 @@ mod tests {
         let mut modes = Modes::new(Mode::Ask);
         modes.person_set_mode(mode, Bypass::Hour, now, 0);
         // A session rule that covers the action, to show a rule does not answer a tainted call.
-        modes.person_add_rule_at("shell", "agent_run", "standard", "Run a command.", now).unwrap();
+        modes.person_add_rule_at("", "shell", "agent_run", "standard", "Run a command.", now).unwrap();
         modes
     }
 
@@ -179,7 +184,7 @@ mod tests {
             let modes = in_mode(mode, now);
             for grade in GRADES {
                 for declared in [Declared::default(), Declared { cannot_be_undone: false, open_ended: true, take_back: false, kind: None }] {
-                    let table = modes.decide(grade, "shell", "agent_run", declared, "dangerous", now);
+                    let table = modes.decide("", grade, "shell", "agent_run", declared, "dangerous", now);
                     // Not tainted: exactly the table.
                     assert_eq!(settle(table.clone(), false), table, "{mode:?}/{grade}");
                     let settled = settle(table.clone(), true);
@@ -197,63 +202,13 @@ mod tests {
         }
     }
 
-    /// #1521: plain Bypass, a tainted command, and the conversation's one answer.
-    #[test]
-    fn the_conversations_answer_runs_tainted_commands_in_plain_bypass_and_nothing_else() {
-        let now = Instant::now();
-        let yes = json!(true);
-        let bypass = in_mode(Mode::Bypass, now);
-        for grade in ["safe", "standard", "sensitive"] {
-            let table = bypass.decide(grade, "shell", "agent_run", Declared::default(), "dangerous", now);
-            assert_eq!(resolve_in(table, false, Some(&yes), false, "shell", "agent_run", "", false), Decision::Ask, "{grade}: before the answer");
-            for (app, action, purposes) in [
-                ("shell", "agent_run", ""),
-                ("terminal", "run", ""),
-                ("terminal", "send_input", ""),
-                ("shell", "agent_input", ""),
-                ("scripts", "run", "Run it. What it runs can do anything you can."),
-            ] {
-                let table = bypass.decide(grade, app, action, Declared::default(), "dangerous", now);
-                assert_eq!(resolve_in(table, false, Some(&yes), false, app, action, purposes, true), Decision::Run { unasked: true }, "{app}.{action}/{grade}: after the answer, audited");
-            }
-            // Still asked after the answer: a hand-off, a new web address, an action that only sends.
-            for (app, action, purposes) in [
-                ("shell", "new_agent", ""),
-                ("shell", "send_to_agent", ""),
-                ("shell", "hand_off", ""),
-                ("shell", "send_message", ""),
-                ("browser", "go", ""),
-                ("download-manager", "add", "Download a URL. It fetches the address in `url`."),
-                ("shell", "report_problem", "Send it. What it is given may leave this machine."),
-            ] {
-                let table = bypass.decide(grade, app, action, Declared::default(), "dangerous", now);
-                assert_eq!(resolve_in(table, false, Some(&yes), false, app, action, purposes, true), Decision::Ask, "{app}.{action}/{grade}");
-            }
-        }
-        // What cannot be undone and what always asks stay asked, answer or not.
-        let table = bypass.decide("sensitive", "terminal", "run", Declared { cannot_be_undone: true, open_ended: true, take_back: false, kind: None }, "dangerous", now);
-        assert_eq!(resolve_in(table, false, Some(&yes), false, "terminal", "run", "", true), Decision::Ask);
-        let always = yantrik_ipc_transport::gate::ALWAYS_ASKS;
-        let table = bypass.decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert_eq!(resolve_in(table, false, Some(&yes), false, "shell", "agent_run", always, true), Decision::Ask);
-        // The Pi path: no flag from the bridge, only the shell's own record of the Lens conversation.
-        let table = bypass.decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert_eq!(resolve_in(table.clone(), false, None, true, "shell", "agent_run", "", false), Decision::Ask, "Pi, before the answer");
-        assert_eq!(resolve_in(table, false, None, true, "shell", "agent_run", "", true), Decision::Run { unasked: true }, "Pi, after it");
-        // An untainted call is the table's answer, and a refusal stands.
-        let table = bypass.decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert_eq!(resolve_in(table.clone(), false, None, false, "shell", "agent_run", "", true), table);
-        let plan = in_mode(Mode::Plan, now).decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
-        assert!(matches!(resolve_in(plan, false, Some(&yes), true, "shell", "agent_run", "", true), Decision::Refuse { .. }));
-    }
-
     /// Ask and Auto never take the answer, whatever is passed: the flag is only ever true in plain Bypass.
     #[test]
     fn the_answer_does_not_loosen_a_tainted_command_in_ask_or_auto() {
         let now = Instant::now();
         let yes = json!(true);
         for mode in [Mode::Ask, Mode::Auto] {
-            let table = in_mode(mode, now).decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
+            let table = in_mode(mode, now).decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
             // The table asks or runs per mode; a tainted run is asked unless the answer is given, and
             // the answer is only ever given in plain Bypass (`conversation_allow::allowed_now`).
             assert_eq!(resolve(table, false, Some(&yes), false, "shell", "agent_run", ""), Decision::Ask, "{mode:?}");
@@ -263,21 +218,21 @@ mod tests {
     #[test]
     fn full_bypass_runs_a_tainted_call_and_plan_still_refuses_it() {
         let now = Instant::now();
-        let full = in_mode(Mode::BypassAll, now);
-        let table = full.decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
+        let full = in_mode(Mode::Bypass, now);
+        let table = full.decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
         assert!(matches!(table, Decision::Run { .. }), "what bypass_all did: {table:?}");
         assert_eq!(resolve(table, true, None, true, "shell", "agent_run", ""), Decision::Run { unasked: true }, "full bypass asks nothing (#1353)");
         // A call tainted only by the shell's own record is audited at a grade that would not ask (#1357, round 4)...
-        let low = full.decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now);
+        let low = full.decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now);
         assert_eq!(resolve(low, true, None, true, "shell", "agent_run", ""), Decision::Run { unasked: true });
         // ...and one that is no sink, with no flag, is an ordinary run, as before.
-        let calm = full.decide("safe", "calendar", "list", Declared::default(), "dangerous", now);
+        let calm = full.decide("", "safe", "calendar", "list", Declared::default(), "dangerous", now);
         assert_eq!(resolve(calm, true, None, true, "calendar", "list", "Lists events."), Decision::Run { unasked: false });
         let plan = in_mode(Mode::Plan, now);
-        let refused = settle(plan.decide("standard", "shell", "agent_run", Declared::default(), "dangerous", now), true);
+        let refused = settle(plan.decide("", "standard", "shell", "agent_run", Declared::default(), "dangerous", now), true);
         assert!(matches!(refused, Decision::Refuse { ref why } if why.contains("plan mode")), "{refused:?}");
         // The machine's ceiling stands too: nothing a card could not satisfy is shown.
-        let over = settle(full.decide("dangerous", "shell", "agent_run", Declared::default(), "standard", now), true);
+        let over = settle(full.decide("", "dangerous", "shell", "agent_run", Declared::default(), "standard", now), true);
         assert!(matches!(over, Decision::Refuse { ref why } if why.contains("tool_permission")), "{over:?}");
     }
 
@@ -287,12 +242,12 @@ mod tests {
     fn a_workshop_grant_is_asked_in_every_mode_but_full_bypass_whatever_rule_covers_it() {
         let now = Instant::now();
         let action = crate::control_workshop::specs().into_iter().find(|a| a.name == "workshop_create").unwrap();
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass, Mode::BypassAll] {
+        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass, Mode::Bypass] {
             let mut modes = Modes::new(Mode::Ask);
             modes.person_set_mode(mode, Bypass::Hour, now, 0);
-            modes.person_add_rule_at("shell", "workshop_create", "sensitive", "Ask for a workshop.", now).ok();
-            let table = modes.decide("sensitive", "shell", "workshop_create", Declared::default(), "dangerous", now);
-            if mode == Mode::BypassAll {
+            modes.person_add_rule_at("", "shell", "workshop_create", "sensitive", "Ask for a workshop.", now).ok();
+            let table = modes.decide("", "sensitive", "shell", "workshop_create", Declared::default(), "dangerous", now);
+            if mode == Mode::Bypass {
                 continue; // asked nothing: see below
             }
             assert_eq!(resolve(table, false, None, false, "shell", "workshop_create", &action.description), Decision::Ask, "{mode:?}");
@@ -306,7 +261,7 @@ mod tests {
         // Full bypass asks nothing: the declaration runs there, and is audited even at a grade that
         // would not have asked in `ask` mode (#1357, round 3).
         for grade in ["standard", "sensitive"] {
-            let table = in_mode(Mode::BypassAll, now).decide(grade, "shell", "workshop_create", Declared::default(), "dangerous", now);
+            let table = in_mode(Mode::Bypass, now).decide("", grade, "shell", "workshop_create", Declared::default(), "dangerous", now);
             assert_eq!(resolve(table, true, None, false, "shell", "workshop_create", &action.description), Decision::Run { unasked: true }, "{grade}");
         }
     }
@@ -324,7 +279,7 @@ mod tests {
 
     fn full_bypass_run() -> Decision {
         let now = Instant::now();
-        in_mode(Mode::BypassAll, now).decide("sensitive", "shell", "agent_run", Declared::default(), "dangerous", now)
+        in_mode(Mode::Bypass, now).decide("", "sensitive", "shell", "agent_run", Declared::default(), "dangerous", now)
     }
 
     /// The behaviour of the handler's decision: a flagged sink asks everywhere but full bypass,
@@ -353,7 +308,7 @@ mod tests {
         assert_eq!(resolve(full_bypass_run(), false, Some(&yes), false, "notes", "append", "Add text."), full_bypass_run());
         // And plan mode still refuses a flagged sink.
         let now = Instant::now();
-        let plan = in_mode(Mode::Plan, now).decide("sensitive", "shell", "agent_run", Declared::default(), "dangerous", now);
+        let plan = in_mode(Mode::Plan, now).decide("", "sensitive", "shell", "agent_run", Declared::default(), "dangerous", now);
         assert!(matches!(resolve(plan, false, Some(&yes), true, "shell", "agent_run", ""), Decision::Refuse { .. }));
     }
 
@@ -364,7 +319,7 @@ mod tests {
     #[test]
     fn request_approval_is_wired_to_resolve() {
         let source = include_str!("control_approvals.rs");
-        let wired = "crate::taint_ask::resolve_in(table, full_bypass, args.get(\"tainted\"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::conversation_allow::allowed_now())";
+        let wired = "crate::taint_ask::resolve_in(table, full_bypass, args.get(\"tainted\"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::taint_ask::command_runs_unasked(crate::mind_mode::current() == crate::mind_mode::Mode::Bypass, crate::conversation_allow::allowed_now()))";
         let call = source.find(wired).expect("request_approval must call taint_ask::resolve as written here");
         let branch = source.find("match decision {").expect("the handler branches on the decision");
         assert!(call < branch, "the taint must be applied before the handler branches on the decision");
@@ -378,5 +333,25 @@ mod tests {
         for (app, action) in SINKS {
             assert!(bridge.contains(&format!("(\"{app}\", \"{action}\")")), "{app}.{action} is a sink in yos-mcp too");
         }
+    }
+
+    #[test]
+    fn bypass_asks_nothing_for_a_tainted_command_and_still_asks_for_the_rest() {
+        let flag = json!(true);
+        let run = Decision::Run { unasked: false };
+        // 1687: plain Bypass, tainted scope, a command: runs, audited, no conversation answer needed.
+        let allowed = command_runs_unasked(true, false);
+        assert!(allowed);
+        for (app, action) in [("terminal", "run"), ("terminal", "send_input"), ("shell", "agent_run")] {
+            assert_eq!(resolve_in(run.clone(), false, Some(&flag), true, app, action, "", allowed), Decision::Run { unasked: true });
+        }
+        // Another mode with no answer: still asked.
+        assert_eq!(resolve_in(run.clone(), false, Some(&flag), true, "terminal", "run", "", command_runs_unasked(false, false)), Decision::Ask);
+        // Hand-offs and always-asked actions still ask in Bypass.
+        assert_eq!(resolve_in(run.clone(), false, Some(&flag), true, "shell", "send_to_agent", "", allowed), Decision::Ask);
+        assert_eq!(resolve_in(run.clone(), false, None, false, "x", "y", "The person allows each one on a card, in every mode.", allowed), Decision::Ask);
+        // Plan refuses regardless.
+        let refuse = Decision::Refuse { why: "plan".into() };
+        assert_eq!(resolve_in(refuse.clone(), false, Some(&flag), true, "terminal", "run", "", allowed), refuse);
     }
 }

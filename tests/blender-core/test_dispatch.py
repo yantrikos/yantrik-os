@@ -402,13 +402,13 @@ class TestModeAndGrant(unittest.TestCase):
         self.assertTrue(refusal(self, lambda: self.save(surface)).startswith("GRANT:"))
 
     def test_a_sensitive_act_runs_in_auto_and_bypass(self):
-        for mode in ("auto", "bypass", "bypass_all"):
+        for mode in ("auto", "bypass_all"):
             surface, fake = self.surface(mode)
             self.assertTrue(self.save(surface)["accepted"], mode)
             self.assertEqual(fake.data.filepath, self.blend, mode)
 
     def test_a_grant_lets_a_sensitive_act_run_in_any_mode(self):
-        for n, mode in enumerate(("plan", "ask", "auto", "bypass", "bypass_all")):
+        for n, mode in enumerate(("plan", "ask", "auto", "bypass_all")):
             surface, fake = self.surface(mode)
             self.assertTrue(self.save(surface, grant="fresh-%d" % n)["accepted"], mode)
             self.assertEqual(fake.data.filepath, self.blend, mode)
@@ -429,7 +429,7 @@ class TestModeAndGrant(unittest.TestCase):
         self.assertEqual(fake.data.filepath, "", "nothing ran on a grant that did not hold")
 
     def test_the_ceiling_refuses_whatever_the_grant_or_mode(self):
-        for mode, grant in (("bypass", None), ("ask", "fresh-9"), ("bypass", "fresh-10"),
+        for mode, grant in (("auto", None), ("ask", "fresh-9"), ("bypass_all", "fresh-10"),
                             ("bypass_all", None)):
             surface, fake = self.surface(mode, ceiling="standard")
             message = refusal(self, lambda s=surface, g=grant: self.save(s, grant=g))
@@ -455,7 +455,7 @@ class TestModeAndGrant(unittest.TestCase):
     def test_a_standard_act_runs_unasked_in_every_mode_plan_included(self):
         # The desktop's own processes call `standard` actions on these sockets; see the
         # runtime's SOCKET_FLOOR. Plan's refusal of `standard` is the bridge's.
-        for mode in ("plan", "ask", "auto", "bypass", "bypass_all"):
+        for mode in ("plan", "ask", "auto", "bypass_all"):
             surface, _ = self.surface(mode)
             out = surface.act({"action": "add_primitive", "args": {"kind": "cube"}})
             self.assertTrue(out["accepted"], mode)
@@ -471,7 +471,7 @@ class TestModeAndGrant(unittest.TestCase):
             "status bar.")
 
     def test_a_session_rule_covers_its_own_action_and_no_other(self):
-        rule = {"mode": "ask", "session_rules": [{"app": "blender", "action": "save"}]}
+        rule = {"mode": "ask", "session_rules": [{"app": "blender", "action": "save", "agent": ""}]}
         surface, fake = self.surface(rule)
         self.assertTrue(self.save(surface)["accepted"])
         other = {"mode": "ask", "session_rules": [{"app": "blender", "action": "open"}]}
@@ -488,14 +488,16 @@ class TestModeAndGrant(unittest.TestCase):
         self.assertEqual(mode_from('{"mode":"auto"}', now), ("auto", set(), set()))
         for text in ("", "{}", "mode: auto", '{"mode":"yolo"}', '{"mode":"BYPASS"}', "[]"):
             self.assertEqual(mode_from(text, now)[0], "ask", text)
-        bypass = json.dumps({"mode": "bypass", "previous": "auto",
+        bypass = json.dumps({"mode": "bypass_all", "previous": "auto",
                              "bypass_expires_unix": now + 60})
-        self.assertEqual(mode_from(bypass, now)[0], "bypass")
+        self.assertEqual(mode_from(bypass, now)[0], "bypass_all")
         self.assertEqual(mode_from(bypass, now + 60)[0], "auto")
-        odd = json.dumps({"mode": "bypass", "previous": "bypass", "bypass_expires_unix": now})
+        # The old plain `bypass` is Auto now (#1687).
+        self.assertEqual(mode_from('{"mode":"bypass"}', now)[0], "auto")
+        odd = json.dumps({"mode": "bypass_all", "previous": "bypass_all", "bypass_expires_unix": now})
         self.assertEqual(mode_from(odd, now)[0], "ask")
-        until_restart = json.dumps({"mode": "bypass", "bypass_expires_unix": None})
-        self.assertEqual(mode_from(until_restart, now + 86_400)[0], "bypass")
+        until_restart = json.dumps({"mode": "bypass_all", "bypass_expires_unix": None})
+        self.assertEqual(mode_from(until_restart, now + 86_400)[0], "bypass_all")
         full = json.dumps({"mode": "bypass_all", "previous": "auto", "bypass_expires_unix": now + 60})
         self.assertEqual(mode_from(full, now)[0], "bypass_all")
         self.assertEqual(mode_from(full, now + 60)[0], "auto")

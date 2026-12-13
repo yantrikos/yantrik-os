@@ -102,14 +102,19 @@ impl ActCall {
     /// reach — this rule only ever narrows. IO, read beside the ceiling and the mode; a reach file
     /// that is there and cannot be read refuses the call rather than let it through unheld.
     pub fn reach(&self) -> Result<Option<Reach>, ServiceError> {
-        match self.agent_token.as_deref() {
-            Some(token) => reach::reach_of(token).map_err(|why| {
-                refusal(format!(
-                    "REACH: {why}, so no act carrying an agent token runs until it can be. Nothing was run."
-                ))
-            }),
-            None => Ok(None),
-        }
+        self.held().map(|held| held.reach)
+    }
+
+    /// What the shell knows of the call's token: the verified agent it belongs to (a desk agent's
+    /// too, not only a role's), and its reach. Held to by [`Authority::held_by`] so a session rule
+    /// is the agent's own at an app's door as it is in the shell (#1687). A shell that cannot say
+    /// refuses the call.
+    pub fn held(&self) -> Result<reach::Held, ServiceError> {
+        reach::held_of(self.agent_token.as_deref()).map_err(|why| {
+            refusal(format!(
+                "REACH: {why}, so no act carrying an agent token runs until it can be. Nothing was run."
+            ))
+        })
     }
 
     /// While the person is in Private mode (`yantrik_ipc_transport::privacy`), no agent acts: a

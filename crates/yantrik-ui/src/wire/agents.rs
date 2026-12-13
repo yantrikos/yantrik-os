@@ -2475,17 +2475,26 @@ mod tests {
         assert!(this.contains("ui.on_lens_open_in_agents(") && this.contains("feed::main_agent(&host.active_id())"));
     }
 
-    /// The session row says what its rule actually covers (#182). The rule is an (app, action)
-    /// pair in the mode file; every door reads that file for every mind, and none asks which
-    /// agent the rule was minted for — so "for this session" on its own reads as "for this
-    /// agent's session", and it is not. Until the rule itself is scoped to the asking agent,
-    /// the card must say plainly that the person is arming the whole desktop.
+    /// The session row says what its rule actually covers (#182, #1687). The rule is one agent's
+    /// own: an (app, action, agent) triple, matched against the agent the shell verified. So the
+    /// row draws the shell's sentence naming that agent, and no card or row says "every mind".
     #[test]
-    fn the_session_row_says_its_rule_covers_every_mind() {
+    fn the_session_row_says_its_rule_covers_only_the_agent_that_asked() {
         let lens = read("../yantrik-ui-slint/ui/components/intent_lens.slint");
         assert!(lens.contains("if root.data.can-session && !root.data.open-ended : SessionAllowRow"), "the session row is drawn");
+        assert!(lens.contains("covers: root.data.session-covers;"), "with the shell's sentence");
         let row = read("../yantrik-ui-slint/ui/components/session_allow_row.slint");
-        assert!(row.contains("covers every mind and caller, until restart or the mode is lowered to ask or plan"), "the row says whose sessions it covers, and until when");
+        assert!(row.contains("text: root.covers;"), "the row says whose calls it covers");
+        assert!(!row.contains("every mind"), "and never the old, wider rule");
+        assert_eq!(
+            crate::approvals::session_covers("pi:c-151ffa"),
+            "covers only pi:c-151ffa, until restart or the mode is lowered to ask or plan",
+            "named by id where the desktop knows no display name"
+        );
+        assert_eq!(
+            crate::approvals::session_covers(""),
+            "covers only callers this desktop could not identify, until restart or the mode is lowered to ask or plan"
+        );
     }
 
     /// A question to the person is never put in a notification, so the notification history —

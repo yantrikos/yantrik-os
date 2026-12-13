@@ -1313,7 +1313,7 @@ mod tests {
     /// So `standard` needs no grant in any mode — plan included — here as on every app's door.
     #[test]
     fn notify_needs_no_grant_in_any_mode() {
-        for mode in ["plan", "ask", "auto", "bypass"] {
+        for mode in ["plan", "ask", "auto"] {
             let h = handler();
             let answer = h
                 .act(&notify(None), None, at("sensitive", mode))
@@ -1331,7 +1331,7 @@ mod tests {
         spend_through_a_stand_in_shell();
         for grant in [None, Some("ok-153-notify")] {
             let h = handler();
-            let err = h.act(&notify(grant), None, at("safe", "bypass")).unwrap_err();
+            let err = h.act(&notify(grant), None, at("safe", "bypass_all")).unwrap_err();
             assert!(
                 err.message.starts_with("CEILING: notifications.notify is graded `standard`"),
                 "grant={grant:?}: {}",
@@ -1398,7 +1398,7 @@ mod tests {
             let reply = handler().act(
                 &serde_json::json!({ "action": spec.name, "args": {} }),
                 None,
-                at("dangerous", "bypass"),
+                at("dangerous", "bypass_all"),
             );
             if let Err(e) = reply {
                 assert!(!e.message.starts_with("unknown action"), "{}: {}", spec.name, e.message);

@@ -3,8 +3,7 @@
 `yantrik_ipc_transport::unasked`, rule for rule. The shell writes the audit line for every action
 it answers `not_needed`; a program that reaches this surface's socket directly never meets that
 path, so the gate that lets the call through hands the shell the whole call first, and the shell
-writes the line. In either bypass, a call the `ask` mode would have refused and no grant stands
-behind is recorded before it runs. If the shell cannot be reached, or does not say it wrote the
+writes the line. In Bypass, a call above a read that no grant stands behind is recorded before it runs. If the shell cannot be reached, or does not say it wrote the
 line, the call is refused: what cannot be recorded does not run.
 """
 
@@ -17,13 +16,12 @@ ROUNDTRIP = 0.5
 
 
 def is_unasked(authority, app_id, action, graded, purpose):
-    """Whether `authority` lets this call run unasked: in either bypass, with no grant, where the
-    `ask` mode (no rule of any kind, same ceiling, same hold) would have refused it."""
-    if authority.granted or authority.mode.name not in ("bypass", "bypass_all"):
-        return False
-    strict = gate.Authority(authority.ceiling, gate.Mode("ask", frozenset()), False,
-                            getattr(authority, "asks_above", None))
-    return gate.decide(strict, app_id, action, graded, purpose) is not None
+    """Whether `authority` lets this call run unasked, so it has to be written down: in Bypass, with
+    no grant, for anything above a read (#1687: Bypass asks nothing, so every action it takes is
+    recorded, not only the ones `ask` would have stopped)."""
+    rank = gate.grade(graded)
+    return (not authority.granted and authority.mode.name == "bypass_all"
+            and rank is not None and rank > 0)
 
 
 def _written(reply):

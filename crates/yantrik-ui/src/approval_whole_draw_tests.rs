@@ -111,7 +111,7 @@ fn no_question_offers_a_session_rule() {
     }
     let mut store = crate::approvals::Store::new();
     let other = crate::approvals::Asked { app: "notes", action: "plan_work", grade: "sensitive", purpose: "", published: "Make a note.", target: "", explained: "" };
-    let id = store.raise("pi 0.87", crate::approvals::Verified::default(), other, json!({"text": "t"}), now, "12:00").unwrap().id;
+    let id = store.raise("pi 0.87", crate::approvals::Verified { agent: "pi:c-1".into(), ..Default::default() }, other, json!({"text": "t"}), now, "12:00").unwrap().id;
     assert!(store.pending(now).into_iter().find(|c| c.id == id).unwrap().can_session, "another app's action is as before");
 }
 

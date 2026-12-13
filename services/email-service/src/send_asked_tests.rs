@@ -201,7 +201,7 @@ fn a_grant_is_spent_once_two_calls_with_one_id_send_one_mail() {
 fn no_grant_or_an_unknown_one_sends_nothing_and_says_which() {
     let smtp = Smtp::start();
     stand_in_shell();
-    for mode in ["plan", "ask", "auto", "bypass"] {
+    for mode in ["plan", "ask", "auto"] {
         let err = send(&mail(), &smtp, mode).expect_err(mode);
         assert_eq!(err.code, -32010, "{mode}: {err:?}");
         // This method's own door: ask for shell.send_mail, hand the id over as `approval_id`; never `grant`.

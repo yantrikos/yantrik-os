@@ -16,7 +16,7 @@ fn authority(mode: &str) -> Authority {
 
 fn decide(q: &Published, mode: Mode) -> Decision {
     let cannot_be_undone = gate::unrecoverable(q.sentence);
-    Modes::new(mode).decide(q.grade, "shell", q.name, cannot_be_undone, "dangerous", Instant::now())
+    Modes::new(mode).decide("", q.grade, "shell", q.name, cannot_be_undone, "dangerous", Instant::now())
 }
 
 fn asked(d: &Decision) -> bool {
@@ -93,18 +93,18 @@ fn in_mode(mode: Mode, now: Instant) -> Modes {
 
 fn decide_at(modes: &Modes, q: &Published, now: Instant) -> Decision {
     let cannot_be_undone = gate::unrecoverable(q.sentence);
-    modes.decide(q.grade, "shell", q.name, cannot_be_undone, "dangerous", now)
+    modes.decide("", q.grade, "shell", q.name, cannot_be_undone, "dangerous", now)
 }
 
 #[test]
 fn every_question_draws_a_card_in_every_mode_and_plan_refuses() {
     let now = Instant::now();
     for q in &QUESTIONS {
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             assert!(asked(&decide_at(&in_mode(mode, now), q, now)), "{} in {mode:?}", q.name);
         }
         // Full bypass asks nothing (#1353, decision D): it runs, and the shell audits it.
-        assert!(!asked(&decide_at(&in_mode(Mode::BypassAll, now), q, now)), "{} in full bypass", q.name);
+        assert!(!asked(&decide_at(&in_mode(Mode::Bypass, now), q, now)), "{} in full bypass", q.name);
         assert!(matches!(decide(q, Mode::Plan), Decision::Refuse { .. }), "{} in plan", q.name);
         // The wire gate agrees: ungranted is refused in every mode but full bypass, a person's grant runs it.
         for mode in ["plan", "ask", "auto", "bypass"] {
@@ -122,24 +122,24 @@ fn no_session_rule_and_no_standing_rule_answers_a_question() {
     for q in &QUESTIONS {
         // A rule cannot even be stored for it...
         let mut modes = in_mode(Mode::Auto, now);
-        let stored = modes.person_add_rule_at("shell", q.name, q.grade, "Do it.", now);
+        let stored = modes.person_add_rule_at("", "shell", q.name, q.grade, "Do it.", now);
         assert!(stored.unwrap_err().contains("four questions"), "{}", q.name);
         // ...a standing file naming it is refused whole, as for a bad line...
         let file = format!("shell agent_run\nshell {}\n", q.name);
         assert!(crate::mind_mode::parse_standing_rules(&file).unwrap_err().contains("four questions"), "{}", q.name);
         // ...and a rule that is somehow in force (a gate over one of the stored ones) answers nothing.
-        for mode in [Mode::Ask, Mode::Auto, Mode::Bypass] {
+        for mode in [Mode::Ask, Mode::Auto] {
             let modes = in_mode(mode, now);
             assert!(asked(&decide_at(&modes, q, now)), "{} in {mode:?}", q.name);
         }
         let mut auto = authority("auto");
-        auto.mode.session_rules.push(("shell".into(), q.name.into()));
+        auto.mode.session_rules.push(("shell".into(), q.name.into(), String::new()));
         auto.mode.standing_rules.push(("shell".into(), q.name.into()));
         assert!(gate::decide(&auto, "shell", q.name, q.grade, q.sentence).is_err(), "{}: the wire gate ignores a rule", q.name);
     }
     // Another app's action of the same name is not one of them, and a rule for it is as before.
     let mut modes = in_mode(Mode::Auto, now);
-    assert!(modes.person_add_rule_at("notes", "plan_work", "sensitive", "Make a note.", now).is_ok());
+    assert!(modes.person_add_rule_at("", "notes", "plan_work", "sensitive", "Make a note.", now).is_ok());
 }
 
 /// The four and `ALWAYS_ASKED` agree, so a fifth question cannot be published without being asked.

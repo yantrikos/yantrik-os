@@ -130,7 +130,7 @@ class Machine:
 
     def set_mode(self, mode, rules=()):
         doc = mode if isinstance(mode, dict) else {
-            "mode": mode, "session_rules": [{"app": a, "action": x} for a, x in rules]}
+            "mode": mode, "session_rules": [{"app": a, "action": x, "agent": ""} for a, x in rules]}
         with open(self.mode_file, "w", encoding="utf-8") as f:
             json.dump(doc, f)
 

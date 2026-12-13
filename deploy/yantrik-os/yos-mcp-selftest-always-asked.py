@@ -71,7 +71,7 @@ def run(mode, app, action, args, purpose=NO_SENTENCE):
     return out, cards, calls
 
 
-for mode in ("ask", "auto", "bypass"):
+for mode in ("ask", "auto"):
     for name in ("browser", "chromium", "app-browser", "App Browser"):
         (refusal, note, audit, grant), cards, _ = run(mode, name, "go", {"url": URL})
         check("browser go as %r in %s asks, carries the address and returns the grant" % (name, mode),
@@ -92,7 +92,8 @@ check("bypass_all: browser go raises no card, runs and is audited",
 (refusal, _, audit, grant), cards, _ = run("bypass_all", "shell", "send_mail", {"to": "x"})
 check("bypass_all: send_mail raises no card and is audited", not cards and refusal is None and audit, (cards, audit))
 (refusal, _, audit, grant), cards, _ = run("bypass_all", "browser", "read", {})
-check("bypass_all: a silent read is neither asked nor audited", not cards and audit is None, (cards, audit))
+check("bypass_all: a browser read raises no card; Bypass writes down everything above a read, so this is recorded (#1687)",
+      not cards and audit is not None and audit["mode"] == "bypass_all", (cards, audit))
 (refusal, _, _, _), cards, _ = run("ask", "browser", "go", {"url": URL}, purpose="x. " + mcp.ALWAYS_ASKS)
 check("the description's own sentence still asks", len(cards) == 1, cards)
 

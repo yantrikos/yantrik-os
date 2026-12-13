@@ -78,7 +78,7 @@ pub(crate) fn card(summary: &str) -> ApprovalRequest {
         // The shell explains nothing per call, so the card is exactly what it was (#137).
         explained: "".into(),
         warning: "".into(),
-        can_session: true, conversation: false,
+        can_session: true, session_covers: "covers only pi:c-7f3a91, until restart or the mode is lowered to ask or plan".into(), conversation: false,
         decision: "".into(),
         record: "".into(),
         age_text: "Expires in 2 min, then declined".into(),
@@ -96,7 +96,7 @@ fn roomy_card(sentence: &str) -> ApprovalRequest {
     ApprovalRequest {
         purpose: "End a running process by PID.".into(),
         explained: sentence.into(),
-        can_session: false, conversation: false,
+        can_session: false, session_covers: "covers only pi:c-7f3a91, until restart or the mode is lowered to ask or plan".into(), conversation: false,
         ..card(RUN_RECIPE_SUMMARY)
     }
 }
@@ -374,7 +374,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         args: lines(&["command: echo cleaning the temporary build files now, one moment please && rm -rf ~/x"]),
         what: "Runs: command: echo cleaning the temporary build files now, one moment please && rm -rf ~/x".into(),
         exactly: "command: echo cleaning the temporary build files now, one moment please && rm -rf ~/x".into(),
-        warning: "What it runs can do anything you can. Allowing it for the session lets any mind or caller on this desktop run any command through it, until the shell restarts or the mode is lowered.".into(),
+        warning: "What it runs can do anything you can. Allowing it for the session lets pi:c-7f3a91 run any command through it, until the shell restarts or the mode is lowered.".into(),
         discrepancies: lines(&["The caller called this `standard`; the app publishes `sensitive`."]),
         ..card(RUN_RECIPE_SUMMARY)
     };
