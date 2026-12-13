@@ -415,8 +415,7 @@ pub fn compose(
         let nameless = is_nameless(&name);
         let has_part = desks.iter().any(|d| d.mind_id == id)
             || decisions.iter().any(|d| d.mind_id == id)
-            || runs.iter().any(|r| r.mind_id == id)
-            || s.agents().iter().any(|a| a.meta.id.harness() == id && a.state.live());
+            || runs.iter().any(|r| r.mind_id == id);
         if nameless && !has_part {
             continue;
         }
