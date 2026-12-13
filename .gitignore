@@ -38,6 +38,7 @@ scripts/*
 !scripts/render-wallpapers.py
 !scripts/render-scene-wallpapers.py
 !scripts/render-wallpaper-previews.py
+!scripts/render-first-light.py
 !scripts/render-window-buttons.py
 !scripts/perf-scoreboard.sh
 !scripts/perf_scoreboard.py
@@ -72,6 +73,8 @@ lib.long-type-*.txt
 # are reproducible from the scripts above, so they belong in the tree next to them.
 !crates/yantrik-ui-slint/ui/wallpapers/*.png
 !crates/yantrik-ui-slint/ui/wallpapers/previews/*.png
+# First light's valley plates (1-3.4 MB each: painted detail, scripts/render-first-light.py).
+!crates/yantrik-ui-slint/ui/wallpapers/first-light/*.png
 # ...and the kit's own pictures (the shadow every floating surface wears): 4 KB, rendered by
 # scripts/render-shadow.py, and without it the shell does not compile.
 !crates/yantrik-ui-kit/slint/images/*.png
