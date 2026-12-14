@@ -1138,6 +1138,15 @@ NO_TERMINAL_WINDOW = ("You have no Terminal window of your own open, so nothing 
 _TERMINAL_WINDOW = {"name": None}
 _WINDOW_NAME = re.compile(r"\bterminal#([2-9]|[1-9][0-9]{1,3})\b")
 _WINDOW_ONLY = re.compile(r"^terminal#([2-9]|[1-9][0-9]{1,3})$")
+# What `yos` says of a window that is not there: no socket, a socket file nothing listens on (said
+# as "is not open" or "is not running yet" once every candidate refused the connection), a shut
+# window, a connection dropped unanswered.
+_WINDOW_GONE = re.compile(r"no socket for|is not open|is closed|not running yet|connection refused|refused the connection|closed the connection", re.I)
+
+
+def window_gone(text):
+    """Whether `text`, `yos`'s answer for a `terminal#N`, says the window is not there (#1742)."""
+    return bool(_WINDOW_GONE.search(text or ""))
 
 
 def learn_terminal_window(args, text):
@@ -3127,7 +3136,7 @@ def guard_act(args, wire=None):
         if getattr(_LOCAL, "started", None) is not None:
             return _LOCAL.started, None, None, None
         why = ungraded_because(wire, action)
-        if _WINDOW_ONLY.match(str(wire)) and "no socket for" in (why or ""):
+        if _WINDOW_ONLY.match(str(wire)) and window_gone(why) and "is open and offers no action" not in (why or ""):
             # The window is shut: what was learned of it is stale and is forgotten, and it is said as
             # the failure it is.
             if _TERMINAL_WINDOW["name"] == wire:
@@ -3742,7 +3751,7 @@ def run_tool_once(tool, args, present=None):
         # was run": the sentence says what is known.
         return re.sub(r"^yos: ", "", err.strip()) or "the mail was not sent.", False
     if (p.returncode != 0 and tool["name"] == "os_act" and _WINDOW_ONLY.match(str(app or ""))
-            and "no socket for" in err):
+            and window_gone(err)):
         # The window is not there (closed): what was learned of it is stale and is forgotten, and
         # nothing was done.
         if _TERMINAL_WINDOW["name"] == app:

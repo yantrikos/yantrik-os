@@ -708,9 +708,12 @@ the number.
   socket when its grade is read) is forgotten and answered the same way.
 - A window act is bound to `terminal` at instance N on all three sides. The command, taint and
   grading rules see the folded `terminal`. The card (`request_approval` accepts only `terminal#N`,
-  N from 2 to 9999 with no leading zero) says it is for the Mind's own Terminal window N, not the
-  person's. The grant and any session rule made from that card are bound to `terminal#N`, and the
-  window spends as `terminal#N` (`grant_app_for`), so a grant is spent only by that instance. Any
+  N from 2 to 9999 with no leading zero) says "This is for Mind Terminal window N, not your Terminal." (it claims no owner). The grant and any session rule made from that card are bound to `terminal#N`, and the
+  window spends as `terminal#N` (`grant_app_for`), so a grant is spent only by that instance. The
+  window's own gate looks session rules and the administrator's standing rules up under the same
+  name (`gate::decide_as`, the registry's `set_rule_app`), so a rule made from a `terminal#2` card
+  is honoured by window 2 only, and a rule for the person's `terminal` by no Mind window; the
+  grade, ceiling and always-asked checks keep reading `terminal`. Any
   other `<app>#…`, `terminal#0`, `terminal#1` and `terminal#02` included, is refused up front with
   one sentence: no other app has windows yet. A caller with no agent token (owner 0, the in-process
   companion) has no window and stays refused.

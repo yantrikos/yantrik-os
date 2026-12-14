@@ -222,7 +222,7 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
         let mut verified = who_is_asking(&requester);
         crate::make_words::push_notes(&mut verified.discrepancies, grade_note, &app, &action, declared.take_back);
         if let Some(n) = window_instance(&app) {
-            verified.discrepancies.push(format!("This is for the Mind's own Terminal window {n}, not your Terminal."));
+            verified.discrepancies.push(window_note(n));
         }
         let agent = verified.agent.clone();
         // Who the notification below names: the verified asker, never `requester`, which
@@ -1109,6 +1109,12 @@ pub(crate) fn window_instance(app: &str) -> Option<u32> {
         .then(|| n.parse::<u32>().ok())
         .flatten()
         .filter(|n| (2..=9999).contains(n))
+}
+
+/// The card's note for a Mind's window. It says which window and that it is not the person's
+/// Terminal; it claims no owner. #1742
+pub(crate) fn window_note(n: u32) -> String {
+    format!("This is for Mind Terminal window {n}, not your Terminal.")
 }
 
 /// What a card and a grant are bound to for `app`: `terminal#N` for a Mind's window, spelt one way,
@@ -2281,6 +2287,7 @@ mod control_approvals_tests {
             assert_eq!(super::window_instance(not), None, "{not}");
         }
         assert_eq!(super::bound_app(" Terminal#2 ").as_deref(), Some("terminal#2"));
+        assert_eq!(super::window_note(2), "This is for Mind Terminal window 2, not your Terminal.", "the note claims no owner");
         assert_eq!(super::folded_for_rules("terminal#2"), "terminal", "the command and taint rules see the Terminal");
         assert_eq!(super::folded_for_rules("notes"), "notes");
         assert!(crate::taint_ask::is_sink(super::folded_for_rules("terminal#2"), "run", ""));

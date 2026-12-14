@@ -56,6 +56,16 @@ pub fn decide_recorded(authority: &Authority, app: &str, action: &str, graded: &
     decide_with(authority, app, action, graded, purpose, args, record)
 }
 
+/// [`decide_recorded`] for a window served as `rule_app` (see [`crate::gate::decide_as`]).
+pub fn decide_recorded_as(authority: &Authority, app: &str, rule_app: &str, action: &str, graded: &str, purpose: &str, args: &Value) -> Result<(), String> {
+    crate::gate::decide_as(authority, app, rule_app, action, graded, purpose)?;
+    if is_unasked(authority, app, action, graded, purpose) {
+        record(&Record { app, action, grade: graded, mode: &authority.mode.name, args })
+            .map_err(|why| format!("NOT RUN: {app}.{action} would run without asking, and that has to be written down first, which could not be done ({why})."))?;
+    }
+    Ok(())
+}
+
 /// [`decide_recorded`] with the writer given, for the tests.
 pub fn decide_with(
     authority: &Authority,

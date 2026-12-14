@@ -901,6 +901,7 @@ impl App {
                 .add(crate::present::action(), Box::new(move |args| crate::present::handle(&id, args)));
         }
         let app_id = self.registry.app_id().to_string();
+        self.registry.set_rule_app(&grant_app_for(&app_id, instance));
         let action_count = self.registry.action_count();
         // Shared with the core, which raises the rail's proposals through it; the RPC thread's
         // hops reach it through this thread-local, as before.

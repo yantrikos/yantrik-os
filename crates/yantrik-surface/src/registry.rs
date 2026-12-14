@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 use yantrik_ipc_contracts::control_surface::{act_json, act_json_stateless, Action, View};
 use yantrik_ipc_transport::gate::{self, Authority, LADDER};
-use yantrik_ipc_transport::unasked::decide_recorded;
+use yantrik_ipc_transport::unasked::decide_recorded_as;
 use yantrik_ipc_transport::reach::{self, Reach};
 
 use crate::args::{as_declared, check_arguments, declaration_problems};
@@ -35,6 +35,9 @@ pub type SharedRegistry = Registry<SharedDescriber, SharedHandler>;
 /// every sentence, the revision — is the same code for both.
 pub struct Registry<D: ?Sized = Describer, H: ?Sized = Handler> {
     app_id: String,
+    /// The name session and standing rules are looked up under: `app_id`, or `<app_id>#N` for a
+    /// Mind's window N, the name its grants are spent as.
+    rule_app: Option<String>,
     describe: Option<Box<D>>,
     actions: Vec<(Action, Box<H>)>,
     /// A rule about this surface's own state that every call is held to, whatever the action.
@@ -67,6 +70,7 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
     pub fn new(app_id: &str) -> Self {
         Registry {
             app_id: app_id.to_string(),
+            rule_app: None,
             describe: None,
             actions: Vec::new(),
             state_rule: None,
@@ -82,6 +86,12 @@ impl<D: ?Sized, H: ?Sized> Registry<D, H> {
     /// for a process it cannot be.
     pub fn set_shell_judge(&mut self, judge: fn(Option<Caller>) -> bool) {
         self.shell_judge = judge;
+    }
+
+    /// Look session and standing rules up as `name` (the name a grant is spent as) instead of the
+    /// app id.
+    pub fn set_rule_app(&mut self, name: &str) {
+        self.rule_app = (name != self.app_id).then(|| name.to_string());
     }
 
     /// The id this surface publishes, and the app a grant for one of its actions is bound to.
@@ -417,7 +427,7 @@ where
         // this app says cannot be undone is asked about in every mode but full bypass, as the
         // shell and the bridge ask.
         let published = self.effective_grade(name, spec.permission);
-        decide_recorded(authority, &self.app_id, name, published, &spec.description, args)?;
+        decide_recorded_as(authority, &self.app_id, self.rule_app.as_deref().unwrap_or(&self.app_id), name, published, &spec.description, args)?;
 
         // The guard. A caller that read state, decided, and asked for this action gets to say what
         // it was looking at; if the app has moved on, the action does not happen. Refusing is
@@ -1119,6 +1129,25 @@ mod tests {
         assert!(err.starts_with("GRANT:") && err.contains("plan mode"), "{err}");
         assert!(err.contains("raises no card"), "plan must not promise a card: {err}");
         assert!(!ran.get());
+    }
+
+    #[test]
+    fn a_window_registry_looks_rules_up_as_its_window() {
+        let ruled = |app: &str| {
+            let mut mode = Mode::named("ask");
+            mode.session_rules.push((app.to_string(), "render".to_string(), String::new()));
+            Authority { ceiling: OPEN.into(), mode, granted: false, asks_above: None }
+        };
+        let args = json!({"out": "x.png"});
+        let window = |rule_app: &str| {
+            let mut reg = render_surface(Rc::new(Cell::new(false)));
+            reg.set_rule_app(rule_app);
+            reg
+        };
+        assert!(window("blender#2").act("render", &args, None, "b#1", &ruled("blender#2")).is_ok(), "window 2 honours its rule");
+        assert!(window("blender#3").act("render", &args, None, "b#2", &ruled("blender#2")).unwrap_err().starts_with("GRANT:"), "window 3 does not");
+        assert!(window("blender").act("render", &args, None, "b#3", &ruled("blender#2")).unwrap_err().starts_with("GRANT:"), "nor the plain app");
+        assert!(window("blender#2").act("render", &args, None, "b#4", &ruled("blender")).unwrap_err().starts_with("GRANT:"), "window 2 does not honour the plain app's rule");
     }
 
     #[test]
