@@ -224,6 +224,18 @@ pub fn lens_offer(mind: &str) -> String {
 mod tests {
     use super::*;
 
+    /// What a mind reads through `describe` follows the switch at once: the flag is stored, and only then
+    /// is the attention gate re-read (it reads the flag), and only after the file is published.
+    #[test]
+    fn person_set_private_stores_the_flag_before_it_regates_attention() {
+        const SRC: &str = include_str!("private_mode.rs");
+        let body = &SRC[SRC.find("pub fn person_set_private").unwrap()..SRC.find("fn now() -> u64").unwrap()];
+        let file = body.find("privacy::publish(").expect("the file is written");
+        let flag = body.find("ON.store(on").expect("the flag is stored");
+        let gate = body.find("crate::attention::refresh_gate()").expect("the gate is re-read");
+        assert!(file < flag && flag < gate, "file, then flag, then gate. As written:\n{body}");
+    }
+
     #[test]
     fn the_lens_offer_says_nothing_was_sent() {
         let said = lens_offer("Hermes");

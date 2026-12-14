@@ -249,9 +249,19 @@ impl OverlayCoordinator {
         }
     }
 
+    /// What `overlay` says with nothing up and nothing blocking.
+    pub(crate) fn describe_gated() -> serde_json::Value {
+        serde_json::json!({ "kind": "none", "child": "", "focus": "shell", "open": Vec::<&str>::new(), "blocked_by_approval": false })
+    }
+
     /// `describe shell` under `overlay`: the foreground overlay, its child view, and where the
     /// keyboard is.
     pub(crate) fn describe(ui: &App) -> serde_json::Value {
+        // Locked, onboarding or Private: no overlay is reported, and none is said to be blocked by an
+        // approval card, which is what the person cannot see then (#1708).
+        if crate::attention::describe_gated() {
+            return Self::describe_gated();
+        }
         let open = Self::open_now(ui);
         // The Lens hosting the mode menu is the one pair that may both be up; the menu is in front.
         let kind = open.iter().rev().find(|o| **o != Overlay::Lens).or(open.first()).map(|o| o.name()).unwrap_or("none");

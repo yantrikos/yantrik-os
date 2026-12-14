@@ -107,7 +107,8 @@ pub fn panel_for_describe(open: bool, screen: i32, close_with: &str) -> serde_js
 pub fn bar_minds_for_describe(chip: &str, decisions: i32, requests: i32, gated: bool) -> serde_json::Value {
     // Locked or Private: a mind reads no more than the person sees, which is nothing about what waits.
     let (decisions, requests) = if gated { (0, 0) } else { (decisions.max(0), requests.max(0)) };
-    let shown = !chip.is_empty();
+    // Gated: no label and nothing shown, however stale the chip's own text is for a tick.
+    let (chip, shown) = if gated { ("", false) } else { (chip, !chip.is_empty()) };
     let tooltip = if gated { String::new() } else if chip.is_empty() { "No decisions are waiting".to_string() } else if decisions > 0 { format!("{chip} waiting for you") } else { chip.to_string() };
     // Who is working, as the "working" chip beside it says (wire::agents_working).
     let working = if gated { String::new() } else { crate::wire::agents_working::words_now() };
@@ -441,9 +442,11 @@ mod tests {
     /// what waits, which the person cannot see either (#1708).
     #[test]
     fn a_mind_reads_no_requests_and_no_working_names_while_locked_or_private() {
-        let v = bar_minds_for_describe("", 3, 5, true);
+        // A chip text that is a tick stale is not repeated to a mind while gated.
+        let v = bar_minds_for_describe("1 decision", 3, 5, true);
         assert_eq!((v["requests"].as_i64(), v["decisions"].as_i64(), v["working"].as_str(), v["opens"].as_str()), (Some(0), Some(0), Some(""), Some("agents: workroom")));
         assert_eq!(v["working_opens"], "");
+        assert_eq!(v["label"], "", "no label while gated");
         assert_eq!((v["shown"].as_bool(), v["tooltip"].as_str()), (Some(false), Some("")), "no all-clear said while locked either");
     }
 

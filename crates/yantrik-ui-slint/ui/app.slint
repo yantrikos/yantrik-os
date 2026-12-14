@@ -3107,6 +3107,12 @@ export component App inherits Window {
                     root.current-screen = 35;
                     root.navigate(35);
                 } else if (AttentionState.destination == "gateway") {
+                    // The Lens is drawn on the desktop only: go there first, as the dock and Super do (#219, #241).
+                    if (root.current-screen != 1) {
+                        root.current-screen = 1;
+                        root.navigate(1);
+                    }
+                    root.app-grid-open = false;
                     root.lens-open = true;
                     root.open-lens();
                 } else {

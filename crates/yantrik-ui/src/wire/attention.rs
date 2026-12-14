@@ -245,6 +245,25 @@ mod tests {
     }
 
     #[test]
+    fn a_lookalike_of_the_built_ins_or_anothers_name_is_never_named() {
+        let names = attention::verified_names(&[
+            ("companion".into(), "Yantrik Companion".into(), true),
+            ("cyr".into(), "Y\u{430}ntrik Companion".into(), false),
+            ("dot".into(), "Yantrik Companion.".into(), false),
+            ("wide".into(), "\u{ff39}antrik Companion".into(), false),
+            ("greek".into(), "Hermes".into(), false),
+            ("greek2".into(), "H\u{3b5}rm\u{3b5}s".into(), false),
+            ("plain".into(), "Pi".into(), false),
+        ]);
+        assert_eq!(names.get("companion").map(String::as_str), Some("Yantrik Companion"), "the built-in is still itself");
+        for impostor in ["cyr", "dot", "wide"] {
+            assert!(!names.contains_key(impostor), "{impostor} looks like the built-in: neutral line");
+        }
+        assert!(!names.contains_key("greek") && !names.contains_key("greek2"), "two attached minds that look alike: neither is named");
+        assert_eq!(names.get("plain").map(String::as_str), Some("Pi"));
+    }
+
+    #[test]
     fn what_a_gated_describe_says_is_what_a_fresh_session_says() {
         let room = crate::wire::agents::workroom_gated(false);
         assert_eq!((room["page"].as_str(), room["requests"].as_u64(), room["working"].as_u64(), room["runs_finished"].as_u64()), (Some("workroom"), Some(0), Some(0), Some(0)));
@@ -255,5 +274,21 @@ mod tests {
         assert_eq!((recipes["loaded"].as_bool(), recipes["in_flight"].as_u64(), recipes["waiting_for_you"].as_u64()), (Some(false), Some(0), Some(0)));
         assert_eq!(attention::neutral::turns()["open_turns"], serde_json::json!([]));
         assert_eq!(attention::neutral::empty_list(), serde_json::json!([]));
+    }
+
+    /// The Lens is drawn on the desktop only, so a chip click for a gateway choice goes to the desktop
+    /// first, as the dock and Super do (#219, #241), puts the app grid away, then opens it. From
+    /// Agents or Recipes it would otherwise open a Lens nobody can see and leave `lens-open` true.
+    #[test]
+    fn the_chip_click_for_a_gateway_choice_goes_to_the_desktop_before_it_opens_the_lens() {
+        const APP: &str = include_str!("../../../yantrik-ui-slint/ui/app.slint");
+        let from = APP.find("AttentionState.destination == \"gateway\"").expect("the gateway branch of the chip click");
+        let branch: String = APP[from..].lines().take(14).collect::<Vec<_>>().join("\n");
+        let screen = branch.find("if (root.current-screen != 1)").expect("it checks the screen");
+        let go = branch.find("root.navigate(1)").expect("it goes to the desktop");
+        let grid = branch.find("root.app-grid-open = false").expect("it puts the app grid away");
+        let open = branch.find("root.lens-open = true").expect("it opens the Lens");
+        let ask = branch.find("root.open-lens()").expect("it tells the shell");
+        assert!(screen < go && go < grid && grid < open && open < ask, "desktop, grid, then the Lens. As written:\n{branch}");
     }
 }
