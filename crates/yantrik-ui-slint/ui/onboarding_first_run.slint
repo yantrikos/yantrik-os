@@ -32,6 +32,7 @@
 // Theme's `fs-` tokens, which follow TextScale.factor, so Make text bigger applies to everything
 // here and to the rest of the shell, live and on every later start.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme, TextScale } from "theme.slint";
 
 export struct FirstRunProvider {
@@ -1139,11 +1140,17 @@ export component FirstRunScreen inherits Rectangle {
                         VerticalLayout {
                             padding-left: 16px; padding-right: 16px; padding-top: 12px; padding-bottom: 12px;
                             spacing: 8px;
-                            Text {
-                                text: m.name;
-                                color: Theme.text-primary;
-                                font-size: Theme.fs-title-1;
-                                font-weight: 600;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                // The mind's logo by its verified harness id (#1744).
+                                VerticalLayout { alignment: center; YBrandMark { kind: "mind"; id: m.id; size: 24px; } }
+                                Text {
+                                    text: m.name;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.fs-title-1;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                }
                             }
                             for c in m.checks : FrCheckRow { c: c; }
                         }
@@ -1203,6 +1210,7 @@ export component FirstRunScreen inherits Rectangle {
                             font-weight: 700;
                             width: 24px * root.s;
                         }
+                        YBrandMark { kind: "mind"; id: m.id; size: 24px; }
                         Text {
                             text: m.name + ": " + m.words;
                             color: Theme.text-primary;

@@ -12203,6 +12203,7 @@ name = "yantrik-ui-kit"
 version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
+ "sha2",
  "slint",
  "slint-interpreter",
  "url",

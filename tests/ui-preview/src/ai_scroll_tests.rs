@@ -25,6 +25,7 @@ fn mind(name: &str, state: &str, runs_on: &str) -> RunsOnRow {
 fn account(id: &str, name: &str, local: bool, sharing: &str) -> AiAccountRow {
     AiAccountRow {
         id: id.into(),
+        provider: "custom".into(),
         name: name.into(),
         summary: "12 models · 3 think · 2 see images".into(),
         state: "ready".into(),

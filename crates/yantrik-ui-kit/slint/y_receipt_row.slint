@@ -24,6 +24,7 @@
 // Reminders, things Y said and things it only read are not receipts (a receipt is something
 // written, changed or sent). The last line of the hand, what left this machine, is a fact of the
 // machine and has no edge: it is not drawn by this row.
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { InkTokens } from "ink_tokens.slint";
 import { YButton } from "y_button.slint";
@@ -32,6 +33,8 @@ export component YReceiptRow inherits Rectangle {
     in property <string> time: "";
     in property <string> sentence: "";
     in property <string> app: "";
+    // The verified id of the mind that did it, for its logo (#1744); "" draws none.
+    in property <string> mind-id: "";
     in property <string> state: "done";
     in property <bool> can-take-back: true;
     in property <string> taken-back-at: "";
@@ -85,11 +88,16 @@ export component YReceiptRow inherits Rectangle {
                 font-size: Theme.fs-body;
                 overflow: elide;
             }
-            Text {
-                text: root.second;
-                color: Theme.text-secondary;
-                font-size: Theme.fs-caption;
-                overflow: elide;
+            HorizontalLayout {
+                spacing: 4px;
+                if root.mind-id != "" : YBrandMark { kind: "mind"; id: root.mind-id; size: 16px; }
+                Text {
+                    text: root.second;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
             }
         }
         if root.can-open && !root.quiet : YButton {

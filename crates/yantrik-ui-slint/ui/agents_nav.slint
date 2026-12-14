@@ -5,6 +5,7 @@
 // person — an amber count. Its live task agents sit under it. Selection is a raised neutral fill
 // with a white keyline, never teal: teal marks a mind, amber a request waiting.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { YButton } from "components/y_button.slint";
@@ -99,6 +100,11 @@ component MindRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             MindMark { available: root.data.available; }
+        }
+        // The mind's logo, from our registry by its verified id (#1744), else its monogram.
+        VerticalLayout {
+            alignment: center;
+            YBrandMark { kind: "mind"; id: root.data.id; size: Theme.sp-5; dimmed: !root.data.available; }
         }
         VerticalLayout {
             alignment: center;
