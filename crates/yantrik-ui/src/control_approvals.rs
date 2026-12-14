@@ -3098,7 +3098,7 @@ mod control_approvals_tests {
             let mut c = card("appr-9", crate::approvals::Status::Pending, "pi:c-1");
             c.verified = v;
             c.wording.asker = asker.into();
-            row_for(c).caller_confirmed
+            crate::control_approvals::row_for(c).caller_confirmed
         };
         let confirmed = Verified { agent: "pi:c-1".into(), pid: 812, exe: "/usr/bin/bash".into(), ..Verified::default() };
         assert!(with(confirmed.clone(), ""));
