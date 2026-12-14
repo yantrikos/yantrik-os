@@ -72,6 +72,8 @@ export component NotesApp inherits AppWindow {
  // The bar control that opened the drawer now open: the focus goes back to it when it closes.
  out property <string> opener;
  public function press-bar(id:string){root.header-action(id);}
+ public function focus-bar(id:string){root.header-focus-action(id);}
+ out property <string> bar-focused:root.header-focused-action;
  // The plane that has the keyboard, for the sunrise (slice 2).
  plane-x:frame.focused-x;plane-width:frame.focused-width;
  in property <[NoteRow]> notes;

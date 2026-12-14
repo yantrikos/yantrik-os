@@ -635,10 +635,50 @@ fn escape_closes_the_source_drawer_and_the_opener_never_leaves_the_bar() {
     assert!(ui(&app, |ui| ui.get_details_listed()), "the opener stays on the bar while editing");
     assert!(glyph_ink(&app, det) < ink, "and it is drawn disabled (dimmer)");
     click(&app, det.0, det.1);
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "a press on the disabled ⓘ opens nothing");
+    // The keyboard is put on ⓘ explicitly, in the editing state, and ⓘ holds it.
+    ui(&app, |ui| ui.invoke_focus_bar("details".into()));
+    settle(&app);
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "details", "ⓘ holds the keyboard");
+    let text = ui(&app, |ui| ui.get_content().to_string());
     key(&app, false, " ");
     key(&app, false, "\n");
-    ui(&app, |ui| ui.invoke_press_bar("details".into()));
-    assert!(!ui(&app, |ui| ui.get_inspector_open()), "a press, Space or Enter on the disabled ⓘ opens nothing");
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Space and Enter on the disabled ⓘ open nothing");
+    assert_eq!(ui(&app, |ui| ui.get_content().to_string()), text, "and the note's text is unchanged");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "details", "ⓘ still holds the keyboard");
+}
+
+/// Round 5: a remembered focus never outlives its glyph. ⓘ holds the keyboard and leaves the bar (the note
+/// is trashed); the keyboard moves to the page; another note with a source brings ⓘ back, and ⓘ does not
+/// take the keyboard from the page.
+#[test]
+fn a_glyph_that_left_the_bar_does_not_take_the_keyboard_when_it_returns() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "First", 640);
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0); // a frame is drawn, so the bar has built ⓘ
+    ui(&app, |ui| ui.invoke_focus_bar("details".into()));
+    settle(&app);
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "details", "ⓘ holds the keyboard");
+    ui(&app, |ui| ui.invoke_action("trash".into()));
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0);
+    assert!(!ui(&app, |ui| ui.get_details_listed()), "ⓘ left the bar with the note");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "", "and the bar forgot it");
+    ui(&app, |ui| ui.invoke_focus_content());
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0);
+    read_note_with_source(&app, "Second", 640);
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0);
+    assert!(ui(&app, |ui| ui.get_details_listed()), "ⓘ is back");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "", "but it did not take the keyboard");
+    key(&app, false, " ");
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Space does not press ⓘ: the keyboard is still on the page");
 }
 
 /// Round 4: at 1120 the inspector sits beside the page and ⓘ is lit; a press hides it and unlights ⓘ,

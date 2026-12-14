@@ -34,6 +34,7 @@ import { YSlider } from "y_slider.slint";
 import { WindowControls } from "window_controls.slint";
 import { AppColor, AppIdentity } from "app_color.slint";
 import { WindowChrome } from "window_chrome.slint";
+import { BarGlyph } from "bar_glyph.slint";
 
 // ── One action in an app's header ───────────────────────────────────────────────────────
 //
@@ -117,54 +118,15 @@ export component RankProbe inherits HorizontalLayout {
     }
 }
 
-// A bare 34 target: the glyph the bar keeps for an action (Space and Enter press it).
-component BarGlyph inherits Rectangle {
-    in property <string> icon; in property <string> label; in property <bool> active: false;
-    in property <bool> disabled: false; in property <bool> dim: false; in property <bool> marked: false;
-    callback clicked();
-    width: Theme.bar-target; height: Theme.bar-target; border-radius: 8px;
-    background: ta.has-hover && !root.disabled ? Theme.hover-fill-strong : root.active ? Theme.tint-accent : transparent;
-    opacity: root.disabled ? 0.4 : root.dim ? 0.62 : 1.0;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: !root.disabled;
-    accessible-action-default => { if (!root.disabled) { root.clicked(); } }
-    // The FocusScope is first, so the TouchArea above it gets the press (over it, it ate the click).
-    fs := FocusScope {
-        enabled: !root.disabled;
-        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.clicked(); return accept; } return reject; }
-    }
-    ta := TouchArea {
-        enabled: !root.disabled; mouse-cursor: pointer;
-        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { fs.focus(); } }
-        clicked => { root.clicked(); }
-    }
-    // The bar rebuilds its glyphs when an action's look changes (ⓘ lit or not), which destroys the focused one.
-    // The glyph that holds the focus is kept in `want-focus` (shared with the bar), and its replacement takes it.
-    in property <string> id; in-out property <string> want-focus; in property <int> focus-serial: 0;
-    out property <bool> held: fs.has-focus;
-    init => { if (root.id != "" && root.id == root.want-focus) { fs.focus(); } }
-    changed focus-serial => { if (root.id != "" && root.id == root.want-focus) { fs.focus(); } }
-    changed held => { if (root.held) { root.want-focus = root.id; } else if (root.want-focus == root.id) { root.want-focus = ""; } }
-    Icon {
-        commands: root.icon;
-        size: 17px;
-        tint: root.active ? Theme.accent : Theme.text-secondary;
-        thickness: 1.6px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-    }
-    if root.marked : Rectangle {
-        x: parent.width - 11px;
-        y: 7px;
-        width: 6px;
-        height: 6px;
-        border-radius: 3px;
-        background: Theme.accent;
-    }
-    if fs.has-focus : Rectangle {
-        border-width: 2px; border-radius: 8px; border-color: Theme.focus-rim;
-    }
+
+// How many actions carry this id: a run of 1px boxes, its width the count. A destroyed glyph fires
+// no changed, so the bar asks this to forget a remembered focus id whose glyph left.
+export component IdProbe inherits HorizontalLayout {
+    in property <[AppAction]> actions;
+    in property <string> want;
+    out property <int> n: round(self.preferred-width / 1px);
+    spacing: 0px;
+    for b in root.actions : Rectangle { width: b.id == root.want ? 1px : 0px; height: 1px; }
 }
 
 // ── The header ──────────────────────────────────────────────────────────────────────────
@@ -273,8 +235,15 @@ export component AppHeader inherits Rectangle {
     // Compact search has taken the bar.
     in-out property <bool> searching: false;
     out property <bool> search-focused: contract-input.has-focus;
+    in-out property <string> held-id;
     in-out property <string> focus-id; in-out property <int> focus-serial: 0;
     public function focus-action(id: string) { root.focus-id = id; root.focus-serial += 1; }
+    // The remembered glyph never outlives its glyph: forgotten once no action carries its id.
+    property <int> focus-present: lead-id.n + act-id.n;
+    lead-id := IdProbe { visible: false; actions: root.leading-actions; want: root.focus-id; }
+    act-id := IdProbe { visible: false; actions: root.actions; want: root.focus-id; }
+    changed focus-present => { if (root.focus-id != "" && root.focus-present == 0) { root.focus-id = ""; } }
+    changed focus-id => { if (root.focus-id != "" && root.focus-present == 0) { root.focus-id = ""; } }
     public function focus-search() { root.searching = true; contract-input.focus(); }
 
     property <length> l: root.width;
@@ -802,6 +771,7 @@ export component AppHeader inherits Rectangle {
             label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
             id: a.id;
             want-focus <=> root.focus-id;
+            held-id <=> root.held-id;
             focus-serial: root.focus-serial;
             active: a.active;
             disabled: a.disabled;
@@ -924,6 +894,7 @@ export component AppHeader inherits Rectangle {
             label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
             id: a.id;
             want-focus <=> root.focus-id;
+            held-id <=> root.held-id;
             focus-serial: root.focus-serial;
             active: a.active;
             disabled: a.disabled || a.loading;
