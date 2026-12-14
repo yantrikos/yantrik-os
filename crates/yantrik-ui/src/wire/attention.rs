@@ -264,6 +264,11 @@ mod tests {
             "Yantrik Cornpanion",         // rn for m
             "yantrik   companion",        // case and spaces
             "\u{3a5}antrik Companion",    // capital Greek upsilon, drawn like Y
+            "Yantrik Cor\u{578}panion",   // rn with an Armenian n
+            "Yantrik Cor\u{3b7}panion",   // rn with a Greek eta
+            "Yantrik Co\u{433}npanion",   // rn with a Cyrillic ge
+            "Yantrik Companion\u{345}",   // a combining mark that counts as a letter
+            "Yantrik Companion\u{363}",
         ];
         let mut entries: Vec<(String, String, bool)> = vec![("companion".into(), built_in.into(), true)];
         entries.extend(impostors.iter().enumerate().map(|(i, n)| (format!("x{i}"), (*n).to_string(), false)));
@@ -284,6 +289,9 @@ mod tests {
             ("d".into(), "Mind 2".into(), false),
         ]);
         assert!(!two.contains_key("a") && !two.contains_key("b"));
+        // "rn" spelt with a stand-in for the n: both names are put aside, as with the plain pair.
+        let rn = attention::verified_names(&[("a".into(), "Hermes".into(), false), ("b".into(), "Herr\u{578}es".into(), false)]);
+        assert!(rn.is_empty(), "{rn:?}");
         // Capital Greek eta drawn as the H it is: the two names fold to one, so neither can be told from
         // the other and neither is named.
         let eta = attention::verified_names(&[("a".into(), "Hermes".into(), false), ("b".into(), "\u{397}ermes".into(), false)]);

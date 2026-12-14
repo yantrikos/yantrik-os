@@ -524,6 +524,14 @@ fn clean_name(raw: &str) -> String {
     crate::notification_groups::mind_name(raw)
 }
 
+/// A combining mark: drawn on the letter before it, so it adds no letter to a name. Unicode counts some of
+/// these as alphabetic (U+0345, U+0363), so the letters-and-digits filter alone would keep them.
+fn is_combining(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670
+        | 0x06D6..=0x06ED | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
 /// What a name looks like to a person: its letters and digits, lower case, each paired with the
 /// character the name really holds. A letter drawn like a Latin one is written as that Latin one
 /// (`approvals::skeleton_char`, the table the approval card uses too), and "rn" is read as the "m"
@@ -531,7 +539,7 @@ fn clean_name(raw: &str) -> String {
 fn glyphs(name: &str) -> Vec<(char, char)> {
     let mut out: Vec<(char, char)> = name
         .chars()
-        .filter(|c| c.is_alphanumeric())
+        .filter(|c| c.is_alphanumeric() && !is_combining(*c))
         .map(|c| {
             let f = crate::approvals::skeleton_char(c);
             (if f.is_ascii() { f } else { f.to_lowercase().next().unwrap_or(f) }, c)
@@ -539,8 +547,12 @@ fn glyphs(name: &str) -> Vec<(char, char)> {
         .collect();
     let mut at = 0;
     while at + 1 < out.len() {
-        if out[at].0 == 'r' && out[at + 1].0 == 'n' && out[at].1.is_ascii() && out[at + 1].1.is_ascii() {
-            out[at] = ('m', 'm');
+        // Whenever the folded pair is r, n: the "m" it is drawn like. The result keeps the stand-in flag,
+        // the non-ASCII original of either letter, so a name spelling the pair with one is not a letter
+        // longer than the name it imitates.
+        if out[at].0 == 'r' && out[at + 1].0 == 'n' {
+            let original = if !out[at].1.is_ascii() { out[at].1 } else if !out[at + 1].1.is_ascii() { out[at + 1].1 } else { 'm' };
+            out[at] = ('m', original);
             out.remove(at + 1);
         }
         at += 1;
@@ -557,7 +569,8 @@ pub fn skeleton(name: &str) -> Vec<char> {
 /// fold, and wherever they differ, one of them holds a stand-in for a letter. A stand-in is a
 /// non-ASCII character as it was written (a wrong or missing table entry then only makes a false
 /// match, which is safe), or a digit set against a letter on either side ("007" and "OO7", "Mind 1"
-/// and "Mind l"; for this one both names are alike to each other). A digit against a digit is a different number ("Mind 1", "Mind 2"). A table of known
+/// and "Mind l"; for this one both names are alike to each other). A digit against *any* letter counts, so
+/// "Agent A" and "Agent 8" are alike too: that fails safe (the neutral line, for attached minds only). A digit against a digit is a different number ("Mind 1", "Mind 2"). A table of known
 /// confusables is never complete; this holds for the ones nobody has listed.
 pub fn looks_like(name: &str, other: &str) -> bool {
     let (a, b) = (glyphs(name), glyphs(other));
