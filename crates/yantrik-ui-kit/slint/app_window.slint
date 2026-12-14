@@ -48,6 +48,7 @@
 // a name its base has.
 import { Theme } from "theme.slint";
 import { AppHeader, AppAction } from "app_header.slint";
+import { AppFrame } from "app_frame.slint";
 import { WindowChrome } from "window_chrome.slint";
 import { Reveal } from "reveal.slint";
 import { YRevealBar } from "y_reveal_bar.slint";
@@ -80,6 +81,36 @@ export component AppWindow inherits Window {
     in property <string> header-search-placeholder: "Search";
     in-out property <string> header-search-text: "";
     in property <bool> header-show-back: false;
+    // The bar contract (app_header.slint): positioned, measured, one primary, the rest in More.
+    // An app opts in; the others keep the layout they have until their slice moves them over.
+    in property <bool> header-contract: false;
+    in property <AppAction> header-primary: { id: "" };
+    // The persistent sidebar's width, from the scaffold: the toggle aligns to its seam.
+    in property <length> header-sidebar-width: 0px;
+    // The Terminal's 44px bar; an immersive overlay bar floats over the body (it starts at zero).
+    in property <bool> header-terminal: false;
+    in property <bool> overlay-bar: false;
+    in property <bool> header-menu-extra: false;
+    // The plane that has the keyboard, in body coordinates, for the sunrise (slice 2): a derived
+    // app binds the scaffold's focused bounds here; a plain app is its whole work plane.
+    in property <length> plane-x: 0px;
+    in property <length> plane-width: root.width;
+    in property <string> header-presence-actor: "";
+    in property <string> header-presence-verb: "";
+    in property <string> header-presence-session: "";
+    callback header-stop-requested(string);
+    callback header-search-key(KeyEvent) -> EventResult;
+    out property <bool> header-search-focused: header.search-focused;
+    public function header-focus-search() { header.focus-search(); }
+    public function header-focus-action(id: string) { header.focus-action(id); }
+    // The action id whose glyph holds the keyboard on the bar, empty when none does.
+    out property <string> header-focused-action: header.held-id;
+    // Where the bar's glyphs are drawn (tests click and sample them): the first leading glyph, the inline ones, their y.
+    out property <length> bar-lead-x: header.m-lead-x;
+    out property <length> bar-glyph-y: header.m-more-y;
+    pure public function bar-inline-x(rank: int) -> length { return header.inline-x(rank); }
+    // B: how tall the bar is, so an app can say where its body starts.
+    out property <length> bar-height: !root.show-bar ? 0px : root.header-terminal ? Theme.h-app-header-terminal : root.header-contract ? Theme.h-app-bar : Theme.h-app-header;
     callback header-action(string);
     callback header-back();
     callback header-search-edited(string);
@@ -110,13 +141,16 @@ export component AppWindow inherits Window {
     // background is the ground then, exactly as before.
     if root.see-through < 1.0 : Rectangle {
         x: 0px;
-        y: root.show-bar ? Theme.h-app-header : 0px;
+        y: root.bar-height;
         width: root.width;
         height: root.height - self.y;
         background: root.ground.with-alpha(max(0.0, root.see-through));
     }
 
-    if root.show-bar : AppHeader {
+    // Always instantiated and hidden when the app draws its own header (`show-bar: false`), so the
+    // search focus and the bar's height are always there to ask. A hidden item takes no input.
+    header := AppHeader {
+        visible: root.show-bar;
         x: 0px;
         y: 0px;
         width: root.width;
@@ -124,24 +158,36 @@ export component AppWindow inherits Window {
         title: root.title;
         icon: root.header-icon;
         subtitle: root.header-subtitle;
-        status: Reveal.on ? Reveal.words : root.header-status;
+        status: Reveal.on && !root.header-contract ? Reveal.words : root.header-status;
         modified: root.header-modified;
-        // While the reveal shows, the header says how much is Y's in the place of its controls.
-        leading-actions: Reveal.on ? [] : root.header-leading-actions;
-        actions: Reveal.on ? [] : root.header-actions;
-        show-search: root.header-show-search && !Reveal.on;
+        // The reveal no longer takes the bar's commands, search or status away (the bar contract
+        // keeps them); the legacy layout still hands its words over while it shows.
+        leading-actions: Reveal.on && !root.header-contract ? [] : root.header-leading-actions;
+        actions: Reveal.on && !root.header-contract ? [] : root.header-actions;
+        show-search: root.header-show-search && !(Reveal.on && !root.header-contract);
         search-placeholder: root.header-search-placeholder;
         search-text <=> root.header-search-text;
         show-back: root.header-show-back;
         window-bar: true;
+        bar-contract: root.header-contract;
+        primary: root.header-primary;
+        sidebar-width: root.header-sidebar-width;
+        terminal: root.header-terminal;
+        menu-has-extra: root.header-menu-extra;
+        presence-actor: root.header-presence-actor;
+        presence-verb: root.header-presence-verb;
+        presence-session: root.header-presence-session;
         action(id) => { root.header-action(id); }
         back => { root.header-back(); }
         search-edited(text) => { root.header-search-edited(text); }
         search-accepted(text) => { root.header-search-accepted(text); }
+        stop-requested(id) => { root.header-stop-requested(id); }
+        search-key-pressed(e) => { return root.header-search-key(e); }
     }
 
-    // The app, below the bar. Not a layout: an app's own dialogs and overlays are drawn over
-    // the whole of it, and a layout would stack them underneath instead.
+    // The app, below the bar, in the frame's one body slot (app_frame.slint): the body begins at B
+    // and is the client height minus B tall. Not a layout: an app's own dialogs and overlays are
+    // drawn over the whole of it, and a layout would stack them underneath instead.
     //
     // An app's top-level elements fill this space by leaving their size unset. They must not
     // say `parent.width` / `parent.height`: Slint resolves `parent` where it is written, and
@@ -149,13 +195,17 @@ export component AppWindow inherits Window {
     // bar included. Sized that way, the content comes out a bar taller than this space and is
     // centred in it, half a bar up under the title and half a bar off the bottom, which is how
     // Notes first looked on VM 520.
-    Rectangle {
+    AppFrame {
         x: 0px;
-        y: root.show-bar ? Theme.h-app-header : 0px;
+        y: 0px;
         width: root.width;
-        height: root.height - self.y;
-        opacity: root.dims-by-row ? 1.0 : Reveal.rest;
+        height: root.height;
+        bar-height: root.bar-height;
+        overlay-bar: root.overlay-bar;
+        active: WindowChrome.active;
+        flush: WindowChrome.maximized;
         // A cut, not a fade, until the cost of a fade over a whole tree is measured on the software renderer.
+        body-opacity: root.dims-by-row ? 1.0 : Reveal.rest;
         @children
     }
 
@@ -166,17 +216,5 @@ export component AppWindow inherits Window {
         x: 0px;
         y: 0px;
         width: root.width;
-    }
-
-    // The hairline. Last, so it is drawn over the app's own edge; a Rectangle takes no input,
-    // so it covers nothing a pointer could want. None when maximised: the edges are the
-    // screen's then.
-    if !WindowChrome.maximized : Rectangle {
-        x: 0px;
-        y: 0px;
-        width: root.width;
-        height: root.height;
-        border-width: 1px;
-        border-color: WindowChrome.active ? Theme.edge-window-active : Theme.window-edge;
     }
 }

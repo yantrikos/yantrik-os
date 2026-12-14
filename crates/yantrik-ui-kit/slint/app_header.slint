@@ -34,6 +34,7 @@ import { YSlider } from "y_slider.slint";
 import { WindowControls } from "window_controls.slint";
 import { AppColor, AppIdentity } from "app_color.slint";
 import { WindowChrome } from "window_chrome.slint";
+import { BarGlyph } from "bar_glyph.slint";
 
 // ── One action in an app's header ───────────────────────────────────────────────────────
 //
@@ -72,6 +73,60 @@ export struct AppAction {
     tooltip: string,
     // The keys that do the same, said at the end of the row in the overflow menu: "Ctrl+Shift+C".
     shortcut: string,
+    // The bar contract (`bar-contract`). Below 0 the action lives in More and never on the bar;
+    // otherwise a higher number stays on the bar longer, and on a tie the later entry spills
+    // first. An inline action is a bare 34 target drawn with `icon`, so it needs one.
+    priority: int,
+    // 0 ordinary, 1 a path or view command (into More below 720), 2 the inspector command (into
+    // More below 580), 3 the sidebar toggle (aligned to the sidebar seam).
+    role: int,
+    // Said to assistive tech where the label is empty or too short to say what it does.
+    description: string,
+}
+
+// What the bar may keep on itself, as one rule the layers below share. Counting is done by the
+// layout engine itself (a hidden run of 1px boxes), because Slint has no loop that adds up.
+export global BarRules {
+    pure function eligible(a: AppAction, l: length) -> bool {
+        return a.priority >= 0 && !a.separator && a.icon != ""
+            && !(a.role == 1 && l < 720px) && !(a.role == 2 && l < 580px);
+    }
+    pure function lead-ok(a: AppAction, l: length) -> bool {
+        return !a.separator && a.icon != "" && !(a.role == 1 && l < 720px);
+    }
+    // `b` outranks `a` for a place on the bar: higher priority, and on a tie the later entry.
+    pure function outranks(b: AppAction, bj: int, a: AppAction, ai: int, l: length) -> bool {
+        return BarRules.eligible(b, l) && (b.priority > a.priority || (b.priority == a.priority && bj > ai));
+    }
+}
+
+// A run of 1px boxes, one for each action that passes a test: its width is the count.
+export component RankProbe inherits HorizontalLayout {
+    in property <[AppAction]> actions;
+    in property <int> index;
+    in property <AppAction> mine;
+    in property <length> l;
+    // 0 outranking mine, 1 leading and before mine
+    in property <int> kind: 0;
+    out property <int> rank: round(self.preferred-width / 1px);
+    spacing: 0px;
+    for b[j] in root.actions : Rectangle {
+        width: root.kind == 0
+            ? (BarRules.outranks(b, j, root.mine, root.index, root.l) ? 1px : 0px)
+            : (j < root.index && BarRules.lead-ok(b, root.l) ? 1px : 0px);
+        height: 1px;
+    }
+}
+
+
+// How many actions carry this id: a run of 1px boxes, its width the count. A destroyed glyph fires
+// no changed, so the bar asks this to forget a remembered focus id whose glyph left.
+export component IdProbe inherits HorizontalLayout {
+    in property <[AppAction]> actions;
+    in property <string> want;
+    out property <int> n: round(self.preferred-width / 1px);
+    spacing: 0px;
+    for b in root.actions : Rectangle { width: b.id == root.want ? 1px : 0px; height: 1px; }
 }
 
 // ── The header ──────────────────────────────────────────────────────────────────────────
@@ -147,6 +202,136 @@ export component AppHeader inherits Rectangle {
     in property <bool> window-bar: false;
     property <bool> controls-shown: root.show-window-controls || root.window-bar;
 
+    // ══ The bar contract ═══════════════════════════════════════════════════════════════
+    //
+    // One horizontal line, laid out once in the direction of reading with the native trailing
+    // controls reserved first. The arithmetic is `header_layout.rs`'s (the pure twin the tests
+    // hold to the spec's reference positions); `slint_parity` runs this component against it.
+    // Off by default: a header opts in with `bar-contract: true`, and the one that has not yet
+    // keeps the layout below it (`inline-count`) until its slice moves it over.
+    in property <bool> bar-contract: false;
+    // The persistent sidebar's width (AppScaffold.sidebar-width), 0 when there is none: the
+    // sidebar toggle aligns to its seam and the free gap starts exactly there.
+    in property <length> sidebar-width: 0px;
+    // The Terminal's 44px bar.
+    in property <bool> terminal: false;
+    // A shell route: no window controls, a trailing ‹ Desk instead.
+    in property <bool> route: false;
+    in property <string> desk-label: "Desk";
+    callback return-to-desk();
+    // The one filled action, separate from `actions`. Empty id: no primary.
+    in property <AppAction> primary: { id: "" };
+    // The More menu holds something besides spilled actions.
+    in property <bool> menu-has-extra: false;
+    // Read-only presence: a mind acting in this view. The actor and verb are said at full
+    // contrast with a labelled Stop; stopping is a broker operation, so the header only asks.
+    in property <string> presence-actor: "";
+    in property <string> presence-verb: "";
+    in property <string> presence-session: "";
+    in property <string> stop-label: "Stop";
+    callback stop-requested(string);
+    // A key pressed in the search field, for the host's own shortcuts. Unhandled: the field takes it.
+    callback search-key-pressed(KeyEvent) -> EventResult;
+    // Compact search has taken the bar.
+    in-out property <bool> searching: false;
+    out property <bool> search-focused: contract-input.has-focus;
+    in-out property <string> held-id;
+    in-out property <string> focus-id; in-out property <int> focus-serial: 0;
+    public function focus-action(id: string) { root.focus-id = id; root.focus-serial += 1; }
+    // The remembered glyph never outlives its glyph: forgotten once no action carries its id.
+    property <int> focus-present: lead-id.n + act-id.n;
+    lead-id := IdProbe { visible: false; actions: root.leading-actions; want: root.focus-id; }
+    act-id := IdProbe { visible: false; actions: root.actions; want: root.focus-id; }
+    changed focus-present => { if (root.focus-id != "" && root.focus-present == 0) { root.focus-id = ""; } }
+    changed focus-id => { if (root.focus-id != "" && root.focus-present == 0) { root.focus-id = ""; } }
+    public function focus-search() { root.searching = true; contract-input.focus(); }
+
+    property <length> l: root.width;
+    property <bool> mind-live: root.presence-session != "";
+    property <bool> tiny: root.l < 520px;
+    property <length> inset: root.tiny ? 10px : 18px;
+    property <length> pgap: root.tiny ? 4px : 8px;
+    property <length> ty: (root.height - 34px) / 2;
+    property <bool> glyphs: root.l < 920px || (root.mind-live && root.l < 1000px);
+    property <bool> name-shown: root.l >= (root.mind-live ? 672px : 570px);
+    property <bool> search-to-more: root.tiny || (root.mind-live && root.l < 640px);
+    property <bool> primary-to-more: root.tiny;
+    property <bool> has-primary: root.primary.id != "";
+    property <length> controls-w: root.controls-shown ? ((root.can-minimize || root.window-bar) ? 138px : 92px) : 0px;
+    property <length> desk-w: round((10px + 17px + 7px + desk-measure.preferred-width + 10px) / 1px) * 1px;
+    property <length> trail-x: root.route ? root.l - 8px - root.desk-w : root.controls-shown ? root.l - root.controls-w : root.l - root.pgap;
+    property <length> trail-gap: root.route ? 8px : root.controls-shown ? 13px : 0px;
+    property <length> name-x: root.inset + 33px;
+    property <length> name-w: round(title-measure.preferred-width / 1px) * 1px;
+    property <length> name-max-w: root.sidebar-width > 0px ? max(0px, root.sidebar-width - 52px - 8px - root.name-x) : root.name-w + 1px;
+    property <length> name-end: root.name-shown ? root.name-x + min(root.name-w, root.name-max-w) : root.inset + 22px;
+    property <length> presence-w: root.mind-live ? round((presence-measure.preferred-width + 100px) / 1px) * 1px : 0px;
+    property <length> presence-gap: root.presence-w > 0px ? root.presence-w + root.pgap : 0px;
+    // How many leading glyphs, eligible actions and menu-only actions there are, counted by
+    // the layout engine (one 1px box each).
+    property <int> n-lead: round(lead-probe.preferred-width / 1px);
+    property <int> n-elig: round(elig-probe.preferred-width / 1px);
+    property <int> n-menu: round(menu-probe.preferred-width / 1px);
+    property <length> lead-end: root.sidebar-width > 0px
+        ? root.inset + (root.sidebar-width - 26px) + 8px + root.presence-gap
+        : root.name-end + root.n-lead * (34px + root.pgap) + root.presence-gap + 8px;
+    property <bool> with-more-first: root.slider-label != "" || root.menu-has-extra || root.n-menu > 0
+        || (root.show-search && root.search-to-more) || (root.has-primary && root.primary-to-more);
+    property <length> more-x: root.trail-x - root.trail-gap - 34px;
+    property <length> primary-w: root.glyphs ? 34px : round((53px + primary-measure.preferred-width) / 1px) * 1px;
+    property <length> need: (!root.show-search || root.search-to-more) ? 0px : root.glyphs ? 34px : 200px;
+    pure function right-edge(more: bool) -> length { return more ? root.more-x - 8px : root.trail-x - root.trail-gap; }
+    pure function after-primary(more: bool) -> length {
+        return (root.has-primary && !root.primary-to-more) ? root.right-edge(more) - root.primary-w - root.pgap : root.right-edge(more);
+    }
+    pure function capacity(more: bool) -> int {
+        return max(0, floor((root.after-primary(more) - root.lead-end - root.need) / (34px + root.pgap)));
+    }
+    // First attempt without More when no persistent menu exists; reserve it and recompute on spill.
+    property <bool> with-more: root.with-more-first || root.n-elig > root.capacity(root.with-more-first);
+    property <int> inline-cap: min(root.n-elig, root.capacity(root.with-more));
+    property <length> after-p: root.after-primary(root.with-more);
+    property <length> free-end: root.after-p - root.inline-cap * (34px + root.pgap);
+    property <length> gap-w: root.free-end - root.lead-end;
+    property <length> search-pref: clamp(round(0.24 * (root.l / 1px - 18)) * 1px, 200px, 344px);
+    out property <bool> search-compact: root.glyphs || root.gap-w < 200px;
+    property <length> c-search-w: root.search-compact ? 34px : min(root.search-pref, root.gap-w);
+    property <length> search-x: root.search-compact ? root.free-end - 34px : round((root.lead-end + (root.gap-w - root.c-search-w) / 2) / 1px) * 1px;
+    property <length> primary-x: root.right-edge(root.with-more) - root.primary-w;
+    // The bar's answers, for the owner and for tests.
+    out property <length> m-search-x: root.search-x;
+    out property <length> m-search-w: root.c-search-w;
+    out property <length> m-primary-x: root.primary-x;
+    out property <length> m-primary-w: root.primary-w;
+    out property <length> m-more-x: root.more-x;
+    out property <bool> m-more-shown: root.with-more;
+    out property <length> m-controls-x: root.trail-x;
+    out property <length> m-lead-end: root.lead-end;
+    out property <length> m-name-w: root.name-w;
+    out property <length> m-primary-label-w: root.primary-w - 53px;
+    out property <length> m-presence-w: root.presence-w;
+    out property <bool> m-glyphs: root.glyphs;
+    out property <int> m-n-elig: root.n-elig;
+    out property <int> m-n-menu: root.n-menu;
+    out property <int> m-capacity: root.capacity(root.with-more);
+    out property <length> m-name-x: root.name-x;
+    out property <int> m-inline: root.inline-cap;
+    out property <bool> m-search-shown: root.bar-contract && root.show-search && !root.search-to-more;
+    out property <bool> m-primary-shown: root.bar-contract && root.has-primary && !root.primary-to-more;
+    // The y and height each drawn item takes, and inline-x(rank 0 = nearest the primary): the draws read these.
+    property <length> search-y: root.search-compact ? root.ty : (root.height - 32px) / 2;
+    property <length> search-h: root.search-compact ? 34px : 32px;
+    property <length> primary-h: root.glyphs ? 34px : 32px;
+    property <length> primary-y: (root.height - root.primary-h) / 2;
+    out property <length> m-search-y: root.search-y;
+    out property <length> m-search-h: root.search-h;
+    out property <length> m-primary-y: root.primary-y;
+    out property <length> m-primary-h: root.primary-h;
+    out property <length> m-more-y: root.ty; out property <length> m-lead-x: root.name-end + root.pgap;
+    out property <length> m-desk-w: root.desk-w;
+    pure public function inline-x(rank: int) -> length { return root.after-p - (rank + 1) * 34px - rank * root.pgap; }
+    property <bool> dim: root.window-bar && !WindowChrome.active;
+
     callback back();
     callback action(string);
     callback search-edited(string);
@@ -202,24 +387,44 @@ export component AppHeader inherits Rectangle {
     property <length> tip-x: 0px;
 
     // Not negotiable, and not a default an app can quietly override: this is the number.
-    height: Theme.h-app-header;
+    // The bar's height B: the token, 52, or the Terminal's 44.
+    // The bar's height B: 52 for an app on the bar contract, `h-app-header` (48) for one that has
+    // not opted in, or the Terminal's 44.
+    property <length> normal-height: root.bar-contract ? Theme.h-app-bar : Theme.h-app-header;
+    height: root.terminal ? Theme.h-app-header-terminal : root.normal-height;
     // The containing pane allocates our width. Do not feed responsive child
     // constraints back into a split pane's intrinsic width calculation.
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
     // The window's bar is the structural surface, a step brighter while the window is the active one.
-    background: root.window-bar && WindowChrome.active ? Theme.surface-structural-active : Theme.surface-structural;
+    // A window behind recedes: its header is muted (First light: #0b1524).
+    background: root.window-bar ? (WindowChrome.active ? Theme.surface-structural-active : Theme.behind-header) : Theme.surface-structural;
     vertical-stretch: 0;
 
     // The title's own width, unwrapped, for `title-want`: invisible, and out of every layout.
     title-measure := Text {
         visible: false;
         text: root.title;
-        font-size: Theme.fs-headline;
+        font-size: root.bar-contract ? Theme.fs-bar-name : Theme.fs-headline;
         font-weight: 600;
         x: 0px;
         y: 0px;
+    }
+
+    // Measuring only: the label of the primary and of Desk, the live actor's words, and the
+    // counts (one 1px box per match). None of it draws or takes input.
+    primary-measure := Text { visible: false; text: root.primary.label; font-size: Theme.fs-body-strong; font-weight: 600; x: 0px; y: 0px; }
+    desk-measure := Text { visible: false; text: root.desk-label; font-size: Theme.fs-body-strong; font-weight: 600; x: 0px; y: 0px; }
+    presence-measure := Text { visible: false; text: root.presence-actor + " · " + root.presence-verb; font-size: Theme.fs-caption; font-weight: 600; x: 0px; y: 0px; }
+    lead-probe := HorizontalLayout { visible: false; spacing: 0px;
+        for a in root.leading-actions : Rectangle { width: BarRules.lead-ok(a, root.l) ? 1px : 0px; height: 1px; }
+    }
+    elig-probe := HorizontalLayout { visible: false; spacing: 0px;
+        for a in root.actions : Rectangle { width: BarRules.eligible(a, root.l) ? 1px : 0px; height: 1px; }
+    }
+    menu-probe := HorizontalLayout { visible: false; spacing: 0px;
+        for a in root.actions : Rectangle { width: (!a.separator && !BarRules.eligible(a, root.l)) ? 1px : 0px; height: 1px; }
     }
 
     if root.show-divider : Rectangle {
@@ -257,7 +462,7 @@ export component AppHeader inherits Rectangle {
             }
         }
 
-        HorizontalLayout {
+        if !root.bar-contract : HorizontalLayout {
             padding-left: root.show-back ? Theme.sp-2 : Theme.sp-4;
             padding-right: root.controls-shown ? 0px : Theme.sp-3;
             spacing: root.width < 1000px ? Theme.sp-2 : Theme.sp-3;
@@ -507,7 +712,7 @@ export component AppHeader inherits Rectangle {
                 alignment: start;
                 horizontal-stretch: 0;
                 WindowControls {
-                    bar-height: Theme.h-app-header;
+                    bar-height: root.height;
                     maximized: root.window-bar ? WindowChrome.maximized : root.maximized;
                     show-minimize: root.can-minimize;
                     minimize => { if (root.window-bar) { WindowChrome.minimize(); } else { root.minimize(); } }
@@ -515,6 +720,309 @@ export component AppHeader inherits Rectangle {
                     close => { if (root.window-bar) { WindowChrome.close(); } else { root.close-window(); } }
                 }
             }
+        }
+    }
+
+    // ── The bar, positioned (bar-contract) ──
+    if root.bar-contract : Rectangle {
+        width: parent.width;
+        height: parent.height;
+
+        // Leading group: the identity glyph, then the name at 16 semibold.
+        if root.icon != "" : Icon {
+            commands: root.icon;
+            x: root.inset;
+            y: (root.height - 22px) / 2;
+            size: 22px;
+            thickness: 1.5px;
+            tint: root.app-id != "" ? AppColor.for-app(root.app-id) : Theme.accent;
+        }
+        if root.name-shown : Text {
+            x: root.name-x;
+            y: 0px;
+            width: min(root.name-w, root.name-max-w) + 1px;
+            height: root.height;
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.fs-bar-name;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.modified && root.name-shown : Rectangle {
+            x: root.name-x + min(root.name-w, root.name-max-w) + 8px;
+            y: (root.height - 7px) / 2;
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            background: Theme.amber;
+        }
+        // Leading glyphs (the sidebar toggle, mode switches). With a persistent sidebar the group
+        // finishes 18 before the seam, so the toggle aligns to it.
+        for a[idx] in root.leading-actions : BarGlyph {
+            property <int> before: lead-rank.rank;
+            lead-rank := RankProbe { visible: false; actions: root.leading-actions; index: idx; mine: a; l: root.width; kind: 1; }
+            visible: BarRules.lead-ok(a, root.width);
+            x: root.sidebar-width > 0px
+                ? root.sidebar-width - 18px - (root.n-lead - self.before) * 34px - (root.n-lead - self.before - 1) * root.pgap
+                : root.name-end + root.pgap + self.before * (34px + root.pgap);
+            y: root.ty;
+            icon: a.icon;
+            label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
+            id: a.id;
+            want-focus <=> root.focus-id;
+            held-id <=> root.held-id;
+            focus-serial: root.focus-serial;
+            active: a.active;
+            disabled: a.disabled;
+            clicked => { root.action(a.id); }
+        }
+
+        // A live mind here: who and what at full contrast, and a labelled Stop.
+        if root.mind-live : Rectangle {
+            x: root.lead-end - 8px - root.presence-w;
+            y: (root.height - 32px) / 2;
+            width: root.presence-w;
+            height: 32px;
+            border-radius: 8px;
+            background: Theme.role-y.transparentize(0.86);
+            accessible-role: text;
+            accessible-label: root.presence-actor + " " + root.presence-verb;
+            Rectangle { x: 10px; y: 13px; width: 6px; height: 6px; border-radius: 3px; background: Theme.role-y; }
+            Text {
+                x: 24px;
+                width: parent.width - 24px - 66px;
+                height: parent.height;
+                text: root.presence-actor + " · " + root.presence-verb;
+                color: Theme.text-primary;
+                font-size: Theme.fs-caption;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            YButton {
+                x: parent.width - 62px;
+                y: 0px;
+                width: 58px;
+                label: root.stop-label;
+                variant: 3;
+                size: 0;
+                clicked => { root.stop-requested(root.presence-session); }
+            }
+        }
+
+        // Search: a field centred in the free gap, or a bare glyph beside the primary.
+        if root.m-search-shown && !root.search-compact : Rectangle {
+            x: root.search-x;
+            y: root.search-y;
+            width: root.c-search-w;
+            height: root.search-h;
+            border-radius: 8px;
+            background: Theme.bg-input;
+            border-width: 1px;
+            border-color: contract-input.has-focus ? Theme.accent-dim : Theme.border-default;
+            opacity: root.dim ? 0.62 : 1.0;
+            clip: true;
+            accessible-role: text-input;
+            accessible-label: root.search-placeholder;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                spacing: 9px;
+                Icon { commands: Icons.search; size: 16px; tint: Theme.text-dim; thickness: 1.6px; y: (parent.height - self.height) / 2; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    // The one field: the compact form moves this same input, so there is a single place a query lives.
+                    if root.search-text == "" && !contract-input.has-focus : Text {
+                        text: root.search-placeholder;
+                        color: Theme.text-dim;
+                        font-size: Theme.fs-body;
+                        vertical-alignment: center;
+                        height: 100%;
+                    }
+                }
+            }
+        }
+        if root.m-search-shown && root.search-compact && !root.searching : BarGlyph {
+            x: root.search-x;
+            y: root.ty;
+            icon: Icons.search;
+            label: root.search-placeholder;
+            marked: root.search-text != "";
+            dim: root.dim;
+            clicked => { root.focus-search(); }
+        }
+        // Compact search takes the bar on activation: the controls stay, and so do Stop and a close action.
+        if root.m-search-shown && root.search-compact && root.searching : Rectangle {
+            x: root.inset;
+            y: (root.height - 32px) / 2;
+            width: root.trail-x - root.trail-gap - root.inset;
+            height: 32px;
+            border-radius: 8px;
+            background: Theme.bg-input;
+            border-width: 1px;
+            border-color: Theme.accent-dim;
+            clip: true;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 4px;
+                spacing: 9px;
+                Icon { commands: Icons.search; size: 16px; tint: Theme.text-dim; thickness: 1.6px; y: (parent.height - self.height) / 2; }
+                Rectangle { horizontal-stretch: 1; }
+                BarGlyph {
+                    icon: Icons.close;
+                    label: "Close search";
+                    y: -1px;
+                    width: 30px;
+                    height: 30px;
+                    clicked => {
+                        root.search-text = "";
+                        root.search-edited("");
+                        root.searching = false;
+                    }
+                }
+            }
+        }
+        // Inline secondaries: rank 0 nearest the primary, then outward. A bare 34 glyph each.
+        for a[idx] in root.actions : BarGlyph {
+            property <int> rank: keep-rank.rank;
+            keep-rank := RankProbe { visible: false; actions: root.actions; index: idx; mine: a; l: root.width; kind: 0; }
+            visible: BarRules.eligible(a, root.width) && self.rank < root.inline-cap && !(root.searching && root.search-compact);
+            x: root.inline-x(self.rank);
+            y: root.ty;
+            icon: a.icon;
+            label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
+            id: a.id;
+            want-focus <=> root.focus-id;
+            held-id <=> root.held-id;
+            focus-serial: root.focus-serial;
+            active: a.active;
+            disabled: a.disabled || a.loading;
+            dim: root.dim;
+            clicked => { root.action(a.id); }
+        }
+
+        // The one primary: filled, 32 high, radius 7, measured; a bare glyph when narrow.
+        if root.m-primary-shown && !(root.searching && root.search-compact) : Rectangle {
+            x: root.primary-x;
+            y: root.primary-y;
+            width: root.primary-w;
+            height: root.primary-h;
+            border-radius: root.glyphs ? 8px : 7px;
+            background: root.primary.disabled ? Theme.hover-fill-strong : Theme.accent;
+            opacity: root.dim ? 0.62 : 1.0;
+            accessible-role: button;
+            accessible-label: root.primary.label;
+            accessible-enabled: !root.primary.disabled;
+            accessible-action-default => { if (!root.primary.disabled) { root.action(root.primary.id); } }
+            primary-fs := FocusScope {
+                enabled: !root.primary.disabled;
+                key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.action(root.primary.id); return accept; } return reject; }
+            }
+            TouchArea {
+                enabled: !root.primary.disabled; mouse-cursor: pointer;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { primary-fs.focus(); } }
+                clicked => { root.action(root.primary.id); }
+            }
+            Icon {
+                commands: root.primary.icon;
+                size: 17px;
+                tint: Theme.text-on-accent;
+                thickness: 1.7px;
+                x: root.glyphs ? (parent.width - self.width) / 2 : 14px;
+                y: (parent.height - self.height) / 2;
+            }
+            if !root.glyphs : Text {
+                x: 14px + 17px + 8px;
+                width: parent.width - self.x - 14px;
+                height: parent.height;
+                text: root.primary.label;
+                color: Theme.text-on-accent;
+                font-size: Theme.fs-body-strong;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            if primary-fs.has-focus : Rectangle {
+                border-width: 2px; border-radius: parent.border-radius; border-color: Theme.focus-rim;
+            }
+        }
+
+        // More: 34 × 34, plain ellipsis. Not drawn at all (nor its gap) when there is nothing in it.
+        if root.with-more : BarGlyph {
+            x: root.more-x;
+            y: root.ty;
+            icon: Icons.more;
+            label: "More";
+            dim: root.dim;
+            clicked => {
+                overflow-menu.show();
+            }
+        }
+
+        // A shell route's trailing ‹ Desk: 34 high, 10 padding, 17 arrow, 7 gap, the measured word.
+        if root.route : Rectangle {
+            x: root.trail-x;
+            y: root.ty;
+            width: root.desk-w;
+            height: 34px;
+            border-radius: 8px;
+            background: desk-ta.has-hover ? Theme.hover-fill-strong : transparent;
+            accessible-role: button;
+            accessible-label: root.desk-label;
+            accessible-action-default => { root.return-to-desk(); }
+            desk-fs := FocusScope {
+                key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.return-to-desk(); return accept; } return reject; }
+            }
+            desk-ta := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { desk-fs.focus(); } }
+                clicked => { root.return-to-desk(); }
+            }
+            Icon { commands: Icons.arrow-left; size: 17px; x: 10px; y: (parent.height - self.height) / 2; tint: Theme.text-secondary; thickness: 1.6px; }
+            Text { x: 10px + 17px + 7px; height: parent.height; text: root.desk-label; color: Theme.text-primary; font-size: Theme.fs-body-strong; font-weight: 600; vertical-alignment: center; }
+            if desk-fs.has-focus : Rectangle { border-width: 2px; border-radius: 8px; border-color: Theme.focus-rim; }
+        }
+
+        // The native trailing cluster: 46 targets at L−138, L−92, L−46, the bar's full height.
+        if root.controls-shown && !root.route : WindowControls {
+            x: root.l - root.controls-w;
+            y: 0px;
+            width: root.controls-w;
+            height: root.height;
+            bar-height: root.height;
+            maximized: root.window-bar ? WindowChrome.maximized : root.maximized;
+            show-minimize: root.can-minimize;
+            minimize => { if (root.window-bar) { WindowChrome.minimize(); } else { root.minimize(); } }
+            toggle-maximize => { if (root.window-bar) { WindowChrome.toggle-maximize(); } else { root.toggle-maximize(); } }
+            close => { if (root.window-bar) { WindowChrome.close(); } else { root.close-window(); } }
+        }
+    }
+
+    // The one input. Visible only where a field is on screen; Enter accepts, Escape clears and gives the keys back.
+    contract-input := TextInput {
+        visible: root.bar-contract && ((root.m-search-shown && !root.search-compact) || root.searching);
+        x: root.searching ? root.inset + 35px : root.search-x + 35px;
+        y: (root.height - 32px) / 2;
+        width: root.searching ? root.trail-x - root.trail-gap - root.inset - 35px - 40px : root.c-search-w - 35px - 8px;
+        height: 32px;
+        text <=> root.search-text;
+        color: Theme.text-primary;
+        font-size: Theme.fs-body;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-role: text-input;
+        accessible-label: root.search-placeholder;
+        edited => { root.search-edited(self.text); }
+        accepted => { root.search-accepted(self.text); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.search-text = "";
+                root.search-edited("");
+                root.searching = false;
+            }
+            // The window's own keys (Ctrl+E, Ctrl+N, Escape) still work from the field: the
+            // header is not inside the app's key scope, so the host is asked.
+            return root.search-key-pressed(e);
         }
     }
 
@@ -528,9 +1036,9 @@ export component AppHeader inherits Rectangle {
 
     overflow-menu := PopupWindow {
         forward-focus: menu-keys;
-        x: max(0px, root.width - self.width - (root.controls-shown ? 120px : 12px));
+        x: root.bar-contract ? max(8px, min(root.width - self.width - 8px, root.more-x + 34px - self.width)) : max(0px, root.width - self.width - (root.controls-shown ? 120px : 12px));
         y: root.height - 2px;
-        width: 252px;
+        width: root.bar-contract ? 236px : 252px;
         // What the slider row takes below the list, and nothing without one.
         property <length> slider-room: root.slider-label != "" ? slider-block.preferred-height : 0px;
         height: min(root.menu-max-height, menu-items.preferred-height + self.slider-room);
@@ -571,9 +1079,42 @@ export component AppHeader inherits Rectangle {
                         width: parent.width;
                         padding: 6px;
                         spacing: 0px;
+                        // What the width moved off the bar: the search and the primary come first.
+                        if root.bar-contract && root.show-search && root.search-to-more : Rectangle {
+                            height: 34px;
+                            border-radius: Theme.r-sm;
+                            background: search-row.has-hover ? Theme.hover-fill-strong : transparent;
+                            accessible-role: button;
+                            accessible-label: root.search-placeholder;
+                            accessible-action-default => { overflow-menu.close(); root.focus-search(); }
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 10px;
+                                Icon { commands: Icons.search; size: 16px; y: (parent.height - self.height) / 2; tint: Theme.text-secondary; }
+                                Text { text: root.search-placeholder; color: Theme.text-primary; font-size: Theme.fs-body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            }
+                            search-row := TouchArea { mouse-cursor: pointer; clicked => { overflow-menu.close(); root.focus-search(); } }
+                        }
+                        if root.bar-contract && root.has-primary && root.primary-to-more : Rectangle {
+                            height: 34px;
+                            border-radius: Theme.r-sm;
+                            background: primary-row.has-hover ? Theme.hover-fill-strong : transparent;
+                            accessible-role: button;
+                            accessible-label: root.primary.label;
+                            accessible-action-default => { overflow-menu.close(); root.action(root.primary.id); }
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 10px;
+                                Icon { commands: root.primary.icon; size: 16px; y: (parent.height - self.height) / 2; tint: Theme.accent; }
+                                Text { text: root.primary.label; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            }
+                            primary-row := TouchArea { mouse-cursor: pointer; clicked => { overflow-menu.close(); root.action(root.primary.id); } }
+                        }
                         for a[idx] in root.actions : Rectangle {
-                            height: idx < root.inline-count ? 0px : a.separator ? 9px : 34px;
-                            visible: idx >= root.inline-count;
+                            // In the contract the bar keeps a ranked subset, not a prefix: a row is
+                            // hidden when its action is on the bar, and a separator never shows.
+                            menu-rank := RankProbe { visible: false; actions: root.actions; index: idx; mine: a; l: root.width; kind: 0; }
+                            property <bool> on-bar: root.bar-contract ? (a.separator || (BarRules.eligible(a, root.width) && menu-rank.rank < root.inline-cap)) : idx < root.inline-count;
+                            height: self.on-bar ? 0px : a.separator ? 9px : 34px;
+                            visible: !self.on-bar;
                             border-radius: Theme.r-sm;
                             background: !a.separator && (row-touch.has-hover || root.menu-index == idx) ? Theme.hover-fill-strong : transparent;
                             accessible-role: button;

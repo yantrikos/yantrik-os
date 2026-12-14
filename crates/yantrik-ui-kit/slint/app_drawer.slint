@@ -1,0 +1,69 @@
+// app_drawer.slint — what an app lays in the scaffold's sidebar or inspector rectangle
+// ═══════════════════════════════════════════════════════════════════════════════════════
+//
+// Slint gives a component one `@children`, and AppScaffold's is the work region. The sidebar's and
+// the inspector's contents are therefore the app's, laid as siblings AFTER the scaffold, which is
+// what draws them above the scaffold's scrim (clicks on them reach them; clicks on the scrim close
+// the drawer). AppDrawer is the wrapper that gives every such panel the same keyboard behaviour,
+// so an app does not write it:
+//
+//   frame := AppScaffold { …the work… }
+//   AppDrawer { x: 0px; width: frame.sidebar-panel-width; height: frame.height;
+//       modal: frame.sidebar-drawer; close-requested => { frame.close-drawers(); }
+//       …the library… }
+//
+// While `modal` (it is open over the work, a drawer):
+//   - focus moves into it when it opens, and Tab stays inside it: two zero-size stops, one before
+//     the content and one after, bring the focus back to the drawer's own scope, so the covered
+//     work and bar cannot be reached by Tab. (Shift+Tab on the first control stays on it.)
+//   - Escape, from anywhere inside it, asks to close it (`close-requested`), from this scope and
+//     not from the app's own key handler.
+// Not modal (persistent beside the work) it is only a rectangle: no trap, no stops.
+import { Theme } from "theme.slint";
+
+export component AppDrawer inherits Rectangle {
+    // Drawn over the work: traps Tab, takes Escape and takes the focus when it opens.
+    in property <bool> modal: false;
+    callback close-requested();
+    // Put the focus on the drawer's own scope: the next Tab lands on its first control.
+    public function focus-in() { scope.focus(); }
+    out property <bool> holds-focus: scope.has-focus;
+
+    clip: true;
+    background: root.modal ? Theme.surface-structural : transparent;
+
+    // A drawer created already open (`if frame.inspector-shown`) never sees `modal` change.
+    init => { if (root.modal) { scope.focus(); } }
+    changed modal => { if (root.modal) { scope.focus(); } }
+
+    // Shift+Tab off the first control lands here and is sent back in.
+    before := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.modal;
+        focus-on-click: false;
+        focus-gained(reason) => { if (root.modal) { scope.focus(); } }
+    }
+    scope := FocusScope {
+        width: root.width;
+        height: root.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: root.modal;
+        key-pressed(event) => {
+            if (root.modal && event.text == Key.Escape) {
+                root.close-requested();
+                return accept;
+            }
+            return reject;
+        }
+        @children
+    }
+    // Tab off the last control lands here and goes back to the top of the drawer.
+    after := FocusScope {
+        width: 0px;
+        height: 0px;
+        enabled: root.modal;
+        focus-on-click: false;
+        focus-gained(reason) => { if (root.modal) { scope.focus(); } }
+    }
+}

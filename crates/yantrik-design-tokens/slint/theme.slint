@@ -323,6 +323,13 @@ export global Theme {
     out property <color> surface-structural:  Theme.bg-surface;
     out property <color> surface-structural-active: ThemeMode.dark ? #172435 : #ffffff;
     out property <color> surface-floating:    Theme.bg-card;
+    // The focused window's one crisp edge (First light dark: ice), and the rim of a window behind.
+    // No shadow on either renderer: a VM draws none, so the edge does the separating.
+    out property <color> focus-rim:           ThemeMode.dark ? #a6dafe : #14253b8c;
+    out property <color> inactive-rim:        ThemeMode.dark ? #41516a : #14253b3d;
+    // A window behind recedes: its header is muted and its body sits under this navy tint.
+    out property <color> behind-header:       ThemeMode.dark ? #0b1524 : #e9eef5;
+    out property <color> behind-tint:         ThemeMode.dark ? #020b1c70 : #14253b1f;
     out property <color> edge-window-active:  ThemeMode.dark ? #ffffff66 : #14253b8c;
     out property <color> edge-floating:       ThemeMode.dark ? #ffffff2e : #14253b3d;
 
@@ -404,9 +411,10 @@ export global Theme {
     // it is not a surface that adapts, it is the one colour in the OS that means "this
     // discards what is on screen", and every desktop agrees on it.
     //
-    // config/labwc/themerc carries this same value for the compositor's own titlebars. If it
-    // changes here it changes there; there is no import between Slint and a themerc.
-    out property <color> color-close-hover:  #e05263;
+    // config/labwc/themerc no longer carries a close-hover key: labwc 0.8.3 does not parse one
+    // (`window.*.button.hover.bg.color` is not a 0.8.3 key, so the compositor's own titlebars hover
+    // with labwc's common treatment). This is therefore the only place the value lives.
+    out property <color> color-close-hover:  #c63f52;
     out property <color> color-warning:      ThemeMode.dark ? #ffb74d : #e65100;
     out property <color> color-warning-dim:  ThemeMode.dark ? #ffb74d28 : #e6510020;
     out property <color> color-purple:       ThemeMode.dark ? #b084e0 : #7840b0;
@@ -548,6 +556,8 @@ export global Theme {
     out property <int>    fw-title-1: 600;
     out property <length> fs-title-2: 17px * TextScale.factor;      // Sub-section headers, semibold (was 16; First light 8: 17-18)
     out property <int>    fw-title-2: 600;
+    // The app or object name in the bar: 16 semibold (the bar contract).
+    out property <length> fs-bar-name: 16px * TextScale.factor;
     out property <length> fs-headline: 15px * TextScale.factor;     // Toolbar titles, emphasized text
     out property <int>    fw-headline: 600;
     out property <length> fs-body: 14px * TextScale.factor;         // Primary UI text
@@ -678,6 +688,15 @@ export global Theme {
     // kit reads it, and nothing else is allowed to decide how tall an app's top edge is. It was
     // 28, 32, 36, 44, 48, 56 and 64 across sixteen apps when each of them drew its own.
     out property <length> h-app-header: 48px;
+    // The bar of an app that has opted into the bar contract (`bar-contract: true`): 52. Apps that
+    // have not keep `h-app-header` (48) and every fixed offset that reads it, until their slice.
+    out property <length> h-app-bar: 52px;
+    // The Terminal's bar: one 44px bar contiguous with the well (First light, app shell).
+    out property <length> h-app-header-terminal: 44px;
+    // The bar's measures (the bar contract): a 46px target at full bar height, the 34px More and
+    // glyph targets, the gap between the primary and More, and the trailing cluster's width.
+    out property <length> bar-control-width: 46px;
+    out property <length> bar-target: 34px;
 
     // ─── Desktop layout sizes ─────────────────────────────────────
     out property <length> status-bar-height: 36px;
