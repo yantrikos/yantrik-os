@@ -36,6 +36,9 @@ pub fn new_tab(m: &mut Model, fx: &mut Fx, why: Why, owner: Option<crate::owner:
 /// Start a shell, in `dir` if one is given, else where the active shell is.
 pub fn start(m: &mut Model, fx: &mut Fx, why: Why, dir: Option<PathBuf>, owner: Option<crate::owner::Owner>) {
     m.spawning += 1;
+    // Every shell started in a Mind's window is that Mind's, in the outside view: whoever asked
+    // (a button, a restart, a restored layout), the window never holds a person's shell (#1742).
+    let owner = owner.or_else(|| m.window.owner());
     let (rows, cols, notify) = (m.rows, m.cols, m.hub.notifier());
     let active = m.session().cloned();
     let lost = match &why {

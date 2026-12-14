@@ -488,7 +488,7 @@ content, and a content action a paired action takes back stays `standard` (`add_
 | studio | `upscale`, `open`, `delete`, `cancel`, `cancel_all` | standard | library content and job steering |
 | system-monitor | `sort_processes`, `filter_processes` | standard | view state |
 | system-monitor | `kill_process` | dangerous | ends what somebody else is running |
-| terminal | `run`, `send_input`, `new_tab`, `open_directory` | sensitive | arbitrary commands in the window the person is looking at |
+| terminal | `run`, `send_input`, `new_tab`, `open_directory` | sensitive | arbitrary commands. A Mind's (a call with an agent token) go to a Terminal window of its own, `terminal#N`, never the person's: `run` is the agent's own terminal (`shell.agent_run`), the rest go to `terminal#N`, which `new_tab` and `open_directory` open first if it has none. A call with no agent token (owner 0, such as the in-process companion) is refused: it has no window of its own |
 | editor | `new`, `open`, `save`, `save_as`, `show`, `close`, `cancel`, `find`, `find-next`, `find-prev`, `replace_text`, `replace`, `replace-all`, `append`, `undo`, `redo`, `select_tab` | standard | buffer and file content, `undo` beside it; `close` refuses unsaved changes rather than deciding about them. Each `describe.tabs[i]` carries `opened_by` (`"person"`, or `"agent"` for a call with an agent token; the runtime gives a handler no agent name) and `opened_by_you` (`true`/`false` against the caller of that describe or act, compared by a digest of its token; `null` for a mind-account `describe`, which carries no token). Tabs open, and every edit (`append`, `set_content`, `replace`, `undo`, typing) is allowed, only while the open tabs hold at most 64 MiB of text between them, each tab counted at the larger of its text and its saved copy (at most 128 tabs; it was a fixed eight); an edit past it is refused with the tab unchanged. A tab restored from drafts is the person's; who opened a tab is never written to the drafts file. The refusal to open names the caller's oldest saved tab as `select_tab index=N` then `close`, never a modified one, or says none were opened by the caller and names the oldest saved tab the person could close. An agent's `close` of a tab the person opened with unsaved changes, or with changes `undo` set aside in `redo`, is refused. `close` and `discard` name a hidden tab `(hidden)` in their answers. Added after a mind on VM 520 closed the person's saved tab to make room (4 October) |
 | editor | `read` | safe | a read of tabs already open: the tab in front or another by number (`tab`), one page under 3,400 characters from `from_line`; the answer names the next call. It takes no `path`: a safe read runs unasked in plan mode, phone turns and read-only roles, and a path would reach every text file in the home, so a file not yet open goes through `open` (standard) first. `describe.content` stops at 4,000 characters and now says so (`content_cut`, `read_with`), as does `open`'s answer. Added after a mind on VM 520 could not read a 9.5 KB spec (4 October) |
 | editor | `discard`, `set_content` | sensitive | throws work away; replaces the buffer wholesale |
@@ -696,6 +696,19 @@ one, not another. `yos ls` lists each as `terminal#N`, with who opened it; `desc
 with no number is the person's window, and `describe terminal#N` / `act terminal#N <action>` take
 the number.
 
+- With an agent token, `yos-mcp` sends every Terminal act of a Mind (`send_input`, `new_tab`,
+  `open_directory`, `set_layout`, `split_pane`, `focus_pane`, `set_opacity`; `run` is the agent's own
+  terminal) to that Mind's `terminal#N`, whatever app name it gave. `new_tab` and `open_directory`
+  open the window first when it has none; the other acts say so and do nothing. A caller with no
+  agent token (owner 0, the in-process companion) has no window and stays refused.
+- A Mind's own window works in Mind View too (where a Mind's apps open by default): the person sees
+  it read-only, its own Mind acts in it, and every other Mind is refused.
+- A Mind's window always starts fresh: its folder is removed before launch (or the launch is
+  refused), a number whose socket still answers is never given out again, every pane ever started
+  in it is the Mind's outside-view shell, and it fails closed without a private `$XDG_RUNTIME_DIR`
+  (never `/tmp`; the root is 0700 and each `N` folder must be this account's, not a symlink).
+- `window.json` is honoured only in a profile `i<N>` whose file says `instance == N`; anywhere else
+  it is deleted and the window stays the person's.
 - A Mind's `act` goes only to a window it opened. The person's window refuses every Mind (`new_tab`,
   `open_directory`, `run`, `send_input`, `set_layout`, `split_pane`, `focus_pane`, `set_opacity`),
   and another Mind's window refuses all but its own; the window checks it, not only the shell.

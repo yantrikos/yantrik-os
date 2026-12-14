@@ -58,7 +58,10 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
     fx.unchanged();
     // In a Mind's copy nothing is typed, started, searched or explained: the screen is hidden.
     // The window says why, as well as the caller: a refused key or action is no silent log line.
-    if let Err(refused) = yantrik_app::for_mind::refuse_if(m.for_mind, reads_or_feeds_a_shell(&command)) {
+    // Except the window's own Mind: a Mind's window is drawn read-only for the person in Mind View
+    // (`for_mind`), and its owner acts in it all the same. Everyone else is refused there, as ever.
+    let its_owner = matches!(&command, Command::FromMind(owner, _) if m.window.admits(*owner).is_ok());
+    if let Err(refused) = yantrik_app::for_mind::refuse_if(m.for_mind && !its_owner, reads_or_feeds_a_shell(&command)) {
         refuse(m, fx, refused.sentence);
         return Ok(());
     }

@@ -23,9 +23,9 @@ const NO_SHELL: &str = "No shell is open in this Terminal; `new_tab` starts one.
 fn busy_with(why: &crate::session::Blocked) -> String {
     let program = match why {
         crate::session::Blocked::Program(p) => p.as_str(),
-        crate::session::Blocked::Unreadable => return "This tab has a job in front, and a program whose name could not be read is in front, so it is not known to take typed input. Only the person's own keyboard types there. Open a tab of your own with `new_tab`. Nothing was sent.".into(),
+        crate::session::Blocked::Unreadable => return "This tab has a job in front, and a program whose name could not be read is in front, so it is not known to take typed input. Only the person's own keyboard types there. Open a tab of your own in your Terminal window with `new_tab`. Nothing was sent.".into(),
     };
-    format!("This tab is running {program}, an interactive program that acts on what is typed to it (another agent's session, or a full-screen program). Only the person's own keyboard types there. Run it with `agent_run`, or open a tab of your own with `new_tab`. Nothing was sent.")
+    format!("This tab is running {program}, an interactive program that acts on what is typed to it (another agent's session, or a full-screen program). Only the person's own keyboard types there. Run it with `agent_run`, or open a tab of your own in your Terminal window with `new_tab`. Nothing was sent.")
 }
 
 /// A Mind's own tab (one it opened, in the outside view) is its to type into whatever runs there:

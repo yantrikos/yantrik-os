@@ -122,7 +122,6 @@ pub const ENTRIES: &[Entry] = &[
     other(Data, "memory", "harness memory databases"),
     other(Data, "minds", "harness conversations"),
     // state
-    apps(State, "terminal", "shell (leaves a Mind's Terminal window its number and its Mind's token, window.json, #1742)", "terminal"),
     other(State, "perception-journal", "perception-journal"),
     other(State, "perf-history.jsonl", "scripts/perf-scoreboard.sh (one JSON line per run, #1600)"),
     other(State, "gateway-calls.jsonl", "shell gateway"),

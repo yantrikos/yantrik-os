@@ -52,13 +52,23 @@ pub enum Plan {
     Start(u32),
 }
 
+/// One window the shell started.
+struct Started {
+    n: u32,
+    /// The Mind it is for (`agent:<id>`), and a digest of the token the window was given: the
+    /// window admits by its token, so a window is reused only for the same token (a re-attached
+    /// agent with a new token is not handed a window that refuses it).
+    mind: String,
+    token: String,
+    home: PathBuf,
+}
+
 #[derive(Default)]
 struct Windows {
     /// The last number given; numbers are not reused while the shell lives, so a name never
     /// means two windows.
     last: u32,
-    /// Each window the shell started: its number, the Mind it is for and the folder it keeps its files in.
-    started: Vec<(u32, String, PathBuf)>,
+    started: Vec<Started>,
 }
 
 static WINDOWS: Mutex<Option<Windows>> = Mutex::new(None);
@@ -68,16 +78,29 @@ fn with<T>(f: impl FnOnce(&mut Windows) -> T) -> T {
     f(guard.get_or_insert_with(Windows::default))
 }
 
-/// Which window `mind` gets: the one it has if it is still open (`open(n)` says), else a new one.
-/// Decided and recorded together, so two calls in one instant are two numbers.
-pub fn plan(mind: &str, root: &Path, open: impl Fn(u32) -> bool) -> Plan {
+/// A digest of a token, so the registry never holds one.
+pub fn fingerprint(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Which window `mind` gets: the one it has if it is still up (`up(n)` says: running or answering)
+/// and was started with this very token, else a new one. A new number is never one that is up
+/// (after a restart of the shell the numbers start again, and an old window may still answer on
+/// its number). Decided and recorded together, so two calls in one instant are two numbers.
+pub fn plan(mind: &str, token: &str, root: &Path, up: impl Fn(u32) -> bool) -> Plan {
+    let digest = fingerprint(token);
     with(|w| {
-        if let Some((n, _, _)) = w.started.iter().find(|(n, who, _)| who == mind && open(*n)) {
-            return Plan::Reuse(*n);
+        if let Some(s) = w.started.iter().find(|s| s.mind == mind && s.token == digest && up(s.n)) {
+            return Plan::Reuse(s.n);
         }
-        w.last = w.last.max(FIRST - 1) + 1;
-        let n = w.last;
-        w.started.push((n, mind.to_string(), home_of(root, n)));
+        let mut n = w.last.max(FIRST - 1) + 1;
+        while up(n) && n < 9999 {
+            n += 1;
+        }
+        w.last = n;
+        w.started.retain(|s| s.n != n);
+        w.started.push(Started { n, mind: mind.to_string(), token: digest, home: home_of(root, n) });
         Plan::Start(n)
     })
 }
@@ -87,27 +110,11 @@ pub fn home_of(root: &Path, n: u32) -> PathBuf {
     root.join(n.to_string())
 }
 
-/// The Mind window `n` is for, if the shell started it.
-pub fn owner_of(n: u32) -> Option<String> {
-    with(|w| w.started.iter().find(|(m, _, _)| *m == n).map(|(_, who, _)| who.clone()))
-}
-
-/// Whether `mind` may act on the window called `name` (`terminal#2`): only on one it opened. The
-/// person's `terminal` is no Mind's. The window enforces the same itself; this is the answer the
-/// shell gives where it can say so first.
-pub fn may_act(mind: &str, name: &str) -> Result<(), String> {
-    match parse(name) {
-        None => Err(format!("`{name}` is the person's own Terminal; a Mind acts only on a Terminal window it opened (`open_app terminal`).")),
-        Some(n) if owner_of(n).as_deref() == Some(mind) => Ok(()),
-        Some(_) => Err(format!("`{name}` was opened by another Mind; `open_app terminal` starts one of yours.")),
-    }
-}
-
 /// What the new process is started with, for the window `app_id` if it is one the shell planned:
 /// its own files and its own instance, so it is a second window and not the person's.
 pub fn env_for(app_id: &str) -> Vec<(&'static str, String)> {
     let Some(n) = number_of(app_id) else { return Vec::new() };
-    let Some(home) = with(|w| w.started.iter().find(|(m, _, _)| *m == n).map(|(_, _, home)| home.clone())) else {
+    let Some(home) = with(|w| w.started.iter().find(|s| s.n == n).map(|s| s.home.clone())) else {
         return Vec::new();
     };
     vec![("YANTRIK_HOME", home.display().to_string()), ("YANTRIK_PROFILE", format!("i{n}"))]
@@ -141,14 +148,81 @@ pub fn leave(home: &Path, n: u32, token: &str) -> std::io::Result<()> {
     }
 }
 
-/// The folder the Mind windows keep their files in: this session's runtime folder, private to the
-/// account, so what a Mind's Terminal keeps goes when the session does.
-pub fn root() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("yantrik-mind-terminals")
+/// Why a Mind's window is not opened without a private runtime folder.
+pub const NO_PRIVATE_FOLDER: &str = "A Terminal window of your own is not opened: this session has no private runtime folder \
+    ($XDG_RUNTIME_DIR) to keep its files and your token in, and the shell will not use a shared folder like /tmp for that. Nothing was started.";
+
+/// Who we are: the account the folders must belong to.
+fn me() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+/// `path` is a real folder (not a symlink, not a file) owned by `uid`.
+pub fn check_folder(path: &Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{} is a symbolic link", path.display()));
+    }
+    if !meta.is_dir() {
+        return Err(format!("{} is not a folder", path.display()));
+    }
+    if meta.uid() != uid {
+        return Err(format!("{} belongs to another account", path.display()));
+    }
+    Ok(())
+}
+
+/// The folder the Mind windows keep their files in: `yantrik-mind-terminals` in this session's
+/// runtime folder (`$XDG_RUNTIME_DIR`), created 0700 and checked to be this account's and no
+/// symlink. Without such a folder there is no root and no window: never `/tmp`.
+pub fn root() -> Result<PathBuf, String> {
+    root_in(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from), me())
+}
+
+/// [`root`] for a given runtime folder and account.
+pub fn root_in(runtime: Option<PathBuf>, uid: u32) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let base = runtime.filter(|p| p.is_absolute()).ok_or(NO_PRIVATE_FOLDER)?;
+    check_folder(&base, uid).map_err(|why| format!("{NO_PRIVATE_FOLDER} ({why})"))?;
+    let root = base.join("yantrik-mind-terminals");
+    match std::fs::symlink_metadata(&root) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&root)
+                .map_err(|e| format!("Could not prepare a Terminal window of your own: {e}"))?;
+        }
+        Err(e) => return Err(format!("Could not prepare a Terminal window of your own: {e}")),
+    }
+    check_folder(&root, uid).map_err(|why| format!("Not opening a Terminal window of your own: {why}. Nothing was started."))?;
+    // Ours, and nobody else's to enter, whatever it was made with.
+    let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+    Ok(root)
+}
+
+/// Make window `n`'s folder, fresh: an earlier window's folder (its settings, layout, history) is
+/// removed first, and the window is not opened if that cannot be done. Checked before and after:
+/// the root and the folder are this account's and no symlink.
+pub fn prepare(root: &Path, n: u32, uid: u32) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let refuse = |why: String| format!("Not opening a Terminal window of your own: {why}. Nothing was started.");
+    check_folder(root, uid).map_err(&refuse)?;
+    let home = home_of(root, n);
+    match std::fs::symlink_metadata(&home) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(refuse(format!("{} is a symbolic link", home.display()))),
+        Ok(meta) if meta.is_dir() => {
+            check_folder(&home, uid).map_err(&refuse)?;
+            std::fs::remove_dir_all(&home).map_err(|e| refuse(format!("the folder of an earlier window ({}) could not be removed: {e}", home.display())))?;
+        }
+        Ok(_) => std::fs::remove_file(&home).map_err(|e| refuse(format!("{} could not be removed: {e}", home.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(refuse(format!("{}: {e}", home.display()))),
+    }
+    std::fs::DirBuilder::new().mode(0o700).create(&home).map_err(|e| refuse(format!("{}: {e}", home.display())))?;
+    check_folder(&home, uid).map_err(&refuse)?;
+    Ok(home)
 }
 
 /// The answer's note: what the Mind has and how to reach it.
@@ -173,8 +247,9 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
     let (Some(mind), Some(token)) = (crate::mind_view::mind_id_now(), yantrik_app_runtime::control::agent_token()) else {
         return Ok(None);
     };
-    let open = |n: u32| crate::running::is_running(&app_id(n)) || answers(n);
-    let n = match plan(&mind, &root(), open) {
+    let root = root()?;
+    let up = |n: u32| crate::running::is_running(&app_id(n)) || answers(n);
+    let n = match plan(&mind, &token, &root, up) {
         Plan::Reuse(n) => {
             return Ok(Some(serde_json::json!({
                 "launching": APP, "describe_as": name(n), "window": "appeared", "instance": name(n), "note": note(n, true),
@@ -182,7 +257,7 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
         }
         Plan::Start(n) => n,
     };
-    start(n, &token, catalogue)?;
+    start(n, &token, &root, catalogue)?;
     let answer = serde_json::json!({ "launching": APP, "describe_as": name(n), "instance": name(n), "note": note(n, false) });
     let wait = move || {
         let id = app_id(n);
@@ -209,12 +284,12 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
 
 /// Start window `n` for the Mind whose token is `token`, through the dock's own launch (the
 /// registry, the reaper, Mind View's seat when that is where the Mind's apps go).
-fn start(n: u32, token: &str, catalogue: &[crate::apps::DesktopEntry]) -> Result<(), String> {
+fn start(n: u32, token: &str, root: &Path, catalogue: &[crate::apps::DesktopEntry]) -> Result<(), String> {
     let (_, entry) = crate::surfaces::find(APP, catalogue).ok_or("Terminal is not installed on this machine")?;
     let argv = crate::apps::exec_argv(&entry.exec, None);
     let (bin, rest) = argv.split_first().ok_or("Terminal's entry runs nothing")?;
     let args: Vec<&str> = rest.iter().map(String::as_str).collect();
-    let home = home_of(&root(), n);
+    let home = prepare(root, n, me())?;
     leave(&home, n, token).map_err(|e| format!("Could not prepare a Terminal window of your own: {e}"))?;
     crate::wire::dock::spawn_app_in(&app_id(n), bin, &args, None);
     Ok(())
@@ -255,26 +330,37 @@ mod tests {
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         let up = |_: u32| true;
-        assert_eq!(plan("agent:a", root, up), Plan::Start(2), "the person's is 1 whether open or not");
-        assert_eq!(plan("agent:a", root, up), Plan::Reuse(2), "still open: that one");
-        assert_eq!(plan("agent:b", root, up), Plan::Start(3), "another Mind, another window");
-        assert_eq!(plan("agent:a", root, |_| false), Plan::Start(4), "closed: a new one, and 2 is not given again");
-        assert_eq!(owner_of(2).as_deref(), Some("agent:a"));
-        assert_eq!(owner_of(3).as_deref(), Some("agent:b"));
-        assert_eq!(owner_of(9), None);
+        let none = |_: u32| false;
+        assert_eq!(plan("agent:a", "tok-a", root, none), Plan::Start(2), "the person's is 1 whether open or not");
+        assert_eq!(plan("agent:a", "tok-a", root, up), Plan::Reuse(2), "still open: that one");
+        assert_eq!(plan("agent:b", "tok-b", root, none), Plan::Start(3), "another Mind, another window");
+        assert_eq!(plan("agent:a", "tok-a", root, none), Plan::Start(4), "closed: a new one, and 2 is not given again");
     }
 
     #[test]
-    fn a_mind_may_act_only_on_a_window_it_opened() {
+    fn a_window_is_reused_only_for_the_token_it_was_given() {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
-        let root = Path::new("/run/user/1000/x");
-        plan("agent:a", root, |_| true);
-        plan("agent:b", root, |_| true);
-        assert!(may_act("agent:a", "terminal#2").is_ok());
-        assert!(may_act("agent:b", "terminal#2").unwrap_err().contains("another Mind"));
-        assert!(may_act("agent:a", "terminal").unwrap_err().contains("person's own"));
-        assert!(may_act("agent:a", "terminal#9").unwrap_err().contains("another Mind"), "a window the shell did not start for it is not its");
+        let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+        let none = |_: u32| false;
+        assert_eq!(plan("agent:a", "tok-1", root, none), Plan::Start(2));
+        assert_eq!(plan("agent:a", "tok-1", root, |n| n == 2), Plan::Reuse(2));
+        // The same agent id, re-attached with another token: the window admits by the old token
+        // and would refuse it, so it gets a new window.
+        assert_eq!(plan("agent:a", "tok-2", root, |n| n == 2), Plan::Start(3));
+        assert_eq!(plan("agent:a", "tok-2", root, |n| n <= 3), Plan::Reuse(3));
+    }
+
+    #[test]
+    fn a_number_whose_socket_still_answers_is_never_given_out() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+        // The shell restarted (the registry is empty) while the windows 2 and 3 of the last
+        // session still answer: B is not told `terminal#2`.
+        assert_eq!(plan("agent:b", "tok-b", root, |n| n == 2 || n == 3), Plan::Start(4));
+        let env: HashMap<_, _> = env_for(&app_id(4)).into_iter().collect();
+        assert_eq!(env["YANTRIK_PROFILE"], "i4");
     }
 
     #[test]
@@ -282,13 +368,97 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        let Plan::Start(n) = plan("agent:a", root, |_| true) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false) else { panic!() };
         let env: HashMap<_, _> = env_for(&app_id(n)).into_iter().collect();
         assert_eq!(env["YANTRIK_PROFILE"], "i2");
         assert_eq!(env["YANTRIK_HOME"], "/run/user/1000/yantrik-mind-terminals/2");
         assert!(env_for("terminal").is_empty(), "the person's is started as it always was");
         assert!(env_for("notes").is_empty());
         assert!(env_for("terminal.i77").is_empty(), "and one the shell did not plan is not given a home");
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("yantrik-tw-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn without_a_private_runtime_folder_no_window_is_opened_and_tmp_is_never_used() {
+        let uid = me();
+        for runtime in [None, Some(PathBuf::from("relative/run")), Some(PathBuf::from("/nonexistent-yantrik-runtime"))] {
+            let why = root_in(runtime.clone(), uid).unwrap_err();
+            assert!(why.contains("no private runtime folder"), "{runtime:?}: {why}");
+        }
+        assert!(!std::env::temp_dir().join("yantrik-mind-terminals").exists() || std::env::var_os("XDG_RUNTIME_DIR").is_some());
+    }
+
+    #[test]
+    fn the_root_is_made_0700_and_must_be_this_accounts_and_no_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = scratch("root");
+        let root = root_in(Some(run.clone()), me()).unwrap();
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(root_in(Some(run.clone()), me()).unwrap(), root, "and again");
+        // Another account's root (as far as this process can tell: it asks for a different uid).
+        let why = root_in(Some(run.clone()), me() + 1).unwrap_err();
+        assert!(why.contains("belongs to another account"), "{why}");
+        // A root that is a symlink to somewhere else.
+        let elsewhere = scratch("elsewhere");
+        let run2 = scratch("root2");
+        std::os::unix::fs::symlink(&elsewhere, run2.join("yantrik-mind-terminals")).unwrap();
+        assert!(root_in(Some(run2.clone()), me()).unwrap_err().contains("symbolic link"));
+        // A runtime folder that is itself a symlink is no private folder.
+        let link = std::env::temp_dir().join(format!("yantrik-tw-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&run, &link).unwrap();
+        assert!(root_in(Some(link.clone()), me()).unwrap_err().contains("symbolic link"));
+        for d in [&run, &run2, &elsewhere] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        let _ = std::fs::remove_file(link);
+    }
+
+    #[test]
+    fn a_symlinked_window_folder_is_refused_and_not_followed() {
+        let run = scratch("link");
+        let root = root_in(Some(run.clone()), me()).unwrap();
+        let elsewhere = scratch("target");
+        std::fs::write(elsewhere.join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("2")).unwrap();
+        let why = prepare(&root, 2, me()).unwrap_err();
+        assert!(why.contains("symbolic link") && why.contains("Nothing was started"), "{why}");
+        assert!(elsewhere.join("keep").exists(), "what it pointed at is untouched");
+        // A root that is another account's is refused the same way.
+        assert!(prepare(&root, 3, me() + 1).unwrap_err().contains("another account"));
+        let _ = std::fs::remove_dir_all(&run);
+        let _ = std::fs::remove_dir_all(&elsewhere);
+    }
+
+    #[test]
+    fn a_window_folder_left_by_an_earlier_window_is_cleared_before_launch() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = scratch("dirty");
+        let root = root_in(Some(run.clone()), me()).unwrap();
+        let old = home_of(&root, 2);
+        std::fs::create_dir_all(old.join("config/yantrik/apps/terminal")).unwrap();
+        std::fs::write(old.join("config/yantrik/apps/terminal/settings.json"), "{\"saved\":1}").unwrap();
+        std::fs::create_dir_all(old.join("data/yantrik/terminal")).unwrap();
+        std::fs::write(old.join("data/yantrik/terminal/history"), "rm -rf x\n").unwrap();
+        let home = prepare(&root, 2, me()).unwrap();
+        assert_eq!(home, old);
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "nothing of the earlier window is left");
+        assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+        leave(&home, 2, "tok").unwrap();
+        assert!(window_file(&home).exists());
+        // A file where the folder goes is cleared too.
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::write(&home, "in the way").unwrap();
+        assert!(prepare(&root, 2, me()).unwrap().is_dir());
+        let _ = std::fs::remove_dir_all(&run);
     }
 
     #[test]

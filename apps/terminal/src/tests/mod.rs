@@ -58,6 +58,16 @@ pub(super) fn environment() {
     });
 }
 
+/// Where a test window keeps its files, left as the shell leaves the window of a test that does
+/// not care whose window it is: one any caller may act on (`{"test_open":true}`). A missing file
+/// is the person's window under test as it is in production.
+pub(crate) fn open_paths() -> Paths {
+    let paths = Paths::temporary(Terminal::ID);
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.state_dir().join(crate::window::FILE), r#"{"test_open":true}"#).unwrap();
+    paths
+}
+
 /// An app under test, and where its files are.
 pub(crate) struct Fixture {
     pub app: TestApp<Terminal>,
@@ -71,7 +81,7 @@ pub(crate) fn open() -> Fixture {
 
 pub(crate) fn start_with(args: Vec<std::ffi::OsString>) -> Fixture {
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), args), paths };
     f.until("the first shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
     f

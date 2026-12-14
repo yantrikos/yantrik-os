@@ -47,6 +47,8 @@ fn start_pane(m: &mut Model, fx: &mut Fx, gid: u64, at: Option<usize>, focus: bo
         g.pending += 1;
     }
     m.spawning += 1;
+    // A pane in a Mind's window is that Mind's, in the outside view, whoever asked.
+    let owner = owner.or_else(|| m.window.owner());
     let (rows, cols, notify) = (m.rows, m.cols, m.hub.notifier());
     fx.spawn_or(Command::PaneLost(gid), move |_| {
         Command::Spawned(Box::new(Spawned {
@@ -396,7 +398,7 @@ pub fn restore_next(m: &mut Model, fx: &mut Fx, tab: usize, pane: usize, group: 
 /// The settings file holds what the window holds, if that differs.
 pub fn keep(m: &mut Model, fx: &mut Fx) {
     // While a saved layout is still being started, the window holds only part of it.
-    if m.for_mind || m.planned < m.plan.len() {
+    if m.for_mind || m.window.owner().is_some() || m.planned < m.plan.len() {
         return;
     }
     let now = Saved::of(m);

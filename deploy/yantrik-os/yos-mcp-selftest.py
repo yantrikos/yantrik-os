@@ -159,6 +159,8 @@ def declared(target, action):
     """The types this fake desktop publishes for one action's arguments."""
     types, seen = {}, None
     text = {"calendar": DESCRIBE_CALENDAR, "shell": SHELL_ACTIONS, "terminal": DESCRIBE_TERMINAL}
+    if target.startswith("terminal#"):
+        text[target] = DESCRIBE_TERMINAL_WINDOW
     for line in text.get(target, "").splitlines():
         head = re.match(r"^\s*act:\s*(\w+)\(", line)
         if head:
@@ -335,6 +337,29 @@ revision: 7e57
          command: string - one command line
 """
 
+# A Mind's own Terminal window, `terminal#N` (#1742): the acts a Mind takes there.
+DESCRIBE_TERMINAL_WINDOW = DESCRIBE_TERMINAL + """  act: send_input(text)  [sensitive, settles later]
+       Send raw bytes to the active shell. What it runs can do anything you can.
+         text: string - the bytes
+  act: new_tab()  [sensitive, settles on return]
+       Start another interactive shell in a new tab.
+  act: open_directory(directory)  [sensitive, settles on return]
+       Start a shell in this folder. What it runs can do anything you can.
+         directory: string - an absolute path
+  act: set_layout(panes)  [standard, settles on return]
+       Put this many panes in a tab.
+         panes: integer - 1 to 6
+  act: split_pane(direction)  [standard, settles on return]
+       Add one pane to the tab in front.
+         direction: string - right or down
+  act: focus_pane(pane)  [standard, settles on return]
+       Move the keyboard to a pane.
+         pane: integer - which
+  act: set_opacity(percent)  [standard, settles on return]
+       Set how much of the background stays.
+         percent: integer - 60 to 100
+"""
+
 # A description that runs to three lines, as `yos` prints one: every line at the purpose's
 # indent, and the sentence the gate reads for "runs whatever it is given" on the last of them.
 DESCRIBE_SCRIPTS = """Scripts - 2 saved
@@ -448,6 +473,9 @@ if argv[:1] == ["describe"]:
         raise SystemExit(0)
     if target == "browser":
         emit(DESCRIBE_BROWSER)
+        raise SystemExit(0)
+    if target.startswith("terminal#") and state.get("window_n"):
+        emit(DESCRIBE_TERMINAL_WINDOW)
         raise SystemExit(0)
     if target == "terminal" and state.get("terminal_open"):
         emit(DESCRIBE_TERMINAL)
@@ -728,6 +756,11 @@ if argv[:1] == ["act"]:
     state.setdefault("acted", []).append({"app": target, "action": action, "args": args,
                                           "grant": grant, "no_ask": no_ask})
     save(state)
+    if target == "shell" and action == "open_app" and state.get("window_n") and args.get("name") == "terminal":
+        # What the shell answers a Mind that opens the Terminal (#1742): its own window's name.
+        name = "terminal#%s" % state["window_n"]
+        envelope({"launching": "terminal", "describe_as": name, "instance": name, "window": "appeared"})
+        raise SystemExit(0)
     if target == "shell" and action.startswith("agent_"):
         # The shell's answer about a command, in the shape `RunAnswer::to_json` gives it.
         # `agent_running` answers as a command still going when its wait ran out; `echo_token`
@@ -2665,6 +2698,41 @@ with tempfile.TemporaryDirectory() as d:
           called.get("_meta", {}).get("yantrik/command", {}).get("exit_code") == 0, called)
     check("and a token the desktop echoed is scrubbed from everything the bridge sends",
           TOKEN not in out and TOKEN not in err and "token=[agent token]" in out, out)
+
+    # 22f2. Every other Terminal act of a Mind lands in its own window, `terminal#N` (#1742, round 2):
+    # never the person's `terminal`. `new_tab` and `open_directory` open the window first.
+    module, state = case(tmp, "token-window", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    s = read(state)
+    check("with no window of its own yet, send_input says so and acts nowhere",
+          "no Terminal window of your own" in text and not is_error
+          and not [a for a in s.get("acted", []) if a["app"].startswith("terminal")], (text, s.get("acted")))
+    text, is_error = act(module, "terminal", "new_tab", {})
+    s = read(state)
+    acts = [(a["app"], a["action"]) for a in s.get("acted", [])]
+    check("new_tab opens the window first (open_app terminal), then acts there",
+          not is_error and acts[:2] == [("shell", "open_app"), ("terminal#2", "new_tab")]
+          and ("terminal", "new_tab") not in acts, (text, acts))
+    for name, args in (("send_input", {"text": "q"}), ("open_directory", {"directory": "/tmp"}), ("set_layout", {"panes": 2}),
+                       ("split_pane", {"direction": "right"}), ("focus_pane", {"pane": 0}), ("set_opacity", {"percent": 80})):
+        act(module, "terminal", name, args)
+    s = read(state)
+    acts = [(a["app"], a["action"]) for a in s.get("acted", [])]
+    check("send_input, open_directory, set_layout, split_pane, focus_pane and set_opacity go to terminal#2",
+          all(("terminal#2", n) in acts for n in ("send_input", "open_directory", "set_layout", "split_pane", "focus_pane", "set_opacity"))
+          and not any(a[0] == "terminal" for a in acts), acts)
+    act(module, "terminal#7", "send_input", {"text": "x"})
+    s = read(state)
+    check("a Mind that names another window (or the person's) is sent to its own", 
+          not any(a["app"] in ("terminal", "terminal#7") for a in s.get("acted", [])), s.get("acted"))
+    check("surface_name folds a window to its app, so the command and taint rules match terminal#N (#1742, L3)",
+          module.surface_name("terminal#2") == "terminal" and module.surface_name(" App-Terminal#12 ") == "terminal"
+          and module.surface_name("terminal#x") == "terminal#x" and module.surface_name("terminal") == "terminal"
+          and module.surface_name("App Shell") == "shell", None)
+    check("and the named backstop for commands sees a window as a Terminal",
+          (module.surface_name("terminal#2"), "send_input") in module.COMMANDS, None)
+    check("os_act tells a Mind where its Terminal acts go",
+          "`terminal#N`" in module.OS_ACT_WITH_AGENT and "never the person's" in module.OS_ACT_WITH_AGENT, None)
 
     # 22g. An `agent_token` a mind puts among the arguments is dropped, not sent: the one that
     # counts rides beside them, from the bridge's own environment.

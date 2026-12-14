@@ -5,6 +5,9 @@
 //! Mind it is for, answering as `terminal#<n>`. It never focuses, takes over or adds a tab to the
 //! person's window, and a Mind's `act` goes only to the window it opened.
 //!
+//! The window is the Mind's own wherever it is drawn: in Mind View too, where it is a copy the
+//! person watches read-only (`for_mind`), and its own Mind acts in it all the same.
+//!
 //! The token is read once, at start, from a file the shell left and removed; only a hash of it is
 //! kept (`owner.rs`), as for every Mind's tab.
 
@@ -17,8 +20,10 @@ pub const FILE: &str = "window.json";
 
 /// What a Mind is told when it acts on the person's own Terminal window.
 pub const PERSONS_WINDOW: &str = "This is the person's own Terminal window, and a Mind does not act on it: it never adds a tab, \
-    a pane or a command to it. `open_app terminal` starts a Terminal window of your own (it answers with its name, \
-    `terminal#N`), and `act terminal#N` goes there. Nothing was done.";
+    a pane or a command to it. With your agent token (os_act through the MCP bridge) every Terminal act goes to a window of your own \
+    (`terminal#N`, which `new_tab`, `open_directory` and `run` open for you); `open_app terminal` starts one too. \
+    A caller with no agent identity (owner 0, such as the in-process companion) has no window of its own and is refused here. \
+    Nothing was done.";
 
 /// What a Mind is told when it acts on a Terminal window another Mind opened.
 pub const ANOTHER_MINDS_WINDOW: &str = "This Terminal window was opened by another Mind, which alone acts on it. \
@@ -31,24 +36,31 @@ pub enum Window {
     Person,
     /// A window opened for one Mind: its number (2 and up) and the Mind.
     Mind { instance: u32, owner: Owner },
-    /// Any caller may act (tests of what a Mind does inside a window).
+    /// Any caller may act (tests of what a Mind does inside a window), asked for by a file that
+    /// says `{"test_open": true}`; never what a missing file means.
     #[cfg(test)]
     Open,
 }
 
 impl Window {
-    /// Read what the shell left for this window, and remove it. No file is the person's window
-    /// (under test: a window any caller may act on, for the tests of what a Mind does inside a
-    /// window; a test of whose window it is writes the file).
+    /// Read what the shell left for this window, and remove it, whatever it holds and whether or
+    /// not this is a Mind's copy for Mind View (a Mind's own window runs there by default). No
+    /// file, a file that does not parse, or a file that is not this profile's own is the person's
+    /// window: nothing is guessed into a Mind's. Under test a missing file is the person's too;
+    /// a test that needs a Mind's window writes the file.
     pub fn read(paths: &yantrik_app::Paths) -> Window {
         let file = paths.state_dir().join(FILE);
         let text = std::fs::read_to_string(&file);
         let _ = std::fs::remove_file(&file);
         match text {
-            Ok(text) => Window::parse(&text),
-            #[cfg(test)]
-            Err(_) => Window::Open,
-            #[cfg(not(test))]
+            Ok(text) => match Window::parse(&text) {
+                // Only a window started as `i<N>` honours a file that says it is window N: a file
+                // left in the person's profile, or in another's, is nobody's.
+                Window::Mind { instance, owner } if paths.profile() == format!("i{instance}") => Window::Mind { instance, owner },
+                #[cfg(test)]
+                Window::Open => Window::Open,
+                _ => Window::Person,
+            },
             Err(_) => Window::Person,
         }
     }
@@ -57,6 +69,10 @@ impl Window {
     /// window: nothing is guessed into a Mind's.
     pub fn parse(text: &str) -> Window {
         let json: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        #[cfg(test)]
+        if json["test_open"].as_bool() == Some(true) {
+            return Window::Open;
+        }
         let instance = json["instance"].as_u64().and_then(|n| u32::try_from(n).ok());
         Window::of(instance, json["token"].as_str())
     }
@@ -137,5 +153,49 @@ mod tests {
         assert_eq!(mine.admits(0), Err(ANOTHER_MINDS_WINDOW), "an unknown program is nobody's");
         assert_eq!(Window::Person.admits(a), Err(PERSONS_WINDOW), "never the person's");
         assert_eq!(Window::Person.admits(0), Err(PERSONS_WINDOW));
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yantrik-window-read-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn leave_file(paths: &yantrik_app::Paths, text: &str) -> std::path::PathBuf {
+        std::fs::create_dir_all(paths.state_dir()).unwrap();
+        let file = paths.state_dir().join(FILE);
+        std::fs::write(&file, text).unwrap();
+        file
+    }
+
+    #[test]
+    fn no_file_and_a_file_that_does_not_parse_are_the_persons_window() {
+        let dir = scratch("none");
+        let paths = yantrik_app::Paths::under(&dir, "terminal", "i2");
+        assert_eq!(Window::read(&paths), Window::Person, "no file, even under test");
+        let file = leave_file(&paths, "{ not json");
+        assert_eq!(Window::read(&paths), Window::Person, "a malformed file");
+        assert!(!file.exists(), "and it is removed all the same");
+        let file = leave_file(&paths, "");
+        assert_eq!(Window::read(&paths), Window::Person);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_is_honoured_only_in_the_profile_it_names() {
+        let dir = scratch("profile");
+        let text = r#"{"instance":2,"token":"tok-a"}"#;
+        let own = yantrik_app::Paths::under(&dir, "terminal", "i2");
+        let file = leave_file(&own, text);
+        assert_eq!(Window::read(&own), Window::Mind { instance: 2, owner: crate::owner::of_token("tok-a") });
+        assert!(!file.exists(), "read once and removed");
+        for profile in ["default", "i3", "i22", "work"] {
+            let other = yantrik_app::Paths::under(&dir, "terminal", profile);
+            let file = leave_file(&other, text);
+            assert_eq!(Window::read(&other), Window::Person, "{profile}: the file is not its own");
+            assert!(!file.exists(), "{profile}: and it is deleted, token and all");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

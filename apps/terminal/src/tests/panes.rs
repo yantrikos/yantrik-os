@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use serde_json::json;
 use slint::Model as _;
-use yantrik_app::{App, Paths};
+use yantrik_app::Paths;
 use yantrik_testing::TestApp;
 
-use super::{environment, folder, open, Fixture, PROMPT};
+use super::{environment, folder, open, open_paths, Fixture, PROMPT};
 use crate::command::{Command, Do};
 use crate::keys::{self, Pressed, Stroke};
 use crate::layout::{Way, MAX_PANES};
@@ -454,7 +454,7 @@ fn a_tab_holds_six_panes_and_the_thirty_two_session_limit_counts_panes() {
 #[test]
 fn the_layout_and_folders_come_back_and_nothing_else() {
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     let (one, two) = (folder(&paths, "alpha"), folder(&paths, "beta"));
     let sizes;
     {
@@ -523,7 +523,7 @@ fn a_saved_file_is_not_trusted() {
 #[test]
 fn a_folder_that_has_gone_does_not_lose_the_layout() {
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     let gone = folder(&paths, "soon gone");
     {
         let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
@@ -581,7 +581,7 @@ fn six_busy_panes_cost_of_a_frame() {
 #[test]
 fn a_restore_in_progress_holds_its_places_and_its_tabs() {
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     {
         let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
         f.until("a shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
@@ -715,7 +715,7 @@ fn a_mind_never_takes_the_keyboard_with_a_tab_either() {
 #[test]
 fn nothing_opens_in_a_tab_while_its_layout_is_still_being_restored() {
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     {
         let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
         f.until("a shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));

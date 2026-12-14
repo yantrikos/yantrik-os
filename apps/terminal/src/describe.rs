@@ -31,7 +31,7 @@ pub const KEYS: &[(&str, &str)] = &[
 /// pane says whose it is and nothing of where it is or what runs in it.
 fn layouts(m: &Model) -> Vec<serde_json::Value> {
     let reader = crate::owner::of_caller();
-    let hide = |text: String| shown(m.for_mind, &text).into_owned();
+    let hide = |text: String| shown(m.masked_from(crate::owner::of_caller()), &text).into_owned();
     m.groups
         .iter()
         .enumerate()
@@ -114,7 +114,7 @@ pub fn view(m: &Model) -> View {
     let session = &tab.session;
     let snap = session.snapshot();
     let busy = tab.facts.running.clone();
-    let hide = |text: String| shown(m.for_mind, &text).into_owned();
+    let hide = |text: String| shown(m.masked_from(crate::owner::of_caller()), &text).into_owned();
     let cwd = hide(tab.facts.cwd.display().to_string());
     let mut summary = format!(
         "Terminal \u{2014} {cwd}, {}",
