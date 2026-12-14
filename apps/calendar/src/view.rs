@@ -191,6 +191,7 @@ fn day_row(r: &views::Row) -> DayRow {
         note: r.note.as_str().into(),
         overlap: r.overlap.as_str().into(),
         by_y: r.by_y.as_str().into(),
+        by_id: Default::default(),
         past: r.past,
     }
 }
