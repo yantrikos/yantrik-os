@@ -38,7 +38,35 @@ pub fn found(dirs: &[PathBuf], binary: &str) -> bool {
 const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 type KeptKey = (Vec<PathBuf>, String);
-static KEPT: std::sync::Mutex<Option<std::collections::HashMap<KeptKey, (std::time::Instant, bool)>>> = std::sync::Mutex::new(None);
+
+/// Kept answers: one per `(dirs, binary)`, each with the moment it was looked up. The shell keeps
+/// one of these for the whole process ([`found_kept`]); a test keeps its own, so a test elsewhere
+/// that installs and calls [`forget`] cannot empty it halfway through.
+#[derive(Default)]
+pub struct Kept(std::collections::HashMap<KeptKey, (std::time::Instant, bool)>);
+
+impl Kept {
+    /// [`found`], answered from what is kept when that is less than [`KEPT_FOR`] older than `now`.
+    pub fn found_at(&mut self, dirs: &[PathBuf], binary: &str, now: std::time::Instant) -> bool {
+        let key = (dirs.to_vec(), binary.to_string());
+        if let Some((at, yes)) = self.0.get(&key) {
+            if now.saturating_duration_since(*at) < KEPT_FOR {
+                return *yes;
+            }
+        }
+        let yes = found(dirs, binary);
+        self.0.retain(|_, (at, _)| now.saturating_duration_since(*at) < KEPT_FOR);
+        self.0.insert(key, (now, yes));
+        yes
+    }
+
+    /// Drop every kept answer: the next look searches.
+    pub fn forget(&mut self) {
+        self.0.clear();
+    }
+}
+
+static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
 
 /// [`found`] for what is shown, kept for [`KEPT_FOR`] (#1615): a draw a second does not search every
 /// `PATH` directory a second. For drawing only: a decision (`Machine::fresh_search`) asks [`found`].
@@ -48,18 +76,8 @@ pub fn found_kept(dirs: &[PathBuf], binary: &str) -> bool {
 
 /// [`found_kept`] at a given moment: an answer `KEPT_FOR` or more older than `now` is looked up again.
 pub fn found_kept_at(dirs: &[PathBuf], binary: &str, now: std::time::Instant) -> bool {
-    let key = (dirs.to_vec(), binary.to_string());
     let mut g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    let map = g.get_or_insert_with(Default::default);
-    if let Some((at, yes)) = map.get(&key) {
-        if now.saturating_duration_since(*at) < KEPT_FOR {
-            return *yes;
-        }
-    }
-    let yes = found(dirs, binary);
-    map.retain(|_, (at, _)| now.saturating_duration_since(*at) < KEPT_FOR);
-    map.insert(key, (now, yes));
-    yes
+    g.get_or_insert_with(Kept::default).found_at(dirs, binary, now)
 }
 
 /// A harness was installed or removed: look again at the next draw.
@@ -135,23 +153,24 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let dirs = vec![d.clone()];
         let name = "yantrik-kept-probe";
+        let mut kept = Kept::default();
         let t0 = std::time::Instant::now();
-        assert!(!found_kept_at(&dirs, name, t0));
+        assert!(!kept.found_at(&dirs, name, t0));
         std::fs::write(d.join(name), "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(d.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         for tick in 1..30 {
-            assert!(!found_kept_at(&dirs, name, t0 + std::time::Duration::from_secs(tick)), "kept: no new search at tick {tick}");
+            assert!(!kept.found_at(&dirs, name, t0 + std::time::Duration::from_secs(tick)), "kept: no new search at tick {tick}");
         }
-        assert!(found_kept_at(&dirs, name, t0 + KEPT_FOR), "at the limit it is looked up again");
+        assert!(kept.found_at(&dirs, name, t0 + KEPT_FOR), "at the limit it is looked up again");
         // And forget() drops it at once, inside the window.
         let other = "yantrik-kept-probe-two";
         let t1 = std::time::Instant::now();
-        assert!(!found_kept_at(&dirs, other, t1));
+        assert!(!kept.found_at(&dirs, other, t1));
         std::fs::write(d.join(other), "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(d.join(other), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!found_kept_at(&dirs, other, t1));
-        forget();
-        assert!(found_kept_at(&dirs, other, t1), "an install is seen at once");
+        assert!(!kept.found_at(&dirs, other, t1));
+        kept.forget();
+        assert!(kept.found_at(&dirs, other, t1), "an install is seen at once");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
