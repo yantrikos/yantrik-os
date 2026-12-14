@@ -413,7 +413,7 @@ export global Theme {
     //
     // config/labwc/themerc carries this same value for the compositor's own titlebars. If it
     // changes here it changes there; there is no import between Slint and a themerc.
-    out property <color> color-close-hover:  #e05263;
+    out property <color> color-close-hover:  #c63f52;
     out property <color> color-warning:      ThemeMode.dark ? #ffb74d : #e65100;
     out property <color> color-warning-dim:  ThemeMode.dark ? #ffb74d28 : #e6510020;
     out property <color> color-purple:       ThemeMode.dark ? #b084e0 : #7840b0;
@@ -555,6 +555,8 @@ export global Theme {
     out property <int>    fw-title-1: 600;
     out property <length> fs-title-2: 17px * TextScale.factor;      // Sub-section headers, semibold (was 16; First light 8: 17-18)
     out property <int>    fw-title-2: 600;
+    // The app or object name in the bar: 16 semibold (the bar contract).
+    out property <length> fs-bar-name: 16px * TextScale.factor;
     out property <length> fs-headline: 15px * TextScale.factor;     // Toolbar titles, emphasized text
     out property <int>    fw-headline: 600;
     out property <length> fs-body: 14px * TextScale.factor;         // Primary UI text

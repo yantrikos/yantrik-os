@@ -1,0 +1,61 @@
+// ═══════════════════════════════════════════════════════════════════════════════════════
+// app_frame.slint — the one rectangle every app and shell screen is, with one body slot
+// ═══════════════════════════════════════════════════════════════════════════════════════
+//
+// First light, app shell slice 1. A window is a bar and a body. AppWindow draws the bar (the
+// AppHeader, data only) and mounts this for the rest: one rectangle whose body begins at
+// y = B (52, or 44 in the Terminal; 0 for an immersive overlay bar) and is the client height
+// minus B tall, with the focus material around it.
+//
+//   - the focused window has one crisp edge: a 1px rim (`Theme.focus-rim`, ice) painted
+//     last, over the app's own edge, taking no input;
+//   - a window behind recedes: its body sits under the navy tint (`Theme.behind-tint`, 44%),
+//     its rim is `Theme.inactive-rim`, and its header is muted by the header itself. The tint
+//     covers the body only, never the bar, so the controls of a window behind stay at full
+//     contrast and reachable;
+//   - no shadows, on either renderer: a VM draws no drop-shadow, so the edge does the separating.
+//     (The outer 2px navy contour of the spec sits outside the client; it is the compositor's.)
+//
+// The one `@children` is the body. An app's top-level elements fill it by leaving their size
+// unset: they must not say `parent.height`, which Slint resolves in the window and not here.
+import { Theme } from "theme.slint";
+
+export component AppFrame inherits Rectangle {
+    // B: the bar's height.
+    in property <length> bar-height: Theme.h-app-header;
+    // The window is the active one (WindowChrome.active in a native window, the host's activation
+    // for an embedded one).
+    in property <bool> active: true;
+    // Maximised, tiled or fullscreen: the edges are the screen's, so no rim.
+    in property <bool> flush: false;
+    // Immersive overlay bar: the body starts at zero and the bar floats over it.
+    in property <bool> overlay-bar: false;
+    // The body's own dimming (Y held), 1.0 at rest.
+    in property <float> body-opacity: 1.0;
+
+    out property <length> body-y: root.overlay-bar ? 0px : root.bar-height;
+    out property <length> body-height: max(0px, root.height - root.body-y);
+
+    Rectangle {
+        x: 0px;
+        y: root.body-y;
+        width: root.width;
+        height: root.body-height;
+        opacity: root.body-opacity;
+        @children
+
+        // A window behind recedes under the navy tint. Over the body only; a Rectangle takes no
+        // input, so everything under it stays reachable.
+        if !root.active : Rectangle {
+            background: Theme.behind-tint;
+        }
+    }
+
+    // The edge, last, so it is drawn over the app's own edge.
+    if !root.flush : Rectangle {
+        width: root.width;
+        height: root.height;
+        border-width: 1px;
+        border-color: root.active ? Theme.focus-rim : Theme.inactive-rim;
+    }
+}

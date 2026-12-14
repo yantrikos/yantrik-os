@@ -54,6 +54,10 @@ pub struct Input {
     /// The measured label of the one primary, if there is one.
     pub primary_label_w: Option<f32>,
     pub secondaries: Vec<Secondary>,
+    /// Leading glyph actions after the name (the sidebar toggle, mode switches): each a bare 34.
+    pub leading: u32,
+    /// Measured width of the live-actor chip and its Stop (0 when no mind is acting here).
+    pub presence_w: f32,
     /// The overflow menu holds something besides spilled actions (a slider, a pinned entry).
     pub menu_extra: bool,
     /// Pi is acting: compact search and primary sooner (the name folds below 672, search goes to
@@ -142,90 +146,74 @@ pub fn layout(inp: &Input) -> Output {
     // The leading group: glyph, then the name. With a persistent sidebar it reserves S − 26 from
     // the inset, then 8, so the free gap starts exactly at the seam.
     let name_x = inset + IDENTITY;
+    let presence = if inp.presence_w > 0.0 { inp.presence_w + gap } else { 0.0 };
     let lead_end = if inp.sidebar > 0.0 {
-        inset + (inp.sidebar - 26.0) + 8.0
-    } else if name_shown {
-        name_x + inp.name_w + 8.0
+        inset + (inp.sidebar - 26.0) + 8.0 + presence
     } else {
-        inset + 22.0 + 8.0
+        let name_end = if name_shown { name_x + inp.name_w } else { inset + 22.0 };
+        name_end + inp.leading as f32 * (TARGET + gap) + presence + 8.0
     };
     let name_max_w = if inp.sidebar > 0.0 { (inp.sidebar - 52.0 - 8.0 - name_x).max(0.0) } else { inp.name_w };
 
-    // Candidates for the inline prefix: not menu-only, not moved by a breakpoint.
+    // Candidates for the bar: not menu-only, not moved to More by a breakpoint.
     let breakpoint_to_more = |s: &Secondary| match s.role {
         Role::View => l < 720.0,
         Role::Inspector => l < 580.0,
         Role::Normal => false,
     };
-    let mut inline_ids: Vec<usize> = inp
+    let eligible: Vec<usize> = inp
         .secondaries
         .iter()
         .enumerate()
         .filter(|(_, s)| s.priority >= 0 && !breakpoint_to_more(s))
         .map(|(i, _)| i)
         .collect();
+    // The keep order: higher priority first, and on a tie the later entry first, so that equal
+    // priorities read in the order given with the most important nearest the primary.
+    let mut keep = eligible.clone();
+    keep.sort_by_key(|&i| (-inp.secondaries[i].priority, -(i as i64)));
 
-    let solve = |with_more: bool, inline_ids: &Vec<usize>| {
-        let more = if with_more {
-            Some(Rect { x: trail_x - trail_gap - TARGET, y, w: TARGET, h: TARGET })
-        } else {
-            None
-        };
-        let right_edge = match &more {
-            Some(m) => m.x - 8.0,
-            None => trail_x - trail_gap,
-        };
-        let primary = match (inp.primary_label_w, primary_to_more) {
-            (Some(lw), false) => {
-                let w = if glyphs { TARGET } else { primary_width(lw) };
-                Some(Rect { x: right_edge - w, y: (bar - 32.0) / 2.0 + if glyphs { -1.0 } else { 0.0 }, w, h: if glyphs { TARGET } else { 32.0 } })
-            }
-            _ => None,
-        };
-        let after_primary = match &primary {
-            Some(p) => p.x - gap,
-            None => right_edge,
-        };
-        let n = inline_ids.len() as f32;
-        let inline_w = if n > 0.0 { n * TARGET + (n - 1.0) * gap + gap } else { 0.0 };
-        (more, primary, after_primary, inline_w)
+    let more_rect = Rect { x: trail_x - trail_gap - TARGET, y, w: TARGET, h: TARGET };
+    // The right edge the primary (or, without one, the inline run) ends at.
+    let right_edge = |with_more: bool| if with_more { more_rect.x - 8.0 } else { trail_x - trail_gap };
+    let primary_at = |with_more: bool| {
+        inp.primary_label_w.filter(|_| !primary_to_more).map(|lw| {
+            let w = if glyphs { TARGET } else { primary_width(lw) };
+            let h = if glyphs { TARGET } else { 32.0 };
+            Rect { x: right_edge(with_more) - w, y: (bar - h) / 2.0, w, h }
+        })
     };
-
-    // First attempt without More when no persistent menu exists; reserve it and recompute once on
-    // spill. Spill order: lowest priority first, later entries first on a tie.
+    let after_primary = |with_more: bool| match primary_at(with_more) {
+        Some(p) => p.x - gap,
+        None => right_edge(with_more),
+    };
+    // What the free gap must keep for search: 200 for the field, a bare 34 for its glyph.
+    let need = if !inp.has_search || search_to_more { 0.0 } else if glyphs { TARGET } else { SEARCH_MIN };
+    // How many inline actions the width allows: each costs 34 and a gap. Remeasured once More is
+    // reserved: first attempt without it when no persistent menu exists.
+    let capacity = |with_more: bool| (((after_primary(with_more) - lead_end - need) / (TARGET + gap)).floor().max(0.0)) as usize;
     let mut with_more = inp.menu_extra
         || inp.secondaries.iter().any(|s| s.priority < 0 || breakpoint_to_more(s))
         || (inp.has_search && search_to_more)
         || (inp.primary_label_w.is_some() && primary_to_more);
-    let mut spilled: Vec<usize> = Vec::new();
-    loop {
-        let (_, _, after_primary, inline_w) = solve(with_more, &inline_ids);
-        let room = after_primary - lead_end - inline_w;
-        let need = if inp.has_search && !search_to_more { SEARCH_MIN } else { 0.0 };
-        if room >= need || inline_ids.is_empty() {
-            break;
-        }
-        // Spill one, then remeasure.
-        let (pos, _) = inline_ids
-            .iter()
-            .enumerate()
-            .min_by_key(|(p, &i)| (inp.secondaries[i].priority, -(*p as i64)))
-            .unwrap();
-        spilled.push(inline_ids.remove(pos));
+    if eligible.len() > capacity(with_more) {
         with_more = true;
     }
-    let (more, primary, after_primary, inline_w) = solve(with_more, &inline_ids);
+    let kept = eligible.len().min(capacity(with_more));
+    let inline_ids: Vec<usize> = keep[..kept].to_vec();
+    let after_primary = after_primary(with_more);
+    let primary = primary_at(with_more);
+    let more = if with_more { Some(more_rect) } else { None };
 
-    // Inline secondaries are right-aligned against the primary (or the trailing edge).
-    let mut inline = Vec::new();
-    let mut x = after_primary - if inline_ids.is_empty() { 0.0 } else { 0.0 };
-    for &i in inline_ids.iter().rev() {
-        x -= TARGET;
+    // Inline secondaries: rank 0 nearest the primary, then outward.
+    let mut inline: Vec<(String, Rect)> = Vec::new();
+    for (rank, &i) in inline_ids.iter().enumerate() {
+        let x = after_primary - (rank as f32 + 1.0) * TARGET - rank as f32 * gap;
         inline.push((inp.secondaries[i].id.clone(), Rect { x, y, w: TARGET, h: TARGET }));
-        x -= gap;
     }
     inline.reverse();
-    let free_end = if inline_ids.is_empty() { after_primary } else { after_primary - inline_w };
+    let inline_w = kept as f32 * (TARGET + gap);
+    let free_end = after_primary - inline_w;
 
     // Search: centred in the flexible gap, or compact beside the primary when it will not fit.
     let gap_w = free_end - lead_end;
@@ -242,7 +230,7 @@ pub fn layout(inp: &Input) -> Output {
         }
     };
 
-    // Overflow, in the order the host gave, with the ones the width moved first-class.
+    // Overflow, in the order the host gave, then what the width moved.
     let mut overflow: Vec<String> = Vec::new();
     for (i, s) in inp.secondaries.iter().enumerate() {
         if !inline_ids.contains(&i) {
@@ -255,7 +243,6 @@ pub fn layout(inp: &Input) -> Output {
     if inp.primary_label_w.is_some() && primary_to_more {
         overflow.push("primary".to_string());
     }
-    let _ = (&mut inline_ids, spilled);
 
     Output {
         bar,
@@ -268,7 +255,7 @@ pub fn layout(inp: &Input) -> Output {
         search_compact,
         primary,
         primary_compact: glyphs && inp.primary_label_w.is_some() && !primary_to_more,
-        more: if with_more && (!overflow.is_empty() || inp.menu_extra) { more } else { None },
+        more,
         controls,
         desk,
         inline,
@@ -293,6 +280,8 @@ mod tests {
             has_search: true,
             primary_label_w: Some(NEW_NOTE_LABEL),
             secondaries: vec![Secondary { id: "import".into(), priority: -1, role: Role::Normal }],
+            leading: 0,
+            presence_w: 0.0,
             menu_extra: false,
             mind_present: false,
         }
