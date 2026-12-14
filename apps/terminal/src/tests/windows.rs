@@ -34,8 +34,12 @@ fn persons() -> Fixture {
     window(r#"{"instance":1}"#)
 }
 
+/// A Mind's window with its first shell up. That shell is in the outside view, which has a prompt
+/// of its own, so this waits for the tab and not for the tests' prompt.
 fn minds(n: u32, token: &str) -> Fixture {
-    window(&json!({ "instance": n, "token": token }).to_string())
+    let f = started(&json!({ "instance": n, "token": token }).to_string());
+    f.until("the Mind's first shell", |f| f.tabs() == 1);
+    f
 }
 
 fn minds_unwaited(n: u32, token: &str) -> Fixture {
@@ -89,8 +93,9 @@ fn a_minds_window_starts_with_the_minds_own_shell_and_its_run_lands_there() {
 
 #[test]
 fn another_mind_is_refused_in_a_minds_window_and_so_is_an_unknown_program() {
-    let f = minds_unwaited(3, MIND);
+    let f = minds(3, MIND);
     let before = f.tabs();
+    assert_eq!(before, 1);
     for (name, args) in [("run", json!({ "command": "echo NOT_B" })), ("new_tab", json!({})), ("split_pane", json!({ "direction": "down" }))] {
         assert_eq!(f.agent_as(OTHER, name, args).unwrap_err(), ANOTHER_MINDS_WINDOW, "{name}");
     }
