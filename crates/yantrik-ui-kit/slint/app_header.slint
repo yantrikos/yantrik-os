@@ -273,6 +273,8 @@ export component AppHeader inherits Rectangle {
     in property <string> presence-session: "";
     in property <string> stop-label: "Stop";
     callback stop-requested(string);
+    // A key pressed in the search field, for the host's own shortcuts. Unhandled: the field takes it.
+    callback search-key-pressed(KeyEvent) -> EventResult;
     // Compact search has taken the bar.
     in-out property <bool> searching: false;
     out property <bool> search-focused: contract-input.has-focus;
@@ -1035,9 +1037,10 @@ export component AppHeader inherits Rectangle {
                 root.search-text = "";
                 root.search-edited("");
                 root.searching = false;
-                return accept;
             }
-            return reject;
+            // The window's own keys (Ctrl+E, Ctrl+N, Escape) still work from the field: the
+            // header is not inside the app's key scope, so the host is asked.
+            return root.search-key-pressed(e);
         }
     }
 

@@ -247,3 +247,59 @@ export component Probe inherits Window {
     }
 }
 
+
+/// A window behind recedes, and its controls stay reachable: the navy tint covers the body only,
+/// never the bar, and the controls sit at the same place and the same size as when it is active.
+#[test]
+fn an_inactive_window_keeps_its_controls_reachable() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { AppFrame } from "app_frame.slint";
+import { AppHeader } from "app_header.slint";
+import { WindowChrome } from "window_chrome.slint";
+export { WindowChrome }
+export component Probe inherits Window {
+    in property <bool> active: true;
+    width: 800px; height: 600px;
+    h := AppHeader { width: 800px; bar-contract: true; window-bar: true; title: "Notes"; }
+    f := AppFrame { width: 800px; height: 600px; bar-height: h.height; active: root.active; Rectangle { } }
+    out property <length> body-y: f.body-y;
+    out property <length> body-height: f.body-height;
+    out property <length> controls-x: h.m-controls-x;
+    out property <length> bar: h.height;
+}"#,
+        "Probe",
+    );
+    for active in [true, false] {
+        t.set_property("active", Value::Bool(active)).unwrap();
+        assert_eq!(num(&t, "body-y"), 52.0, "the tint starts under the bar");
+        assert_eq!(num(&t, "body-height"), 548.0);
+        assert_eq!(num(&t, "controls-x"), 800.0 - 138.0, "the controls do not move when the window is behind");
+        assert_eq!(num(&t, "bar"), 52.0);
+    }
+    // The tint is a child of the body rectangle, so it cannot reach the bar, and it takes no input.
+    let frame = std::fs::read_to_string(repo().join("crates/yantrik-ui-kit/slint/app_frame.slint")).unwrap();
+    let tint = frame.find("background: Theme.behind-tint;").expect("the recede tint");
+    let body = frame.find("y: root.body-y;").expect("the body");
+    assert!(tint > body, "the tint is inside the body");
+    assert!(!frame.contains("TouchArea"), "the frame takes no input");
+    assert!(!frame.contains("drop-shadow"), "no shadows on either tier");
+}
+
+/// The window controls: 46-wide targets at full bar height, 138 or 92 measured.
+#[test]
+fn the_window_controls_are_measured() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = instance(
+        r#"import { WindowControls } from "window_controls.slint";
+export component Probe inherits Window {
+    in property <bool> three: true;
+    c := WindowControls { show-minimize: root.three; bar-height: 52px; }
+    out property <length> w: c.controls-width;
+}"#,
+        "Probe",
+    );
+    assert_eq!(num(&t, "w"), 138.0);
+    t.set_property("three", Value::Bool(false)).unwrap();
+    assert_eq!(num(&t, "w"), 92.0);
+}

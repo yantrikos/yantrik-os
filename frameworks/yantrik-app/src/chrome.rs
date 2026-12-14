@@ -124,14 +124,52 @@ pub(crate) fn hear(
     mut drawn: impl FnMut() + 'static,
 ) {
     use slint::winit_030::{winit::event::WindowEvent, EventResult};
-    window.on_winit_window_event(move |_, event| {
+    window.on_winit_window_event(move |w, event| {
         match event {
-            WindowEvent::Focused(now) => focused(*now),
+            WindowEvent::Focused(now) => {
+                // The compositor's activation, to the window's own bar (`WindowChrome.active`).
+                notify_active(w, *now);
+                focused(*now)
+            }
             WindowEvent::RedrawRequested => drawn(),
             _ => {}
         }
         EventResult::Propagate
     });
+}
+
+thread_local! {
+    /// Who wants the compositor's activation word for a window, keyed by the window's address.
+    /// winit keeps one event hook per window and the framework owns it (`hear`), so a second
+    /// listener cannot take it: it registers here and the framework's hook passes the word on.
+    static ACTIVE: std::cell::RefCell<Vec<(usize, Box<dyn FnMut(bool)>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn key(window: &slint::Window) -> usize {
+    window as *const slint::Window as usize
+}
+
+/// Call `f` with `true` when the compositor makes `window` the active one and `false` when it
+/// takes that away, for the window's own bar (`WindowChrome.active`). Unlike [`on_focus_changed`]
+/// this does not take the window's winit hook, so it is safe on a window the framework runs and
+/// on one it does not: it hears the word where the framework's hook (or another) passes it on.
+pub fn on_active_changed(window: &slint::Window, f: impl FnMut(bool) + 'static) {
+    ACTIVE.with(|a| a.borrow_mut().push((key(window), Box::new(f))));
+}
+
+fn notify_active(window: &slint::Window, active: bool) {
+    // Taken out while it runs, so a listener that registers another does not re-enter the borrow.
+    let mut mine = ACTIVE.with(|a| {
+        let mut a = a.borrow_mut();
+        let k = key(window);
+        let (keep, take): (Vec<_>, Vec<_>) = a.drain(..).partition(|(w, _)| *w != k);
+        *a = keep;
+        take
+    });
+    for (_, f) in &mut mine {
+        f(active);
+    }
+    ACTIVE.with(|a| a.borrow_mut().extend(mine));
 }
 
 /// Connect an `AppWindow`'s bar to its window. Once, after the component is made, in a crate
@@ -173,6 +211,13 @@ macro_rules! window_chrome {
         chrome.on_close(move || {
             if let Some(ui) = weak.upgrade() {
                 $crate::chrome::close(ui.window());
+            }
+        });
+        // The compositor's activation word: a window behind recedes (`WindowChrome.active`).
+        let weak = ui.as_weak();
+        $crate::chrome::on_active_changed(ui.window(), move |active| {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<WindowChrome>().set_active(active);
             }
         });
         // The compositor maximises and restores too, and every one of those changes the size.

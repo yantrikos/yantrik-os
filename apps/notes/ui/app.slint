@@ -1,6 +1,7 @@
 import { Theme, ThemeMode, AccentPreset } from "theme.slint";
 import { AppIdentity } from "app_color.slint";
 import { AppWindow } from "app_window.slint";
+import { AppAction } from "app_header.slint";
 export { WindowChrome, Reveal } from "app_window.slint";
 import { YButton, YIconButton } from "y_button.slint";
 import { YInput } from "y_input.slint";
@@ -20,11 +21,33 @@ export struct BookRow { name:string, count:int, selected:bool }
 export component NotesApp inherits AppWindow {
  title:"Notes";preferred-width:1120px;preferred-height:760px;min-width:680px;min-height:460px;
  init=>{AppIdentity.id="notes";}
- // No header subtitle: the save state is said once, in the footer beside the word count.
- app-id:"notes";dims-by-row:true;header-icon:Icons.notes;
- header-leading-actions:[{id:"focus",icon:Icons.list,label:root.focus-mode?"Library":"Focus",active:root.focus-mode}];
- header-actions:[{id:"import",icon:Icons.import,label:"Import"},{id:"new",icon:Icons.plus,label:"New note",emphasis:2}];
- header-action(id)=>{root.action(id);}
+ // The bar is data (app shell slice 1): one search, one primary, the library toggle at the sidebar
+ // seam, and every other command in More. The page has no shelf above it and no footer below it.
+ app-id:"notes";dims-by-row:true;header-icon:Icons.notes;header-contract:true;
+ header-modified:root.modified;
+ header-show-search:true;header-search-placeholder:"Search title, text, tags";header-search-text<=>root.query;
+ header-search-edited(_)=>{root.filter();}
+ header-search-key(event)=>{return root.shortcut(event);}
+ header-sidebar-width:frame.sidebar-width;
+ header-primary:{id:"new",icon:Icons.plus,label:"New note",emphasis:2};
+ header-leading-actions:[{id:"focus",icon:Icons.list,label:root.focus-mode?"Library":"Focus",active:root.focus-mode,role:3}];
+ header-actions:root.opened?root.open-actions:root.closed-actions;
+ // Everything below is menu-only (priority -1): Import, and what belongs to the open note.
+ property <[AppAction]> closed-actions:[{id:"import",icon:Icons.import,label:"Import",priority:-1}];
+ property <[AppAction]> open-actions:[
+  {id:"import",icon:Icons.import,label:"Import",priority:-1},
+  {id:"pin",icon:Icons.star,label:root.pinned?"Unpin":"Pin",active:root.pinned,priority:-1},
+  {id:"new-window",icon:Icons.window,label:"Open in new window",shortcut:"Ctrl+Shift+N",priority:-1},
+  {id:"export",icon:Icons.export,label:"Export",priority:-1},
+  {id:"copy",icon:Icons.copy,label:"Save a copy",disabled:!root.modified,priority:-1},
+  {id:root.trashed?"restore":"trash",icon:root.trashed?Icons.refresh:Icons.trash,label:root.trashed?"Restore":"Move to Trash",emphasis:3,priority:-1}];
+ // The library toggle opens the library over the work when it does not fit beside it.
+ header-action(id)=>{
+  if(id=="focus"&&!root.focus-mode&&!frame.sidebar-persistent){frame.sidebar-open=!frame.sidebar-open;}
+  else{root.action(id);}
+ }
+ // The plane that has the keyboard, for the sunrise (slice 2).
+ plane-x:frame.focused-x;plane-width:frame.focused-width;
  in property <[NoteRow]> notes;
  in property <[BookRow]> books;
  // The open note as a page (note_page.slint): its blocks, the line under its title, who wrote it
@@ -128,13 +151,15 @@ export component NotesApp inherits AppWindow {
    if(event.text=="n"){root.action("new");return accept;}
    // Ctrl+Shift+N: the open note in a window of its own.
    if(event.text=="N"&&event.modifiers.shift){root.action("new-window");return accept;}
-   if(event.text=="f"){root.focus-mode=false;root.view-changed();search.focus();return accept;}
+   if(event.text=="f"){root.focus-mode=false;root.view-changed();root.header-focus-search();return accept;}
    if(event.text=="p"){root.action("preview");return accept;}
    if(event.text=="e"){root.action("focus");return accept;}
    // Ctrl+Q: quit Notes, asking once about every unsaved note in every window.
    if(event.text=="q"){root.action("quit");return accept;}
   }
   if(event.text==Key.F5){root.action("reload");return accept;}
+  // A library or inspector open over the work closes first, and the caret stays where it is.
+  if(event.text==Key.Escape&&root.dialog==0&&frame.close-drawers()){return accept;}
   // Nothing of its own to cancel (no dialog, not in focus mode): Escape closes the source inspector, and the caret stays where it is.
   if(event.text==Key.Escape&&root.dialog==0&&!root.focus-mode&&frame.inspector-shown){frame.dismiss();return accept;}
   if(event.text==Key.Escape){root.dialog=0;root.focus-mode=false;root.view-changed();root.focus-content();return accept;}
@@ -181,22 +206,18 @@ export component NotesApp inherits AppWindow {
     selection-key:root.note-id;
     inspector-title:"Source";
    VerticalLayout {spacing:0px;
-    if root.opened : Rectangle {height:54px;background:Theme.surface-structural;
-     HorizontalLayout{padding-left:20px;padding-right:14px;spacing:6px;
-      Text{text:(root.preview&&!root.page-past-title)?"":root.note-title;color:Theme.text-primary;font-weight:600;font-size:Theme.fs-headline;overflow:elide;horizontal-stretch:1;vertical-alignment:center;}
-      YIconButton{icon-path:Icons.star;variant:root.pinned?1:2;clicked=>{root.action("pin");}}
-      YIconButton{icon-path:Icons.window;label:"Open in new window";tooltip:"Open in new window (Ctrl+Shift+N)";variant:2;clicked=>{root.action("new-window");}}
-      YButton{label:root.preview?"Write":"Read";variant:root.preview?1:2;size:0;clicked=>{root.action("preview");}}
-      YIconButton{icon-path:Icons.export;variant:2;clicked=>{root.action("export");}}
-      YIconButton{icon-path:root.trashed?Icons.refresh:Icons.trash;variant:2;clicked=>{root.action(root.trashed?"restore":"trash");}}
-     }
-    }
-    if root.opened && !root.trashed && !root.preview : Rectangle {height:44px;
-     HorizontalLayout{padding-left:24px;padding-right:24px;spacing:10px;
-      Text{text:"Notebook";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
-      YInput{value<=>root.notebook;placeholder:"Unfiled";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
-      if root.width>850px : Text{text:"Tags";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
-      if root.width>850px : YInput{value<=>root.tags;placeholder:"Comma separated";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
+    // The folder line: where the note lives, its state and the one edit control. In write mode the
+    // notebook and tags are fields here; reading, they are said once. Edit becomes Done while writing.
+    if root.opened : Rectangle {height:40px;background:Theme.surface-structural;
+     HorizontalLayout{padding-left:20px;padding-right:14px;spacing:10px;
+      if root.preview||root.trashed : Text{text:root.notebook==""?"Unfiled":root.notebook;color:Theme.text-secondary;font-size:Theme.fs-caption;vertical-alignment:center;overflow:elide;horizontal-stretch:1;}
+      if !root.preview&&!root.trashed : YInput{value<=>root.notebook;placeholder:"Unfiled";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
+      if !root.preview&&!root.trashed&&root.width>850px : YInput{value<=>root.tags;placeholder:"Tags, comma separated";min-width:100px;disabled:root.read-only||root.recovering;edited(_)=>{root.metadata();}cleared=>{root.metadata();}}
+      if !root.preview&&!root.trashed&&root.width<=850px : Rectangle{horizontal-stretch:1;}
+      // A pending save or a failed one is said beside the object; a saved note says nothing.
+      if root.trashed||root.modified : Text{text:root.trashed?"In Trash":root.status;color:root.trashed?Theme.text-secondary:Theme.amber;font-size:Theme.fs-caption;vertical-alignment:center;overflow:elide;max-width:240px;}
+      if !root.trashed : YButton{icon-path:Icons.pencil;label:root.preview?"Edit":"Done";variant:root.preview?2:1;size:0;disabled:root.read-only;clicked=>{root.action("preview");}}
+      if root.trashed : YButton{label:"Restore";variant:1;size:0;clicked=>{root.action("restore");}}
      }
     }
     Rectangle {vertical-stretch:1;clip:true;background:root.opened?Theme.paper:transparent;
@@ -236,29 +257,20 @@ export component NotesApp inherits AppWindow {
       grab:root.page-grab;
       moved(y)=>{root.page-offset=y;}
       past-title-changed(p)=>{root.page-past-title=p;}
-      init=>{if(!search.typing){self.take-keys();}}
+      init=>{if(!root.header-search-focused){self.take-keys();}}
       edit-meta=>{root.action("preview");}
      }
     }
-    Rectangle{height:1px;background:Theme.separator;}
-    Rectangle {height:38px;background:Theme.surface-structural;
-     HorizontalLayout{padding-left:24px;padding-right:16px;spacing:14px;
-      Text{text:root.opened?"\{root.words} words":"Ready when you are";color:Theme.text-dim;font-size:11px;vertical-alignment:center;}
-      Text{text:root.trashed?"In Trash · Restore to keep writing":root.status;color:root.modified?Theme.amber:Theme.text-secondary;font-size:11px;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
-      if root.modified : YButton{label:"Save a copy";variant:2;size:0;clicked=>{root.action("copy");}}
-     }
-    }
    }
    }
-   Rectangle {x:0px;y:0px;width:frame.sidebar-width;height:parent.height;clip:true;
-    VerticalLayout {padding:14px;spacing:10px;
+   Rectangle {x:0px;y:0px;width:frame.sidebar-panel-width;height:parent.height;clip:true;background:frame.sidebar-drawer?Theme.surface-structural:transparent;
+    VerticalLayout {padding:10px;spacing:10px;
      Text{text:"YOUR LIBRARY";color:Theme.text-dim;font-size:10px;font-weight:600;letter-spacing:1.6px;height:24px;}
      HorizontalLayout {spacing:5px;
       YButton{label:"All  \{root.all-count}";variant:root.folder=="all"?1:2;size:0;clicked=>{root.folder="all";root.filter();}}
       YButton{label:"Pinned  \{root.pin-count}";variant:root.folder=="favorites"?1:2;size:0;clicked=>{root.folder="favorites";root.filter();}}
       YIconButton{icon-path:Icons.trash;variant:root.folder=="trash"?1:2;clicked=>{root.folder="trash";root.filter();}}
      }
-     search:=YInput{value<=>root.query;mode:1;placeholder:"Search title, text, tags";edited(_)=>{root.filter();}cleared=>{root.filter();}}
      if root.books.length>0 : ScrollView {height:min(152px,root.books.length*38px);viewport-width:self.visible-width;
       VerticalLayout {spacing:2px;alignment:start;
        for book in root.books : YNavRow {icon:Icons.folder;label:book.name;badge:"\{book.count}";active:book.selected;
@@ -273,20 +285,20 @@ export component NotesApp inherits AppWindow {
      ScrollView {vertical-stretch:1;viewport-width:self.visible-width;
       VerticalLayout {alignment:start;spacing:5px;
        if root.notes.length==0 : Text{text:"No notes here yet.";color:Theme.text-dim;font-size:13px;height:70px;horizontal-alignment:center;vertical-alignment:center;}
-       for note in root.notes : TouchArea {height:row-box.preferred-height;clicked=>{root.choose(note.id);}
+       for note in root.notes : TouchArea {height:70px;clicked=>{root.choose(note.id);frame.sidebar-open=false;}
         // Rows dim one at a time while Y is held: a row stays lit when Y wrote it today.
         row-box:=Rectangle {border-radius:9px;clip:true;background:note.selected?Theme.hover-fill-strong:parent.has-hover?Theme.hover-fill:transparent;
          opacity:(Reveal.on && !note.y-today) ? InkTokens.dim : 1.0;
          if note.selected && !note.by-y : Rectangle{x:0px;y:16px;width:3px;height:parent.height - 32px;background:Theme.accent;border-radius:2px;}
-         VerticalLayout {padding:12px;spacing:5px;
+         VerticalLayout {padding:12px;spacing:0px;alignment:center;
           HorizontalLayout{spacing:5px;
            if note.pinned : Icon{commands:Icons.star;size:12px;tint:Theme.amber;y:(parent.height - self.height)/2;}
-           if !note.by-y : Text{text:note.title;color:Theme.text-primary;font-size:14px;font-weight:600;wrap:word-wrap;horizontal-stretch:1;}
+           if !note.by-y : Text{text:note.title;color:Theme.text-primary;font-size:14px;font-weight:600;overflow:elide;horizontal-stretch:1;}
            if note.by-y : YInk{words:note.title;words-size:14px;words-weight:600;source:note.y-says;when:note.y-when;horizontal-stretch:1;}
            // A copy or a recovered note has the title of the note it was kept from: its card says which it is.
            if note.marker!="" : YStatusPill{text:note.marker;}
           }
-          Text{text:note.preview;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+          Text{text:note.preview;color:Theme.text-secondary;font-size:12px;overflow:elide;}
           Text{text:note.date;color:Theme.text-dim;font-size:10px;overflow:elide;}
          }
         }

@@ -91,10 +91,15 @@ export component AppWindow inherits Window {
     in property <bool> header-terminal: false;
     in property <bool> overlay-bar: false;
     in property <bool> header-menu-extra: false;
+    // The plane that has the keyboard, in body coordinates, for the sunrise (slice 2): a derived
+    // app binds the scaffold's focused bounds here; a plain app is its whole work plane.
+    in property <length> plane-x: 0px;
+    in property <length> plane-width: root.width;
     in property <string> header-presence-actor: "";
     in property <string> header-presence-verb: "";
     in property <string> header-presence-session: "";
     callback header-stop-requested(string);
+    callback header-search-key(KeyEvent) -> EventResult;
     out property <bool> header-search-focused: header.search-focused;
     public function header-focus-search() { header.focus-search(); }
     // B: how tall the bar is, so an app can say where its body starts.
@@ -170,6 +175,7 @@ export component AppWindow inherits Window {
         search-edited(text) => { root.header-search-edited(text); }
         search-accepted(text) => { root.header-search-accepted(text); }
         stop-requested(id) => { root.header-stop-requested(id); }
+        search-key-pressed(e) => { return root.header-search-key(e); }
     }
 
     // The app, below the bar, in the frame's one body slot (app_frame.slint): the body begins at B
