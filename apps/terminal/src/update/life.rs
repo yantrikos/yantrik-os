@@ -81,6 +81,21 @@ pub fn close_pane(m: &mut Model, fx: &mut Fx) {
     check(m, fx, Subject::Tab(id), vec![session]);
 }
 
+/// Close the pane at `index` of the tab in front (its header's ×): asks first if a job runs in
+/// it, and the last pane closes the tab.
+pub fn close_pane_at(m: &mut Model, fx: &mut Fx, index: usize) {
+    let Some(id) = m.active_group().and_then(|g| g.panes.get(index).copied()) else {
+        return;
+    };
+    let Some(session) = m.tab_by_id(id).map(|t| t.session.clone()) else {
+        return;
+    };
+    if let Some(sentence) = blocked(m) {
+        return say(m, fx, sentence.into());
+    }
+    check(m, fx, Subject::Tab(id), vec![session]);
+}
+
 /// Close the panes of tab `gid` after the first `keep`, asking first if one has a job running.
 pub fn close_panes(m: &mut Model, fx: &mut Fx, gid: u64, keep: usize) {
     if let Some(sentence) = blocked(m) {

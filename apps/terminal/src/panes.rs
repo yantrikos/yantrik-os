@@ -28,6 +28,8 @@ pub struct Canvas {
 /// it shares the window.
 pub const PAD_ONE: f32 = 16.0;
 pub const PAD_MANY: f32 = 8.0;
+/// The header row each pane wears when its tab has two or more (#1742).
+pub const HEADER: f32 = 24.0;
 
 /// One tab of the window.
 #[derive(Debug, Clone)]
@@ -139,7 +141,7 @@ impl Model {
 /// The size in rows and columns the pane at `rect` has room for.
 pub fn cells(canvas: &Canvas, rect: &layout::Rect, pad: f32) -> (u16, u16) {
     let cols = ((canvas.w * rect.w - 2.0 * pad) / canvas.cell_w.max(1.0)).floor();
-    let rows = ((canvas.h * rect.h - 2.0 * pad) / canvas.cell_h.max(1.0)).floor();
+    let rows = ((canvas.h * rect.h - 2.0 * pad - HEADER) / canvas.cell_h.max(1.0)).floor();
     (rows.clamp(2.0, 160.0) as u16, cols.clamp(8.0, 400.0) as u16)
 }
 
@@ -173,7 +175,7 @@ mod tests {
     fn a_pane_has_room_for_what_fits_inside_its_margin() {
         let canvas = Canvas { w: 1000.0, h: 600.0, cell_w: 8.0, cell_h: 20.0 };
         let half = layout::Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 };
-        assert_eq!(cells(&canvas, &half, PAD_MANY), (29, 60));
+        assert_eq!(cells(&canvas, &half, PAD_MANY), (28, 60));
         let tiny = layout::Rect { x: 0.0, y: 0.0, w: 0.01, h: 0.01 };
         assert_eq!(cells(&canvas, &tiny, PAD_MANY), (2, 8), "never below the least a shell can draw");
     }

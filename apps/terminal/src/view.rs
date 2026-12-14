@@ -41,6 +41,7 @@ pub fn wire(cx: &Cx<Terminal>) {
         measured.run(Command::Canvas { width, height, cell_width, cell_height })
     });
     ui.on_pane_clicked(cx.cmd1(Command::FocusAt));
+    ui.on_pane_close(cx.cmd1(Command::ClosePaneAt));
     // Presses in a row on one cell are a double and a triple press: the window keeps the last.
     let last = std::rc::Rc::new(std::cell::Cell::new(None::<LastPress>));
     let pressed = cx.clone();

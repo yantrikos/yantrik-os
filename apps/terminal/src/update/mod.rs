@@ -80,6 +80,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
                 crate::panes::fit(m);
             }
         }
+        Command::ClosePaneAt(i) => life::close_pane_at(m, fx, i.max(0) as usize),
         Command::FocusAt(i) => panes::focus_at(m, fx, i.max(0) as usize, None),
         Command::ScrollPane(i, lines) => panes::scroll_at(m, fx, i.max(0) as usize, lines),
         Command::Divider(i, delta) => panes::divider(m, fx, i, delta),
@@ -176,6 +177,8 @@ fn reads_or_feeds_a_shell(command: &Command) -> bool {
                 | Command::SelectPress { .. }
                 | Command::SelectDrag { .. }
                 | Command::SelectRelease(_)
+                | Command::ClosePaneAt(_)
+                | Command::CloseTab(_)
         )
 }
 
