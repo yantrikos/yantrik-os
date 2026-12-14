@@ -1245,8 +1245,10 @@ setup:
         let drawn = rows(&fixture.machine(), &[builtin()]);
         assert_eq!(row(&drawn, "hermes").state, State::NotInstalled);
         fixture.program("hermes"); // by hand: nothing told the shell
-        let drawn = rows(&fixture.machine(), &[builtin()]);
-        assert_eq!(row(&drawn, "hermes").state, State::NotInstalled, "a drawing may be a minute behind");
+        // A drawing may still show the kept answer here, or may not: the kept answers are one
+        // process-wide map, and a test running alongside this one that installs calls `forget`.
+        // How long an answer is kept is tested with a clock in `programs.rs`; this test is about
+        // the decision, which must never read the kept answer.
         let decided = rows(&Machine { fresh_search: true, ..fixture.machine() }, &[builtin()]);
         assert_ne!(row(&decided, "hermes").state, State::NotInstalled, "a decision sees it now");
     }
