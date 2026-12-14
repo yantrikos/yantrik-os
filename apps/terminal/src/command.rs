@@ -162,6 +162,8 @@ pub enum Command {
     Canvas { width: f32, height: f32, cell_width: f32, cell_height: f32 },
     /// A click in the pane at this place in the active tab.
     FocusAt(i32),
+    /// The × in the header of the pane at this place in the active tab (#1742).
+    ClosePaneAt(i32),
     /// The wheel over the pane at this place in the active tab.
     ScrollPane(i32, i32),
     /// A divider was dropped: its place in the active tab's dividers, and how far, as a share of
