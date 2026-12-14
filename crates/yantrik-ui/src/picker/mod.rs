@@ -402,6 +402,15 @@ fn minds_for_render() -> Vec<MindSeen> {
     minds_snapshot(SEEN_FRESH, false)
 }
 
+/// The brand a model's mark is, chosen by the account's catalogue provider and its base URL's host
+/// and not by the model string alone (`ai_accounts::marks::model_brand`, #1745). "" is the monogram.
+fn model_brand(accounts: &[ai_accounts::account::Account], m: &ai_accounts::models::CatalogueModel) -> String {
+    match accounts.iter().find(|a| a.id == m.account) {
+        Some(a) => ai_accounts::marks::model_brand(&a.provider_type, &a.base_url, &m.model),
+        None => String::new(),
+    }
+}
+
 /// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing,
 /// and the minds come from a snapshot gathered on a worker ([`minds_for_render`]).
 fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
@@ -414,16 +423,22 @@ fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     g.set_minds(ModelRc::new(VecModel::from(rows)));
     let Some(mind) = active(&minds).cloned() else {
         g.set_mind_label("No mind".into());
+        g.set_mind_id("".into());
+        g.set_model_brand("".into());
         g.set_model_label("—".into());
         g.set_model_enabled(false);
         return;
     };
     g.set_mind_label(mind.name.as_str().into());
+    // The mind's mark goes by the key it is attached under, and only for an installed harness
+    // (the "mind" lookup, wire/mod.rs); never by the name it announced (#1745).
+    g.set_mind_id(mind.id.as_str().into());
     let catalogue = ai_accounts::catalogue();
     let accounts = ai_accounts::accounts();
     let consent = ai_accounts::consent::load_shown(&ai_accounts::consent::path());
     let choice = lock(&CHOICES).of(&mind.id);
     let picked = catalogue.find(&choice.model).filter(|_| mind.on_gateway);
+    g.set_model_brand(picked.map(|m| model_brand(&accounts, m)).unwrap_or_default().into());
     g.set_model_label(match (mind.on_gateway, picked) {
         (false, _) => mind.runs_on_words().into(),
         (true, Some(m)) => {
@@ -458,6 +473,7 @@ fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
         .into_iter()
         .map(|r| PickerModel {
             kind: r.kind.into(),
+            brand: if r.kind == "model" { catalogue.find(&r.id).map(|m| model_brand(&accounts, m)).unwrap_or_default().into() } else { Default::default() },
             id: r.id.into(),
             name: r.name.into(),
             detail: r.detail.into(),

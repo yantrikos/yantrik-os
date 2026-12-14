@@ -74,6 +74,19 @@ pub fn working_minds(s: &Store) -> Vec<String> {
     names
 }
 
+/// The attach key (`AgentId::harness`) of the one mind at work, when exactly one is: its logo.
+/// Never `meta.mind`, which is the name the harness announced (#1745): the "mind" lookup then
+/// gives a mark only for a key that matches an installed harness. Several minds, no mark.
+pub fn working_mind_id(s: &Store) -> String {
+    let mut ids: Vec<&str> = Vec::new();
+    for (agent, _) in at_work(s).filter(|(a, _)| a.state.working()) {
+        if !ids.contains(&agent.meta.id.harness()) {
+            ids.push(agent.meta.id.harness());
+        }
+    }
+    if let [one] = ids[..] { one.to_string() } else { String::new() }
+}
+
 /// What the chip says: "Hermes is working", "Hermes and Pi are working", "Hermes, Pi and 1 more
 /// are working". Empty when no mind is.
 pub fn words(names: &[String]) -> String {
@@ -96,6 +109,10 @@ pub fn publish(ui: &App) {
     let state = ui.global::<WorkingState>();
     if state.get_text() != now.as_str() {
         state.set_text(now.into());
+    }
+    let id = agents::store().read(working_mind_id);
+    if state.get_mind_id() != id.as_str() {
+        state.set_mind_id(id.into());
     }
 }
 

@@ -9,12 +9,15 @@
 //     YBarChip { text: WorkingState.text; dot: Theme.mind-teal; opens: "Mind View"; clicked => { … } }
 //
 // The bar's older chips (Minds, mode, notice, recording) still draw their own; they move here next.
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 
 export component YBarChip inherits Rectangle {
     in property <string> text: "";
     in property <color> dot: Theme.mind-teal;
     in property <string> opens: "";
+    // The verified id of the mind this chip is about, for its logo (#1744); "" keeps the dot.
+    in property <string> brand-id: "";
     callback clicked();
 
     property <bool> pointer-focus: false;
@@ -56,7 +59,13 @@ export component YBarChip inherits Rectangle {
         spacing: Theme.sp-2;
         alignment: center;
 
-        Rectangle {
+        if root.brand-id != "" : YBrandMark {
+            kind: "mind";
+            id: root.brand-id;
+            size: 16px;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.brand-id == "" : Rectangle {
             width: Theme.bar-chip-dot;
             Rectangle {
                 y: (parent.height - self.height) / 2;

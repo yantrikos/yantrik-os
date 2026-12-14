@@ -1,5 +1,6 @@
 // The conversation panel's header and its empty state.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { ChatIconButton } from "chat_parts.slint";
@@ -9,6 +10,8 @@ import { ChatIconButton } from "chat_parts.slint";
 // are listed; switching is done there, never here, so a draft is never quietly re-targeted.
 export component ChatHeader inherits Rectangle {
     in property <string> mind-name;
+    // The active mind's verified id, for its logo (#1744); "" keeps the ring's glyph.
+    in property <string> mind-id;
     // "Built-in mind" or "Attached mind": what the shell knows about where the mind runs.
     in property <string> identity;
     in property <bool> can-new-chat: false;
@@ -37,10 +40,17 @@ export component ChatHeader inherits Rectangle {
                 background: Theme.chat-raised;
                 border-width: 1.5px;
                 border-color: Theme.chat-mind;
-                Icon {
+                if root.mind-id == "" : Icon {
                     commands: Icons.companion;
                     size: 16px;
                     tint: Theme.chat-mind;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                if root.mind-id != "" : YBrandMark {
+                    kind: "mind";
+                    id: root.mind-id;
+                    size: 16px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                 }

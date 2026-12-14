@@ -10,7 +10,7 @@ fn mind(id: &str, name: &str, words: &str, current: bool) -> PickerMind {
 }
 
 fn model(kind: &str, id: &str, name: &str, detail: &str, disabled: bool, reason: &str) -> PickerModel {
-    PickerModel { kind: kind.into(), id: id.into(), name: name.into(), detail: detail.into(), disabled, reason: reason.into(), fix: "".into(), current: false }
+    PickerModel { kind: kind.into(), id: id.into(), name: name.into(), detail: detail.into(), disabled, reason: reason.into(), fix: "".into(), current: false, brand: "".into() }
 }
 
 pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::error::Error>> {

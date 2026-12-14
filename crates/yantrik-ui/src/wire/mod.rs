@@ -30,6 +30,7 @@ pub mod step_words;
 pub mod agents_workroom;
 /// The attention snapshot's feeders: each source read on its own, then folded (#1708).
 pub mod attention;
+mod brand;
 pub mod agents_working;
 mod run_heading;
 pub mod runs_on_card;
@@ -181,6 +182,9 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     navigate::wire(ui, ctx);
     // The letter on the tile of an app there is no art and no theme icon for (AppTile).
     ui.global::<crate::AppInitial>().on_of(|id| yantrik_ui_kit::app_tile::initial(&id).into());
+    // The logo of a mind, agent, provider or vendor (YBrandMark, #1744/#1745): one lookup per kind
+    // of surface, from our registry, never by anything a harness announces.
+    brand::wire(ui);
     dock::wire(ui, ctx);
     power::wire(ui, ctx);
     audio::wire(ui, ctx);

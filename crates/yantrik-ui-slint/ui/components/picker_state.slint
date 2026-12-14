@@ -6,6 +6,9 @@ import { ModelPicker, PickerMind, PickerModel, PickerFile } from "model_picker.s
 export global PickerState {
     in-out property <[PickerMind]> minds;
     in-out property <string> mind-label;
+    // The marks behind the labels (#1745): the mind's attach key, and the model's brand (chosen in Rust).
+    in-out property <string> mind-id;
+    in-out property <string> model-brand;
     in-out property <[PickerModel]> models;
     in-out property <string> model-label;
     in-out property <bool> model-enabled: true;
@@ -38,6 +41,8 @@ export global PickerState {
 export component BoundPicker inherits ModelPicker {
     minds: PickerState.minds;
     mind-label: PickerState.mind-label;
+    mind-id: PickerState.mind-id;
+    model-brand: PickerState.model-brand;
     models: PickerState.models;
     model-label: PickerState.model-label;
     model-enabled: PickerState.model-enabled;

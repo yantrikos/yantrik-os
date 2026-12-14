@@ -13,6 +13,7 @@
 // 1. Fixed-height rows, so a script driving it with a pointer has coordinates to write down.
 // 2. Nothing takes keyboard focus: every control is a TouchArea, and Enter reaches nothing.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 
@@ -64,16 +65,6 @@ component Glyph inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
     }
-}
-
-component VendorGlyph inherits Glyph {
-    in property <string> vendor;
-    commands: root.vendor == "claude" ? Icons.spark
-        : root.vendor == "codex" ? Icons.code
-        : root.vendor == "qwen" ? Icons.cloud
-        : root.vendor == "gemini" ? Icons.star
-        : root.vendor == "xai" ? Icons.bolt
-        : Icons.chip;
 }
 
 component MeterRow inherits Rectangle {
@@ -251,7 +242,7 @@ export component AccountList inherits VerticalLayout {
                 padding-left: Theme.sp-1;
                 padding-right: Theme.sp-2;
                 spacing: Theme.sp-2;
-                VerticalLayout { alignment: center; VendorGlyph { vendor: c.vendor; } }
+                VerticalLayout { alignment: center; YBrandMark { kind: "vendor"; id: c.vendor; size: 16px; } }
                 Text {
                     text: c.name;
                     color: Theme.text-primary;
@@ -284,7 +275,7 @@ export component AccountList inherits VerticalLayout {
         HorizontalLayout {
             height: 26px;
             spacing: Theme.sp-2;
-            VerticalLayout { alignment: center; VendorGlyph { vendor: g.id; } }
+            VerticalLayout { alignment: center; YBrandMark { kind: "vendor"; id: g.id; size: 20px; } }
             Text {
                 text: g.name;
                 color: Theme.text-primary;
