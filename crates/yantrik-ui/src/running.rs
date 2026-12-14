@@ -54,6 +54,8 @@ pub const LAUNCH_GRACE_MS: u64 = 3_000;
 
 /// Record that a launch died before it could become a window.
 pub fn mark_launch_failed(app_id: &str, binary: &str, status: &str, lived_ms: u64) {
+    // A Mind's Terminal window that never started leaves no token behind (#1742).
+    crate::terminal_windows::forget_token(app_id);
     if let Ok(mut map) = failures().lock() {
         map.insert(
             app_id.to_string(),

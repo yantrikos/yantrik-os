@@ -1116,6 +1116,7 @@ fn spawn_launch(
         // A mind asked for an app that is already open on the person's desktop. A second process
         // there would be a second window on their desk, so none is started (PR #582, B2).
         tracing::info!(app = app_id, "Not launched again: already open on the person's desktop");
+        crate::terminal_windows::forget_token(app_id);
         return;
     }
     let Some((who, key)) = route.mind_view else {

@@ -698,8 +698,14 @@ the number.
 
 - With an agent token, `yos-mcp` sends every Terminal act of a Mind (`send_input`, `new_tab`,
   `open_directory`, `set_layout`, `split_pane`, `focus_pane`, `set_opacity`; `run` is the agent's own
-  terminal) to that Mind's `terminal#N`, whatever app name it gave. `new_tab` and `open_directory`
-  open the window first when it has none; the other acts say so and do nothing. A caller with no
+  terminal) to that Mind's `terminal#N`, whatever app name it gave. A plain `terminal` `run` stays the
+  agent's own terminal (`shell.agent_run`, its exit-code answer); a `run` that names `terminal#N`
+  runs in that window. The bridge learns its Mind's window from every `open_app terminal` answer
+  that passes through it, and a Mind that names `terminal#N` is sent there whatever the bridge has
+  learned (the window's own check decides). `new_tab` and `open_directory` open the window first
+  when it has none; the other acts, with no window known, answer that there is none (as an error)
+  and do nothing, and a window found closed is forgotten. Only `terminal` has this re-route: another
+  app's `<app>#N` is folded for the command, taint and grading rules and sent with its number. A caller with no
   agent token (owner 0, the in-process companion) has no window and stays refused.
 - A Mind's own window works in Mind View too (where a Mind's apps open by default): the person sees
   it read-only, its own Mind acts in it, and every other Mind is refused.

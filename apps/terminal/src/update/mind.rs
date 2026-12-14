@@ -1,7 +1,7 @@
 //! What a Mind may do through Terminal (#1124, H1).
 //!
 //! A Mind acts only in a Terminal window of its own (`terminal#N`, #1742): the bridge sends all of
-//! its Terminal acts there, `new_tab`, `open_directory` and `run` opening the window first. The
+//! its Terminal acts there, `new_tab` and `open_directory` opening the window first (a plain `terminal` `run` is the agent's own terminal; `run` on `terminal#N` runs in the window). The
 //! person's window, and a caller with no agent identity (owner 0), are refused in `apply`.
 //!
 //! The person's own shell sees the workshops root and has `sudo`; a Mind's input must never reach

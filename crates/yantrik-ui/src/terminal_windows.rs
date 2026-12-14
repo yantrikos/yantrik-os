@@ -43,6 +43,9 @@ pub fn number_of(app_id: &str) -> Option<u32> {
     (FIRST..=9999).contains(&n).then_some(n)
 }
 
+/// The highest window number given out (the name `terminal#N` takes up to four digits).
+const MOST: u32 = 9999;
+
 /// What `open_app terminal` does for a Mind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
@@ -50,6 +53,8 @@ pub enum Plan {
     Reuse(u32),
     /// A new window, with this number.
     Start(u32),
+    /// Every number is in use: no window is opened.
+    Full,
 }
 
 /// One window the shell started.
@@ -95,8 +100,11 @@ pub fn plan(mind: &str, token: &str, root: &Path, up: impl Fn(u32) -> bool) -> P
             return Plan::Reuse(s.n);
         }
         let mut n = w.last.max(FIRST - 1) + 1;
-        while up(n) && n < 9999 {
+        while up(n) && n <= MOST {
             n += 1;
+        }
+        if n > MOST {
+            return Plan::Full;
         }
         w.last = n;
         w.started.retain(|s| s.n != n);
@@ -185,6 +193,13 @@ pub fn root_in(runtime: Option<PathBuf>, uid: u32) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let base = runtime.filter(|p| p.is_absolute()).ok_or(NO_PRIVATE_FOLDER)?;
     check_folder(&base, uid).map_err(|why| format!("{NO_PRIVATE_FOLDER} ({why})"))?;
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mode = std::fs::metadata(&base).map(|m| m.mode()).unwrap_or(0o777);
+        if mode & 0o022 != 0 {
+            return Err(format!("{NO_PRIVATE_FOLDER} ({} can be written by other accounts)", base.display()));
+        }
+    }
     let root = base.join("yantrik-mind-terminals");
     match std::fs::symlink_metadata(&root) {
         Ok(_) => {}
@@ -229,7 +244,7 @@ pub fn prepare(root: &Path, n: u32, uid: u32) -> Result<PathBuf, String> {
 pub fn note(n: u32, reused: bool) -> String {
     let lead = if reused { "You already have this Terminal window open: not another." } else { "A new Terminal window of your own." };
     format!(
-        "{lead} Its name is `{}`: `describe {0}` reads it and `act {0} <action>` drives it (`run`, `send_input`, `new_tab`, `set_layout`...). \
+        "{lead} Its name is `{}`: `describe {0}` reads it and `act {0} <action>` drives it (`send_input`, `new_tab`, `set_layout`...; `run` too when you name `{0}`: a plain `terminal` `run` stays your own terminal). \
          It is not the person's Terminal, which you do not act on, and the person's windows, tabs and panes were not touched.",
         name(n)
     )
@@ -256,6 +271,7 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
             })));
         }
         Plan::Start(n) => n,
+        Plan::Full => return Err("Not opening a Terminal window of your own: every window number is in use. Nothing was started.".into()),
     };
     start(n, &token, &root, catalogue)?;
     let answer = serde_json::json!({ "launching": APP, "describe_as": name(n), "instance": name(n), "note": note(n, false) });
@@ -263,6 +279,7 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
         let id = app_id(n);
         let mut probe = move || {
             if let Some(failure) = crate::running::last_launch_failure(&id) {
+                forget_token(&id);
                 return match failure.status.strip_prefix(crate::mind_landing::REFUSED) {
                     Some(why) => crate::mind_landing::Seen::Refused(why.to_string()),
                     None => crate::mind_landing::Seen::Failed(format!("`{}` exited with {} after {} ms, before it showed a window", failure.binary, failure.status, failure.lived_ms)),
@@ -280,6 +297,15 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
     yantrik_app_runtime::control::answer_later(wait)
         .map(|()| Some(serde_json::json!({ "answering": "off the UI thread" })))
         .or_else(|wait| wait().map(Some))
+}
+
+/// Remove the token left for window `app_id` if it is one the shell planned: the launch failed or
+/// was skipped, so nothing will read it. A no-op for every other app.
+pub fn forget_token(app_id: &str) {
+    let Some(n) = number_of(app_id) else { return };
+    if let Some(home) = with(|w| w.started.iter().find(|s| s.n == n).map(|s| s.home.clone())) {
+        let _ = std::fs::remove_file(window_file(&home));
+    }
 }
 
 /// Start window `n` for the Mind whose token is `token`, through the dock's own launch (the
@@ -349,6 +375,47 @@ mod tests {
         // and would refuse it, so it gets a new window.
         assert_eq!(plan("agent:a", "tok-2", root, |n| n == 2), Plan::Start(3));
         assert_eq!(plan("agent:a", "tok-2", root, |n| n <= 3), Plan::Reuse(3));
+    }
+
+    #[test]
+    fn at_the_highest_number_a_live_window_is_refused_not_handed_out() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+        assert_eq!(plan("agent:a", "tok-a", root, |_| true), Plan::Full);
+        assert_eq!(plan("agent:a", "tok-a", root, |n| n < 9999), Plan::Start(9999));
+    }
+
+    #[test]
+    fn a_runtime_folder_others_can_write_is_no_private_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = scratch("open");
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(root_in(Some(run.clone()), me()).unwrap_err().contains("written by other accounts"));
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o702)).unwrap();
+        assert!(root_in(Some(run.clone()), me()).is_err());
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(root_in(Some(run.clone()), me()).is_ok());
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    #[test]
+    fn a_launch_that_failed_or_was_skipped_leaves_no_token() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let run = scratch("forget");
+        let root = root_in(Some(run.clone()), me()).unwrap();
+        let Plan::Start(n) = plan("agent:a", "tok-a", &root, |_| false) else { panic!() };
+        let home = prepare(&root, n, me()).unwrap();
+        leave(&home, n, "tok-a").unwrap();
+        assert!(window_file(&home).exists());
+        forget_token("notes");
+        forget_token("terminal.i77");
+        assert!(window_file(&home).exists(), "other apps and unplanned windows are not touched");
+        forget_token(&app_id(n));
+        assert!(!window_file(&home).exists());
+        forget_token(&app_id(n));
+        let _ = std::fs::remove_dir_all(&run);
     }
 
     #[test]

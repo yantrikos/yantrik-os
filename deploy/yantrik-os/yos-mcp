@@ -1052,11 +1052,12 @@ AGENT_BY_NAME = {t["name"]: t for t in AGENT_TOOLS}
 # What `os_act` adds when this bridge has a token, so a mind is not surprised by where its command went.
 OS_ACT_WITH_AGENT = (" As one of the person's agents, `terminal`'s `run` runs your command in a "
                      "terminal of your own in your pane (the same as run_command), not in the "
-                     "person's Terminal, and answers with its exit code. Every other `terminal` act "
+                     "person's Terminal, and answers with its exit code; `run` on `terminal#N`, your "
+                     "own window, runs it in that window. Every other `terminal` act "
                      "(`send_input`, `new_tab`, `open_directory`, `set_layout`, `split_pane`, `focus_pane`, "
                      "`set_opacity`) goes to a Terminal window of your own, `terminal#N`, never the "
                      "person's: `new_tab` and `open_directory` open it first if you have none, and the "
-                     "others need it open already.")
+                     "others need it open already (`open_app terminal` opens it and names it).")
 
 # The shell's two actions that wait for a command, as `os_act` names them.
 AGENT_WAITING = {"agent_run", "agent_run_reach", "agent_run_sealed", "agent_job"}
@@ -1123,36 +1124,60 @@ def agent_route(args):
     return {"app": "shell", "action": "agent_run", "args": routed}
 
 
-# What a Mind's `terminal` acts that are not `run` do: they land in the Mind's own window,
+# What a Mind's `terminal` acts that are not a plain `run` do: they land in the Mind's own window,
 # `terminal#N` (#1742), never the person's. These two open it first when there is none.
 TERMINAL_OPENS = ("new_tab", "open_directory")
 TERMINAL_WINDOW_ACTS = TERMINAL_OPENS + ("send_input", "set_layout", "split_pane", "focus_pane", "set_opacity")
-NO_TERMINAL_WINDOW = ("You have no Terminal window of your own yet, so nothing was done. `new_tab` or `open_directory` "
-                      "opens one (as does `open_app terminal`); then this act goes there. The person's own Terminal "
-                      "is never acted on by an agent.")
+NO_TERMINAL_WINDOW = ("You have no Terminal window of your own open, so nothing was done. `new_tab` or `open_directory` "
+                      "opens one, and so does `open_app terminal` (it answers with the window's name, `terminal#N`: "
+                      "name it in `act terminal#N <action>`). The person's own Terminal is never acted on by an agent.")
+# The window this bridge last learned of: from any `open_app terminal` answer that passes through
+# it, whoever asked for the open. A hint, never an authority: the window's own `admits` decides.
 _TERMINAL_WINDOW = {"name": None}
+_WINDOW_NAME = re.compile(r"\bterminal#([2-9]|[1-9][0-9]{1,3})\b")
+_WINDOW_ONLY = re.compile(r"^terminal#([2-9]|[1-9][0-9]{1,3})$")
 
 
-def terminal_window_route(args):
+def learn_terminal_window(args, text):
+    """Remember the window an `open_app terminal` answer names (`describe_as`)."""
+    given = args.get("args")
+    if isinstance(given, str):
+        try:
+            given = json.loads(given, strict=False)
+        except ValueError:
+            given = None
+    if (surface_name(args.get("app")) != "shell" or args.get("action") != "open_app"
+            or not isinstance(given, dict) or surface_name(given.get("name")) != "terminal"):
+        return
+    found = _WINDOW_NAME.search(text or "")
+    if found:
+        _TERMINAL_WINDOW["name"] = "terminal#" + found.group(1)
+
+
+def terminal_window_route(args, named):
     """A token-holding Mind's `terminal` act, sent to that Mind's own window — or None to leave it be.
 
     Returns `(args, None)` with the app now `terminal#N`, or `(None, (text, is_error))` for the
-    answer to give instead. `run` is not here (`agent_route`: the agent's own terminal). `new_tab`
-    and `open_directory` open the window first, through `open_app` as any other open of an app (so
-    it is graded and recorded as one), and take the number from its answer (`describe_as`).
-    Without a token this does nothing: such a caller is refused before it gets here (#1685)."""
-    if not AGENT_TOKEN:
+    answer to give instead. A plain `terminal` `run` is not here (`agent_route`: the agent's own
+    terminal); a `run` that names `terminal#N` is. `named` is the app as the Mind spelt it, number
+    kept: a Mind that names its window is sent there however this bridge came to know of it (it
+    may have started after the window opened), and the window's own `admits` is the check that
+    counts. A plain `terminal` goes to the window this bridge learned of, and `new_tab` and
+    `open_directory` open one first, through `open_app` as any other open of an app (so it is
+    graded and recorded as one). Without a token this does nothing: such a caller is refused
+    before it gets here (#1685)."""
+    if not AGENT_TOKEN or surface_name(args.get("app")) != "terminal":
         return args, None
-    if surface_name(args.get("app")) != "terminal" or args.get("action") not in TERMINAL_WINDOW_ACTS:
+    if _WINDOW_ONLY.match(named):
+        return dict(args, app=named), None
+    if args.get("action") not in TERMINAL_WINDOW_ACTS:
         return args, None
     if args["action"] in TERMINAL_OPENS:
         text, is_error = run_tool(BY_NAME["os_act"], {"app": "shell", "action": "open_app", "args": {"name": "terminal"}})
-        found = re.search(r"\bterminal#(\d{1,4})\b", text or "")
-        if not found:
+        if not _WINDOW_NAME.search(text or ""):
             return None, (text, is_error)
-        _TERMINAL_WINDOW["name"] = "terminal#" + found.group(1)
     if not _TERMINAL_WINDOW["name"]:
-        return None, (NO_TERMINAL_WINDOW, False)
+        return None, (NO_TERMINAL_WINDOW, True)
     return dict(args, app=_TERMINAL_WINDOW["name"]), None
 
 
@@ -1906,6 +1931,14 @@ HANDOFFS = {("shell", "new_agent"), ("shell", "send_to_agent"), ("shell", "hand_
             ("shell", "send_message")}
 
 
+def window_name(app):
+    """`surface_name` without the fold of a window: `terminal#2` stays `terminal#2`.
+
+    What is sent keeps its number (#1742): `notes#2` is never the person's `notes`."""
+    name = re.sub(r"[\s_]+", "-", str(app or "").strip().lower())
+    return name[len("app-"):] if name.startswith("app-") else name
+
+
 def surface_name(app):
     """The one spelling of an app every check here compares: how `yos` resolves a name, folded.
 
@@ -1914,12 +1947,10 @@ def surface_name(app):
     this bridge that names an app — the screen reads that taint, the hand-offs that ask — compared
     the raw string, so `App Shell` reached the shell and met none of them (security review of
     #257's reads, 28 Sep 2026)."""
-    name = re.sub(r"[\s_]+", "-", str(app or "").strip().lower())
-    name = name[len("app-"):] if name.startswith("app-") else name
     # One of an app's several windows, `terminal#2`, is that app to every rule here (#1742): the
-    # command and taint rules named `terminal` must not miss a Mind's own window. A call that
-    # is to reach the window keeps its number where it is sent (`terminal_window_route`).
-    return re.sub(r"^([a-z0-9][a-z0-9-]*)#[0-9]{1,4}$", r"\1", name)
+    # command and taint rules named `terminal` must not miss a Mind's own window. Only the rules
+    # see the fold; the call keeps its number (`window_name`).
+    return re.sub(r"^([a-z0-9][a-z0-9-]*)#[0-9]{1,4}$", r"\1", window_name(app))
 
 
 # A command is the other way out. A tainted session's `web_go` was refused, and its next move was
@@ -3462,6 +3493,15 @@ def _for_a_mind(text):
 
 
 def run_tool(tool, args, present=None):
+    """`run_tool_once`, and a Mind's Terminal window learned from the answer: any `open_app terminal`
+    that passes through, however it came, tells this bridge which window its Mind has (#1742)."""
+    out = run_tool_once(tool, args, present)
+    if tool["name"] == "os_act" and AGENT_TOKEN and not out[1]:
+        learn_terminal_window(args, out[0])
+    return out
+
+
+def run_tool_once(tool, args, present=None):
     """Invoke yos and return (text, is_error), whatever the outcome.
 
     `present`, when given, turns a successful act's printed output into the text a mind reads —
@@ -3525,6 +3565,7 @@ def run_tool(tool, args, present=None):
     act_input = None
     mail = None
     mail_asked = False
+    named = ""
     if tool["name"] == "os_act":
         # #1685: the token gate first, before any rewrite, card or grade, and for every action,
         # mail included (`shell.send_mail`, `send_mail_asked`): a bridge with no agent token
@@ -3538,6 +3579,7 @@ def run_tool(tool, args, present=None):
         args = dict(args)
         args["action"] = str(args["action"]).strip().split("(", 1)[0].strip()
         # One spelling from here on, so every rule below sees the app yos will reach.
+        named = window_name(args.get("app"))   # as spelt, `terminal#2` kept: what is sent (#1742)
         args["app"] = surface_name(args.get("app"))
         if (args["app"], args["action"]) in SCREEN_READS:
             # Before the call, not after it: a read whose answer arrives with a failure after it
@@ -3545,15 +3587,16 @@ def run_tool(tool, args, present=None):
             saw_private("shell.%s" % args["action"])
         # With an agent token, the Terminal's `run` is the agent's own terminal instead — graded,
         # asked about and recorded as `shell.agent_run`, which is what will actually run.
-        routed = agent_route(args)
+        routed = None if named != args["app"] else agent_route(args)
         if routed is not None:
             args, agent_call = routed, True
             present = present or routed_text
         else:
             # Every other Terminal act of a Mind lands in that Mind's own window (#1742).
-            args, instead = terminal_window_route(args)
+            args, instead = terminal_window_route(args, named)
             if instead is not None:
                 return instead
+
         agent_call = agent_call or (str(args.get("app")) in ("shell", "app-shell")
                                     and args.get("action", "").startswith("agent_"))
         if args["app"] in ("shell", "yantrik") and args["action"] in MAIL_NAMES:
@@ -3581,6 +3624,11 @@ def run_tool(tool, args, present=None):
             # A person was asked, which can take minutes: the grade read's deadline is stale, and the
             # approved act gets a fresh bound of its own.
             _LOCAL.start_deadline = None
+
+    if tool["name"] == "os_act" and "#" in named and args.get("app") == surface_name(named):
+        # The rules above saw the app folded; what is sent keeps its number, so a window of any
+        # app (`notes#2`) is never the person's instance of it (#1742).
+        args = dict(args, app=named)
 
     refusal = plan_refusal(tool["name"])
     if refusal is not None:
@@ -3672,6 +3720,13 @@ def run_tool(tool, args, present=None):
         # the mail server did not take it. An answer, not a fault of this bridge, and not "nothing
         # was run": the sentence says what is known.
         return re.sub(r"^yos: ", "", err.strip()) or "the mail was not sent.", False
+    if (p.returncode != 0 and tool["name"] == "os_act" and _WINDOW_ONLY.match(str(app or ""))
+            and ("no socket for" in err or p.returncode in (EX_STARTING, EX_NOT_STARTED))):
+        # The window is not there (closed): what was learned of it is stale and is forgotten, and
+        # nothing was done.
+        if _TERMINAL_WINDOW["name"] == app:
+            _TERMINAL_WINDOW["name"] = None
+        return NO_TERMINAL_WINDOW, True
     if p.returncode != 0 and app and "no socket for" in err and tool["name"] in ("os_describe", "os_act"):
         # The second live drive: told the app was not running ("no socket for 'notes'"), the
         # model described it twice more and gave up. The way forward belongs in the failure

@@ -21,7 +21,7 @@ pub const FILE: &str = "window.json";
 /// What a Mind is told when it acts on the person's own Terminal window.
 pub const PERSONS_WINDOW: &str = "This is the person's own Terminal window, and a Mind does not act on it: it never adds a tab, \
     a pane or a command to it. With your agent token (os_act through the MCP bridge) every Terminal act goes to a window of your own \
-    (`terminal#N`, which `new_tab`, `open_directory` and `run` open for you); `open_app terminal` starts one too. \
+    (`terminal#N`, which `new_tab` and `open_directory` open for you); `open_app terminal` starts one too and names it. A plain `terminal` `run` stays your own terminal, and `run` on `terminal#N` runs in that window. \
     A caller with no agent identity (owner 0, such as the in-process companion) has no window of its own and is refused here. \
     Nothing was done.";
 

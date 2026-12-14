@@ -504,6 +504,8 @@ if argv[:1] == ["describe"]:
         else:
             sys.stderr.write("yos: Notes is not running: the desktop could not start it (it ended).\n")
         raise SystemExit(69)
+    if target.startswith("terminal#") and state.get("window_closed"):
+        die("%s is closed. (no socket for %r yet)" % (target, target))
     if target in (state.get("no_socket_for") or []):
         # A declared app whose window is closed, in the real `yos`'s words — including the
         # "(no socket for ...)" the bridge keys its own way-forward sentence on (#195).
@@ -534,6 +536,8 @@ if argv[:1] == ["act"]:
     if target in (state.get("not_started_for") or []):
         sys.stderr.write("yos: Notes could not be started (it ended); nothing was done.\n")
         raise SystemExit(69)
+    if target.startswith("terminal#") and state.get("window_closed"):
+        die("%s is closed. (no socket for %r yet)" % (target, target))
     # What the app's own dispatch does now (issue #116): a `--grant` is spent — bound to the
     # app, the action and the exact arguments — before anything runs, and the call is refused
     # in the shell's words if it does not hold. `--no-ask` is the bridge telling yos not to
@@ -2705,7 +2709,7 @@ with tempfile.TemporaryDirectory() as d:
     text, is_error = act(module, "terminal", "send_input", {"text": "q"})
     s = read(state)
     check("with no window of its own yet, send_input says so and acts nowhere",
-          "no Terminal window of your own" in text and not is_error
+          "no Terminal window of your own" in text and is_error
           and not [a for a in s.get("acted", []) if a["app"].startswith("terminal")], (text, s.get("acted")))
     text, is_error = act(module, "terminal", "new_tab", {})
     s = read(state)
@@ -2723,8 +2727,53 @@ with tempfile.TemporaryDirectory() as d:
           and not any(a[0] == "terminal" for a in acts), acts)
     act(module, "terminal#7", "send_input", {"text": "x"})
     s = read(state)
-    check("a Mind that names another window (or the person's) is sent to its own", 
-          not any(a["app"] in ("terminal", "terminal#7") for a in s.get("acted", [])), s.get("acted"))
+    check("a Mind that names a window is sent to that one, and the window's own check decides (#1742, round 3)",
+          s["acted"][-1]["app"] == "terminal#7" and not any(a["app"] == "terminal" for a in s["acted"]), s.get("acted"))
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("a run that names terminal#N runs in that window, not in shell.agent_run",
+          s["acted"][-1]["app"] == "terminal#2" and s["acted"][-1]["action"] == "run", s["acted"][-1])
+    text, is_error = act(module, "terminal", "run", {"command": "ls"})
+    s = read(state)
+    check("a plain terminal run stays the agent's own terminal",
+          (s["acted"][-1]["app"], s["acted"][-1]["action"]) == ("shell", "agent_run"), s["acted"][-1])
+
+    # 22f3. The window is found however it was opened (round 3, M1).
+    module, state = case(tmp, "token-window-open-app", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    act(module, "shell", "open_app", {"name": "terminal"})
+    text, is_error = act(module, "terminal", "set_layout", {"panes": 2})
+    s = read(state)
+    check("open_app, then a plain terminal act, reaches window 2",
+          not is_error and s["acted"][-1]["app"] == "terminal#2" and s["acted"][-1]["action"] == "set_layout", (text, s["acted"]))
+    module, state = case(tmp, "token-window-named", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    text, is_error = act(module, "terminal#2", "set_layout", {"panes": 2})
+    s = read(state)
+    check("a bridge started while the window is open still reaches it when the Mind names it",
+          not is_error and s["acted"][-1]["app"] == "terminal#2", (text, s["acted"]))
+    text, is_error = act(module, "terminal", "focus_pane", {"pane": 0})
+    check("and a plain terminal with nothing learned is none, as an error, not the person's",
+          is_error and "no Terminal window of your own" in text
+          and not any(a["app"] == "terminal" for a in read(state)["acted"]), text)
+    module, state = case(tmp, "token-window-closed", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    act(module, "shell", "open_app", {"name": "terminal"})
+    s = read(state)
+    s["window_closed"] = True
+    state.write_text(json.dumps(s))
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    check("a window found closed is none, as an error", is_error and "no Terminal window of your own" in text, text)
+    s = read(state)
+    s["window_closed"] = False
+    state.write_text(json.dumps(s))
+    before = len(read(state).get("acted", []))
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    check("and the stale name is not used afterwards", is_error and len(read(state).get("acted", [])) == before, text)
+
+    # L3 (round 3): the number is kept in what is sent; no notes#2 act reaches the person's notes.
+    module, state = case(tmp, "token-notes-window", mode="auto", ceiling=None, token=TOKEN)
+    act(module, "notes#2", "new_note", {"title": "x"})
+    s = read(state)
+    check("notes#2 is sent as notes#2 and never as the person's notes",
+          not any(a["app"] == "notes" for a in s.get("acted", [])), s.get("acted"))
     check("surface_name folds a window to its app, so the command and taint rules match terminal#N (#1742, L3)",
           module.surface_name("terminal#2") == "terminal" and module.surface_name(" App-Terminal#12 ") == "terminal"
           and module.surface_name("terminal#x") == "terminal#x" and module.surface_name("terminal") == "terminal"
