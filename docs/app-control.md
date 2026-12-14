@@ -696,17 +696,24 @@ one, not another. `yos ls` lists each as `terminal#N`, with who opened it; `desc
 with no number is the person's window, and `describe terminal#N` / `act terminal#N <action>` take
 the number.
 
-- With an agent token, `yos-mcp` sends every Terminal act of a Mind (`send_input`, `new_tab`,
-  `open_directory`, `set_layout`, `split_pane`, `focus_pane`, `set_opacity`; `run` is the agent's own
-  terminal) to that Mind's `terminal#N`, whatever app name it gave. A plain `terminal` `run` stays the
-  agent's own terminal (`shell.agent_run`, its exit-code answer); a `run` that names `terminal#N`
-  runs in that window. The bridge learns its Mind's window from every `open_app terminal` answer
-  that passes through it, and a Mind that names `terminal#N` is sent there whatever the bridge has
-  learned (the window's own check decides). `new_tab` and `open_directory` open the window first
-  when it has none; the other acts, with no window known, answer that there is none (as an error)
-  and do nothing, and a window found closed is forgotten. Only `terminal` has this re-route: another
-  app's `<app>#N` is folded for the command, taint and grading rules and sent with its number. A caller with no
-  agent token (owner 0, the in-process companion) has no window and stays refused.
+- With an agent token, `yos-mcp` sends a Mind's Terminal acts to that Mind's `terminal#N`, never the
+  person's. A plain `terminal` goes to the window the bridge learned of: `send_input`, `new_tab`,
+  `open_directory`, `set_layout`, `split_pane`, `focus_pane` and `set_opacity`. `run` is the one
+  exception: a plain `terminal` `run` is the agent's own terminal (`shell.agent_run`, its exit-code
+  answer), and a `run` that names `terminal#N` runs in that window. The bridge learns its Mind's
+  window from every `open_app terminal` answer that passes through it, and a Mind that names
+  `terminal#N` is sent there whatever the bridge has learned (the window's own check decides).
+  `new_tab` and `open_directory` open the window first when it has none; the other acts, with no
+  window known, answer that there is none (as an error) and do nothing. A window found closed (no
+  socket when its grade is read) is forgotten and answered the same way.
+- A window act is bound to `terminal` at instance N on all three sides. The command, taint and
+  grading rules see the folded `terminal`. The card (`request_approval` accepts only `terminal#N`,
+  N from 2 to 9999 with no leading zero) says it is for the Mind's own Terminal window N, not the
+  person's. The grant and any session rule made from that card are bound to `terminal#N`, and the
+  window spends as `terminal#N` (`grant_app_for`), so a grant is spent only by that instance. Any
+  other `<app>#…`, `terminal#0`, `terminal#1` and `terminal#02` included, is refused up front with
+  one sentence: no other app has windows yet. A caller with no agent token (owner 0, the in-process
+  companion) has no window and stays refused.
 - A Mind's own window works in Mind View too (where a Mind's apps open by default): the person sees
   it read-only, its own Mind acts in it, and every other Mind is refused.
 - A Mind's window always starts fresh: its folder is removed before launch (or the launch is

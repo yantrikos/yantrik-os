@@ -115,7 +115,7 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
         // id — so a card asked for `container-manager` would otherwise be allowed and then
         // refused as "approved for app `container-manager`, not `containers`". One app,
         // one name on the card, one name on the grant, one name on a session rule.
-        let app = surface_for(&app).unwrap_or(app);
+        let app = bound_app(&app).unwrap_or(app);
 
         // ── Agents catalog: an agent held to a role's reach is never shown asking for an
         // act its reach refuses — its door would refuse it whatever the person pressed.
@@ -183,7 +183,7 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
             _ if held_from_phone && !full_bypass => crate::mind_mode::Decision::Ask,
             other => other,
         };
-        let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), &app, &action, &published_purpose, crate::taint_ask::command_runs_unasked(crate::mind_mode::current() == crate::mind_mode::Mode::Bypass, crate::conversation_allow::allowed_now()));
+        let decision = crate::taint_ask::resolve_in(table, full_bypass, args.get("tainted"), crate::control_taint_scope::caller_has_read_private(), folded_for_rules(&app), &action, &published_purpose, crate::taint_ask::command_runs_unasked(crate::mind_mode::current() == crate::mind_mode::Mode::Bypass, crate::conversation_allow::allowed_now()));
         match decision {
             // The same sentence the bridge relays, from the same function, so a mind
             // that reached the shell directly and one that came through the bridge hear
@@ -221,6 +221,9 @@ pub(crate) fn request_approval(args: &serde_json::Value, request_ui: &slint::Wea
 
         let mut verified = who_is_asking(&requester);
         crate::make_words::push_notes(&mut verified.discrepancies, grade_note, &app, &action, declared.take_back);
+        if let Some(n) = window_instance(&app) {
+            verified.discrepancies.push(format!("This is for the Mind's own Terminal window {n}, not your Terminal."));
+        }
         let agent = verified.agent.clone();
         // Who the notification below names: the verified asker, never `requester`, which
         // is only what the request called itself (security review of #614).
@@ -832,7 +835,8 @@ fn published_detail_full_in(
     action: &str,
     args: &serde_json::Value,
 ) -> Result<(Detail, Option<Vec<String>>, yantrik_ipc_transport::make_list::Published), String> {
-    let Some(surface) = surface_in(app, installed, dir) else {
+    let window = window_instance(app).map(|n| format!("terminal.i{n}"));
+    let Some(surface) = window.or_else(|| surface_in(app, installed, dir)) else {
         return Err(format!(
             "there is no app called `{app}` on this desktop, so nothing was put in front of the \
              person. `os_apps` lists the names this machine uses."
@@ -1093,6 +1097,34 @@ pub(crate) fn surface_address_by(dir: &std::path::Path, surface: &str, deadline:
             path.to_str().is_some_and(|p| crate::ask_window_reading::connect_by(p, by).is_ok())
         })
         .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// A Mind's own Terminal window, named as the Mind names it: `terminal#N`, N from 2 to 9999 with no
+/// leading zero (the form `yos` and the window itself accept; 1 is the person's). Anything else with
+/// a `#` is no window and no surface. #1742
+pub(crate) fn window_instance(app: &str) -> Option<u32> {
+    let key = app.trim().to_lowercase();
+    let n = key.strip_prefix("terminal#")?;
+    (!n.starts_with('0') && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| n.parse::<u32>().ok())
+        .flatten()
+        .filter(|n| (2..=9999).contains(n))
+}
+
+/// What a card and a grant are bound to for `app`: `terminal#N` for a Mind's window, spelt one way,
+/// and the surface the app answers on for anything else. The window spends as exactly this
+/// (`yantrik_app::control::grant_app_for`).
+fn bound_app(app: &str) -> Option<String> {
+    match window_instance(app) {
+        Some(n) => Some(format!("terminal#{n}")),
+        None => surface_for(app),
+    }
+}
+
+/// The app the command, taint and grading rules see: `terminal` for `terminal#N`, because a Mind's
+/// window runs exactly what the person's Terminal runs. The card and a session rule keep `terminal#N`.
+fn folded_for_rules(app: &str) -> &str {
+    if app.starts_with("terminal#") { "terminal" } else { app }
 }
 
 /// The control surface an app name answers on.
@@ -2240,6 +2272,20 @@ fn kind_of(value: &serde_json::Value) -> &'static str {
 
 #[cfg(test)]
 mod control_approvals_tests {
+    #[test]
+    fn a_minds_window_is_named_one_way_and_only_in_its_own_range() {
+        for (name, n) in [("terminal#2", 2), ("Terminal#2", 2), (" terminal#9999 ", 9999), ("terminal#10", 10)] {
+            assert_eq!(super::window_instance(name), Some(n), "{name}");
+        }
+        for not in ["terminal", "terminal#0", "terminal#1", "terminal#02", "terminal#10000", "terminal#-1", "terminal#", "terminal#2x", "notes#2", "terminal#2#3"] {
+            assert_eq!(super::window_instance(not), None, "{not}");
+        }
+        assert_eq!(super::bound_app(" Terminal#2 ").as_deref(), Some("terminal#2"));
+        assert_eq!(super::folded_for_rules("terminal#2"), "terminal", "the command and taint rules see the Terminal");
+        assert_eq!(super::folded_for_rules("notes"), "notes");
+        assert!(crate::taint_ask::is_sink(super::folded_for_rules("terminal#2"), "run", ""));
+    }
+
     use std::path::{Path, PathBuf};
 
     /// The words that would be a granting action if one existed.

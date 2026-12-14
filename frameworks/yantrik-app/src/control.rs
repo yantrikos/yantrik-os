@@ -600,6 +600,26 @@ struct ControlRpc {
     /// The id the registry publishes under — what a grant is bound to, which is not the
     /// socket's `app-` name.
     app_id: String,
+    /// What a grant is spent as: `app_id`, or `<app_id>#N` for a Mind's window at instance N
+    /// (`app-<id>.iN.sock`, #1742). A grant raised for the person's Terminal is refused by window
+    /// 2 and one raised for `terminal#2` is refused by the person's Terminal and by window 3,
+    /// because the shell compares this name byte for byte.
+    grant_app: String,
+}
+
+/// The name a grant is bound to for the surface served as `instance`: `terminal#2` for
+/// `terminal.i2`, the plain `app_id` for everything else (the person's window, a profile).
+pub fn grant_app_for(app_id: &str, instance: &str) -> String {
+    let n = instance
+        .strip_prefix(app_id)
+        .and_then(|rest| rest.strip_prefix(".i"))
+        .filter(|n| !n.starts_with('0') && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (2..=9999).contains(n));
+    match n {
+        Some(n) => format!("{app_id}#{n}"),
+        None => app_id.to_string(),
+    }
 }
 
 impl ServiceHandler for ControlRpc {
@@ -702,7 +722,7 @@ impl ControlRpc {
                 // grant, which is one a person has just answered a card for. Should the app
                 // regrade the action between this read and the dispatch, the dispatch still
                 // decides on the grade it publishes then; the most that race can cost is the grant.
-                call.spend_grant(&mut authority, &self.app_id, who, || {
+                call.spend_grant(&mut authority, &self.grant_app, who, || {
                     let (name, args, reach) =
                         (call.action.clone(), call.args.clone(), reach.clone());
                     on_ui_thread(who, move |reg| {
@@ -898,6 +918,7 @@ impl App {
 fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
     {
         let service_id = service_id_for(instance);
+        let grant_app = grant_app_for(app_id, instance);
         let app_id = app_id.to_string();
         // The other names an app answers to are the default profile's; a second profile's socket
         // is reached by its own name only.
@@ -929,7 +950,7 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
                     );
                     made::at_start(&app_id);
                     if let Err(e) = RpcServer::new(&address)
-                        .serve(Arc::new(ControlRpc { service_id: service_id.clone(), app_id }))
+                        .serve(Arc::new(ControlRpc { service_id: service_id.clone(), app_id, grant_app }))
                         .await
                     {
                         tracing::warn!(error = %e, "Control surface stopped");
@@ -1116,6 +1137,17 @@ mod tests {
             app = app.action(spec, f);
         }
         app.registry
+    }
+
+    #[test]
+    fn a_minds_window_spends_its_grant_as_its_own_instance() {
+        assert_eq!(grant_app_for("terminal", "terminal"), "terminal", "the person's window");
+        assert_eq!(grant_app_for("terminal", "terminal.i2"), "terminal#2");
+        assert_eq!(grant_app_for("terminal", "terminal.i9999"), "terminal#9999");
+        for not in ["terminal.i1", "terminal.i0", "terminal.i02", "terminal.i10000", "terminal.i", "terminal-work", "terminal.i2x"] {
+            assert_eq!(grant_app_for("terminal", not), "terminal", "{not}");
+        }
+        assert_ne!(grant_app_for("terminal", "terminal.i2"), grant_app_for("terminal", "terminal.i3"), "window 3 is not window 2");
     }
 
     #[test]

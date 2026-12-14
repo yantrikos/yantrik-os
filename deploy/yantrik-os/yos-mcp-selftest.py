@@ -474,6 +474,8 @@ if argv[:1] == ["describe"]:
     if target == "browser":
         emit(DESCRIBE_BROWSER)
         raise SystemExit(0)
+    if target.startswith("terminal#") and state.get("window_closed"):
+        die("%s is closed. (no socket for %r yet)" % (target, target))
     if target.startswith("terminal#") and state.get("window_n"):
         emit(DESCRIBE_TERMINAL_WINDOW)
         raise SystemExit(0)
@@ -671,6 +673,14 @@ if argv[:1] == ["act"]:
             save(state)
             envelope({"status": state["confirm_says"]})
             raise SystemExit(0)
+        # What the real shell's `surface_in`/`window_instance` accepts as an app: a plain surface name, or
+        # `terminal#N` with N from 2 to 9999 and no leading zero. Anything else has no card (#1742).
+        named = str(args.get("app") or "").strip().lower()
+        if not (re.fullmatch(r"[a-z0-9][a-z0-9-]*", named) or re.fullmatch(r"terminal#([2-9]|[1-9][0-9]{1,3})", named)):
+            state.setdefault("refused_names", []).append(args.get("app"))
+            save(state)
+            die("shell.app.act refused: there is no app called `%s` on this desktop, so nothing was put in "
+                "front of the person. `os_apps` lists the names this machine uses." % args.get("app"))
         state.setdefault("requests", []).append(args)
         if state.get("no_screen"):
             die("shell.app.act refused: there is no screen to show a card on")
@@ -2768,12 +2778,53 @@ with tempfile.TemporaryDirectory() as d:
     text, is_error = act(module, "terminal", "send_input", {"text": "q"})
     check("and the stale name is not used afterwards", is_error and len(read(state).get("acted", [])) == before, text)
 
-    # L3 (round 3): the number is kept in what is sent; no notes#2 act reaches the person's notes.
-    module, state = case(tmp, "token-notes-window", mode="auto", ceiling=None, token=TOKEN)
-    act(module, "notes#2", "new_note", {"title": "x"})
+    # L2 (round 4): no app but the Terminal has windows yet, so `notes#2` is refused up front: nothing is graded,
+    # asked or sent, to the person's notes or to an instance of them.
+    module, state = case(tmp, "token-notes-window", mode="ask", ceiling=None, token=TOKEN)
+    text, is_error = act(module, "notes#2", "new_note", {"title": "x"})
     s = read(state)
-    check("notes#2 is sent as notes#2 and never as the person's notes",
-          not any(a["app"] == "notes" for a in s.get("acted", [])), s.get("acted"))
+    check("notes#2 is refused with one sentence, and nothing is asked or sent",
+          "Only a Terminal window of your own has a number" in text and not s.get("acted")
+          and not s.get("requests"), (text, s.get("acted"), s.get("requests")))
+
+    # L1 (round 4): the fold and everything else accept one form of a window's number.
+    for bad in ("terminal#0", "terminal#1", "terminal#02", "terminal#10000", "terminal#-1", "terminal#2x"):
+        module, state = case(tmp, "token-bad-window", mode="ask", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+        text, is_error = act(module, bad, "run", {"command": "ls"})
+        s = read(state)
+        check("%s is refused up front: no card, nothing sent" % bad,
+              "Only a Terminal window of your own has a number" in text and not s.get("acted") and not s.get("requests"),
+              (text, s.get("acted"), s.get("requests")))
+    check("surface_name folds only the one form of a window's number",
+          module.surface_name("terminal#02") == "terminal#02" and module.surface_name("terminal#1") == "terminal#1"
+          and module.surface_name("terminal#10000") == "terminal#10000", None)
+
+    # M1 (round 4): in `ask`, a Mind's window act raises a card for `terminal#2` — the shell, here as there, refuses
+    # every other spelling — and runs after the person's Allow, with the grant spent on terminal#2.
+    for action, args in (("run", {"command": "ls"}), ("send_input", {"text": "q"}), ("new_tab", {})):
+        module, state = case(tmp, "token-window-ask", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                             terminal_open=True, window_n=2)
+        if action == "new_tab":
+            act(module, "shell", "open_app", {"name": "terminal"})
+        text, is_error = act(module, "terminal#2" if action != "new_tab" else "terminal", action, args)
+        s = read(state)
+        asked = [r for r in s.get("requests", []) if r.get("action") == action]
+        check("ask mode: terminal#2 %s raises a card for terminal#2, not the person's terminal" % action,
+              len(asked) == 1 and asked[0]["app"] == "terminal#2" and not s.get("refused_names"), (asked, s.get("refused_names")))
+        check("and runs in window 2 after the Allow, spending the grant",
+              s["acted"][-1]["app"] == "terminal#2" and s["acted"][-1]["action"] == action
+              and s.get("spent") and not is_error, (text, s.get("acted"), s.get("spent")))
+    module, state = case(tmp, "token-window-ask-denied", mode="ask", answer="denied", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2)
+    act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("and a denied card runs nothing", not any(a["app"].startswith("terminal") for a in s.get("acted", [])), s.get("acted"))
+    module, state = case(tmp, "token-window-ask-closed", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2, window_closed=True)
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("a closed window raises no card and answers none, as an error",
+          is_error and "no Terminal window of your own" in text and not s.get("requests") and not s.get("acted"), (text, s))
     check("surface_name folds a window to its app, so the command and taint rules match terminal#N (#1742, L3)",
           module.surface_name("terminal#2") == "terminal" and module.surface_name(" App-Terminal#12 ") == "terminal"
           and module.surface_name("terminal#x") == "terminal#x" and module.surface_name("terminal") == "terminal"
@@ -3552,11 +3603,11 @@ with tempfile.TemporaryDirectory() as d:
     module, state = case(tmp, "stale-deadline", token=TOKEN)
     real_guard = module.guard_act
 
-    def guard_that_asked(args):
+    def guard_that_asked(args, wire=None):
         module._LOCAL.start_deadline = time.time() + 15.0
         return None, "", None, "appr-1"
 
-    def guard_that_did_not(args):
+    def guard_that_did_not(args, wire=None):
         module._LOCAL.start_deadline = time.time() + 15.0
         return None, "", None, None
 
