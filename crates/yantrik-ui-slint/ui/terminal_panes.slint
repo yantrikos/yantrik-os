@@ -27,7 +27,7 @@ export struct PaneView {
     label: string,
     // The header row (#1742): its height (0 with one pane), the pane's folder, what runs in it,
     // and whose it is ("you" or the Mind's name).
-    header: length, dir: string, running: string, who: string,
+    header: length, header-alpha: float, dir: string, running: string, who: string,
     match-row: int,
     // What the pane was drawn from; the app redraws a pane only when this moves.
     rev: int,
@@ -164,8 +164,10 @@ export component TerminalPaneGrid inherits Rectangle {
             }
             if pane.header > 0px : Rectangle {
                 y: 0px; height: pane.header; width: parent.width;
-                background: pane.focused ? Theme.accent-glow : Theme.bg-surface;
+                // Under a see-through ground the header is backed as the text runs are (#1660).
+                background: Theme.bg-surface.with-alpha(pane.header-alpha);
                 clip: true;
+                if pane.focused : Rectangle { background: Theme.accent-glow; }
                 header-touch := TouchArea { clicked => { root.pane-clicked(index); } }
                 HorizontalLayout {
                     padding-left: 8px; padding-right: 2px; spacing: 8px;

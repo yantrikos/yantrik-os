@@ -792,10 +792,88 @@ fn a_busy_pane_asks_before_its_cross_closes_it() {
 }
 
 #[test]
-fn the_last_pane_cross_does_not_exist_but_closing_it_closes_the_tab() {
+fn closing_the_second_pane_leaves_one_with_no_header() {
     let f = open();
     f.layout(2);
     f.app.run(Command::ClosePaneAt(1));
     f.until("one pane", |f| f.panes() == 1);
+    assert!(headers(&f).iter().all(|h| h.0 == 0.0), "one pane: no header, so no ×");
+}
+
+#[test]
+fn with_one_pane_there_is_no_cross_and_ctrl_shift_w_closes_the_tab() {
+    use slint::private_unstable_api::re_exports::KeyEvent;
+    let f = open();
+    f.app.run(Command::NewTab);
+    f.until("two tabs", |f| f.tabs() == 2 && f.panes() == 1);
+    assert!(headers(&f).iter().all(|h| h.0 == 0.0 && h.1.is_empty()), "no header, so no ×");
+    let mut e = KeyEvent::default();
+    e.text = "w".into();
+    e.modifiers.control = true;
+    e.modifiers.shift = true;
+    let window = keys::Window { asking: false, finding: false, application: false, rows: 24, has_shell: true, panes: 1, ghost: false };
+    assert_eq!(keys::shortcut(&e, &window), Some(Pressed::Command(Stroke::Do(Do::Close))));
+    f.do_(Do::Close);
+    f.until("one tab", |f| f.tabs() == 1);
+}
+
+#[test]
+fn a_header_names_a_minds_pane_with_its_name_and_a_persons_as_you() {
+    let f = open();
+    f.layout(2);
+    f.agent("split_pane", json!({ "direction": "right" })).unwrap();
+    f.until("three panes", |f| f.panes() == 3);
+    f.quiet();
+    let h = headers(&f);
+    assert_eq!(h[0].3, "you");
+    assert!(h[1].3.starts_with("Mind ") && h[1].3.len() == "Mind xxxx".len(), "{:?}", h[1].3);
+    assert_eq!(h[1].3, f.app.ui(|ui| ui.get_panes().iter().find(|p| p.edge == 3).map(|p| p.label.to_string()).unwrap()));
+}
+
+#[test]
+fn a_long_folder_is_shortened_from_the_left_and_keeps_its_end() {
+    use crate::view_panes::header_dir;
+    use std::path::Path;
+    let short = "/home/person/projects/terminal";
+    assert_eq!(header_dir(Path::new(short)), short);
+    let exactly = format!("/{}", "a".repeat(39));
+    assert_eq!(exactly.chars().count(), 40);
+    assert_eq!(header_dir(Path::new(&exactly)), exactly, "40 characters are kept whole");
+    let long = "/home/person/projects/a-very-long-project-name/crates/terminal/src/deeply/nested/last";
+    assert!(long.chars().count() >= 40);
+    let shown = header_dir(Path::new(long));
+    assert!(shown.starts_with('\u{2026}'), "{shown}");
+    assert_eq!(shown.chars().count(), 40);
+    assert!(shown.ends_with("nested/last"), "the end stays: {shown}");
+    assert!(long.ends_with(&shown[3..]), "what is kept is the real tail");
+    let wide = format!("/{}/\u{e9}\u{e9}\u{e9}", "d".repeat(60));
+    assert_eq!(header_dir(Path::new(&wide)).chars().count(), 40, "counted in characters, not bytes");
+}
+
+#[test]
+fn every_layout_leaves_each_pane_room_for_its_header_and_a_row_of_text() {
+    use crate::panes::{cells, Canvas, HEADER, PAD_MANY};
+    let canvas = Canvas { w: 1280.0, h: 700.0, cell_w: 8.4, cell_h: 21.0 };
+    let f = open();
+    f.app.run(Command::Canvas { width: canvas.w, height: canvas.h, cell_width: canvas.cell_w, cell_height: canvas.cell_h });
+    for n in 2..=6usize {
+        f.layout(n);
+        f.quiet();
+        let drawn = f.drawn();
+        assert_eq!(drawn.len(), n);
+        let heads = headers(&f);
+        for (i, ((_, _, _, h, _), head)) in drawn.iter().zip(&heads).enumerate() {
+            assert_eq!(head.0, HEADER, "{n} panes: pane {i} wears a header");
+            let height = canvas.h * h;
+            assert!(height >= HEADER + 2.0 * PAD_MANY + 2.0 * canvas.cell_h, "{n} panes: pane {i} is {height}px high, no room under its header");
+        }
+        let sizes: Vec<_> = f.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.geometry().1).collect::<Vec<_>>()).unwrap());
+        let rects = f.app.model(|m| m.active_group().unwrap().rects());
+        for (rect, size) in rects.iter().zip(&sizes) {
+            assert_eq!(*size, cells(&canvas, rect, PAD_MANY), "{n} panes: the shell is told the room under the header");
+            assert!(f64::from(size.0) * f64::from(canvas.cell_h) + f64::from(HEADER + 2.0 * PAD_MANY) <= f64::from(canvas.h * rect.h) + 1e-3, "{n} panes: the rows fit under the header");
+        }
+    }
+    f.layout(1);
     assert!(headers(&f).iter().all(|h| h.0 == 0.0));
 }

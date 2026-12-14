@@ -85,7 +85,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         (tab.id, tab.session.revision(), tab.session.geometry(), tab.session.alive(), m.for_mind).hash(&mut seen);
         (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), pad.to_bits()).hash(&mut seen);
         (focused, edge, match_row, tab.owner, backing).hash(&mut seen);
-        (header.to_bits(), &tab.facts.cwd, &tab.facts.running).hash(&mut seen);
+        (header.to_bits(), header_alpha(backing).to_bits(), &tab.facts.cwd, &tab.facts.running).hash(&mut seen);
         tab.selection.as_ref().and_then(|s| s.span()).hash(&mut seen);
         let rev = (seen.finish() & 0x7fff_ffff) as i32;
         if let Some(v) = kept {
@@ -133,6 +133,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
             focused,
             edge,
             header: header,
+            header_alpha: header_alpha(backing),
             dir: if header > 0.0 && !m.for_mind { header_dir(&tab.facts.cwd).into() } else { Default::default() },
             running: if header > 0.0 && !m.for_mind { tab.facts.running.clone().unwrap_or_default().into() } else { Default::default() },
             who: if header > 0.0 && !m.for_mind { tab.owner.map_or_else(|| "you".to_string(), mind_name).into() } else { Default::default() },
@@ -191,4 +192,11 @@ pub fn header_dir(cwd: &std::path::Path) -> String {
     }
     let tail: String = full.chars().skip(n - 39).collect();
     format!("\u{2026}{tail}")
+}
+
+/// How much of its surface colour a pane header wears: all of it on a solid ground, and the
+/// backing the text runs wear (`backing`, 0 to 255) on a see-through one, so the header's words
+/// are as readable as the shell's.
+pub fn header_alpha(backing: u8) -> f32 {
+    if backing == 0 { 1.0 } else { f32::from(backing) / 255.0 }
 }

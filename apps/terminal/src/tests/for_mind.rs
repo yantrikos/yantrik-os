@@ -152,8 +152,12 @@ fn nothing_can_be_selected_or_copied_in_a_minds_view() {
 #[test]
 fn a_minds_copy_has_no_pane_header_and_cannot_close_a_pane_or_a_tab() {
     let (app, _paths, _mind) = mind_copy();
-    assert!(app.ui(|ui| { use slint::Model as _; ui.get_panes().iter().all(|p| p.header == 0.0) }));
+    assert!(app.ui(|ui| { use slint::Model as _; ui.get_panes().iter().all(|p| p.header == 0.0 && p.dir.is_empty() && p.who.is_empty()) }), "no header, nothing in it");
     app.run(Command::ClosePaneAt(0));
+    assert_eq!(app.model(|m| m.pane_count()), 1, "the click on a × was refused: the pane is there");
+    assert_eq!(app.model(|m| m.notice.clone()), READ_ONLY, "and the window says why");
+    assert!(!app.model(|m| m.asking()), "it did not even ask");
     app.run(Command::CloseTab(0));
-    assert_eq!(app.model(|m| m.tabs.len()), 1, "nothing was closed");
+    assert_eq!(app.model(|m| m.tabs.len()), 1, "CloseTab was refused too");
+    assert_eq!(app.model(|m| m.notice.clone()), READ_ONLY);
 }
