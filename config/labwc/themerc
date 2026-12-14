@@ -1,56 +1,39 @@
-# Yantrik — window decorations.
+# Yantrik — window decorations for third-party windows (app shell slice 6, #1739; spec: "Third-party
+# windows" in the first comment of #1737). Yantrik's own windows draw their own frame; these are
+# the server-side decorations labwc keeps for every other client, themed to match the app shell.
 #
-# Every app in this OS is drawn from crates/yantrik-design-tokens: #0c0c14 ground, #161622
-# surfaces, #e8eaef text, a teal accent. The compositor was never told any of that, so labwc drew
-# its stock light-grey title bar on top of all of it — a pale 1990s frame around a dark, carefully
-# typed window, in the one piece of chrome that borders every single app.
+# Keys are labwc 0.8.3's (the version packaged: packaging/labwc builds on Debian trixie's 0.8.3-1;
+# parser: src/theme.c at tag 0.8.3). Only keys that parser reads are used: `titlebar.height`, bare
+# `padding.width` and `button.*` are not read by it, and `window.*.button.hover.bg.color` is not a
+# 0.8.3 key, so hover uses labwc's own common treatment. Title height is derived by labwc as
+# max(font height, window.button.height) + 2 * padding.height = 44 with Barlow 10 (font height is
+# well under 44). A test (crates/yantrik-ui/tests/labwc_theme.rs) holds the keys and images to this.
 #
-# yantrik-session already knew this was wrong and fixed it for exactly one window, with a comment
-# saying so: it exports SLINT_FULLSCREEN=1 because "an OS is not a window on something else". That
-# hid the frame on the shell and left it on all sixteen apps.
-#
-# Colours below are the tokens, not approximations of them. When theme.slint changes, change these.
+# The frame colours are the app shell's, not per-theme: the shell rewrites only the menu and
+# Alt+Tab colours of this file (crates/yantrik-ui/src/wire/theme_files.rs).
 
 # ── Frame ───────────────────────────────────────────────────────────
 border.width: 1
-padding.width: 9
+window.titlebar.padding.width: 0
+window.titlebar.padding.height: 0
+window.label.text.justify: Left
+window.active.border.color: #a6dafe
+window.inactive.border.color: #41516a
+window.active.title.bg.color: #1c344f
+window.inactive.title.bg.color: #0b1524
+window.active.label.text.color: #f5fbff
+window.inactive.label.text.color: #b4c6db
 
-# The title bar and its buttons, sized deliberately.
-#
-# They were not sized at all: padding.height alone, so the bar was however tall the font made it
-# and the buttons were whatever labwc drew by default. Measured off a screenshot, the three of
-# them together lit 64 pixels -- about twenty each, hairline strokes on a 26px bar. The colour
-# was never the problem (#e8eaef on #161622 is as much contrast as this palette has); the
-# problem was that there was almost nothing there to see, and nothing like a target to aim at.
-# Reported, accurately, as "the close, min, max window buttons are not there".
-#
-# 32px is the height Windows 11 and GNOME both land on, and a 26px square button gives a hit
-# target a person can actually click without aiming.
-titlebar.height: 32
-button.width: 26
-button.height: 26
-button.spacing: 2
-
-# ── Active window ───────────────────────────────────────────────────
-# The title bar is bg-surface, so it reads as the top edge of the app rather than a separate
-# object sitting on it. The border is a dark keyline: an app draws its own light hairline just
-# inside it, and the two are one crisp edge on any wallpaper. The shell rewrites these colours
-# for the theme in force (crates/yantrik-ui/src/wire/theme_files.rs).
-window.active.title.bg.color: #161622
-window.active.label.text.color: #e8eaef
-window.active.border.color: #04070b
-window.active.button.unpressed.image.color: #e8eaef
-window.active.button.hover.bg.color: #232336
-window.active.button.close.hover.bg.color: #e05263
-
-# ── Inactive window ─────────────────────────────────────────────────
-# Recedes to the ground colour with dimmed text: an unfocused window should be quiet, and the
-# difference between focused and not should be legible without reading the title.
-window.inactive.title.bg.color: #0c0c14
-window.inactive.label.text.color: #4a5060
-window.inactive.border.color: #04070b
-window.inactive.button.unpressed.image.color: #4a5060
-window.inactive.button.hover.bg.color: #1f1f2e
+# ── Buttons ─────────────────────────────────────────────────────────
+# 46x44 full targets, no gap, no hover radius. The glyphs are the PNGs beside this file (iconify,
+# max, max_toggled, close; -active and -inactive), centred in the target. The image colour keys
+# tint monochrome (xbm) buttons and match the PNGs' ink.
+window.button.width: 46
+window.button.height: 44
+window.button.spacing: 0
+window.button.hover.bg.corner-radius: 0
+window.active.button.unpressed.image.color: #d3e3f5
+window.inactive.button.unpressed.image.color: #a8bed4
 
 # ── Menus ───────────────────────────────────────────────────────────
 menu.items.bg.color: #161622
@@ -75,10 +58,8 @@ osd.window-switcher.item.active.border.width: 2
 osd.window-switcher.item.active.border.color: #ffffff
 
 # ── Shadows ─────────────────────────────────────────────────────────
-# A decorated window's drop shadow (rc.xml: <dropShadows>yes</dropShadows>). The focused window
-# stands further off the desktop than the others, so the one being worked in is the one that
-# reads as nearest; that is most of what tells stacked windows apart on a dark photograph.
-window.active.shadow.size: 56
-window.active.shadow.color: #00000085
-window.inactive.shadow.size: 36
-window.inactive.shadow.color: #0000004d
+# Off, on both renderers (rc.xml: <dropShadows>no</dropShadows>; the size is 0 as well).
+window.active.shadow.size: 0
+window.inactive.shadow.size: 0
+window.active.shadow.color: #02091600
+window.inactive.shadow.color: #02091600
