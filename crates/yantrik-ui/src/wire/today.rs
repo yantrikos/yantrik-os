@@ -285,15 +285,15 @@ pub(super) fn repaint_desk(ui: &App) {
     *drawn = rows;
 }
 
-/// What `describe shell` says about the desk's rows: the words on them, so a check reads text and
-/// not pixels. `mind` is whether a mind is asking: every title goes through `notice_title`.
-/// `ahead` is the rows the desk draws (the first `ahead_drawn` of the list); `ahead_read` is the
-/// length of the whole list.
 /// The desk as `describe` says it with nothing drawn and no calendar: the shape, empty (#1708).
 pub(crate) fn describe_desk_empty() -> serde_json::Value {
     desk_words(&[], false, &[], false, 0)
 }
 
+/// What `describe shell` says about the desk's rows: the words on them, so a check reads text and
+/// not pixels. `mind` is whether a mind is asking: every title goes through `notice_title`.
+/// `ahead` is the rows the desk draws (the first `ahead_drawn` of the list); `ahead_read` is the
+/// length of the whole list.
 pub(crate) fn describe_desk(mind: bool, ahead_drawn: usize) -> serde_json::Value {
     let drawn = DESK_DRAWN.lock().unwrap_or_else(|e| e.into_inner());
     let calendar = DESK_EVENTS.lock().unwrap_or_else(|e| e.into_inner()).is_some();

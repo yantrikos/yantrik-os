@@ -524,31 +524,47 @@ fn clean_name(raw: &str) -> String {
     crate::notification_groups::mind_name(raw)
 }
 
-/// What a name looks like to a person: its letters and digits, lower case, each letter that is
-/// drawn like a Latin one written as that Latin one (`approvals::skeleton_char`, the table the
-/// approval card uses too), and "rn" read as the "m" it is drawn like.
-pub fn skeleton(name: &str) -> Vec<char> {
-    let folded: String = name
+/// What a name looks like to a person: its letters and digits, lower case, each paired with the
+/// character the name really holds. A letter drawn like a Latin one is written as that Latin one
+/// (`approvals::skeleton_char`, the table the approval card uses too), and "rn" is read as the "m"
+/// it is drawn like.
+fn glyphs(name: &str) -> Vec<(char, char)> {
+    let mut out: Vec<(char, char)> = name
         .chars()
         .filter(|c| c.is_alphanumeric())
         .map(|c| {
             let f = crate::approvals::skeleton_char(c);
-            if f.is_ascii() { f } else { f.to_lowercase().next().unwrap_or(f) }
+            (if f.is_ascii() { f } else { f.to_lowercase().next().unwrap_or(f) }, c)
         })
         .collect();
-    folded.replace("rn", "m").chars().collect()
+    let mut at = 0;
+    while at + 1 < out.len() {
+        if out[at].0 == 'r' && out[at + 1].0 == 'n' && out[at].1.is_ascii() && out[at + 1].1.is_ascii() {
+            out[at] = ('m', 'm');
+            out.remove(at + 1);
+        }
+        at += 1;
+    }
+    out
 }
 
-/// Whether `name` is drawn like `other`, however the likeness is spelled: after folding, the two are
-/// the same length, and wherever they differ the harness's own character is a stand-in for a letter
-/// (any non-ASCII character, or a digit where the other has a letter). A table of known confusables
-/// is never complete; this holds for the ones nobody has listed. Digit against digit is a different
-/// number ("Mind 1", "Mind 2"), not a lookalike.
+/// The folded letters of a name, for comparing two names by how they look.
+pub fn skeleton(name: &str) -> Vec<char> {
+    glyphs(name).into_iter().map(|(f, _)| f).collect()
+}
+
+/// Whether two names are drawn alike, however the likeness is spelled: the same length after the
+/// fold, and wherever they differ, one of them holds a stand-in for a letter. A stand-in is a
+/// non-ASCII character as it was written (a wrong or missing table entry then only makes a false
+/// match, which is safe), or a digit set against a letter on either side ("007" and "OO7", "Mind 1"
+/// and "Mind l"; for this one both names are alike to each other). A digit against a digit is a different number ("Mind 1", "Mind 2"). A table of known
+/// confusables is never complete; this holds for the ones nobody has listed.
 pub fn looks_like(name: &str, other: &str) -> bool {
-    let (a, b) = (skeleton(name), skeleton(other));
-    !a.is_empty()
-        && a.len() == b.len()
-        && a.iter().zip(&b).all(|(x, y)| x == y || !x.is_ascii() || (x.is_ascii_digit() && y.is_ascii_alphabetic()))
+    let (a, b) = (glyphs(name), glyphs(other));
+    // A digit on either side against a letter makes the two alike (both names are then put aside); a
+    // non-ASCII character counts only in `name`, so an honest name next to its imitation stays named.
+    let digit_for_letter = |own: &(char, char), theirs: &(char, char)| own.1.is_ascii_digit() && theirs.0.is_ascii_alphabetic();
+    !a.is_empty() && a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.0 == y.0 || !x.1.is_ascii() || digit_for_letter(x, y) || digit_for_letter(y, x))
 }
 
 /// The names the shell may say aloud for a harness, by harness id: the built-in minds', and an

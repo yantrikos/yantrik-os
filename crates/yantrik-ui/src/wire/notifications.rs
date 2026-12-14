@@ -1395,15 +1395,15 @@ fn plain_line(line: &str) -> String {
 
 // ── For `describe shell` ────────────────────────────────────────────────────────────────────
 
-/// What the machine is trying to tell the person, for the shell's control surface.
-///
-/// Read from the mirror rather than the service, because `describe` runs on the UI thread and
-/// must not make a socket call there. The mirror is at most a second behind.
 /// The summary as `describe` says it while locked, onboarding or Private: the same keys, nothing in them.
 pub fn describe_summary_gated() -> serde_json::Value {
     serde_json::json!({ "unread": 0, "showing": 0, "latest": [], "service": "not wired" })
 }
 
+/// What the machine is trying to tell the person, for the shell's control surface.
+///
+/// Read from the mirror rather than the service, because `describe` runs on the UI thread and
+/// must not make a socket call there. The mirror is at most a second behind.
 pub fn describe_summary() -> serde_json::Value {
     // Locked, onboarding or Private: no counts and no titles, what the shell says before it is wired (#1708).
     if crate::attention::describe_gated() {

@@ -263,6 +263,7 @@ mod tests {
             "Yantr1k Companion",
             "Yantrik Cornpanion",         // rn for m
             "yantrik   companion",        // case and spaces
+            "\u{3a5}antrik Companion",    // capital Greek upsilon, drawn like Y
         ];
         let mut entries: Vec<(String, String, bool)> = vec![("companion".into(), built_in.into(), true)];
         entries.extend(impostors.iter().enumerate().map(|(i, n)| (format!("x{i}"), (*n).to_string(), false)));
@@ -283,6 +284,17 @@ mod tests {
             ("d".into(), "Mind 2".into(), false),
         ]);
         assert!(!two.contains_key("a") && !two.contains_key("b"));
+        // Capital Greek eta against the H it is drawn like: the imitation is not named; a table gap could
+        // not change that, because the stand-in is judged on the character as written.
+        let eta = attention::verified_names(&[("a".into(), "Hermes".into(), false), ("b".into(), "\u{397}ermes".into(), false)]);
+        assert!(eta.contains_key("a") && !eta.contains_key("b"), "{eta:?}");
+        assert!(attention::looks_like("\u{2c9}ermes", "Hermes"), "an unmapped non-ASCII stand-in is still judged alike");
+        // A digit on either side against a letter: both names are put aside. A digit against a digit is a
+        // different number.
+        for pair in [("Agent 007", "Agent OO7"), ("Mind 1", "Mind l"), ("Mind 1", "Mind I"), ("Pi", "P1"), ("Hermes", "Herm3s")] {
+            let names = attention::verified_names(&[("a".into(), pair.0.into(), false), ("b".into(), pair.1.into(), false)]);
+            assert!(names.is_empty(), "{pair:?} are alike, neither is named: {names:?}");
+        }
         assert!(two.contains_key("c") && two.contains_key("d"), "Mind 1 and Mind 2 are different names, not lookalikes");
     }
 
