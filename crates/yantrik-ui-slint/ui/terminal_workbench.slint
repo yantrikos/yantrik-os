@@ -67,6 +67,7 @@ export component TerminalWorkbench inherits Rectangle {
     callback pane-dragged(int, int, int);
     callback pane-released(int);
     callback pane-scrolled(int, int);
+    callback pane-close(int);
     callback divider-dropped(int, float);
     // The room the panes have and the size of a cell, in logical pixels.
     callback canvas-measured(float, float, float, float);
@@ -220,6 +221,7 @@ export component TerminalWorkbench inherits Rectangle {
                             root.menu-open = true;
                         }
                         pane-scrolled(index, lines) => { root.pane-scrolled(index, lines); }
+                        pane-close(index) => { root.pane-close(index); terminal-keys.focus(); }
                         divider-dropped(index, share) => { root.divider-dropped(index, share); terminal-keys.focus(); }
                     }
                 }

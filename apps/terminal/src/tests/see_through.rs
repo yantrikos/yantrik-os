@@ -8,7 +8,7 @@ use yantrik_testing::TestApp;
 use super::*;
 use crate::saved::Saved;
 use crate::see_through::{FULL, MIN};
-use yantrik_app::see_through::{ground_alpha, percent_of, readout, step_of};
+use yantrik_app::see_through::{backing_alpha_u8, ground_alpha, percent_of, readout, step_of};
 
 fn percent(f: &Fixture) -> i64 {
     f.app.model(|m| m.see_through)
@@ -279,4 +279,27 @@ fn the_selection_the_cursor_and_a_find_row_keep_text_readable_over_the_backing_a
     // A full-screen program paints its own cell colours: only a cell in the ground's own colour is
     // given the backing, and every other cell is drawn opaque as the program asked.
     assert!(crate::see_through::GROUND == (16, 23, 30));
+}
+
+#[test]
+fn a_pane_header_is_backed_as_the_text_runs_are_and_solid_when_the_window_is() {
+    use crate::view_panes::header_alpha;
+    use slint::Model as _;
+    let f = open();
+    f.act("set_layout", json!({ "panes": 2 })).unwrap();
+    f.until("two panes", |f| f.app.model(|m| m.active_group().is_some_and(|g| g.panes.len() == 2)));
+    let alphas = |f: &Fixture| f.app.ui(|ui| ui.get_panes().iter().map(|p| (p.header, p.header_alpha)).collect::<Vec<_>>());
+    assert!(alphas(&f).iter().all(|a| a.0 > 0.0 && a.1 == 1.0), "at 100% the header is as it was: solid");
+    f.act("set_opacity", json!({ "percent": 30 })).unwrap();
+    f.quiet();
+    let backing = backing_alpha_u8(ground_alpha(MIN, MIN));
+    assert!(backing > 0);
+    let low = alphas(&f);
+    assert!(low.iter().all(|a| a.0 > 0.0 && (a.1 - f32::from(backing) / 255.0).abs() < 1e-6), "{low:?}: the header wears the backing the text runs wear");
+    assert_eq!(header_alpha(backing), f32::from(backing) / 255.0);
+    // And the header's own text is as readable as a run's over the worst wallpaper: its backing is
+    // the run's, over the same ground.
+    f.act("set_opacity", json!({ "percent": 100 })).unwrap();
+    f.quiet();
+    assert!(alphas(&f).iter().all(|a| a.1 == 1.0), "and solid again");
 }
