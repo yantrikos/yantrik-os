@@ -12,7 +12,7 @@ use yantrik_app::for_mind::HIDDEN;
 
 use crate::layout;
 use crate::model::{title_of, Model};
-use crate::panes::{Group, PAD_MANY, PAD_ONE};
+use crate::panes::{Group, HEADER, PAD_MANY, PAD_ONE};
 use crate::{DividerView, PaneView, SelectionRow, TerminalApp, TerminalRun};
 
 /// The label a Mind's pane wears: who it is, as far as the window can tell. A Mind is known by a
@@ -55,6 +55,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
     let n = g.panes.len();
     let rects = g.rects();
     let pad = if n == 1 || g.zoomed { PAD_ONE } else { PAD_MANY };
+    let header = if n >= 2 && !g.zoomed { HEADER } else { 0.0 };
     let rgb = |(r, g, b)| slint::Color::from_rgb_u8(r, g, b);
     // Text never sits straight on the wallpaper (#1660): a run with text keeps a backing of the ground colour.
     let backing = crate::see_through::backing_alpha_u8(yantrik_app::see_through::ground_alpha(m.see_through, crate::see_through::MIN));
@@ -84,6 +85,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
         (tab.id, tab.session.revision(), tab.session.geometry(), tab.session.alive(), m.for_mind).hash(&mut seen);
         (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), pad.to_bits()).hash(&mut seen);
         (focused, edge, match_row, tab.owner, backing).hash(&mut seen);
+        (header.to_bits(), &tab.facts.cwd, &tab.facts.running).hash(&mut seen);
         tab.selection.as_ref().and_then(|s| s.span()).hash(&mut seen);
         let rev = (seen.finish() & 0x7fff_ffff) as i32;
         if let Some(v) = kept {
@@ -130,6 +132,10 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
             alive: snap.as_ref().is_some_and(|s| s.alive),
             focused,
             edge,
+            header: header,
+            dir: if header > 0.0 && !m.for_mind { header_dir(&tab.facts.cwd).into() } else { Default::default() },
+            running: if header > 0.0 && !m.for_mind { tab.facts.running.clone().unwrap_or_default().into() } else { Default::default() },
+            who: if header > 0.0 && !m.for_mind { tab.owner.map_or_else(|| "you".to_string(), mind_name).into() } else { Default::default() },
             label: tab.owner.map(mind_name).unwrap_or_default().into(),
             match_row,
             rev,
@@ -173,4 +179,16 @@ fn highlights(tab: &crate::model::Tab, shown: bool) -> Vec<SelectionRow> {
         .into_iter()
         .map(|(row, col, columns)| SelectionRow { row: row.into(), col: col.into(), columns: columns.into() })
         .collect()
+}
+
+/// A pane's folder for its header, shortened from the left so the end (the part that says where
+/// it is) stays.
+pub fn header_dir(cwd: &std::path::Path) -> String {
+    let full = cwd.display().to_string();
+    let n = full.chars().count();
+    if n <= 40 {
+        return full;
+    }
+    let tail: String = full.chars().skip(n - 39).collect();
+    format!("\u{2026}{tail}")
 }

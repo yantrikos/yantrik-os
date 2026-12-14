@@ -271,11 +271,11 @@ fn every_pane_is_told_how_much_room_it_has() {
     f.app.run(Command::Canvas { width: 1000.0, height: 600.0, cell_width: 8.0, cell_height: 20.0 });
     f.quiet();
     let sizes: Vec<_> = f.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.geometry().1).collect::<Vec<_>>()).unwrap());
-    assert_eq!(sizes, vec![(29, 60), (29, 60)]);
+    assert_eq!(sizes, vec![(28, 60), (28, 60)]);
     f.app.run(Command::Divider(0, 0.2));
     f.quiet();
     let sizes: Vec<_> = f.app.model(|m| m.active_group().map(|g| m.panes_of(g).map(|t| t.session.geometry().1).collect::<Vec<_>>()).unwrap());
-    assert_eq!(sizes, vec![(29, 85), (29, 35)]);
+    assert_eq!(sizes, vec![(28, 85), (28, 35)]);
 }
 
 #[test]
@@ -742,4 +742,60 @@ fn nothing_opens_in_a_tab_while_its_layout_is_still_being_restored() {
     let mut counts = f.app.model(|m| m.groups.iter().map(|g| g.panes.len()).collect::<Vec<_>>());
     counts.sort();
     assert_eq!(counts, vec![1, 1, 2, 3], "the saved panes did not join the tabs opened meanwhile");
+}
+
+/// The headers as drawn: (header height, folder, running, who) of each pane.
+fn headers(f: &Fixture) -> Vec<(f32, String, String, String)> {
+    f.app.ui(|ui| ui.get_panes().iter().map(|p| (p.header, p.dir.to_string(), p.running.to_string(), p.who.to_string())).collect())
+}
+
+#[test]
+fn one_pane_has_no_header_and_two_have_one_each() {
+    let f = open();
+    assert!(headers(&f).iter().all(|h| h.0 == 0.0 && h.1.is_empty()), "the tab is the header");
+    f.layout(2);
+    let h = headers(&f);
+    assert_eq!(h.len(), 2);
+    assert!(h.iter().all(|h| h.0 > 0.0 && !h.1.is_empty() && h.3 == "you"), "{h:?}");
+}
+
+#[test]
+fn a_header_shows_what_is_running_in_its_pane() {
+    let f = open();
+    f.layout(2);
+    f.go_to(1);
+    f.start_job("sleep 30");
+    f.until("the command in the header", |f| headers(f)[1].2.contains("sleep"));
+    assert!(headers(&f)[0].2.is_empty());
+}
+
+#[test]
+fn a_pane_closes_from_its_cross() {
+    let f = open();
+    f.layout(3);
+    f.app.run(Command::ClosePaneAt(1));
+    f.until("two panes", |f| f.panes() == 2);
+}
+
+#[test]
+fn a_busy_pane_asks_before_its_cross_closes_it() {
+    let f = open();
+    f.layout(2);
+    f.go_to(1);
+    f.start_job("sleep 30");
+    f.app.run(Command::ClosePaneAt(1));
+    f.until("the question", |f| f.app.model(|m| m.asking()));
+    assert_eq!(f.panes(), 2);
+    assert_eq!(f.app.ui(|ui| ui.get_close_heading().to_string()), "Close this pane?");
+    f.do_(Do::ConfirmClose);
+    f.until("one pane", |f| f.panes() == 1);
+}
+
+#[test]
+fn the_last_pane_cross_does_not_exist_but_closing_it_closes_the_tab() {
+    let f = open();
+    f.layout(2);
+    f.app.run(Command::ClosePaneAt(1));
+    f.until("one pane", |f| f.panes() == 1);
+    assert!(headers(&f).iter().all(|h| h.0 == 0.0));
 }

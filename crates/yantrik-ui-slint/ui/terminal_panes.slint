@@ -25,6 +25,9 @@ export struct PaneView {
     // 0 none, 1 focus, 2 Ember (typing into all), 3 a Mind's own pane
     edge: int,
     label: string,
+    // The header row (#1742): its height (0 with one pane), the pane's folder, what runs in it,
+    // and whose it is ("you" or the Mind's name).
+    header: length, dir: string, running: string, who: string,
     match-row: int,
     // What the pane was drawn from; the app redraws a pane only when this moves.
     rev: int,
@@ -51,6 +54,8 @@ export component TerminalPaneGrid inherits Rectangle {
     // A right press: the pane and where, in this grid's own pixels.
     callback pane-menu(int, length, length);
     callback pane-scrolled(int, int);
+    // The × of a pane's header (#1742).
+    callback pane-close(int);
     callback divider-dropped(int, float);
     clip: true;
 
@@ -68,7 +73,7 @@ export component TerminalPaneGrid inherits Rectangle {
                 clicked => { root.pane-clicked(index); }
                 pointer-event(e) => {
                     if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-                        root.pane-pressed(index, Math.floor((self.mouse-y - pane.pad) / root.cell-height), Math.floor((self.mouse-x - pane.pad) / root.cell-width));
+                        root.pane-pressed(index, Math.floor((self.mouse-y - pane.pad - pane.header) / root.cell-height), Math.floor((self.mouse-x - pane.pad) / root.cell-width));
                     } else if (e.button == PointerEventButton.left && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) {
                         root.pane-released(index);
                     } else if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
@@ -77,7 +82,7 @@ export component TerminalPaneGrid inherits Rectangle {
                 }
                 moved => {
                     if (self.pressed) {
-                        root.pane-dragged(index, Math.floor((self.mouse-y - pane.pad) / root.cell-height), Math.floor((self.mouse-x - pane.pad) / root.cell-width));
+                        root.pane-dragged(index, Math.floor((self.mouse-y - pane.pad - pane.header) / root.cell-height), Math.floor((self.mouse-x - pane.pad) / root.cell-width));
                     }
                 }
                 scroll-event(e) => { root.pane-scrolled(index, Math.round(e.delta-y / 12px)); return accept; }
@@ -88,12 +93,12 @@ export component TerminalPaneGrid inherits Rectangle {
                 interval: 120ms;
                 running: touch.pressed && (touch.mouse-y < 0px || touch.mouse-y > touch.height);
                 triggered => {
-                    root.pane-dragged(index, Math.floor((touch.mouse-y - pane.pad) / root.cell-height), Math.floor((touch.mouse-x - pane.pad) / root.cell-width));
+                    root.pane-dragged(index, Math.floor((touch.mouse-y - pane.pad - pane.header) / root.cell-height), Math.floor((touch.mouse-x - pane.pad) / root.cell-width));
                 }
             }
             for run in pane.runs : Rectangle {
                 x: pane.pad + run.col * root.cell-width;
-                y: pane.pad + run.row * root.cell-height;
+                y: pane.header + pane.pad + run.row * root.cell-height;
                 width: run.columns * root.cell-width;
                 height: root.cell-height;
                 background: run.bg;
@@ -114,14 +119,14 @@ export component TerminalPaneGrid inherits Rectangle {
             }
             for h in pane.highlights : Rectangle {
                 x: pane.pad + h.col * root.cell-width;
-                y: pane.pad + h.row * root.cell-height;
+                y: pane.header + pane.pad + h.row * root.cell-height;
                 width: h.columns * root.cell-width;
                 height: root.cell-height;
                 background: Theme.accent-glow-strong;
             }
             if pane.match-row >= 0 : Rectangle {
                 x: pane.pad;
-                y: pane.pad + pane.match-row * root.cell-height;
+                y: pane.header + pane.pad + pane.match-row * root.cell-height;
                 width: parent.width - 2 * pane.pad;
                 height: root.cell-height;
                 background: Theme.accent-glow;
@@ -130,7 +135,7 @@ export component TerminalPaneGrid inherits Rectangle {
             }
             if pane.ghost != "" : Rectangle {
                 x: pane.pad + pane.ghost-col * root.cell-width;
-                y: pane.pad + pane.ghost-row * root.cell-height;
+                y: pane.header + pane.pad + pane.ghost-row * root.cell-height;
                 width: pane.ghost-columns * root.cell-width;
                 height: root.cell-height;
                 clip: true;
@@ -150,12 +155,36 @@ export component TerminalPaneGrid inherits Rectangle {
             }
             if pane.cursor-visible && pane.alive : Rectangle {
                 x: pane.pad + pane.cursor-col * root.cell-width;
-                y: pane.pad + pane.cursor-row * root.cell-height;
+                y: pane.header + pane.pad + pane.cursor-row * root.cell-height;
                 width: root.cell-width;
                 height: root.cell-height;
                 background: pane.focused && root.keys-focused ? Theme.accent-glow-strong : transparent;
                 border-width: 1px;
                 border-color: pane.focused && root.keys-focused ? Theme.accent : Theme.text-dim;
+            }
+            if pane.header > 0px : Rectangle {
+                y: 0px; height: pane.header; width: parent.width;
+                background: pane.focused ? Theme.accent-glow : Theme.bg-surface;
+                clip: true;
+                header-touch := TouchArea { clicked => { root.pane-clicked(index); } }
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 2px; spacing: 8px;
+                    Text {
+                        text: pane.dir; color: pane.focused ? Theme.accent : Theme.text-dim;
+                        font-size: Theme.fs-caption; vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                    }
+                    if pane.running != "" : Text {
+                        text: pane.running; color: Theme.text-dim; font-family: Theme.font-mono;
+                        font-size: Theme.fs-caption; vertical-alignment: center; overflow: elide; max-width: parent.width * 0.4;
+                    }
+                    Text { text: pane.who; color: pane.edge == 3 ? Theme.accent : Theme.text-dim; font-size: Theme.fs-caption; vertical-alignment: center; }
+                    close := Rectangle {
+                        width: pane.header; background: close-touch.has-hover ? Theme.accent-glow-strong : transparent;
+                        accessible-role: button; accessible-label: "Close pane";
+                        Text { text: "×"; color: Theme.text-dim; font-size: Theme.fs-body; horizontal-alignment: center; vertical-alignment: center; }
+                        close-touch := TouchArea { clicked => { root.pane-close(index); } }
+                    }
+                }
             }
             YPaneFrame { edge: pane.edge; focused: pane.focused; label: pane.label; }
         }
