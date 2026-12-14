@@ -444,10 +444,10 @@ mod tests {
         let run = scratch("dirty");
         let root = root_in(Some(run.clone()), me()).unwrap();
         let old = home_of(&root, 2);
-        std::fs::create_dir_all(old.join("config/yantrik/apps/terminal")).unwrap();
-        std::fs::write(old.join("config/yantrik/apps/terminal/settings.json"), "{\"saved\":1}").unwrap();
-        std::fs::create_dir_all(old.join("data/yantrik/terminal")).unwrap();
-        std::fs::write(old.join("data/yantrik/terminal/history"), "rm -rf x\n").unwrap();
+        std::fs::create_dir_all(old.join("config").join("kept")).unwrap();
+        std::fs::write(old.join("config").join("kept").join("settings.json"), "{\"saved\":1}").unwrap();
+        std::fs::create_dir_all(old.join("data").join("kept")).unwrap();
+        std::fs::write(old.join("data").join("kept").join("history"), "rm -rf x\n").unwrap();
         let home = prepare(&root, 2, me()).unwrap();
         assert_eq!(home, old);
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "nothing of the earlier window is left");
