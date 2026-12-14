@@ -731,7 +731,7 @@ pub fn mode_line(mode: crate::mind_mode::Mode) -> String {
         Mode::Plan => "Inspect and propose. No changes allowed.",
         Mode::Ask => "Request approval for actions that require it.",
         Mode::Auto => "Act within granted permissions; the most dangerous actions still ask.",
-        Mode::Bypass => "Nothing will ask, including sending mail, typing into web pages and deleting for good, for a limited time. Something a Mind reads can steer it. Everything it does is recorded. An app opened in Mind View still fails closed, so it keeps asking.",
+        Mode::Bypass => "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does.",
     };
     format!("{} — {what} This is the desktop's mode and applies to every mind.", mode_label(mode))
 }

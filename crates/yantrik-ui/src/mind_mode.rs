@@ -196,10 +196,10 @@ impl Mode {
     /// mode menu shows its own copy of it (`components/mind_mode_menu.slint`); both stay true.
     pub fn meaning(self) -> &'static str {
         match self {
-            Mode::Plan => "Look, don't touch. It can read anything and change nothing.",
+            Mode::Plan => "Can read. Cannot make changes.",
             Mode::Ask => yantrik_ipc_contracts::action_kind::ask_meaning(), // chosen by `NOT_YET_DECLARED.is_empty()` (#1576)
-            Mode::Auto => "It gets on with things. You are still asked about the destructive ones, and once per session before it runs commands.",
-            Mode::Bypass => "Nothing will ask, including sending mail, typing into web pages and deleting for good. Something a Mind reads can steer it. Everything it does is recorded under what it did for you. It stays inside the walls: Plan refuses, the machine's ceiling holds, an app opened in Mind View still fails closed, and a Mind never types into your tabs. It ends by itself, or press Stop.",
+            Mode::Auto => "Routine actions can run. Dangerous actions and actions that cannot be undone still ask.",
+            Mode::Bypass => "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does. Actions that make changes are recorded. The computer's limits still apply. Apps a Mind opens open in Mind View. Its browser is Mind View's, not yours.",
         }
     }
 
@@ -222,7 +222,7 @@ impl Mode {
             names.join(", ")
         );
         match self {
-            Mode::Auto => format!("It gets on with things. You are still asked about the destructive ones. {allowed}"),
+            Mode::Auto => format!("Routine actions can run. Dangerous actions and actions that cannot be undone still ask. {allowed}"),
             other => other.meaning().to_string(),
         }
     }
@@ -1317,10 +1317,10 @@ pub fn decide(agent: &str, grade: &str, app: &str, action: &str, declared: impl 
 pub fn lower_from_socket(mode: &str) -> Result<Mode, String> {
     let Some(wanted) = Mode::parse(mode) else {
         return Err(format!(
-            "`{mode}` is not a mode. This desktop has four: plan (read only), ask (you are asked \
-             about anything that matters), auto (routine actions run; destructive or outward ones are asked about) \
-             and bypass_all, shown as Bypass (nothing is asked; everything under the ceiling runs and is recorded). `bypass` is \
-             Auto. From here you can only tighten it."
+            "`{mode}` is not a mode. This desktop has four: plan (can read, cannot make changes), ask (you are asked \
+             about anything that matters), auto (routine actions can run; dangerous actions and actions that cannot be undone \
+             still ask) and bypass_all, shown as Bypass (nothing will ask; the computer's limit still applies and changes are recorded). \
+             `bypass` is Auto. From here you can only tighten it."
         ));
     };
     let settled = locked().lower_from_socket(wanted, Instant::now())?;
@@ -1616,7 +1616,7 @@ fn chip_text(mode: Mode, left: Option<Duration>) -> String {
                 format!("{label} {secs}s")
             }
         }
-        None => format!("{label} · no end"),
+        None => format!("{label} · until restart"),
     }
 }
 
@@ -2023,7 +2023,9 @@ mod mind_mode_tests {
         let said = Mode::Auto.meaning_with(&modes.standing_in_force(now));
         assert!(!said.contains("once per session before it runs commands"), "{said}");
         assert!(said.contains("This machine's administrator allows shell.agent_run without asking"), "{said}");
-        assert!(said.contains("destructive ones"), "{said}");
+        assert!(said.contains("still ask."), "{said}");
+        assert!(!said.contains("Commands need permission"), "{said}");
+        assert!(!Mode::Auto.meaning().contains("Commands need permission"));
         let bypass = Mode::Bypass.meaning_with(&modes.standing_in_force(now));
         assert_eq!(bypass, Mode::Bypass.meaning());
         // No rule in force: the sentence is the one it always was.
@@ -2529,7 +2531,7 @@ mod mind_mode_tests {
         assert_eq!(chip_text(Mode::Auto, None), "Auto");
         assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(43 * 60 + 5))), "Bypass 43m");
         assert_eq!(chip_text(Mode::Bypass, Some(Duration::from_secs(59))), "Bypass 59s");
-        assert_eq!(chip_text(Mode::Bypass, None), "Bypass · no end");
+        assert_eq!(chip_text(Mode::Bypass, None), "Bypass · until restart");
     }
 
     /// What this shell publishes is what every app enforces (issue #116). The runtime reads

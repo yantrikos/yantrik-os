@@ -151,6 +151,11 @@ export component MindModeMenu inherits Rectangle {
     // The confirmation is a second screen inside the same box rather than a dialog over it, so
     // the geometry stays one panel and a script driving it has one set of coordinates.
     in-out property <bool> confirming-bypass: false;
+    // The most height the panel may take; the rows scroll inside it when they need more.
+    in property <length> room-max: 100000px;
+    // Bottom edge of the last button on the confirmation plus the panel's padding, in the panel's own
+    // coordinates (the panel-contains-its-rows test reads it); 0 when the confirmation is not up.
+    out property <length> last-row-bottom: root.confirming-bypass ? cancel-btn.absolute-position.y + cancel-btn.height - root.absolute-position.y + Theme.sp-3 : 0px;
     in-out property <bool> showing-audit: false;
     // Which bypass the confirmation is about: `bypass` (still asks before what cannot be undone)
     // or `bypass_all` (asks nothing). Reset to the stricter one every time the confirmation
@@ -177,7 +182,7 @@ export component MindModeMenu inherits Rectangle {
     property <bool> in-bypass: root.mode == "bypass_all";
 
     width: 340px;
-    height: body.preferred-height;
+    height: min(body.preferred-height, root.room-max);
     border-radius: Theme.r-lg;
     // Opaque. `glass-card` is for surfaces that sit over the WALLPAPER; this one opens over the
     // desktop's own text, and at 78% the greeting, "All apps" and the Super K hint read straight
@@ -191,9 +196,19 @@ export component MindModeMenu inherits Rectangle {
     // No shadow of its own: whoever places it draws a YShadow under it (app.slint), because a
     // VM draws no `drop-shadow` and a picture shadow has to be drawn before the surface.
 
+    // The panel is as tall as its rows, up to what the screen leaves; past that the rows scroll
+    // inside it, so no button is ever clipped or drawn outside the surface.
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: self.width;
+        viewport-height: body.preferred-height;
+        interactive: body.preferred-height > root.room-max;
+
     body := VerticalLayout {
+        width: parent.width;
         padding: Theme.sp-3;
-        spacing: Theme.sp-2;
+        spacing: 0px;
 
         // ── The confirmation, when one is up ──
         //
@@ -202,12 +217,16 @@ export component MindModeMenu inherits Rectangle {
         // available, then offers the three durations. The durations ARE the answer, so there is no
         // separate "confirm" to press by reflex. Every row is a fixed height; the y of each is
         // in design/mind-modes-2026-09-21.md.
-        if root.confirming-bypass : VerticalLayout {
+        // Always built, and zero tall when not up, so the panel's size and the last button's
+        // edge (`last-row-bottom`) come from one layout in both states.
+        VerticalLayout {
+            height: root.confirming-bypass ? self.preferred-height : 0px;
+            visible: root.confirming-bypass;
             spacing: Theme.sp-2;
 
             Text {
                 height: 18px;
-                text: "Bypass: stop asking me, for a while";
+                text: "Turn on Bypass?";
                 color: Theme.color-danger;
                 font-size: Theme.fs-body-strong;
                 font-weight: 600;
@@ -226,18 +245,22 @@ export component MindModeMenu inherits Rectangle {
                 chosen => { root.bypass-kind = "bypass_all"; }
             }
 
-            // 96px is six lines at fs-caption in a 316px column; this is about 300 characters with the
-            // longest ceiling word (the old text, 270, wrapped to five; a greedy wrap that gives
-            // it five gives this six at any width from 58 characters up). Not rendered. Fixed because every
-            // row below has a written-down y: cut the text, never grow the box.
-            Text {
-                height: 96px;
-                text: "Nothing will ask, including sending mail, typing into web pages and deleting for good. Plan still refuses, an app opened in Mind View still fails closed, and a Mind never types into your tabs. "
-                    + "Something it reads can steer it. Everything is recorded. "
-                    + "Ceiling (" + root.ceiling + ") holds.";
+            // No fixed height: this text is about 310 characters, which is seven to nine lines at
+            // fs-caption (13px) in a 316px column, depending on the ceiling word. A box sized for a
+            // line count clipped when the font grew; the Text takes the height its wrapped lines
+            // need and the layout below it moves down. Never clip this text.
+            // Measured at the width it is drawn at: a layout asks a wrapped Text for its height
+            // before it knows its width, and the panel came out two buttons short.
+            Rectangle {
+                height: para.preferred-height;
+                para := Text {
+                    width: root.width - 2 * Theme.sp-3 - 2px;
+                text: "Nothing will ask. This includes sending mail, typing into websites and deleting things for good. Something a Mind reads can influence what it does. "
+                    + "Actions that make changes are recorded. The computer's limit (" + root.ceiling + ") still applies. Apps a Mind opens open in Mind View. Its browser is Mind View's, not yours.";
                 color: Theme.text-secondary;
                 font-size: Theme.fs-caption;
                 wrap: word-wrap;
+                }
             }
 
             MenuButton {
@@ -251,11 +274,11 @@ export component MindModeMenu inherits Rectangle {
                 pressed => { root.confirming-bypass = false; root.bypass-chosen(root.bypass-kind, "1h"); }
             }
             MenuButton {
-                label: "Until the shell restarts";
+                label: "Until the desktop restarts";
                 danger: true;
                 pressed => { root.confirming-bypass = false; root.bypass-chosen(root.bypass-kind, "restart"); }
             }
-            MenuButton {
+            cancel-btn := MenuButton {
                 label: "Cancel";
                 pressed => { root.confirming-bypass = false; }
             }
@@ -281,7 +304,7 @@ export component MindModeMenu inherits Rectangle {
 
                 ModeRow {
                     label: "Plan";
-                    means: "Reads, doesn't change anything.";
+                    means: "Can read. Cannot make changes.";
                     selected: root.mode == "plan";
                     chosen => { root.mode-chosen("plan"); }
                 }
@@ -300,14 +323,14 @@ export component MindModeMenu inherits Rectangle {
                 // narrower table; change the table.
                 ModeRow {
                     label: "Auto";
-                    means: "Routine actions run. Destructive or outward ones, like sending mail or deleting, still ask.";
+                    means: "Routine actions can run. Dangerous actions and actions that cannot be undone still ask.";
                     selected: root.mode == "auto";
                     chosen => { root.mode-chosen("auto"); }
                 }
                 // While it runs, the row carries the chip's own words ("Bypass 43m").
                 ModeRow {
                     label: root.in-bypass ? root.mode-label : "Bypass";
-                    means: "For a set time. Nothing asks; Plan, the machine's ceiling and Mind View still hold.";
+                    means: "Nothing will ask. This includes sending mail and deleting things for good.";
                     selected: root.in-bypass;
                     danger: true;
                     // Straight into the confirmation, never into the mode.
@@ -574,5 +597,6 @@ export component MindModeMenu inherits Rectangle {
                 }
             }
         }
+    }
     }
 }
