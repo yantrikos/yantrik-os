@@ -837,7 +837,7 @@ pub fn publish(
                 .with("catalog", crate::agents::catalog::for_describe())
                 // Every recipe the companion holds that is not a never-run built-in: its status,
                 // the step it is on and what it waits for. `answer_recipe` and its siblings act.
-                .with("recipes", if gated { crate::recipes::for_describe_gated() } else { crate::recipes::for_describe() })
+                .with("recipes", crate::recipes::for_describe())
                 .with("agenda", crate::agenda_tick::for_describe_to(agent_reading)) // what is on this week, ranked (#1416)
                 // The owner's standing policy for callers on the socket, so a bridge can read
                 // it instead of provoking a `CEILING:` refusal to find out. An approval cannot

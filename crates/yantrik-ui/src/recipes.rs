@@ -172,6 +172,10 @@ pub fn in_flight() -> Option<Vec<RecipeView>> {
 /// and a caller reading what is going on does not need them spelt out. Steps are numbered from
 /// one here, as a person counts them.
 pub fn for_describe() -> serde_json::Value {
+    // Locked, onboarding or Private: nothing loaded, nothing in flight (#1708).
+    if crate::attention::describe_gated() {
+        return for_describe_gated();
+    }
     describe(&snapshot())
 }
 
