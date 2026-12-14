@@ -685,6 +685,28 @@ also `container-manager` in `/opt/yantrik/bin`, in the launcher and in `open_app
 app binds, and `yos ls` shows them beside the app. A symlink rather than a second listener, because
 it is one surface.
 
+### A Mind's own Terminal window (`terminal#N`)
+
+A Mind that opens the Terminal gets a window of its own, never the person's (#1742).
+`open_app terminal` from a Mind (an agent the shell can name) starts a **new** Terminal process:
+its own files (`$YANTRIK_HOME`), its own instance (`$YANTRIK_PROFILE=i<N>`, so the socket is
+`app-terminal.i<N>.sock`) and the name `terminal#N`, N from 2 (the person's is `terminal`, 1). The
+answer says the name (`describe_as`). A Mind that has a window open and asks again is given that
+one, not another. `yos ls` lists each as `terminal#N`, with who opened it; `describe terminal`
+with no number is the person's window, and `describe terminal#N` / `act terminal#N <action>` take
+the number.
+
+- A Mind's `act` goes only to a window it opened. The person's window refuses every Mind (`new_tab`,
+  `open_directory`, `run`, `send_input`, `set_layout`, `split_pane`, `focus_pane`, `set_opacity`),
+  and another Mind's window refuses all but its own; the window checks it, not only the shell.
+- The window's first shell is the Mind's, in the outside view: every limit of a Mind's tab stays
+  (no sudo, no `yos`, only visible folders, no person session).
+- The shell leaves the window its number and its Mind's agent token in a private file of its own
+  state folder before it starts it; the window reads it once, removes it and keeps only a hash.
+- The person's dock click still focuses the person's window. (A person's own "New window" is not
+  part of this change.)
+- Where the window appears follows Mind View routing as for any app a Mind opens.
+
 A name belongs to whoever is answering on it. A second copy of an app, or a service started twice,
 used to take the socket from the running one; now the bind pings first and refuses to start while
 anything answers, saying which instance owns the name. Only a socket left by a crashed process is

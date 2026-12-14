@@ -1185,6 +1185,10 @@ fn launch_command(
     for (key, value) in session_env() {
         command.env(key, value);
     }
+    // A Mind's own Terminal window is a second instance on files of its own (#1742).
+    for (key, value) in crate::terminal_windows::env_for(app_id) {
+        command.env(key, value);
+    }
     // After the session's own, so the nested display wins over the person's. Clears DISPLAY,
     // WAYLAND_SOCKET and the rest before setting, however `session_env` or the shell's own
     // environment filled them: a mind's app that inherited the person's DISPLAY drew on their

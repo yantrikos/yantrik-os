@@ -117,6 +117,16 @@ mod tests {
         assert_eq!(Window::Person.name(), "terminal");
     }
 
+    /// The shell leaves the file where this reads it, without the framework's `Paths`
+    /// (`crates/yantrik-ui/src/terminal_windows.rs`, `window_file`): the layout it relies on.
+    #[test]
+    fn the_file_is_where_the_shell_leaves_it() {
+        let root = std::path::Path::new("/run/user/1000/yantrik-mind-terminals/2");
+        let paths = yantrik_app::Paths::under(root, "terminal", "i2");
+        assert_eq!(paths.state_dir().join(FILE), root.join("state").join("yantrik").join("terminal").join("window.json"));
+        assert_eq!(paths.instance_name(), "terminal.i2", "and the socket is app-terminal.i2.sock, which `yos` calls terminal#2");
+    }
+
     #[test]
     fn a_mind_is_admitted_to_its_own_window_and_to_no_other() {
         let a = crate::owner::of_token("tok-a");

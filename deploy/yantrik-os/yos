@@ -406,6 +406,12 @@ def socket_candidates(name):
     running, or an app installed a moment ago.
     """
     key = name.lower()
+    # One of several windows of an app: `terminal#2` is the second Terminal window, a Mind's own
+    # (#1742). The socket is `app-terminal.i2`; the number 1 is the plain name, the person's.
+    window = re.match(r"^([a-z0-9][a-z0-9-]*)#([2-9]|[1-9][0-9]{1,3})$", key.strip())
+    if window:
+        wanted = "app-%s.i%s.sock" % window.groups()
+        return [os.path.join(d, wanted) for d in SOCKET_DIRS if os.path.exists(os.path.join(d, wanted))]
     names = [ALIASES.get(key, key)]
     if key not in ALIASES and not key.startswith("app-"):
         # `notes` should try `app-notes` before the `notes` service, because a person
@@ -1045,6 +1051,29 @@ def _one_line(path):
         s.close()
 
 
+def _window_owner(path):
+    """Whose window an app window is, by the `window_owner` it says in its state ("person", or a
+    Mind's name), or nothing. Only that: a catalogue row (`--catalog`) never carries the summary."""
+    try:
+        s = open_socket(path, 2)
+    except (OSError, Unreachable):
+        return ""
+    try:
+        s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"app.describe","params":{}}\n')
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = s.recv(1 << 20)
+            if not chunk:
+                break
+            buf += chunk
+        owner = ((json.loads(buf).get("result") or {}).get("state") or {}).get("window_owner", "")
+        return owner if isinstance(owner, str) and len(owner) <= 40 else ""
+    except (OSError, ValueError):
+        return ""
+    finally:
+        s.close()
+
+
 # What a catalogue row may carry (#1062). Allow-listed, not filtered: a field the desktop adds to
 # `state.apps` later reaches a mind through `os_apps` only when it is added here, by someone who has
 # asked whether it holds anything of the person's. Every one of these is the machine's own — the
@@ -1124,6 +1153,12 @@ def cmd_ls(argv):
                     continue
             if not _answers(path):
                 stale.append(name)
+            elif name.startswith("app-") and re.match(r"^app-[a-z0-9-]+\.i\d+$", name):
+                # Another window of an app, named by its number: `terminal#2`, the Mind's own.
+                # Its summary says whose it is.
+                window = re.match(r"^app-(.+)\.i(\d+)$", name)
+                owner = _window_owner(path)
+                apps.append(("%s#%s" % window.groups(), ("opened by %s" % owner if owner else "") if "--catalog" in argv else _one_line(path)))
             elif name.startswith("app-"):
                 # Names only for a mind (`--catalog`, what os_apps asks for): a summary is the app's
                 # state in one line (a page's title and host, a note's title), and os_apps is a read

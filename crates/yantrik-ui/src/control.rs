@@ -1223,6 +1223,13 @@ pub fn publish(
                 }
                 // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
                 crate::control_files_mind::may_launch(&name, &catalogue)?;
+                // A Mind that opens the Terminal gets a Terminal window of its own, and never the
+                // person's (#1742): a second instance, named `terminal#N`, that only it acts on.
+                if crate::wire::dock::launcher_id_in(&name, &catalogue) == crate::terminal_windows::APP {
+                    if let Some(answer) = crate::terminal_windows::open_for_mind(&catalogue)? {
+                        return Ok(answer);
+                    }
+                }
                 // The launcher is drawn by the shell itself and settles on return, so it is
                 // answered with what is observed — open, on which screen, raised or not —
                 // rather than with "launching" and an empty screen. See `open_launcher`.
