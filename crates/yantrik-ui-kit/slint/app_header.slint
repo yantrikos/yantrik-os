@@ -136,11 +136,8 @@ component BarGlyph inherits Rectangle {
     accessible-label: root.label;
     accessible-enabled: !root.disabled;
     accessible-action-default => { if (!root.disabled) { root.clicked(); } }
-    ta := TouchArea {
-        enabled: !root.disabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
+    // The FocusScope is declared FIRST so the TouchArea is above it: a FocusScope over a TouchArea
+    // takes the press for itself (a focus ring and no click), which is what a real pointer showed.
     fs := FocusScope {
         enabled: !root.disabled;
         key-pressed(e) => {
@@ -148,6 +145,19 @@ component BarGlyph inherits Rectangle {
             return reject;
         }
     }
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { fs.focus(); }
+        }
+        clicked => { root.clicked(); }
+    }
+    // The host asks for the focus back (a drawer closed over the control that opened it).
+    in property <string> id;
+    in property <string> want-focus;
+    in property <int> focus-serial: 0;
+    changed focus-serial => { if (root.id != "" && root.id == root.want-focus) { fs.focus(); } }
     Icon {
         commands: root.icon;
         size: 17px;
@@ -278,6 +288,10 @@ export component AppHeader inherits Rectangle {
     // Compact search has taken the bar.
     in-out property <bool> searching: false;
     out property <bool> search-focused: contract-input.has-focus;
+    // Give the focus to the bar control with this action id (a drawer closed: back to its opener).
+    in-out property <string> focus-id;
+    in-out property <int> focus-serial: 0;
+    public function focus-action(id: string) { root.focus-id = id; root.focus-serial += 1; }
     public function focus-search() { root.searching = true; contract-input.focus(); }
 
     property <length> l: root.width;
@@ -803,6 +817,9 @@ export component AppHeader inherits Rectangle {
             y: root.ty;
             icon: a.icon;
             label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
+            id: a.id;
+            want-focus: root.focus-id;
+            focus-serial: root.focus-serial;
             active: a.active;
             disabled: a.disabled;
             clicked => { root.action(a.id); }
@@ -922,6 +939,9 @@ export component AppHeader inherits Rectangle {
             y: root.ty;
             icon: a.icon;
             label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
+            id: a.id;
+            want-focus: root.focus-id;
+            focus-serial: root.focus-serial;
             active: a.active;
             disabled: a.disabled || a.loading;
             dim: root.dim;
@@ -941,17 +961,20 @@ export component AppHeader inherits Rectangle {
             accessible-label: root.primary.label;
             accessible-enabled: !root.primary.disabled;
             accessible-action-default => { if (!root.primary.disabled) { root.action(root.primary.id); } }
-            TouchArea {
-                enabled: !root.primary.disabled;
-                mouse-cursor: pointer;
-                clicked => { root.action(root.primary.id); }
-            }
             primary-fs := FocusScope {
                 enabled: !root.primary.disabled;
                 key-pressed(e) => {
                     if (e.text == " " || e.text == "\n") { root.action(root.primary.id); return accept; }
                     return reject;
                 }
+            }
+            TouchArea {
+                enabled: !root.primary.disabled;
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { primary-fs.focus(); }
+                }
+                clicked => { root.action(root.primary.id); }
             }
             Icon {
                 commands: root.primary.icon;
@@ -1001,12 +1024,18 @@ export component AppHeader inherits Rectangle {
             accessible-role: button;
             accessible-label: root.desk-label;
             accessible-action-default => { root.return-to-desk(); }
-            desk-ta := TouchArea { mouse-cursor: pointer; clicked => { root.return-to-desk(); } }
             desk-fs := FocusScope {
                 key-pressed(e) => {
                     if (e.text == " " || e.text == "\n") { root.return-to-desk(); return accept; }
                     return reject;
                 }
+            }
+            desk-ta := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { desk-fs.focus(); }
+                }
+                clicked => { root.return-to-desk(); }
             }
             Icon { commands: Icons.arrow-left; size: 17px; x: 10px; y: (parent.height - self.height) / 2; tint: Theme.text-secondary; thickness: 1.6px; }
             Text { x: 10px + 17px + 7px; height: parent.height; text: root.desk-label; color: Theme.text-primary; font-size: Theme.fs-body-strong; font-weight: 600; vertical-alignment: center; }

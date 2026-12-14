@@ -32,6 +32,8 @@ export component AppDrawer inherits Rectangle {
     clip: true;
     background: root.modal ? Theme.surface-structural : transparent;
 
+    // A drawer created already open (`if frame.inspector-shown`) never sees `modal` change.
+    init => { if (root.modal) { scope.focus(); } }
     changed modal => { if (root.modal) { scope.focus(); } }
 
     // Shift+Tab off the first control lands here and is sent back in.

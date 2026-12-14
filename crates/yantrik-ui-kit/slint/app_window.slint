@@ -102,6 +102,7 @@ export component AppWindow inherits Window {
     callback header-search-key(KeyEvent) -> EventResult;
     out property <bool> header-search-focused: header.search-focused;
     public function header-focus-search() { header.focus-search(); }
+    public function header-focus-action(id: string) { header.focus-action(id); }
     // B: how tall the bar is, so an app can say where its body starts.
     out property <length> bar-height: !root.show-bar ? 0px : root.header-terminal ? Theme.h-app-header-terminal : root.header-contract ? Theme.h-app-bar : Theme.h-app-header;
     callback header-action(string);

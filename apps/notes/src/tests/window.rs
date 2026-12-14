@@ -489,3 +489,87 @@ fn the_library_and_the_inspector_open_over_the_page_one_at_a_time() {
     assert!(!ui(&app, |ui| ui.get_inspector_open()), "a click on the scrim closes the inspector");
     assert!(ui(&app, |ui| ui.get_details_offered()), "and it is on offer again");
 }
+
+/// A real pointer press and release at `(x, y)`, through the window and not the callback.
+fn click(app: &TestApp<Notes>, x: f32, y: f32) {
+    ui(app, move |ui| {
+        let at = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
+    });
+}
+
+fn read_note_with_source(app: &TestApp<Notes>, title: &str, width: u32) {
+    ui(app, move |ui| {
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(width, 700));
+    });
+    let t = format!("new:{title}");
+    ui(app, move |ui| ui.invoke_action(t.into()));
+    settle(app);
+    ui(app, |ui| {
+        if !ui.get_preview() {
+            ui.invoke_action("preview".into());
+        }
+    });
+    settle(app);
+    ui(app, |ui| ui.set_page_by_y("Y wrote this".into()));
+}
+
+/// Round 3: a pointer press on the bar's toggles does what the toggle shows, and the toggle's look
+/// follows the state. Found on a real machine: the click gave a focus ring and nothing else.
+#[test]
+fn a_pointer_click_on_the_library_toggle_and_on_details_opens_and_closes_the_drawer() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Clicks", 640);
+    assert!(!ui(&app, |ui| ui.get_library_open()) && !ui(&app, |ui| ui.get_library_toggle_lit()));
+    // Find the library toggle on the bar by clicking along its centre line: exactly one press opens it.
+    let mut x = 4.0;
+    while x < 640.0 && !ui(&app, |ui| ui.get_library_open()) && !ui(&app, |ui| ui.get_inspector_open()) {
+        click(&app, x, 26.0);
+        x += 4.0;
+    }
+    assert!(ui(&app, |ui| ui.get_library_open()) || ui(&app, |ui| ui.get_inspector_open()), "a pointer press opened a drawer");
+    // Whichever opened, the look and the state agree, and the second press on the same spot closes it.
+    let lit = ui(&app, |ui| ui.get_library_toggle_lit());
+    assert_eq!(lit, ui(&app, |ui| ui.get_library_open()), "the toggle is lit exactly while the library is open");
+    let seen_at = x - 4.0;
+    // The drawer's scrim and panel cover the body, not the bar, so the bar control is reachable.
+    click(&app, seen_at, 26.0);
+    assert!(!ui(&app, |ui| ui.get_library_open()) && !ui(&app, |ui| ui.get_inspector_open()), "a second press closes it");
+    assert!(!ui(&app, |ui| ui.get_library_toggle_lit()), "and the toggle is not lit");
+}
+
+/// Round 3: at 640 the library is a drawer, never a column, also after the source drawer was closed.
+#[test]
+fn at_640_the_library_is_never_a_column() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Narrow", 640);
+    assert!(!ui(&app, |ui| ui.get_library_open()), "closed at rest");
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()));
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "the opener closes its own drawer");
+    assert!(!ui(&app, |ui| ui.get_library_open()), "and the library did not appear by itself");
+    assert_eq!(ui(&app, |ui| ui.get_sidebar_reserved()), 0.0, "no column beside the page");
+}
+
+/// Round 3: Escape closes the open source drawer with the page holding the keys, and the opener
+/// stays on the bar (it is offered while the drawer is open and while editing).
+#[test]
+fn escape_closes_the_source_drawer_and_the_opener_never_leaves_the_bar() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Esc", 640);
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()));
+    assert!(ui(&app, |ui| ui.get_details_listed()), "the opener stays on the bar while its drawer is open");
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Escape closes the drawer");
+    ui(&app, |ui| ui.invoke_action("preview".into()));
+    settle(&app);
+    assert!(ui(&app, |ui| ui.get_details_listed()), "the opener stays on the bar while editing");
+}

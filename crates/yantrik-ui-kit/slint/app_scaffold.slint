@@ -103,7 +103,10 @@ export component AppScaffold inherits Rectangle {
     property <bool> inspector-fits: root.inspector-wanted && root.width >= Theme.scaffold-inspector-width + Theme.scaffold-work-min;
     out property <bool> sidebar-persistent: root.sidebar-wanted && (root.inspector-wanted
         ? root.inspector-fits && root.width >= root.side + Theme.scaffold-work-min + Theme.scaffold-inspector-width + 8px
-        : root.width >= root.side + Theme.scaffold-work-min);
+        : root.width >= root.side + Theme.scaffold-work-min
+            // Below 712 with a source to show the person has both panes to ask for, and each opens
+            // as a drawer. Closing the inspector must not make the library a column by itself.
+            && !(root.has-selection && root.width < Theme.scaffold-inspector-width + Theme.scaffold-work-min));
     // Opened by the person over the work, when the sidebar or the inspector does not fit beside it.
     in-out property <bool> sidebar-open: false;
     in-out property <bool> inspector-drawer-open: false;

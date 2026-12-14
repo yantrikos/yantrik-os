@@ -31,15 +31,17 @@ export component NotesApp inherits AppWindow {
  header-search-key(event)=>{return root.shortcut(event);}
  header-sidebar-width:frame.sidebar-width;
  header-primary:{id:"new",icon:Icons.plus,label:"New note",emphasis:2};
- header-leading-actions:[{id:"focus",icon:Icons.list,label:root.focus-mode?"Library":"Focus",active:root.focus-mode,role:3}];
+ header-leading-actions:[{id:"focus",icon:Icons.list,label:root.focus-mode?"Library":"Focus",active:root.library-toggle-lit,role:3}];
  header-actions:root.opened?root.open-actions:root.closed-actions;
  // "Show details": the source inspector is on offer and not on screen (it does not fit beside the page,
  // or it was closed for this note). The bar moves it into More below 580 (role 2).
  // Everything below is menu-only (priority -1): Import, and what belongs to the open note.
  property <[AppAction]> closed-actions:[{id:"import",icon:Icons.import,label:"Import",priority:-1}];
- property <[AppAction]> open-actions:frame.inspector-available?root.open-with-details:root.open-actions-base;
+ // The opener stays on the bar while its drawer is open and while editing (disabled then), so nothing moves.
+ property <bool> details-source:root.opened&&!root.trashed&&(root.page-by-y!=""||root.page-names.length>0||root.page-named-by.length>0);
+ property <[AppAction]> open-actions:root.details-source?root.open-with-details:root.open-actions-base;
  property <[AppAction]> open-with-details:[
-  {id:"details",icon:Icons.info,label:"Show details",role:2,priority:1},
+  {id:"details",icon:Icons.info,label:"Show details",role:2,priority:1,active:frame.inspector-shown,disabled:!root.preview},
   {id:"import",icon:Icons.import,label:"Import",priority:-1},
   {id:"pin",icon:Icons.star,label:root.pinned?"Unpin":"Pin",active:root.pinned,priority:-1},
   {id:"new-window",icon:Icons.window,label:"Open in new window",shortcut:"Ctrl+Shift+N",priority:-1},
@@ -55,11 +57,13 @@ export component NotesApp inherits AppWindow {
   {id:root.trashed?"restore":"trash",icon:root.trashed?Icons.refresh:Icons.trash,label:root.trashed?"Restore":"Move to Trash",emphasis:3,priority:-1}];
  // The library toggle opens the library over the work when it does not fit beside it.
  header-action(id)=>{
-  if(id=="focus"&&!root.focus-mode&&!frame.sidebar-persistent){frame.open-sidebar();}
-  else if(id=="details"){frame.open-inspector();}
+  if(id=="focus"&&!root.focus-mode&&!frame.sidebar-persistent){root.opener="focus";frame.open-sidebar();}
+  else if(id=="details"){root.opener="details";if(frame.inspector-drawer){frame.close-drawers();}else{frame.open-inspector();}}
   else{root.action(id);}
  }
  // What pressing a bar command does (tests press them by id).
+ // The bar control that opened the drawer now open: the focus goes back to it when it closes.
+ property <string> opener;
  public function press-bar(id:string){root.header-action(id);}
  // The plane that has the keyboard, for the sunrise (slice 2).
  plane-x:frame.focused-x;plane-width:frame.focused-width;
@@ -96,6 +100,10 @@ export component NotesApp inherits AppWindow {
  out property <bool> inspector-open: frame.inspector-shown;
  // The library is open over the page, and the bar offers "Show details" (tests read both).
  out property <bool> library-open: frame.sidebar-drawer;
+ // How the library toggle is drawn: lit while the library is the drawer that is open, or Focus mode is on.
+ out property <length> sidebar-reserved: frame.sidebar-width;
+ out property <bool> details-listed: root.details-source;
+ out property <bool> library-toggle-lit: root.focus-mode||frame.sidebar-drawer;
  out property <bool> details-offered: frame.inspector-available;
  in property <string> status:"Opening your library…";
  in property <string> notice;
@@ -219,7 +227,7 @@ export component NotesApp inherits AppWindow {
   Rectangle {vertical-stretch:1;
    frame:=AppScaffold {width:parent.width;height:parent.height;
     // A drawer closed: the focus goes back to the page (or the editor), the nearest thing that survives.
-    drawer-closed=>{root.focus-content();}
+    drawer-closed=>{if(root.opener!=""){root.header-focus-action(root.opener);}else{root.focus-content();}root.opener="";}
     sidebar-wanted:!root.focus-mode;
     // Selected: a note open on its page that has a source to show, who wrote it or the notes it names.
     has-selection:root.opened&&root.preview&&!root.trashed&&(root.page-by-y!=""||root.page-names.length>0||root.page-named-by.length>0);
@@ -308,20 +316,20 @@ export component NotesApp inherits AppWindow {
      ScrollView {vertical-stretch:1;viewport-width:self.visible-width;
       VerticalLayout {alignment:start;spacing:5px;
        if root.notes.length==0 : Text{text:"No notes here yet.";color:Theme.text-dim;font-size:13px;height:70px;horizontal-alignment:center;vertical-alignment:center;}
-       for note in root.notes : TouchArea {height:70px;clicked=>{root.choose(note.id);frame.close-drawers();}
+       for note in root.notes : TouchArea {height:row-box.preferred-height;clicked=>{root.choose(note.id);root.opener="";frame.close-drawers();}
         // Rows dim one at a time while Y is held: a row stays lit when Y wrote it today.
         row-box:=Rectangle {border-radius:9px;clip:true;background:note.selected?Theme.hover-fill-strong:parent.has-hover?Theme.hover-fill:transparent;
          opacity:(Reveal.on && !note.y-today) ? InkTokens.dim : 1.0;
          if note.selected && !note.by-y : Rectangle{x:0px;y:16px;width:3px;height:parent.height - 32px;background:Theme.accent;border-radius:2px;}
-         VerticalLayout {padding:12px;spacing:0px;alignment:center;
+         VerticalLayout {padding:12px;spacing:5px;
           HorizontalLayout{spacing:5px;
            if note.pinned : Icon{commands:Icons.star;size:12px;tint:Theme.amber;y:(parent.height - self.height)/2;}
-           if !note.by-y : Text{text:note.title;color:Theme.text-primary;font-size:14px;font-weight:600;overflow:elide;horizontal-stretch:1;}
+           if !note.by-y : Text{text:note.title;color:Theme.text-primary;font-size:14px;font-weight:600;wrap:word-wrap;horizontal-stretch:1;}
            if note.by-y : YInk{words:note.title;words-size:14px;words-weight:600;source:note.y-says;when:note.y-when;horizontal-stretch:1;}
            // A copy or a recovered note has the title of the note it was kept from: its card says which it is.
            if note.marker!="" : YStatusPill{text:note.marker;}
           }
-          Text{text:note.preview;color:Theme.text-secondary;font-size:12px;overflow:elide;}
+          Text{text:note.preview;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
           Text{text:note.date;color:Theme.text-dim;font-size:10px;overflow:elide;}
          }
         }
