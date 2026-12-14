@@ -14,7 +14,7 @@
     <name>Yantrik</name>
     <!-- Matches the corner radius the app windows and cards already use. -->
     <cornerRadius>10</cornerRadius>
-    <dropShadows>yes</dropShadows>
+    <dropShadows>no</dropShadows>
 
     <!--
       Barlow is the house UI typeface, embedded in every app binary. The compositor cannot read a
