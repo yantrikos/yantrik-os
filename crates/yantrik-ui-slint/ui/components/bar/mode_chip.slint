@@ -18,8 +18,6 @@ export component ModeChip inherits Rectangle {
     in property <string> mode: "ask";
     in property <string> mode-label: "Ask";
     in property <bool> private-mode: false;
-    // What the person called the assistant; "Yantrik" when they have not.
-    in property <string> assistant-name: "Yantrik";
     callback clicked();
 
     property <bool> in-bypass: root.mode == "bypass_all";
@@ -43,8 +41,8 @@ export component ModeChip inherits Rectangle {
     accessible-label: root.private-mode ? "Private mode" : root.permission;
     // What the mode allows, said as permission. A bypass says its own label (with its countdown).
     property <string> permission: root.in-bypass ? root.mode-label
-        : root.mode == "plan" ? "Looks only"
-        : root.mode == "ask" ? root.assistant-name + " asks first"
+        : root.mode == "plan" ? "Plan"
+        : root.mode == "ask" ? "Ask"
         : root.mode == "auto" ? "Auto"
         : root.mode-label;
 
