@@ -55,6 +55,7 @@ export component TerminalApp inherits AppWindow {
     callback pane-dragged <=> workbench.pane-dragged;
     callback pane-released <=> workbench.pane-released;
     callback pane-scrolled <=> workbench.pane-scrolled;
+    callback pane-close <=> workbench.pane-close;
     callback divider-dropped <=> workbench.divider-dropped;
     callback canvas-measured <=> workbench.canvas-measured;
     public function focus-terminal() { workbench.focus-terminal(); }
