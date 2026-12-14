@@ -765,6 +765,11 @@ pub fn publish(
                     .collect()
             };
 
+            // Locked, onboarding, Private (or the shell has not looked yet): what waits on the person
+            // is theirs, so every field from the approvals, the agents, the questions and the recipes
+            // says what a fresh session says, with nothing in it (#1708). A mind reads no more than
+            // the person sees.
+            let gated = crate::attention::describe_gated();
             View::new(summary)
                 .with("screen", screen_name(screen))
                 .with("conversation", serde_json::Value::Array(conversation))
@@ -805,14 +810,14 @@ pub fn publish(
                 // could not start. Those apps are not in `windows` — they are not on this desktop.
                 .with("mind_view", crate::mind_view::for_describe())
                 // The gateway's one now (#1407): whose turns are open, and what is paused for them.
-                .with("turns", crate::turn_now::for_describe())
+                .with("turns", if gated { crate::attention::neutral::turns() } else { crate::turn_now::for_describe() })
                 // What is waiting on a person right now. Published so a second mind, or a
                 // test, can tell "the machine is waiting for someone to press a button" from
                 // "the machine is hung" — the two look identical from outside otherwise.
-                .with("pending_approvals", crate::control_approvals::pending_for_describe())
+                .with("pending_approvals", if gated { crate::attention::neutral::empty_list() } else { crate::control_approvals::pending_for_describe() })
                 // And what an agent has asked the person (#25), waiting for an answer on its card.
                 .with("pending_questions", {
-                    let q = crate::wire::agents::questions_for_describe();
+                    let q = if gated { crate::attention::neutral::empty_list() } else { crate::wire::agents::questions_for_describe() };
                     if agent_reading { without_fields(q, &["prompt", "options"]) } else { q }
                 })
                 // What went wrong on this machine, newest first: records a person or a mind may send with `report_problem`; reading them sends nothing.
@@ -821,7 +826,7 @@ pub fn publish(
                 // what it is waiting on, with the counts the Agents screen's tabs show.
                 .with(
                     "agents",
-                    if agent_reading { crate::agents::for_describe_by_an_agent() } else { crate::agents::for_describe() },
+                    if gated { crate::attention::neutral::agents() } else if agent_reading { crate::agents::for_describe_by_an_agent() } else { crate::agents::for_describe() },
                 )
                 // The Agents workroom as the screen says it: the page, the counts, each mind's
                 // state — and, for the person's reader, the desks and the requests waiting.
@@ -850,7 +855,7 @@ pub fn publish(
                 // And what it has already done unasked. A mode that stops the asking has to
                 // replace the cards with something, or `auto` is only a quieter way of not
                 // knowing. See `mind_mode`'s audit section.
-                .with("mind_audit_recent", { let audit = crate::control_approvals::mind_audit_for_describe(); if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit } })
+                .with("mind_audit_recent", { let audit = if gated { crate::attention::neutral::empty_list() } else { crate::control_approvals::mind_audit_for_describe() }; if agent_reading { without_fields(audit, &["args", "verified"]) } else { audit } })
                 // What Y did today, each with its object and take-back, and what left this machine (#1545).
                 .with("receipts_today", crate::control_receipts::receipts_today(agent_reading)).with("left_today", crate::control_receipts::left_today(agent_reading))
                 // Whether the reveal (hold Y) is on, how many of Y's things the apps were told about, and how many answered.
@@ -922,7 +927,7 @@ pub fn publish(
                 // Agents' commands running now, per agent: the job, its command, how long, and
                 // whether it seems to be waiting for input. See `control_agent_terminal`.
                 .with("agent_jobs", {
-                    let jobs = crate::control_agent_terminal::for_describe();
+                    let jobs = if gated { crate::attention::neutral::empty_list() } else { crate::control_agent_terminal::for_describe() };
                     if agent_reading { without_fields(jobs, &["command"]) } else { jobs }
                 })
                 .with("files", files)
@@ -1060,10 +1065,15 @@ pub fn publish(
                 .with("today", crate::control_overlays::panel_for_describe(ui.get_today_open(), screen, "close_today"))
                 // The bar's Minds chip: what it says and where a click goes, read from the same two
                 // numbers it draws, so "does anything need me" does not need a screenshot.
+                // The one snapshot of outstanding decisions: its generation, coverage, count and the kind
+                // and destination of the leading one. Counts and kinds only: no name, no summary, and
+                // nothing a caller could approve with (#1708).
+                .with("attention", crate::attention::describe_now())
                 .with("bar_minds", crate::control_overlays::bar_minds_for_describe(
-                    ui.global::<crate::AgentsState>().get_request_minds(),
+                    ui.global::<crate::AttentionState>().get_chip().as_str(),
+                    ui.global::<crate::AttentionState>().get_count(),
                     ui.global::<crate::AgentsState>().get_needs_count(),
-                    ui.get_cards_pending(),
+                    crate::attention::current().is_none_or(|s| matches!(s.coverage, crate::attention::Coverage::Locked | crate::attention::Coverage::Private)),
                 ))
                 .with("quick_settings", crate::control_overlays::panel_for_describe(ui.get_quick_settings_open(), screen, "close_quick_settings"))
                 .with("power_menu", crate::control_overlays::panel_for_describe(ui.get_power_menu_open(), screen, "close_power_menu"))

@@ -494,35 +494,43 @@ fn is_apostrophe(c: char) -> bool {
     )
 }
 
-/// The letter a lookalike is drawn as, for matching only: Cyrillic and Greek letters drawn as
-/// Latin ones, full-width Latin, and the dots the card's labels use. The text shown keeps its
-/// own letters — a caller writing in Russian is not rewritten — and only a span that spells one
-/// of [`IMITATED`] is replaced.
-fn skeleton_char(c: char) -> char {
+/// The letter a lookalike is drawn as, for matching only: Cyrillic, Greek, Armenian and Cherokee
+/// letters drawn as Latin ones, the dotless i, full-width Latin and digits, and the dots the card's
+/// labels use. The text shown keeps its own letters — a caller writing in Russian is not rewritten —
+/// and only a span that spells one of [`IMITATED`] is replaced. One table, shared with the desk's check
+/// on the names minds announce (`attention::verified_names`), so the two fold names the same way.
+pub(crate) fn skeleton_char(c: char) -> char {
     let folded = match c {
-        'а' | 'А' | 'ɑ' | 'α' => 'a',
-        'В' => 'b',
-        'с' | 'С' | 'ϲ' => 'c',
+        'а' | 'А' | 'ɑ' | 'α' | 'Α' => 'a',
+        'в' | 'В' | 'β' | 'Β' => 'b',
+        'с' | 'С' | 'ϲ' | 'Ϲ' => 'c',
         'ԁ' => 'd',
-        'е' | 'Е' | 'ε' => 'e',
-        'һ' | 'Н' => 'h',
-        'і' | 'І' | 'ι' => 'i',
-        'ј' => 'j',
-        'К' | 'κ' => 'k',
+        'г' | 'Г' => 'r',
+        'е' | 'Е' | 'ё' | 'Ё' | 'ε' | 'Ε' => 'e',
+        'һ' | 'н' | 'Н' => 'h',
+        'і' | 'І' | 'ї' | 'Ї' | 'ι' | 'Ι' | 'ı' => 'i',
+        'ј' | 'Ј' => 'j',
+        'к' | 'К' | 'κ' | 'Κ' => 'k',
         'ӏ' => 'l',
-        'М' => 'm',
-        'о' | 'О' | 'ο' | 'σ' => 'o',
-        'р' | 'Р' | 'ρ' => 'p',
+        'м' | 'М' | 'μ' => 'm',
+        // Greek eta is drawn like n; nu (lower case) like v, capital Nu like N.
+        'η' | 'ո' | 'Ν' => 'n',
+        'Η' => 'h',
+        'ν' => 'v',
+        'о' | 'О' | 'ο' | 'Ο' | 'σ' | 'օ' => 'o',
+        'р' | 'Р' | 'ρ' | 'Ρ' => 'p',
         'ԛ' => 'q',
-        'ѕ' => 's',
-        'Т' | 'τ' => 't',
+        'ѕ' | 'Ѕ' => 's',
+        'т' | 'Т' | 'τ' | 'Τ' => 't',
         'υ' => 'u',
         'ԝ' => 'w',
-        'х' | 'Х' | 'χ' => 'x',
-        'у' | 'У' | 'γ' => 'y',
+        'х' | 'Х' | 'χ' | 'Χ' => 'x',
+        'у' | 'У' | 'γ' | 'Υ' | 'Ү' | 'ү' | 'Ꭹ' => 'y',
+        'ζ' | 'Ζ' => 'z',
         '•' | '‧' | '∙' | '⋅' => '·',
         '\u{FF21}'..='\u{FF3A}' => char::from_u32(c as u32 - 0xFF21 + 'a' as u32).unwrap_or(c),
         '\u{FF41}'..='\u{FF5A}' => char::from_u32(c as u32 - 0xFF41 + 'a' as u32).unwrap_or(c),
+        '\u{FF10}'..='\u{FF19}' => char::from_u32(c as u32 - 0xFF10 + '0' as u32).unwrap_or(c),
         _ => c,
     };
     folded.to_ascii_lowercase()

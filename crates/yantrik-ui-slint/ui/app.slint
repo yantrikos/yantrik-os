@@ -70,7 +70,8 @@ import { MindsPanel, ProviderGroup, AccountRow, AccountMeter, AddChoice } from "
 export { ProviderGroup, AccountRow, AccountMeter, AddChoice }
 import { WhisperCardItem } from "components/whisper_card.slint";
 // The Lens's For you inbox and Settings → Minds → Initiative read globals the shell fills.
-export { InboxState, OneLineState, NoticeCardData, MeetingBriefState, MeetingBriefData, BriefLineData } from "components/for_you.slint";
+import { AttentionState } from "components/for_you.slint";
+export { InboxState, OneLineState, AttentionState, NoticeCardData, MeetingBriefState, MeetingBriefData, BriefLineData } from "components/for_you.slint";
 export { DeskNextState, DeskNextRow } from "components/desk_next.slint";
 export { BridgeState, BridgeEvent, BridgeLine, BridgeGauge } from "components/desk_bridge.slint";
 export { InitiativeState, FamilyRowData, BindingRowData } from "components/initiative_settings.slint";
@@ -3097,16 +3098,29 @@ export component App inherits Window {
             }
             // The minds: one chip, from the approvals and requests the Agents workroom counts. A
             // click opens Agents, on Needs you when something does.
-            minds-needing: AgentsState.request-minds;
-            minds-requests: AgentsState.needs-count;
-            // Every approval card waiting, the corner card's for a caller that is no agent
-            // included (control_approvals::publish): the chip reads "1 approval" in amber.
-            minds-approvals: root.cards-pending;
+            // The chip reads the attention snapshot (#1708): decisions, never minds or cards counted twice.
+            minds-decisions: AttentionState.chip;
+            minds-known: AttentionState.known;
             minds-clicked => {
                 root.today-open = false;
-                AgentsState.show-section(AgentsState.needs-count > 0 ? "needs_you" : "workroom");
-                root.current-screen = 34;
-                root.navigate(34);
+                // The click goes where the leading decision is answered, not to a list that may not hold it.
+                if (AttentionState.destination == "recipe") {
+                    root.current-screen = 35;
+                    root.navigate(35);
+                } else if (AttentionState.destination == "gateway") {
+                    // The Lens is drawn on the desktop only: go there first, as the dock and Super do (#219, #241).
+                    if (root.current-screen != 1) {
+                        root.current-screen = 1;
+                        root.navigate(1);
+                    }
+                    root.app-grid-open = false;
+                    root.lens-open = true;
+                    root.open-lens();
+                } else {
+                    AgentsState.show-section(AttentionState.count > 0 || AgentsState.needs-count > 0 ? "needs_you" : "workroom");
+                    root.current-screen = 34;
+                    root.navigate(34);
+                }
             }
             assistant-offline-notice: root.assistant-offline-notice;
             minds-notice: root.minds-notice;
@@ -3240,7 +3254,7 @@ export component App inherits Window {
                 // other screen this used to open nothing a person could see; it goes to the
                 // desktop first, as Apps does (#219, #241). The shell's handler for the Lens
                 // opening brings the window forward over whatever app is in front.
-                cards-waiting: root.cards-pending;
+                cards-waiting: AttentionState.count;
                 y-held(on) => { root.y-held(on); }
                 open-companion => {
                     if (!root.lens-open) {

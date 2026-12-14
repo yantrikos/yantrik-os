@@ -120,7 +120,8 @@ pub fn working_words(n: usize) -> Option<String> {
 pub fn for_describe(ui: &App) -> serde_json::Value {
     serde_json::json!({
         "hibernate_offered": ui.get_power_can_hibernate(),
-        "minds_working": minds_working(),
+        // Not while locked, onboarding or Private: how many minds work is what the person cannot see then.
+        "minds_working": if crate::attention::describe_gated() { 0 } else { minds_working() },
     })
 }
 

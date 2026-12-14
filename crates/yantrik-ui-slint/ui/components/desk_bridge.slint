@@ -504,9 +504,10 @@ export component DeskBridge inherits Rectangle {
                 height: 46px + minds-rows.preferred-height + 14px;
                 title: "MINDS";
                 title-size: root.fs-stamp;
-                count: MindPanelState.now.needs-you > 0 ? MindPanelState.now.needs-you + (MindPanelState.now.needs-you == 1 ? " needs you" : " need you")
+                count: MindPanelState.now.needs-note != "" ? MindPanelState.now.needs-note
+                    : MindPanelState.now.needs-you > 0 ? MindPanelState.now.needs-you + (MindPanelState.now.needs-you == 1 ? " needs you" : " need you")
                     : MindPanelState.now.running > 0 ? MindPanelState.now.running + " at work" : "";
-                count-warns: MindPanelState.now.needs-you > 0;
+                count-warns: MindPanelState.now.needs-note == "" && MindPanelState.now.needs-you > 0;
                 minds-rows := VerticalLayout {
                     x: 16px; y: 46px; width: parent.width - 32px;
                     alignment: start;

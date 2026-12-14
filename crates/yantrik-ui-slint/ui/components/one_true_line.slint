@@ -16,6 +16,19 @@ import { YButton } from "y_button.slint";
 import { OneLineTokens } from "../../../yantrik-design-tokens/slint/one_line_tokens.slint";
 import { InkTokens } from "../../../yantrik-design-tokens/slint/ink_tokens.slint";
 
+// The shell's one snapshot of outstanding decisions (#1708), as the Rust side last published it. Every
+// surface that counts decisions reads this, so they all show one generation.
+export global AttentionState {
+    in property <int> generation: 0;
+    in property <int> count: 0;
+    // "1 decision", "At least 2 decisions", "Requests unavailable"; "" when nothing is to be said.
+    in property <string> chip: "";
+    // False while the chip is a doubt (no decision known and some source unread): a neutral treatment.
+    in property <bool> known: true;
+    // Where the leading decision is answered: approval | question | terminal | gateway | recipe; "" for none.
+    in property <string> destination: "";
+}
+
 export global OneLineState {
     in property <string> id;
     in property <string> first;
