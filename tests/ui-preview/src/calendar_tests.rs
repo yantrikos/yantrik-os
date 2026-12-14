@@ -37,7 +37,6 @@ fn rows(n: usize) -> slint::ModelRc<DayRow> {
             note: Default::default(),
             overlap: Default::default(),
             by_y: Default::default(),
-            by_id: Default::default(),
             past: false,
         })
         .collect();

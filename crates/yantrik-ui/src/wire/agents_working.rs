@@ -74,13 +74,14 @@ pub fn working_minds(s: &Store) -> Vec<String> {
     names
 }
 
-/// The harness id of the mind at work, when exactly one is: its logo (#1744). The id is the
-/// store's own record of the agent, never a name the harness announced; several minds, no mark.
+/// The attach key (`AgentId::harness`) of the one mind at work, when exactly one is: its logo.
+/// Never `meta.mind`, which is the name the harness announced (#1745): the "mind" lookup then
+/// gives a mark only for a key that matches an installed harness. Several minds, no mark.
 pub fn working_mind_id(s: &Store) -> String {
     let mut ids: Vec<&str> = Vec::new();
     for (agent, _) in at_work(s).filter(|(a, _)| a.state.working()) {
-        if !ids.contains(&agent.meta.mind.as_str()) {
-            ids.push(agent.meta.mind.as_str());
+        if !ids.contains(&agent.meta.id.harness()) {
+            ids.push(agent.meta.id.harness());
         }
     }
     if let [one] = ids[..] { one.to_string() } else { String::new() }

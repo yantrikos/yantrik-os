@@ -343,7 +343,6 @@ fn app_header(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std
         note: Default::default(),
         overlap: Default::default(),
         by_y: Default::default(),
-            by_id: Default::default(),
         past: false,
     };
     ui.set_rows(ModelRc::new(VecModel::from(vec![

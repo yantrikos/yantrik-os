@@ -13,10 +13,18 @@
 import { Theme } from "theme.slint";
 import { AppInitial } from "app_tile.slint";
 
-/// brand id for a harness / provider / model id; "" for the monogram. Rust answers
-/// (`yantrik_ui_kit::brand::mark_for`); unanswered, every id is a monogram.
+/// Which brand an id wears, by the kind of surface asking (#1745): there is one lookup per kind and
+/// none falls through to another, so a mind attached under the id `claude` is not the Claude
+/// product. Rust answers (`yantrik_ui_kit::brand`); unanswered, every id is a monogram.
 export global BrandLookup {
-    pure callback brand-of(string) -> string;
+    /// A mind, by the key it is attached under: only for a harness the catalogue found installed.
+    pure callback mind-of(string) -> string;
+    /// An agent id `<key>:<conversation>`: the key alone, under the same rule.
+    pure callback agent-of(string) -> string;
+    /// A provider, by its catalogue id.
+    pure callback provider-of(string) -> string;
+    /// A program group of the Minds panel, by its vendor id (all pending).
+    pure callback vendor-of(string) -> string;
 }
 
 export global BrandMarks {
@@ -40,6 +48,24 @@ export global BrandMarks {
         if id == "meta" { return @image-url("../assets/brands/meta.svg"); }
         if id == "lmstudio" { return @image-url("../assets/brands/lmstudio.svg"); }
         return @image-url("../assets/brands/anthropic.svg");
+    }
+    public pure function name(id: string) -> string {
+        if id == "anthropic" { return "Anthropic"; }
+        if id == "claude" { return "Claude"; }
+        if id == "ollama" { return "Ollama"; }
+        if id == "googlegemini" { return "Google Gemini"; }
+        if id == "google" { return "Google"; }
+        if id == "mistralai" { return "Mistral AI"; }
+        if id == "huggingface" { return "Hugging Face"; }
+        if id == "perplexity" { return "Perplexity"; }
+        if id == "cloudflare" { return "Cloudflare"; }
+        if id == "nvidia" { return "NVIDIA"; }
+        if id == "openrouter" { return "OpenRouter"; }
+        if id == "vercel" { return "Vercel"; }
+        if id == "deepseek" { return "DeepSeek"; }
+        if id == "meta" { return "Meta"; }
+        if id == "lmstudio" { return "LM Studio"; }
+        return "";
     }
     public pure function colour(id: string) -> color {
         if id == "anthropic" { return Colors.rgb(25, 25, 25); }
@@ -69,23 +95,36 @@ export global BrandMarks {
 }
 
 export component YBrandMark inherits Rectangle {
-    /// The verified harness id, provider id or model id. Never an announced name.
+    /// What kind of id `id` is, which decides the one lookup it goes through: "mind" (the key a
+    /// mind is attached under), "agent" (`<key>:<conversation>`), "provider" (a catalogue id),
+    /// "vendor" (the Minds panel's program groups), or "brand" (a brand id Rust already chose, for
+    /// a model, whose rule needs the account's provider). The empty kind is the monogram.
+    in property <string> kind: "";
+    /// An id the desktop holds. Never an announced name.
     in property <string> id;
     in property <length> size: 24px;
     /// Single colour that follows the theme's ink.
     in property <bool> mono: false;
     /// Drawn quieter (an unavailable mind).
     in property <bool> dimmed: false;
+    /// Whether a mark is drawn, not the monogram.
+    out property <bool> is-mark: root.known;
 
-    property <string> brand: BrandLookup.brand-of(root.id);
-    // One read of `brand` per property: Slint 1.17's Rust generator moves a string into the first
-    // call and reads it again for the second (as in app_tile.slint), which does not compile.
+    // One read of each lookup per property: Slint 1.17's Rust generator moves a string into the
+    // first use and reads it again for the second (as in app_tile.slint), which does not compile.
+    property <string> by-mind: root.kind == "mind" ? BrandLookup.mind-of(root.id) : "";
+    property <string> by-agent: root.kind == "agent" ? BrandLookup.agent-of(root.id) : "";
+    property <string> by-provider: root.kind == "provider" ? BrandLookup.provider-of(root.id) : "";
+    property <string> by-vendor: root.kind == "vendor" ? BrandLookup.vendor-of(root.id) : "";
+    property <string> given: root.kind == "brand" ? root.id : "";
+    property <string> brand: root.by-mind + root.by-agent + root.by-provider + root.by-vendor + root.given;
     property <bool> named: root.brand != "";
     property <bool> shipped: BrandMarks.has(root.brand);
     property <bool> known: root.named && root.shipped;
     property <bool> black: BrandMarks.dark-ink(root.brand);
     property <color> own: BrandMarks.colour(root.brand);
     property <image> mark: BrandMarks.image(root.brand);
+    property <string> product: BrandMarks.name(root.brand);
     property <length> px: BrandMarks.snap(root.size);
     property <color> ink: Theme.text-primary;
 
@@ -93,7 +132,7 @@ export component YBrandMark inherits Rectangle {
     height: root.px;
     opacity: root.dimmed ? 0.55 : 1.0;
     accessible-role: image;
-    accessible-label: AppInitial.of(root.id);
+    accessible-label: root.known ? root.product : AppInitial.of(root.id);
 
     if root.known : Image {
         source: root.mark;

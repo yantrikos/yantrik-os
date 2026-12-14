@@ -1143,7 +1143,7 @@ export component FirstRunScreen inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 8px;
                                 // The mind's logo by its verified harness id (#1744).
-                                VerticalLayout { alignment: center; YBrandMark { id: m.id; size: 24px; } }
+                                VerticalLayout { alignment: center; YBrandMark { kind: "mind"; id: m.id; size: 24px; } }
                                 Text {
                                     text: m.name;
                                     color: Theme.text-primary;
@@ -1210,7 +1210,7 @@ export component FirstRunScreen inherits Rectangle {
                             font-weight: 700;
                             width: 24px * root.s;
                         }
-                        YBrandMark { id: m.id; size: 24px; y: 0px; }
+                        YBrandMark { kind: "mind"; id: m.id; size: 24px; }
                         Text {
                             text: m.name + ": " + m.words;
                             color: Theme.text-primary;

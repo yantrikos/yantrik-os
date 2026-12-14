@@ -90,7 +90,7 @@ export component YReceiptRow inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 4px;
-                if root.mind-id != "" : YBrandMark { id: root.mind-id; size: 16px; }
+                if root.mind-id != "" : YBrandMark { kind: "mind"; id: root.mind-id; size: 16px; }
                 Text {
                     text: root.second;
                     color: Theme.text-secondary;

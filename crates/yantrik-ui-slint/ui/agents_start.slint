@@ -49,7 +49,7 @@ component MindChip inherits Rectangle {
         spacing: Theme.sp-2;
         VerticalLayout {
             alignment: center;
-            YBrandMark { id: root.mind.id; size: Theme.sp-5; }
+            YBrandMark { kind: "mind"; id: root.mind.id; size: Theme.sp-5; }
         }
         Text {
             text: root.mind.name;

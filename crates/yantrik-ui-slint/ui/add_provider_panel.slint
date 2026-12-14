@@ -158,7 +158,7 @@ export component AddProviderPanel inherits Rectangle {
                                     padding-left: Theme.sp-1;
                                     padding-right: Theme.sp-1;
                                     // The provider's logo from our registry by its catalogue id (#1744).
-                                    VerticalLayout { alignment: center; YBrandMark { id: p.id; size: 16px; } }
+                                    VerticalLayout { alignment: center; YBrandMark { kind: "provider"; id: p.id; size: 16px; } }
                                     Text {
                                         text: p.label;
                                         color: Theme.text-primary;

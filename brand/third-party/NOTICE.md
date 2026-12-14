@@ -13,6 +13,26 @@ is listed under Pending.
 Files live in `crates/yantrik-ui-kit/assets/brands/`. A test (`brand::tests`) fails when a file has
 no row here, or a row has no licence.
 
+## Where a mark may appear (the identity rule)
+
+A mark is never a claim of identity: each kind of surface has its own lookup and none falls
+through to another (`crates/yantrik-ui-kit/src/brand.rs`).
+
+- **Minds and agents** (picker, chat, Agents, first run, approval card, the bar's working chip):
+  only for a harness table entry whose key matches a harness the catalogue found installed. The key
+  a harness attaches under is chosen by the harness, so it is never enough by itself. For an
+  approval card `<key>:<conversation>` only the key counts, and only for a caller the shell
+  confirmed.
+- **Providers** (AI accounts, provider presets, onboarding): the catalogue's provider id.
+- **Models**: a model's family mark shows only when its account's provider is that vendor itself,
+  or one of the known routers and local runners (OpenRouter, Ollama, LM Studio, Hugging Face,
+  NVIDIA, Cloudflare, Vercel; `ROUTERS` in `brand.rs`). A model listed by any other or custom
+  OpenAI-compatible endpoint gets the monogram, because such an endpoint can list a model under
+  any name.
+- **Minds panel program groups** (Claude Code, Codex, Gemini CLI, …): pending, monogram.
+
+Each shipped file's SHA-256 is pinned in `BRANDS` and tested.
+
 ## Shipped
 
 Source: Simple Icons 16.41.0 (`develop` branch). Simple Icons' icon files are released under CC0-1.0

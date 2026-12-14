@@ -242,7 +242,7 @@ export component AccountList inherits VerticalLayout {
                 padding-left: Theme.sp-1;
                 padding-right: Theme.sp-2;
                 spacing: Theme.sp-2;
-                VerticalLayout { alignment: center; YBrandMark { id: c.vendor; size: 16px; } }
+                VerticalLayout { alignment: center; YBrandMark { kind: "vendor"; id: c.vendor; size: 16px; } }
                 Text {
                     text: c.name;
                     color: Theme.text-primary;
@@ -275,7 +275,7 @@ export component AccountList inherits VerticalLayout {
         HorizontalLayout {
             height: 26px;
             spacing: Theme.sp-2;
-            VerticalLayout { alignment: center; YBrandMark { id: g.id; size: 20px; } }
+            VerticalLayout { alignment: center; YBrandMark { kind: "vendor"; id: g.id; size: 20px; } }
             Text {
                 text: g.name;
                 color: Theme.text-primary;

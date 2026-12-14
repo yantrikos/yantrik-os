@@ -14,6 +14,7 @@ pulldown-cmark = { version = "0.13.1", default-features = false }
 url = { workspace = true }
 
 [dev-dependencies]
+sha2 = { workspace = true }
 # Compiles the motion gallery in a test (gallery_compiles): the interpreter's compiler is the
 # same front end slint-viewer uses, with no window or renderer.
 slint = { version = "=1.17.1", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }

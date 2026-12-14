@@ -11,6 +11,7 @@ import { YButton } from "y_button.slint";
 
 export struct AiAccountRow {
     id: string,            // the gateway's account id: "ollama-cloud", "free-groq"
+    provider: string,      // the catalogue's provider id (`provider_type`), or "custom": what the logo goes by (#1745)
     name: string,
     summary: string,       // "41 models · 12 think · 8 see images"
     state: string,         // "ready" · "failed" · "pending"
@@ -93,8 +94,8 @@ component Row inherits Rectangle {
                 background: root.item.state == "ready" ? Theme.color-success
                     : root.item.state == "failed" ? Theme.amber : Theme.text-dim;
             }
-            // The provider's logo by the account's id, which is the catalogue's id (#1744).
-            VerticalLayout { alignment: center; YBrandMark { id: root.item.id; size: 16px; } }
+            // The provider's logo by the catalogue's provider id, not the account's own (chosen) id (#1745).
+            VerticalLayout { alignment: center; YBrandMark { kind: "provider"; id: root.item.provider; size: 16px; } }
             Text {
                 text: root.item.name;
                 color: Theme.text-primary;

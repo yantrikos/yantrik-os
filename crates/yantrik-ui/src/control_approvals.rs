@@ -1808,6 +1808,9 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     // A request that brought words of its own (`approvals::Wording`) has them drawn; the rest of
     // the card, and everything the caller says, is exactly what it was.
     let who = approval_wording::identity_for(&card.verified, &card.wording.asker);
+    // The caller's process was confirmed by this machine, and no line of the request's own stands
+    // in for that fact: the one case in which the card may show an agent's logo (#1745).
+    let caller_confirmed = who.tag.is_empty() && card.wording.asker.is_empty() && !card.verified.raised_by_desktop && card.verified.pid > 0;
     let confirm = if card.wording.confirm.is_empty() { confirm } else { approval_wording::visible(&card.wording.confirm) };
     // Every argument and the target drawn with its control, bidi and format characters as
     // visible escapes: none can start a line of the card's own or reorder the rest (review of
@@ -1827,6 +1830,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         // and marked unverified: the order the Notifications card already reads its sender in.
         identity: who.fact.into(),
         identity_tag: who.tag.into(),
+        caller_confirmed,
         claim: approval_wording::claim(&card.requester).into(),
         confirm_label: confirm.into(),
         decline_label: approval_wording::visible(&card.wording.decline).into(),
@@ -3084,6 +3088,23 @@ mod control_approvals_tests {
         assert!(err.contains("not for the agent making this call") && err.contains("agent `pi:c-parent`"), "{err}");
         assert!(grant_belongs("appr-1", "pi:c-parent", &parent, "shell", "send_mail").is_ok());
         assert!(grant_belongs("appr-3", "", &None, "shell", "send_mail").is_ok(), "the companion's own grant, spent with no agent");
+    }
+
+    /// The approval card may show an agent's logo only for a caller this machine confirmed (#1745).
+    #[test]
+    fn the_card_says_a_caller_is_confirmed_only_when_the_machine_confirmed_it() {
+        use crate::approvals::Verified;
+        let with = |v: Verified, asker: &str| {
+            let mut c = card("appr-9", crate::approvals::Status::Pending, "pi:c-1");
+            c.verified = v;
+            c.wording.asker = asker.into();
+            row_for(c).caller_confirmed
+        };
+        let confirmed = Verified { agent: "pi:c-1".into(), pid: 812, exe: "/usr/bin/bash".into(), ..Verified::default() };
+        assert!(with(confirmed.clone(), ""));
+        assert!(!with(Verified { pid: 0, ..confirmed.clone() }, ""), "nothing established: not confirmed");
+        assert!(!with(Verified { raised_by_desktop: true, ..confirmed.clone() }, ""), "a card the shell raised is not a confirmed process");
+        assert!(!with(confirmed, "Asked by the shell"), "a shell-written asker line stands in for the fact: no mark");
     }
 
     fn card(id: &str, status: crate::approvals::Status, agent: &str) -> crate::approvals::Card {

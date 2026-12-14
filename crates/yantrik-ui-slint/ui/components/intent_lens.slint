@@ -74,6 +74,9 @@ export struct ApprovalRequest {
     // sign-off, 4 October, item 2), and neither is read from the caller's argv.
     identity: string,
     identity-tag: string,
+    // This machine confirmed the caller's process and no shell-written asker line stands in for the
+    // fact: the only case in which the card may show the agent's logo (#1745).
+    caller-confirmed: bool,
     claim: string,
     // What does not add up about this request, one already-bounded sentence per entry — the
     // claimed name names an attached mind the ancestry contradicts, or the claimed grade is not
@@ -460,10 +463,12 @@ export component ApprovalCard inherits Rectangle {
                 // can put any string there.
                 HorizontalLayout {
                     spacing: Theme.sp-1;
-                    // The agent's logo, only for a caller this machine confirmed (no "not verified"
-                    // tag) and that the shell knows as an agent: its id is the shell's own record,
-                    // never the claim under it (#1744). Anything else: no mark.
-                    if root.data.agent != "" && root.data.identity-tag == "" : YBrandMark {
+                    // The agent's logo, only for a caller the shell explicitly confirmed
+                    // (`caller-confirmed`, set in control_approvals.rs, not read off an empty tag) and
+                    // only when the agent's attach key matches an installed harness (kind "agent").
+                    // Anything else: no mark, and the "not verified" wording below is unchanged.
+                    if root.data.caller-confirmed && root.data.agent != "" : YBrandMark {
+                        kind: "agent";
                         id: root.data.agent;
                         size: 16px;
                         y: 1px;

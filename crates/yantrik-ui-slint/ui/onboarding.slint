@@ -1124,7 +1124,7 @@ export component OnboardingScreen inherits Rectangle {
                                     alignment: center;
                                     spacing: 4px;
                                     // The provider's logo from our registry by its catalogue id (#1744).
-                                    HorizontalLayout { alignment: center; YBrandMark { id: prov-item.id; size: 20px; } }
+                                    HorizontalLayout { alignment: center; YBrandMark { kind: "provider"; id: prov-item.id; size: 20px; } }
                                     Text {
                                         text: prov-item.label;
                                         color: root.ai-selected-provider == prov-item.id ? Theme.accent : Theme.text-secondary;

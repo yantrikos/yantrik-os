@@ -141,6 +141,7 @@ export component ChatMessage inherits Rectangle {
                 width: 16px;
                 // The mind's logo at the head of its run of replies (#1744), in the gutter.
                 if root.group-start && !root.is-desktop && root.data.mind == "" && root.mind-id != "" : YBrandMark {
+                    kind: "mind";
                     id: root.mind-id;
                     size: 16px;
                     x: 0px;

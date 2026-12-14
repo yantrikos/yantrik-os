@@ -104,7 +104,7 @@ component MindRow inherits Rectangle {
         // The mind's logo, from our registry by its verified id (#1744), else its monogram.
         VerticalLayout {
             alignment: center;
-            YBrandMark { id: root.data.id; size: Theme.sp-5; dimmed: !root.data.available; }
+            YBrandMark { kind: "mind"; id: root.data.id; size: Theme.sp-5; dimmed: !root.data.available; }
         }
         VerticalLayout {
             alignment: center;
