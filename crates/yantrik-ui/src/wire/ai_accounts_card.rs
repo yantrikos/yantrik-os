@@ -14,7 +14,7 @@ use crate::{AiAccountRow, AiAccountsState, App, AutoSwitchRow};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: String,
-    /// The catalogue's provider id (`provider_type`): what the logo goes by, never the account's own id (#1745).
+    /// The provider the logo goes by: the catalogue's `provider_type` while the account's base URL is the preset's own host, else "custom" (`ai_accounts::marks`, #1745). Never the account's own id or name.
     pub provider: String,
     pub name: String,
     pub summary: String,
@@ -144,7 +144,7 @@ pub fn rows(catalogue: &Catalogue, accounts: &[Account], consent: &Consent, dire
         };
         out.push(Row {
             id: a.id.clone(),
-            provider: a.provider_type.clone(),
+            provider: crate::ai_accounts::marks::provider_for_marks(&a.provider_type, &a.base_url),
             name: a.name.clone(),
             summary,
             state,

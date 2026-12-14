@@ -2,9 +2,9 @@
 //
 // One component for every place a mind is named. The mark is the vendor's own, unaltered
 // (assets/brands/, with its licence in brand/third-party/NOTICE.md); it is only tinted at draw
-// time. Which brand an id wears is decided in Rust (`yantrik_ui_kit::brand::mark_for`, answered
-// into `BrandLookup`) from an id the desktop verified, never from anything a harness announces,
-// so a harness cannot choose its own logo. Unknown or unverified: the monogram, the same
+// time. Which brand an id wears is decided in Rust, one lookup per kind of surface (`kind`;
+// `yantrik_ui_kit::brand`, answered into `BrandLookup`), never from anything a harness announces,
+// so a harness cannot choose its own logo. No mind or agent wears a mark for now. Unknown or unverified: the monogram, the same
 // plate-and-initial an unknown app wears (AppInitial, app_tile.slint).
 //
 // Two variants. Colour: the brand's own colour (a black mark would vanish on the dark ground, so

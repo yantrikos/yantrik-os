@@ -68,7 +68,7 @@ mod tests {
     fn an_approval_card_for_claude_c_1_gets_the_monogram() {
         assert_eq!(agent_with("claude:c-1", &all), "");
         assert_eq!(agent_with("claude:c-1", &none), "");
-        assert_eq!(agent_with("deepseek:c-1", &all), "deepseek");
+        assert_eq!(agent_with("deepseek:c-1", &all), "", "no mind or agent mark for now: deepseek is Yantrik's own client");
         assert_eq!(agent_with("deepseek:c-1", &none), "");
     }
 

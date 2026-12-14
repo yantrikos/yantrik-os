@@ -56,9 +56,18 @@ pub const BRANDS: &[Brand] = &[
     b("lmstudio", "LM Studio", "000000", true, "Element Labs, Inc.", "16e14708a6ecd687e33700b6e9d47e2e60800407d7f995610871603ddbe3816c"),
 ];
 
-/// Harness keys (`harnesses/<id>/harness.yaml`) → brand. Only harnesses with a cleared mark.
-/// Pi, Hermes, OpenClaw, Codex and Claude Code are pending in the NOTICE.
-const HARNESS_IDS: &[(&str, &str)] = &[("deepseek", "deepseek")];
+/// Harness keys (`harnesses/<id>/harness.yaml`) → brand. EMPTY on purpose: no mind or agent
+/// surface wears a mark for now (#1745, round 3). The `deepseek` harness is Yantrik's own
+/// OpenAI-compatible client, not DeepSeek's product, and Pi, Hermes, OpenClaw, Codex and Claude
+/// Code have no cleared mark (all pending in the NOTICE).
+///
+/// An entry may come back only when BOTH hold:
+///
+/// 1. the attaching process is proven to be that harness: its pid is in the cgroup of the
+///    manifest's `unit`, or its uid is that harness's own account. A manifest existing on disk is
+///    not enough (the key a harness attaches under is its own choice); and
+/// 2. the harness is the vendor's own product, and the vendor's mark is cleared in the NOTICE.
+const HARNESS_IDS: &[(&str, &str)] = &[];
 
 /// Provider ids (yantrik-ml's provider catalogue) → brand.
 const PROVIDER_IDS: &[(&str, &str)] = &[
@@ -174,8 +183,10 @@ mod tests {
 
     #[test]
     fn a_mind_resolves_only_through_harness_ids_and_only_when_installed() {
-        assert_eq!(id_of(mark_for_harness("deepseek", &on_disk)), "deepseek");
-        assert_eq!(id_of(mark_for_harness("deepseek", &nothing_installed)), "", "no manifest on disk: monogram");
+        // No mind wears a mark for now: the table is empty, whatever is installed (#1745, round 3).
+        assert!(HARNESS_IDS.is_empty());
+        assert_eq!(id_of(mark_for_harness("deepseek", &on_disk)), "", "Yantrik's own client is not DeepSeek's product");
+        assert_eq!(id_of(mark_for_harness("deepseek", &nothing_installed)), "");
         // A harness that attaches under a vendor's name, even with a manifest, gets no vendor mark:
         // `claude`, `gemini` and `anthropic` are not in the harness table, and there is no fall-through.
         for key in ["claude", "gemini", "anthropic", "llama", "mistral"] {
@@ -189,7 +200,7 @@ mod tests {
 
     #[test]
     fn an_agent_id_is_judged_by_its_key_alone() {
-        assert_eq!(id_of(mark_for_agent("deepseek:c-1", &on_disk)), "deepseek");
+        assert!(mark_for_agent("deepseek:c-1", &on_disk).is_none(), "no mind or agent mark for now");
         assert!(mark_for_agent("deepseek:c-1", &nothing_installed).is_none());
         assert!(mark_for_agent("claude:c-1", &on_disk).is_none(), "an approval card for claude:c-1 gets the monogram");
         assert!(mark_for_agent("gemini:main", &on_disk).is_none());
@@ -302,7 +313,7 @@ mod tests {
             ("picker model chip", "yantrik-ui-kit/slint/model_picker.slint", "brand-id: root.model-brand;"),
             ("picker mind rows", "yantrik-ui-kit/slint/model_picker.slint", "brand-id: m.id;"),
             ("picker model rows", "yantrik-ui-kit/slint/model_picker.slint", "brand-id: m.brand;"),
-            ("the bar's working chip (the chip)", "yantrik-ui-kit/slint/y_bar_chip.slint", "kind: \"mind\";"),
+            ("the bar's working chip (the chip)", "yantrik-ui-kit/slint/y_bar_chip.slint", "kind: \"mind\";\n            id: root.brand-id;"),
             ("the bar's working chip", "yantrik-ui-slint/ui/components/status_bar.slint", "brand-id: WorkingState.mind-id;"),
             ("Minds panel vendors", "yantrik-ui-slint/ui/components/minds_panel.slint", "kind: \"vendor\"; id: g.id;"),
             ("Minds panel choices", "yantrik-ui-slint/ui/components/minds_panel.slint", "kind: \"vendor\"; id: c.vendor;"),
@@ -312,10 +323,11 @@ mod tests {
             ("add-provider presets", "yantrik-ui-slint/ui/add_provider_panel.slint", "kind: \"provider\"; id: p.id;"),
             ("onboarding presets", "yantrik-ui-slint/ui/onboarding.slint", "kind: \"provider\"; id: prov-item.id;"),
             ("first run minds", "yantrik-ui-slint/ui/onboarding_first_run.slint", "kind: \"mind\"; id: m.id;"),
-            ("chat header", "yantrik-ui-slint/ui/components/chat_chrome.slint", "kind: \"mind\";"),
-            ("reply header", "yantrik-ui-slint/ui/components/chat_message.slint", "kind: \"mind\";"),
+            ("chat header", "yantrik-ui-slint/ui/components/chat_chrome.slint", "kind: \"mind\";\n                    id: root.mind-id;"),
+            ("chat header (bound)", "yantrik-ui-slint/ui/components/intent_lens.slint", "mind-id: PickerState.mind-id;"),
+            ("reply header", "yantrik-ui-slint/ui/components/chat_message.slint", "kind: \"mind\";\n                    id: root.mind-id;"),
             ("receipts", "yantrik-ui-kit/slint/y_receipt_row.slint", "kind: \"mind\"; id: root.mind-id;"),
-            ("approval card", "yantrik-ui-slint/ui/components/intent_lens.slint", "kind: \"agent\";"),
+            ("approval card", "yantrik-ui-slint/ui/components/intent_lens.slint", "kind: \"agent\";\n                        id: root.data.agent;"),
         ];
         for (surface, file, binding) in SURFACES {
             let src = slint(file);
@@ -328,6 +340,35 @@ mod tests {
         // The chat composer and Lens selector draw the picker.
         assert!(slint("yantrik-ui-slint/ui/components/chat_composer.slint").contains("BoundPicker"));
         assert!(slint("yantrik-ui-slint/ui/components/picker_state.slint").contains("model-brand: PickerState.model-brand;"));
+    }
+
+    /// `kind: "brand"` means "Rust already chose this brand id": it is for the model rows and chips
+    /// of the picker only, where the shell has the account's provider and host to judge by. Any
+    /// other file using it would let an id pass for a brand unchecked.
+    #[test]
+    fn kind_brand_appears_only_in_the_model_picker() {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if p.file_name().is_some_and(|n| n == "target" || n == "node_modules") {
+                        continue;
+                    }
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "slint") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&root().join("crates"), &mut files);
+        walk(&root().join("apps"), &mut files);
+        let users: Vec<String> = files
+            .iter()
+            .filter(|p| std::fs::read_to_string(p).is_ok_and(|s| s.contains("kind: \"brand\"")))
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(users, ["model_picker.slint"], "kind: \"brand\" outside the model picker: {users:?}");
     }
 
     /// The approval card marks a caller only when it was explicitly confirmed (not merely when the

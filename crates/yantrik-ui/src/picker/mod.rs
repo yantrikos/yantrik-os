@@ -402,12 +402,13 @@ fn minds_for_render() -> Vec<MindSeen> {
     minds_snapshot(SEEN_FRESH, false)
 }
 
-/// The brand a model's mark is, chosen by the account's catalogue provider and not by the model
-/// string alone: a family's mark shows on its vendor's own account or a known router only
-/// (`yantrik_ui_kit::brand::mark_for_model`, #1745). "" is the monogram.
+/// The brand a model's mark is, chosen by the account's catalogue provider and its base URL's host
+/// and not by the model string alone (`ai_accounts::marks::model_brand`, #1745). "" is the monogram.
 fn model_brand(accounts: &[ai_accounts::account::Account], m: &ai_accounts::models::CatalogueModel) -> String {
-    let provider = accounts.iter().find(|a| a.id == m.account).map(|a| a.provider_type.as_str()).unwrap_or("");
-    yantrik_ui_kit::brand::id_of(yantrik_ui_kit::brand::mark_for_model(&m.model, provider)).to_string()
+    match accounts.iter().find(|a| a.id == m.account) {
+        Some(a) => ai_accounts::marks::model_brand(&a.provider_type, &a.base_url, &m.model),
+        None => String::new(),
+    }
 }
 
 /// Draw everything from what is known now. Cheap enough for a timer: no network, no file listing,

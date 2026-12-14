@@ -19,11 +19,19 @@ A mark is never a claim of identity: each kind of surface has its own lookup and
 through to another (`crates/yantrik-ui-kit/src/brand.rs`).
 
 - **Minds and agents** (picker, chat, Agents, first run, approval card, the bar's working chip):
-  only for a harness table entry whose key matches a harness the catalogue found installed. The key
-  a harness attaches under is chosen by the harness, so it is never enough by itself. For an
-  approval card `<key>:<conversation>` only the key counts, and only for a caller the shell
-  confirmed.
-- **Providers** (AI accounts, provider presets, onboarding): the catalogue's provider id.
+  **no mark for now** (`HARNESS_IDS` is empty). The `deepseek` harness is Yantrik's own
+  OpenAI-compatible client, not DeepSeek's product, and Pi, Hermes, OpenClaw, Codex and Claude Code
+  have no cleared mark. A mind or agent entry may come back only when both hold: the attaching
+  process is proven to be that harness (its pid is in the cgroup of the manifest's `unit`, or its
+  uid is that harness's own account; a manifest on disk is not enough, because the key a harness
+  attaches under is its own choice), and the harness is the vendor's own product with a cleared
+  mark. For an approval card `<key>:<conversation>` only the key counts, and only for a caller the
+  shell confirmed.
+- **Providers** (AI accounts, provider presets, onboarding): the catalogue's provider id. An
+  account keeps its provider mark, and its vendor or router standing for model marks, only while
+  its `base_url` host is the preset's own default host over the same scheme; for `ollama` and
+  `lmstudio` that means a loopback host only. An edited preset URL, or a first-run "nearby" server
+  on a LAN host, is `custom` for marks (`ai_accounts/marks.rs`).
 - **Models**: a model's family mark shows only when its account's provider is that vendor itself,
   or one of the known routers and local runners (OpenRouter, Ollama, LM Studio, Hugging Face,
   NVIDIA, Cloudflare, Vercel; `ROUTERS` in `brand.rs`). A model listed by any other or custom
@@ -65,5 +73,6 @@ product. Not shipped.
 |---|---|
 | OpenAI, Codex | not in Simple Icons; brand guidelines not yet checked against use in a UI |
 | Claude Code | no mark of its own in Simple Icons; the Claude mark is not used for it |
+| DeepSeek harness (Yantrik's own client) | not DeepSeek's product; the DeepSeek provider and model-family marks stay |
 | Pi, Hermes, OpenClaw | no official logo with a confirmed licence found |
 | xAI, Groq, Cohere, Together, NanoGPT, Nous and other catalogue providers | not in Simple Icons; official kits not yet checked |
