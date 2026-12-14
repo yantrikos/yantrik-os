@@ -119,16 +119,10 @@ export component RankProbe inherits HorizontalLayout {
 
 // A bare 34 target: the glyph the bar keeps for an action (Space and Enter press it).
 component BarGlyph inherits Rectangle {
-    in property <string> icon;
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> disabled: false;
-    in property <bool> dim: false;
-    in property <bool> marked: false;
+    in property <string> icon; in property <string> label; in property <bool> active: false;
+    in property <bool> disabled: false; in property <bool> dim: false; in property <bool> marked: false;
     callback clicked();
-    width: Theme.bar-target;
-    height: Theme.bar-target;
-    border-radius: 8px;
+    width: Theme.bar-target; height: Theme.bar-target; border-radius: 8px;
     background: ta.has-hover && !root.disabled ? Theme.hover-fill-strong : root.active ? Theme.tint-accent : transparent;
     opacity: root.disabled ? 0.4 : root.dim ? 0.62 : 1.0;
     accessible-role: button;
@@ -145,8 +139,13 @@ component BarGlyph inherits Rectangle {
         pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { fs.focus(); } }
         clicked => { root.clicked(); }
     }
-    in property <string> id; in property <string> want-focus; in property <int> focus-serial: 0;
+    // The bar rebuilds its glyphs when an action's look changes (ⓘ lit or not), which destroys the focused one.
+    // The glyph that holds the focus is kept in `want-focus` (shared with the bar), and its replacement takes it.
+    in property <string> id; in-out property <string> want-focus; in property <int> focus-serial: 0;
+    out property <bool> held: fs.has-focus;
+    init => { if (root.id != "" && root.id == root.want-focus) { fs.focus(); } }
     changed focus-serial => { if (root.id != "" && root.id == root.want-focus) { fs.focus(); } }
+    changed held => { if (root.held) { root.want-focus = root.id; } else if (root.want-focus == root.id) { root.want-focus = ""; } }
     Icon {
         commands: root.icon;
         size: 17px;
@@ -359,7 +358,7 @@ export component AppHeader inherits Rectangle {
     out property <length> m-search-h: root.search-h;
     out property <length> m-primary-y: root.primary-y;
     out property <length> m-primary-h: root.primary-h;
-    out property <length> m-more-y: root.ty;
+    out property <length> m-more-y: root.ty; out property <length> m-lead-x: root.name-end + root.pgap;
     out property <length> m-desk-w: root.desk-w;
     pure public function inline-x(rank: int) -> length { return root.after-p - (rank + 1) * 34px - rank * root.pgap; }
     property <bool> dim: root.window-bar && !WindowChrome.active;
@@ -802,7 +801,7 @@ export component AppHeader inherits Rectangle {
             icon: a.icon;
             label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
             id: a.id;
-            want-focus: root.focus-id;
+            want-focus <=> root.focus-id;
             focus-serial: root.focus-serial;
             active: a.active;
             disabled: a.disabled;
@@ -924,7 +923,7 @@ export component AppHeader inherits Rectangle {
             icon: a.icon;
             label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
             id: a.id;
-            want-focus: root.focus-id;
+            want-focus <=> root.focus-id;
             focus-serial: root.focus-serial;
             active: a.active;
             disabled: a.disabled || a.loading;

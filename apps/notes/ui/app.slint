@@ -57,13 +57,20 @@ export component NotesApp inherits AppWindow {
   {id:root.trashed?"restore":"trash",icon:root.trashed?Icons.refresh:Icons.trash,label:root.trashed?"Restore":"Move to Trash",emphasis:3,priority:-1}];
  // The library toggle opens the library over the work when it does not fit beside it.
  header-action(id)=>{
-  if(id=="focus"&&!root.focus-mode&&!frame.sidebar-persistent){root.opener="focus";frame.open-sidebar();}
-  else if(id=="details"){root.opener="details";if(frame.inspector-drawer){frame.close-drawers();}else{frame.open-inspector();}}
+  if(id=="focus"&&!root.focus-mode&&!frame.sidebar-persistent){frame.open-sidebar();if(frame.sidebar-drawer){root.opener="focus";root.header-focus-action("");}}
+  // ⓘ is lit exactly while the inspector is visible: a press hides it (a drawer closes, a persistent pane is
+  // dismissed for this note) and the next press brings it back. The opener is kept only while a drawer is open.
+  else if(id=="details"){
+   if(!root.preview){}
+   else if(frame.inspector-drawer){frame.close-drawers();}
+   else if(frame.inspector-shown){frame.dismiss();root.opener="";}
+   else{frame.open-inspector();if(frame.inspector-drawer){root.opener="details";root.header-focus-action("");}}
+  }
   else{root.action(id);}
  }
  // What pressing a bar command does (tests press them by id).
  // The bar control that opened the drawer now open: the focus goes back to it when it closes.
- property <string> opener;
+ out property <string> opener;
  public function press-bar(id:string){root.header-action(id);}
  // The plane that has the keyboard, for the sunrise (slice 2).
  plane-x:frame.focused-x;plane-width:frame.focused-width;
@@ -103,6 +110,10 @@ export component NotesApp inherits AppWindow {
  // How the library toggle is drawn: lit while the library is the drawer that is open, or Focus mode is on.
  out property <length> sidebar-reserved: frame.sidebar-width;
  out property <bool> details-listed: root.details-source;
+ // Where the bar draws its glyphs (tests click them and read their pixels).
+ out property <length> glyph-lead-x: root.bar-lead-x;
+ out property <length> glyph-y: root.bar-glyph-y;
+ pure public function glyph-inline-x(rank:int)->length{return root.bar-inline-x(rank);}
  out property <bool> library-toggle-lit: root.focus-mode||frame.sidebar-drawer;
  out property <bool> details-offered: frame.inspector-available;
  in property <string> status:"Opening your library…";

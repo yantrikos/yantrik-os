@@ -54,17 +54,19 @@ component ControlButton inherits Rectangle {
     accessible-description: root.tip;
     accessible-action-default => { root.clicked(); }
 
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
     // The keyboard reaches the controls in reading order and activates them with Space or Enter.
     fs := FocusScope {
         key-pressed(e) => {
             if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
             return reject;
         }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        // A press focuses the control, as the bar glyph does; the FocusScope is under this, so the press reaches here.
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { fs.focus(); } }
+        clicked => { root.clicked(); }
     }
 
     // Visible focus: an ice keyboard outline inside the target, on top of the fill.

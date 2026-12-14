@@ -103,6 +103,10 @@ export component AppWindow inherits Window {
     out property <bool> header-search-focused: header.search-focused;
     public function header-focus-search() { header.focus-search(); }
     public function header-focus-action(id: string) { header.focus-action(id); }
+    // Where the bar's glyphs are drawn (tests click and sample them): the first leading glyph, the inline ones, their y.
+    out property <length> bar-lead-x: header.m-lead-x;
+    out property <length> bar-glyph-y: header.m-more-y;
+    pure public function bar-inline-x(rank: int) -> length { return header.inline-x(rank); }
     // B: how tall the bar is, so an app can say where its body starts.
     out property <length> bar-height: !root.show-bar ? 0px : root.header-terminal ? Theme.h-app-header-terminal : root.header-contract ? Theme.h-app-bar : Theme.h-app-header;
     callback header-action(string);

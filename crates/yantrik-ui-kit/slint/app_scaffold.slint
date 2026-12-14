@@ -81,9 +81,11 @@ export component AppScaffold inherits Rectangle {
     // Close wins, pinned or not: the inspector hides for THIS selection. A pin is kept, and the
     // next selection (a different `selection-key`) opens it again; it is not unpinned by closing.
     public function dismiss() {
+        // Asked before the key is set: dismissing the key is what makes the drawer stop being one.
+        let was-drawer = root.inspector-drawer;
         root.dismissed-key = root.selection-key;
-        if (root.inspector-drawer) { work-scope.focus(); root.drawer-closed(); }
         root.inspector-drawer-open = false;
+        if (was-drawer) { work-scope.focus(); root.drawer-closed(); }
         root.inspector-closed();
     }
 
