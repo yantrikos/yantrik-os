@@ -13,6 +13,7 @@
 // is the minds' colour and nothing else's (colour system; design/minds-surfaces-spec-
 // 2026-10-02.md, "Colour roles"). The orb, which is the mind arriving, keeps its own teal.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Orb } from "components/orb.slint";
 import { ParticleField } from "components/particle_field.slint";
@@ -1119,13 +1120,18 @@ export component OnboardingScreen inherits Rectangle {
                                 animate background { duration: Theme.dur-fast; }
                                 animate border-color { duration: Theme.dur-fast; }
 
-                                Text {
-                                    text: prov-item.label;
-                                    color: root.ai-selected-provider == prov-item.id ? Theme.accent : Theme.text-secondary;
-                                    font-size: Theme.fs-body;
-                                    font-weight: root.ai-selected-provider == prov-item.id ? 600 : 400;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 4px;
+                                    // The provider's logo from our registry by its catalogue id (#1744).
+                                    HorizontalLayout { alignment: center; YBrandMark { id: prov-item.id; size: 20px; } }
+                                    Text {
+                                        text: prov-item.label;
+                                        color: root.ai-selected-provider == prov-item.id ? Theme.accent : Theme.text-secondary;
+                                        font-size: Theme.fs-body;
+                                        font-weight: root.ai-selected-provider == prov-item.id ? 600 : 400;
+                                        horizontal-alignment: center;
+                                    }
                                 }
                             }
                         }

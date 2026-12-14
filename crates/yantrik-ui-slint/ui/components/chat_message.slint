@@ -15,6 +15,7 @@
 // an outline instead of the fill, and under it whose finishing sends it, with × to take it back.
 // One taken back while others stood after it ("withdrawn") draws nothing.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { MessageData, ContentBlock } from "message_bubble.slint";
 import { ChatPill } from "chat_parts.slint";
@@ -28,6 +29,10 @@ export component ChatMessage inherits Rectangle {
     in property <MessageData> data;
     // The mind's name, printed at the start of a group of its replies.
     in property <string> mind-name;
+    // The active mind's verified id (#1744). Its logo leads the reply header only for a reply that
+    // reads as the mind answering now (`data.mind == ""`): a reply that kept an earlier mind's name
+    // has no verified id on it, so it gets no mark rather than the wrong one.
+    in property <string> mind-id;
     // True when the previous message was from someone else (or there was none).
     in property <bool> group-start: true;
     // The model behind a reply is a detail, not part of its name: shown only once asked for.
@@ -134,6 +139,13 @@ export component ChatMessage inherits Rectangle {
             // The gutter: 16px wide, the dot centred on the first line of text.
             Rectangle {
                 width: 16px;
+                // The mind's logo at the head of its run of replies (#1744), in the gutter.
+                if root.group-start && !root.is-desktop && root.data.mind == "" && root.mind-id != "" : YBrandMark {
+                    id: root.mind-id;
+                    size: 16px;
+                    x: 0px;
+                    y: 3px;
+                }
                 Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: root.group-start ? 29px : 9px;
@@ -248,6 +260,7 @@ export component ChatMessage inherits Rectangle {
                         time: block.deed.time;
                         sentence: block.deed.sentence;
                         app: block.deed.app;
+                        mind-id: root.data.mind == "" ? root.mind-id : "";
                         state: block.deed.state;
                         can-take-back: block.deed.can-take-back;
                         can-open: block.deed.can-open;

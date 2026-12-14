@@ -8,7 +8,9 @@
 // Invoke: Super key or click anchor dot / orb.
 // Dismiss: Escape or click outside.
 
+import { PickerState } from "picker_state.slint";
 import { Theme } from "theme.slint";
+import { YBrandMark } from "y_brand_mark.slint";
 import { YShadow } from "y_shadow.slint";
 import { SessionAllowRow } from "session_allow_row.slint";
 import { CommandBox } from "command_box.slint";
@@ -458,6 +460,14 @@ export component ApprovalCard inherits Rectangle {
                 // can put any string there.
                 HorizontalLayout {
                     spacing: Theme.sp-1;
+                    // The agent's logo, only for a caller this machine confirmed (no "not verified"
+                    // tag) and that the shell knows as an agent: its id is the shell's own record,
+                    // never the claim under it (#1744). Anything else: no mark.
+                    if root.data.agent != "" && root.data.identity-tag == "" : YBrandMark {
+                        id: root.data.agent;
+                        size: 16px;
+                        y: 1px;
+                    }
                     Text {
                         text: root.data.identity;
                         color: Theme.text-primary;
@@ -1425,6 +1435,7 @@ export component IntentLens inherits Rectangle {
             // conversation, every call as a card, is this mind's agent on the Agents screen.
             if root.chat-mode : ChatHeader {
                 mind-name: root.mind-name;
+                mind-id: PickerState.mind-id;
                 identity: root.identity;
                 can-new-chat: root.messages.length > 0;
                 can-open-in-agents: root.can-open-in-agents;
@@ -2337,6 +2348,7 @@ export component IntentLens inherits Rectangle {
 
                         for msg[idx] in root.messages : VerticalLayout {
                             ChatMessage {
+                                mind-id: PickerState.mind-id;
                                 data: msg;
                                 mind-name: root.mind-name;
                                 group-start: idx == 0 || root.messages[idx - 1].role != msg.role || root.messages[idx - 1].mind != msg.mind;

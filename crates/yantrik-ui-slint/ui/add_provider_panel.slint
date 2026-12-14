@@ -3,6 +3,7 @@
 // It was inline in settings.slint; the property names are kept so that file only binds them.
 // The choices that have no place in the Settings component live in `ProviderForm`.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { AppIdentity } from "components/app_color.slint";
 import { YInput } from "components/y_input.slint";
@@ -151,12 +152,21 @@ export component AddProviderPanel inherits Rectangle {
                                 background: root.selected-preset == p.id ? Theme.accent-dim : Theme.hover-fill;
                                 border-width: 1px;
                                 border-color: root.selected-preset == p.id ? AppIdentity.accent : Theme.border-subtle;
-                                Text {
-                                    text: p.label;
-                                    color: Theme.text-primary;
-                                    font-size: Theme.fs-caption;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: Theme.sp-1;
+                                    padding-left: Theme.sp-1;
+                                    padding-right: Theme.sp-1;
+                                    // The provider's logo from our registry by its catalogue id (#1744).
+                                    VerticalLayout { alignment: center; YBrandMark { id: p.id; size: 16px; } }
+                                    Text {
+                                        text: p.label;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.fs-caption;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                         }

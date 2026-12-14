@@ -414,16 +414,21 @@ fn render(ui: &App, bridge: &Arc<CompanionBridge>) {
     g.set_minds(ModelRc::new(VecModel::from(rows)));
     let Some(mind) = active(&minds).cloned() else {
         g.set_mind_label("No mind".into());
+        g.set_mind_id("".into());
+        g.set_model_id("".into());
         g.set_model_label("—".into());
         g.set_model_enabled(false);
         return;
     };
     g.set_mind_label(mind.name.as_str().into());
+    // The mark comes from our registry by the harness's verified id, never from the name it announced (#1744).
+    g.set_mind_id(mind.id.as_str().into());
     let catalogue = ai_accounts::catalogue();
     let accounts = ai_accounts::accounts();
     let consent = ai_accounts::consent::load_shown(&ai_accounts::consent::path());
     let choice = lock(&CHOICES).of(&mind.id);
     let picked = catalogue.find(&choice.model).filter(|_| mind.on_gateway);
+    g.set_model_id(picked.map(|m| m.id.as_str()).unwrap_or("").into());
     g.set_model_label(match (mind.on_gateway, picked) {
         (false, _) => mind.runs_on_words().into(),
         (true, Some(m)) => {

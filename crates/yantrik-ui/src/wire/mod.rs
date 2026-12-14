@@ -179,6 +179,9 @@ pub fn wire_all(ui: &App, ctx: &AppContext) {
     navigate::wire(ui, ctx);
     // The letter on the tile of an app there is no art and no theme icon for (AppTile).
     ui.global::<crate::AppInitial>().on_of(|id| yantrik_ui_kit::app_tile::initial(&id).into());
+    // The logo of a harness, provider or model (YBrandMark, #1744): from our registry by an id the
+    // desktop holds, never by anything a harness announces. "" is the monogram.
+    ui.global::<crate::BrandLookup>().on_brand_of(|id| yantrik_ui_kit::brand::mark_for(&id).into());
     dock::wire(ui, ctx);
     power::wire(ui, ctx);
     audio::wire(ui, ctx);

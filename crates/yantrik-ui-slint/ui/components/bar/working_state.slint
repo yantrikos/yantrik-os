@@ -3,5 +3,7 @@
 export global WorkingState {
     // "Hermes is working"; empty when no mind is, and the chip is not drawn then.
     in-out property <string> text: "";
+    // The verified harness id of the one mind at work, for its logo (#1744); empty when several are.
+    in-out property <string> mind-id: "";
     callback pressed();
 }

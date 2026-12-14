@@ -5,6 +5,7 @@
 // model gateway read. No key ever reaches this file: Rust sends names, counts and sentences
 // (crates/yantrik-ui/src/wire/ai_accounts_card.rs).
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { YButton } from "y_button.slint";
 
@@ -92,6 +93,8 @@ component Row inherits Rectangle {
                 background: root.item.state == "ready" ? Theme.color-success
                     : root.item.state == "failed" ? Theme.amber : Theme.text-dim;
             }
+            // The provider's logo by the account's id, which is the catalogue's id (#1744).
+            VerticalLayout { alignment: center; YBrandMark { id: root.item.id; size: 16px; } }
             Text {
                 text: root.item.name;
                 color: Theme.text-primary;

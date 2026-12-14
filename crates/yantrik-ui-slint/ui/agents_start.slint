@@ -6,6 +6,7 @@
 // (`hand_off_from_screen`). Pure props and callbacks, so the screen's global stays in agents.slint
 // and a preview can draw this alone.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { YButton } from "components/y_button.slint";
@@ -48,12 +49,7 @@ component MindChip inherits Rectangle {
         spacing: Theme.sp-2;
         VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: Theme.sp-2;
-                height: Theme.sp-2;
-                border-radius: Theme.sp-1;
-                background: Theme.mind;
-            }
+            YBrandMark { id: root.mind.id; size: 20px; }
         }
         Text {
             text: root.mind.name;

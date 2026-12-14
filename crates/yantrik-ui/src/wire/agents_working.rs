@@ -74,6 +74,18 @@ pub fn working_minds(s: &Store) -> Vec<String> {
     names
 }
 
+/// The harness id of the mind at work, when exactly one is: its logo (#1744). The id is the
+/// store's own record of the agent, never a name the harness announced; several minds, no mark.
+pub fn working_mind_id(s: &Store) -> String {
+    let mut ids: Vec<&str> = Vec::new();
+    for (agent, _) in at_work(s).filter(|(a, _)| a.state.working()) {
+        if !ids.contains(&agent.meta.mind.as_str()) {
+            ids.push(agent.meta.mind.as_str());
+        }
+    }
+    if let [one] = ids[..] { one.to_string() } else { String::new() }
+}
+
 /// What the chip says: "Hermes is working", "Hermes and Pi are working", "Hermes, Pi and 1 more
 /// are working". Empty when no mind is.
 pub fn words(names: &[String]) -> String {
@@ -96,6 +108,10 @@ pub fn publish(ui: &App) {
     let state = ui.global::<WorkingState>();
     if state.get_text() != now.as_str() {
         state.set_text(now.into());
+    }
+    let id = agents::store().read(working_mind_id);
+    if state.get_mind_id() != id.as_str() {
+        state.set_mind_id(id.into());
     }
 }
 

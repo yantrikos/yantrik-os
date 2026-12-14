@@ -12,6 +12,7 @@
 
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
+import { YBrandMark } from "y_brand_mark.slint";
 
 // A mind: attached ones can be chosen; the others say what they need, and choosing one opens the
 // place that sets it up.
@@ -49,6 +50,8 @@ component Chip inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> chevron: true;
     in property <string> icon: "";
+    // The verified id of the mind, provider or model this chip names (#1744); "" draws no mark.
+    in property <string> brand-id: "";
     in property <length> max-label: 150px;
     // A status dot before the label (the lean row's mind chip): its colour, when `dot` is on.
     in property <bool> dot: false;
@@ -82,6 +85,11 @@ component Chip inherits Rectangle {
             y: (parent.height - self.height) / 2;
             border-radius: 3.5px;
             background: root.dot-color;
+        }
+        if root.brand-id != "" : YBrandMark {
+            id: root.brand-id;
+            size: 16px;
+            y: (parent.height - self.height) / 2;
         }
         if root.icon != "" : Icon {
             commands: root.icon;
@@ -120,6 +128,8 @@ component MenuRow inherits Rectangle {
     in property <string> detail;
     in property <bool> disabled;
     in property <bool> current;
+    // The verified id whose mark leads the row (#1744); "" draws none.
+    in property <string> brand-id: "";
     // Why it cannot be used, under the rest, as small secondary text (never only a tooltip).
     in property <string> reason;
     callback clicked();
@@ -147,6 +157,12 @@ component MenuRow inherits Rectangle {
         padding: 6px;
         padding-left: 10px;
         spacing: 8px;
+        if root.brand-id != "" : YBrandMark {
+            id: root.brand-id;
+            size: 20px;
+            dimmed: root.disabled;
+            y: 2px;
+        }
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 1px;
@@ -181,6 +197,10 @@ component MenuRow inherits Rectangle {
 export component ModelPicker inherits Rectangle {
     in property <[PickerMind]> minds;
     in property <string> mind-label;
+    // The verified ids behind the two labels, for their marks (#1744): the mind's harness id and
+    // the model's `<account>/<model>` id. Empty: no mark.
+    in property <string> mind-id;
+    in property <string> model-id;
     in property <[PickerModel]> models;
     // "gpt-oss-120b · Groq", or "its own models" for a mind that keeps its own.
     in property <string> model-label;
@@ -262,6 +282,7 @@ export component ModelPicker inherits Rectangle {
         }
         mind-chip := Chip {
             label: root.mind-label;
+            brand-id: root.mind-id;
             max-label: root.tight ? 64px : root.lean ? 84px : root.compact ? 72px : 150px;
             dot: root.lean && root.status-words != "";
             dot-color: root.status-color;
@@ -270,6 +291,7 @@ export component ModelPicker inherits Rectangle {
         }
         model-chip := Chip {
             label: root.model-label;
+            brand-id: root.model-id;
             enabled: root.model-enabled;
             // In the lean row: the room less the attach chip (28), the mind chip, the effort chip
             // or the fix chip when shown (45 or 80, and its gap), two gaps (12) and this chip's
@@ -342,6 +364,7 @@ export component ModelPicker inherits Rectangle {
                     for m in root.minds : MenuRow {
                         title: m.name;
                         detail: m.words;
+                        brand-id: m.id;
                         current: m.current;
                         clicked => { root.choose-mind(m.id); mind-menu.close(); }
                     }
@@ -423,6 +446,7 @@ export component ModelPicker inherits Rectangle {
                             if m.kind == "model" : MenuRow {
                                 title: m.name;
                                 detail: m.detail;
+                                brand-id: m.id;
                                 reason: m.disabled && !root.header-shown ? m.reason : "";
                                 disabled: m.disabled;
                                 current: m.current;

@@ -12,6 +12,7 @@
 //
 // Rows are plain rows, not cards: a day of six events is six lines, not six boxes.
 
+import { YBrandMark } from "y_brand_mark.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icon.slint";
 import { YButton, YIconButton } from "y_button.slint";
@@ -29,6 +30,7 @@ export struct DayRow {
     note: string,       // the first line of its notes
     overlap: string,    // "Overlaps Standup by 30 min"; empty when it stands alone
     by-y: string,       // "Hermes added this"; empty when the person made it
+    by-id: string,      // the verified harness id of that mind, for its logo (#1744); empty: no mark
     past: bool,         // it has ended (today only)
 }
 
@@ -223,6 +225,7 @@ export component DayLedger inherits Rectangle {
                                 wrap: word-wrap;
                             }
                             // A mind put this on the calendar: Y's edge, and who and when.
+                            if row.by-y != "" && row.by-id != "" : YBrandMark { id: row.by-id; size: 16px; }
                             if row.by-y != "" : YInk {
                                 words: row.title;
                                 words-weight: 600;

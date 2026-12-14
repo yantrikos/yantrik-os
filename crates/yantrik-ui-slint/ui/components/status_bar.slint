@@ -147,6 +147,7 @@ export component StatusBar inherits Rectangle {
             YBarChip {
                 text: WorkingState.text;
                 dot: Theme.mind-teal;
+                brand-id: WorkingState.mind-id;
                 opens: "its window";
                 clicked => { WorkingState.pressed(); }
             }

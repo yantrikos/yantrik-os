@@ -1,0 +1,119 @@
+// YBrandMark — the logo of a harness, provider or model (#1744), or its monogram.
+//
+// One component for every place a mind is named. The mark is the vendor's own, unaltered
+// (assets/brands/, with its licence in brand/third-party/NOTICE.md); it is only tinted at draw
+// time. Which brand an id wears is decided in Rust (`yantrik_ui_kit::brand::mark_for`, answered
+// into `BrandLookup`) from an id the desktop verified, never from anything a harness announces,
+// so a harness cannot choose its own logo. Unknown or unverified: the monogram, the same
+// plate-and-initial an unknown app wears (AppInitial, app_tile.slint).
+//
+// Two variants. Colour: the brand's own colour (a black mark would vanish on the dark ground, so
+// those take the theme's ink). Mono: always the theme's ink. Sizes are 16, 20, 24 and 32 px; any
+// other is snapped to the nearest of them.
+import { Theme } from "theme.slint";
+import { AppInitial } from "app_tile.slint";
+
+/// brand id for a harness / provider / model id; "" for the monogram. Rust answers
+/// (`yantrik_ui_kit::brand::mark_for`); unanswered, every id is a monogram.
+export global BrandLookup {
+    pure callback brand-of(string) -> string;
+}
+
+export global BrandMarks {
+    public pure function has(id: string) -> bool {
+        return id == "anthropic" || id == "claude" || id == "ollama" || id == "googlegemini" || id == "google" || id == "mistralai" || id == "huggingface" || id == "perplexity" || id == "cloudflare" || id == "nvidia" || id == "openrouter" || id == "vercel" || id == "deepseek" || id == "meta" || id == "lmstudio";
+    }
+    public pure function image(id: string) -> image {
+        if id == "anthropic" { return @image-url("../assets/brands/anthropic.svg"); }
+        if id == "claude" { return @image-url("../assets/brands/claude.svg"); }
+        if id == "ollama" { return @image-url("../assets/brands/ollama.svg"); }
+        if id == "googlegemini" { return @image-url("../assets/brands/googlegemini.svg"); }
+        if id == "google" { return @image-url("../assets/brands/google.svg"); }
+        if id == "mistralai" { return @image-url("../assets/brands/mistralai.svg"); }
+        if id == "huggingface" { return @image-url("../assets/brands/huggingface.svg"); }
+        if id == "perplexity" { return @image-url("../assets/brands/perplexity.svg"); }
+        if id == "cloudflare" { return @image-url("../assets/brands/cloudflare.svg"); }
+        if id == "nvidia" { return @image-url("../assets/brands/nvidia.svg"); }
+        if id == "openrouter" { return @image-url("../assets/brands/openrouter.svg"); }
+        if id == "vercel" { return @image-url("../assets/brands/vercel.svg"); }
+        if id == "deepseek" { return @image-url("../assets/brands/deepseek.svg"); }
+        if id == "meta" { return @image-url("../assets/brands/meta.svg"); }
+        if id == "lmstudio" { return @image-url("../assets/brands/lmstudio.svg"); }
+        return @image-url("../assets/brands/anthropic.svg");
+    }
+    public pure function colour(id: string) -> color {
+        if id == "anthropic" { return Colors.rgb(25, 25, 25); }
+        if id == "claude" { return Colors.rgb(217, 119, 87); }
+        if id == "ollama" { return Colors.rgb(0, 0, 0); }
+        if id == "googlegemini" { return Colors.rgb(142, 117, 178); }
+        if id == "google" { return Colors.rgb(66, 133, 244); }
+        if id == "mistralai" { return Colors.rgb(250, 82, 15); }
+        if id == "huggingface" { return Colors.rgb(255, 210, 30); }
+        if id == "perplexity" { return Colors.rgb(31, 184, 205); }
+        if id == "cloudflare" { return Colors.rgb(243, 128, 32); }
+        if id == "nvidia" { return Colors.rgb(118, 185, 0); }
+        if id == "openrouter" { return Colors.rgb(148, 163, 184); }
+        if id == "vercel" { return Colors.rgb(0, 0, 0); }
+        if id == "deepseek" { return Colors.rgb(87, 134, 254); }
+        if id == "meta" { return Colors.rgb(4, 103, 223); }
+        if id == "lmstudio" { return Colors.rgb(0, 0, 0); }
+        return Colors.rgb(128, 128, 128);
+    }
+    /// Black marks: their own colour cannot be seen on the dark ground, so they take the theme ink.
+    public pure function dark-ink(id: string) -> bool {
+        return id == "anthropic" || id == "lmstudio" || id == "ollama" || id == "vercel";
+    }
+    public pure function snap(px: length) -> length {
+        return px <= 18px ? 16px : px <= 22px ? 20px : px <= 28px ? 24px : 32px;
+    }
+}
+
+export component YBrandMark inherits Rectangle {
+    /// The verified harness id, provider id or model id. Never an announced name.
+    in property <string> id;
+    in property <length> size: 24px;
+    /// Single colour that follows the theme's ink.
+    in property <bool> mono: false;
+    /// Drawn quieter (an unavailable mind).
+    in property <bool> dimmed: false;
+
+    property <string> brand: BrandLookup.brand-of(root.id);
+    // One read of `brand` per property: Slint 1.17's Rust generator moves a string into the first
+    // call and reads it again for the second (as in app_tile.slint), which does not compile.
+    property <bool> named: root.brand != "";
+    property <bool> shipped: BrandMarks.has(root.brand);
+    property <bool> known: root.named && root.shipped;
+    property <bool> black: BrandMarks.dark-ink(root.brand);
+    property <color> own: BrandMarks.colour(root.brand);
+    property <image> mark: BrandMarks.image(root.brand);
+    property <length> px: BrandMarks.snap(root.size);
+    property <color> ink: Theme.text-primary;
+
+    width: root.px;
+    height: root.px;
+    opacity: root.dimmed ? 0.55 : 1.0;
+    accessible-role: image;
+    accessible-label: AppInitial.of(root.id);
+
+    if root.known : Image {
+        source: root.mark;
+        width: root.px;
+        height: root.px;
+        image-fit: contain;
+        colorize: (root.mono || root.black) ? root.ink : root.own;
+    }
+    if !root.known : Rectangle {
+        width: root.px;
+        height: root.px;
+        border-radius: root.px * 0.25;
+        background: Theme.hover-fill-strong;
+        Text {
+            text: AppInitial.of(root.id);
+            color: Theme.text-primary;
+            font-size: round(root.px * 0.5 / 1px) * 1px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
