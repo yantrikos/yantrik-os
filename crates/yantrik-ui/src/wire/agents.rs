@@ -323,6 +323,9 @@ pub fn wire(ui: &App, _ctx: &AppContext) {
             if plan.lens_steps {
                 publish_lens_steps(&ui);
             }
+            // The one snapshot of what waits on the person: each source read on its own, here, so the
+            // chip, the Minds panel and the desk's line are one generation (#1708).
+            crate::wire::attention::refresh(&ui, &waiting_jobs);
             if plan.workroom {
                 refresh(&ui, &state, false);
             } else if beat.replace(beat.get().wrapping_add(1)) % 4 == 3 || EVERY.with(Cell::get) > TICK {
@@ -796,6 +799,10 @@ fn room_now(s: &Store, seen: &Seen, jobs: &[(AgentId, String)]) -> workroom::Wor
 /// reading it is told the counts and the states, never what the person asked of the others or
 /// what is being asked of them (the boundary `agents::PERSONS_FIELDS` holds for `agents`).
 pub fn workroom_for_describe(ui: &App, agent_reading: bool) -> serde_json::Value {
+    // Locked, onboarding or Private: what a fresh session shows, with nothing in it (#1708).
+    if crate::attention::describe_gated() {
+        return workroom_gated(agent_reading);
+    }
     // Read before the store's lock is taken: the approvals and the terminal have their own.
     let seen = Seen::now();
     let jobs = waiting_input_jobs();
@@ -804,6 +811,12 @@ pub fn workroom_for_describe(ui: &App, agent_reading: bool) -> serde_json::Value
     let opened = g.get_detail_open().then(|| g.get_selected().to_string()).filter(|key| !key.is_empty());
     let narrowed = Some(g.get_mind_filter().to_string()).filter(|mind| !mind.is_empty());
     workroom::for_describe(&room, &g.get_section(), opened.as_deref(), narrowed.as_deref(), agent_reading)
+}
+
+/// The workroom a session with nothing in it shows: no counts, no minds, no requests, no history, and
+/// the first page whatever the screen is on.
+pub fn workroom_gated(agent_reading: bool) -> serde_json::Value {
+    workroom::for_describe(&workroom::compose(&Store::new(), &[], &[], &[], &[], now()), "workroom", None, None, agent_reading)
 }
 
 /// The minds the workroom can be narrowed to, as `(id, name)`: the navigation's own list.
@@ -2070,7 +2083,7 @@ fn stopped(turn: &crate::agents::model::Turn) -> bool {
 }
 
 /// The agent terminal's jobs sitting at a prompt: `(agent, job)`.
-fn waiting_input_jobs() -> Vec<(AgentId, String)> {
+pub(crate) fn waiting_input_jobs() -> Vec<(AgentId, String)> {
     crate::control_agent_terminal::running_jobs()
         .into_iter()
         .filter(|(_, job)| job["waiting_for_input"] == true)

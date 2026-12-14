@@ -1,17 +1,10 @@
-// MindsChip — the one summary of the minds on the top bar (render 01).
+// MindsChip — the one summary of what needs the person on the top bar.
 //
-// "● Minds", and "· 2 need you" in amber when any mind has an unresolved request. While an
-// approval card waits — any card, the shell's corner card for a caller that is no agent included —
-// it reads "1 approval" instead, the Ember diamond (YDiamond) and the words in Ember (design sign-off, 4 October,
-// item 7). It counts MINDS,
-// not requests (minds-surfaces spec, shared contract): the tooltip gives the scope, "1 mind has
-// 3 requests". There is no roster here; the workroom is where the minds are listed, and a click
-// goes there, filtered to Needs you when that is non-empty (the owner decides where, see app.slint).
-//
-// Teal is a mind's presence and amber is "a person's response is pending", and nothing else is
-// either (the colour roles in the same spec). The counts are inputs: the shell fills them from the
-// approvals and the requests the agents store holds, so the chip says "needs you" only when
-// something does.
+// It says the attention snapshot's words (attention::chip): "1 decision", "At least 2 decisions", or
+// the neutral "Requests unavailable" when nothing is known and some source could not be read. It
+// counts decisions, never minds; the workroom is where the minds are listed, and a click goes there
+// (the owner decides where, see app.slint). The shell hides the chip when the snapshot is complete
+// and empty.
 //
 // Input: pointer click, Tab to reach it, Space/Enter to press, a tooltip after one resting
 // pointer. The tooltip's delay is one single-shot Timer that stops itself, like YIndicator's.
@@ -19,21 +12,16 @@ import { Theme } from "theme.slint";
 import { YDiamond } from "../y_diamond.slint";
 
 export component MindsChip inherits Rectangle {
-    // Minds with an unresolved request, and the requests in all.
-    in property <int> needing: 0;
-    in property <int> requests: 0;
-    // Approval cards waiting, wherever they are drawn.
-    in property <int> approvals: 0;
+    // The attention snapshot's words ("2 decisions", "At least 1 decision", "Requests unavailable").
+    in property <string> decisions: "";
+    // False while the words are a doubt, not a decision: drawn neutral, never in the amber of "needs you".
+    in property <bool> known: true;
     callback clicked();
 
     property <bool> pointer-focus: false;
     property <bool> ring: keys.has-focus && !root.pointer-focus;
     property <bool> tip-shown: false;
-    property <string> request-text: root.requests == 1 ? "1 request" : root.requests + " requests";
-    property <string> approval-text: root.approvals == 1 ? "1 approval" : root.approvals + " approvals";
-    property <string> tip: root.approvals > 0 ? root.approval-text + " waiting for you"
-        : root.needing <= 0 ? "No mind needs you"
-        : (root.needing == 1 ? "1 mind has " : root.needing + " minds have ") + root.request-text;
+    property <string> tip: root.known ? root.decisions + " waiting for you" : root.decisions;
 
     height: Theme.bar-chip-h;
     width: row.preferred-width;
@@ -44,8 +32,7 @@ export component MindsChip inherits Rectangle {
     border-color: root.ring ? Theme.focus-ring : Theme.bar-border;
     forward-focus: keys;
     accessible-role: button;
-    accessible-label: root.approvals > 0 ? "Minds, " + root.tip
-        : root.needing > 0 ? "Minds, " + root.needing + " need you. " + root.tip : "Minds. " + root.tip;
+    accessible-label: "Minds, " + root.tip;
 
     // One single-shot delay: it runs only while the pointer rests here, and stops itself the
     // moment the tooltip is up. The same 600ms as `Theme.dur-tooltip`, written out because the
@@ -83,31 +70,24 @@ export component MindsChip inherits Rectangle {
         spacing: Theme.sp-2;
         alignment: center;
 
-        // Needs you is a diamond, never a bare dot (YDiamond); a mind at rest is the teal dot.
-        if root.approvals > 0 : YDiamond {
+        // A decision is a diamond, never a bare dot (YDiamond); a doubt is a quiet dot.
+        if root.known : YDiamond {
             size: 8px;
             vertical-stretch: 0;
         }
-        if root.approvals == 0 : Rectangle {
+        if !root.known : Rectangle {
             width: Theme.bar-chip-dot;
             Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: Theme.bar-chip-dot;
                 height: Theme.bar-chip-dot;
                 border-radius: self.height / 2;
-                background: Theme.mind-teal;
+                background: Theme.text-secondary;
             }
         }
         Text {
-            text: root.approvals > 0 ? root.approval-text : "Minds";
-            color: root.approvals > 0 ? Theme.needs-you : Theme.text-primary;
-            font-size: Theme.fs-caption;
-            font-weight: Theme.fw-body-strong;
-            vertical-alignment: center;
-        }
-        if root.approvals == 0 && root.needing > 0 : Text {
-            text: "· " + root.needing + (root.needing == 1 ? " needs you" : " need you");
-            color: Theme.needs-you;
+            text: root.decisions;
+            color: root.known ? Theme.needs-you : Theme.text-secondary;
             font-size: Theme.fs-caption;
             font-weight: Theme.fw-body-strong;
             vertical-alignment: center;

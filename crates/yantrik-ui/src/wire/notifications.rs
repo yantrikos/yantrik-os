@@ -715,12 +715,18 @@ fn apply_tick(ui: &App, tick: Tick) {
                 relay_to_features(&plain);
             }
             resync(ui);
+            // The mirror has applied a poll: notifications are read, and healthy.
+            crate::attention::feed(crate::attention::Source::Notifications, crate::attention::Reading::Read(Vec::new()));
             crate::wire::for_you::tick(ui);
             crate::wire::meeting_brief::tick(ui);
         }
         Tick::Down(why) => {
             with_mirror(|m| m.unreachable(why));
             resync(ui);
+            // An explicit failure: no all-clear, and "Notifications are unavailable." with nothing else known.
+            crate::attention::feed(crate::attention::Source::Notifications, crate::attention::Reading::Unavailable);
+            // The desk's line follows (it used to skip this: the picker's old line stayed up).
+            crate::wire::for_you::repaint_line(ui);
             // The briefs are the companion's, not the store's: the card does not wait on it.
             crate::wire::meeting_brief::tick(ui);
         }
@@ -1389,11 +1395,20 @@ fn plain_line(line: &str) -> String {
 
 // ── For `describe shell` ────────────────────────────────────────────────────────────────────
 
+/// The summary as `describe` says it while locked, onboarding or Private: the same keys, nothing in them.
+pub fn describe_summary_gated() -> serde_json::Value {
+    serde_json::json!({ "unread": 0, "showing": 0, "latest": [], "service": "not wired" })
+}
+
 /// What the machine is trying to tell the person, for the shell's control surface.
 ///
 /// Read from the mirror rather than the service, because `describe` runs on the UI thread and
 /// must not make a socket call there. The mirror is at most a second behind.
 pub fn describe_summary() -> serde_json::Value {
+    // Locked, onboarding or Private: no counts and no titles, what the shell says before it is wired (#1708).
+    if crate::attention::describe_gated() {
+        return describe_summary_gated();
+    }
     with_mirror(|m| {
         serde_json::json!({
             "unread": m.unread_count(),
