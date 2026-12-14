@@ -1,0 +1,58 @@
+// The bar's glyph and the probe that tells the bar whether a remembered glyph still exists.
+import { Theme } from "theme.slint";
+import { Icon } from "icon.slint";
+
+// A bare 34 target: the glyph the bar keeps for an action (Space and Enter press it).
+export component BarGlyph inherits Rectangle {
+    in property <string> icon; in property <string> label; in property <bool> active: false;
+    in property <bool> disabled: false; in property <bool> dim: false; in property <bool> marked: false;
+    callback clicked();
+    width: Theme.bar-target; height: Theme.bar-target; border-radius: 8px;
+    background: ta.has-hover && !root.disabled ? Theme.hover-fill-strong : root.active ? Theme.tint-accent : transparent;
+    opacity: root.disabled ? 0.4 : root.dim ? 0.62 : 1.0;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: !root.disabled;
+    accessible-action-default => { if (!root.disabled) { root.clicked(); } }
+    // The FocusScope is first, so the TouchArea above it gets the press (over it, it ate the click).
+    fs := FocusScope {
+        // Stays focusable when disabled, so the keyboard a person already has on it is not thrown out as it dims; it does nothing.
+        focus-gained(reason) => { root.held-id = root.id; root.want-focus = root.id; }
+        key-pressed(e) => { if (e.text == " " || e.text == "\n") { if (!root.disabled) { root.clicked(); } return accept; } return reject; }
+    }
+    ta := TouchArea {
+        enabled: !root.disabled; mouse-cursor: pointer;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { fs.focus(); } }
+        clicked => { root.clicked(); }
+    }
+    // The bar rebuilds its glyphs when an action's look changes (ⓘ lit or not), which destroys the focused one.
+    // The glyph that holds the focus is kept in `want-focus` (shared with the bar), and its replacement takes it.
+    in property <string> id; in-out property <string> want-focus; in property <int> focus-serial: 0;
+    out property <bool> held: fs.has-focus;
+    // A glyph that takes the focus as it is built starts with it, so `changed held` never reports the gain: focus-gained does.
+    init => { if (root.id != "" && root.id == root.want-focus) { fs.focus(); } }
+    changed focus-serial => { if (root.id != "" && root.id == root.want-focus) { fs.focus(); } }
+    // The id of the glyph that really holds the keyboard (tests read it); `want-focus` is only the memory.
+    in-out property <string> held-id;
+    // A rebuilt glyph's predecessor is destroyed without a `changed`, so only a real loss reports here.
+    changed held => { if (!root.held) { if (root.held-id == root.id) { root.held-id = ""; } if (root.want-focus == root.id) { root.want-focus = ""; } } }
+    Icon {
+        commands: root.icon;
+        size: 17px;
+        tint: root.active ? Theme.accent : Theme.text-secondary;
+        thickness: 1.6px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    if root.marked : Rectangle {
+        x: parent.width - 11px;
+        y: 7px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+    if fs.has-focus : Rectangle {
+        border-width: 2px; border-radius: 8px; border-color: Theme.focus-rim;
+    }
+}

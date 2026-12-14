@@ -14,7 +14,7 @@
 //
 // # The shape
 //
-// 46 x 32, flush, no gaps -- Windows 11's geometry, and close enough to GNOME's that neither
+// 46 wide and the bar's full height, flush, no gaps -- Windows 11's geometry, and close enough to GNOME's that neither
 // looks foreign. The wide button matters more than the glyph inside it: a titlebar button is
 // the thing people throw the pointer at without aiming, and the previous 26px square with 2px
 // gaps was a target you had to hit deliberately.
@@ -35,55 +35,75 @@ component ControlButton inherits Rectangle {
     in property <string> glyph;
     in property <bool> danger: false;
     in property <string> tip;
-    in property <length> bar-height: 32px;
+    in property <length> bar-height: 52px;
     callback clicked();
 
-    width: 46px;
-    // The button is as tall as the bar it is in, so the hover fill runs edge to edge and the
-    // top-right corner of the surface really is the close button. A 32px button floating in a
-    // 48px header leaves 16px of dead strip above it that looks like part of the target and
-    // is not.
+    // 46 wide, the bar's full height: the top-right corner of the surface really is the close
+    // button, and there is no dead strip along the top edge.
+    width: Theme.bar-control-width;
     height: root.bar-height;
-    // The hover fill reaches the full button, which is what makes a 46px target look like a
-    // 46px target. Rest state is bare: chrome that is always lit competes with the app.
-    // Theme.hover-fill is 3% white -- right for a list row you are scanning, invisible on a
-    // 46px button you are aiming at. 12% is what Windows uses and what makes the target read
-    // as a target.
-    background: ta.has-hover
+    // The hover fill reaches the whole target. Rest state is bare: chrome that is always lit
+    // competes with the app. 12% white on a window button, #c63f52 with white on Close alone.
+    background: ta.has-hover || fs.has-focus
         ? (root.danger ? Theme.color-close-hover : Theme.text-primary.transparentize(0.88))
         : transparent;
     animate background { duration: Motion.press; }
 
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-description: root.tip;
+    accessible-action-default => { root.clicked(); }
+
+    // The keyboard reaches the controls in reading order and activates them with Space or Enter.
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+
     ta := TouchArea {
         mouse-cursor: pointer;
+        // A press focuses the control, as the bar glyph does; the FocusScope is under this, so the press reaches here.
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { fs.focus(); } }
         clicked => { root.clicked(); }
+    }
+
+    // Visible focus: an ice keyboard outline inside the target, on top of the fill.
+    if fs.has-focus : Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        border-width: 2px;
+        border-radius: 4px;
+        border-color: Theme.focus-rim;
     }
 
     Icon {
         commands: root.glyph;
         // 20px of BOX, which draws a 10-12px glyph: these paths are laid out in a 20-unit
-        // viewBox and none of them fills it -- Icons.close runs 5..15, so `size: 10px` was
-        // drawing a five-pixel cross. At that size the software rasteriser turns a 1.4px
-        // stroke into grey mush, which is exactly how it looked.
+        // viewBox and none of them fills it.
         size: 20px;
         thickness: 1.6px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        // White on the red, because #e8eaef on #e05263 is the wrong way round.
-        tint: ta.has-hover
+        // White on the red, because #e8eaef on #c63f52 is the wrong way round.
+        tint: ta.has-hover || fs.has-focus
             ? (root.danger ? Theme.text-on-accent : Theme.text-primary)
             : Theme.text-secondary;
     }
 }
 
 export component WindowControls inherits HorizontalLayout {
-    // Whether this surface can be set aside at all. A shell screen can, because the taskbar
-    // holds it; a modal cannot, and showing it a minimise button it will not honour is worse
-    // than showing two buttons.
+    // Whether this surface can be set aside at all. A modal cannot, and showing it a minimise
+    // button it will not honour is worse than showing two buttons.
     in property <bool> show-minimize: true;
     in property <bool> maximized: false;
-    // The height of the bar these sit in: 48 in an app header, 36 in a floating frame.
-    in property <length> bar-height: 32px;
+    // The height of the bar these sit in: B, 52, or 44 in the Terminal.
+    in property <length> bar-height: 52px;
+    // Measured: 138 with minimise, 92 without. The bar reserves exactly this before anything else.
+    out property <length> controls-width: (root.show-minimize ? 3 : 2) * Theme.bar-control-width;
 
     callback minimize();
     callback toggle-maximize();
@@ -100,9 +120,7 @@ export component WindowControls inherits HorizontalLayout {
     }
 
     ControlButton {
-        // Restore and maximise are different pictures because they are different actions, and
-        // a button that does two things while looking like one is how people learn not to
-        // trust a titlebar.
+        // Restore and maximise are different pictures because they are different actions.
         glyph: root.maximized ? Icons.win-restore : Icons.win-maximize;
         bar-height: root.bar-height;
         tip: root.maximized ? "Restore" : "Maximize";

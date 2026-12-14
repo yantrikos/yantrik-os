@@ -440,3 +440,286 @@ fn escape_closes_the_inspector_and_the_editor_keeps_its_focus() {
         "typing after Escape still lands in the editor"
     );
 }
+
+/// App shell slice 1, round 2: below the width table the library and the inspector open over the
+/// page as drawers, one at a time. "Show details" opens the inspector; Escape closes either; a
+/// click on the scrim closes it; closing sends the keys back to the page.
+#[test]
+fn the_library_and_the_inspector_open_over_the_page_one_at_a_time() {
+    let app = started();
+    let _dir = vault(&app);
+    ui(&app, |ui| {
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(680, 700));
+    });
+    ui(&app, |ui| ui.invoke_action("new:Drawers".into()));
+    settle(&app);
+    ui(&app, |ui| {
+        if !ui.get_preview() {
+            ui.invoke_action("preview".into());
+        }
+    });
+    settle(&app);
+    ui(&app, |ui| ui.set_page_by_y("Y wrote this".into()));
+    // 680 wide with a source to show: neither pane fits beside the page, so the bar offers details.
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "no inspector beside a 680 page");
+    assert!(ui(&app, |ui| ui.get_details_offered()), "the bar offers Show details");
+    assert!(!ui(&app, |ui| ui.get_library_open()));
+
+    ui(&app, |ui| ui.invoke_press_bar("focus".into()));
+    assert!(ui(&app, |ui| ui.get_library_open()), "the library toggle opens the library over the page");
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert!(!ui(&app, |ui| ui.get_library_open()), "Escape closes the library");
+
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "Show details opens the inspector over the page");
+    ui(&app, |ui| ui.invoke_press_bar("focus".into()));
+    assert!(ui(&app, |ui| ui.get_library_open()), "the library opened");
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "and the inspector closed: one drawer at a time");
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()));
+    assert!(!ui(&app, |ui| ui.get_library_open()), "and the other way round");
+    // A click on the scrim (the page's left part, outside the 292px inspector) closes it.
+    ui(&app, |ui| {
+        let at = slint::LogicalPosition::new(60.0, 400.0);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
+    });
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "a click on the scrim closes the inspector");
+    assert!(ui(&app, |ui| ui.get_details_offered()), "and it is on offer again");
+}
+
+/// A real pointer press and release at `(x, y)`, through the window and not the callback.
+fn click(app: &TestApp<Notes>, x: f32, y: f32) {
+    ui(app, move |ui| {
+        let at = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
+    });
+}
+
+fn read_note_with_source(app: &TestApp<Notes>, title: &str, width: u32) {
+    ui(app, move |ui| {
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(width, 700));
+        // A window the person is using has the keyboard: focus rings are only drawn then.
+        ui.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    });
+    let t = format!("new:{title}");
+    ui(app, move |ui| ui.invoke_action(t.into()));
+    settle(app);
+    ui(app, |ui| {
+        if !ui.get_preview() {
+            ui.invoke_action("preview".into());
+        }
+    });
+    settle(app);
+    ui(app, |ui| ui.set_page_by_y("Y wrote this".into()));
+}
+
+/// The drawn pixel of the window at logical `(x, y)`, with the pointer parked away so no hover fill is in it.
+fn pixel(app: &TestApp<Notes>, x: f32, y: f32) -> [u8; 4] {
+    ui(app, |ui| ui.window().dispatch_event(WindowEvent::PointerExited));
+    let (w, _h, px) = app.ui(snapshot);
+    let scale = ui(app, |ui| ui.window().scale_factor());
+    let at = ((y * scale) as u32 * w + (x * scale) as u32) as usize * 4;
+    [px[at], px[at + 1], px[at + 2], px[at + 3]]
+}
+
+/// Where the bar's glyphs are: the library toggle (first leading glyph) and the first inline one (ⓘ), centres.
+fn lead_glyph(app: &TestApp<Notes>) -> (f32, f32) {
+    ui(app, |ui| (ui.get_glyph_lead_x() + 17.0, ui.get_glyph_y() + 17.0))
+}
+fn details_glyph(app: &TestApp<Notes>) -> (f32, f32) {
+    ui(app, |ui| (ui.invoke_glyph_inline_x(0) + 17.0, ui.get_glyph_y() + 17.0))
+}
+/// A glyph's own drawn state, read off its pixels: the background in its left margin (lit fills it).
+fn glyph_bg(app: &TestApp<Notes>, c: (f32, f32)) -> [u8; 4] { pixel(app, c.0 - 14.0, c.1) }
+/// How much ink the glyph draws: the sum of its icon box's difference from its own background.
+fn glyph_ink(app: &TestApp<Notes>, c: (f32, f32)) -> u32 {
+    let bg = glyph_bg(app, c);
+    let mut sum = 0u32;
+    for dy in -8..=8 {
+        for dx in -8..=8 {
+            let p = pixel(app, c.0 + dx as f32, c.1 + dy as f32);
+            sum += (0..3).map(|k| (p[k] as i32 - bg[k] as i32).unsigned_abs()).sum::<u32>();
+        }
+    }
+    sum
+}
+
+/// Round 4: a real pointer press on the toggle and on ⓘ, at their known geometry, opens exactly the
+/// drawer each names, the glyph itself is drawn lit while its drawer is open, and the same press closes it.
+#[test]
+fn a_pointer_click_on_the_library_toggle_and_on_details_opens_and_closes_the_drawer() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Clicks", 640);
+    let (lib, det) = (lead_glyph(&app), details_glyph(&app));
+    let (lib_rest, det_rest) = (glyph_bg(&app, lib), glyph_bg(&app, det));
+    let body = pixel(&app, 630.0, 400.0);
+    // ☰: the library, and only the library, opens over the body under a scrim; the toggle itself is lit.
+    click(&app, lib.0, lib.1);
+    assert!(ui(&app, |ui| ui.get_library_open()) && !ui(&app, |ui| ui.get_inspector_open()), "☰ opens the library drawer");
+    assert_eq!(ui(&app, |ui| ui.get_sidebar_reserved()), 0.0, "a drawer, not a column");
+    assert_ne!(pixel(&app, 630.0, 400.0), body, "with a scrim over the body");
+    assert_ne!(glyph_bg(&app, lib), lib_rest, "the ☰ glyph is drawn lit");
+    assert_eq!(glyph_bg(&app, det), det_rest, "and ⓘ is not");
+    click(&app, lib.0, lib.1);
+    assert!(!ui(&app, |ui| ui.get_library_open()), "a second press closes it");
+    assert_eq!(glyph_bg(&app, lib), lib_rest, "and the glyph is unlit");
+    assert_eq!(pixel(&app, 630.0, 400.0), body, "and the scrim is gone");
+    // ⓘ: the inspector, and only it.
+    click(&app, det.0, det.1);
+    assert!(ui(&app, |ui| ui.get_inspector_open()) && !ui(&app, |ui| ui.get_library_open()), "ⓘ opens the source drawer");
+    assert_ne!(glyph_bg(&app, det), det_rest, "the ⓘ glyph is drawn lit");
+    assert_eq!(glyph_bg(&app, lib), lib_rest, "and ☰ is not");
+    click(&app, det.0, det.1);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "a second press closes it");
+    assert_eq!(glyph_bg(&app, det), det_rest, "and the glyph is unlit");
+}
+
+/// Round 4: at 640 a real press on ☰ opens a drawer with a scrim, never a column, also after the source drawer.
+#[test]
+fn at_640_the_library_is_never_a_column() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Narrow", 640);
+    let (lib, det) = (lead_glyph(&app), details_glyph(&app));
+    let body = pixel(&app, 630.0, 400.0);
+    click(&app, det.0, det.1);
+    assert!(ui(&app, |ui| ui.get_inspector_open()));
+    click(&app, det.0, det.1);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "the opener closes its own drawer");
+    assert!(!ui(&app, |ui| ui.get_library_open()), "and the library did not appear by itself");
+    assert_eq!(ui(&app, |ui| ui.get_sidebar_reserved()), 0.0, "no column beside the page");
+    assert_eq!(pixel(&app, 630.0, 400.0), body);
+    click(&app, lib.0, lib.1);
+    assert!(ui(&app, |ui| ui.get_library_open()), "a real press on ☰ opens the library");
+    assert_eq!(ui(&app, |ui| ui.get_sidebar_reserved()), 0.0, "as a drawer, not a column");
+    assert_ne!(pixel(&app, 630.0, 400.0), body, "under a scrim");
+}
+
+/// Round 4: Escape closes the open source drawer and the keyboard is on ⓘ afterwards; while editing ⓘ
+/// stays on the bar, disabled (drawn dimmer), and neither a press nor Space or Enter on it does anything.
+#[test]
+fn escape_closes_the_source_drawer_and_the_opener_never_leaves_the_bar() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Esc", 640);
+    let det = details_glyph(&app);
+    let bg_rest = glyph_bg(&app, det);
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()));
+    assert_eq!(ui(&app, |ui| ui.get_opener()), "details", "a drawer is open from ⓘ");
+    assert_ne!(glyph_bg(&app, det), bg_rest, "ⓘ stays on the bar, lit, while its drawer is open");
+    let ink = glyph_ink(&app, det);
+    assert!(ink > 0, "and it is drawn");
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Escape closes the drawer");
+    assert_eq!(glyph_bg(&app, det), bg_rest, "and ⓘ is unlit");
+    // The keyboard is on ⓘ: Space activates the focused control, so it opens the drawer again.
+    key(&app, false, " ");
+    settle(&app);
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "after Escape the keyboard focus is on ⓘ (Space presses it)");
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()));
+    assert_eq!(ui(&app, |ui| ui.get_opener()), "", "and the opener is cleared");
+    // Editing: ⓘ is still there, disabled.
+    ui(&app, |ui| ui.invoke_action("preview".into()));
+    settle(&app);
+    assert!(ui(&app, |ui| ui.get_details_listed()), "the opener stays on the bar while editing");
+    assert!(glyph_ink(&app, det) < ink, "and it is drawn disabled (dimmer)");
+    click(&app, det.0, det.1);
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "a press on the disabled ⓘ opens nothing");
+    // The keyboard is put on ⓘ explicitly, in the editing state, and ⓘ holds it.
+    ui(&app, |ui| ui.invoke_focus_bar("details".into()));
+    settle(&app);
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "details", "ⓘ holds the keyboard");
+    let text = ui(&app, |ui| ui.get_content().to_string());
+    key(&app, false, " ");
+    key(&app, false, "\n");
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Space and Enter on the disabled ⓘ open nothing");
+    assert_eq!(ui(&app, |ui| ui.get_content().to_string()), text, "and the note's text is unchanged");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "details", "ⓘ still holds the keyboard");
+}
+
+/// Round 5: a remembered focus never outlives its glyph. ⓘ holds the keyboard and leaves the bar (the note
+/// is trashed); the keyboard moves to the page; another note with a source brings ⓘ back, and ⓘ does not
+/// take the keyboard from the page.
+#[test]
+fn a_glyph_that_left_the_bar_does_not_take_the_keyboard_when_it_returns() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "First", 640);
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0); // a frame is drawn, so the bar has built ⓘ
+    ui(&app, |ui| ui.invoke_focus_bar("details".into()));
+    settle(&app);
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "details", "ⓘ holds the keyboard");
+    ui(&app, |ui| ui.invoke_action("trash".into()));
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0);
+    assert!(!ui(&app, |ui| ui.get_details_listed()), "ⓘ left the bar with the note");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "", "and the bar forgot it");
+    ui(&app, |ui| ui.invoke_focus_content());
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0);
+    read_note_with_source(&app, "Second", 640);
+    settle(&app);
+    let _ = pixel(&app, 1.0, 1.0);
+    assert!(ui(&app, |ui| ui.get_details_listed()), "ⓘ is back");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "", "but it did not take the keyboard");
+    key(&app, false, " ");
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Space does not press ⓘ: the keyboard is still on the page");
+}
+
+/// Round 4: at 1120 the inspector sits beside the page and ⓘ is lit; a press hides it and unlights ⓘ,
+/// and a second press restores both. ⓘ's look is always "the inspector is visible".
+#[test]
+fn details_at_1120_dismisses_and_restores_the_persistent_inspector() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Wide", 1120);
+    let det = details_glyph(&app);
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "the inspector is beside the page");
+    let lit = glyph_bg(&app, det);
+    click(&app, det.0, det.1);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "a press hides it");
+    let unlit = glyph_bg(&app, det);
+    assert_ne!(unlit, lit, "and ⓘ is unlit");
+    assert_eq!(ui(&app, |ui| ui.get_opener()), "", "no drawer opened, so no opener is kept");
+    // The press focused ⓘ and the bar rebuilt it as it unlit: the keyboard is still on it, Space presses it.
+    key(&app, false, " ");
+    settle(&app);
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "Space on the focused ⓘ restores it");
+    click(&app, det.0, det.1);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()));
+    click(&app, det.0, det.1);
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "a second press restores it");
+    assert_eq!(glyph_bg(&app, det), lit, "and ⓘ is lit again");
+    assert_eq!(ui(&app, |ui| ui.get_opener()), "");
+}
+
+/// Round 4: the window buttons take a real pointer click (the FocusScope is under the TouchArea).
+#[test]
+fn a_pointer_click_on_a_window_button_is_a_click() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "Chrome", 1120);
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let h = hits.clone();
+    ui(&app, move |ui| {
+        ui.global::<crate::WindowChrome>().on_toggle_maximize(move || { h.fetch_add(1, std::sync::atomic::Ordering::SeqCst); });
+    });
+    // The middle of the three 46-wide targets at the right edge, mid-bar.
+    click(&app, 1120.0 - 69.0, 26.0);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "a pointer press and release on maximise toggles it");
+}

@@ -39,6 +39,7 @@ mod recovery;
 mod resolve;
 mod rest;
 mod saving;
+mod shell;
 mod startup;
 mod store;
 mod take_back;
