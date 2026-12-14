@@ -524,50 +524,51 @@ fn clean_name(raw: &str) -> String {
     crate::notification_groups::mind_name(raw)
 }
 
-/// What a name looks like to a person: letters and digits only, lower case, and the letters that
-/// are drawn like Latin ones (Cyrillic, Greek, fullwidth) written as those Latin ones. Two names
-/// with one look are one name, however they are spelt.
-pub fn lookalike(name: &str) -> String {
-    name.chars()
-        .filter_map(|c| {
-            let c = match c {
-                // Fullwidth forms, to ASCII.
-                '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
-                // Cyrillic that looks Latin.
-                'а' | 'А' => 'a', 'в' | 'В' => 'b', 'с' | 'С' => 'c', 'е' | 'Е' | 'ё' | 'Ё' => 'e', 'н' | 'Н' => 'h',
-                'і' | 'І' | 'ї' | 'Ї' => 'i', 'ј' | 'Ј' => 'j', 'к' | 'К' => 'k', 'м' | 'М' => 'm', 'о' | 'О' => 'o',
-                'р' | 'Р' => 'p', 'ѕ' | 'Ѕ' => 's', 'т' | 'Т' => 't', 'х' | 'Х' => 'x', 'у' | 'У' => 'y',
-                // Greek that looks Latin.
-                'α' | 'Α' => 'a', 'β' | 'Β' => 'b', 'ε' | 'Ε' => 'e', 'ζ' | 'Ζ' => 'z', 'η' | 'Η' => 'h', 'ι' | 'Ι' => 'i',
-                'κ' | 'Κ' => 'k', 'μ' | 'Μ' => 'm', 'ν' | 'Ν' => 'n', 'ο' | 'Ο' => 'o', 'ρ' | 'Ρ' => 'p', 'τ' | 'Τ' => 't',
-                'υ' | 'Υ' => 'y', 'χ' | 'Χ' => 'x',
-                other => other,
-            };
-            c.is_alphanumeric().then(|| c.to_lowercase().next().unwrap_or(c))
+/// What a name looks like to a person: its letters and digits, lower case, each letter that is
+/// drawn like a Latin one written as that Latin one (`approvals::skeleton_char`, the table the
+/// approval card uses too), and "rn" read as the "m" it is drawn like.
+pub fn skeleton(name: &str) -> Vec<char> {
+    let folded: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| {
+            let f = crate::approvals::skeleton_char(c);
+            if f.is_ascii() { f } else { f.to_lowercase().next().unwrap_or(f) }
         })
-        .collect()
+        .collect();
+    folded.replace("rn", "m").chars().collect()
+}
+
+/// Whether `name` is drawn like `other`, however the likeness is spelled: after folding, the two are
+/// the same length, and wherever they differ the harness's own character is a stand-in for a letter
+/// (any non-ASCII character, or a digit where the other has a letter). A table of known confusables
+/// is never complete; this holds for the ones nobody has listed. Digit against digit is a different
+/// number ("Mind 1", "Mind 2"), not a lookalike.
+pub fn looks_like(name: &str, other: &str) -> bool {
+    let (a, b) = (skeleton(name), skeleton(other));
+    !a.is_empty()
+        && a.len() == b.len()
+        && a.iter().zip(&b).all(|(x, y)| x == y || !x.is_ascii() || (x.is_ascii_digit() && y.is_ascii_alphabetic()))
 }
 
 /// The names the shell may say aloud for a harness, by harness id: the built-in minds', and an
-/// attached harness's only when its announced name is unique among everything attached (after the same
-/// cleaning every other name gets). A harness chooses its own announced name; two can choose one, and
-/// one can choose another's. Where it cannot be told which, the line is the neutral one.
-/// `entries`: (id, announced name, built-in).
+/// attached harness's only when its announced name is not drawn like anyone else's. A harness
+/// chooses its own announced name; it can choose one that is another's, or one a person would read
+/// as another's. A harness whose name is drawn like a built-in's, or like another attached mind's, is
+/// not named (the neutral line is said). A built-in keeps its name however many harnesses imitate it,
+/// unless another built-in is drawn exactly like it. `entries`: (id, announced name, built-in).
 pub fn verified_names(entries: &[(String, String, bool)]) -> std::collections::BTreeMap<String, String> {
     let cleaned: Vec<(&str, String, bool)> = entries.iter().map(|(id, name, builtin)| (id.as_str(), clean_name(name), *builtin)).collect();
-    // Compared by how a name looks, not how it is spelt: "Yantrik Companion." and "Yаntrik Companion"
-    // (a Cyrillic а) are the built-in's name to a person, so neither they nor it is named.
-    let looks: Vec<String> = cleaned.iter().map(|(_, name, _)| lookalike(name)).collect();
+    let skeletons: Vec<Vec<char>> = cleaned.iter().map(|(_, name, _)| skeleton(name)).collect();
     let mut out = std::collections::BTreeMap::new();
     for (i, (id, name, builtin)) in cleaned.iter().enumerate() {
-        if looks[i].is_empty() {
+        if skeletons[i].is_empty() {
             continue;
         }
-        let same: Vec<usize> = (0..looks.len()).filter(|j| looks[*j] == looks[i]).collect();
-        // Alone with its look: named. A built-in that shares its look only with attached harnesses keeps
-        // its name (they are the impostors, and go neutral); anyone else who shares a look is not named.
-        let others_are_builtin = same.iter().filter(|j| cleaned[**j].2).count();
-        if same.len() == 1 || (*builtin && others_are_builtin == 1) {
+        let imitated = cleaned.iter().enumerate().any(|(j, (_, other, other_builtin))| {
+            j != i && if *builtin { *other_builtin && skeletons[i] == skeletons[j] } else { looks_like(name, other) }
+        });
+        if !imitated {
             out.insert((*id).to_string(), name.clone());
         }
     }

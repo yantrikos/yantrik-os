@@ -1399,10 +1399,15 @@ fn plain_line(line: &str) -> String {
 ///
 /// Read from the mirror rather than the service, because `describe` runs on the UI thread and
 /// must not make a socket call there. The mirror is at most a second behind.
+/// The summary as `describe` says it while locked, onboarding or Private: the same keys, nothing in them.
+pub fn describe_summary_gated() -> serde_json::Value {
+    serde_json::json!({ "unread": 0, "showing": 0, "latest": [], "service": "not wired" })
+}
+
 pub fn describe_summary() -> serde_json::Value {
     // Locked, onboarding or Private: no counts and no titles, what the shell says before it is wired (#1708).
     if crate::attention::describe_gated() {
-        return serde_json::json!({ "service": "not wired" });
+        return describe_summary_gated();
     }
     with_mirror(|m| {
         serde_json::json!({

@@ -246,21 +246,44 @@ mod tests {
 
     #[test]
     fn a_lookalike_of_the_built_ins_or_anothers_name_is_never_named() {
-        let names = attention::verified_names(&[
-            ("companion".into(), "Yantrik Companion".into(), true),
-            ("cyr".into(), "Y\u{430}ntrik Companion".into(), false),
-            ("dot".into(), "Yantrik Companion.".into(), false),
-            ("wide".into(), "\u{ff39}antrik Companion".into(), false),
-            ("greek".into(), "Hermes".into(), false),
-            ("greek2".into(), "H\u{3b5}rm\u{3b5}s".into(), false),
-            ("plain".into(), "Pi".into(), false),
-        ]);
-        assert_eq!(names.get("companion").map(String::as_str), Some("Yantrik Companion"), "the built-in is still itself");
-        for impostor in ["cyr", "dot", "wide"] {
-            assert!(!names.contains_key(impostor), "{impostor} looks like the built-in: neutral line");
+        let built_in = "Yantrik Companion";
+        // Every way the review found, and the ones a table of confusables cannot list.
+        let impostors = [
+            "Y\u{430}ntrik Companion",   // Cyrillic a
+            "Yantrik Companion.",         // punctuation
+            "\u{ff39}antrik Companion",   // fullwidth Y
+            "\u{4ae}antrik Companion",    // Cyrillic Ү
+            "\u{13a9}antrik Companion",   // Cherokee
+            "Yantrik C\u{585}mpanion",    // Armenian o
+            "Yantrik Compa\u{578}ion",    // Armenian n
+            "Yantr\u{131}k Companion",    // dotless i
+            "Yantrik Companio\u{3b7}",    // Greek eta
+            "Yantrik Companio\u{2c9}",    // a letter nobody mapped: any non-ASCII stand-in
+            "Yantrik C0mpanion",          // digit for a letter
+            "Yantr1k Companion",
+            "Yantrik Cornpanion",         // rn for m
+            "yantrik   companion",        // case and spaces
+        ];
+        let mut entries: Vec<(String, String, bool)> = vec![("companion".into(), built_in.into(), true)];
+        entries.extend(impostors.iter().enumerate().map(|(i, n)| (format!("x{i}"), (*n).to_string(), false)));
+        entries.push(("plain".into(), "Pi".into(), false));
+        entries.push(("hermes".into(), "Hermes".into(), false));
+        let names = attention::verified_names(&entries);
+        assert_eq!(names.get("companion").map(String::as_str), Some(built_in), "the built-in is never suppressed by an attacker's lookalike");
+        for (i, n) in impostors.iter().enumerate() {
+            assert!(!names.contains_key(&format!("x{i}")), "{n:?} looks like the built-in: neutral line");
         }
-        assert!(!names.contains_key("greek") && !names.contains_key("greek2"), "two attached minds that look alike: neither is named");
         assert_eq!(names.get("plain").map(String::as_str), Some("Pi"));
+        assert_eq!(names.get("hermes").map(String::as_str), Some("Hermes"));
+        // Two attached minds that look alike: neither is named; one whose look is nobody else's still is.
+        let two = attention::verified_names(&[
+            ("a".into(), "Hermes".into(), false),
+            ("b".into(), "H\u{3b5}rm\u{3b5}s".into(), false),
+            ("c".into(), "Mind 1".into(), false),
+            ("d".into(), "Mind 2".into(), false),
+        ]);
+        assert!(!two.contains_key("a") && !two.contains_key("b"));
+        assert!(two.contains_key("c") && two.contains_key("d"), "Mind 1 and Mind 2 are different names, not lookalikes");
     }
 
     #[test]
@@ -283,12 +306,40 @@ mod tests {
     fn the_chip_click_for_a_gateway_choice_goes_to_the_desktop_before_it_opens_the_lens() {
         const APP: &str = include_str!("../../../yantrik-ui-slint/ui/app.slint");
         let from = APP.find("AttentionState.destination == \"gateway\"").expect("the gateway branch of the chip click");
-        let branch: String = APP[from..].lines().take(14).collect::<Vec<_>>().join("\n");
+        let rest = &APP[from..];
+        // The branch ends where the next `else` begins, however long it grows.
+        let branch = &rest[..rest.find("} else {").expect("the gateway branch is followed by the last else")];
         let screen = branch.find("if (root.current-screen != 1)").expect("it checks the screen");
         let go = branch.find("root.navigate(1)").expect("it goes to the desktop");
         let grid = branch.find("root.app-grid-open = false").expect("it puts the app grid away");
         let open = branch.find("root.lens-open = true").expect("it opens the Lens");
         let ask = branch.find("root.open-lens()").expect("it tells the shell");
         assert!(screen < go && go < grid && grid < open && open < ask, "desktop, grid, then the Lens. As written:\n{branch}");
+    }
+
+    /// The gated `overlay`, `inbox` and `notifications` keep every key of the live shape with nothing in
+    /// it, and each `describe` takes the gate before it reads anything.
+    #[test]
+    fn the_gated_overlay_inbox_and_notifications_keep_their_keys_and_gate_first() {
+        let keys = |v: &serde_json::Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(keys(&crate::wire::shell_overlays::OverlayCoordinator::describe_gated()), ["blocked_by_approval", "child", "focus", "kind", "open"]);
+        let inbox = crate::wire::for_you::describe_gated();
+        assert_eq!(keys(&inbox), ["count", "desk", "newest", "unread"]);
+        assert_eq!((inbox["count"].as_u64(), inbox["unread"].as_u64(), inbox["newest"].as_array().map(Vec::len)), (Some(0), Some(0), Some(0)));
+        let notices = crate::wire::notifications::describe_summary_gated();
+        assert_eq!(keys(&notices), ["latest", "service", "showing", "unread"]);
+        assert_eq!((notices["unread"].as_u64(), notices["showing"].as_u64(), notices["latest"].as_array().map(Vec::len)), (Some(0), Some(0), Some(0)));
+        // Each one takes the gate before it reads a store, a mirror or a property of the shell.
+        for (src, head) in [
+            (include_str!("shell_overlays.rs"), "pub(crate) fn describe(ui: &App)"),
+            (include_str!("for_you.rs"), "pub fn describe(ahead_drawn: usize)"),
+            (include_str!("notifications.rs"), "pub fn describe_summary()"),
+        ] {
+            let body = &src[src.find(head).unwrap()..];
+            let gate = body.find("crate::attention::describe_gated()").expect("it takes the gate");
+            for reads in ["with_mirror(", "open_now(", "get_pending_approvals", "a_mind_is_calling"] {
+                assert!(body.find(reads).map_or(true, |at| gate < at), "{head}: the gate comes before {reads}");
+            }
+        }
     }
 }
