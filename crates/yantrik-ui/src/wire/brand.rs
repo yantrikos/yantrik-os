@@ -5,6 +5,7 @@
 //! whose roots leave out the dev `harnesses/` folder in a release build); everything else is the
 //! monogram (`""`).
 
+use slint::ComponentHandle;
 use yantrik_ui_kit::brand::{id_of, mark_for_agent, mark_for_harness, mark_for_provider, mark_for_vendor};
 
 fn installed(key: &str) -> bool {
