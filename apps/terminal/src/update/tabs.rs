@@ -65,10 +65,13 @@ pub fn first(m: &Model, fx: &mut Fx) {
         Why::Restore { tab, pane, group } => Command::RestoreLost { tab: *tab, pane: *pane, group: *group },
         _ => Command::SpawnLost,
     };
+    // A window opened for a Mind starts with the Mind's own shell: in the outside view, with every
+    // limit of a Mind's tab (#1742).
+    let owner = m.window.owner();
     fx.spawn_or(lost, move |_| {
         // A folder that is gone is not a reason to lose the layout: the shell opens where it would.
         let dir = dir.filter(|d| d.is_dir());
-        Command::Spawned(Box::new(Spawned { why, owner: None, result: spawn(dir, None, rows, cols, notify, false) }))
+        Command::Spawned(Box::new(Spawned { why, owner, result: spawn(dir, None, rows, cols, notify, owner.is_some()) }))
     });
 }
 

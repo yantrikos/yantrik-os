@@ -37,6 +37,7 @@ mod see_through;
 mod select;
 mod surface;
 mod tabs;
+mod windows;
 
 /// The token an agent's calls carry here.
 pub(crate) const AGENT: &str = "tok-test-agent";

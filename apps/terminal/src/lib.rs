@@ -70,6 +70,7 @@ mod suggest;
 mod update;
 mod view;
 mod view_panes;
+pub mod window;
 mod wait;
 #[cfg(test)]
 mod tests;
@@ -118,6 +119,10 @@ impl App for Terminal {
         // The first tab is on its way from the start (`start` asks the worker), so the cap and
         // the end both count it.
         m.spawning = 1;
+        // A window the shell opened for a Mind says so in a file it left; a Mind's copy for Mind View never does.
+        if !boot.for_mind {
+            m.window = window::Window::read(&boot.paths);
+        }
         m.alpha_now = yantrik_app::see_through::backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default());
         if !boot.for_mind {
             m.restore(boot.settings.clone().sane());

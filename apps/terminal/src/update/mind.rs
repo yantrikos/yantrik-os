@@ -32,6 +32,10 @@ pub fn active_is_theirs(m: &Model, owner: Owner) -> bool {
 }
 
 pub fn apply(m: &mut Model, fx: &mut Fx, owner: Owner, command: Command) {
+    // A Mind acts only on the window it opened: never the person's, never another Mind's (#1742).
+    if let Err(sentence) = m.window.admits(owner) {
+        return refuse(m, fx, sentence);
+    }
     // An unknown program (a harness call with no agent token, or a Mind account with none) is
     // nobody's: it may not write to any pty, in any mode (#1685).
     if owner == 0 && matches!(command, Command::Run(_) | Command::SendInput(_)) {

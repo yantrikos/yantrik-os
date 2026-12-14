@@ -216,6 +216,8 @@ pub struct Model {
     pub specs: crate::suggest::Specs,
     /// This copy is drawn for a Mind: terminal contents are hidden and nothing is typed.
     pub for_mind: bool,
+    /// Whose window this is (#1742): the person's, or one opened for a Mind.
+    pub window: crate::window::Window,
     pub mind: Arc<dyn Mind>,
 }
 
@@ -266,6 +268,7 @@ impl Model {
             history: crate::history::History::none(),
             specs: crate::suggest::Specs::default(),
             for_mind,
+            window: crate::window::Window::Person,
             mind,
         }
     }
