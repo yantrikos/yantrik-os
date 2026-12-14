@@ -177,6 +177,8 @@ fn reads_or_feeds_a_shell(command: &Command) -> bool {
                 | Command::SelectPress { .. }
                 | Command::SelectDrag { .. }
                 | Command::SelectRelease(_)
+                | Command::ClosePaneAt(_)
+                | Command::CloseTab(_)
         )
 }
 

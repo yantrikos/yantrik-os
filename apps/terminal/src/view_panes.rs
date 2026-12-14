@@ -55,7 +55,7 @@ pub fn draw(ui: &TerminalApp, m: &Model) {
     let n = g.panes.len();
     let rects = g.rects();
     let pad = if n == 1 || g.zoomed { PAD_ONE } else { PAD_MANY };
-    let header = if n >= 2 && !g.zoomed { HEADER } else { 0.0 };
+    let header = if n >= 2 && !g.zoomed && !m.for_mind { HEADER } else { 0.0 };
     let rgb = |(r, g, b)| slint::Color::from_rgb_u8(r, g, b);
     // Text never sits straight on the wallpaper (#1660): a run with text keeps a backing of the ground colour.
     let backing = crate::see_through::backing_alpha_u8(yantrik_app::see_through::ground_alpha(m.see_through, crate::see_through::MIN));

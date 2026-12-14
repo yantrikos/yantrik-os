@@ -148,3 +148,12 @@ fn nothing_can_be_selected_or_copied_in_a_minds_view() {
     assert!(!leaks(&d));
     assert!(mind.prompts().is_empty());
 }
+
+#[test]
+fn a_minds_copy_has_no_pane_header_and_cannot_close_a_pane_or_a_tab() {
+    let (app, _paths, _mind) = mind_copy();
+    assert!(app.ui(|ui| { use slint::Model as _; ui.get_panes().iter().all(|p| p.header == 0.0) }));
+    app.run(Command::ClosePaneAt(0));
+    app.run(Command::CloseTab(0));
+    assert_eq!(app.model(|m| m.tabs.len()), 1, "nothing was closed");
+}
