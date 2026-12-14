@@ -43,7 +43,7 @@
 //     next selection); Escape does the same from the inspector's buttons, and an app may call
 //     `dismiss()` from its own Escape when nothing else is there to cancel. Tab order is the tree's:
 //     the work region first, then the inspector's pin and close;
-//   - the inspector yields silently below 920px wide (200 + 420 + 292 + 8 for the keylines);
+//   - the width table below decides what stays beside the work (920 for both, 712 for the inspector);
 //   - all of this is one final layout: the properties below are arithmetic on `width`, there is
 //     no animation of the reflow, and a window at rest draws no frames.
 import { Theme } from "theme.slint";
@@ -64,32 +64,67 @@ export component AppScaffold inherits Rectangle {
     callback inspector-closed();
     // Close wins, pinned or not: the inspector hides for THIS selection. A pin is kept, and the
     // next selection (a different `selection-key`) opens it again; it is not unpinned by closing.
-    public function dismiss() { root.dismissed-key = root.selection-key; root.inspector-closed(); }
+    public function dismiss() { root.dismissed-key = root.selection-key; root.inspector-drawer-open = false; root.inspector-closed(); }
 
-    // ── The decisions, from width alone ──
-    out property <length> sidebar-width: root.sidebar-fits ? clamp(root.width * 0.2, Theme.scaffold-sidebar-min, Theme.scaffold-sidebar-max) : 0px;
-    property <bool> sidebar-fits: root.sidebar-wanted && root.width - Theme.scaffold-sidebar-min >= Theme.scaffold-work-min;
+    // ── The decisions, from width alone (the width table; scaffold_layout.rs is its pure twin) ──
+    //
+    // At scale 1: S = clamp(200, round(.20 L), 240), I = 292, minimum work M = 420.
+    //   both wanted, L >= S + M + I + 8   S, work, I
+    //   both wanted, 712 <= L < 920       work, I   (the library opens over the work)
+    //   both wanted, L < 712              work alone (each edge opens one temporary panel)
+    //   sidebar only                      kept at L >= S + M (620), else a drawer
+    //   inspector only                    kept at L >= I + M (712), else a drawer
+    // The wanted inspector is tried before the sidebar. Closing the inspector re-tests the sidebar
+    // alone. A pane that does not fit is never lost: it opens over the work from its own edge.
+    property <length> side: clamp(round(root.width / 1px * 0.2) * 1px, Theme.scaffold-sidebar-min, Theme.scaffold-sidebar-max);
     property <string> dismissed-key: "";
     property <bool> inspector-wanted: root.has-selection && root.dismissed-key != root.selection-key;
-    out property <bool> inspector-shown: root.inspector-wanted && root.width - root.sidebar-width - Theme.scaffold-inspector-width >= Theme.scaffold-work-min;
-    out property <length> inspector-width: root.inspector-shown ? Theme.scaffold-inspector-width : 0px;
+    property <bool> inspector-fits: root.inspector-wanted && root.width >= Theme.scaffold-inspector-width + Theme.scaffold-work-min;
+    out property <bool> sidebar-persistent: root.sidebar-wanted && (root.inspector-wanted
+        ? root.inspector-fits && root.width >= root.side + Theme.scaffold-work-min + Theme.scaffold-inspector-width + 8px
+        : root.width >= root.side + Theme.scaffold-work-min);
+    // Opened by the person over the work, when the sidebar or the inspector does not fit beside it.
+    in-out property <bool> sidebar-open: false;
+    in-out property <bool> inspector-drawer-open: false;
+    out property <bool> sidebar-drawer: root.sidebar-wanted && !root.sidebar-persistent && root.sidebar-open;
+    out property <bool> inspector-drawer: root.inspector-wanted && !root.inspector-fits && root.inspector-drawer-open;
+    // What persistently takes width from the work, and what is drawn.
+    out property <length> sidebar-width: root.sidebar-persistent ? root.side : 0px;
+    out property <length> sidebar-panel-width: root.sidebar-persistent ? root.side : root.sidebar-drawer ? min(root.side, root.width - 24px) : 0px;
+    out property <bool> inspector-persistent: root.inspector-fits;
+    out property <bool> inspector-shown: root.inspector-fits || root.inspector-drawer;
+    out property <length> inspector-width: root.inspector-fits ? Theme.scaffold-inspector-width : root.inspector-drawer ? min(Theme.scaffold-inspector-width, root.width - 24px) : 0px;
     out property <length> inspector-x: root.width - root.inspector-width;
-    // The inspector's own bar is the frame's; the app's content starts under it.
-    out property <length> inspector-bar-height: Theme.h-nav-row + Theme.sp-1;
+    // The inspector's own bar is the frame's; the app's content starts under it (54 high).
+    out property <length> inspector-bar-height: 54px;
     out property <length> inspector-body-y: root.inspector-bar-height;
     out property <length> work-x: root.sidebar-width + (root.sidebar-width > 0px ? 1px : 0px);
-    out property <length> work-width: root.inspector-x - root.work-x - (root.inspector-width > 0px ? 1px : 0px);
+    out property <length> work-width: (root.inspector-fits ? root.inspector-x : root.width) - root.work-x - (root.inspector-fits ? 1px : 0px);
+    // The plane that has the keyboard, for slice 2's sunrise: 0 sidebar, 1 work, 2 inspector.
+    in-out property <int> focused-plane: 1;
+    out property <length> focused-x: root.focused-plane == 0 ? 0px : root.focused-plane == 2 && root.inspector-shown ? root.inspector-x : root.work-x;
+    out property <length> focused-width: root.focused-plane == 0 && root.sidebar-panel-width > 0px ? root.sidebar-panel-width
+        : root.focused-plane == 2 && root.inspector-shown ? root.inspector-width : max(0px, root.work-width);
+    // Close whatever is open over the work. True when something was: the caller's Escape stops there.
+    public function close-drawers() -> bool {
+        if (root.sidebar-drawer || root.inspector-drawer) {
+            root.sidebar-open = false;
+            root.inspector-drawer-open = false;
+            return true;
+        }
+        return false;
+    }
 
     background: Theme.surface-work;
 
     // The structural plane, continuous with the bar above it.
-    if root.sidebar-width > 0px : Rectangle {
+    if root.sidebar-persistent : Rectangle {
         x: 0px;
         width: root.sidebar-width;
         height: root.height;
         background: Theme.surface-structural;
     }
-    if root.sidebar-width > 0px : Rectangle {
+    if root.sidebar-persistent : Rectangle {
         x: root.sidebar-width;
         width: 1px;
         height: root.height;
@@ -104,6 +139,12 @@ export component AppScaffold inherits Rectangle {
         clip: true;
         background: Theme.surface-work;
         @children
+    }
+
+    // A drawer covers the body only, under a navy scrim; outside it dismisses.
+    if root.sidebar-drawer || root.inspector-drawer : Rectangle {
+        background: Theme.behind-tint;
+        TouchArea { clicked => { root.close-drawers(); } }
     }
 
     // The floating plane: opaque, one keyline, no blur and no shadow (the CPU tier).

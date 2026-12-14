@@ -323,6 +323,13 @@ export global Theme {
     out property <color> surface-structural:  Theme.bg-surface;
     out property <color> surface-structural-active: ThemeMode.dark ? #172435 : #ffffff;
     out property <color> surface-floating:    Theme.bg-card;
+    // The focused window's one crisp edge (First light dark: ice), and the rim of a window behind.
+    // No shadow on either renderer: a VM draws none, so the edge does the separating.
+    out property <color> focus-rim:           ThemeMode.dark ? #a6dafe : #14253b8c;
+    out property <color> inactive-rim:        ThemeMode.dark ? #41516a : #14253b3d;
+    // A window behind recedes: its header is muted and its body sits under this navy tint.
+    out property <color> behind-header:       ThemeMode.dark ? #0b1524 : #e9eef5;
+    out property <color> behind-tint:         ThemeMode.dark ? #020b1c70 : #14253b1f;
     out property <color> edge-window-active:  ThemeMode.dark ? #ffffff66 : #14253b8c;
     out property <color> edge-floating:       ThemeMode.dark ? #ffffff2e : #14253b3d;
 
@@ -677,7 +684,13 @@ export global Theme {
     // The app header. One number, because every app wears the same frame: AppFrame in the UI
     // kit reads it, and nothing else is allowed to decide how tall an app's top edge is. It was
     // 28, 32, 36, 44, 48, 56 and 64 across sixteen apps when each of them drew its own.
-    out property <length> h-app-header: 48px;
+    out property <length> h-app-header: 52px;
+    // The Terminal's bar: one 44px bar contiguous with the well (First light, app shell).
+    out property <length> h-app-header-terminal: 44px;
+    // The bar's measures (the bar contract): a 46px target at full bar height, the 34px More and
+    // glyph targets, the gap between the primary and More, and the trailing cluster's width.
+    out property <length> bar-control-width: 46px;
+    out property <length> bar-target: 34px;
 
     // ─── Desktop layout sizes ─────────────────────────────────────
     out property <length> status-bar-height: 36px;

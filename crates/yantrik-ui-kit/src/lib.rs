@@ -12,8 +12,10 @@
 pub mod app_names;
 pub mod app_tile;
 pub mod deeds;
+pub mod header_layout;
 pub mod lock_shared;
 pub mod reply;
+pub mod scaffold_layout;
 
 #[cfg(test)]
 mod app_icons;
@@ -31,6 +33,8 @@ mod see_through_rules;
 mod design_lint;
 #[cfg(test)]
 mod slint_source;
+#[cfg(test)]
+mod slint_parity;
 
 #[cfg(test)]
 mod app_header_is_mandatory {
