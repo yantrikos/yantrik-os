@@ -447,7 +447,7 @@ accent = "#000000"
                 assert!(rc.lines().any(|l| l == line), "lost a line of the shipped themerc: {line:?}");
             }
         }
-        assert!(!rc.contains("hover.bg.color"), "no per-button hover colour: labwc 0.8.3 has no such key, and no red close (#1739)");
+        assert!(!rc.lines().any(|l| !l.starts_with('#') && l.contains("hover.bg.color")), "no per-button hover colour: labwc 0.8.3 has no such key, and no red close (#1739)");
         assert!(rc.contains("osd.window-switcher.item.active.border.width: 2"), "sizes are untouched");
         assert!(!rc.contains("#4ecdc4"), "no teal in a menu: teal marks minds");
         let again = themerc(night);

@@ -59,8 +59,6 @@ pub(crate) fn frame_colours(t: &Theme) -> Vec<(&'static str, String)> {
         ("osd.bg.color", p.bg_surface.clone()),
         ("osd.border.color", edge),
         ("osd.label.text.color", p.text_primary.clone()),
-        ("osd.window-switcher.item.active.bg.color", p.bg_card.clone()),
-        ("osd.window-switcher.item.active.border.color", p.text_primary.clone()),
     ]);
     colours
 }
