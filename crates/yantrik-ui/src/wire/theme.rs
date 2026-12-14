@@ -447,7 +447,7 @@ accent = "#000000"
                 assert!(rc.lines().any(|l| l == line), "lost a line of the shipped themerc: {line:?}");
             }
         }
-        assert!(rc.contains("window.active.button.close.hover.bg.color: #e05263"), "the close button keeps its red under every theme");
+        assert!(!rc.lines().any(|l| !l.starts_with('#') && l.contains("hover.bg.color")), "no per-button hover colour: labwc 0.8.3 has no such key, and no red close (#1739)");
         assert!(rc.contains("osd.window-switcher.item.active.border.width: 2"), "sizes are untouched");
         assert!(!rc.contains("#4ecdc4"), "no teal in a menu: teal marks minds");
         let again = themerc(night);
@@ -480,27 +480,67 @@ accent = "#000000"
         assert!(seen >= 2, "Lake and Nightfall at least");
     }
 
-    /// A window's frame is a keyline darker than the bar it runs round, on every theme; the
-    /// window's own light hairline is drawn inside it (Theme.window-edge).
+    /// The third-party window frame is the app shell's, identical under every theme (#1739).
     #[test]
-    fn a_windows_keyline_is_darker_than_its_title_bar_on_every_theme() {
-        let light = |hex: &str| -> u32 { rgb(hex).unwrap_or_else(|| panic!("{hex}")).iter().map(|c| u32::from(*c)).sum() };
+    fn a_third_party_frame_is_the_shells_under_every_theme() {
         for t in all() {
             let colours: std::collections::HashMap<_, _> = frame_colours(t).into_iter().collect();
-            for (border, bar) in [("window.active.border.color", "window.active.title.bg.color"), ("window.inactive.border.color", "window.inactive.title.bg.color")] {
-                assert!(light(&colours[border]) < light(&colours[bar]), "{}: {border} {} is not darker than {bar} {}", t.id, colours[border], colours[bar]);
-            }
+            assert_eq!(colours["window.active.border.color"], "#a6dafe", "{}", t.id);
+            assert_eq!(colours["window.inactive.border.color"], "#41516a", "{}", t.id);
+            assert_eq!(colours["window.active.title.bg.color"], "#1c344f", "{}", t.id);
+            assert_eq!(colours["window.inactive.title.bg.color"], "#0b1524", "{}", t.id);
         }
     }
 
     /// The shipped themerc is what a session wears before the shell has written the theme's own:
-    /// its frame must be Lake's, so the file and the derivation cannot drift apart.
+    /// its frame must be the one the shell writes, so the file and the derivation cannot drift apart.
     #[test]
     fn the_shipped_themerc_frames_a_window_as_lake_does() {
         let colours: std::collections::HashMap<_, _> = frame_colours(lake()).into_iter().collect();
-        for key in ["window.active.border.color", "window.inactive.border.color"] {
+        for key in FRAME.iter().map(|(k, _)| *k) {
             let line = format!("{key}: {}", colours[key]);
             assert!(BASE_THEMERC.lines().any(|l| l == line), "config/labwc/themerc should say `{line}`");
+        }
+    }
+
+    /// labwc 0.8.3 is the packaged version (packaging/labwc patches Debian trixie's 0.8.3-1). Every
+    /// key of the shipped themerc is one its parser reads, none is one it only complains about, the
+    /// third-party frame has the spec's size and the glyphs it names exist (#1739).
+    #[test]
+    fn the_shipped_themerc_uses_only_keys_labwc_0_8_3_parses() {
+        let parsed: Vec<&str> = include_str!("fixtures/labwc-0.8.3-theme-keys.txt").lines().filter(|l| !l.starts_with('#')).collect();
+        let unsupported = ["titlebar.height", "padding.height"];
+        let mut keys = std::collections::HashMap::new();
+        for line in BASE_THEMERC.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+            let (k, v) = line.split_once(':').unwrap_or_else(|| panic!("not a key: {line:?}"));
+            let k = k.trim();
+            assert!(parsed.contains(&k), "labwc 0.8.3 does not parse `{k}`");
+            assert!(!unsupported.contains(&k), "labwc 0.8.3 rejects `{k}`");
+            keys.insert(k.to_string(), v.trim().to_string());
+        }
+        for (k, v) in [
+            ("border.width", "1"), ("window.label.text.justify", "Left"), ("window.button.width", "46"), ("window.button.height", "44"),
+            ("window.button.spacing", "0"), ("window.button.hover.bg.corner-radius", "0"), ("window.titlebar.padding.height", "0"),
+            ("window.active.shadow.size", "0"), ("window.inactive.shadow.size", "0"),
+        ] {
+            assert_eq!(keys.get(k).map(String::as_str), Some(v), "{k}");
+        }
+        for (k, v) in FRAME {
+            assert_eq!(keys.get(k).map(String::as_str), Some(v), "{k}");
+        }
+    }
+
+    /// The glyphs labwc draws: one PNG per button and state, centred in the full 46x44 target.
+    #[test]
+    fn the_button_glyphs_exist_at_the_full_target_size() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/labwc");
+        for name in ["iconify", "max", "max_toggled", "close"] {
+            for state in ["active", "inactive"] {
+                let bytes = std::fs::read(dir.join(format!("{name}-{state}.png"))).unwrap_or_else(|e| panic!("{name}-{state}.png: {e}"));
+                assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{name}-{state} is a PNG");
+                let (w, h) = (u32::from_be_bytes(bytes[16..20].try_into().unwrap()), u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
+                assert_eq!((w, h), (46, 44), "{name}-{state}");
+            }
         }
     }
 
@@ -509,7 +549,7 @@ accent = "#000000"
         for t in all() {
             let rc = themerc(t);
             assert!(rc.lines().any(|l| l == format!("osd.bg.color: {}", t.palette.bg_surface)), "{}", t.id);
-            assert!(rc.lines().any(|l| l == format!("window.active.title.bg.color: {}", t.palette.bg_surface)), "{}", t.id);
+            assert!(rc.lines().any(|l| l == "window.active.title.bg.color: #1c344f"), "{}", t.id);
         }
         assert_ne!(themerc(lake()), themerc(find("nightfall").unwrap()));
     }
@@ -581,7 +621,7 @@ accent = "#000000"
         );
         assert!(first.themerc_changed, "a new frame: the compositor is told");
         let rc = std::fs::read_to_string(dirs.themerc()).unwrap();
-        assert!(rc.contains("window.active.title.bg.color: #111627"));
+        assert!(rc.contains("osd.bg.color: #111627"));
         let foot = std::fs::read_to_string(dirs.config.join("foot/foot.ini")).unwrap();
         assert!(foot.contains("font=monospace") && foot.contains("background=0a0d17"));
         for gtk in ["gtk-3.0", "gtk-4.0"] {
@@ -599,7 +639,7 @@ accent = "#000000"
             "and not replaced by a later copy of ours"
         );
         assert!(back.themerc_changed);
-        assert!(std::fs::read_to_string(dirs.themerc()).unwrap().contains("window.active.title.bg.color: #111b28"));
+        assert!(std::fs::read_to_string(dirs.themerc()).unwrap().contains("osd.bg.color: #111b28"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -783,7 +783,7 @@ mod tests {
         // The OSD is themed to the shell's charcoal card, with no teal.
         assert!(rc.contains("<windowSwitcher"));
         let theme = include_str!("../../../config/labwc/themerc");
-        assert!(theme.contains("osd.bg.color: #151A1E") && theme.contains("osd.window-switcher.item.active.border.color: #ffffff"));
+        assert!(theme.contains("osd.bg.color: #151A1E"));
         let osd = &theme[theme.find("On-screen display").unwrap()..];
         assert!(!osd.to_lowercase().contains("4ecdc4"), "teal is for minds");
     }

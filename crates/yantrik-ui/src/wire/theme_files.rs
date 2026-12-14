@@ -44,21 +44,11 @@ pub(crate) fn mix(from: &str, to: &str, t: f32) -> String {
 pub(crate) fn frame_colours(t: &Theme) -> Vec<(&'static str, String)> {
     let p = &t.palette;
     let edge = mix(&p.bg_surface, &p.text_primary, 0.14);
-    // A window's frame is a dark keyline, the ground taken most of the way to black: the
-    // window draws its own light hairline just inside it (Theme.window-edge), and the pair is
-    // one crisp edge. A light frame beside that light hairline was a 2px soft one.
-    let keyline = mix(&p.bg_deep, "#000000", 0.6);
-    vec![
-        ("window.active.title.bg.color", p.bg_surface.clone()),
-        ("window.active.label.text.color", p.text_primary.clone()),
-        ("window.active.border.color", keyline.clone()),
-        ("window.active.button.unpressed.image.color", p.text_primary.clone()),
-        ("window.active.button.hover.bg.color", p.bg_card.clone()),
-        ("window.inactive.title.bg.color", p.bg_deep.clone()),
-        ("window.inactive.label.text.color", p.text_dim.clone()),
-        ("window.inactive.border.color", keyline),
-        ("window.inactive.button.unpressed.image.color", p.text_dim.clone()),
-        ("window.inactive.button.hover.bg.color", p.bg_surface.clone()),
+    // The window frame is the app shell's own, the same under every theme (#1739): third-party
+    // windows wear what the shell wears, so only the menu and Alt+Tab colours follow the theme.
+    // Hover keys are not in labwc 0.8.3, so none is written.
+    let mut colours: Vec<(&'static str, String)> = FRAME.iter().map(|(k, v)| (*k, (*v).to_string())).collect();
+    colours.extend([
         ("menu.items.bg.color", p.bg_surface.clone()),
         ("menu.items.text.color", p.text_primary.clone()),
         // The accent, not teal: teal marks minds, and a menu highlight is not one.
@@ -69,10 +59,19 @@ pub(crate) fn frame_colours(t: &Theme) -> Vec<(&'static str, String)> {
         ("osd.bg.color", p.bg_surface.clone()),
         ("osd.border.color", edge),
         ("osd.label.text.color", p.text_primary.clone()),
-        ("osd.window-switcher.item.active.bg.color", p.bg_card.clone()),
-        ("osd.window-switcher.item.active.border.color", p.text_primary.clone()),
-    ]
+    ]);
+    colours
 }
+
+/// The third-party window frame (spec "Third-party windows", #1737): fixed, not per-theme.
+pub(crate) const FRAME: [(&str, &str); 6] = [
+    ("window.active.title.bg.color", "#1c344f"),
+    ("window.inactive.title.bg.color", "#0b1524"),
+    ("window.active.label.text.color", "#f5fbff"),
+    ("window.inactive.label.text.color", "#b4c6db"),
+    ("window.active.border.color", "#a6dafe"),
+    ("window.inactive.border.color", "#41516a"),
+];
 
 /// The compositor's whole themerc for this theme: the shipped file with its colours replaced.
 pub fn themerc(t: &Theme) -> String {
