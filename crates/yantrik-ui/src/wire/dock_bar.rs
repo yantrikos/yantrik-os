@@ -192,7 +192,7 @@ pub fn for_describe(ui: &App) -> serde_json::Value {
             }
         })
         .collect();
-    describe_value(&rows, ui.get_dock_capacity().max(0) as usize, ui.get_dock_first().max(0) as usize, ui.get_cards_pending() > 0)
+    describe_value(&rows, ui.get_dock_capacity().max(0) as usize, ui.get_dock_first().max(0) as usize, ui.global::<crate::AttentionState>().get_count() > 0)
 }
 
 /// One button as `describe shell` reports it.

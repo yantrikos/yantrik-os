@@ -60,6 +60,11 @@ pub fn today_words(account: &str, provider: &str) -> Vec<String> {
     GATEWAY.get().map(|g| g.day_lines(account).iter().map(|l| l.words(provider)).collect()).unwrap_or_default()
 }
 
+/// Whether the gateway is running at all. One that never started has no cards to wait on.
+pub(crate) fn running() -> bool {
+    GATEWAY.get().is_some()
+}
+
 /// The spent-quota cards waiting on the person ([`card`]).
 pub(crate) fn pending_cards() -> Vec<yantrik_gateway::cards::Card> {
     GATEWAY.get().map(|g| g.holds.cards.pending()).unwrap_or_default()

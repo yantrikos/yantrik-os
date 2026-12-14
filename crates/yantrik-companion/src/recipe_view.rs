@@ -76,6 +76,10 @@ pub struct RecipeView {
     /// card asking to start one, free a place for one, or answer one waiting in its own pane.
     /// A question it asks itself is `question`.
     pub needs_you: Option<String>,
+    /// The agents (by id) whose own pending approval or question holds it: a typed reference, so a
+    /// decision count never has to read `needs_you`'s prose to tell that it is theirs. Empty for a
+    /// wait that is not an agent's (a start put off, a place to free).
+    pub waiting_on: Vec<String>,
     /// A built-in's inputs — what a run of it is given — with the default each has, if any.
     /// Empty for anything but a built-in definition.
     pub inputs: Vec<InputView>,
@@ -328,6 +332,7 @@ pub fn view(recipe: &Recipe, steps: &[StoredStep], vars: &Vars) -> RecipeView {
     let needs_you = put_off.as_ref().map(|(_, why)| why.clone()).or_else(|| {
         runs.values().filter(|r| r.working()).find_map(|r| r.needs_you.clone())
     }).filter(|_| in_flight);
+    let waiting_on: Vec<String> = runs.values().filter(|r| r.working() && r.needs_you.is_some()).map(|r| r.agent.clone()).filter(|_| in_flight && put_off.is_none()).collect();
     let formation = steps.iter().any(|s| crate::recipe::step_hands_off(&s.step));
     let template = recipe.id.starts_with("builtin_") && recipe.status == RecipeStatus::Pending && !any_touched;
     let inputs = if recipe.id.starts_with("builtin_") { inputs_of(&recipe.id) } else { Vec::new() };
@@ -357,6 +362,7 @@ pub fn view(recipe: &Recipe, steps: &[StoredStep], vars: &Vars) -> RecipeView {
         waits_on_agents,
         formation,
         needs_you,
+        waiting_on,
         inputs,
     }
 }
@@ -1713,5 +1719,30 @@ mod tests {
         assert_eq!(states(&v), ["current", "pending", "done", "pending"]);
         assert_eq!(v.steps[2].path.as_deref(), Some("looped back to step 1 (1 time so far)"));
         assert_eq!(v.steps[1].path, None, "a step to come again shows no path until it goes one");
+    }
+
+    /// `waiting_on` names the agents whose own decision holds the recipe, so a count never has to read
+    /// `needs_you`'s words. A start the shell put off is not an agent's: it needs the person for itself,
+    /// so `waiting_on` stays empty even while another of its agents waits for them (#1708).
+    #[test]
+    fn waiting_on_names_agents_and_a_put_off_start_names_none() {
+        let steps = stored(vec![tool("a", json!({}), "a"), tool("b", json!({}), "b")], &["pending", "pending"]);
+        let run = json!({
+            "role": "reviewer", "role_name": "Reviewer", "mind": "pi", "agent": "pi:c-1", "store_as": "review",
+            "since": EIGHT_AM, "until": EIGHT_AM + 600.0, "state": "working", "needs_you": "your Allow on the card"
+        });
+        let mut vars = Vars::from([("_agents".into(), json!({ "0": run }))]);
+        // An agent waiting on the person, and nothing put off: the recipe is waiting on that agent.
+        vars.insert("_wait".into(), json!({"step": 1, "since": EIGHT_AM, "agents": true}));
+        let v = view(&recipe(RecipeStatus::Waiting, 1), &steps, &vars);
+        assert_eq!(v.needs_you.as_deref(), Some("your Allow on the card"));
+        assert_eq!(v.waiting_on, ["pi:c-1"]);
+        // A second Agent step's start put off, while that agent still waits: the put-off is what the
+        // recipe needs, and nothing is an agent's to link.
+        let place = "a place: the desktop is running 6 agents, the most it runs at once";
+        vars.insert("_wait".into(), json!({"step": 1, "since": EIGHT_AM, "agents": true, "put_off": place}));
+        let v = view(&recipe(RecipeStatus::Waiting, 1), &steps, &vars);
+        assert_eq!(v.needs_you.as_deref(), Some(place));
+        assert!(v.waiting_on.is_empty(), "a put-off start is not an agent's wait: {:?}", v.waiting_on);
     }
 }

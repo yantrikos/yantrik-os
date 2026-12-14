@@ -557,6 +557,12 @@ pub struct Inputs {
     /// `None` until the companion has counted.
     pub memory_count: Option<i64>,
     pub working: Working,
+    /// Decisions in the attention snapshot (#1708), or `None` before it has one. The panel's "needs
+    /// you" is this and no sum of its own: an agent waiting and its question are one decision.
+    pub decisions: Option<usize>,
+    /// What the panel says in place of a plain count when the snapshot is in doubt or Private
+    /// (`attention::panel_note`); empty for a plain count.
+    pub needs_note: String,
     /// `None` until the companion's worker has read them.
     pub recipes: Option<Vec<RecipeLine>>,
     pub acts: Vec<ActLine>,
@@ -580,6 +586,8 @@ pub struct Now {
     pub minds: String,
     pub running: usize,
     pub needs_you: usize,
+    /// Words for a count the panel cannot honestly give plain ("At least 2 need you", "Private mode is on.").
+    pub needs_note: String,
     pub more_agents: usize,
     pub recipes_known: bool,
     pub services: String,
@@ -650,8 +658,10 @@ pub fn build(input: &Inputs) -> Panel {
             memory_known,
             minds,
             running: input.working.running,
-            // Agents waiting on the person, and recipes whose agents are.
-            needs_you: input.working.needs_you + recipes.iter().filter(|r| r.needs_you).count(),
+            // The snapshot's decisions. Without one yet, the agents waiting on the person and the
+            // recipes whose agents are, as before.
+            needs_you: input.decisions.unwrap_or_else(|| input.working.needs_you + recipes.iter().filter(|r| r.needs_you).count()),
+            needs_note: input.needs_note.clone(),
             more_agents: input.working.more,
             recipes_known: input.recipes.is_some(),
             services,
@@ -744,13 +754,15 @@ fn show_choice(g: &MindPanelState<'_>, choice: Choice) {
 /// For `describe shell`.
 pub fn for_describe(ui: &App) -> serde_json::Value {
     let g = ui.global::<MindPanelState>();
+    // Locked, onboarding or Private: where the panel is, never how many agents work or wait.
+    let gated = crate::attention::describe_gated();
     let now = g.get_now();
     let now = Now {
         known: now.known,
         mind: now.mind.to_string(),
         model: now.model.to_string(),
-        running: now.running.max(0) as usize,
-        needs_you: now.needs_you.max(0) as usize,
+        running: if gated { 0 } else { now.running.max(0) as usize },
+        needs_you: if gated { 0 } else { now.needs_you.max(0) as usize },
         recipes_known: now.recipes_known,
         ..Now::default()
     };
@@ -761,8 +773,8 @@ pub fn for_describe(ui: &App) -> serde_json::Value {
         ui.get_app_window_in_front(),
         g.get_peek(),
         &now,
-        g.get_recipes().row_count(),
-        g.get_acts().row_count(),
+        if gated { 0 } else { g.get_recipes().row_count() },
+        if gated { 0 } else { g.get_acts().row_count() },
     )
 }
 
@@ -888,6 +900,8 @@ fn refresh(ui: &App) {
                 minds: minds_seen(),
                 status: Some(crate::picker::panel_status()),
                 working: agents::store().read(|s| working(s, now, AGENT_ROWS)),
+                decisions: crate::attention::current().map(|s| s.count()),
+                needs_note: crate::attention::current().map(|s| crate::attention::panel_note(&s)).unwrap_or_default(),
                 recipes: recipes(),
                 // Read past the rows shown: failures older than a day are dropped from what is read,
                 // and the panel should still fill its rows with what is current.
@@ -951,6 +965,7 @@ fn publish(ui: &App, panel: &Panel) {
         minds: n.minds.as_str().into(),
         running: n.running as i32,
         needs_you: n.needs_you as i32,
+        needs_note: n.needs_note.as_str().into(),
         more_agents: n.more_agents as i32,
         recipes_known: n.recipes_known,
         services: n.services.as_str().into(),
@@ -1068,6 +1083,19 @@ mod tests {
             recipes: Some(Vec::new()),
             ..Inputs::default()
         }
+    }
+
+    #[test]
+    fn needs_you_is_the_snapshots_decisions_not_a_sum_of_our_own() {
+        let mut i = input();
+        i.working.needs_you = 2;
+        assert_eq!(build(&i).now.needs_you, 2, "no snapshot yet: the agents waiting, as before");
+        i.decisions = Some(1);
+        assert_eq!(build(&i).now.needs_you, 1, "two waiting runs behind one decision are one");
+        i.decisions = Some(0);
+        assert_eq!(build(&i).now.needs_you, 0);
+        i.needs_note = "Requests unavailable".into();
+        assert_eq!(build(&i).now.needs_note, "Requests unavailable", "doubt is said, never a bare 0 that reads as all-clear");
     }
 
     #[test]

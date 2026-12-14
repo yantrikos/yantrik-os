@@ -19,7 +19,7 @@ mod subject;
 pub const MAX_NAME: usize = 28;
 
 /// Said when nothing is pressing. It has no buttons.
-pub const NOTHING: &str = "Nothing needs you right now.";
+pub const NOTHING: &str = "No decisions are waiting.";
 /// Said after the read count, only when the card's own record says nothing was sent.
 pub const UNTOUCHED: &str = "Nothing was sent or changed.";
 
@@ -212,7 +212,7 @@ fn event_of(notice_id: &str) -> Option<&str> {
 }
 
 /// Say the card. `more` is how many other live unread cards wait. A card that is not one of the
-/// OS's own kinds is not said: it gets "Nothing needs you right now."
+/// OS's own kinds is not said: it gets "No decisions are waiting."
 pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTime<Utc>, running: Option<&str>) -> Line {
     let (Some(kind), Some(c)) = (kind_of(n), n.notice.as_ref()) else { return Line::nothing() };
     let getting_ready = running.is_some_and(|job| event_of(&c.notice_id).is_some_and(|e| e == card_item_id(job)));
@@ -252,7 +252,7 @@ pub fn compose<Tz: TimeZone>(n: &Notification, more: usize, tz: &Tz, now: DateTi
     Line { id: n.id.clone(), first, second, did, show_label, show: show.into(), more, event: event_key(&c.notice_id), thing, decision: false }
 }
 
-/// The whole step: the card to draw, or "Nothing needs you right now."
+/// The whole step: the card to draw, or "No decisions are waiting."
 pub fn line<'a>(items: impl IntoIterator<Item = &'a Notification>, now: DateTime<Utc>, running: Option<&str>) -> Line {
     let tz = Local;
     let items: Vec<&'a Notification> = items.into_iter().collect();
@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn nothing_pressing_says_so_with_no_buttons() {
         let l = line([].iter(), utc(8, 0), None);
-        assert_eq!(l.first, "Nothing needs you right now.");
+        assert_eq!(l.first, "No decisions are waiting.");
         assert!(l.show.is_empty() && l.show_label.is_empty() && l.id.is_empty());
     }
 

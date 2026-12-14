@@ -28,6 +28,8 @@ pub mod lens_stop;
 pub mod lens_composer;
 pub mod step_words;
 pub mod agents_workroom;
+/// The attention snapshot's feeders: each source read on its own, then folded (#1708).
+pub mod attention;
 pub mod agents_working;
 mod run_heading;
 pub mod runs_on_card;
