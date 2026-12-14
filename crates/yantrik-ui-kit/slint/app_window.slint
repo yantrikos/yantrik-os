@@ -103,7 +103,7 @@ export component AppWindow inherits Window {
     out property <bool> header-search-focused: header.search-focused;
     public function header-focus-search() { header.focus-search(); }
     // B: how tall the bar is, so an app can say where its body starts.
-    out property <length> bar-height: !root.show-bar ? 0px : root.header-terminal ? Theme.h-app-header-terminal : Theme.h-app-header;
+    out property <length> bar-height: !root.show-bar ? 0px : root.header-terminal ? Theme.h-app-header-terminal : root.header-contract ? Theme.h-app-bar : Theme.h-app-header;
     callback header-action(string);
     callback header-back();
     callback header-search-edited(string);
@@ -134,7 +134,7 @@ export component AppWindow inherits Window {
     // background is the ground then, exactly as before.
     if root.see-through < 1.0 : Rectangle {
         x: 0px;
-        y: root.show-bar ? Theme.h-app-header : 0px;
+        y: root.bar-height;
         width: root.width;
         height: root.height - self.y;
         background: root.ground.with-alpha(max(0.0, root.see-through));

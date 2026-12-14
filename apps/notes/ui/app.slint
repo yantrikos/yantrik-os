@@ -13,6 +13,7 @@ import { YInk } from "y_ink.slint";
 import { InkTokens } from "ink_tokens.slint";
 import { Reveal } from "reveal.slint";
 import { AppScaffold } from "app_scaffold.slint";
+import { AppDrawer } from "app_drawer.slint";
 import { NotePage, PageBlock, PageLink } from "note_page.slint";
 export { PageBlock, PageLink }
 export { ThemeMode, AccentPreset }
@@ -32,9 +33,20 @@ export component NotesApp inherits AppWindow {
  header-primary:{id:"new",icon:Icons.plus,label:"New note",emphasis:2};
  header-leading-actions:[{id:"focus",icon:Icons.list,label:root.focus-mode?"Library":"Focus",active:root.focus-mode,role:3}];
  header-actions:root.opened?root.open-actions:root.closed-actions;
+ // "Show details": the source inspector is on offer and not on screen (it does not fit beside the page,
+ // or it was closed for this note). The bar moves it into More below 580 (role 2).
  // Everything below is menu-only (priority -1): Import, and what belongs to the open note.
  property <[AppAction]> closed-actions:[{id:"import",icon:Icons.import,label:"Import",priority:-1}];
- property <[AppAction]> open-actions:[
+ property <[AppAction]> open-actions:frame.inspector-available?root.open-with-details:root.open-actions-base;
+ property <[AppAction]> open-with-details:[
+  {id:"details",icon:Icons.info,label:"Show details",role:2,priority:1},
+  {id:"import",icon:Icons.import,label:"Import",priority:-1},
+  {id:"pin",icon:Icons.star,label:root.pinned?"Unpin":"Pin",active:root.pinned,priority:-1},
+  {id:"new-window",icon:Icons.window,label:"Open in new window",shortcut:"Ctrl+Shift+N",priority:-1},
+  {id:"export",icon:Icons.export,label:"Export",priority:-1},
+  {id:"copy",icon:Icons.copy,label:"Save a copy",disabled:!root.modified,priority:-1},
+  {id:root.trashed?"restore":"trash",icon:root.trashed?Icons.refresh:Icons.trash,label:root.trashed?"Restore":"Move to Trash",emphasis:3,priority:-1}];
+ property <[AppAction]> open-actions-base:[
   {id:"import",icon:Icons.import,label:"Import",priority:-1},
   {id:"pin",icon:Icons.star,label:root.pinned?"Unpin":"Pin",active:root.pinned,priority:-1},
   {id:"new-window",icon:Icons.window,label:"Open in new window",shortcut:"Ctrl+Shift+N",priority:-1},
@@ -43,9 +55,12 @@ export component NotesApp inherits AppWindow {
   {id:root.trashed?"restore":"trash",icon:root.trashed?Icons.refresh:Icons.trash,label:root.trashed?"Restore":"Move to Trash",emphasis:3,priority:-1}];
  // The library toggle opens the library over the work when it does not fit beside it.
  header-action(id)=>{
-  if(id=="focus"&&!root.focus-mode&&!frame.sidebar-persistent){frame.sidebar-open=!frame.sidebar-open;}
+  if(id=="focus"&&!root.focus-mode&&!frame.sidebar-persistent){frame.open-sidebar();}
+  else if(id=="details"){frame.open-inspector();}
   else{root.action(id);}
  }
+ // What pressing a bar command does (tests press them by id).
+ public function press-bar(id:string){root.header-action(id);}
  // The plane that has the keyboard, for the sunrise (slice 2).
  plane-x:frame.focused-x;plane-width:frame.focused-width;
  in property <[NoteRow]> notes;
@@ -79,6 +94,9 @@ export component NotesApp inherits AppWindow {
  in property <string> note-id;
  // The source inspector is on screen (tests read it).
  out property <bool> inspector-open: frame.inspector-shown;
+ // The library is open over the page, and the bar offers "Show details" (tests read both).
+ out property <bool> library-open: frame.sidebar-drawer;
+ out property <bool> details-offered: frame.inspector-available;
  in property <string> status:"Opening your library…";
  in property <string> notice;
  in property <bool> busy;
@@ -200,6 +218,8 @@ export component NotesApp inherits AppWindow {
   // The library and the inspector are laid in the rectangles it reports.
   Rectangle {vertical-stretch:1;
    frame:=AppScaffold {width:parent.width;height:parent.height;
+    // A drawer closed: the focus goes back to the page (or the editor), the nearest thing that survives.
+    drawer-closed=>{root.focus-content();}
     sidebar-wanted:!root.focus-mode;
     // Selected: a note open on its page that has a source to show, who wrote it or the notes it names.
     has-selection:root.opened&&root.preview&&!root.trashed&&(root.page-by-y!=""||root.page-names.length>0||root.page-named-by.length>0);
@@ -263,7 +283,10 @@ export component NotesApp inherits AppWindow {
     }
    }
    }
-   Rectangle {x:0px;y:0px;width:frame.sidebar-panel-width;height:parent.height;clip:true;background:frame.sidebar-drawer?Theme.surface-structural:transparent;
+   // The library: an AppDrawer laid after the scaffold, so it is drawn above the scaffold's scrim.
+   // Open over the page it takes the focus, keeps Tab inside and closes on Escape (app_drawer.slint).
+   AppDrawer {x:0px;y:0px;width:frame.sidebar-panel-width;height:parent.height;modal:frame.sidebar-drawer;
+    close-requested=>{frame.close-drawers();}
     VerticalLayout {padding:10px;spacing:10px;
      Text{text:"YOUR LIBRARY";color:Theme.text-dim;font-size:10px;font-weight:600;letter-spacing:1.6px;height:24px;}
      HorizontalLayout {spacing:5px;
@@ -285,7 +308,7 @@ export component NotesApp inherits AppWindow {
      ScrollView {vertical-stretch:1;viewport-width:self.visible-width;
       VerticalLayout {alignment:start;spacing:5px;
        if root.notes.length==0 : Text{text:"No notes here yet.";color:Theme.text-dim;font-size:13px;height:70px;horizontal-alignment:center;vertical-alignment:center;}
-       for note in root.notes : TouchArea {height:70px;clicked=>{root.choose(note.id);frame.sidebar-open=false;}
+       for note in root.notes : TouchArea {height:70px;clicked=>{root.choose(note.id);frame.close-drawers();}
         // Rows dim one at a time while Y is held: a row stays lit when Y wrote it today.
         row-box:=Rectangle {border-radius:9px;clip:true;background:note.selected?Theme.hover-fill-strong:parent.has-hover?Theme.hover-fill:transparent;
          opacity:(Reveal.on && !note.y-today) ? InkTokens.dim : 1.0;
@@ -311,7 +334,8 @@ export component NotesApp inherits AppWindow {
    // The source inspector: only while something is selected and it fits (AppScaffold). Authorship is
    // the record's (page-by-y), never read from the text; no per-block authorship exists yet, so no block
    // wears an edge.
-   if frame.inspector-shown : Rectangle {x:frame.inspector-x;y:frame.inspector-body-y;width:frame.inspector-width;height:parent.height - self.y;clip:true;
+   if frame.inspector-shown : AppDrawer {x:frame.inspector-x;y:frame.inspector-body-y;width:frame.inspector-width;height:parent.height - self.y;modal:frame.inspector-drawer;
+    close-requested=>{frame.dismiss();}
     ScrollView {viewport-width:self.visible-width;
      VerticalLayout {padding:Theme.sp-4;spacing:Theme.sp-4;alignment:start;
       if root.page-by-y!="" : HorizontalLayout {spacing:Theme.sp-2;

@@ -85,7 +85,7 @@ export struct AppAction {
 
 // What the bar may keep on itself, as one rule the layers below share. Counting is done by the
 // layout engine itself (a hidden run of 1px boxes), because Slint has no loop that adds up.
-global BarRules {
+export global BarRules {
     pure function eligible(a: AppAction, l: length) -> bool {
         return a.priority >= 0 && !a.separator && a.icon != ""
             && !(a.role == 1 && l < 720px) && !(a.role == 2 && l < 580px);
@@ -100,7 +100,7 @@ global BarRules {
 }
 
 // A run of 1px boxes, one for each action that passes a test: its width is the count.
-component RankProbe inherits HorizontalLayout {
+export component RankProbe inherits HorizontalLayout {
     in property <[AppAction]> actions;
     in property <int> index;
     in property <AppAction> mine;
@@ -352,6 +352,18 @@ export component AppHeader inherits Rectangle {
     out property <int> m-inline: root.inline-cap;
     out property <bool> m-search-shown: root.bar-contract && root.show-search && !root.search-to-more;
     out property <bool> m-primary-shown: root.bar-contract && root.has-primary && !root.primary-to-more;
+    // The y and height each drawn item takes, and inline-x(rank 0 = nearest the primary): the draws read these.
+    property <length> search-y: root.search-compact ? root.ty : (root.height - 32px) / 2;
+    property <length> search-h: root.search-compact ? 34px : 32px;
+    property <length> primary-h: root.glyphs ? 34px : 32px;
+    property <length> primary-y: (root.height - root.primary-h) / 2;
+    out property <length> m-search-y: root.search-y;
+    out property <length> m-search-h: root.search-h;
+    out property <length> m-primary-y: root.primary-y;
+    out property <length> m-primary-h: root.primary-h;
+    out property <length> m-more-y: root.ty;
+    out property <length> m-desk-w: root.desk-w;
+    pure public function inline-x(rank: int) -> length { return root.after-p - (rank + 1) * 34px - rank * root.pgap; }
     property <bool> dim: root.window-bar && !WindowChrome.active;
 
     callback back();
@@ -410,7 +422,9 @@ export component AppHeader inherits Rectangle {
 
     // Not negotiable, and not a default an app can quietly override: this is the number.
     // The bar's height B: the token, 52, or the Terminal's 44.
-    property <length> normal-height: Theme.h-app-header;
+    // The bar's height B: 52 for an app on the bar contract, `h-app-header` (48) for one that has
+    // not opted in, or the Terminal's 44.
+    property <length> normal-height: root.bar-contract ? Theme.h-app-bar : Theme.h-app-header;
     height: root.terminal ? Theme.h-app-header-terminal : root.normal-height;
     // The containing pane allocates our width. Do not feed responsive child
     // constraints back into a split pane's intrinsic width calculation.
@@ -431,7 +445,6 @@ export component AppHeader inherits Rectangle {
         x: 0px;
         y: 0px;
     }
-
 
     // Measuring only: the label of the primary and of Desk, the live actor's words, and the
     // counts (one 1px box per match). None of it draws or takes input.
@@ -733,7 +746,7 @@ export component AppHeader inherits Rectangle {
                 alignment: start;
                 horizontal-stretch: 0;
                 WindowControls {
-                    bar-height: Theme.h-app-header;
+                    bar-height: root.height;
                     maximized: root.window-bar ? WindowChrome.maximized : root.maximized;
                     show-minimize: root.can-minimize;
                     minimize => { if (root.window-bar) { WindowChrome.minimize(); } else { root.minimize(); } }
@@ -743,7 +756,6 @@ export component AppHeader inherits Rectangle {
             }
         }
     }
-
 
     // ── The bar, positioned (bar-contract) ──
     if root.bar-contract : Rectangle {
@@ -832,9 +844,9 @@ export component AppHeader inherits Rectangle {
         // Search: a field centred in the free gap, or a bare glyph beside the primary.
         if root.m-search-shown && !root.search-compact : Rectangle {
             x: root.search-x;
-            y: (root.height - 32px) / 2;
+            y: root.search-y;
             width: root.c-search-w;
-            height: 32px;
+            height: root.search-h;
             border-radius: 8px;
             background: Theme.bg-input;
             border-width: 1px;
@@ -906,7 +918,7 @@ export component AppHeader inherits Rectangle {
             property <int> rank: keep-rank.rank;
             keep-rank := RankProbe { visible: false; actions: root.actions; index: idx; mine: a; l: root.width; kind: 0; }
             visible: BarRules.eligible(a, root.width) && self.rank < root.inline-cap && !(root.searching && root.search-compact);
-            x: root.after-p - (self.rank + 1) * 34px - self.rank * root.pgap;
+            x: root.inline-x(self.rank);
             y: root.ty;
             icon: a.icon;
             label: a.label != "" ? a.label : a.description != "" ? a.description : a.id;
@@ -919,9 +931,9 @@ export component AppHeader inherits Rectangle {
         // The one primary: filled, 32 high, radius 7, measured; a bare glyph when narrow.
         if root.m-primary-shown && !(root.searching && root.search-compact) : Rectangle {
             x: root.primary-x;
-            y: (root.height - self.height) / 2;
+            y: root.primary-y;
             width: root.primary-w;
-            height: root.glyphs ? 34px : 32px;
+            height: root.primary-h;
             border-radius: root.glyphs ? 8px : 7px;
             background: root.primary.disabled ? Theme.hover-fill-strong : Theme.accent;
             opacity: root.dim ? 0.62 : 1.0;
@@ -1043,7 +1055,6 @@ export component AppHeader inherits Rectangle {
             return root.search-key-pressed(e);
         }
     }
-
 
     YTooltip {
         text: root.tip-index >= 0 ? root.actions[root.tip-index].tooltip : "";

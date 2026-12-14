@@ -74,7 +74,7 @@ fn the_see_through_ground_is_under_everything_below_the_bar() {
     // Text drawn on the window's ground has the ground (at least the app's floor) under it: the
     // ground rectangle covers the whole of the content area, and the content is its sibling after it.
     let w = strip(WINDOW).split_whitespace().collect::<Vec<_>>().join(" ");
-    let ground = w.find("if root.see-through < 1.0 : Rectangle { x: 0px; y: root.show-bar ? Theme.h-app-header : 0px; width: root.width; height: root.height - self.y;").expect("the ground covers the content area");
+    let ground = w.find("if root.see-through < 1.0 : Rectangle { x: 0px; y: root.bar-height; width: root.width; height: root.height - self.y;").expect("the ground covers the content area");
     let content = w.find("@children").expect("the content");
     assert!(ground < content, "the ground is drawn before (under) the app");
 }

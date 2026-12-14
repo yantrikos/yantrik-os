@@ -130,7 +130,7 @@ mod app_header_is_mandatory {
         .expect("app_header.slint is part of this crate");
 
         assert!(
-            src.contains("height: Theme.h-app-header;"),
+            src.contains("root.bar-contract ? Theme.h-app-bar : Theme.h-app-header"),
             "AppHeader must take its height from Theme.h-app-header, so the one number that \
              decides how tall an app's top edge is lives in the design tokens"
         );

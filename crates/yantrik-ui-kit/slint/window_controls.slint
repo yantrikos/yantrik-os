@@ -86,7 +86,7 @@ component ControlButton inherits Rectangle {
         thickness: 1.6px;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        // White on the red, because #e8eaef on #e05263 is the wrong way round.
+        // White on the red, because #e8eaef on #c63f52 is the wrong way round.
         tint: ta.has-hover || fs.has-focus
             ? (root.danger ? Theme.text-on-accent : Theme.text-primary)
             : Theme.text-secondary;

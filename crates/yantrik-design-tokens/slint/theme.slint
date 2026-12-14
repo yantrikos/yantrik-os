@@ -411,8 +411,9 @@ export global Theme {
     // it is not a surface that adapts, it is the one colour in the OS that means "this
     // discards what is on screen", and every desktop agrees on it.
     //
-    // config/labwc/themerc carries this same value for the compositor's own titlebars. If it
-    // changes here it changes there; there is no import between Slint and a themerc.
+    // config/labwc/themerc no longer carries a close-hover key: labwc 0.8.3 does not parse one
+    // (`window.*.button.hover.bg.color` is not a 0.8.3 key, so the compositor's own titlebars hover
+    // with labwc's common treatment). This is therefore the only place the value lives.
     out property <color> color-close-hover:  #c63f52;
     out property <color> color-warning:      ThemeMode.dark ? #ffb74d : #e65100;
     out property <color> color-warning-dim:  ThemeMode.dark ? #ffb74d28 : #e6510020;
@@ -686,7 +687,10 @@ export global Theme {
     // The app header. One number, because every app wears the same frame: AppFrame in the UI
     // kit reads it, and nothing else is allowed to decide how tall an app's top edge is. It was
     // 28, 32, 36, 44, 48, 56 and 64 across sixteen apps when each of them drew its own.
-    out property <length> h-app-header: 52px;
+    out property <length> h-app-header: 48px;
+    // The bar of an app that has opted into the bar contract (`bar-contract: true`): 52. Apps that
+    // have not keep `h-app-header` (48) and every fixed offset that reads it, until their slice.
+    out property <length> h-app-bar: 52px;
     // The Terminal's bar: one 44px bar contiguous with the well (First light, app shell).
     out property <length> h-app-header-terminal: 44px;
     // The bar's measures (the bar contract): a 46px target at full bar height, the 34px More and

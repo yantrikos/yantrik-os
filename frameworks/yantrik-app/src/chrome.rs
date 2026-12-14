@@ -142,7 +142,7 @@ thread_local! {
     /// Who wants the compositor's activation word for a window, keyed by the window's address.
     /// winit keeps one event hook per window and the framework owns it (`hear`), so a second
     /// listener cannot take it: it registers here and the framework's hook passes the word on.
-    static ACTIVE: std::cell::RefCell<Vec<(usize, Box<dyn FnMut(bool)>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ACTIVE: std::cell::RefCell<Vec<(usize, Box<dyn FnMut(bool) -> bool>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn key(window: &slint::Window) -> usize {
@@ -153,22 +153,32 @@ fn key(window: &slint::Window) -> usize {
 /// takes that away, for the window's own bar (`WindowChrome.active`). Unlike [`on_focus_changed`]
 /// this does not take the window's winit hook, so it is safe on a window the framework runs and
 /// on one it does not: it hears the word where the framework's hook (or another) passes it on.
-pub fn on_active_changed(window: &slint::Window, f: impl FnMut(bool) + 'static) {
-    ACTIVE.with(|a| a.borrow_mut().push((key(window), Box::new(f))));
+///
+/// `f` returns whether it is still wanted. A listener that returns `false` (its window has been
+/// dropped, so the weak handle it holds no longer upgrades) is removed on the spot, so a window
+/// allocated later at the same address never inherits it: the stale one is asked first, answers
+/// that it is gone and does nothing to the new window.
+pub fn on_active_changed(window: &slint::Window, f: impl FnMut(bool) -> bool + 'static) {
+    register_active(key(window), f);
+}
+
+fn register_active(k: usize, f: impl FnMut(bool) -> bool + 'static) {
+    ACTIVE.with(|a| a.borrow_mut().push((k, Box::new(f))));
 }
 
 fn notify_active(window: &slint::Window, active: bool) {
+    notify_key(key(window), active);
+}
+
+fn notify_key(k: usize, active: bool) {
     // Taken out while it runs, so a listener that registers another does not re-enter the borrow.
     let mut mine = ACTIVE.with(|a| {
         let mut a = a.borrow_mut();
-        let k = key(window);
         let (keep, take): (Vec<_>, Vec<_>) = a.drain(..).partition(|(w, _)| *w != k);
         *a = keep;
         take
     });
-    for (_, f) in &mut mine {
-        f(active);
-    }
+    mine.retain_mut(|(_, f)| f(active));
     ACTIVE.with(|a| a.borrow_mut().extend(mine));
 }
 
@@ -215,10 +225,13 @@ macro_rules! window_chrome {
         });
         // The compositor's activation word: a window behind recedes (`WindowChrome.active`).
         let weak = ui.as_weak();
-        $crate::chrome::on_active_changed(ui.window(), move |active| {
-            if let Some(ui) = weak.upgrade() {
+        $crate::chrome::on_active_changed(ui.window(), move |active| match weak.upgrade() {
+            Some(ui) => {
                 ui.global::<WindowChrome>().set_active(active);
+                true
             }
+            // The window is gone: this listener is dropped, and cannot reach a later window.
+            None => false,
         });
         // The compositor maximises and restores too, and every one of those changes the size.
         let weak = ui.as_weak();
@@ -231,4 +244,44 @@ macro_rules! window_chrome {
             }
         });
     }};
+}
+
+#[cfg(test)]
+mod active_listener_tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    /// A listener whose window is gone says so and is removed: a window allocated later at the
+    /// same address is never reached by it, and its own listener still hears.
+    #[test]
+    fn a_listener_that_reports_its_window_gone_is_dropped_and_never_reaches_a_later_window() {
+        let heard_old = Rc::new(Cell::new(0));
+        let alive = Rc::new(Cell::new(true));
+        let (h, a) = (heard_old.clone(), alive.clone());
+        register_active(0xA11CE, move |_| {
+            if a.get() {
+                h.set(h.get() + 1);
+                true
+            } else {
+                false
+            }
+        });
+        notify_key(0xA11CE, false);
+        assert_eq!(heard_old.get(), 1);
+        // The window is dropped; a new one lands on the same address and registers its own.
+        alive.set(false);
+        let heard_new = Rc::new(Cell::new(0));
+        let h = heard_new.clone();
+        register_active(0xA11CE, move |_| {
+            h.set(h.get() + 1);
+            true
+        });
+        notify_key(0xA11CE, true);
+        notify_key(0xA11CE, false);
+        assert_eq!(heard_old.get(), 1, "the dropped window's listener heard nothing more");
+        assert_eq!(heard_new.get(), 2, "the new window's listener hears every word");
+        let left = ACTIVE.with(|a| a.borrow().iter().filter(|(k, _)| *k == 0xA11CE).count());
+        assert_eq!(left, 1, "the stale listener was removed");
+        ACTIVE.with(|a| a.borrow_mut().clear());
+    }
 }

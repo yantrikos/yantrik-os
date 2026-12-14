@@ -440,3 +440,52 @@ fn escape_closes_the_inspector_and_the_editor_keeps_its_focus() {
         "typing after Escape still lands in the editor"
     );
 }
+
+/// App shell slice 1, round 2: below the width table the library and the inspector open over the
+/// page as drawers, one at a time. "Show details" opens the inspector; Escape closes either; a
+/// click on the scrim closes it; closing sends the keys back to the page.
+#[test]
+fn the_library_and_the_inspector_open_over_the_page_one_at_a_time() {
+    let app = started();
+    let _dir = vault(&app);
+    ui(&app, |ui| {
+        ui.show().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(680, 700));
+    });
+    ui(&app, |ui| ui.invoke_action("new:Drawers".into()));
+    settle(&app);
+    ui(&app, |ui| {
+        if !ui.get_preview() {
+            ui.invoke_action("preview".into());
+        }
+    });
+    settle(&app);
+    ui(&app, |ui| ui.set_page_by_y("Y wrote this".into()));
+    // 680 wide with a source to show: neither pane fits beside the page, so the bar offers details.
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "no inspector beside a 680 page");
+    assert!(ui(&app, |ui| ui.get_details_offered()), "the bar offers Show details");
+    assert!(!ui(&app, |ui| ui.get_library_open()));
+
+    ui(&app, |ui| ui.invoke_press_bar("focus".into()));
+    assert!(ui(&app, |ui| ui.get_library_open()), "the library toggle opens the library over the page");
+    key(&app, false, &SharedString::from(Key::Escape).to_string());
+    assert!(!ui(&app, |ui| ui.get_library_open()), "Escape closes the library");
+
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()), "Show details opens the inspector over the page");
+    ui(&app, |ui| ui.invoke_press_bar("focus".into()));
+    assert!(ui(&app, |ui| ui.get_library_open()), "the library opened");
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "and the inspector closed: one drawer at a time");
+    ui(&app, |ui| ui.invoke_press_bar("details".into()));
+    assert!(ui(&app, |ui| ui.get_inspector_open()));
+    assert!(!ui(&app, |ui| ui.get_library_open()), "and the other way round");
+    // A click on the scrim (the page's left part, outside the 292px inspector) closes it.
+    ui(&app, |ui| {
+        let at = slint::LogicalPosition::new(60.0, 400.0);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
+    });
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "a click on the scrim closes the inspector");
+    assert!(ui(&app, |ui| ui.get_details_offered()), "and it is on offer again");
+}

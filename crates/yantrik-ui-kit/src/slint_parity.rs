@@ -79,7 +79,14 @@ export component Probe inherits Window {
     in property <bool> sw: true;
     in property <bool> sel: false;
     width: root.w; height: 600px;
-    f := AppScaffold { width: root.w; height: 600px; sidebar-wanted: root.sw; has-selection: root.sel; selection-key: "k"; }
+    in-out property <bool> so: false;
+    in-out property <bool> io: false;
+    f := AppScaffold { width: root.w; height: 600px; sidebar-wanted: root.sw; has-selection: root.sel; selection-key: "k";
+        sidebar-open <=> root.so; inspector-drawer-open <=> root.io; }
+    out property <bool> sidebar-drawer: f.sidebar-drawer;
+    out property <bool> inspector-drawer: f.inspector-drawer;
+    out property <length> panel: f.sidebar-panel-width;
+    out property <length> inspector-w: f.inspector-width;
     out property <length> sidebar: f.sidebar-width;
     out property <length> inspector: f.inspector-width;
     out property <length> work-x: f.work-x;
@@ -110,6 +117,34 @@ export component Probe inherits Window {
         }
     }
     assert_eq!(num(&t, "bar"), 54.0);
+
+    // The drawer states, at every width: a pane that does not fit beside the work is a drawer
+    // when it is opened, of the width the scaffold gives it; one that fits is never a drawer.
+    for sw in [true, false] {
+        for sel in [true, false] {
+            t.set_property("sw", Value::Bool(sw)).unwrap();
+            t.set_property("sel", Value::Bool(sel)).unwrap();
+            for l in 380..=2100 {
+                t.set_property("w", Value::Number(l as f64)).unwrap();
+                let want = plan(l as f32, sw, sel);
+                let side = sidebar_width(l as f32);
+                // Sidebar asked for.
+                t.set_property("io", Value::Bool(false)).unwrap();
+                t.set_property("so", Value::Bool(true)).unwrap();
+                let ctx = format!("width {l}, sidebar wanted {sw}, selection {sel}");
+                assert_eq!(flag(&t, "sidebar-drawer"), sw && !want.sidebar, "sidebar drawer, {ctx}");
+                let panel = if want.sidebar { side } else if sw { side.min(l as f32 - 24.0) } else { 0.0 };
+                assert_eq!(num(&t, "panel") as f32, panel, "sidebar panel width, {ctx}");
+                // Inspector asked for.
+                t.set_property("so", Value::Bool(false)).unwrap();
+                t.set_property("io", Value::Bool(true)).unwrap();
+                assert_eq!(flag(&t, "inspector-drawer"), sel && !want.inspector, "inspector drawer, {ctx}");
+                let iw = if want.inspector { INSPECTOR } else if sel { INSPECTOR.min(l as f32 - 24.0) } else { 0.0 };
+                assert_eq!(num(&t, "inspector-w") as f32, iw, "inspector width, {ctx}");
+                t.set_property("io", Value::Bool(false)).unwrap();
+            }
+        }
+    }
 }
 
 #[test]
@@ -127,12 +162,13 @@ fn the_window_and_every_kit_screen_compile() {
 fn header() {
     use crate::header_layout::{layout, Input, Role, Secondary, Trailing};
     let make = |variant: i32| instance(
-        &(r#"import { AppHeader, AppAction } from "app_header.slint";
+        &(r#"import { AppHeader, AppAction, RankProbe, BarRules } from "app_header.slint";
 import { Icons } from "icon.slint";
 export component Probe inherits Window {
     in property <length> w: 1000px;
     in property <length> side: 0px;
     in property <bool> route: false;
+    in property <bool> live: false;
     in property <int> variant: VARIANT;
     width: root.w; height: 52px;
     h := AppHeader {
@@ -144,6 +180,9 @@ export component Probe inherits Window {
         show-search: true;
         sidebar-width: root.side;
         route: root.route;
+        presence-actor: "Pi";
+        presence-verb: "reading";
+        presence-session: root.live ? "s1" : "";
         leading-actions: [{ id: "focus", icon: Icons.list, label: "Library", role: 3 }];
         primary: { id: "new", icon: Icons.plus, label: "New note", emphasis: 2 };
         actions: root.variant == 0 ? root.set0 : root.set1;
@@ -154,19 +193,42 @@ export component Probe inherits Window {
                { id: "v", icon: Icons.list, label: "V", role: 1, priority: 2 },
                { id: "i", icon: Icons.list, label: "I", role: 2, priority: 3 },
                { id: "m", icon: Icons.list, label: "M", priority: -1 }];
+    // The inline actions, placed by the header's own rank and x (`inline-x`, which its draw reads).
+    r0 := RankProbe { visible: false; actions: root.set1; index: 0; mine: root.set1[0]; l: root.w; kind: 0; }
+    r1 := RankProbe { visible: false; actions: root.set1; index: 1; mine: root.set1[1]; l: root.w; kind: 0; }
+    r2 := RankProbe { visible: false; actions: root.set1; index: 2; mine: root.set1[2]; l: root.w; kind: 0; }
+    r3 := RankProbe { visible: false; actions: root.set1; index: 3; mine: root.set1[3]; l: root.w; kind: 0; }
+    r4 := RankProbe { visible: false; actions: root.set1; index: 4; mine: root.set1[4]; l: root.w; kind: 0; }
+    out property <bool> vis0: BarRules.eligible(root.set1[0], root.w) && r0.rank < h.m-inline;
+    out property <bool> vis1: BarRules.eligible(root.set1[1], root.w) && r1.rank < h.m-inline;
+    out property <bool> vis2: BarRules.eligible(root.set1[2], root.w) && r2.rank < h.m-inline;
+    out property <bool> vis3: BarRules.eligible(root.set1[3], root.w) && r3.rank < h.m-inline;
+    out property <bool> vis4: BarRules.eligible(root.set1[4], root.w) && r4.rank < h.m-inline;
+    out property <length> x0: h.inline-x(r0.rank);
+    out property <length> x1: h.inline-x(r1.rank);
+    out property <length> x2: h.inline-x(r2.rank);
+    out property <length> x3: h.inline-x(r3.rank);
+    out property <length> x4: h.inline-x(r4.rank);
     out property <length> search-x: h.m-search-x;
+    out property <length> search-y: h.m-search-y;
+    out property <length> search-h: h.m-search-h;
     out property <length> search-w: h.m-search-w;
     out property <bool> search-compact: h.search-compact;
     out property <bool> search-shown: h.m-search-shown;
     out property <length> primary-x: h.m-primary-x;
+    out property <length> primary-y: h.m-primary-y;
+    out property <length> primary-h: h.m-primary-h;
     out property <length> primary-w: h.m-primary-w;
     out property <bool> primary-shown: h.m-primary-shown;
     out property <length> more-x: h.m-more-x;
+    out property <length> more-y: h.m-more-y;
     out property <bool> more-shown: h.m-more-shown;
+    out property <length> desk-w: h.m-desk-w;
     out property <length> controls-x: h.m-controls-x;
     out property <length> lead-end: h.m-lead-end;
     out property <int> inline: h.m-inline;
     out property <length> name-w: h.m-name-w;
+    out property <length> presence-w: h.m-presence-w;
     out property <int> n-elig: h.m-n-elig;
     out property <int> n-menu: h.m-n-menu;
     out property <int> capacity: h.m-capacity;
@@ -177,74 +239,104 @@ export component Probe inherits Window {
             .replace("VARIANT", &variant.to_string()),
         "Probe",
     );
+    let mut presence_seen = false;
+    let mut desk_seen = false;
+    let mut inline_ids_seen = 0usize;
     for variant in [0, 1] {
         let t = make(variant);
         for route in [false, true] {
-            for l in 380..=2000 {
-                for side in [0.0, sidebar_width(l as f32) as f64] {
-                    if side > 0.0 && l < 620 {
-                        continue;
-                    }
-                    t.set_property("w", Value::Number(l as f64)).unwrap();
-                    t.set_property("side", Value::Number(side)).unwrap();
-                    t.set_property("route", Value::Bool(route)).unwrap();
-                    t.set_property("variant", Value::Number(variant as f64)).unwrap();
-                    let name_w = num(&t, "name-w") as f32;
-                    let label_w = num(&t, "label-w") as f32;
-                    let secondaries = if variant == 0 {
-                        vec![Secondary { id: "import".into(), priority: -1, role: Role::Normal }]
-                    } else {
-                        vec![
-                            Secondary { id: "a".into(), priority: 1, role: Role::Normal },
-                            Secondary { id: "b".into(), priority: 0, role: Role::Normal },
-                            Secondary { id: "v".into(), priority: 2, role: Role::View },
-                            Secondary { id: "i".into(), priority: 3, role: Role::Inspector },
-                            Secondary { id: "m".into(), priority: -1, role: Role::Normal },
-                        ]
-                    };
-                    let desk_w = 74;
-                    let want = layout(&Input {
-                        l: l as f32,
-                        trailing: if route { Trailing::Desk(desk_w) } else { Trailing::Controls3 },
-                        sidebar: side as f32,
-                        name_w,
-                        has_search: true,
-                        primary_label_w: Some(label_w),
-                        secondaries,
-                        leading: 1,
-                        presence_w: 0.0,
-                        menu_extra: false,
-                        mind_present: false,
-                    });
-                    let ctx = format!("variant {variant} route {route} width {l} sidebar {side}");
-                    // The Desk word is measured by the real text here; compare only what does not depend on it.
-                    if !route {
-                        assert_eq!(num(&t, "controls-x") as f32, l as f32 - 138.0, "{ctx}");
-                    }
-                    assert_eq!(flag(&t, "more-shown"), want.more.is_some(), "more shown, {ctx}");
-                    assert_eq!(flag(&t, "search-shown"), want.search.is_some(), "search shown, {ctx}");
-                    assert_eq!(flag(&t, "primary-shown"), want.primary.is_some(), "primary shown, {ctx}");
-                    assert_eq!(num(&t, "inline") as usize, want.inline.len(), "inline count, {ctx} elig {} menu {} cap {} acts {} var {} lead-end {}", num(&t, "n-elig"), num(&t, "n-menu"), num(&t, "capacity"), num(&t, "acts"), num(&t, "var"), num(&t, "lead-end"));
-                    if route {
-                        continue;
-                    }
-                    assert_eq!(num(&t, "lead-end") as f32, want.lead_end, "lead end, {ctx}");
-                    if let Some(m) = want.more {
-                        assert_eq!(num(&t, "more-x") as f32, m.x, "more x, {ctx}");
-                    }
-                    if let Some(p) = want.primary {
-                        assert_eq!(num(&t, "primary-x") as f32, p.x, "primary x, {ctx}");
-                        assert_eq!(num(&t, "primary-w") as f32, p.w, "primary w, {ctx}");
-                    }
-                    if let Some(s) = want.search {
-                        assert_eq!(flag(&t, "search-compact"), want.search_compact, "compact, {ctx}");
-                        assert_eq!(num(&t, "search-x") as f32, s.x, "search x, {ctx}");
-                        assert_eq!(num(&t, "search-w") as f32, s.w, "search w, {ctx}");
+            for live in [false, true] {
+                for l in 380..=2000 {
+                    // The sidebar both ways at every width, including under 620, where the scaffold
+                    // would not keep it: the bar is asked for its seam all the same.
+                    for side in [0.0, sidebar_width(l as f32) as f64] {
+                        t.set_property("w", Value::Number(l as f64)).unwrap();
+                        t.set_property("side", Value::Number(side)).unwrap();
+                        t.set_property("route", Value::Bool(route)).unwrap();
+                        t.set_property("live", Value::Bool(live)).unwrap();
+                        t.set_property("variant", Value::Number(variant as f64)).unwrap();
+                        let name_w = num(&t, "name-w") as f32;
+                        let label_w = num(&t, "label-w") as f32;
+                        let presence_w = num(&t, "presence-w") as f32;
+                        assert_eq!(presence_w > 0.0, live, "the chip is measured exactly while a mind is live");
+                        presence_seen |= live;
+                        let secondaries = if variant == 0 {
+                            vec![Secondary { id: "import".into(), priority: -1, role: Role::Normal }]
+                        } else {
+                            vec![
+                                Secondary { id: "a".into(), priority: 1, role: Role::Normal },
+                                Secondary { id: "b".into(), priority: 0, role: Role::Normal },
+                                Secondary { id: "v".into(), priority: 2, role: Role::View },
+                                Secondary { id: "i".into(), priority: 3, role: Role::Inspector },
+                                Secondary { id: "m".into(), priority: -1, role: Role::Normal },
+                            ]
+                        };
+                        let desk_w = num(&t, "desk-w") as u32;
+                        let want = layout(&Input {
+                            l: l as f32,
+                            trailing: if route { Trailing::Desk(desk_w) } else { Trailing::Controls3 },
+                            sidebar: side as f32,
+                            name_w,
+                            has_search: true,
+                            primary_label_w: Some(label_w),
+                            secondaries,
+                            leading: 1,
+                            presence_w,
+                            menu_extra: false,
+                            mind_present: live,
+                        });
+                        let ctx = format!("variant {variant} route {route} live {live} width {l} sidebar {side}");
+                        if route {
+                            // The Desk button: 34 high, the measured word, 8 from the right edge.
+                            let d = want.desk.expect("route has a Desk");
+                            assert_eq!(num(&t, "controls-x") as f32, d.x, "desk x, {ctx}");
+                            assert_eq!(num(&t, "desk-w") as f32, d.w, "desk w, {ctx}");
+                            desk_seen = true;
+                        } else {
+                            assert_eq!(num(&t, "controls-x") as f32, l as f32 - 138.0, "{ctx}");
+                        }
+                        assert_eq!(flag(&t, "more-shown"), want.more.is_some(), "more shown, {ctx}");
+                        assert_eq!(flag(&t, "search-shown"), want.search.is_some(), "search shown, {ctx}");
+                        assert_eq!(flag(&t, "primary-shown"), want.primary.is_some(), "primary shown, {ctx}");
+                        assert_eq!(num(&t, "inline") as usize, want.inline.len(), "inline count, {ctx} elig {} menu {} cap {} acts {} var {} lead-end {}", num(&t, "n-elig"), num(&t, "n-menu"), num(&t, "capacity"), num(&t, "acts"), num(&t, "var"), num(&t, "lead-end"));
+                        assert_eq!(num(&t, "lead-end") as f32, want.lead_end, "lead end, {ctx}");
+                        if let Some(m) = want.more {
+                            assert_eq!(num(&t, "more-x") as f32, m.x, "more x, {ctx}");
+                            assert_eq!(num(&t, "more-y") as f32, m.y, "more y, {ctx}");
+                        }
+                        if let Some(p) = want.primary {
+                            assert_eq!(num(&t, "primary-x") as f32, p.x, "primary x, {ctx}");
+                            assert_eq!(num(&t, "primary-w") as f32, p.w, "primary w, {ctx}");
+                            assert_eq!(num(&t, "primary-y") as f32, p.y, "primary y, {ctx}");
+                            assert_eq!(num(&t, "primary-h") as f32, p.h, "primary h, {ctx}");
+                        }
+                        if let Some(s) = want.search {
+                            assert_eq!(flag(&t, "search-compact"), want.search_compact, "compact, {ctx}");
+                            assert_eq!(num(&t, "search-x") as f32, s.x, "search x, {ctx}");
+                            assert_eq!(num(&t, "search-w") as f32, s.w, "search w, {ctx}");
+                            assert_eq!(num(&t, "search-y") as f32, s.y, "search y, {ctx}");
+                            assert_eq!(num(&t, "search-h") as f32, s.h, "search h, {ctx}");
+                        }
+                        // The inline secondaries: which ids are on the bar, and where each one is.
+                        if variant == 1 {
+                            let mut got: Vec<(String, f32)> = Vec::new();
+                            for (n, id) in ["a", "b", "v", "i", "m"].iter().enumerate() {
+                                if flag(&t, &format!("vis{n}")) {
+                                    got.push((id.to_string(), num(&t, &format!("x{n}")) as f32));
+                                }
+                            }
+                            got.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                            let mut exp: Vec<(String, f32)> = want.inline.iter().map(|(id, r)| (id.clone(), r.x)).collect();
+                            exp.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                            assert_eq!(got, exp, "inline ids and x, {ctx}");
+                            inline_ids_seen += got.len();
+                        }
                     }
                 }
             }
         }
     }
+    assert!(presence_seen && desk_seen && inline_ids_seen > 1000, "the sweep reached presence, route and inline ids");
 }
 
 
@@ -302,4 +394,173 @@ export component Probe inherits Window {
     assert_eq!(num(&t, "w"), 138.0);
     t.set_property("three", Value::Bool(false)).unwrap();
     assert_eq!(num(&t, "w"), 92.0);
+}
+
+
+// ── Drawers, by behaviour: real pointer and key events through the interpreter ──
+
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, SharedString};
+
+fn press_key(t: &ComponentInstance, key: Key) {
+    let text = SharedString::from(key);
+    t.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    t.window().dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
+fn click(t: &ComponentInstance, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    t.window().dispatch_event(WindowEvent::PointerMoved { position });
+    t.window().dispatch_event(WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
+    t.window().dispatch_event(WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
+    slint::platform::update_timers_and_animations();
+}
+
+fn drawer_probe() -> ComponentInstance {
+    let t = instance(
+        r#"import { AppScaffold } from "app_scaffold.slint";
+import { AppDrawer } from "app_drawer.slint";
+export component Probe inherits Window {
+    in property <length> w: 500px;
+    in property <bool> sel: true;
+    in-out property <int> work-clicks: 0;
+    in-out property <int> lib-clicks: 0;
+    in-out property <int> insp-clicks: 0;
+    in-out property <int> closed: 0;
+    width: root.w; height: 600px;
+    f := AppScaffold { width: root.w; height: 600px; has-selection: root.sel; selection-key: "k";
+        drawer-closed => { root.closed += 1; }
+        work-a := FocusScope { x: 0px; y: 0px; width: 60px; height: 30px; }
+        work-b := FocusScope { x: 100px; y: 0px; width: 60px; height: 30px; }
+        work-hit := TouchArea { clicked => { root.work-clicks += 1; } }
+    }
+    lib := AppDrawer { x: 0px; y: 0px; width: f.sidebar-panel-width; height: 600px;
+        modal: f.sidebar-drawer; close-requested => { f.close-drawers(); }
+        lib-a := FocusScope { x: 0px; y: 40px; width: 60px; height: 30px; }
+        lib-b := FocusScope { x: 0px; y: 80px; width: 60px; height: 30px; }
+        lib-hit := TouchArea { x: 0px; y: 200px; width: 100px; height: 100px; clicked => { root.lib-clicks += 1; } }
+    }
+    if f.inspector-shown : insp := AppDrawer { x: f.inspector-x; y: f.inspector-body-y; width: f.inspector-width; height: 540px;
+        modal: f.inspector-drawer; close-requested => { f.dismiss(); }
+        insp-a := FocusScope { x: 0px; y: 10px; width: 60px; height: 30px; }
+        insp-hit := TouchArea { x: 0px; y: 200px; width: 100px; height: 100px; clicked => { root.insp-clicks += 1; } }
+    }
+    public function open-lib() { f.open-sidebar(); }
+    public function open-insp() { f.open-inspector(); }
+    public function focus-work() { work-a.focus(); }
+    out property <bool> sidebar-drawer: f.sidebar-drawer;
+    out property <bool> inspector-drawer: f.inspector-drawer;
+    out property <bool> inspector-available: f.inspector-available;
+    out property <bool> sidebar-open: f.sidebar-open;
+    out property <bool> work-focus: work-a.has-focus || work-b.has-focus;
+    out property <bool> lib-focus: lib.holds-focus || lib-a.has-focus || lib-b.has-focus;
+    out property <bool> lib-a-focus: lib-a.has-focus;
+    out property <bool> lib-b-focus: lib-b.has-focus;
+}"#,
+        "Probe",
+    );
+    t.show().unwrap();
+    t.window().set_size(slint::PhysicalSize::new(1400, 600));
+    t
+}
+
+fn inum(t: &ComponentInstance, name: &str) -> i64 {
+    num(t, name) as i64
+}
+
+/// A drawer is the scaffold's, so every app gets the same one: a click inside it reaches it, a click
+/// on the scrim closes it and reaches nothing under it, Escape closes it, one drawer at a time, the
+/// focus goes in, stays in on Tab, and comes back to the work.
+#[test]
+fn the_drawers_are_usable_exclusive_and_keep_the_focus() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = drawer_probe();
+    let call = |name: &str| {
+        t.invoke(name, &[]).unwrap();
+        slint::platform::update_timers_and_animations();
+    };
+    // 500 wide: neither pane fits beside the work.
+    call("open-lib");
+    assert!(flag(&t, "sidebar-drawer"));
+    // A click on the open drawer reaches the library, and the drawer stays open.
+    click(&t, 40.0, 250.0);
+    assert_eq!(inum(&t, "lib-clicks"), 1, "a click on the open library reaches it");
+    assert!(flag(&t, "sidebar-drawer"), "a click inside the drawer does not close it");
+    // A click on the scrim closes it and reaches nothing under it.
+    click(&t, 450.0, 250.0);
+    assert!(!flag(&t, "sidebar-drawer"), "a click on the scrim closes the drawer");
+    assert_eq!(inum(&t, "work-clicks"), 0, "the scrim took the click: nothing under it was reached");
+    assert_eq!(inum(&t, "closed"), 1);
+    // Closed, the work is reachable again.
+    click(&t, 450.0, 250.0);
+    assert_eq!(inum(&t, "work-clicks"), 1);
+
+    // One drawer at a time, either way round.
+    call("open-lib");
+    assert!(flag(&t, "sidebar-drawer") && !flag(&t, "inspector-drawer"));
+    call("open-insp");
+    assert!(flag(&t, "inspector-drawer"), "the inspector opens (Show details)");
+    assert!(!flag(&t, "sidebar-drawer"), "opening the inspector closed the library");
+    call("open-lib");
+    assert!(flag(&t, "sidebar-drawer") && !flag(&t, "inspector-drawer"), "and the library closed the inspector");
+    // The inspector drawer: a click inside reaches it; the scrim closes it.
+    call("open-insp");
+    click(&t, 500.0 - 292.0 + 40.0, 54.0 + 250.0);
+    assert_eq!(inum(&t, "insp-clicks"), 1, "a click on the open inspector reaches it");
+    assert!(flag(&t, "inspector-drawer"));
+    click(&t, 20.0, 250.0);
+    assert!(!flag(&t, "inspector-drawer"), "a click on the scrim closes the inspector");
+    assert!(flag(&t, "inspector-available"), "closed, it is on offer in the bar again");
+
+    // Focus: it goes into the drawer, Tab stays inside it, Escape closes it, focus returns to the work.
+    call("focus-work");
+    assert!(flag(&t, "work-focus"));
+    call("open-lib");
+    assert!(flag(&t, "lib-focus"), "the focus moved into the drawer");
+    assert!(!flag(&t, "work-focus"));
+    for _ in 0..12 {
+        press_key(&t, Key::Tab);
+        assert!(flag(&t, "lib-focus"), "Tab stayed inside the drawer");
+        assert!(!flag(&t, "work-focus"), "the covered work was reached by Tab");
+    }
+    press_key(&t, Key::Tab);
+    press_key(&t, Key::Tab);
+    press_key(&t, Key::Tab);
+    for _ in 0..12 {
+        press_key(&t, Key::Backtab);
+        assert!(flag(&t, "lib-focus"), "Shift+Tab stayed inside the drawer");
+        assert!(!flag(&t, "work-focus"), "the covered work was reached by Shift+Tab");
+    }
+    press_key(&t, Key::Escape);
+    assert!(!flag(&t, "sidebar-drawer"), "Escape from inside the drawer closed it, with no help from the app");
+    assert!(!flag(&t, "lib-focus"), "the focus left the closed drawer");
+    assert_eq!(inum(&t, "closed"), 3, "the app was told each drawer closed (scrim, scrim, Escape)");
+
+    // Escape over the work (the focus never moved into the drawer) closes it from the scaffold's scope.
+    call("focus-work");
+    call("open-insp");
+    assert!(flag(&t, "inspector-drawer"));
+    call("focus-work");
+    press_key(&t, Key::Escape);
+    assert!(!flag(&t, "inspector-drawer"), "Escape from the work closes the drawer from the scaffold");
+}
+
+/// A drawer that stops being one is closed: widen the window until the library fits beside the
+/// work, narrow it again, and it does not reopen by itself.
+#[test]
+fn a_drawer_does_not_reopen_by_itself_after_a_resize() {
+    slint::platform::set_platform(Box::new(Platform)).ok();
+    let t = drawer_probe();
+    t.set_property("sel", Value::Bool(false)).unwrap();
+    t.invoke("open-lib", &[]).unwrap();
+    slint::platform::update_timers_and_animations();
+    assert!(flag(&t, "sidebar-drawer"));
+    t.set_property("w", Value::Number(1200.0)).unwrap();
+    slint::platform::update_timers_and_animations();
+    assert!(!flag(&t, "sidebar-drawer"), "beside the work it is not a drawer");
+    t.set_property("w", Value::Number(500.0)).unwrap();
+    slint::platform::update_timers_and_animations();
+    assert!(!flag(&t, "sidebar-drawer"), "narrow again: it stays closed");
+    assert!(!flag(&t, "sidebar-open"), "the open flag was cleared when the sidebar became persistent");
 }

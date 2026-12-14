@@ -27,7 +27,23 @@
 //   if frame.inspector-shown : Rectangle { x: frame.inspector-x; y: frame.inspector-body-y;
 //       width: frame.inspector-width; height: frame.height - self.y; …the inspector… }
 //
-// (Slint gives a component one @children. The two siblings are why the geometry is public.)
+// (Slint gives a component one @children. The two siblings are why the geometry is public.) The
+// siblings are `AppDrawer`s (app_drawer.slint), placed AFTER the scaffold: that is what draws them
+// above this frame's scrim, so a click on an open drawer reaches it and a click on the scrim closes
+// it. I chose siblings, and not a second slot, because Slint has only one `@children` and an
+// AppDrawer is the same thing an app lays in the persistent rectangle, so one wrapper gives the
+// drawer its Escape, its Tab trap and its focus on opening, and the persistent panel costs nothing.
+//
+// Drawers, owned here so every app gets them right:
+//   - one at a time: opening one closes the other (`open-sidebar()`, `open-inspector()`, and the
+//     same when an app sets `sidebar-open` or `inspector-drawer-open` itself);
+//   - the scrim covers the body only and takes every click on it: it closes the drawer;
+//   - Escape closes it, from the scaffold's own scope over the work and from the AppDrawer's;
+//   - closing returns the focus to the work (`drawer-closed`), the nearest surviving neighbour:
+//     Slint cannot name the control that opened a drawer, so an app that wants that control says so
+//     in `drawer-closed`;
+//   - a drawer that stops being one (the window widened until the pane fits beside the work) is
+//     closed, so narrowing again does not reopen it by itself.
 //
 // What it decides, from the width it is given and nothing else:
 //
@@ -64,7 +80,12 @@ export component AppScaffold inherits Rectangle {
     callback inspector-closed();
     // Close wins, pinned or not: the inspector hides for THIS selection. A pin is kept, and the
     // next selection (a different `selection-key`) opens it again; it is not unpinned by closing.
-    public function dismiss() { root.dismissed-key = root.selection-key; root.inspector-drawer-open = false; root.inspector-closed(); }
+    public function dismiss() {
+        root.dismissed-key = root.selection-key;
+        if (root.inspector-drawer) { work-scope.focus(); root.drawer-closed(); }
+        root.inspector-drawer-open = false;
+        root.inspector-closed();
+    }
 
     // ── The decisions, from width alone (the width table; scaffold_layout.rs is its pure twin) ──
     //
@@ -86,6 +107,13 @@ export component AppScaffold inherits Rectangle {
     // Opened by the person over the work, when the sidebar or the inspector does not fit beside it.
     in-out property <bool> sidebar-open: false;
     in-out property <bool> inspector-drawer-open: false;
+    // The inspector is on offer: something is selected and it is not on screen (closed for this
+    // selection, or it does not fit beside the work). The bar's "Show details" is this.
+    out property <bool> inspector-available: root.has-selection && !root.inspector-shown;
+    changed sidebar-open => { if (root.sidebar-open) { root.inspector-drawer-open = false; } }
+    changed inspector-drawer-open => { if (root.inspector-drawer-open) { root.sidebar-open = false; } }
+    changed sidebar-persistent => { if (root.sidebar-persistent) { root.sidebar-open = false; } }
+    changed inspector-fits => { if (root.inspector-fits) { root.inspector-drawer-open = false; } }
     out property <bool> sidebar-drawer: root.sidebar-wanted && !root.sidebar-persistent && root.sidebar-open;
     out property <bool> inspector-drawer: root.inspector-wanted && !root.inspector-fits && root.inspector-drawer-open;
     // What persistently takes width from the work, and what is drawn.
@@ -105,14 +133,37 @@ export component AppScaffold inherits Rectangle {
     out property <length> focused-x: root.focused-plane == 0 ? 0px : root.focused-plane == 2 && root.inspector-shown ? root.inspector-x : root.work-x;
     out property <length> focused-width: root.focused-plane == 0 && root.sidebar-panel-width > 0px ? root.sidebar-panel-width
         : root.focused-plane == 2 && root.inspector-shown ? root.inspector-width : max(0px, root.work-width);
+    // A drawer closed: the focus has gone back to the work (the scaffold did it); an app may move it
+    // to a nearer neighbour.
+    callback drawer-closed();
     // Close whatever is open over the work. True when something was: the caller's Escape stops there.
     public function close-drawers() -> bool {
         if (root.sidebar-drawer || root.inspector-drawer) {
             root.sidebar-open = false;
             root.inspector-drawer-open = false;
+            work-scope.focus();
+            root.drawer-closed();
             return true;
         }
         return false;
+    }
+    // Open the library over the work (toggle: a second call closes it). One drawer at a time.
+    public function open-sidebar() {
+        if (root.sidebar-drawer) { root.close-drawers(); return; }
+        if (root.sidebar-wanted && !root.sidebar-persistent) {
+            root.inspector-drawer-open = false;
+            root.sidebar-open = true;
+        }
+    }
+    // Open the inspector: beside the work when it fits again (it was closed for this selection),
+    // otherwise as a drawer over it. One drawer at a time.
+    public function open-inspector() {
+        if (!root.has-selection) { return; }
+        root.dismissed-key = "";
+        if (!root.inspector-fits) {
+            root.sidebar-open = false;
+            root.inspector-drawer-open = true;
+        }
     }
 
     background: Theme.surface-work;
@@ -138,12 +189,26 @@ export component AppScaffold inherits Rectangle {
         height: root.height;
         clip: true;
         background: Theme.surface-work;
-        @children
+        // The work's own scope: the focus returns here when a drawer closes, and Escape reaches
+        // the scaffold from anywhere in the work. It is not a Tab stop and takes no click, and it
+        // rejects every key but Escape with a drawer open, so the app's own keys are untouched.
+        work-scope := FocusScope {
+            width: parent.width;
+            height: parent.height;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if (event.text == Key.Escape && root.close-drawers()) { return accept; }
+                return reject;
+            }
+            @children
+        }
     }
 
     // A drawer covers the body only, under a navy scrim; outside it dismisses.
     if root.sidebar-drawer || root.inspector-drawer : Rectangle {
         background: Theme.behind-tint;
+        // Takes every click on the covered body (nothing under it is reached) and closes the drawer.
         TouchArea { clicked => { root.close-drawers(); } }
     }
 

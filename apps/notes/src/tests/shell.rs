@@ -38,9 +38,11 @@ fn edit_and_done_sit_on_the_folder_line() {
 }
 
 #[test]
-fn the_library_is_laid_in_the_scaffold_and_a_drawer_opens_it_when_it_does_not_fit() {
+fn the_library_takes_the_width_the_scaffold_gives_it_and_aligns_the_toggle_to_the_seam() {
+    // What the drawer does when it is open is a behaviour test (window.rs,
+    // `the_library_and_the_inspector_open_over_the_page_one_at_a_time`). This is only the wiring
+    // that has no behaviour of its own to run.
     let s = ui_source();
     assert!(s.contains("frame.sidebar-panel-width"), "the library takes the width the scaffold gives it, drawer or beside");
-    assert!(s.contains("frame.close-drawers()"), "Escape closes an open drawer first");
     assert!(s.contains("header-sidebar-width:frame.sidebar-width"), "the toggle aligns to the sidebar seam");
 }
