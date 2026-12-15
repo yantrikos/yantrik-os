@@ -34,6 +34,24 @@ pub struct Record {
     pub since_unix: u64,
 }
 
+/// The first number a Mind's window has: 1 is the person's.
+pub const FIRST_INSTANCE: u32 = 2;
+
+/// The number in a Mind's window spelling, as `terminal#2` and `terminal.i2` both carry it: ASCII
+/// digits only, no sign, no leading zero, `2..=9999`. The one rule everywhere a window is named.
+pub fn window_number(digits: &str) -> Option<u32> {
+    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
+    (FIRST_INSTANCE..=9999).contains(&n).then_some(n)
+}
+
+/// The number of the Mind-window instance `app_id` (`<framework_id>.i<N>`), or `None`.
+pub fn instance_number(app_id: &str, framework_id: &str) -> Option<u32> {
+    window_number(app_id.strip_prefix(framework_id)?.strip_prefix(".i")?)
+}
+
 /// The shell's account of what it launched.
 #[derive(Debug, Default)]
 pub struct Seats {
@@ -56,11 +74,12 @@ impl Seats {
     /// own report of its windows, by its program.
     pub fn exited(&mut self, app_id: &str, pid: u32, report: impl Fn(&str) -> Option<Report>, alive: impl Fn(u32) -> bool) {
         let Some(open) = self.apps.get_mut(app_id).filter(|open| open.pid == pid) else { return };
-        // Only the framework app's default id can hand over to the person's window: a record of
-        // another id (a Mind's `terminal.i<N>`) is its own child's and ends with it.
-        let default_id = framework::by_program(&open.binary).filter(|a| a.id == app_id);
-        let instance = default_id
-            .and(report(&open.binary))
+        // A Mind's window (`<framework id>.i<N>`) is its own child's and ends with it; every other
+        // id (the person's launch, under whatever id the dock gives it) may hand over.
+        let minds_window = framework::by_program(&open.binary).is_some_and(|a| instance_number(app_id, a.id).is_some());
+        let instance = (!minds_window)
+            .then(|| report(&open.binary))
+            .flatten()
             .filter(|r| r.person > 0 && r.pid != pid && alive(r.pid));
         match instance {
             // A second copy handed the person's launch over and left: the window is the instance's.

@@ -22,7 +22,7 @@ pub const APP: &str = "terminal";
 pub const NO_TOKEN_REFUSAL: &str = "A Terminal window of your own needs an agent token; this call carried none that the shell believed. The person's Terminal is theirs and is not yours to open or drive.";
 
 /// The first number a Mind's window has: 1 is the person's.
-pub const FIRST: u32 = 2;
+pub const FIRST: u32 = yantrik_shell_core::seats::FIRST_INSTANCE;
 
 /// The id a window is launched, registered and answers under: `terminal.i2`.
 pub fn app_id(n: u32) -> String {
@@ -37,23 +37,13 @@ pub fn name(n: u32) -> String {
 /// The number in `terminal#2`, or `None` for anything else (`terminal`, `terminal#1`, `terminal#x`).
 pub fn parse(name: &str) -> Option<u32> {
     let digits = name.trim().strip_prefix(APP)?.strip_prefix('#')?;
-    // ASCII digits only, no leading zero, no sign: the one rule everywhere a window is named.
-    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let n: u32 = digits.parse().ok()?;
-    (FIRST..=9999).contains(&n).then_some(n)
+    // The one rule everywhere a window is named lives in the shell core.
+    yantrik_shell_core::seats::window_number(digits)
 }
 
 /// The number of the window `app_id` (`terminal.i2`) is, if it is a Mind's.
 pub fn number_of(app_id: &str) -> Option<u32> {
-    let digits = app_id.strip_prefix(APP)?.strip_prefix(".i")?;
-    // The same spelling `parse` takes: ASCII digits, no sign, no leading zero, at most four.
-    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let n: u32 = digits.parse().ok()?;
-    (FIRST..=9999).contains(&n).then_some(n)
+    yantrik_shell_core::seats::instance_number(app_id, APP)
 }
 
 /// The highest window number given out (the name `terminal#N` takes up to four digits).
@@ -798,8 +788,10 @@ mod tests {
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
         pin(n, 4242);
+        let own = |k: u32| pinned_up(k, |_| Some(4242), |_| true).is_some();
+        assert_eq!(plan("agent:a", "tok-a", root, own, |_| false), Plan::Reuse(n), "pinned and up is a Reuse, so the forget below is what the test pins");
         forget(n);
-        assert_eq!(plan("agent:a", "tok-a", root, |_| false, |_| false), Plan::Start(n + 1), "never Reuse after a failed start");
+        assert_eq!(plan("agent:a", "tok-a", root, own, |_| false), Plan::Start(n + 1), "never Reuse after a failed start");
     }
 
     #[test]

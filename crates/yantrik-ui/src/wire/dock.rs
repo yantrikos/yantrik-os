@@ -2002,6 +2002,23 @@ mod tests {
         assert_eq!(handed_over_window("notes", &ExitVerdict::SecondCopy, 120, true), None);
     }
 
+    /// The handover branch of the reaper forgets the window; the reaper waits, unpins and drops the
+    /// record, in that order, before it reaps (#1742, round 11).
+    #[test]
+    fn the_reaper_forgets_a_handover_and_unpins_before_it_reaps() {
+        let src = include_str!("dock.rs");
+        let f = &src[src.find("let mut second_copy = false;").unwrap()..];
+        let f = &f[..f.find("crate::mind_view::mark_exited(pid)").unwrap()];
+        let handover = &f[f.find("if let Some(n) = handed_over_window(").unwrap()..];
+        let handover = &handover[..handover.find("} else { match verdict").unwrap()];
+        assert!(handover.contains("crate::terminal_windows::forget(n)"), "{handover}");
+        let wait = f.find("wait_unreaped(pid)").unwrap();
+        let unpin = f.find("crate::terminal_windows::unpin(n)").unwrap();
+        let mark = f.find("crate::running::mark_exited(&id, pid)").unwrap();
+        let reap = f.find("child.wait()").unwrap();
+        assert!(wait < unpin && unpin < mark && mark < reap, "wait_unreaped, unpin, mark_exited, then child.wait()");
+    }
+
     #[test]
     fn a_second_copy_inside_the_grace_still_hands_over() {
         // The window was on screen at the moment of exit and was brought forward.
