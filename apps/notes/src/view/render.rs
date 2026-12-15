@@ -117,6 +117,11 @@ pub fn render(ui: &NotesApp, window: WindowId, m: &Model, changed: &Changed) {
     if changed.has(PREVIEW) {
         page(ui, &pane.page, m.for_mind);
     }
+    // A glyph that left the bar (ⓘ goes with a trashed note) takes the bar's memory of the keyboard with it, in
+    // this update: not as a side effect of a frame destroying it.
+    if !ui.get_details_listed() {
+        ui.invoke_forget_bar_focus("details".into());
+    }
     // Last: a focus or a caret lands on what was just drawn. The keys are moved only in the
     // focused window: a window behind it that was shown a note does not take them, since taking
     // them is what tells Notes the person moved there.

@@ -237,7 +237,16 @@ export component AppHeader inherits Rectangle {
     out property <bool> search-focused: contract-input.has-focus;
     in-out property <string> held-id;
     in-out property <string> focus-id; in-out property <int> focus-serial: 0;
-    public function focus-action(id: string) { root.focus-id = id; root.focus-serial += 1; }
+    // The memory is set in the call itself (`held-id` too): the glyph takes the real focus when its
+    // `changed focus-serial` runs, which waits for the event loop, so a read right after must not depend on that.
+    // The host says only ids that are on the bar; `forget-action` is how it says one left.
+    public function focus-action(id: string) { root.focus-id = id; root.focus-serial += 1; root.held-id = id; }
+    // The glyph for `id` left the bar: nothing remembers the keyboard on it, now. A destroyed glyph reports no
+    // `changed`, and the probe below needs a frame to count, so the host that drops the action says so.
+    public function forget-action(id: string) {
+        if (root.focus-id == id) { root.focus-id = ""; }
+        if (root.held-id == id) { root.held-id = ""; }
+    }
     // The remembered glyph never outlives its glyph: forgotten once no action carries its id.
     property <int> focus-present: lead-id.n + act-id.n;
     lead-id := IdProbe { visible: false; actions: root.leading-actions; want: root.focus-id; }

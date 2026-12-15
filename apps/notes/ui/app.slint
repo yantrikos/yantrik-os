@@ -72,7 +72,9 @@ export component NotesApp inherits AppWindow {
  // The bar control that opened the drawer now open: the focus goes back to it when it closes.
  out property <string> opener;
  public function press-bar(id:string){root.header-action(id);}
- public function focus-bar(id:string){root.header-focus-action(id);}
+ // A focus is put only on a glyph that is on the bar: ⓘ is there while the note offers its source.
+ public function focus-bar(id:string){if(id!="details"||root.details-listed){root.header-focus-action(id);}}
+ public function forget-bar-focus(id:string){root.header-forget-action(id);}
  out property <string> bar-focused:root.header-focused-action;
  // The plane that has the keyboard, for the sunrise (slice 2).
  plane-x:frame.focused-x;plane-width:frame.focused-width;
@@ -240,7 +242,7 @@ export component NotesApp inherits AppWindow {
   Rectangle {vertical-stretch:1;
    frame:=AppScaffold {width:parent.width;height:parent.height;
     // A drawer closed: the focus goes back to the page (or the editor), the nearest thing that survives.
-    drawer-closed=>{if(root.opener!=""){root.header-focus-action(root.opener);}else{root.focus-content();}root.opener="";}
+    drawer-closed=>{if(root.opener!=""){root.focus-bar(root.opener);}else{root.focus-content();}root.opener="";}
     sidebar-wanted:!root.focus-mode;
     // Selected: a note open on its page that has a source to show, who wrote it or the notes it names.
     has-selection:root.opened&&root.preview&&!root.trashed&&(root.page-by-y!=""||root.page-names.length>0||root.page-named-by.length>0);
