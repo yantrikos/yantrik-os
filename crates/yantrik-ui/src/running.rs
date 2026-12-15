@@ -216,7 +216,7 @@ mod tests {
     /// that holds the person's window; only a Mind's `<id>.i<N>` does not (#1742, round 11).
     #[test]
     fn every_framework_app_under_its_dock_id_still_moves_to_the_persons_window() {
-        use yantrik_shell_core::seats::{Report, Seats};
+        use yantrik_shell_core::seats::Seats;
         let mut seen = std::collections::HashSet::new();
         for a in yantrik_ipc_contracts::framework_apps::FRAMEWORK_APPS {
             let id = yantrik_ui_kit::app_names::icon_id_for(a.id);
