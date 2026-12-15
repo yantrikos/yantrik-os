@@ -2765,6 +2765,12 @@ with tempfile.TemporaryDirectory() as d:
         act(module, "terminal", name, args)
     s = read(state)
     acts = [(a["app"], a["action"]) for a in s.get("acted", [])]
+    # Round 13: this bridge names `terminal#N` to `yos` and nothing else. `yos` hands a Mind's window call to
+    # the shell (`shell.window_act` / `window_describe`; its own selftest checks that), so the bridge never
+    # dials a window's socket, whose peer check cannot hold across the Mind's pid namespace.
+    source = SOURCE.read_text()
+    check("the bridge never opens a Mind's window socket itself",
+          "app-terminal.i" not in source and not re.search(r"connect\([^)]*terminal", source), None)
     check("send_input, open_directory, set_layout, split_pane, focus_pane and set_opacity go to terminal#2",
           all(("terminal#2", n) in acts for n in ("send_input", "open_directory", "set_layout", "split_pane", "focus_pane", "set_opacity"))
           and not any(a[0] == "terminal" for a in acts), acts)

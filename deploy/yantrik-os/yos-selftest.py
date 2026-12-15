@@ -869,6 +869,58 @@ def check_send_mail():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_window_through_the_shell():
+    """A Mind's `terminal#N` act or describe goes to the shell's `window_act` / `window_describe`, and the
+    window's socket is never dialled from a Mind's side: no door, no SO_PEERCRED across pid namespaces."""
+    print("a Mind's window is reached through the shell, never dialled")
+    runtime = tempfile.mkdtemp(prefix="yos-window-bridge-")
+    (pathlib.Path(runtime) / "yantrik").mkdir(parents=True)
+    yos = load_yos(runtime)
+    real_request, real_open = yos.request, yos.open_socket
+    sent, dialled = [], []
+
+    def fake(name, method, params=None, timeout=40, waited=False):
+        sent.append((name, method, params))
+        if name != "shell":
+            raise AssertionError("dialled %s" % name)
+        return {"result": {"window": "terminal#2", "reply": {"summary": "ok", "accepted": True, "settled": True}}}
+
+    def no_dial(path, timeout):
+        dialled.append(path)
+        raise yos.Unreachable("dialled " + path)
+
+    yos.request, yos.open_socket = fake, no_dial
+    try:
+        got = real_request("terminal#2", "app.act", {"action": "new_tab", "args": {"a": 1}, "grant": "g1", "agent_token": "tok-x"})
+        check("an act comes back as the window's own answer", got.get("summary") == "ok", got)
+        check("and went to shell.window_act, with the window, action, args and grant",
+              sent[-1][0] == "shell" and sent[-1][2]["action"] == "window_act"
+              and sent[-1][2]["args"] == {"window": "terminal#2", "action": "new_tab", "args": "{\"a\": 1}", "grant": "g1"}, sent[-1])
+        check("the token rides to the shell as the call's own agent_token, not inside the arguments",
+              sent[-1][2]["agent_token"] == "tok-x" and "tok-x" not in json.dumps(sent[-1][2]["args"]), sent[-1])
+        real_request("terminal#2", "app.describe", {"agent_token": "tok-x"})
+        check("a describe goes to shell.window_describe", sent[-1][2]["action"] == "window_describe" and sent[-1][2]["args"] == {"window": "terminal#2"}, sent[-1])
+        check("no call dialled app-terminal.iN.sock", not dialled and all(n == "shell" for n, _, _ in sent), (dialled, sent))
+        yos.request = lambda *a, **k: {"result": {}}
+        refused = ""
+        try:
+            real_request("terminal#2", "app.act", {"action": "new_tab", "agent_token": "tok-x"})
+        except yos.Unreachable as e:
+            refused = str(e)
+        check("a shell that carried nothing is 'not open', which the bridge reads as no window", "is not open" in refused, refused)
+        yos.request = fake
+        os.environ.pop(yos.AGENT_TOKEN_ENV, None)
+        sent.clear()
+        try:
+            real_request("terminal#2", "app.act", {"action": "new_tab"})
+        except (yos.Unreachable, AssertionError):
+            pass
+        check("a caller with no token (the person's tool) keeps the direct path and its peer check",
+              not any((p or {}).get("action") in ("window_act", "window_describe") for _, _, p in sent), (sent, dialled))
+    finally:
+        yos.request, yos.open_socket = real_request, real_open
+
+
 def check_window_peer():
     """A Mind's window is the process the shell started: a listener at its number gets nothing."""
     print("a Mind's window socket is answered by the shell's own child, or nothing is sent")
@@ -2137,6 +2189,7 @@ def main():
         check_busy_shell()
         check_send_mail()
         check_window_peer()
+        check_window_through_the_shell()
 
         print("ensure_service, with no desktop to ask")
         out, err, code = run(lambda: yos.ensure_service("notifications"))

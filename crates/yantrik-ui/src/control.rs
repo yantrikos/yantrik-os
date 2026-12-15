@@ -1191,6 +1191,62 @@ pub fn publish(
             },
         )
         .action(
+            // A Mind's own Terminal window cannot be reached by the Mind: it runs in a pid
+            // namespace where the window has no door socket and SO_PEERCRED names a peer outside it
+            // as 0 (VM 541, round 13). The shell is on the host, so it carries the call: it checks
+            // the window is this Mind's, started with this token, and up, then connects with the
+            // peer check that works there. Never the person's Terminal: only `terminal#2` and up.
+            Action::new(
+                "window_act",
+                "Act on your own Terminal window, `terminal#N` (the name `open_app terminal` answered with). The shell carries the call to the window and returns its answer in `reply`; the window grades the action as the same action on the person's Terminal, and `send_input` keeps that grade. The person's own Terminal is never reachable here.",
+            )
+            .arg(Param::text("window").describe("Your window's name, `terminal#2` to `terminal#9999`"))
+            .arg(Param::text("action").describe("The Terminal action to run in it"))
+            .arg(Param::text("args").describe("The action's arguments as one JSON object. Default `{}`").optional())
+            .arg(Param::text("grant").describe("The person's grant for this action, when one was asked for").optional())
+            .arg(Param::text("expect_revision").describe("The revision the act expects, when it guards one").optional())
+            .risk("standard"),
+            move |args| {
+                let window = args["window"].as_str().unwrap_or_default().to_string();
+                let action = args["action"].as_str().unwrap_or_default().trim().to_string();
+                if action.is_empty() {
+                    return Err("`action` is empty".into());
+                }
+                let given: serde_json::Value = match args["args"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                    Some(text) => serde_json::from_str(text).map_err(|_| "`args` must be one JSON object".to_string())?,
+                    None => serde_json::json!({}),
+                };
+                if !given.is_object() {
+                    return Err("`args` must be one JSON object".into());
+                }
+                let mut params = serde_json::json!({ "action": action, "args": given });
+                for key in ["grant", "expect_revision"] {
+                    if let Some(v) = args[key].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                        params[key] = if key == "expect_revision" {
+                            v.parse::<u64>().map(serde_json::Value::from).unwrap_or_else(|_| serde_json::Value::from(v))
+                        } else {
+                            serde_json::Value::from(v)
+                        };
+                    }
+                }
+                crate::terminal_windows::carry_for_mind(&window, "app.act", params)
+            },
+        )
+        .action(
+            // The read half of `window_act`: the window's own `app.describe` (its state and the
+            // actions with their grades), carried by the shell.
+            Action::new(
+                "window_describe",
+                "Describe your own Terminal window, `terminal#N`: the shell carries the read to the window and returns its answer in `reply`. The person's own Terminal is never reachable here.",
+            )
+            .arg(Param::text("window").describe("Your window's name, `terminal#2` to `terminal#9999`"))
+            .risk("standard"),
+            move |args| {
+                let window = args["window"].as_str().unwrap_or_default().to_string();
+                crate::terminal_windows::carry_for_mind(&window, "app.describe", serde_json::json!({}))
+            },
+        )
+        .action(
             // Deferred, and the handshake with yantrik-mind is what proved it. This returned
             // `settled: true` while the shell still reported "0 windows open" and no app socket
             // had appeared — a driver reading that would report a launch it had only requested.

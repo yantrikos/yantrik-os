@@ -606,7 +606,18 @@ def request(name, method, params=None, timeout=40, waited=False):
     the app is starting, and the answer waits for it (`still_starting`).
 
     Raises `Unreachable` rather than exiting, so both kinds of caller can be written.
+
+    A Mind's own window, `terminal#N`, is not dialled from here by a caller that holds an agent token
+    (#1742, round 13): inside the Mind's sandbox the window has no door socket, and the kernel names
+    a peer outside this pid namespace as 0, so neither the connection nor the peer check below can
+    hold. The shell is on the host, where they do: it is asked to carry the call (`through_the_shell`).
+    A caller with no token (the person's own tools, in the person's namespace) goes direct, checked
+    by `window_peer_problem`.
     """
+    if method in ("app.describe", "app.act") and _MIND_WINDOW.match(str(name or "")):
+        token = ((params or {}).get("agent_token") or _token_from_environment() or "").strip()
+        if token:
+            return through_the_shell(name, method, params or {}, token, timeout)
     if not waited:
         start_if_on_demand(name, (params or {}).get("agent_token"))
         # An app of the framework that is not running is started with no window, and the call
@@ -674,6 +685,30 @@ def request(name, method, params=None, timeout=40, waited=False):
     raise Unreachable(
         "%s is not open. If it is an app, open it first: act shell open_app name=%s — then "
         "describe it again. (`yos ls` shows what is open and what can be opened.)" % (name, name))
+
+
+_MIND_WINDOW = re.compile(r"^terminal#([2-9]|[1-9][0-9]{1,3})$")
+
+
+def through_the_shell(name, method, params, token, timeout):
+    """A Mind's `app.describe` / `app.act` on its own window `name`, asked of the shell, which checks
+    the window is this Mind's and carries the call from the host side (`shell.window_describe` /
+    `shell.window_act`). Returns what the window answered. The window's socket is never opened here,
+    and the token goes to the shell only, as every call to it does."""
+    if method == "app.describe":
+        action, args = "window_describe", {"window": name}
+    else:
+        args = {"window": name, "action": params.get("action"), "args": json.dumps(params.get("args") or {})}
+        for key in ("grant", "expect_revision"):
+            if params.get(key) not in (None, ""):
+                args[key] = str(params[key])
+        action = "window_act"
+    reply = request("shell", "app.act", {"action": action, "args": args, "agent_token": token},
+                    timeout=max(timeout, 45))
+    answered = (reply.get("result") or {}).get("reply") if isinstance(reply, dict) else None
+    if not isinstance(answered, dict):
+        raise Unreachable("%s is not open for you: the shell did not carry the call" % name)
+    return answered
 
 
 def call(name, method, params=None, timeout=40):

@@ -407,6 +407,65 @@ pub fn connect_window(n: u32, deadline: std::time::Instant) -> Result<std::os::u
     crate::ask_window_reading::connect_by(&path.to_string_lossy(), deadline)
 }
 
+/// The refusal for a window a Mind may not carry a call to: not its own, not open, or not up. One
+/// sentence for all three, so a Mind learns nothing of another Mind's windows. It says "is not
+/// open", which `yos-mcp` reads as `NO_TERMINAL_WINDOW`.
+pub fn not_open_for_you(window: &str) -> String {
+    format!("`{}` is not open for you, so nothing was done. The person's Terminal and other Minds' windows are never acted on through here.", window.trim())
+}
+
+/// The window number `window` names when it is one of `mind`'s own, started with this very
+/// `token`, and its child is up (`up(n)`). Anything else is [`not_open_for_you`], whatever the
+/// reason; the person's `terminal` (and `terminal#1`) never parse as a Mind's number.
+pub fn owned_by(window: &str, mind: &str, token: &str, up: impl Fn(u32) -> bool) -> Result<u32, String> {
+    let refused = || not_open_for_you(window);
+    let n = parse(window).ok_or_else(refused)?;
+    let digest = fingerprint(token);
+    let mine = with(|w| w.started.iter().any(|s| s.n == n && s.mind == mind && s.token == digest));
+    if mine && up(n) { Ok(n) } else { Err(refused()) }
+}
+
+/// One `app.describe` or `app.act` on window `n`, sent by the shell from the host namespace: the
+/// socket is connected through [`connect_window`], which checks the answering process is the shell's
+/// own child with `SO_PEERCRED` where it means something. The Mind never connects, so neither the
+/// door nor a peer check across pid namespaces is asked of it. `token` is the Mind's own agent
+/// token, verified by the shell for this call; it rides only as the request's `agent_token`, which
+/// is how the window names the owner. Blocks: never call it on the UI thread.
+pub fn carry(n: u32, method: &str, params: serde_json::Value, token: &str, budget: std::time::Duration) -> Result<serde_json::Value, String> {
+    use std::io::Write;
+    let deadline = std::time::Instant::now() + budget;
+    let mut stream = connect_window(n, deadline).map_err(|_| not_open_for_you(&name(n)))?;
+    let mut params = params;
+    if let Some(object) = params.as_object_mut() {
+        object.insert("agent_token".into(), serde_json::Value::String(token.to_string()));
+    }
+    let request = yantrik_ipc_transport::RpcRequest::new(method, params, 1);
+    let line = serde_json::to_string(&request).map_err(|e| e.to_string())? + "\n";
+    stream.set_write_timeout(Some(budget)).map_err(|e| e.to_string())?;
+    stream.write_all(line.as_bytes()).map_err(|e| format!("write failed ({e})"))?;
+    let reply = crate::ask_window_reading::read_line_by(&stream, crate::ask_window_reading::MOST_REPLY, deadline)
+        .map_err(|e| format!("`{}` closed the connection without answering ({e}); the act may or may not have run.", name(n)))?;
+    let reply: yantrik_ipc_transport::RpcResponse = serde_json::from_slice(&reply).map_err(|e| format!("bad reply ({e})"))?;
+    match reply.error {
+        Some(e) => Err(e.message),
+        None => Ok(reply.result.unwrap_or(serde_json::Value::Null)),
+    }
+}
+
+/// What `shell.window_act` / `shell.window_describe` do for the calling Mind: check the window is
+/// its own and up, then carry the call to it off the UI thread. `method` is `app.act` or
+/// `app.describe`; `params` is what the window gets (the action, its arguments, a grant).
+pub fn carry_for_mind(window: &str, method: &'static str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let (Some(mind), Some(token)) = (crate::mind_view::mind_id_now(), yantrik_app_runtime::control::agent_token()) else {
+        return Err(not_open_for_you(window));
+    };
+    let n = owned_by(window, &mind, &token, |n| own_child_alive(n))?;
+    let work = move || carry(n, method, params, &token, std::time::Duration::from_secs(40)).map(|reply| serde_json::json!({ "window": name(n), "reply": reply }));
+    yantrik_app_runtime::control::answer_later(work)
+        .map(|()| serde_json::json!({ "answering": "off the UI thread" }))
+        .or_else(|work| work())
+}
+
 /// Whether the shell's own child for window `n` is alive and is what answers on its socket.
 pub fn answers_as_child(n: u32) -> bool {
     own_child_alive(n) && connect_window(n, std::time::Instant::now() + std::time::Duration::from_millis(500)).is_ok()
@@ -860,5 +919,66 @@ mod tests {
         assert_eq!((first, second), (Plan::Start(2), Plan::Start(3)));
         // Pinned to this process but not in the shell's registry: not up, so a new window.
         assert_eq!(third, Plan::Start(4));
+    }
+
+    // Round 13: a Mind's calls to its own window are carried by the shell.
+
+    fn started(n: u32, mind: &str, token: &str) {
+        with(|w| {
+            w.started.push(Started { n, mind: mind.into(), token: fingerprint(token), home: PathBuf::from("/nonexistent"), pid: Some(1) });
+        });
+    }
+
+    #[test]
+    fn a_mind_may_act_on_its_own_window() {
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        started(3, "agent:a", "tok-a");
+        assert_eq!(owned_by("terminal#3", "agent:a", "tok-a", |_| true), Ok(3));
+    }
+
+    #[test]
+    fn another_mind_or_the_same_mind_with_another_token_is_refused() {
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        started(3, "agent:a", "tok-a");
+        let refused = not_open_for_you("terminal#3");
+        assert_eq!(owned_by("terminal#3", "agent:b", "tok-a", |_| true), Err(refused.clone()));
+        assert_eq!(owned_by("terminal#3", "agent:a", "tok-other", |_| true), Err(refused.clone()));
+        assert_eq!(owned_by("terminal#4", "agent:a", "tok-a", |_| true), Err(not_open_for_you("terminal#4")), "a window the shell never started");
+        assert!(refused.contains("is not open"), "yos-mcp reads this as NO_TERMINAL_WINDOW: {refused}");
+    }
+
+    #[test]
+    fn a_window_whose_pinned_child_is_not_up_is_refused() {
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        started(3, "agent:a", "tok-a");
+        assert!(owned_by("terminal#3", "agent:a", "tok-a", |_| false).is_err());
+    }
+
+    #[test]
+    fn the_persons_terminal_is_never_reachable_through_the_bridge() {
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        started(3, "agent:a", "tok-a");
+        for name in ["terminal", "terminal#1", "terminal#0", "terminal#03", "app-terminal", "terminal.i3", ""] {
+            assert!(owned_by(name, "agent:a", "tok-a", |_| true).is_err(), "{name:?}");
+        }
+    }
+
+    /// The shell connects (host namespace, where `check_peer` works); the Mind never does. The
+    /// handlers hold no socket of the window's and no peer check of their own.
+    #[test]
+    fn the_bridge_runs_the_peer_check_on_the_host_side_only() {
+        let src = include_str!("terminal_windows.rs");
+        let carry = &src[src.find("pub fn carry(").unwrap()..src.find("pub fn carry_for_mind").unwrap()];
+        assert!(carry.contains("connect_window("), "the host side connects, with check_peer");
+        let control = include_str!("control.rs");
+        let action = &control[control.find("\"window_act\"").unwrap()..control.find("\"window_describe\"").unwrap()];
+        assert!(!action.contains("connect_window") && !action.contains("SO_PEERCRED"), "the action only hands over to carry_for_mind");
+        assert!(action.contains("carry_for_mind("));
+        let for_mind = &src[src.find("pub fn carry_for_mind").unwrap()..src.find("pub fn answers_as_child").unwrap()];
+        assert!(for_mind.contains("answer_later("), "answered off the UI thread");
     }
 }
