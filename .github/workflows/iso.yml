@@ -60,11 +60,14 @@ on:
         type: boolean
         default: true
 
-# One image at a time per ref. A second push while the first is still building replaces it:
-# the newer commit is the one worth an hour and a half of a runner.
+# One image at a time per ref. A second push or dispatch while the first is still building
+# replaces it: the newer commit is the one worth an hour and a half of a runner. The daily
+# schedule never replaces a running build; it waits, and then its own check finds the commit
+# already published and builds nothing. On 15 Dec 2026 the schedule, starting hours late as it
+# does, cancelled a dispatched nightly of the same commit after 2 h 17 min.
 concurrency:
   group: iso-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 env:
   CARGO_TERM_COLOR: always
