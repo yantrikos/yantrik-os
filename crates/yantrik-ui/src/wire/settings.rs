@@ -1543,6 +1543,16 @@ mod tests {
         assert_eq!(code.matches("base_url: e.base_url.clone().into()").count(), 1, "only this line, in this test, names it");
     }
 
+    /// #1759: the nightly image carries Yantrik Mind, and carrying it is not choosing it. The one
+    /// switch is `DEFAULT_MIND`; while it names something else, a Mind that is installed and
+    /// attached answers only for a person who picked it.
+    #[test]
+    fn yantrik_mind_on_the_image_is_not_the_default() {
+        assert_ne!(DEFAULT_MIND, crate::memory_grants::FIRST_PARTY_MIND);
+        assert_ne!(preference(""), crate::memory_grants::FIRST_PARTY_MIND);
+        assert_eq!(preference("mind"), "mind", "a person who chose it still gets it");
+    }
+
     #[test]
     fn a_person_who_never_chose_a_mind_prefers_hermes() {
         assert_eq!(preference(""), "hermes");

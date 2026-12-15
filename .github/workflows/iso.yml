@@ -155,9 +155,83 @@ jobs:
           [ "$build" = true ] || exit 0
           echo "### $channel build of \`$(git describe --tags --match "v[0-9]*" --always)\` (publish: $publish)" >> "$GITHUB_STEP_SUMMARY"
 
+  # Yantrik Mind, built beside the OS and carried as a bundle (#1759, epic #1756). It is a choice
+  # the person can make, not the default (crates/yantrik-ui/src/wire/settings.rs DEFAULT_MIND).
+  # It runs in parallel with the OS build, so it adds a runner, not much wall time. The revision
+  # is the one line of deploy/yantrik-os/mind-rev; the companion revision comes from the Mind.
+  mind:
+    name: build Yantrik Mind
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: os
+          persist-credentials: false
+      - name: Which Mind, and which companion
+        id: rev
+        run: |
+          mind="$(grep -v '^[[:space:]]*#' os/deploy/yantrik-os/mind-rev | tr -d '[:space:]')"
+          [[ "$mind" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::deploy/yantrik-os/mind-rev must hold one full sha, got '$mind'"; exit 1; }
+          echo "mind=$mind" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: yantrikos/yantrik-mind
+          ref: ${{ steps.rev.outputs.mind }}
+          path: yantrik-mind
+          persist-credentials: false
+      - name: The companion the Mind names
+        id: companion
+        run: |
+          sha="$(tr -d '[:space:]' < yantrik-mind/.github/companion-rev)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::yantrik-mind/.github/companion-rev is not a full sha: '$sha'"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # The Mind's root Cargo.toml path-depends on ../yantrik-companion.
+      - uses: actions/checkout@v4
+        with:
+          repository: yantrikos/yantrik-companion
+          ref: ${{ steps.companion.outputs.sha }}
+          path: yantrik-companion
+          persist-credentials: false
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libspeechd-dev libclang-dev pkg-config libasound2-dev libssl-dev libdbus-1-dev
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: yantrik-mind
+          key: mind-v1
+          cache-on-failure: true
+      - name: Build, stamped
+        working-directory: yantrik-mind
+        run: |
+          YM_BUILD_COMMIT="$(git rev-parse --short HEAD)" cargo build --release --locked -p mind-core -p mind-memory-mcp
+      - name: Package the bundle
+        id: pack
+        working-directory: yantrik-mind
+        run: |
+          deploy/yantrik-os/package.sh --out "$RUNNER_TEMP/mind-bundle"
+          ls -la "$RUNNER_TEMP/mind-bundle"
+          bundle="$(find "$RUNNER_TEMP/mind-bundle" -maxdepth 1 -name 'yantrik-mind-*-linux-amd64.tar.zst' | head -1)"
+          [ -f "$bundle" ] || { echo "::error::package.sh produced no bundle"; exit 1; }
+          echo "### Yantrik Mind \`${{ steps.rev.outputs.mind }}\` (companion \`${{ steps.companion.outputs.sha }}\`)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mind-bundle
+          path: ${{ runner.temp }}/mind-bundle/yantrik-mind-*-linux-amd64.tar.zst
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   iso:
     name: build, boot, publish
-    needs: decide
+    needs: [decide, mind]
     if: needs.decide.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -266,13 +340,20 @@ jobs:
             echo "binaries=$(printf '%s\n' "$build" | sed -n 's/^binaries=//p')"
           } >> "$GITHUB_OUTPUT"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: mind-bundle
+          path: ${{ runner.temp }}/mind-bundle
+
       - name: Assemble the ISO
         id: iso
         env:
-          YANTRIK_ISO_WITHOUT_MIND: "1"
           YANTRIK_UPDATE_CHANNEL: ${{ needs.decide.outputs.channel }}
           RELEASE_TARBALL: ${{ steps.bundle.outputs.path }}
         run: |
+          MIND_TARBALL="$(find "$RUNNER_TEMP/mind-bundle" -maxdepth 1 -name 'yantrik-mind-*-linux-amd64.tar.zst' | head -1)"
+          [ -f "$MIND_TARBALL" ] || { echo "::error::the Mind job left no bundle"; exit 1; }
+          export MIND_TARBALL
           mkdir -p "$RUNNER_TEMP/iso" && cd "$RUNNER_TEMP/iso"
           bash "$GITHUB_WORKSPACE/deploy/yantrik-os/build-debian-iso.sh"
           iso="$(find "$RUNNER_TEMP/iso" -maxdepth 1 -type f -name 'yantrik-os-*.iso' | head -1)"
