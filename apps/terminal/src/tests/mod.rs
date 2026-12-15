@@ -217,3 +217,19 @@ pub(crate) fn folder(paths: &Paths, name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::canonicalize(dir).unwrap()
 }
+
+/// `App::MIND_WINDOWS` lets a start drawn for a Mind through as `i<N>`: one app sets it.
+#[test]
+fn only_the_terminal_has_mind_windows() {
+    let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut setting: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&apps).unwrap().flatten() {
+        let Ok(files) = std::fs::read_dir(entry.path().join("src")) else { continue };
+        for file in files.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "rs")) {
+            if std::fs::read_to_string(file.path()).unwrap_or_default().contains("const MIND_WINDOWS: bool = true;") {
+                setting.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert_eq!(setting, ["terminal"]);
+}

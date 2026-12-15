@@ -95,6 +95,10 @@ impl App for Terminal {
     /// The control surface's id, as it always was: `yos act terminal ...`.
     const ID: &'static str = "terminal";
 
+    /// A Mind's own window starts in Mind View as profile `i<N>` (#1742); the person's Terminal
+    /// still never starts drawn for a Mind.
+    const MIND_WINDOWS: bool = true;
+
     /// The see-through setting is the framework's (#1660); the Terminal backs the text of its rows,
     /// so it offers the whole range, and keeps the setting in its model and its settings as before.
     const SEE_THROUGH_MIN: i64 = see_through::MIN;

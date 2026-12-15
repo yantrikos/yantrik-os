@@ -270,3 +270,34 @@ fn a_minds_window_never_restores_an_earlier_windows_layout_and_every_pane_is_the
     let all = f.app.model(|m| m.tabs.iter().all(|t| t.outside && t.owner == Window::of(Some(2), Some(MIND)).owner()));
     assert!(all, "no shell of a person's in a Mind's window");
 }
+
+/// The runner's own start check, for a window started the way the shell starts a Mind's: drawn for
+/// a Mind, profile `i2`, with an owner file. It is not refused (round 8: it was, and the Mind got
+/// no window). The person's Terminal drawn for a Mind, and other profiles, still are.
+#[test]
+fn a_minds_window_is_not_refused_by_the_start_check() {
+    use yantrik_app::Boot;
+    let root = std::env::temp_dir().join(format!("yantrik-start-check-{}", std::process::id()));
+    let boot = |profile: &str, for_mind: bool, file: bool| {
+        let paths = Paths::under(&root, Terminal::ID, profile);
+        std::fs::create_dir_all(paths.state_dir()).unwrap();
+        if file {
+            std::fs::write(paths.state_dir().join(FILE), json!({ "instance": 2, "token": MIND }).to_string()).unwrap();
+        }
+        let (boot, _store) = Boot::<<Terminal as App>::Settings>::open_as(
+            paths,
+            Vec::new(),
+            std::sync::Arc::new(yantrik_mind::fake::FakeMind::new()),
+            yantrik_app::services::Services::fakes(),
+            for_mind,
+        )
+        .expect("a boot");
+        yantrik_app::runner::start_refusal::<Terminal>(&boot)
+    };
+    assert_eq!(boot("i2", true, true), None, "a Mind's window, with its owner file");
+    assert!(boot("default", true, false).is_some(), "the person's Terminal, drawn for a Mind");
+    assert!(boot("i1", true, true).is_some());
+    assert!(boot("i02", true, true).is_some());
+    assert_eq!(boot("i2", false, true), None, "not drawn for a Mind: nothing to refuse");
+    let _ = std::fs::remove_dir_all(&root);
+}
