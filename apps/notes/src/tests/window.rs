@@ -681,6 +681,32 @@ fn a_glyph_that_left_the_bar_does_not_take_the_keyboard_when_it_returns() {
     assert!(!ui(&app, |ui| ui.get_inspector_open()), "Space does not press ⓘ: the keyboard is still on the page");
 }
 
+/// The same, with no frame drawn at all: the bar forgets the keyboard in the update that drops ⓘ, and a
+/// returning ⓘ does not find the old focus waiting.
+#[test]
+fn a_glyph_that_left_the_bar_is_forgotten_with_no_frame_drawn() {
+    let app = started();
+    let _dir = vault(&app);
+    read_note_with_source(&app, "First", 640);
+    settle(&app);
+    ui(&app, |ui| ui.invoke_focus_bar("details".into()));
+    settle(&app);
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "details", "ⓘ holds the keyboard");
+    ui(&app, |ui| ui.invoke_action("trash".into()));
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_details_listed()), "ⓘ left the bar with the note");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "", "and the bar forgot it at once");
+    ui(&app, |ui| ui.invoke_focus_content());
+    settle(&app);
+    read_note_with_source(&app, "Second", 640);
+    settle(&app);
+    assert!(ui(&app, |ui| ui.get_details_listed()), "ⓘ is back");
+    assert_eq!(ui(&app, |ui| ui.get_bar_focused().to_string()), "", "but it did not take the keyboard");
+    key(&app, false, " ");
+    settle(&app);
+    assert!(!ui(&app, |ui| ui.get_inspector_open()), "Space does not press ⓘ");
+}
+
 /// Round 4: at 1120 the inspector sits beside the page and ⓘ is lit; a press hides it and unlights ⓘ,
 /// and a second press restores both. ⓘ's look is always "the inspector is visible".
 #[test]
