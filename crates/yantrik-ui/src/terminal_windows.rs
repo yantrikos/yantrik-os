@@ -47,7 +47,12 @@ pub fn parse(name: &str) -> Option<u32> {
 
 /// The number of the window `app_id` (`terminal.i2`) is, if it is a Mind's.
 pub fn number_of(app_id: &str) -> Option<u32> {
-    let n: u32 = app_id.strip_prefix(APP)?.strip_prefix(".i")?.parse().ok()?;
+    let digits = app_id.strip_prefix(APP)?.strip_prefix(".i")?;
+    // The same spelling `parse` takes: ASCII digits, no sign, no leading zero, at most four.
+    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
     (FIRST..=9999).contains(&n).then_some(n)
 }
 
