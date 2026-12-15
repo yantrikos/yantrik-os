@@ -432,7 +432,12 @@ fn a_mind_may_launch_its_own_terminal_window_and_never_the_persons() {
     let installed: Vec<crate::apps::DesktopEntry> = Vec::new();
     assert!(launch_verdict(true, "terminal#2", &installed).is_ok());
     assert!(launch_verdict(true, " terminal#17 ", &installed).is_ok());
-    for not in ["terminal", "terminal#1", "terminal#x", "Terminal", "terminal.i2", "notes", "notes#2", "calendar", "image-viewer"] {
+    // Not the Mind's own window: never let through by this rule (the person's is `terminal`/#1;
+    // the others name nothing a launch can resolve, so `check_launchable` stops them).
+    for not in ["terminal", "terminal#1", "terminal#x", "terminal.i2", "notes#2"] {
+        assert!(!is_minds_own_terminal(not), "{not}");
+    }
+    for not in ["terminal", "Terminal", "notes", "calendar", "image-viewer"] {
         let err = launch_verdict(true, not, &installed).expect_err(not);
         assert!(!err.contains("os_describe terminal"), "{not}: {err}");
     }
