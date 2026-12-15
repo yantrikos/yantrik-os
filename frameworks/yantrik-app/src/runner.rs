@@ -72,14 +72,14 @@ pub(crate) fn drain_on_ui_thread() {
     });
 }
 
-/// Runs the app to its end. The exit code says how it ended: 0 for a close, a display that went
-/// away or a launch handed to a running copy, 1 for a failure, with a problem record.
 /// What the runner says to a start drawn for a Mind (or, for the desk, drawn for the person), or
 /// `None` when it may go on: the one check `run` makes, so a test can ask it of a boot.
 pub fn start_refusal<A: App>(boot: &Boot<A::Settings>) -> Option<String> {
     crate::service::start_refusal_for(A::ID, boot.for_mind, A::ON_MINDS_DISPLAY, A::MIND_WINDOWS, boot.paths.profile())
 }
 
+/// Runs the app to its end. The exit code says how it ended: 0 for a close, a display that went
+/// away or a launch handed to a running copy, 1 for a failure, with a problem record.
 pub fn run<A: App>() -> ExitCode {
     boot::init_tracing_for(A::ID, Some(boot::crate_of::<A>()));
     boot::choose_backend();

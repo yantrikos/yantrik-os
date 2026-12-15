@@ -473,6 +473,11 @@ pub(crate) fn connect_by(path: &str, deadline: Instant) -> Result<UnixStream, St
     stream
         .set_nonblocking(false)
         .map_err(|e| format!("connect failed ({e})"))?;
+    // A Mind's own window (`app-terminal.i2.sock`) is the process the shell started for it and no
+    // other: whatever holds the number gets nothing written (#1742, round 9).
+    if let Some(n) = crate::terminal_windows::number_in_socket(path) {
+        crate::terminal_windows::check_peer(n, &stream)?;
+    }
     Ok(stream)
 }
 

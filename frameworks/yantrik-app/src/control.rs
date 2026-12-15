@@ -920,6 +920,9 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
     {
         let service_id = service_id_for(instance);
         let grant_app = grant_app_for(app_id, instance);
+        // A Mind's window (`terminal.i2`) whose socket something else already holds must not carry
+        // on without it: it would be a window nobody can reach beside a process answering as it.
+        let mind_window = grant_app != app_id;
         let app_id = app_id.to_string();
         // The other names an app answers to are the default profile's; a second profile's socket
         // is reached by its own name only.
@@ -955,6 +958,10 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
                         .await
                     {
                         tracing::warn!(error = %e, "Control surface stopped");
+                        if mind_window && e.kind() == std::io::ErrorKind::AddrInUse {
+                            // The start fails, and the shell tells the Mind (#1742, round 9).
+                            std::process::exit(1);
+                        }
                     }
                 });
             })

@@ -97,18 +97,21 @@ pub fn fingerprint(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Which window `mind` gets: the one it has if it is still up (`up(n)` says: running or answering)
-/// and was started with this very token, else a new one. A new number is never one that is up
-/// (after a restart of the shell the numbers start again, and an old window may still answer on
-/// its number). Decided and recorded together, so two calls in one instant are two numbers.
-pub fn plan(mind: &str, token: &str, root: &Path, up: impl Fn(u32) -> bool) -> Plan {
+/// Which window `mind` gets: the one it has if the shell's own child for it is still alive
+/// (`own(n)`) and it was started with this very token, else a new one. A window is the process the
+/// shell started, never whatever holds its number: a socket file at an old number, or a process
+/// the shell did not start, is never `Reuse`. A new number skips every number that is `taken`
+/// (a socket file, or any process answering: after a restart of the shell the numbers start again
+/// and an old window may still answer on its number) as well as every one `own` says is alive.
+/// Decided and recorded together, so two calls in one instant are two numbers.
+pub fn plan(mind: &str, token: &str, root: &Path, own: impl Fn(u32) -> bool, taken: impl Fn(u32) -> bool) -> Plan {
     let digest = fingerprint(token);
     with(|w| {
-        if let Some(s) = w.started.iter().find(|s| s.mind == mind && s.token == digest && up(s.n)) {
+        if let Some(s) = w.started.iter().find(|s| s.mind == mind && s.token == digest && own(s.n)) {
             return Plan::Reuse(s.n);
         }
         let mut n = w.last.max(FIRST - 1) + 1;
-        while up(n) && n <= MOST {
+        while n <= MOST && (own(n) || taken(n)) {
             n += 1;
         }
         if n > MOST {
@@ -258,9 +261,110 @@ pub fn note(n: u32, reused: bool) -> String {
     )
 }
 
-/// Whether the Mind window `n` answers on its socket, which is what a window that is up does.
+/// Whether anything has a socket file for the Mind window number `n`. Says nothing of who: it
+/// only makes a new window skip the number.
 pub fn answers(n: u32) -> bool {
     yantrik_app_runtime::control::running_apps().iter().any(|id| *id == app_id(n))
+}
+
+/// The pid of the process the shell started for window `n`, while it is alive: the one record of
+/// what the shell started (`running::mark_launched`), so a bare socket file or a process the shell
+/// did not start is never it.
+pub fn child_pid(n: u32) -> Option<u32> {
+    crate::running::running().into_iter().find(|a| a.app_id == app_id(n)).map(|a| a.pid)
+}
+
+/// Whether the shell's own child for window `n` is alive.
+pub fn own_child_alive(n: u32) -> bool {
+    child_pid(n).is_some()
+}
+
+/// The parent of `pid`, from `/proc/<pid>/stat` (the field after the `)` that ends the name).
+pub fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = stat.rsplit_once(')')?.1;
+    after.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Whether `pid` is `root` or one of its descendants, walking parents with `parent_of`.
+pub fn descends_from(pid: u32, root: u32, parent_of: &dyn Fn(u32) -> Option<u32>) -> bool {
+    let mut at = pid;
+    for _ in 0..64 {
+        if at == root {
+            return true;
+        }
+        match parent_of(at) {
+            Some(up) if up > 1 && up != at => at = up,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether the process the kernel says is on the other end (`peer`, from `SO_PEERCRED`) is the
+/// shell's recorded child `child` or a descendant of it (the child is `bwrap`; the Terminal is its
+/// child). No peer, no child, or any other process: not the window.
+pub fn is_the_window(peer: Option<i32>, child: Option<u32>, parent_of: &dyn Fn(u32) -> Option<u32>) -> bool {
+    match (peer.filter(|p| *p > 0), child) {
+        (Some(peer), Some(child)) => descends_from(peer as u32, child, parent_of),
+        _ => false,
+    }
+}
+
+/// What a Mind is told, and what is logged, when the process answering at a window's number is not
+/// the one the shell started.
+pub fn not_the_shells_window(n: u32) -> String {
+    format!("`{}` is not the window the shell started: another process holds that number, so nothing was sent to it.", name(n))
+}
+
+/// The windows the shell started for Minds, still alive, as `[{name, pid}]`.
+pub fn for_describe() -> serde_json::Value {
+    let numbers: Vec<u32> = with(|w| w.started.iter().map(|s| s.n).collect());
+    serde_json::Value::Array(
+        numbers.into_iter().filter_map(|n| child_pid(n).map(|pid| serde_json::json!({ "name": name(n), "pid": pid }))).collect(),
+    )
+}
+
+/// Why a planned window did not open when its process handed over and exited.
+pub fn held_by_another(n: u32) -> String {
+    format!("Window number {n} is held by a process the shell did not start, so no Terminal window was opened. Nothing was started for you.")
+}
+
+/// The number in a window's socket file name (`app-terminal.i2.sock`), or `None` for any other path.
+pub fn number_in_socket(path: &str) -> Option<u32> {
+    let file = Path::new(path).file_name()?.to_str()?;
+    let id = file.strip_prefix("app-")?.strip_suffix(".sock")?;
+    number_of(id)
+}
+
+/// Check the peer of `stream`, connected to window `n`'s socket, against the shell's own child.
+/// `Err` is the sentence; the window's name is forgotten (the shell no longer treats it as its own).
+pub fn check_peer(n: u32, stream: &std::os::unix::net::UnixStream) -> Result<(), String> {
+    let peer = yantrik_ipc_transport::owner::peer_of(stream).map(|p| p.pid);
+    if is_the_window(peer, child_pid(n), &parent_of) {
+        return Ok(());
+    }
+    forget(n);
+    Err(not_the_shells_window(n))
+}
+
+/// Forget window `n`: it is not reused, and its token is removed.
+pub fn forget(n: u32) {
+    forget_token(&app_id(n));
+    with(|w| w.started.retain(|s| s.n != n));
+}
+
+/// Connect to window `n`'s socket by `deadline`, and refuse (sending nothing) unless the process
+/// answering is the shell's own child.
+pub fn connect_window(n: u32, deadline: std::time::Instant) -> Result<std::os::unix::net::UnixStream, String> {
+    let path = yantrik_ipc_transport::server::socket_dir().join(format!("app-{}.sock", app_id(n)));
+    // `connect_by` checks the peer of every Mind window's socket before it hands the stream back.
+    crate::ask_window_reading::connect_by(&path.to_string_lossy(), deadline)
+}
+
+/// Whether the shell's own child for window `n` is alive and is what answers on its socket.
+pub fn answers_as_child(n: u32) -> bool {
+    own_child_alive(n) && connect_window(n, std::time::Instant::now() + std::time::Duration::from_millis(500)).is_ok()
 }
 
 /// `open_app terminal` for a Mind: its own window, started if it has none open, and what to answer.
@@ -271,8 +375,7 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
         return Ok(None);
     };
     let root = root()?;
-    let up = |n: u32| crate::running::is_running(&app_id(n)) || answers(n);
-    let n = match plan(&mind, &token, &root, up) {
+    let n = match plan(&mind, &token, &root, own_child_alive, |n| answers(n)) {
         Plan::Reuse(n) => {
             return Ok(Some(serde_json::json!({
                 "launching": APP, "describe_as": name(n), "window": "appeared", "instance": name(n), "note": note(n, true),
@@ -284,27 +387,32 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
     start(n, &token, &root, catalogue)?;
     let answer = serde_json::json!({ "launching": APP, "describe_as": name(n), "instance": name(n), "note": note(n, false) });
     let wait = move || {
-        let id = app_id(n);
-        let mut probe = move || {
-            if let Some(failure) = crate::running::last_launch_failure(&id) {
-                forget_token(&id);
-                return match failure.status.strip_prefix(crate::mind_landing::REFUSED) {
-                    Some(why) => crate::mind_landing::Seen::Refused(why.to_string()),
-                    None => crate::mind_landing::Seen::Failed(format!("`{}` exited with {} after {} ms, before it showed a window", failure.binary, failure.status, failure.lived_ms)),
-                };
-            }
-            if !answers(n) {
-                return crate::mind_landing::Seen::Nothing;
-            }
-            let place = if crate::mind_view::is_mind_view_app(&id) { crate::mind_landing::Place::MindView } else { crate::mind_landing::Place::Desktop };
-            crate::mind_landing::Seen::Window(place)
-        };
+        let mut probe = move || look(n);
         let seen = crate::mind_landing::wait_for_window(&mut probe, crate::mind_landing::BUDGET, crate::mind_landing::STEP);
         crate::mind_landing::answer(answer, &name(n), seen)
     };
     yantrik_app_runtime::control::answer_later(wait)
         .map(|()| Some(serde_json::json!({ "answering": "off the UI thread" })))
         .or_else(|wait| wait().map(Some))
+}
+
+/// What the wait for window `n` sees now: a failed start refuses; a window is there only when the
+/// shell's own child is alive and is what answers on its own socket (a socket file, or a process
+/// the shell did not start, is never a window of the Mind's); else nothing yet.
+pub fn look(n: u32) -> crate::mind_landing::Seen {
+    let id = app_id(n);
+    if let Some(failure) = crate::running::last_launch_failure(&id) {
+        forget_token(&id);
+        return match failure.status.strip_prefix(crate::mind_landing::REFUSED) {
+            Some(why) => crate::mind_landing::Seen::Refused(why.to_string()),
+            None => crate::mind_landing::Seen::Failed(format!("`{}` exited with {} after {} ms, before it showed a window", failure.binary, failure.status, failure.lived_ms)),
+        };
+    }
+    if !answers_as_child(n) {
+        return crate::mind_landing::Seen::Nothing;
+    }
+    let place = if crate::mind_view::is_mind_view_app(&id) { crate::mind_landing::Place::MindView } else { crate::mind_landing::Place::Desktop };
+    crate::mind_landing::Seen::Window(place)
 }
 
 /// Remove the token left for window `app_id` if it is one the shell planned: the launch failed or
@@ -365,10 +473,10 @@ mod tests {
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         let up = |_: u32| true;
         let none = |_: u32| false;
-        assert_eq!(plan("agent:a", "tok-a", root, none), Plan::Start(2), "the person's is 1 whether open or not");
-        assert_eq!(plan("agent:a", "tok-a", root, up), Plan::Reuse(2), "still open: that one");
-        assert_eq!(plan("agent:b", "tok-b", root, none), Plan::Start(3), "another Mind, another window");
-        assert_eq!(plan("agent:a", "tok-a", root, none), Plan::Start(4), "closed: a new one, and 2 is not given again");
+        assert_eq!(plan("agent:a", "tok-a", root, none, none), Plan::Start(2), "the person's is 1 whether open or not");
+        assert_eq!(plan("agent:a", "tok-a", root, up, up), Plan::Reuse(2), "still open: that one");
+        assert_eq!(plan("agent:b", "tok-b", root, none, none), Plan::Start(3), "another Mind, another window");
+        assert_eq!(plan("agent:a", "tok-a", root, none, none), Plan::Start(4), "closed: a new one, and 2 is not given again");
     }
 
     #[test]
@@ -377,12 +485,12 @@ mod tests {
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         let none = |_: u32| false;
-        assert_eq!(plan("agent:a", "tok-1", root, none), Plan::Start(2));
-        assert_eq!(plan("agent:a", "tok-1", root, |n| n == 2), Plan::Reuse(2));
+        assert_eq!(plan("agent:a", "tok-1", root, none, none), Plan::Start(2));
+        assert_eq!(plan("agent:a", "tok-1", root, |n| n == 2, |n| n == 2), Plan::Reuse(2));
         // The same agent id, re-attached with another token: the window admits by the old token
         // and would refuse it, so it gets a new window.
-        assert_eq!(plan("agent:a", "tok-2", root, |n| n == 2), Plan::Start(3));
-        assert_eq!(plan("agent:a", "tok-2", root, |n| n <= 3), Plan::Reuse(3));
+        assert_eq!(plan("agent:a", "tok-2", root, |n| n == 2, |n| n == 2), Plan::Start(3));
+        assert_eq!(plan("agent:a", "tok-2", root, |n| n <= 3, |n| n <= 3), Plan::Reuse(3));
     }
 
     #[test]
@@ -390,8 +498,8 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        assert_eq!(plan("agent:a", "tok-a", root, |_| true), Plan::Full);
-        assert_eq!(plan("agent:a", "tok-a", root, |n| n < 9999), Plan::Start(9999));
+        assert_eq!(plan("agent:a", "tok-a", root, |_| true, |_| true), Plan::Full);
+        assert_eq!(plan("agent:a", "tok-a", root, |n| n < 9999, |n| n < 9999), Plan::Start(9999));
     }
 
     #[test]
@@ -413,7 +521,7 @@ mod tests {
         reset();
         let run = scratch("forget");
         let root = root_in(Some(run.clone()), me()).unwrap();
-        let Plan::Start(n) = plan("agent:a", "tok-a", &root, |_| false) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", &root, |_| false, |_| false) else { panic!() };
         let home = prepare(&root, n, me()).unwrap();
         leave(&home, n, "tok-a").unwrap();
         assert!(window_file(&home).exists());
@@ -433,7 +541,7 @@ mod tests {
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         // The shell restarted (the registry is empty) while the windows 2 and 3 of the last
         // session still answer: B is not told `terminal#2`.
-        assert_eq!(plan("agent:b", "tok-b", root, |n| n == 2 || n == 3), Plan::Start(4));
+        assert_eq!(plan("agent:b", "tok-b", root, |_| false, |n| n == 2 || n == 3), Plan::Start(4));
         let env: HashMap<_, _> = env_for(&app_id(4)).into_iter().collect();
         assert_eq!(env["YANTRIK_PROFILE"], "i4");
     }
@@ -443,7 +551,7 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
         let env: HashMap<_, _> = env_for(&app_id(n)).into_iter().collect();
         assert_eq!(env["YANTRIK_PROFILE"], "i2");
         assert_eq!(env["YANTRIK_HOME"], "/run/user/1000/yantrik-mind-terminals/2");
@@ -560,5 +668,85 @@ mod tests {
         assert!(said.contains("terminal#3") && said.contains("describe terminal#3") && said.contains("act terminal#3"), "{said}");
         assert!(said.contains("not the person's") && said.contains("not touched"), "{said}");
         assert!(note(3, true).contains("already"));
+    }
+
+    #[test]
+    fn a_socket_file_at_a_minds_old_number_is_never_reused_only_skipped() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+        assert_eq!(plan("agent:a", "tok-a", root, |_| false, |_| false), Plan::Start(2));
+        // A's window closed; a squatter's socket file (or process) answers at 2. The shell's own
+        // child for 2 is gone, so it is not `Reuse(2)`: a new window, and 2 is skipped for good.
+        assert_eq!(plan("agent:a", "tok-a", root, |_| false, |n| n == 2), Plan::Start(3));
+        // Only the shell's own live child makes a window reusable.
+        assert_eq!(plan("agent:a", "tok-a", root, |n| n == 3, |n| n == 2 || n == 3), Plan::Reuse(3));
+        // And the squatter's number is skipped for a new window as well.
+        reset();
+        assert_eq!(plan("agent:b", "tok-b", root, |_| false, |n| n == 2), Plan::Start(3));
+    }
+
+    #[test]
+    fn a_peer_is_the_window_only_when_it_is_the_recorded_child_or_below_it() {
+        // 100 (bwrap, the recorded child) -> 101 (the Terminal) -> 102 (its shell); 900 is a squatter.
+        let parents = |pid: u32| match pid {
+            101 => Some(100),
+            102 => Some(101),
+            100 => Some(50),
+            900 => Some(50),
+            50 => Some(1),
+            _ => None,
+        };
+        assert!(is_the_window(Some(100), Some(100), &parents), "the child itself");
+        assert!(is_the_window(Some(101), Some(100), &parents), "the Terminal under bwrap");
+        assert!(is_the_window(Some(102), Some(100), &parents));
+        assert!(!is_the_window(Some(900), Some(100), &parents), "a process that is not the child");
+        assert!(!is_the_window(Some(50), Some(100), &parents), "the child's parent is not below it");
+        assert!(!is_the_window(Some(101), None, &parents), "no child of the shell's: no window");
+        assert!(!is_the_window(None, Some(100), &parents), "no peer");
+        assert!(!is_the_window(Some(0), Some(0), &parents));
+    }
+
+    #[test]
+    fn a_window_socket_is_named_by_its_file() {
+        assert_eq!(number_in_socket("/run/user/1000/yantrik/app-terminal.i7.sock"), Some(7));
+        for not in ["/run/x/app-terminal.sock", "/run/x/app-terminal.i1.sock", "/run/x/app-notes.i2.sock", "/run/x/terminal.i2.sock", "/run/x/app-terminal.i02.sock"] {
+            assert_eq!(number_in_socket(not), None, "{not}");
+        }
+    }
+
+    /// A listener of a squatter's own, at the window's socket file, is never written to: the
+    /// connect gets the sentence and not one byte goes out (the shell has no child for the number).
+    #[test]
+    fn a_listener_at_a_windows_socket_gets_no_bytes_from_the_shell() {
+        use std::io::Read;
+        use std::os::unix::net::UnixListener;
+        let dir = scratch("squat");
+        let path = dir.join("app-terminal.i7.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(false).unwrap();
+        let stream = crate::ask_window_reading::connect_by(path.to_str().unwrap(), std::time::Instant::now() + std::time::Duration::from_secs(2));
+        let why = stream.map(|_| ()).unwrap_err();
+        assert!(why.contains("not the window the shell started"), "{why}");
+        let (mut seen, _) = listener.accept().unwrap();
+        seen.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+        let mut got = Vec::new();
+        let _ = seen.read_to_end(&mut got);
+        assert!(got.is_empty(), "nothing was written to the squatter: {got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A window that handed over to a process the shell did not start is a failed start, and the
+    /// wait refuses it, whatever answers on the number.
+    #[test]
+    fn a_failed_start_is_refused_by_the_wait_and_a_bare_socket_is_no_window() {
+        use crate::mind_landing::Seen;
+        let n = 8801;
+        assert_eq!(look(n), Seen::Nothing, "no child, no failure: nothing yet");
+        crate::running::mark_launch_failed(&app_id(n), "yantrik-terminal", &format!("{}{}", crate::mind_landing::REFUSED, held_by_another(n)), 120);
+        let Seen::Refused(why) = look(n) else { panic!("a refusal") };
+        assert!(why.contains("held by a process the shell did not start"), "{why}");
+        crate::running::clear_launch_failure(&app_id(n));
+        assert_eq!(look(n), Seen::Nothing);
     }
 }

@@ -277,9 +277,22 @@ fn a_minds_window_never_restores_an_earlier_windows_layout_and_every_pane_is_the
 #[test]
 fn a_minds_window_is_not_refused_by_the_start_check() {
     use yantrik_app::Boot;
-    let root = std::env::temp_dir().join(format!("yantrik-start-check-{}", std::process::id()));
+    /// A folder of this test's own, removed when it ends, an assert that failed included.
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let root = Scratch(std::env::temp_dir().join(format!(
+        "yantrik-start-check-{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )));
     let boot = |profile: &str, for_mind: bool, file: bool| {
-        let paths = Paths::under(&root, Terminal::ID, profile);
+        let paths = Paths::under(&root.0, Terminal::ID, profile);
         std::fs::create_dir_all(paths.state_dir()).unwrap();
         if file {
             std::fs::write(paths.state_dir().join(FILE), json!({ "instance": 2, "token": MIND }).to_string()).unwrap();
@@ -292,12 +305,19 @@ fn a_minds_window_is_not_refused_by_the_start_check() {
             for_mind,
         )
         .expect("a boot");
-        yantrik_app::runner::start_refusal::<Terminal>(&boot)
+        let refusal = yantrik_app::runner::start_refusal::<Terminal>(&boot);
+        (refusal, Paths::under(&root.0, Terminal::ID, profile))
     };
-    assert_eq!(boot("i2", true, true), None, "a Mind's window, with its owner file");
+    let (refusal, paths) = boot("i2", true, true);
+    assert_eq!(refusal, None, "a Mind's window, with its owner file");
+    assert_eq!(
+        Window::read(&paths),
+        Window::Mind { instance: 2, owner: crate::owner::of_token(MIND) },
+        "and the window it would start is a Mind's"
+    );
+    let boot = |profile: &str, for_mind: bool, file: bool| boot(profile, for_mind, file).0;
     assert!(boot("default", true, false).is_some(), "the person's Terminal, drawn for a Mind");
     assert!(boot("i1", true, true).is_some());
     assert!(boot("i02", true, true).is_some());
     assert_eq!(boot("i2", false, true), None, "not drawn for a Mind: nothing to refuse");
-    let _ = std::fs::remove_dir_all(&root);
 }

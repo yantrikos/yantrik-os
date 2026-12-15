@@ -1144,9 +1144,9 @@ _WINDOW_ONLY = re.compile(r"^terminal#([2-9]|[1-9][0-9]{1,3})$")
 # What `yos` says of a window that is not there: no socket, a socket file nothing listens on (said
 # as "is not open" or "is not running yet" once every candidate refused the connection), a shut
 # window, a connection dropped unanswered.
-_WINDOW_NOT_THERE = re.compile(r"no socket for|is not open|is closed|not running yet|connection refused|refused the connection", re.I)
+_WINDOW_NOT_THERE = re.compile(r"not the window the shell started|no socket for|is not open|is closed|not running yet|connection refused|refused the connection", re.I)
 _WINDOW_DROPPED = re.compile(r"closed the connection", re.I)
-_WINDOW_GONE = re.compile(r"no socket for|is not open|is closed|not running yet|connection refused|refused the connection|closed the connection", re.I)
+_WINDOW_GONE = re.compile(r"not the window the shell started|no socket for|is not open|is closed|not running yet|connection refused|refused the connection|closed the connection", re.I)
 
 
 def window_gone(text):

@@ -869,6 +869,60 @@ def check_send_mail():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_window_peer():
+    """A Mind's window is the process the shell started: a listener at its number gets nothing."""
+    print("a Mind's window socket is answered by the shell's own child, or nothing is sent")
+    runtime = tempfile.mkdtemp(prefix="yos-window-run-")
+    (pathlib.Path(runtime) / "yantrik").mkdir(parents=True)
+    yos = load_yos(runtime)
+    parents = {101: 100, 102: 101, 100: 50, 900: 50, 50: 1}
+    up = parents.get
+    check("the recorded child, and what is below it, are the window",
+          yos.descends_from(100, 100, up) and yos.descends_from(101, 100, up) and yos.descends_from(102, 100, up))
+    check("a process beside it, or above it, is not",
+          not yos.descends_from(900, 100, up) and not yos.descends_from(50, 100, up))
+    listener_dir = tempfile.mkdtemp(prefix="yos-window-")
+    path = os.path.join(listener_dir, "app-terminal.i7.sock")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        server.bind(path)
+        server.listen(4)
+        got = []
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.connect(path)
+        # The shell started no window 7, or started another pid: the squatter is refused.
+        check("a listener at a number the shell did not start is refused",
+              "not the window the shell started" in (yos.window_peer_problem(client, path, windows=[]) or ""))
+        check("and so is one when the shell's child for it is another process",
+              "not the window the shell started" in (yos.window_peer_problem(client, path, windows=[{"name": "terminal#7", "pid": 4242}]) or ""))
+        check("only the recorded child (or below it) passes",
+              yos.window_peer_problem(client, path, windows=[{"name": "terminal#7", "pid": os.getpid()}]) is None)
+        check("and a path that is no Mind's window is not checked",
+              yos.window_peer_problem(client, os.path.join(listener_dir, "app-terminal.sock"), windows=[]) is None)
+        # open_socket, the one place yos writes from, refuses the squatter before anything is sent.
+        refused = ""
+        try:
+            yos.open_socket(path, 2)
+        except yos.Unreachable as e:
+            refused = str(e)
+        check("open_socket raises the sentence", "not the window the shell started" in refused, refused)
+        server.settimeout(0.3)
+        peer, _ = server.accept()
+        peer.settimeout(0.3)
+        try:
+            got.append(peer.recv(4096))
+        except socket.timeout:
+            pass
+        except OSError:
+            pass
+        check("open_socket refuses it and the listener is sent no bytes", not any(got), "%r" % (got,))
+        client.close()
+    finally:
+        server.close()
+        shutil.rmtree(listener_dir, ignore_errors=True)
+        shutil.rmtree(runtime, ignore_errors=True)
+
+
 def main():
     if not hasattr(socket, "AF_UNIX"):
         print("skipped: this test needs unix sockets")
@@ -2078,6 +2132,7 @@ def main():
         check_shell_screens()
         check_busy_shell()
         check_send_mail()
+        check_window_peer()
 
         print("ensure_service, with no desktop to ask")
         out, err, code = run(lambda: yos.ensure_service("notifications"))

@@ -791,6 +791,9 @@ pub fn publish(
                 // it reads everything else off, rather than knowing which file to trust.
                 .with("version", yantrik_version::version()).with("proofs", crate::control_prove::for_describe())
                 .with("windows", serde_json::Value::Array(open))
+                // The Mind windows the shell itself started, with the pid of its child: what `yos`
+                // checks the answering process against before it sends a window anything (#1742).
+                .with("mind_windows", crate::terminal_windows::for_describe())
                 // The grounded dock as drawn: its buttons in order (app, running, windows,
                 // focused), which page of them is showing, and whether a mind is waiting on the
                 // person (the amber dot). What a pointer reads off the bar, a mind reads here.

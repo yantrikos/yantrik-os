@@ -1081,6 +1081,16 @@ fn exit_verdict(lived_ms: u64, status_success: bool, owns_window: bool, brought_
     }
 }
 
+/// The number of a Mind's window (`terminal.i<N>`) whose process exited inside the grace period
+/// without failing: a second copy that handed over to whatever holds the number (or a window that
+/// closed at once). The shell never starts a second copy of a Mind's window on purpose (`plan`
+/// reuses its own), so this is a failed start, not a handover.
+fn handed_over_window(app_id: &str, verdict: &ExitVerdict, lived_ms: u64, success: bool) -> Option<u32> {
+    let n = crate::terminal_windows::number_of(app_id)?;
+    let early_clean = lived_ms < crate::running::LAUNCH_GRACE_MS && success;
+    (*verdict == ExitVerdict::SecondCopy || (*verdict == ExitVerdict::Exited && early_clean)).then_some(n)
+}
+
 /// Raise the window a second copy handed over to: the app's own, or Mind View when that is where
 /// the app is drawn. Says whether anything came forward.
 ///
@@ -1264,15 +1274,26 @@ pub(super) fn launch(
                         // Raising the window asks the compositor, so it is done only for the one
                         // exit that could be a handover — a clean one inside the grace period —
                         // and never for a crash or an app that lived its life.
+                        let planned_window = crate::terminal_windows::number_of(&id);
                         let brought_forward = lived_ms < crate::running::LAUNCH_GRACE_MS
                             && success
                             && raise_on_handover
+                            && planned_window.is_none()
                             && bring_forward(
                                 &id,
                                 crate::mind_view::is_mind_view_app(&id),
                                 crate::windows::present_app,
                             );
-                        match exit_verdict(lived_ms, success, owns_window, brought_forward) {
+                        let verdict = exit_verdict(lived_ms, success, owns_window, brought_forward);
+                        // A Mind's window is the process the shell started, never a second copy
+                        // that handed over to whatever holds its number (#1742, round 9).
+                        if let Some(n) = handed_over_window(&id, &verdict, lived_ms, success) {
+                            tracing::warn!(app = %name, lived_ms, "A Mind's window handed over to a process the shell did not start");
+                            crate::running::mark_launch_failed(
+                                &id, &name, &format!("{}{}", crate::mind_landing::REFUSED, crate::terminal_windows::held_by_another(n)), lived_ms,
+                            );
+                            crate::terminal_windows::forget_token(&id);
+                        } else { match verdict {
                             ExitVerdict::SecondCopy => {
                                 second_copy = true;
                                 tracing::info!(
@@ -1297,7 +1318,7 @@ pub(super) fn launch(
                                 tracing::info!(app = %name, %status, lived_ms, "App exited");
                                 record_crash(&name, &status, lived_ms);
                             }
-                        }
+                        } }
                     }
                     Err(e) => tracing::warn!(app = %name, error = %e, "Could not wait for app"),
                 }
@@ -1946,6 +1967,19 @@ mod tests {
     /// The handover the fix must not disturb: a second copy of a single-instance app exits at once
     /// and cleanly, either with the open window raised from here or without a record of its own to
     /// keep — and a copy that could not exit cleanly is nobody's handover.
+    #[test]
+    fn a_minds_window_that_hands_over_or_closes_at_once_is_a_failed_start() {
+        // A planned `terminal.i<N>` that hands over to whatever holds the number: failed, not a handover.
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::SecondCopy, 120, true), Some(5));
+        // Its process exiting cleanly at once with the record its own is no window either.
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::Exited, 120, true), Some(5));
+        // A window that ran its life, a crash (already a failure), and every other app are untouched.
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::Exited, 9_000, true), None);
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::Failed, 120, false), None);
+        assert_eq!(handed_over_window("terminal", &ExitVerdict::SecondCopy, 120, true), None, "the person's is a handover as ever");
+        assert_eq!(handed_over_window("notes", &ExitVerdict::SecondCopy, 120, true), None);
+    }
+
     #[test]
     fn a_second_copy_inside_the_grace_still_hands_over() {
         // The window was on screen at the moment of exit and was brought forward.

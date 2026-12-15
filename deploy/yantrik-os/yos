@@ -364,8 +364,62 @@ def door_peer_problem(sock, path, door):
     return None
 
 
+_WINDOW_SOCKET = re.compile(r"^app-([a-z0-9-]+)\.i([2-9]|[1-9][0-9]{1,3})\.sock$")
+
+
+def _parent_pid(pid):
+    """The parent of `pid` from /proc, or None."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def descends_from(pid, root, parent_of=_parent_pid):
+    """Whether `pid` is `root` or one of its descendants."""
+    for _ in range(64):
+        if pid == root:
+            return True
+        up = parent_of(pid)
+        if not up or up <= 1 or up == pid:
+            return False
+        pid = up
+    return False
+
+
+def window_peer_problem(sock, path, windows=None):
+    """None unless `path` is a Mind's own window socket (`app-terminal.i2.sock`) answered by
+    something other than the process the shell started for it.
+
+    A Mind's window is the process the shell started, never whatever holds its number, and a
+    same-account process can hold a number (#1742, round 9). The shell knows its child and says it
+    in `describe shell` (`mind_windows`); the kernel says who answers (`SO_PEERCRED`). The peer must
+    be that child or below it (the child is `bwrap`, the Terminal is its child). Anything else, or
+    anything that cannot be told, gets nothing: no input, no command line, no agent token."""
+    found = _WINDOW_SOCKET.match(os.path.basename(path))
+    if not found:
+        return None
+    name = "%s#%s" % found.groups()
+    refused = "%s is not the window the shell started, so nothing was sent to it" % name
+    try:
+        peer = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[0]
+    except (OSError, AttributeError, struct.error):
+        return refused
+    if windows is None:
+        try:
+            windows = ((request("shell", "app.describe", timeout=5).get("state") or {}).get("mind_windows") or [])
+        except (Unreachable, StartRefused, OSError, ValueError, AttributeError):
+            windows = []
+    child = next((w.get("pid") for w in windows if isinstance(w, dict) and w.get("name") == name), None)
+    if not isinstance(child, int) or child <= 1 or peer <= 1 or not descends_from(peer, child):
+        return refused
+    return None
+
+
 def open_socket(path, timeout):
-    """Connect to `path`, and when it is the shell's, make sure the shell is who answers."""
+    """Connect to `path`, and when it is the shell's, make sure the shell is who answers; when it
+    is a Mind's own window, make sure the shell's own child is."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -373,7 +427,7 @@ def open_socket(path, timeout):
     except BaseException:
         s.close()
         raise
-    problem = shell_peer_problem(s, path)
+    problem = shell_peer_problem(s, path) or window_peer_problem(s, path)
     if problem:
         s.close()
         raise Unreachable(problem)
