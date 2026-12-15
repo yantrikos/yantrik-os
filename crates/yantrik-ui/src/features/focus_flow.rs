@@ -109,6 +109,10 @@ impl ProactiveFeature for FocusFlow {
         Vec::new()
     }
 
+    fn interruptibility(&self) -> Option<f32> {
+        Some(self.interruptibility)
+    }
+
     fn on_tick(&mut self, _ctx: &FeatureContext) -> Vec<Urge> {
         let mut urges = Vec::new();
         let now = Instant::now();

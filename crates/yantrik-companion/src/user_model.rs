@@ -232,6 +232,26 @@ impl UserModel {
         m.last_user_ts = now_ts;
     }
 
+    /// Called when the person closed, cleared or swiped away a proactive line. A dismissal is
+    /// stronger evidence than silence: it counts twice against engagement, and it is a
+    /// dismissal, not an ignore (#1757).
+    pub fn on_proactive_dismissed(&self, now_ts: f64) {
+        let mut m = self.inner.lock().unwrap();
+        apply_decay(&mut m, now_ts);
+        if let Some((_instinct_name, category, sent_ts)) = m.pending_proactive.take() {
+            m.fast_beta += 2.0;
+            m.slow_beta += 2.0;
+            let cat = m.categories.entry(category).or_default();
+            cat.beta += 2.0;
+            cat.last_update_ts = now_ts;
+            let slot = (time_hour_from_ts(sent_ts) / 4) as usize;
+            if slot < TIME_SLOTS {
+                m.time_slots[slot].beta += 2.0;
+            }
+            m.ignore_streak += 1;
+        }
+    }
+
     /// Called when a proactive message expires without response.
     /// Typically after ~2h of silence following a proactive send.
     pub fn on_proactive_ignored(&self, now_ts: f64) {

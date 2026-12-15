@@ -526,6 +526,25 @@ fn run_headless_think_cycle(
     // 5. Process EXECUTE urges through tier-based log-linear softmax selector
     let mut execute_produced_message = false;
 
+    // Same gate a template urge passes, asked before the selector spends quota and before any
+    // model call (#1757). Headless: no focus tracker and no quiet-hours setting live here.
+    if !execute_urges.is_empty() {
+        let gate = yantrik_companion::urge_gate::GateInputs {
+            interruptibility: 1.0,
+            quiet_hours: false,
+            over_budget,
+            conversation_active: false, // no live chat in the headless loop
+            idle_seconds: state.idle_seconds,
+        };
+        if let Some(why) = yantrik_companion::urge_gate::closed_reason(&gate) {
+            tracing::info!(reason = why, count = execute_urges.len(), "EXECUTE urges held by the gate; no model call");
+            for u in &execute_urges {
+                companion.record_suppressed_urge(&u.cooldown_key, why);
+            }
+            execute_urges.clear();
+        }
+    }
+
     if !execute_urges.is_empty() {
         let recent_msgs = companion.last_sent_messages(10).to_vec();
         let bond = companion.bond_level();

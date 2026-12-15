@@ -97,6 +97,7 @@ fn wire_centre(ui: &App) {
                 m.showing().into_iter().map(|n| n.id.clone()).collect()
             })
             .unwrap_or_default();
+            note_companion_dismissals(&ids);
             with_mirror(|m| {
                 for id in &ids {
                     m.dismiss_locally(id);
@@ -141,6 +142,7 @@ fn wire_centre(ui: &App) {
     ui.on_notification_dismissed(move |id| {
         let id = id.to_string();
         act("notifications.dismiss", serde_json::json!({ "id": id }));
+        note_companion_dismissals(std::slice::from_ref(&id));
         with_mirror(|m| m.dismiss_locally(&id));
         if let Some(ui) = weak.upgrade() {
             crate::wire::toast::remove(&ui, &id);
@@ -182,6 +184,7 @@ fn wire_centre(ui: &App) {
         for id in &ids {
             act("notifications.dismiss", serde_json::json!({ "id": id }));
         }
+        note_companion_dismissals(&ids);
         with_mirror(|m| {
             for id in &ids {
                 m.dismiss_locally(id);
@@ -302,6 +305,7 @@ fn wire_toasts(ui: &App) {
         // store keeps a dismissed notification — so nothing is destroyed by a stray click.
         if !id.starts_with("local:") {
             act("notifications.dismiss", serde_json::json!({ "id": id }));
+            note_companion_dismissals(std::slice::from_ref(&id));
             with_mirror(|m| m.dismiss_locally(&id));
             resync(&ui);
         }
@@ -1261,6 +1265,38 @@ fn companion_notification_text(text: &str) -> Option<String> {
         NotificationVerdict::Notify(cleaned) => Some(cleaned),
         NotificationVerdict::LensOnly | NotificationVerdict::Refuse(_) => None,
     }
+}
+
+// ── A dismissal is a dismissal (#1757) ──────────────────────────────────────────────────────
+//
+// The person closing, clearing or swiping away an unprompted line from the companion used to
+// leave no trace: the only outcomes the learning heard were "typed something afterwards" and
+// "ignored". It is counted here, by the UI, and drained by the companion worker on its next
+// think, which attributes it to the line it last delivered and records it as a dismissal.
+
+/// The app name the companion posts its unprompted notifications under.
+const COMPANION_APP: &str = "Yantrik Companion";
+
+static DISMISSALS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Count the companion's own, still-live notifications among `ids` as dismissed. Called before
+/// the mirror is told they are gone; one already dismissed is not counted twice.
+fn note_companion_dismissals(ids: &[String]) {
+    let n = with_mirror(|m| {
+        ids.iter()
+            .filter(|id| m.get(id).is_some_and(|n| n.app == COMPANION_APP && !n.dismissed))
+            .count()
+    })
+    .unwrap_or(0);
+    if n > 0 {
+        DISMISSALS.fetch_add(n as u32, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// How many of the companion's lines the person dismissed since this was last asked. The worker
+/// asks once per think.
+pub fn take_companion_dismissals() -> u32 {
+    DISMISSALS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// File an unprompted companion thought as a notification, if it may become one. Returns whether a

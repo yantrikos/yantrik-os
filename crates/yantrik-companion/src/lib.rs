@@ -60,6 +60,8 @@ pub mod silence_policy;
 pub mod scheduler;
 pub mod resonance;
 pub mod synthesis_gate;
+pub mod urge_gate;
+pub mod restraint;
 pub mod security;
 pub mod telegram;
 pub mod task_manager;

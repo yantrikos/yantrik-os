@@ -2619,6 +2619,9 @@ impl CompanionService {
             );
         }
 
+        // Logs a count and the rule, never the text; never blocks (#1757).
+        crate::restraint::note_reply(user_text, &response_text);
+
         AgentResponse {
             message: response_text,
             memories_recalled: memories.len(),
@@ -3664,6 +3667,9 @@ impl CompanionService {
             );
         }
 
+        // Logs a count and the rule, never the text; never blocks (#1757).
+        crate::restraint::note_reply(user_text, &response_text);
+
         AgentResponse {
             message: response_text,
             memories_recalled: memories.len(),
@@ -3803,6 +3809,14 @@ impl CompanionService {
         if let Some(msg) = proactive {
             self.set_proactive_message(msg);
         }
+    }
+
+    /// The person dismissed an unprompted line (closed, cleared, swiped away). Recorded as a
+    /// dismissal: the silence policy stores it as `dismissed`, the user model counts it against
+    /// that family, and trust hears `SuggestionDismissed` (#1757).
+    pub fn record_proactive_dismissal(&mut self, key: &str, now: f64) {
+        self.user_model.on_proactive_dismissed(now);
+        self.record_proactive_outcome(key, crate::silence_policy::InterventionOutcome::Dismissed);
     }
 
     /// Record a proactive message outcome for the silence policy and brain feedback.
