@@ -34,6 +34,7 @@ fn description(family: &Family) -> &'static str {
         Family::Calendar => "Your events, before they start.",
         Family::Discovery => "Something a mind came across that it thinks you would want.",
         Family::StartOfDay => "A short note as your day begins.",
+        Family::Question => "A question now and then about how something you mentioned went. At most one a day, only when you are idle.",
         Family::Other(_) => "",
     }
 }

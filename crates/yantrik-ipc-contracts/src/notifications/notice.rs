@@ -82,6 +82,8 @@ pub const OBLIGATION_INTERRUPTS_PER_HOUR_ALL: usize = 8;
 pub const MAX_BODY_NEWLINES: usize = 3;
 /// Granted interrupts per local day, across every harness: the OS is one entity with many minds.
 pub const DAILY_INTERRUPTS: u32 = 2;
+/// Personal questions (the `question` family) asked per local day, across every harness.
+pub const DAILY_QUESTIONS: u32 = 1;
 /// Notices the live store keeps, counted apart from the plain notifications' 500, so a
 /// `notify-send` loop cannot push out an obligation the OS acknowledged.
 pub const MAX_NOTICES_STORED: usize = 1_000;
@@ -154,6 +156,9 @@ words! {
         Calendar = "calendar",
         Discovery = "discovery",
         StartOfDay = "start_of_day",
+        /// A curious question the OS asks the person (#1761). Not an obligation: it spends the
+        /// daily budget, and the person's On, Inbox only and Off control applies.
+        Question = "question",
     }
 }
 
@@ -173,6 +178,7 @@ impl Family {
             Family::Calendar => "Calendar",
             Family::Discovery => "Things a mind noticed",
             Family::StartOfDay => "Start of day",
+            Family::Question => "Questions",
             Family::Other(word) => word,
         }
     }
