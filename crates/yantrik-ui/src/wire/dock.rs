@@ -1081,6 +1081,30 @@ fn exit_verdict(lived_ms: u64, status_success: bool, owns_window: bool, brought_
     }
 }
 
+/// Wait until `pid` has exited without reaping it (so its pid stays ours until `wait` runs).
+fn wait_unreaped(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        loop {
+            let r = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT);
+            if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+    }
+}
+
+/// The number of a Mind's window (`terminal.i<N>`) whose process exited inside the grace period
+/// without failing: a second copy that handed over to whatever holds the number (or a window that
+/// closed at once). The shell never starts a second copy of a Mind's window on purpose (`plan`
+/// reuses its own), so this is a failed start, not a handover.
+fn handed_over_window(app_id: &str, verdict: &ExitVerdict, lived_ms: u64, success: bool) -> Option<u32> {
+    let n = crate::terminal_windows::number_of(app_id)?;
+    let early_clean = lived_ms < crate::running::LAUNCH_GRACE_MS && success;
+    (*verdict == ExitVerdict::SecondCopy || (*verdict == ExitVerdict::Exited && early_clean)).then_some(n)
+}
+
 /// Raise the window a second copy handed over to: the app's own, or Mind View when that is where
 /// the app is drawn. Says whether anything came forward.
 ///
@@ -1116,6 +1140,7 @@ fn spawn_launch(
         // A mind asked for an app that is already open on the person's desktop. A second process
         // there would be a second window on their desk, so none is started (PR #582, B2).
         tracing::info!(app = app_id, "Not launched again: already open on the person's desktop");
+        crate::terminal_windows::forget_token(app_id);
         return;
     }
     let Some((who, key)) = route.mind_view else {
@@ -1185,6 +1210,10 @@ fn launch_command(
     for (key, value) in session_env() {
         command.env(key, value);
     }
+    // A Mind's own Terminal window is a second instance on files of its own (#1742).
+    for (key, value) in crate::terminal_windows::env_for(app_id) {
+        command.env(key, value);
+    }
     // After the session's own, so the nested display wins over the person's. Clears DISPLAY,
     // WAYLAND_SOCKET and the rest before setting, however `session_env` or the shell's own
     // environment filled them: a mind's app that inherited the person's DISPLAY drew on their
@@ -1213,6 +1242,13 @@ pub(super) fn launch(
     };
     let (role, unit) = (super::browser_launch::pipe_role(app_id, &path, seat.is_some(), persons_browser), crate::mind_view_launched::unit_of(&command));
     let pipe = super::browser_pipe::attach_for(&mut command, args, role); // #1137, #1200
+    // A walled launch runs in a pid namespace of its own, where the kernel cannot name the shell to
+    // it: the shell hands it a line of its own, made here, served below as that child. After the
+    // pipe's pre_exec, and a number of its own, so neither disturbs the other.
+    let channel = match super::browser_launch::is_walled(&path, seat.is_some()) {
+        true => yantrik_ipc_transport::shell_channel::hand_down(&mut command).map_err(|e| tracing::warn!(app = app_id, error = %e, "No channel to the shell for this app")).ok(),
+        false => None,
+    };
     match command
         // The shell is often started with SLINT_FULLSCREEN=1 (dev runs, kiosk sessions). A child
         // inherits the environment, and an app that inherits that variable opens fullscreen too.
@@ -1225,6 +1261,13 @@ pub(super) fn launch(
         Ok(mut child) => {
             let pid = child.id();
             tracing::info!(app = app_id, bin, pid, path = %path.display(), "App launched");
+            // The child holds its end now; the shell keeps its own and answers on it as this app.
+            if let Some((mine, theirs)) = channel {
+                drop(theirs);
+                if let Err(why) = yantrik_app_runtime::control::serve_channel(mine, pid) {
+                    tracing::warn!(app = app_id, error = %why, "Not serving the app's channel to the shell");
+                }
+            }
             pipe.map(|(role, pipe)| pipe.offer(pid, role));
             crate::mind_view_launched::record(&unit); // held only once it exists
             // The shell now knows this window is open without asking the compositor. Recorded
@@ -1232,6 +1275,8 @@ pub(super) fn launch(
             // it.
             let owns_window = crate::running::mark_launched(app_id, pid, bin);
             if seat.is_some() { crate::mind_view::mark_launched(app_id, pid); }
+            // A Mind's window is this very child: pinned here, from the spawn, and nowhere else.
+            if let Some(n) = crate::terminal_windows::number_of(app_id) { crate::terminal_windows::pin(n, pid); }
             if let Some((surface, command)) = adapter {
                 crate::surfaces::start_adapter(surface, command, pid);
             }
@@ -1252,6 +1297,13 @@ pub(super) fn launch(
                 // Whether this exit was a second copy handing over to a window already open,
                 // which leaves that window's adapter where it is.
                 let mut second_copy = false;
+                // A Mind's window is unpinned and its record dropped before the child is reaped,
+                // while the kernel still holds its pid: no process can have it by then.
+                if let Some(n) = crate::terminal_windows::number_of(&id) {
+                    wait_unreaped(pid);
+                    crate::terminal_windows::unpin(n);
+                    crate::running::mark_exited(&id, pid);
+                }
                 match child.wait() {
                     Ok(status) => {
                         let lived_ms = started.elapsed().as_millis() as u64;
@@ -1259,15 +1311,25 @@ pub(super) fn launch(
                         // Raising the window asks the compositor, so it is done only for the one
                         // exit that could be a handover — a clean one inside the grace period —
                         // and never for a crash or an app that lived its life.
+                        let planned_window = crate::terminal_windows::number_of(&id);
                         let brought_forward = lived_ms < crate::running::LAUNCH_GRACE_MS
                             && success
                             && raise_on_handover
+                            && planned_window.is_none()
                             && bring_forward(
                                 &id,
                                 crate::mind_view::is_mind_view_app(&id),
                                 crate::windows::present_app,
                             );
-                        match exit_verdict(lived_ms, success, owns_window, brought_forward) {
+                        let verdict = exit_verdict(lived_ms, success, owns_window, brought_forward);
+                        // A Mind's window is the process the shell started, never a second copy
+                        // that handed over to whatever holds its number (#1742, round 9).
+                        if let Some(n) = handed_over_window(&id, &verdict, lived_ms, success) {
+                            tracing::warn!(app = %name, lived_ms, "A Mind's window handed over to a process the shell did not start");
+                            let said = if verdict == ExitVerdict::SecondCopy { crate::terminal_windows::held_by_another(n) } else { crate::terminal_windows::closed_too_soon(n) };
+                            crate::running::mark_launch_failed(&id, &name, &format!("{}{}", crate::mind_landing::REFUSED, said), lived_ms);
+                            crate::terminal_windows::forget(n);
+                        } else { match verdict {
                             ExitVerdict::SecondCopy => {
                                 second_copy = true;
                                 tracing::info!(
@@ -1292,7 +1354,7 @@ pub(super) fn launch(
                                 tracing::info!(app = %name, %status, lived_ms, "App exited");
                                 record_crash(&name, &status, lived_ms);
                             }
-                        }
+                        } }
                     }
                     Err(e) => tracing::warn!(app = %name, error = %e, "Could not wait for app"),
                 }
@@ -1941,6 +2003,36 @@ mod tests {
     /// The handover the fix must not disturb: a second copy of a single-instance app exits at once
     /// and cleanly, either with the open window raised from here or without a record of its own to
     /// keep — and a copy that could not exit cleanly is nobody's handover.
+    #[test]
+    fn a_minds_window_that_hands_over_or_closes_at_once_is_a_failed_start() {
+        // A planned `terminal.i<N>` that hands over to whatever holds the number: failed, not a handover.
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::SecondCopy, 120, true), Some(5));
+        // Its process exiting cleanly at once with the record its own is no window either.
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::Exited, 120, true), Some(5));
+        // A window that ran its life, a crash (already a failure), and every other app are untouched.
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::Exited, 9_000, true), None);
+        assert_eq!(handed_over_window("terminal.i5", &ExitVerdict::Failed, 120, false), None);
+        assert_eq!(handed_over_window("terminal", &ExitVerdict::SecondCopy, 120, true), None, "the person's is a handover as ever");
+        assert_eq!(handed_over_window("notes", &ExitVerdict::SecondCopy, 120, true), None);
+    }
+
+    /// The handover branch of the reaper forgets the window; the reaper waits, unpins and drops the
+    /// record, in that order, before it reaps (#1742, round 11).
+    #[test]
+    fn the_reaper_forgets_a_handover_and_unpins_before_it_reaps() {
+        let src = include_str!("dock.rs");
+        let f = &src[src.find("let mut second_copy = false;").unwrap()..];
+        let f = &f[..f.find("crate::mind_view::mark_exited(pid)").unwrap()];
+        let handover = &f[f.find("if let Some(n) = handed_over_window(").unwrap()..];
+        let handover = &handover[..handover.find("} else { match verdict").unwrap()];
+        assert!(handover.contains("crate::terminal_windows::forget(n)"), "{handover}");
+        let wait = f.find("wait_unreaped(pid)").unwrap();
+        let unpin = f.find("crate::terminal_windows::unpin(n)").unwrap();
+        let mark = f.find("crate::running::mark_exited(&id, pid)").unwrap();
+        let reap = f.find("child.wait()").unwrap();
+        assert!(wait < unpin && unpin < mark && mark < reap, "wait_unreaped, unpin, mark_exited, then child.wait()");
+    }
+
     #[test]
     fn a_second_copy_inside_the_grace_still_hands_over() {
         // The window was on screen at the moment of exit and was brought forward.

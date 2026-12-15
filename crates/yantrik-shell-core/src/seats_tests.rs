@@ -303,3 +303,27 @@ fn a_report_naming_a_process_that_is_not_the_apps_is_no_report() {
     assert_eq!(read_report_with(&dir, notes, |_| true, |_| None), None, "a process whose program cannot be read");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Mind's `terminal.i<N>` record is its own child's: it ends with the child, even while the
+/// person's Terminal reports a window of theirs (#1742, round 10).
+#[test]
+fn a_minds_window_record_is_gone_after_its_pid_exits_whatever_the_persons_report_says() {
+    let term = "/opt/yantrik/bin/yantrik-terminal";
+    let rec = |id: &str, pid: u32| Record { app_id: id.into(), pid, binary: term.into(), since_unix: 0 };
+    let report = |_: &str| Some(Report { pid: 777, person: 1 });
+    let mut seats = Seats::default();
+    seats.launched(rec("terminal.i5", 500), |_| true);
+    seats.exited("terminal.i5", 500, report, |_| true);
+    assert!(seats.records(|_| true).is_empty(), "the record must not move to the person's Terminal pid");
+}
+
+#[test]
+fn the_default_terminal_still_moves_to_the_instance_that_holds_the_persons_window() {
+    let term = "/opt/yantrik/bin/yantrik-terminal";
+    let mut seats = Seats::default();
+    seats.launched(Record { app_id: "terminal".into(), pid: 500, binary: term.into(), since_unix: 0 }, |_| true);
+    seats.exited("terminal", 500, |_| Some(Report { pid: 777, person: 1 }), |_| true);
+    let r = seats.records(|_| true);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].pid, 777);
+}

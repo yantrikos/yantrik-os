@@ -216,6 +216,8 @@ pub struct Model {
     pub specs: crate::suggest::Specs,
     /// This copy is drawn for a Mind: terminal contents are hidden and nothing is typed.
     pub for_mind: bool,
+    /// Whose window this is (#1742): the person's, or one opened for a Mind.
+    pub window: crate::window::Window,
     pub mind: Arc<dyn Mind>,
 }
 
@@ -266,11 +268,18 @@ impl Model {
             history: crate::history::History::none(),
             specs: crate::suggest::Specs::default(),
             for_mind,
+            window: crate::window::Window::Person,
             mind,
         }
     }
 
     /// A saved layout is asked for: its shells are started one after another, the first now.
+    /// Whether what this window shows is hidden from the one asking: a Mind's copy is, except
+    /// to the Mind whose window it is.
+    pub fn masked_from(&self, reader: Option<crate::owner::Owner>) -> bool {
+        self.for_mind && !(self.window.owner().is_some() && self.window.owner() == reader)
+    }
+
     pub fn restore(&mut self, saved: crate::saved::Saved) {
         self.see_through = saved.see_through;
         self.suggestions = saved.suggestions;

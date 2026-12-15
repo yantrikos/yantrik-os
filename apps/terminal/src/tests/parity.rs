@@ -54,7 +54,7 @@ fn before() -> Vec<Golden> {
 }
 
 /// The keys of `describe` with a shell open, as the old `view` set them.
-const KEYS: [&str; 19] = [
+const KEYS: [&str; 21] = [
     "active_tab",
     "alive",
     "directory",
@@ -74,6 +74,8 @@ const KEYS: [&str; 19] = [
     "shell_pid",
     "tab_directories",
     "tabs",
+    "window",
+    "window_owner",
 ];
 
 #[test]
@@ -204,13 +206,13 @@ fn an_exited_shell_says_how() {
 }
 
 #[test]
-fn with_no_shell_it_says_so_with_four_keys() {
+fn with_no_shell_it_says_so_with_six_keys() {
     let f = open();
     f.app.run(crate::Command::CloseTab(0));
     f.until("the tab gone", |f| f.tabs() == 0);
     let d = f.app.describe();
     assert_eq!(d["summary"], json!("Terminal \u{2014} no shell is open; `new_tab` starts one"));
-    assert_eq!(keys(&d["state"]), ["alive", "execution", "notice", "tabs"]);
+    assert_eq!(keys(&d["state"]), ["alive", "execution", "notice", "tabs", "window", "window_owner"]);
     assert_eq!(d["state"]["tabs"], json!(0));
     assert_eq!(f.app.ui(|ui| ui.get_status().to_string()), "No sessions");
 }

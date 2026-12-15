@@ -77,6 +77,7 @@ What it is actually checking, in one line each:
     anyway says what it is and where to look.
 """
 
+import subprocess
 import hashlib
 import importlib.util
 import io
@@ -159,6 +160,8 @@ def declared(target, action):
     """The types this fake desktop publishes for one action's arguments."""
     types, seen = {}, None
     text = {"calendar": DESCRIBE_CALENDAR, "shell": SHELL_ACTIONS, "terminal": DESCRIBE_TERMINAL}
+    if target.startswith("terminal#"):
+        text[target] = DESCRIBE_TERMINAL_WINDOW
     for line in text.get(target, "").splitlines():
         head = re.match(r"^\s*act:\s*(\w+)\(", line)
         if head:
@@ -335,6 +338,29 @@ revision: 7e57
          command: string - one command line
 """
 
+# A Mind's own Terminal window, `terminal#N` (#1742): the acts a Mind takes there.
+DESCRIBE_TERMINAL_WINDOW = DESCRIBE_TERMINAL + """  act: send_input(text)  [sensitive, settles later]
+       Send raw bytes to the active shell. What it runs can do anything you can.
+         text: string - the bytes
+  act: new_tab()  [sensitive, settles on return]
+       Start another interactive shell in a new tab.
+  act: open_directory(directory)  [sensitive, settles on return]
+       Start a shell in this folder. What it runs can do anything you can.
+         directory: string - an absolute path
+  act: set_layout(panes)  [standard, settles on return]
+       Put this many panes in a tab.
+         panes: integer - 1 to 6
+  act: split_pane(direction)  [standard, settles on return]
+       Add one pane to the tab in front.
+         direction: string - right or down
+  act: focus_pane(pane)  [standard, settles on return]
+       Move the keyboard to a pane.
+         pane: integer - which
+  act: set_opacity(percent)  [standard, settles on return]
+       Set how much of the background stays.
+         percent: integer - 60 to 100
+"""
+
 # A description that runs to three lines, as `yos` prints one: every line at the purpose's
 # indent, and the sentence the gate reads for "runs whatever it is given" on the last of them.
 DESCRIBE_SCRIPTS = """Scripts - 2 saved
@@ -449,6 +475,15 @@ if argv[:1] == ["describe"]:
     if target == "browser":
         emit(DESCRIBE_BROWSER)
         raise SystemExit(0)
+    if target.startswith("terminal#") and state.get("window_closed"):
+        die("%s is closed. (no socket for %r yet)" % (target, target))
+    if target.startswith("terminal#") and state.get("window_stale"):
+        # A socket file with no listener: every candidate refused the connection (`yos request`).
+        die("%s is not open. If it is an app, open it first: act shell open_app name=%s — then "
+            "describe it again. (`yos ls` shows what is open and what can be opened.)" % (target, target))
+    if target.startswith("terminal#") and state.get("window_n"):
+        emit(DESCRIBE_TERMINAL_WINDOW)
+        raise SystemExit(0)
     if target == "terminal" and state.get("terminal_open"):
         emit(DESCRIBE_TERMINAL)
         raise SystemExit(0)
@@ -476,6 +511,12 @@ if argv[:1] == ["describe"]:
         else:
             sys.stderr.write("yos: Notes is not running: the desktop could not start it (it ended).\n")
         raise SystemExit(69)
+    if target.startswith("terminal#") and state.get("window_closed"):
+        die("%s is closed. (no socket for %r yet)" % (target, target))
+    if target.startswith("terminal#") and state.get("window_stale"):
+        # A socket file with no listener: every candidate refused the connection (`yos request`).
+        die("%s is not open. If it is an app, open it first: act shell open_app name=%s — then "
+            "describe it again. (`yos ls` shows what is open and what can be opened.)" % (target, target))
     if target in (state.get("no_socket_for") or []):
         # A declared app whose window is closed, in the real `yos`'s words — including the
         # "(no socket for ...)" the bridge keys its own way-forward sentence on (#195).
@@ -506,6 +547,14 @@ if argv[:1] == ["act"]:
     if target in (state.get("not_started_for") or []):
         sys.stderr.write("yos: Notes could not be started (it ended); nothing was done.\n")
         raise SystemExit(69)
+    if target.startswith("terminal#") and state.get("window_closed"):
+        die("%s is closed. (no socket for %r yet)" % (target, target))
+    if target.startswith("terminal#") and state.get("window_stale"):
+        # A socket file with no listener: every candidate refused the connection (`yos request`).
+        die("%s is not open. If it is an app, open it first: act shell open_app name=%s — then "
+            "describe it again. (`yos ls` shows what is open and what can be opened.)" % (target, target))
+    if target.startswith("terminal#") and state.get("window_dropped") and "--for-act" not in argv:
+        die("%s closed the connection without answering" % target)
     # What the app's own dispatch does now (issue #116): a `--grant` is spent — bound to the
     # app, the action and the exact arguments — before anything runs, and the call is refused
     # in the shell's words if it does not hold. `--no-ask` is the bridge telling yos not to
@@ -610,6 +659,11 @@ if argv[:1] == ["act"]:
         if target != state["requests"][int(grant.split("-")[1]) - 1].get("app"):
             spent_refusal("wrong app.")
         state.setdefault("spent", []).append(grant)
+        if state.get("allow_session"):
+            # "Allow for this session" pressed on the card: the rule is keyed by the card's own app.
+            req = state["requests"][int(grant.split("-")[1]) - 1]
+            state.setdefault("rules", []).append({"app": req.get("app"), "action": req.get("action"),
+                                                  "agent": state.get("agent", "")})
         save(state)
 
     if target == "browser" and args.get("ref") == "e404":
@@ -639,6 +693,14 @@ if argv[:1] == ["act"]:
             save(state)
             envelope({"status": state["confirm_says"]})
             raise SystemExit(0)
+        # What the real shell's `surface_in`/`window_instance` accepts as an app: a plain surface name, or
+        # `terminal#N` with N from 2 to 9999 and no leading zero. Anything else has no card (#1742).
+        named = str(args.get("app") or "").strip().lower()
+        if not (re.fullmatch(r"[a-z0-9][a-z0-9-]*", named) or re.fullmatch(r"terminal#([2-9]|[1-9][0-9]{1,3})", named)):
+            state.setdefault("refused_names", []).append(args.get("app"))
+            save(state)
+            die("shell.app.act refused: there is no app called `%s` on this desktop, so nothing was put in "
+                "front of the person. `os_apps` lists the names this machine uses." % args.get("app"))
         state.setdefault("requests", []).append(args)
         if state.get("no_screen"):
             die("shell.app.act refused: there is no screen to show a card on")
@@ -713,6 +775,11 @@ if argv[:1] == ["act"]:
         if args.get("app") != state["requests"][int(rid.split("-")[1]) - 1].get("app"):
             die("shell.app.act refused: wrong app. Nothing was authorised.")
         state.setdefault("spent", []).append(rid)
+        if state.get("allow_session"):
+            # "Allow for this session" pressed on the card: the rule is keyed by the card's own app.
+            req = state["requests"][int(rid.split("-")[1]) - 1]
+            state.setdefault("rules", []).append({"app": req.get("app"), "action": req.get("action"),
+                                                  "agent": state.get("agent", "")})
         save(state)
         envelope({"request_id": rid, "consumed": True})
         raise SystemExit(0)
@@ -725,9 +792,22 @@ if argv[:1] == ["act"]:
         envelope({"recorded": "%s.%s" % (args.get("app"), args.get("action"))})
         raise SystemExit(0)
 
+    if (target.startswith("terminal#") and grant is None and action == "run"
+            and state.get("mode") in ("ask", "auto")):
+        # The window's own gate (`gate::decide_as`): an open-ended act with no grant runs only under a
+        # session rule keyed by THIS window's name and this agent, the name its grants are spent as.
+        if not any(r.get("app") == target and r.get("action") == action
+                   and (r.get("agent") or "") == state.get("agent", "") for r in state.get("rules", [])):
+            die("%s.app.act refused: GRANT: %s.%s runs whatever it is given and has no grant, and no session "
+                "rule covers it." % (target, target, action))
     state.setdefault("acted", []).append({"app": target, "action": action, "args": args,
                                           "grant": grant, "no_ask": no_ask})
     save(state)
+    if target == "shell" and action == "open_app" and state.get("window_n") and args.get("name") == "terminal":
+        # What the shell answers a Mind that opens the Terminal (#1742): its own window's name.
+        name = "terminal#%s" % state["window_n"]
+        envelope({"launching": "terminal", "describe_as": name, "instance": name, "window": "appeared"})
+        raise SystemExit(0)
     if target == "shell" and action.startswith("agent_"):
         # The shell's answer about a command, in the shape `RunAnswer::to_json` gives it.
         # `agent_running` answers as a command still going when its wait ran out; `echo_token`
@@ -2666,6 +2746,194 @@ with tempfile.TemporaryDirectory() as d:
     check("and a token the desktop echoed is scrubbed from everything the bridge sends",
           TOKEN not in out and TOKEN not in err and "token=[agent token]" in out, out)
 
+    # 22f2. Every other Terminal act of a Mind lands in its own window, `terminal#N` (#1742, round 2):
+    # never the person's `terminal`. `new_tab` and `open_directory` open the window first.
+    module, state = case(tmp, "token-window", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    s = read(state)
+    check("with no window of its own yet, send_input says so and acts nowhere",
+          "no Terminal window of your own" in text and is_error
+          and not [a for a in s.get("acted", []) if a["app"].startswith("terminal")], (text, s.get("acted")))
+    text, is_error = act(module, "terminal", "new_tab", {})
+    s = read(state)
+    acts = [(a["app"], a["action"]) for a in s.get("acted", [])]
+    check("new_tab opens the window first (open_app terminal), then acts there",
+          not is_error and acts[:2] == [("shell", "open_app"), ("terminal#2", "new_tab")]
+          and ("terminal", "new_tab") not in acts, (text, acts))
+    for name, args in (("send_input", {"text": "q"}), ("open_directory", {"directory": "/tmp"}), ("set_layout", {"panes": 2}),
+                       ("split_pane", {"direction": "right"}), ("focus_pane", {"pane": 0}), ("set_opacity", {"percent": 80})):
+        act(module, "terminal", name, args)
+    s = read(state)
+    acts = [(a["app"], a["action"]) for a in s.get("acted", [])]
+    # Round 13: this bridge names `terminal#N` to `yos` and nothing else. `yos` hands a Mind's window call to
+    # the shell (`shell.window_act` / `window_describe`; its own selftest checks that), so the bridge never
+    # dials a window's socket, whose peer check cannot hold across the Mind's pid namespace.
+    source = SOURCE.read_text()
+    check("the bridge never opens a Mind's window socket itself",
+          "app-terminal.i" not in source and not re.search(r"connect\([^)]*terminal", source), None)
+    check("send_input, open_directory, set_layout, split_pane, focus_pane and set_opacity go to terminal#2",
+          all(("terminal#2", n) in acts for n in ("send_input", "open_directory", "set_layout", "split_pane", "focus_pane", "set_opacity"))
+          and not any(a[0] == "terminal" for a in acts), acts)
+    act(module, "terminal#7", "send_input", {"text": "x"})
+    s = read(state)
+    check("a Mind that names a window is sent to that one, and the window's own check decides (#1742, round 3)",
+          s["acted"][-1]["app"] == "terminal#7" and not any(a["app"] == "terminal" for a in s["acted"]), s.get("acted"))
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("a run that names terminal#N runs in that window, not in shell.agent_run",
+          s["acted"][-1]["app"] == "terminal#2" and s["acted"][-1]["action"] == "run", s["acted"][-1])
+    text, is_error = act(module, "terminal", "run", {"command": "ls"})
+    s = read(state)
+    check("a plain terminal run stays the agent's own terminal",
+          (s["acted"][-1]["app"], s["acted"][-1]["action"]) == ("shell", "agent_run"), s["acted"][-1])
+
+    # 22f3. The window is found however it was opened (round 3, M1).
+    module, state = case(tmp, "token-window-open-app", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    act(module, "shell", "open_app", {"name": "terminal"})
+    text, is_error = act(module, "terminal", "set_layout", {"panes": 2})
+    s = read(state)
+    check("open_app, then a plain terminal act, reaches window 2",
+          not is_error and s["acted"][-1]["app"] == "terminal#2" and s["acted"][-1]["action"] == "set_layout", (text, s["acted"]))
+    module, state = case(tmp, "token-window-named", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    text, is_error = act(module, "terminal#2", "set_layout", {"panes": 2})
+    s = read(state)
+    check("a bridge started while the window is open still reaches it when the Mind names it",
+          not is_error and s["acted"][-1]["app"] == "terminal#2", (text, s["acted"]))
+    text, is_error = act(module, "terminal", "focus_pane", {"pane": 0})
+    check("and a plain terminal with nothing learned is none, as an error, not the person's",
+          is_error and "no Terminal window of your own" in text
+          and not any(a["app"] == "terminal" for a in read(state)["acted"]), text)
+    module, state = case(tmp, "token-window-closed", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    act(module, "shell", "open_app", {"name": "terminal"})
+    s = read(state)
+    s["window_closed"] = True
+    state.write_text(json.dumps(s))
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    check("a window found closed is none, as an error", is_error and "no Terminal window of your own" in text, text)
+    s = read(state)
+    s["window_closed"] = False
+    state.write_text(json.dumps(s))
+    before = len(read(state).get("acted", []))
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    check("and the stale name is not used afterwards", is_error and len(read(state).get("acted", [])) == before, text)
+
+    # L2 (round 4): no app but the Terminal has windows yet, so `notes#2` is refused up front: nothing is graded,
+    # asked or sent, to the person's notes or to an instance of them.
+    module, state = case(tmp, "token-notes-window", mode="ask", ceiling=None, token=TOKEN)
+    text, is_error = act(module, "notes#2", "new_note", {"title": "x"})
+    s = read(state)
+    check("notes#2 is refused with one sentence, and nothing is asked or sent",
+          "Only a Terminal window of your own has a number" in text and not s.get("acted")
+          and not s.get("requests"), (text, s.get("acted"), s.get("requests")))
+
+    # L1 (round 4): the fold and everything else accept one form of a window's number.
+    for bad in ("terminal#0", "terminal#1", "terminal#02", "terminal#10000", "terminal#-1", "terminal#2x"):
+        module, state = case(tmp, "token-bad-window", mode="ask", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+        text, is_error = act(module, bad, "run", {"command": "ls"})
+        s = read(state)
+        check("%s is refused up front: no card, nothing sent" % bad,
+              "Only a Terminal window of your own has a number" in text and not s.get("acted") and not s.get("requests"),
+              (text, s.get("acted"), s.get("requests")))
+    check("surface_name folds only the one form of a window's number",
+          module.surface_name("terminal#02") == "terminal#02" and module.surface_name("terminal#1") == "terminal#1"
+          and module.surface_name("terminal#10000") == "terminal#10000", None)
+
+    # M1 (round 4): in `ask`, a Mind's window act raises a card for `terminal#2` — the shell, here as there, refuses
+    # every other spelling — and runs after the person's Allow, with the grant spent on terminal#2.
+    for action, args in (("run", {"command": "ls"}), ("send_input", {"text": "q"}), ("new_tab", {})):
+        module, state = case(tmp, "token-window-ask", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                             terminal_open=True, window_n=2)
+        if action == "new_tab":
+            act(module, "shell", "open_app", {"name": "terminal"})
+        text, is_error = act(module, "terminal#2" if action != "new_tab" else "terminal", action, args)
+        s = read(state)
+        asked = [r for r in s.get("requests", []) if r.get("action") == action]
+        check("ask mode: terminal#2 %s raises a card for terminal#2, not the person's terminal" % action,
+              len(asked) == 1 and asked[0]["app"] == "terminal#2" and not s.get("refused_names"), (asked, s.get("refused_names")))
+        check("and runs in window 2 after the Allow, spending the grant",
+              s["acted"][-1]["app"] == "terminal#2" and s["acted"][-1]["action"] == action
+              and s.get("spent") and not is_error, (text, s.get("acted"), s.get("spent")))
+    module, state = case(tmp, "token-window-ask-denied", mode="ask", answer="denied", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2)
+    act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("and a denied card runs nothing", not any(a["app"].startswith("terminal") for a in s.get("acted", [])), s.get("acted"))
+    module, state = case(tmp, "token-window-ask-closed", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2, window_closed=True)
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("a closed window raises no card and answers none, as an error",
+          is_error and "no Terminal window of your own" in text and not s.get("requests") and not s.get("acted"), (text, s))
+    # M1 (round 5): "Allow for this session" on a terminal#2 card, then a second terminal#2 run runs with no
+    # new card. The stand-in window refuses an ungranted, uncovered open-ended act as the real gate does.
+    module, state = case(tmp, "token-window-session", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2, allow_session=True)
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("the first terminal#2 run raises one card and runs, and the session rule is keyed terminal#2",
+          not is_error and len(s.get("requests", [])) == 1 and s.get("rules")
+          and s["rules"][0]["app"] == "terminal#2", (text, s.get("requests"), s.get("rules")))
+    text, is_error = act(module, "terminal#2", "run", {"command": "pwd"})
+    s = read(state)
+    check("the second terminal#2 run runs with no new card",
+          not is_error and len(s.get("requests", [])) == 1 and s["acted"][-1]["args"].get("command") == "pwd"
+          and s["acted"][-1]["grant"] is None, (text, s.get("requests"), s.get("acted")))
+    module, state = case(tmp, "token-window-gate", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2, rules=[{"app": "terminal", "action": "run"}])
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    s = read(state)
+    check("a rule for the person's terminal is not honoured by window 2: a card is raised and the window "
+          "refuses an uncovered act with no grant (the stand-in can fail)",
+          not is_error and len(s.get("requests", [])) == 1 and s["acted"][-1]["grant"] is not None, (text, s))
+    # What the stand-in window refuses really is refused: the same act, sent bare through the real
+    # stand-in with this case's state, is turned away in the gate's words. Fails if the gate goes.
+    bare = subprocess.run([sys.executable, str(tmp / "yos"), "act", "terminal#2", "run", "command=ls"],
+                          capture_output=True, text=True, env=dict(os.environ, FAKE_YOS_STATE=str(state)))
+    check("the stand-in refuses an ungranted, uncovered terminal#2 run with the GRANT text",
+          bare.returncode != 0 and "GRANT:" in (bare.stdout + bare.stderr)
+          and "no session rule covers it" in (bare.stdout + bare.stderr), (bare.returncode, bare.stdout, bare.stderr))
+    s = read(state)
+    check("and that bare act ran nothing", not any(a.get("grant") is None and a["app"] == "terminal#2" for a in s.get("acted", [])[1:]), s.get("acted"))
+
+    # L3 (round 7): a connection dropped after the act was sent is not "nothing was done".
+    module, state = case(tmp, "token-window-dropped", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2, window_dropped=True)
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    check("a window that closed before it answered: an error that says the act may or may not have run",
+          is_error and "may or may not have run" in text and "nothing was done" not in text, text)
+
+    # L1 (round 5): a socket file with no listener is a closed window too, never the "open it" answer.
+    for how in ("window_stale", "window_closed"):
+        module, state = case(tmp, "token-window-" + how, mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                             terminal_open=True, window_n=2, **{how: True})
+        text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+        s = read(state)
+        check("%s: terminal#2 answers none, as an error, with no card and no open_app advice" % how,
+              is_error and "no Terminal window of your own" in text and "open_app name=" not in text
+              and not s.get("requests") and not s.get("acted"), (text, s.get("requests"), s.get("acted")))
+    module, state = case(tmp, "token-window-stale-learned", mode="auto", ceiling=None, token=TOKEN, terminal_open=True, window_n=2)
+    act(module, "shell", "open_app", {"name": "terminal"})
+    s = read(state)
+    s["window_stale"] = True
+    state.write_text(json.dumps(s))
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    check("a learned window whose socket has no listener is forgotten and answered as none",
+          is_error and "no Terminal window of your own" in text and "open_app name=" not in text, text)
+    s = read(state)
+    s["window_stale"] = False
+    state.write_text(json.dumps(s))
+    before = len(read(state).get("acted", []))
+    text, is_error = act(module, "terminal", "send_input", {"text": "q"})
+    check("and the stale name is not used afterwards (stale socket)", is_error and len(read(state).get("acted", [])) == before, text)
+    check("surface_name folds a window to its app, so the command and taint rules match terminal#N (#1742, L3)",
+          module.surface_name("terminal#2") == "terminal" and module.surface_name(" App-Terminal#12 ") == "terminal"
+          and module.surface_name("terminal#x") == "terminal#x" and module.surface_name("terminal") == "terminal"
+          and module.surface_name("App Shell") == "shell", None)
+    check("and the named backstop for commands sees a window as a Terminal",
+          (module.surface_name("terminal#2"), "send_input") in module.COMMANDS, None)
+    check("os_act tells a Mind where its Terminal acts go",
+          "`terminal#N`" in module.OS_ACT_WITH_AGENT and "never the person's" in module.OS_ACT_WITH_AGENT, None)
+
     # 22g. An `agent_token` a mind puts among the arguments is dropped, not sent: the one that
     # counts rides beside them, from the bridge's own environment.
     module, state = case(tmp, "token-forged", mode="auto", ceiling=None, token=TOKEN)
@@ -3435,11 +3703,11 @@ with tempfile.TemporaryDirectory() as d:
     module, state = case(tmp, "stale-deadline", token=TOKEN)
     real_guard = module.guard_act
 
-    def guard_that_asked(args):
+    def guard_that_asked(args, wire=None):
         module._LOCAL.start_deadline = time.time() + 15.0
         return None, "", None, "appr-1"
 
-    def guard_that_did_not(args):
+    def guard_that_did_not(args, wire=None):
         module._LOCAL.start_deadline = time.time() + 15.0
         return None, "", None, None
 

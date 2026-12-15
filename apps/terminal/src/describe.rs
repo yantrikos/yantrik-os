@@ -31,7 +31,7 @@ pub const KEYS: &[(&str, &str)] = &[
 /// pane says whose it is and nothing of where it is or what runs in it.
 fn layouts(m: &Model) -> Vec<serde_json::Value> {
     let reader = crate::owner::of_caller();
-    let hide = |text: String| shown(m.for_mind, &text).into_owned();
+    let hide = |text: String| shown(m.masked_from(crate::owner::of_caller()), &text).into_owned();
     m.groups
         .iter()
         .enumerate()
@@ -66,6 +66,20 @@ fn layouts(m: &Model) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Whose window this is, as `describe` says it: "person", or the Mind's name.
+fn owner_name(m: &Model) -> String {
+    m.window.owner().map_or_else(|| "person".to_string(), view_panes::mind_name)
+}
+
+/// A Mind's window says which it is at the start of its line, so a listing (`yos ls`) shows whose
+/// it is; the person's keeps its line as it was (#1742).
+fn in_window(m: &Model, summary: String) -> String {
+    match m.window.owner() {
+        Some(owner) => format!("{} \u{2014} {}'s window \u{b7} {summary}", m.window.name(), view_panes::mind_name(owner)),
+        None => summary,
+    }
+}
+
 pub fn view(m: &Model) -> View {
     let notice = m.notice.clone();
     // A Mind that opened a tab of its own reads that one, wherever the person's keyboard is.
@@ -78,7 +92,9 @@ pub fn view(m: &Model) -> View {
         if !notice.is_empty() {
             summary.push_str(&format!(" \u{b7} {notice}"));
         }
-        return View::new(summary)
+        return View::new(in_window(m, summary))
+            .with("window", m.window.name())
+            .with("window_owner", owner_name(m))
             .with("tabs", 0)
             .with("alive", false)
             .with("execution", "interactive_pty")
@@ -98,7 +114,7 @@ pub fn view(m: &Model) -> View {
     let session = &tab.session;
     let snap = session.snapshot();
     let busy = tab.facts.running.clone();
-    let hide = |text: String| shown(m.for_mind, &text).into_owned();
+    let hide = |text: String| shown(m.masked_from(crate::owner::of_caller()), &text).into_owned();
     let cwd = hide(tab.facts.cwd.display().to_string());
     let mut summary = format!(
         "Terminal \u{2014} {cwd}, {}",
@@ -137,7 +153,11 @@ pub fn view(m: &Model) -> View {
     if tab.owner.is_none() && crate::owner::of_caller().is_some() {
         summary.push_str(" \u{b7} this is the person's own shell: `recent_output` is whatever they have shown in it, workshop files they opened included");
     }
+    // Which window this is, said first so a listing (`yos ls`) shows whose it is (#1742).
+    let summary = in_window(m, summary);
     let view = View::new(summary)
+        .with("window", m.window.name())
+        .with("window_owner", owner_name(m))
         .with("directory", cwd)
         .with("alive", snap.alive)
         .with("running", busy.map(&hide))

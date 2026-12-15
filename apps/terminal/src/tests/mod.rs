@@ -37,6 +37,7 @@ mod see_through;
 mod select;
 mod surface;
 mod tabs;
+mod windows;
 
 /// The token an agent's calls carry here.
 pub(crate) const AGENT: &str = "tok-test-agent";
@@ -57,6 +58,16 @@ pub(super) fn environment() {
     });
 }
 
+/// Where a test window keeps its files, left as the shell leaves the window of a test that does
+/// not care whose window it is: one any caller may act on (`{"test_open":true}`). A missing file
+/// is the person's window under test as it is in production.
+pub(crate) fn open_paths() -> Paths {
+    let paths = Paths::temporary(Terminal::ID);
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    std::fs::write(paths.state_dir().join(crate::window::FILE), r#"{"test_open":true}"#).unwrap();
+    paths
+}
+
 /// An app under test, and where its files are.
 pub(crate) struct Fixture {
     pub app: TestApp<Terminal>,
@@ -70,7 +81,7 @@ pub(crate) fn open() -> Fixture {
 
 pub(crate) fn start_with(args: Vec<std::ffi::OsString>) -> Fixture {
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), args), paths };
     f.until("the first shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
     f
@@ -205,4 +216,20 @@ pub(crate) fn folder(paths: &Paths, name: &str) -> PathBuf {
     let dir = paths.data_dir().join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::canonicalize(dir).unwrap()
+}
+
+/// `App::MIND_WINDOWS` lets a start drawn for a Mind through as `i<N>`: one app sets it.
+#[test]
+fn only_the_terminal_has_mind_windows() {
+    let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut setting: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&apps).unwrap().flatten() {
+        let Ok(files) = std::fs::read_dir(entry.path().join("src")) else { continue };
+        for file in files.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "rs")) {
+            if std::fs::read_to_string(file.path()).unwrap_or_default().contains("const MIND_WINDOWS: bool = true;") {
+                setting.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert_eq!(setting, ["terminal"]);
 }

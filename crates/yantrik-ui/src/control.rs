@@ -791,6 +791,9 @@ pub fn publish(
                 // it reads everything else off, rather than knowing which file to trust.
                 .with("version", yantrik_version::version()).with("proofs", crate::control_prove::for_describe())
                 .with("windows", serde_json::Value::Array(open))
+                // The Mind windows the shell itself started, with the pid of its child: what `yos`
+                // checks the answering process against before it sends a window anything (#1742).
+                .with("mind_windows", crate::terminal_windows::for_describe())
                 // The grounded dock as drawn: its buttons in order (app, running, windows,
                 // focused), which page of them is showing, and whether a mind is waiting on the
                 // person (the amber dot). What a pointer reads off the bar, a mind reads here.
@@ -1188,6 +1191,62 @@ pub fn publish(
             },
         )
         .action(
+            // A Mind's own Terminal window cannot be reached by the Mind: it runs in a pid
+            // namespace where the window has no door socket and SO_PEERCRED names a peer outside it
+            // as 0 (VM 541, round 13). The shell is on the host, so it carries the call: it checks
+            // the window is this Mind's, started with this token, and up, then connects with the
+            // peer check that works there. Never the person's Terminal: only `terminal#2` and up.
+            Action::new(
+                "window_act",
+                "Act on your own Terminal window, `terminal#N` (the name `open_app terminal` answered with). The shell carries the call to the window and returns its answer in `reply`; the window grades the action as the same action on the person's Terminal, and `send_input` keeps that grade. The person's own Terminal is never reachable here.",
+            )
+            .arg(Param::text("window").describe("Your window's name, `terminal#2` to `terminal#9999`"))
+            .arg(Param::text("action").describe("The Terminal action to run in it"))
+            .arg(Param::text("args").describe("The action's arguments as one JSON object. Default `{}`").optional())
+            .arg(Param::text("grant").describe("The person's grant for this action, when one was asked for").optional())
+            .arg(Param::text("expect_revision").describe("The revision the act expects, when it guards one").optional())
+            .risk("standard"),
+            move |args| {
+                let window = args["window"].as_str().unwrap_or_default().to_string();
+                let action = args["action"].as_str().unwrap_or_default().trim().to_string();
+                if action.is_empty() {
+                    return Err("`action` is empty".into());
+                }
+                let given: serde_json::Value = match args["args"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                    Some(text) => serde_json::from_str(text).map_err(|_| "`args` must be one JSON object".to_string())?,
+                    None => serde_json::json!({}),
+                };
+                if !given.is_object() {
+                    return Err("`args` must be one JSON object".into());
+                }
+                let mut params = serde_json::json!({ "action": action, "args": given });
+                for key in ["grant", "expect_revision"] {
+                    if let Some(v) = args[key].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                        params[key] = if key == "expect_revision" {
+                            v.parse::<u64>().map(serde_json::Value::from).unwrap_or_else(|_| serde_json::Value::from(v))
+                        } else {
+                            serde_json::Value::from(v)
+                        };
+                    }
+                }
+                crate::terminal_windows::carry_for_mind(&window, "app.act", params)
+            },
+        )
+        .action(
+            // The read half of `window_act`: the window's own `app.describe` (its state and the
+            // actions with their grades), carried by the shell.
+            Action::new(
+                "window_describe",
+                "Describe your own Terminal window, `terminal#N`: the shell carries the read to the window and returns its answer in `reply`. The person's own Terminal is never reachable here.",
+            )
+            .arg(Param::text("window").describe("Your window's name, `terminal#2` to `terminal#9999`"))
+            .risk("standard"),
+            move |args| {
+                let window = args["window"].as_str().unwrap_or_default().to_string();
+                crate::terminal_windows::carry_for_mind(&window, "app.describe", serde_json::json!({}))
+            },
+        )
+        .action(
             // Deferred, and the handshake with yantrik-mind is what proved it. This returned
             // `settled: true` while the shell still reported "0 windows open" and no app socket
             // had appeared — a driver reading that would report a launch it had only requested.
@@ -1220,6 +1279,22 @@ pub fn publish(
                 // reads it with `describe shell` and drives it with the shell's actions (#1033).
                 if let Some((screen, _)) = switches_the_shell(&name) {
                     crate::shell_view::refuse_for_mind(screen)?;
+                }
+                // A Mind that opens the Terminal gets a Terminal window of its own, and never the
+                // person's (#1742): a second instance, named `terminal#N`, that only it acts on.
+                // Asked BEFORE `may_launch`, which refuses the person's `terminal` to every Mind
+                // and so made this branch unreachable for one (VM 541, round 6). A caller this
+                // does not answer for (`None`) falls through to the gate below and is refused.
+                if crate::wire::dock::launcher_id_in(&name, &catalogue) == crate::terminal_windows::APP {
+                    // A Mind's new window waits for a card like every other `open_app` (round 7, M1).
+                    crate::card_watch::hold_windows("open_app")?;
+                    if let Some(answer) = crate::terminal_windows::open_for_mind(&catalogue)? {
+                        return Ok(answer);
+                    }
+                    // A Mind with no token the shell believed gets no window of its own (L2).
+                    if crate::control_files_mind::a_mind_is_calling() {
+                        return Err(crate::terminal_windows::NO_TOKEN_REFUSAL.into());
+                    }
                 }
                 // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
                 crate::control_files_mind::may_launch(&name, &catalogue)?;

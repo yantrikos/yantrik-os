@@ -62,6 +62,10 @@ thread_local! {
     /// The agent token of the dispatch currently running on THIS thread, or `None`.
     static CURRENT_AGENT_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
 
+    /// Whether the dispatch on THIS thread came in over a line the shell itself made and serves
+    /// (`serve_channel`), rather than over a socket someone dialled.
+    static OVER_CHANNEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
     /// During one dispatch: where [`answer_later`] leaves the rest of the answer. `None` outside a
     /// dispatch, which is how `answer_later` knows nothing will run it.
     static LATER_SLOT: RefCell<Option<Option<Later>>> = const { RefCell::new(None) };
@@ -95,6 +99,29 @@ impl CallerScope {
 impl Drop for CallerScope {
     fn drop(&mut self) {
         CURRENT_CALLER.with(|cell| *cell.borrow_mut() = self.0);
+    }
+}
+
+/// Whether the call being handled on this thread arrived over the channel the shell made for an
+/// app it started and serves itself, never over a socket a process dialled. Set by the serving
+/// side from how the connection was made; nothing a caller writes in a request reaches it.
+pub fn over_channel() -> bool {
+    OVER_CHANNEL.with(|c| c.get())
+}
+
+/// Installs [`over_channel`] for a dispatch's duration and puts back what was there.
+#[must_use = "the marker is removed when this guard is dropped"]
+pub struct ChannelScope(bool);
+
+impl ChannelScope {
+    pub fn enter(over: bool) -> ChannelScope {
+        ChannelScope(OVER_CHANNEL.with(|c| c.replace(over)))
+    }
+}
+
+impl Drop for ChannelScope {
+    fn drop(&mut self) {
+        OVER_CHANNEL.with(|c| c.set(self.0));
     }
 }
 

@@ -410,3 +410,34 @@ fn populate_grid(ui: &App, installed: &Arc<Vec<DesktopEntry>>, query: &str) {
         .collect();
     ui.set_grid_apps(ModelRc::new(VecModel::from(apps)));
 }
+
+#[cfg(test)]
+mod framework_record_tests {
+    /// Every framework app, launched under the id the dock gives it, still moves to the instance
+    /// that holds the person's window; only a Mind's `<id>.i<N>` does not (#1742, round 11).
+    #[test]
+    fn every_framework_app_under_its_dock_id_still_moves_to_the_persons_window() {
+        use yantrik_shell_core::seats::Seats;
+        use yantrik_ipc_contracts::mind_view::window_owners::Report;
+        let mut seen = std::collections::HashSet::new();
+        for a in yantrik_ipc_contracts::framework_apps::FRAMEWORK_APPS {
+            let id = yantrik_ui_kit::app_names::icon_id_for(a.id);
+            seen.insert(id.clone());
+            let binary = format!("/opt/yantrik/bin/{}", a.program);
+            let mut seats = Seats::default();
+            let rec = |id: &str, pid: u32| crate::running::RunningApp { app_id: id.into(), pid, binary: binary.clone(), since_unix: 0 };
+            seats.launched(rec(&id, 500), |_| true);
+            seats.exited(&id, 500, |_| Some(Report { pid: 777, person: 1 }), |_| true);
+            let r = seats.records(|_| true);
+            assert_eq!(r.len(), 1, "{id} must still be open");
+            assert_eq!(r[0].pid, 777, "{id} moves to the instance holding the window");
+            let mind = format!("{}.i5", a.id);
+            seats.launched(rec(&mind, 600), |_| true);
+            seats.exited(&mind, 600, |_| Some(Report { pid: 888, person: 1 }), |_| true);
+            assert!(seats.records(|_| true).iter().all(|r| r.app_id != mind), "{mind} ends with its child");
+        }
+        for id in ["sysmonitor", "image", "downloads"] {
+            assert!(seen.contains(id), "{id} is covered");
+        }
+    }
+}

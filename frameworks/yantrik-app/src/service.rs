@@ -66,12 +66,34 @@ pub fn refuse_off_minds_display(app_id: &str) -> String {
     )
 }
 
+/// Whether `profile` names a Mind's window instance: `i<N>`, N in ASCII digits with no leading
+/// zero, from 2 to 9999. This is the one rule, as the shell's `open_for_mind` names the profile
+/// (`i2`): `i1` is not a Mind's, `i02` and `i+2` are not numbers it writes.
+pub fn is_mind_window_profile(profile: &str) -> bool {
+    let Some(digits) = profile.strip_prefix('i') else { return false };
+    !digits.is_empty()
+        && digits.len() <= 4
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u32>().is_ok_and(|n| (2..=9999).contains(&n))
+}
+
 /// The refusal for a start of the app `app_id` on a display that `for_mind` says is, or is not, a
 /// Mind's. An app that lives in Mind View is refused anywhere else; every other app is refused
-/// there ([`start_refusal`]).
-pub fn start_refusal_for(app_id: &str, for_mind: bool, on_minds_display: bool) -> Option<String> {
+/// there ([`start_refusal`]), except an app that has Mind windows ([`crate::app::App::MIND_WINDOWS`])
+/// started as one: `profile` is a Mind window's (`is_mind_window_profile`). The person's instance
+/// (no profile) drawn for a Mind, any other profile, and any other app stay refused.
+pub fn start_refusal_for(
+    app_id: &str,
+    for_mind: bool,
+    on_minds_display: bool,
+    mind_windows: bool,
+    profile: &str,
+) -> Option<String> {
     if on_minds_display {
         (!for_mind).then(|| refuse_off_minds_display(app_id))
+    } else if for_mind && mind_windows && is_mind_window_profile(profile) {
+        None
     } else {
         start_refusal(app_id, for_mind)
     }
@@ -97,10 +119,10 @@ mod tests {
     /// there, is refused everywhere else (#1023).
     #[test]
     fn the_desk_starts_in_mind_view_and_other_apps_do_not() {
-        assert!(start_refusal_for("notes", true, false).is_some(), "an app of the person's, on a Mind's display");
-        assert!(start_refusal_for("notes", false, false).is_none());
-        assert_eq!(start_refusal_for("mind-desk", true, true), None, "the desk, in Mind View");
-        let said = start_refusal_for("mind-desk", false, true).expect("the desk, on the person's desktop");
+        assert!(start_refusal_for("notes", true, false, false, "default").is_some(), "an app of the person's, on a Mind's display");
+        assert!(start_refusal_for("notes", false, false, false, "default").is_none());
+        assert_eq!(start_refusal_for("mind-desk", true, true, false, "default"), None, "the desk, in Mind View");
+        let said = start_refusal_for("mind-desk", false, true, false, "default").expect("the desk, on the person's desktop");
         assert_eq!(said, "Mind Desk runs inside Mind View only, and is not started on the person's desktop.");
     }
 
@@ -130,5 +152,21 @@ mod tests {
     fn a_copy_drawn_for_a_mind_is_refused_and_one_that_is_not_is_not() {
         assert!(start_refusal("notes", true).unwrap().starts_with("Notes cannot open in your view"));
         assert_eq!(start_refusal("notes", false), None);
+    }
+
+    /// A Mind's own window of an app that has them starts drawn for a Mind, as `i<N>` and nothing
+    /// else; every other start drawn for a Mind stays refused with today's sentence.
+    #[test]
+    fn a_minds_own_terminal_window_starts_and_nothing_else_new() {
+        let go = |app: &str, profile: &str| start_refusal_for(app, true, false, app == "terminal", profile);
+        assert_eq!(go("terminal", "i2"), None);
+        assert_eq!(go("terminal", "i9999"), None);
+        let said = "Terminal cannot open in your view; use its actions and os_describe terminal instead.";
+        for profile in ["default", "", "i1", "i0", "i02", "i10000", "i+2", "i2a", "I2", "i", "notes", "i-2", "i 2"] {
+            assert_eq!(go("terminal", profile).as_deref(), Some(said), "profile {profile:?}");
+        }
+        assert!(go("notes", "i2").is_some(), "notes i2");
+        // Not drawn for a Mind: unchanged.
+        assert_eq!(start_refusal_for("terminal", false, false, true, "default"), None);
     }
 }

@@ -110,8 +110,8 @@ pub use call::{
     REFUSED, STANDING_NOT_NEEDED, UNANSWERED,
 };
 pub use context::{
-    agent_token, answer_later, caller, off_the_reactor, AgentTokenScope, Caller, CallerScope, Later,
-    LaterScope,
+    agent_token, answer_later, caller, off_the_reactor, over_channel, AgentTokenScope, Caller, CallerScope,
+    ChannelScope, Later, LaterScope,
 };
 pub use private::{
     finish_later_published, private_view, recheck_private, recheck_refusal, show_problem, Hold, PrivacySource, ReplyTo,

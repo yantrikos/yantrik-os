@@ -36,6 +36,9 @@ pub fn new_tab(m: &mut Model, fx: &mut Fx, why: Why, owner: Option<crate::owner:
 /// Start a shell, in `dir` if one is given, else where the active shell is.
 pub fn start(m: &mut Model, fx: &mut Fx, why: Why, dir: Option<PathBuf>, owner: Option<crate::owner::Owner>) {
     m.spawning += 1;
+    // Every shell started in a Mind's window is that Mind's, in the outside view: whoever asked
+    // (a button, a restart, a restored layout), the window never holds a person's shell (#1742).
+    let owner = owner.or_else(|| m.window.owner());
     let (rows, cols, notify) = (m.rows, m.cols, m.hub.notifier());
     let active = m.session().cloned();
     let lost = match &why {
@@ -65,10 +68,13 @@ pub fn first(m: &Model, fx: &mut Fx) {
         Why::Restore { tab, pane, group } => Command::RestoreLost { tab: *tab, pane: *pane, group: *group },
         _ => Command::SpawnLost,
     };
+    // A window opened for a Mind starts with the Mind's own shell: in the outside view, with every
+    // limit of a Mind's tab (#1742).
+    let owner = m.window.owner();
     fx.spawn_or(lost, move |_| {
         // A folder that is gone is not a reason to lose the layout: the shell opens where it would.
         let dir = dir.filter(|d| d.is_dir());
-        Command::Spawned(Box::new(Spawned { why, owner: None, result: spawn(dir, None, rows, cols, notify, false) }))
+        Command::Spawned(Box::new(Spawned { why, owner, result: spawn(dir, None, rows, cols, notify, owner.is_some()) }))
     });
 }
 

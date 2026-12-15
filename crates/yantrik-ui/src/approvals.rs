@@ -1633,6 +1633,44 @@ mod approvals_tests {
         assert!(again.contains("already used"), "{again}");
     }
 
+    /// A grant raised for a Mind's Terminal window is bound to that window and spent by it alone
+    /// (#1742): window 2 spends it, window 3 and the person's Terminal are refused, and a grant
+    /// raised for the person's Terminal is refused by window 2.
+    #[test]
+    fn approvals_a_window_grant_is_spent_only_by_that_instance() {
+        let now = Instant::now();
+        let call = serde_json::json!({"command": "ls"});
+        let asked = |app| Asked {
+            app,
+            action: "run",
+            grade: "sensitive",
+            purpose: "Run a command.",
+            published: "Run a command.",
+            target: "",
+            explained: "",
+        };
+        let grant = |store: &mut Store, app| {
+            let id = request_in(store, None, "pi 0.9", Verified::default(), asked(app), call.clone(), now, "12:03").unwrap().id;
+            store.grant(&id, now, "12:04").unwrap();
+            id
+        };
+        // What each window spends as: the framework's own naming, so the two cannot drift.
+        let spends = |instance| yantrik_app_runtime::control::grant_app_for("terminal", instance);
+        let mut store = Store::new();
+
+        let id = grant(&mut store, "terminal#2");
+        let err = store.consume(&id, &spends("terminal"), "run", &call, now).expect_err("the person's Terminal");
+        assert!(err.contains("approved for app `terminal#2`, not `terminal`"), "{err}");
+        let err = store.consume(&id, &spends("terminal.i3"), "run", &call, now).expect_err("window 3");
+        assert!(err.contains("not `terminal#3`"), "{err}");
+        store.consume(&id, &spends("terminal.i2"), "run", &call, now).expect("window 2 spends its own grant");
+
+        let id = grant(&mut store, "terminal");
+        let err = store.consume(&id, &spends("terminal.i2"), "run", &call, now).expect_err("window 2 with the person's grant");
+        assert!(err.contains("approved for app `terminal`, not `terminal#2`"), "{err}");
+        store.consume(&id, &spends("terminal"), "run", &call, now).expect("the person's Terminal spends its own");
+    }
+
     #[test]
     fn approvals_key_order_does_not_matter_but_any_value_does() {
         let mut store = Store::new();

@@ -88,7 +88,9 @@ fn launching_an_external_app_is_refused_and_ours_opens() {
     assert!(may_launch("gimp", &installed()).unwrap_err().contains("Nothing was launched"));
     assert!(may_launch("yantrik-blender", &installed()).is_err());
     assert!(may_launch("notes", &installed()).unwrap_err().contains("cannot open in your view"));
-    assert!(may_launch("terminal", &installed()).unwrap_err().contains("cannot open in your view"));
+    let said = may_launch("terminal", &installed()).unwrap_err();
+    assert!(said.contains("open_app terminal") && said.contains("terminal#N"), "{said}");
+    assert!(!said.contains("os_describe terminal") && !said.contains("cannot open in your view"), "{said}");
     assert!(may_launch("browser", &installed()).is_ok());
     assert!(may_launch("files", &installed()).is_ok(), "a screen of the shell has no entry");
 }
@@ -172,6 +174,10 @@ fn every_framework_app_is_refused_to_a_mind() {
     for a in framework::FRAMEWORK_APPS {
         for name in [a.id, a.program] {
             let err = may_launch(name, &[]).expect_err(name);
+            if a.id == "terminal" {
+                assert!(err.contains("`open_app terminal`") && err.contains("terminal#N"), "{name}: {err}");
+                continue;
+            }
             assert!(err.ends_with(&format!("use its actions and os_describe {} instead.", a.id)), "{name}: {err}");
         }
     }

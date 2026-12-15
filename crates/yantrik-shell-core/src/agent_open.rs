@@ -66,6 +66,15 @@ fn no_window_for_minds(program: &str, installed: &[DesktopEntry]) -> String {
     framework::refused_for_minds(&name, app.id)
 }
 
+/// [`no_window_for_minds`] for a launch. A refused Terminal never points a Mind at the person's
+/// window: `open_app terminal` gives it its own, `terminal#N` (#1742).
+fn no_window_for_launch(program: &str, installed: &[DesktopEntry]) -> String {
+    if framework::by_program(program).is_some_and(|a| a.id == "terminal") {
+        return "The person's Terminal is theirs and is not yours to open or drive; `open_app terminal` gives you your own window, `terminal#N`.".to_string();
+    }
+    no_window_for_minds(program, installed)
+}
+
 fn not_a_yantrik_app(what: &str) -> String {
     format!("Agents can open files only in Yantrik's own apps; {what} isn't one of them. Nothing was opened.")
 }
@@ -114,7 +123,7 @@ pub fn may_launch(name: &str, installed: &[DesktopEntry]) -> Result<(), String> 
             return Err(CLOSED_TO_AGENTS.to_string());
         }
         if is_yantrik_app(e) {
-            return Err(no_window_for_minds(&e.app_id, installed));
+            return Err(no_window_for_launch(&e.app_id, installed));
         }
         if e.exec != "__builtin__" && !program(e).starts_with("yantrik-") {
             return Err(format!(
@@ -125,7 +134,7 @@ pub fn may_launch(name: &str, installed: &[DesktopEntry]) -> Result<(), String> 
     }
     // An app of the framework by its surface id or program, with no catalogue entry to say so.
     if let Some(app) = framework::FRAMEWORK_APPS.iter().find(|a| canon(a.id) == bare || canon(a.program) == want) {
-        return Err(no_window_for_minds(app.program, installed));
+        return Err(no_window_for_launch(app.program, installed));
     }
     Ok(())
 }

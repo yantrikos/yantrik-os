@@ -339,6 +339,12 @@ pub trait App: Sized + 'static {
     /// room: it must pass a security review, and a test holds the list to one app.
     const ON_MINDS_DISPLAY: bool = false;
 
+    /// An app that has windows of a Mind's own (the Terminal, #1742): a start drawn for a Mind is
+    /// allowed for it only as a Mind-window instance, profile `i<N>`
+    /// (`service::is_mind_window_profile`). The person's instance, any other profile and every
+    /// other app stay refused. Default false; a test holds the list to the Terminal.
+    const MIND_WINDOWS: bool = false;
+
     /// This launch needs a window the compositor can see through (#1578), given what the app
     /// kept. The software renderer hands the compositor a buffer with no alpha (softbuffer's
     /// Wayland buffers are `Xrgb8888`), so an app that answers true here starts on FemtoVG

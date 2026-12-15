@@ -70,6 +70,7 @@ mod suggest;
 mod update;
 mod view;
 mod view_panes;
+pub mod window;
 mod wait;
 #[cfg(test)]
 mod tests;
@@ -93,6 +94,10 @@ impl App for Terminal {
     type Settings = saved::Saved;
     /// The control surface's id, as it always was: `yos act terminal ...`.
     const ID: &'static str = "terminal";
+
+    /// A Mind's own window starts in Mind View as profile `i<N>` (#1742); the person's Terminal
+    /// still never starts drawn for a Mind.
+    const MIND_WINDOWS: bool = true;
 
     /// The see-through setting is the framework's (#1660); the Terminal backs the text of its rows,
     /// so it offers the whole range, and keeps the setting in its model and its settings as before.
@@ -118,8 +123,13 @@ impl App for Terminal {
         // The first tab is on its way from the start (`start` asks the worker), so the cap and
         // the end both count it.
         m.spawning = 1;
+        // A window the shell opened for a Mind says so in a file it left, read and removed here
+        // whether or not the window is drawn for Mind View (where a Mind's window runs by default).
+        m.window = window::Window::read(&boot.paths);
         m.alpha_now = yantrik_app::see_through::backend_has_alpha(&std::env::var("SLINT_BACKEND").unwrap_or_default());
-        if !boot.for_mind {
+        // A Mind's window starts fresh, always: no saved layout, history or settings of an earlier
+        // window, whoever's it was (`terminal_windows.rs` clears its folder as well).
+        if !boot.for_mind && m.window.owner().is_none() {
             m.restore(boot.settings.clone().sane());
             // The framework's answer: this app's own, else the default for all apps.
             m.see_through = yantrik_app::see_through::State::for_boot::<Self>(boot).percent();

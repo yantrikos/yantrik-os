@@ -72,9 +72,19 @@ pub(crate) fn drain_on_ui_thread() {
     });
 }
 
+/// What the runner says to a start drawn for a Mind (or, for the desk, drawn for the person), or
+/// `None` when it may go on: the one check `run` makes, so a test can ask it of a boot.
+pub fn start_refusal<A: App>(boot: &Boot<A::Settings>) -> Option<String> {
+    crate::service::start_refusal_for(A::ID, boot.for_mind, A::ON_MINDS_DISPLAY, A::MIND_WINDOWS, boot.paths.profile())
+}
+
 /// Runs the app to its end. The exit code says how it ended: 0 for a close, a display that went
 /// away or a launch handed to a running copy, 1 for a failure, with a problem record.
 pub fn run<A: App>() -> ExitCode {
+    // First thing, before anything this app starts could inherit the line to the shell the shell
+    // handed down at spawn (`shell_channel`): it is kept close-on-exec and its number is closed.
+    #[cfg(unix)]
+    yantrik_ipc_transport::shell_channel::adopt();
     boot::init_tracing_for(A::ID, Some(boot::crate_of::<A>()));
     boot::choose_backend();
     let paths = Paths::for_app(A::ID);
@@ -118,7 +128,7 @@ pub fn run<A: App>() -> ExitCode {
     // A launch drawn for a Mind never becomes the instance or a window: the instance is always on
     // the person's display (#978). An agent reaches the app through the service start instead.
     let service = boot.service;
-    if let Some(said) = crate::service::start_refusal_for(A::ID, boot.for_mind, A::ON_MINDS_DISPLAY) {
+    if let Some(said) = start_refusal::<A>(&boot) {
         tracing::warn!(app = A::ID, "{said}");
         eprintln!("{said}");
         return ExitCode::from(1);

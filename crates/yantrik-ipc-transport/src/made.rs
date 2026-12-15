@@ -107,10 +107,9 @@ pub fn request_params(m: &Made<'_>) -> Value {
 /// Tell the shell, over its socket. `Err` is a sentence; nothing else depends on it.
 #[cfg(unix)]
 pub fn tell_the_shell(m: &Made<'_>) -> Result<(), String> {
-    let reply = crate::SyncRpcClient::for_service("app-shell")
+    let reply = crate::SyncRpcClient::to_the_shell()
         .with_timeout(ROUNDTRIP)
         .apart_from_breaker()
-        .expecting_peer(crate::owner::must_be_the_shell)
         .call("app.act", request_params(m))
         .map_err(|e| format!("the shell did not answer ({})", e.message))?;
     match reply.get("result").and_then(|r| r.get("recorded")).and_then(Value::as_bool) {

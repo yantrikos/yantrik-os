@@ -322,7 +322,7 @@ thread_local! {
 // them has to change. A handler that cares reads `control::caller()`; every other one never
 // learns this exists.
 pub use yantrik_surface::{
-    agent_token, answer_later, caller, AgentTokenScope, Caller, CallerScope,
+    agent_token, answer_later, caller, over_channel, AgentTokenScope, Caller, CallerScope, ChannelScope,
 };
 
 /// Whether the call being dispatched on this thread is an agent's rather than the person's: the
@@ -566,8 +566,10 @@ where
     F: FnOnce(&Registry) -> T + Send + 'static,
 {
     let (tx, rx) = mpsc::sync_channel::<(Result<T, String>, Option<Later>)>(1);
+    let channel = over_channel();
     post_to_ui(Box::new(move || {
         let _scope = CallerScope::enter(who);
+        let _channel = ChannelScope::enter(channel);
         let later = LaterScope::enter();
         let answer = REGISTRY.with(|cell| match cell.borrow().as_ref() {
             Some(reg) => Ok(job(reg)),
@@ -596,10 +598,33 @@ fn unanswered(message: String) -> ServiceError {
 // ── The RPC surface ─────────────────────────────────────────────────
 
 struct ControlRpc {
+    /// Whether this handler answers a channel the shell made and serves (`serve_channel`), not a
+    /// socket anyone dials. Fixed when the handler is built; never read from a request.
+    channel: bool,
     service_id: String,
     /// The id the registry publishes under — what a grant is bound to, which is not the
     /// socket's `app-` name.
     app_id: String,
+    /// What a grant is spent as: `app_id`, or `<app_id>#N` for a Mind's window at instance N
+    /// (`app-<id>.iN.sock`, #1742). A grant raised for the person's Terminal is refused by window
+    /// 2 and one raised for `terminal#2` is refused by the person's Terminal and by window 3,
+    /// because the shell compares this name byte for byte.
+    grant_app: String,
+}
+
+/// The name a grant is bound to for the surface served as `instance`: `terminal#2` for
+/// `terminal.i2`, the plain `app_id` for everything else (the person's window, a profile).
+pub fn grant_app_for(app_id: &str, instance: &str) -> String {
+    let n = instance
+        .strip_prefix(app_id)
+        .and_then(|rest| rest.strip_prefix(".i"))
+        .filter(|n| !n.starts_with('0') && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (2..=9999).contains(n));
+    match n {
+        Some(n) => format!("{app_id}#{n}"),
+        None => app_id.to_string(),
+    }
 }
 
 impl ServiceHandler for ControlRpc {
@@ -624,6 +649,7 @@ impl ServiceHandler for ControlRpc {
         peer: Option<PeerCred>,
     ) -> Result<serde_json::Value, ServiceError> {
         let who = peer.map(Caller::from);
+        let _channel = ChannelScope::enter(self.channel);
         // The agent the call arrived as, kept for the view read again after deferred work: that
         // read is a describe of the app's state, and a state that tells an agent less than the
         // person (the shell's, #475) has to know it is an agent reading, token and all.
@@ -702,7 +728,7 @@ impl ControlRpc {
                 // grant, which is one a person has just answered a card for. Should the app
                 // regrade the action between this read and the dispatch, the dispatch still
                 // decides on the grade it publishes then; the most that race can cost is the grant.
-                call.spend_grant(&mut authority, &self.app_id, who, || {
+                call.spend_grant(&mut authority, &self.grant_app, who, || {
                     let (name, args, reach) =
                         (call.action.clone(), call.args.clone(), reach.clone());
                     on_ui_thread(who, move |reg| {
@@ -866,6 +892,8 @@ impl App {
     /// the default profile, `<id>-<profile>` for another, so a second profile is a second
     /// instance with a surface of its own (design §2.2 step 3).
     pub fn serve_as(mut self, instance: &str) -> Rc<Registry> {
+        #[cfg(unix)]
+        yantrik_ipc_transport::shell_channel::adopt();
         // Every surface answers `present`, so a second launch can ask the copy that holds the
         // single-instance slot to show its window (`present`). An app that declared its own keeps
         // it. Not the desktop's own surface: nothing launches the shell a second time, and it has
@@ -881,6 +909,7 @@ impl App {
                 .add(crate::present::action(), Box::new(move |args| crate::present::handle(&id, args)));
         }
         let app_id = self.registry.app_id().to_string();
+        self.registry.set_rule_app(&grant_app_for(&app_id, instance));
         let action_count = self.registry.action_count();
         // Shared with the core, which raises the rail's proposals through it; the RPC thread's
         // hops reach it through this thread-local, as before.
@@ -891,6 +920,25 @@ impl App {
     }
 }
 
+/// The shell's own handler, kept so the channel it hands an app at spawn is answered by the same
+/// code `app-shell` is (`serve_channel`). Only the desktop's surface sets it.
+static SHELL_HANDLER: std::sync::Mutex<Option<Arc<ControlRpc>>> = std::sync::Mutex::new(None);
+
+/// Answer `stream`, the shell's end of the pair it made for the app it started as process `pid`,
+/// exactly as `app-shell` answers: the same surface, told the caller is that app. The shell made
+/// the pair, so which app is on the other end is not read from the kernel. Refused (with a
+/// sentence) before the shell's surface is served.
+#[cfg(unix)]
+pub fn serve_channel(stream: std::os::unix::net::UnixStream, pid: u32) -> Result<(), String> {
+    let shell = SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("the shell's surface is not served yet")?;
+    // The same surface, marked as the shell's own line to that app: what separates it from a dial.
+    let handler = Arc::new(ControlRpc { channel: true, service_id: shell.service_id.clone(), app_id: shell.app_id.clone(), grant_app: shell.grant_app.clone() });
+    // SAFETY: getuid/getgid read this process's own ids.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let peer = PeerCred { pid: pid as i32, uid, gid, the_mind: false };
+    yantrik_ipc_transport::server::serve_stream(stream, handler, peer).map_err(|e| e.to_string())
+}
+
 /// Bind the socket and answer on it, on a thread of its own.
 ///
 /// Split out of [`App::serve`] so the test below can put the registry on a stand-in UI thread
@@ -898,11 +946,19 @@ impl App {
 fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
     {
         let service_id = service_id_for(instance);
+        let grant_app = grant_app_for(app_id, instance);
+        // A Mind's window (`terminal.i2`) whose socket something else already holds must not carry
+        // on without it: it would be a window nobody can reach beside a process answering as it.
+        let mind_window = grant_app != app_id;
         let app_id = app_id.to_string();
         // The other names an app answers to are the default profile's; a second profile's socket
         // is reached by its own name only.
         if instance == app_id {
             link_other_names(&app_id);
+        }
+        let handler = Arc::new(ControlRpc { channel: false, service_id: service_id.clone(), app_id: app_id.clone(), grant_app });
+        if app_id == "shell" {
+            *SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handler.clone());
         }
         std::thread::Builder::new()
             .name(format!("{service_id}-rpc"))
@@ -929,10 +985,14 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
                     );
                     made::at_start(&app_id);
                     if let Err(e) = RpcServer::new(&address)
-                        .serve(Arc::new(ControlRpc { service_id: service_id.clone(), app_id }))
+                        .serve(handler)
                         .await
                     {
                         tracing::warn!(error = %e, "Control surface stopped");
+                        if mind_window && e.kind() == std::io::ErrorKind::AddrInUse {
+                            // The start fails, and the shell tells the Mind (#1742, round 9).
+                            std::process::exit(1);
+                        }
                     }
                 });
             })
@@ -1116,6 +1176,17 @@ mod tests {
             app = app.action(spec, f);
         }
         app.registry
+    }
+
+    #[test]
+    fn a_minds_window_spends_its_grant_as_its_own_instance() {
+        assert_eq!(grant_app_for("terminal", "terminal"), "terminal", "the person's window");
+        assert_eq!(grant_app_for("terminal", "terminal.i2"), "terminal#2");
+        assert_eq!(grant_app_for("terminal", "terminal.i9999"), "terminal#9999");
+        for not in ["terminal.i1", "terminal.i0", "terminal.i02", "terminal.i10000", "terminal.i", "terminal-work", "terminal.i2x"] {
+            assert_eq!(grant_app_for("terminal", not), "terminal", "{not}");
+        }
+        assert_ne!(grant_app_for("terminal", "terminal.i2"), grant_app_for("terminal", "terminal.i3"), "window 3 is not window 2");
     }
 
     #[test]

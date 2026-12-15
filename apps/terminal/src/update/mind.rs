@@ -1,5 +1,9 @@
 //! What a Mind may do through Terminal (#1124, H1).
 //!
+//! A Mind acts only in a Terminal window of its own (`terminal#N`, #1742): the bridge sends all of
+//! its Terminal acts there, `new_tab` and `open_directory` opening the window first (a plain `terminal` `run` is the agent's own terminal; `run` on `terminal#N` runs in the window). The
+//! person's window, and a caller with no agent identity (owner 0), are refused in `apply`.
+//!
 //! The person's own shell sees the workshops root and has `sudo`; a Mind's input must never reach
 //! it. A Mind's `new_tab` and `open_directory` start a shell in the outside view (`outside.rs`),
 //! and its `run` and `send_input` go only to a tab that was started that way. Into any other tab
@@ -32,6 +36,10 @@ pub fn active_is_theirs(m: &Model, owner: Owner) -> bool {
 }
 
 pub fn apply(m: &mut Model, fx: &mut Fx, owner: Owner, command: Command) {
+    // A Mind acts only on the window it opened: never the person's, never another Mind's (#1742).
+    if let Err(sentence) = m.window.admits(owner) {
+        return refuse(m, fx, sentence);
+    }
     // An unknown program (a harness call with no agent token, or a Mind account with none) is
     // nobody's: it may not write to any pty, in any mode (#1685).
     if owner == 0 && matches!(command, Command::Run(_) | Command::SendInput(_)) {

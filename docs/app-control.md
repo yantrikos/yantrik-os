@@ -488,7 +488,7 @@ content, and a content action a paired action takes back stays `standard` (`add_
 | studio | `upscale`, `open`, `delete`, `cancel`, `cancel_all` | standard | library content and job steering |
 | system-monitor | `sort_processes`, `filter_processes` | standard | view state |
 | system-monitor | `kill_process` | dangerous | ends what somebody else is running |
-| terminal | `run`, `send_input`, `new_tab`, `open_directory` | sensitive | arbitrary commands in the window the person is looking at |
+| terminal | `run`, `send_input`, `new_tab`, `open_directory` | sensitive | arbitrary commands. A Mind's (a call with an agent token) go to a Terminal window of its own, `terminal#N`, never the person's: `run` is the agent's own terminal (`shell.agent_run`), the rest go to `terminal#N`, which `new_tab` and `open_directory` open first if it has none. A call with no agent token (owner 0, such as the in-process companion) is refused: it has no window of its own |
 | editor | `new`, `open`, `save`, `save_as`, `show`, `close`, `cancel`, `find`, `find-next`, `find-prev`, `replace_text`, `replace`, `replace-all`, `append`, `undo`, `redo`, `select_tab` | standard | buffer and file content, `undo` beside it; `close` refuses unsaved changes rather than deciding about them. Each `describe.tabs[i]` carries `opened_by` (`"person"`, or `"agent"` for a call with an agent token; the runtime gives a handler no agent name) and `opened_by_you` (`true`/`false` against the caller of that describe or act, compared by a digest of its token; `null` for a mind-account `describe`, which carries no token). Tabs open, and every edit (`append`, `set_content`, `replace`, `undo`, typing) is allowed, only while the open tabs hold at most 64 MiB of text between them, each tab counted at the larger of its text and its saved copy (at most 128 tabs; it was a fixed eight); an edit past it is refused with the tab unchanged. A tab restored from drafts is the person's; who opened a tab is never written to the drafts file. The refusal to open names the caller's oldest saved tab as `select_tab index=N` then `close`, never a modified one, or says none were opened by the caller and names the oldest saved tab the person could close. An agent's `close` of a tab the person opened with unsaved changes, or with changes `undo` set aside in `redo`, is refused. `close` and `discard` name a hidden tab `(hidden)` in their answers. Added after a mind on VM 520 closed the person's saved tab to make room (4 October) |
 | editor | `read` | safe | a read of tabs already open: the tab in front or another by number (`tab`), one page under 3,400 characters from `from_line`; the answer names the next call. It takes no `path`: a safe read runs unasked in plan mode, phone turns and read-only roles, and a path would reach every text file in the home, so a file not yet open goes through `open` (standard) first. `describe.content` stops at 4,000 characters and now says so (`content_cut`, `read_with`), as does `open`'s answer. Added after a mind on VM 520 could not read a 9.5 KB spec (4 October) |
 | editor | `discard`, `set_content` | sensitive | throws work away; replaces the buffer wholesale |
@@ -684,6 +684,57 @@ also `container-manager` in `/opt/yantrik/bin`, in the launcher and in `open_app
 `.desktop` file says so (`X-Yantrik-Aliases`, below), the shell links each alias at the socket the
 app binds, and `yos ls` shows them beside the app. A symlink rather than a second listener, because
 it is one surface.
+
+### A Mind's own Terminal window (`terminal#N`)
+
+A Mind that opens the Terminal gets a window of its own, never the person's (#1742).
+`open_app terminal` from a Mind (an agent the shell can name) starts a **new** Terminal process:
+its own files (`$YANTRIK_HOME`), its own instance (`$YANTRIK_PROFILE=i<N>`, so the socket is
+`app-terminal.i<N>.sock`) and the name `terminal#N`, N from 2 (the person's is `terminal`, 1). The
+answer says the name (`describe_as`). A Mind that has a window open and asks again is given that
+one, not another. `yos ls` lists each as `terminal#N`, with who opened it; `describe terminal`
+with no number is the person's window, and `describe terminal#N` / `act terminal#N <action>` take
+the number.
+
+- With an agent token, `yos-mcp` sends a Mind's Terminal acts to that Mind's `terminal#N`, never the
+  person's. A plain `terminal` goes to the window the bridge learned of: `send_input`, `new_tab`,
+  `open_directory`, `set_layout`, `split_pane`, `focus_pane` and `set_opacity`. `run` is the one
+  exception: a plain `terminal` `run` is the agent's own terminal (`shell.agent_run`, its exit-code
+  answer), and a `run` that names `terminal#N` runs in that window. The bridge learns its Mind's
+  window from every `open_app terminal` answer that passes through it, and a Mind that names
+  `terminal#N` is sent there whatever the bridge has learned (the window's own check decides).
+  `new_tab` and `open_directory` open the window first when it has none; the other acts, with no
+  window known, answer that there is none (as an error) and do nothing. A window found closed (no
+  socket when its grade is read) is forgotten and answered the same way.
+- A window act is bound to `terminal` at instance N on all three sides. The command, taint and
+  grading rules see the folded `terminal`. The card (`request_approval` accepts only `terminal#N`,
+  N from 2 to 9999 with no leading zero) says "This is for Mind Terminal window N, not your Terminal." (it claims no owner). The grant and any session rule made from that card are bound to `terminal#N`, and the
+  window spends as `terminal#N` (`grant_app_for`), so a grant is spent only by that instance. The
+  window's own gate looks session rules and the administrator's standing rules up under the same
+  name (`gate::decide_as`, the registry's `set_rule_app`), so a rule made from a `terminal#2` card
+  is honoured by window 2 only, and a rule for the person's `terminal` by no Mind window; the
+  grade, ceiling and always-asked checks keep reading `terminal`. Any
+  other `<app>#…`, `terminal#0`, `terminal#1` and `terminal#02` included, is refused up front with
+  one sentence: no other app has windows yet. A caller with no agent token (owner 0, the in-process
+  companion) has no window and stays refused.
+- A Mind's own window works in Mind View too (where a Mind's apps open by default): the person sees
+  it read-only, its own Mind acts in it, and every other Mind is refused.
+- A Mind's window always starts fresh: its folder is removed before launch (or the launch is
+  refused), a number whose socket still answers is never given out again, every pane ever started
+  in it is the Mind's outside-view shell, and it fails closed without a private `$XDG_RUNTIME_DIR`
+  (never `/tmp`; the root is 0700 and each `N` folder must be this account's, not a symlink).
+- `window.json` is honoured only in a profile `i<N>` whose file says `instance == N`; anywhere else
+  it is deleted and the window stays the person's.
+- A Mind's `act` goes only to a window it opened. The person's window refuses every Mind (`new_tab`,
+  `open_directory`, `run`, `send_input`, `set_layout`, `split_pane`, `focus_pane`, `set_opacity`),
+  and another Mind's window refuses all but its own; the window checks it, not only the shell.
+- The window's first shell is the Mind's, in the outside view: every limit of a Mind's tab stays
+  (no sudo, no `yos`, only visible folders, no person session).
+- The shell leaves the window its number and its Mind's agent token in a private file of its own
+  state folder before it starts it; the window reads it once, removes it and keeps only a hash.
+- The person's dock click still focuses the person's window. (A person's own "New window" is not
+  part of this change.)
+- Where the window appears follows Mind View routing as for any app a Mind opens.
 
 A name belongs to whoever is answering on it. A second copy of an app, or a service started twice,
 used to take the socket from the running one; now the bind pings first and refuses to start while

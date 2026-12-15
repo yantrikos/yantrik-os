@@ -535,8 +535,6 @@ static SPENDER: OnceLock<Box<Spender>> = OnceLock::new();
 /// a refusal that says so, not a handler that ran on a grant nobody checked.
 const GRANT_ROUNDTRIP: Duration = Duration::from_secs(5);
 
-/// The shell's control surface, where grants are kept and spent.
-const SHELL: &str = "app-shell";
 
 /// Install the function this process spends grants with.
 ///
@@ -579,9 +577,8 @@ fn spend_grant(
     if let Some(spend) = SPENDER.get() {
         return spend(id, app, action, args, caller);
     }
-    SyncRpcClient::for_service(SHELL)
+    SyncRpcClient::to_the_shell()
         .with_timeout(GRANT_ROUNDTRIP)
-        .expecting_peer(crate::owner::must_be_the_shell)
         .call("app.act", spend_params(id, app, action, args, caller))
         .map(|_| ())
         .map_err(|e| e.message)
@@ -791,6 +788,23 @@ pub fn decide(
     graded: &str,
     purpose: &str,
 ) -> Result<(), String> {
+    decide_as(authority, app_id, app_id, action, graded, purpose)
+}
+
+/// [`decide`] for a surface that is served as more than one window of its app: `rule_app` is the
+/// name a grant is spent as (`terminal#2` for a Mind's window 2, the plain app otherwise, see
+/// `grant_app_for` in the framework), and the session-rule and standing-rule lookups use it, so a
+/// rule made from a window's card is honoured by that window only and a rule for the person's
+/// `terminal` by no Mind window. The ceiling, the grade, the always-asked list and the ceiling
+/// keep reading `app_id`: they are rules about the app, not about one window of it.
+pub fn decide_as(
+    authority: &Authority,
+    app_id: &str,
+    rule_app: &str,
+    action: &str,
+    graded: &str,
+    purpose: &str,
+) -> Result<(), String> {
     let level = within_ceiling(&authority.ceiling, app_id, action, graded)?;
 
     // The mode, and the grant that stands in for it. After the ceiling — no mode and no grant
@@ -840,13 +854,13 @@ pub fn decide(
     // in plan mode, which raises no card and so has no standing answers, and except for a call
     // held from a phone: an Allow given at the desk is not given to a phone.
     let plan = mode.allows() == 0;
-    if !held && !plan && !irreversible && mode.covers(app_id, action) {
+    if !held && !plan && !irreversible && mode.covers(rule_app, action) {
         return Ok(());
     }
     // And the administrator's standing rule (15 October 2026): the same answer, within the same
     // limits and two more — auto or a bypass only, never `dangerous` ([`Mode::standing_covers`]).
     // A call held from a phone is still held: the administrator answered for the desk.
-    if !held && !irreversible && mode.standing_covers(app_id, action, level) {
+    if !held && !irreversible && mode.standing_covers(rule_app, action, level) {
         return Ok(());
     }
     // In plan mode a held call is refused as plan refuses, with no card: the person's strictest
@@ -1358,6 +1372,39 @@ mod tests {
         assert!(decide(&at("standard", "bypass_all"), "terminal", "run", "sensitive", RUN).unwrap_err().starts_with("CEILING:"));
         assert!(open_ended(RUN) && open_ended(&RUN.to_uppercase()) && !open_ended("Run it"));
         assert!(Mode::named("auto").asks_before_open_ended() && !Mode::named("bypass_all").asks_before_open_ended());
+    }
+
+    /// A window's rules are looked up under the name its grants are spent as (`decide_as`): a rule
+    /// made from the card for `terminal#2` is honoured by window 2 only, and a rule for the
+    /// person's `terminal` by no Mind window — session rules and the administrator's standing rules alike.
+    #[test]
+    fn a_window_rule_is_honoured_by_that_window_only() {
+        const RUN: &str = "Run a command. What it runs can do anything you can.";
+        let session = |app: &str| Authority {
+            ceiling: "sensitive".into(),
+            mode: Mode { name: "ask".into(), session_rules: vec![(app.into(), "run".into(), "mind".into())], agent: "mind".into(), standing_rules: Vec::new() },
+            granted: false,
+            asks_above: None,
+        };
+        let standing = |app: &str| Authority {
+            ceiling: "sensitive".into(),
+            mode: Mode { name: "auto".into(), session_rules: Vec::new(), agent: "mind".into(), standing_rules: vec![(app.into(), "run".into())] },
+            granted: false,
+            asks_above: None,
+        };
+        for (kind, make) in [("session", &session as &dyn Fn(&str) -> Authority), ("standing", &standing)] {
+            let ok = |a: &Authority, serving: &str| decide_as(a, "terminal", serving, "run", "sensitive", RUN).is_ok();
+            assert!(ok(&make("terminal#2"), "terminal#2"), "{kind}: window 2 honours its own rule");
+            assert!(!ok(&make("terminal#2"), "terminal#3"), "{kind}: window 3 does not");
+            assert!(!ok(&make("terminal#2"), "terminal"), "{kind}: the person's Terminal does not");
+            assert!(!ok(&make("terminal"), "terminal#2"), "{kind}: a rule for the person's terminal is not honoured by window 2");
+            assert!(ok(&make("terminal"), "terminal"), "{kind}: and still is by the plain app");
+            // `decide` is `decide_as` with the app's own name.
+            assert!(decide(&make("terminal"), "terminal", "run", "sensitive", RUN).is_ok(), "{kind}");
+            // The grade rules still read the app: a refusal for the ceiling names the app.
+            let low = Authority { ceiling: "standard".into(), ..make("terminal#2") };
+            assert!(decide_as(&low, "terminal", "terminal#2", "run", "sensitive", RUN).unwrap_err().starts_with("CEILING:"), "{kind}");
+        }
     }
 
     /// Where an action is both, cannot-be-undone wins: it asks every time, the refusal names the

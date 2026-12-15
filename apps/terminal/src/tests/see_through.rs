@@ -98,7 +98,7 @@ fn text_stays_readable_over_a_white_wallpaper_at_the_lowest_setting() {
 #[test]
 fn the_setting_comes_back_with_the_window_and_a_single_tab_window_keeps_it() {
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     {
         let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths: paths.clone() };
         f.until("the first shell", |f| f.tabs() == 1 && f.screen().contains(PROMPT));
@@ -164,7 +164,7 @@ fn a_settings_file_written_by_the_terminal_before_this_still_means_what_it_meant
     assert_eq!(<Terminal as App>::see_through_in_settings(&Saved::default()), None);
     // And it is what a reopened Terminal shows, with the file in place.
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     std::fs::create_dir_all(paths.config_file().parent().unwrap()).unwrap();
     std::fs::write(paths.config_file(), text).unwrap();
     let f = Fixture { app: TestApp::<Terminal>::start_at(paths.clone(), Vec::new()), paths };
@@ -188,7 +188,7 @@ fn describe_says_whether_the_setting_shows_now_or_at_the_next_open() {
 fn a_window_started_for_a_mind_never_touches_the_persons_setting() {
     use yantrik_app::see_through::{app_file, read_file, write_file};
     environment();
-    let paths = Paths::temporary(Terminal::ID);
+    let paths = open_paths();
     let file = app_file(paths.config_file());
     write_file(&file, 70).unwrap();
     let mind = std::sync::Arc::new(yantrik_mind::fake::FakeMind::new());
