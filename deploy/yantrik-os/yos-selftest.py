@@ -899,6 +899,11 @@ def check_window_peer():
               yos.window_peer_problem(client, path, windows=[{"name": "terminal#7", "pid": os.getpid()}]) is None)
         check("and a path that is no Mind's window is not checked",
               yos.window_peer_problem(client, os.path.join(listener_dir, "app-terminal.sock"), windows=[]) is None)
+        # The test's own connection is done with: drain it, so the next accept is open_socket's.
+        client.close()
+        server.settimeout(1.0)
+        mine, _ = server.accept()
+        mine.close()
         # open_socket, the one place yos writes from, refuses the squatter before anything is sent.
         refused = ""
         try:
@@ -906,17 +911,16 @@ def check_window_peer():
         except yos.Unreachable as e:
             refused = str(e)
         check("open_socket raises the sentence", "not the window the shell started" in refused, refused)
-        server.settimeout(0.3)
-        peer, _ = server.accept()
+        check("open_socket refuses it (it fails if window_peer_problem is removed)", bool(refused), refused)
+        server.settimeout(1.0)
+        peer, _ = server.accept()  # the connection open_socket made
         peer.settimeout(0.3)
         try:
             got.append(peer.recv(4096))
-        except socket.timeout:
+        except (socket.timeout, OSError):
             pass
-        except OSError:
-            pass
-        check("open_socket refuses it and the listener is sent no bytes", not any(got), "%r" % (got,))
-        client.close()
+        peer.close()
+        check("and the listener, on that very connection, is sent no bytes", not any(got), "%r" % (got,))
     finally:
         server.close()
         shutil.rmtree(listener_dir, ignore_errors=True)

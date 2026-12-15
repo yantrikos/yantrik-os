@@ -56,7 +56,10 @@ impl Seats {
     /// own report of its windows, by its program.
     pub fn exited(&mut self, app_id: &str, pid: u32, report: impl Fn(&str) -> Option<Report>, alive: impl Fn(u32) -> bool) {
         let Some(open) = self.apps.get_mut(app_id).filter(|open| open.pid == pid) else { return };
-        let instance = framework::by_program(&open.binary)
+        // Only the framework app's default id can hand over to the person's window: a record of
+        // another id (a Mind's `terminal.i<N>`) is its own child's and ends with it.
+        let default_id = framework::by_program(&open.binary).filter(|a| a.id == app_id);
+        let instance = default_id
             .and(report(&open.binary))
             .filter(|r| r.person > 0 && r.pid != pid && alive(r.pid));
         match instance {

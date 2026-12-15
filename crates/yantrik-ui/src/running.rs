@@ -192,6 +192,13 @@ pub fn running() -> Vec<RunningApp> {
     registry().lock().map(|seats| seats.records(pid_alive)).unwrap_or_default()
 }
 
+/// The pid of the registry's record for `app_id`, if that process is alive by a fresh look at
+/// `/proc` (not the [`ALIVE_KEPT`] cache).
+pub fn live_pid_of(app_id: &str) -> Option<u32> {
+    let fresh = |p: u32| std::path::Path::new(&format!("/proc/{p}")).exists();
+    registry().lock().ok()?.records(fresh).into_iter().find(|a| a.app_id == app_id).map(|a| a.pid)
+}
+
 /// The apps with a window on the person's desktop: an app of the framework by its own report of
 /// its windows, every other one unless it is drawing in Mind View (`in_mind_view`).
 pub fn persons(in_mind_view: &HashSet<u32>) -> Vec<RunningApp> {

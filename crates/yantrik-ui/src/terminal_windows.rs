@@ -74,6 +74,9 @@ struct Started {
     mind: String,
     token: String,
     home: PathBuf,
+    /// The pid `spawn_launch` got from its own child for this window, set by [`pin`]. The one pid
+    /// the window is checked against: never taken from a registry move or a report file.
+    pid: Option<u32>,
 }
 
 #[derive(Default)]
@@ -119,7 +122,7 @@ pub fn plan(mind: &str, token: &str, root: &Path, own: impl Fn(u32) -> bool, tak
         }
         w.last = n;
         w.started.retain(|s| s.n != n);
-        w.started.push(Started { n, mind: mind.to_string(), token: digest, home: home_of(root, n) });
+        w.started.push(Started { n, mind: mind.to_string(), token: digest, home: home_of(root, n), pid: None });
         Plan::Start(n)
     })
 }
@@ -267,11 +270,39 @@ pub fn answers(n: u32) -> bool {
     yantrik_app_runtime::control::running_apps().iter().any(|id| *id == app_id(n))
 }
 
-/// The pid of the process the shell started for window `n`, while it is alive: the one record of
-/// what the shell started (`running::mark_launched`), so a bare socket file or a process the shell
-/// did not start is never it.
+/// Pin the pid the shell's own spawn got for window `n`. Only `spawn_launch` calls this, with the
+/// pid of the child it just started.
+pub fn pin(n: u32, pid: u32) {
+    with(|w| {
+        if let Some(s) = w.started.iter_mut().find(|s| s.n == n) {
+            s.pid = Some(pid);
+        }
+    });
+}
+
+/// Unpin window `n`: its child is exiting (called before the child is reaped, so its pid cannot
+/// have been reused yet).
+pub fn unpin(n: u32) {
+    with(|w| {
+        if let Some(s) = w.started.iter_mut().find(|s| s.n == n) {
+            s.pid = None;
+        }
+    });
+}
+
+/// The pinned pid for window `n` while the registry's live record for it names the very same pid
+/// and `alive` says it lives. Anything else is "not up".
+pub fn pinned_up(n: u32, registry_pid: impl Fn(&str) -> Option<u32>, alive: impl Fn(u32) -> bool) -> Option<u32> {
+    let pinned = with(|w| w.started.iter().find(|s| s.n == n).and_then(|s| s.pid))?;
+    (registry_pid(&app_id(n)) == Some(pinned) && alive(pinned)).then_some(pinned)
+}
+
+/// The pid of the process the shell started for window `n`, while it is alive: the pid pinned at
+/// spawn, confirmed by the shell's registry and a fresh look at `/proc` (never the short-lived
+/// liveness cache). A bare socket file, a process the shell did not start, or a registry record
+/// that names another pid is never it.
 pub fn child_pid(n: u32) -> Option<u32> {
-    crate::running::running().into_iter().find(|a| a.app_id == app_id(n)).map(|a| a.pid)
+    pinned_up(n, crate::running::live_pid_of, |p| std::path::Path::new(&format!("/proc/{p}")).exists())
 }
 
 /// Whether the shell's own child for window `n` is alive.
@@ -328,6 +359,11 @@ pub fn for_describe() -> serde_json::Value {
 /// Why a planned window did not open when its process handed over and exited.
 pub fn held_by_another(n: u32) -> String {
     format!("Window number {n} is held by a process the shell did not start, so no Terminal window was opened. Nothing was started for you.")
+}
+
+/// Why a planned window did not open when its process exited cleanly at once, with nothing handed over.
+pub fn closed_too_soon(n: u32) -> String {
+    format!("Terminal window number {n} closed before it could be used, so no Terminal window was opened. Nothing was started for you.")
 }
 
 /// The number in a window's socket file name (`app-terminal.i2.sock`), or `None` for any other path.
@@ -748,5 +784,47 @@ mod tests {
         assert!(why.contains("held by a process the shell did not start"), "{why}");
         crate::running::clear_launch_failure(&app_id(n));
         assert_eq!(look(n), Seen::Nothing);
+    }
+
+    #[test]
+    fn a_handover_failure_forgets_the_window_so_the_next_open_is_a_start() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
+        pin(n, 4242);
+        forget(n);
+        assert_eq!(plan("agent:a", "tok-a", root, |_| false, |_| false), Plan::Start(n + 1), "never Reuse after a failed start");
+    }
+
+    #[test]
+    fn a_registry_pid_that_differs_from_the_pinned_spawn_pid_is_not_up() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
+        let id = app_id(n);
+        assert_eq!(pinned_up(n, |_| Some(500), |_| true), None, "nothing pinned yet");
+        pin(n, 500);
+        assert_eq!(pinned_up(n, |i| (i == id).then_some(500), |_| true), Some(500));
+        assert_eq!(pinned_up(n, |_| Some(777), |_| true), None, "a moved record is not the child");
+        assert_eq!(pinned_up(n, |_| None, |_| true), None, "no record");
+        assert_eq!(pinned_up(n, |_| Some(500), |_| false), None, "dead");
+        // check_peer on a real pair: this process is not under pid 500, and the record is not up.
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(check_peer(n, &a).is_err());
+    }
+
+    #[test]
+    fn the_persons_terminal_open_and_a_minds_window_exiting_gives_start_not_reuse() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
+        pin(n, 500);
+        // The window exits: unpinned before the reap. The person's Terminal (pid 900) is alive.
+        unpin(n);
+        let own = |k: u32| pinned_up(k, |_| Some(900), |_| true).is_some();
+        assert_eq!(plan("agent:a", "tok-a", root, own, |_| false), Plan::Start(n + 1));
     }
 }

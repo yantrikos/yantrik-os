@@ -1081,6 +1081,20 @@ fn exit_verdict(lived_ms: u64, status_success: bool, owns_window: bool, brought_
     }
 }
 
+/// Wait until `pid` has exited without reaping it (so its pid stays ours until `wait` runs).
+fn wait_unreaped(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        loop {
+            let r = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT);
+            if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+    }
+}
+
 /// The number of a Mind's window (`terminal.i<N>`) whose process exited inside the grace period
 /// without failing: a second copy that handed over to whatever holds the number (or a window that
 /// closed at once). The shell never starts a second copy of a Mind's window on purpose (`plan`
@@ -1247,6 +1261,8 @@ pub(super) fn launch(
             // it.
             let owns_window = crate::running::mark_launched(app_id, pid, bin);
             if seat.is_some() { crate::mind_view::mark_launched(app_id, pid); }
+            // A Mind's window is this very child: pinned here, from the spawn, and nowhere else.
+            if let Some(n) = crate::terminal_windows::number_of(app_id) { crate::terminal_windows::pin(n, pid); }
             if let Some((surface, command)) = adapter {
                 crate::surfaces::start_adapter(surface, command, pid);
             }
@@ -1267,6 +1283,13 @@ pub(super) fn launch(
                 // Whether this exit was a second copy handing over to a window already open,
                 // which leaves that window's adapter where it is.
                 let mut second_copy = false;
+                // A Mind's window is unpinned and its record dropped before the child is reaped,
+                // while the kernel still holds its pid: no process can have it by then.
+                if let Some(n) = crate::terminal_windows::number_of(&id) {
+                    wait_unreaped(pid);
+                    crate::terminal_windows::unpin(n);
+                    crate::running::mark_exited(&id, pid);
+                }
                 match child.wait() {
                     Ok(status) => {
                         let lived_ms = started.elapsed().as_millis() as u64;
@@ -1289,10 +1312,9 @@ pub(super) fn launch(
                         // that handed over to whatever holds its number (#1742, round 9).
                         if let Some(n) = handed_over_window(&id, &verdict, lived_ms, success) {
                             tracing::warn!(app = %name, lived_ms, "A Mind's window handed over to a process the shell did not start");
-                            crate::running::mark_launch_failed(
-                                &id, &name, &format!("{}{}", crate::mind_landing::REFUSED, crate::terminal_windows::held_by_another(n)), lived_ms,
-                            );
-                            crate::terminal_windows::forget_token(&id);
+                            let said = if verdict == ExitVerdict::SecondCopy { crate::terminal_windows::held_by_another(n) } else { crate::terminal_windows::closed_too_soon(n) };
+                            crate::running::mark_launch_failed(&id, &name, &format!("{}{}", crate::mind_landing::REFUSED, said), lived_ms);
+                            crate::terminal_windows::forget(n);
                         } else { match verdict {
                             ExitVerdict::SecondCopy => {
                                 second_copy = true;
