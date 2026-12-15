@@ -535,8 +535,6 @@ static SPENDER: OnceLock<Box<Spender>> = OnceLock::new();
 /// a refusal that says so, not a handler that ran on a grant nobody checked.
 const GRANT_ROUNDTRIP: Duration = Duration::from_secs(5);
 
-/// The shell's control surface, where grants are kept and spent.
-const SHELL: &str = "app-shell";
 
 /// Install the function this process spends grants with.
 ///
@@ -579,9 +577,8 @@ fn spend_grant(
     if let Some(spend) = SPENDER.get() {
         return spend(id, app, action, args, caller);
     }
-    SyncRpcClient::for_service(SHELL)
+    SyncRpcClient::to_the_shell()
         .with_timeout(GRANT_ROUNDTRIP)
-        .expecting_peer(crate::owner::must_be_the_shell)
         .call("app.act", spend_params(id, app, action, args, caller))
         .map(|_| ())
         .map_err(|e| e.message)

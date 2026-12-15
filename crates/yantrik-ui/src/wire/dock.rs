@@ -1242,6 +1242,13 @@ pub(super) fn launch(
     };
     let (role, unit) = (super::browser_launch::pipe_role(app_id, &path, seat.is_some(), persons_browser), crate::mind_view_launched::unit_of(&command));
     let pipe = super::browser_pipe::attach_for(&mut command, args, role); // #1137, #1200
+    // A walled launch runs in a pid namespace of its own, where the kernel cannot name the shell to
+    // it: the shell hands it a line of its own, made here, served below as that child. After the
+    // pipe's pre_exec, and a number of its own, so neither disturbs the other.
+    let channel = match super::browser_launch::is_walled(&path, seat.is_some()) {
+        true => yantrik_ipc_transport::shell_channel::hand_down(&mut command).map_err(|e| tracing::warn!(app = app_id, error = %e, "No channel to the shell for this app")).ok(),
+        false => None,
+    };
     match command
         // The shell is often started with SLINT_FULLSCREEN=1 (dev runs, kiosk sessions). A child
         // inherits the environment, and an app that inherits that variable opens fullscreen too.
@@ -1254,6 +1261,13 @@ pub(super) fn launch(
         Ok(mut child) => {
             let pid = child.id();
             tracing::info!(app = app_id, bin, pid, path = %path.display(), "App launched");
+            // The child holds its end now; the shell keeps its own and answers on it as this app.
+            if let Some((mine, theirs)) = channel {
+                drop(theirs);
+                if let Err(why) = yantrik_app_runtime::control::serve_channel(mine, pid) {
+                    tracing::warn!(app = app_id, error = %why, "Not serving the app's channel to the shell");
+                }
+            }
             pipe.map(|(role, pipe)| pipe.offer(pid, role));
             crate::mind_view_launched::record(&unit); // held only once it exists
             // The shell now knows this window is open without asking the compositor. Recorded

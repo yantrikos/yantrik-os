@@ -109,6 +109,9 @@ pub struct SyncRpcClient {
     /// Whether a transport failure of this client opens the process-wide breaker (and an open one
     /// refuses it). Off for [`SyncRpcClient::apart_from_breaker`].
     shares_breaker: bool,
+    /// Whether this is the call to the shell, which uses the channel handed down at spawn when
+    /// there is one ([`crate::shell_channel`]) and dials `app-shell` otherwise.
+    to_the_shell: bool,
 }
 
 impl SyncRpcClient {
@@ -132,6 +135,7 @@ impl SyncRpcClient {
             peer_rule: None,
             peer_helper: None,
             shares_breaker: true,
+            to_the_shell: false,
         }
     }
 
@@ -163,6 +167,17 @@ impl SyncRpcClient {
     pub fn expecting_installed_helper(mut self, binary: &str) -> Self {
         self.peer_helper = Some(binary.to_string());
         self
+    }
+
+    /// The client for every call an app makes to the shell: `app-shell`, with the peer held to
+    /// [`crate::owner::must_be_the_shell`] — or, in an app the shell started in a pid namespace of
+    /// its own, the channel the shell handed down at spawn ([`crate::shell_channel`]), which is the
+    /// shell by construction. A channel that was named and cannot be used refuses; it never falls
+    /// back to the dial.
+    pub fn to_the_shell() -> Self {
+        let mut client = Self::for_service("app-shell").expecting_peer(crate::owner::must_be_the_shell);
+        client.to_the_shell = true;
+        client
     }
 
     /// Connect to the default address for a service.
@@ -291,6 +306,12 @@ impl SyncRpcClient {
     fn send_receive(&self, req_json: &str) -> Result<String, RpcError> {
         use std::os::unix::net::UnixStream;
 
+        if self.to_the_shell {
+            if let Some(answer) = self.over_the_channel(crate::shell_channel::handed(), req_json) {
+                return answer;
+            }
+        }
+
         // A missing socket file fails here immediately with ENOENT, which is the common
         // "service not running" case and costs nothing.
         let stream = UnixStream::connect(&self.address).map_err(|e| RpcError {
@@ -311,6 +332,16 @@ impl SyncRpcClient {
         }
 
         self.exchange(stream, req_json)
+    }
+
+    /// The call over the channel the shell handed down, when one was; `None` to dial `app-shell`.
+    /// A channel that cannot be used answers with its sentence, never `None`.
+    #[cfg(unix)]
+    fn over_the_channel(&self, handed: &crate::shell_channel::Handed, req_json: &str) -> Option<Result<String, RpcError>> {
+        if matches!(handed, crate::shell_channel::Handed::Nothing) {
+            return None;
+        }
+        Some(crate::shell_channel::exchange(handed, req_json, self.timeout).map_err(|message| RpcError { code: -32000, message, data: None }))
     }
 
     #[cfg(windows)]
@@ -545,6 +576,40 @@ mod tests {
         assert_eq!(answer, "spent");
         assert_eq!(heard.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_call_to_the_shell_goes_over_a_handed_channel_and_never_dials_when_it_is_broken() {
+        use crate::shell_channel::{take, Handed};
+        use std::io::{BufRead, Write};
+        use std::os::fd::IntoRawFd;
+        // A "shell" on the other end of a pair, answering reach_of.
+        let (shell, app) = std::os::unix::net::UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let mut r = std::io::BufReader::new(shell.try_clone().unwrap());
+            while r.read_line(&mut line).unwrap_or(0) > 0 {
+                let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(asked["params"]["action"], "reach_of");
+                let out = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"result": {"known": true}}});
+                let _ = (&shell).write_all(format!("{out}\n").as_bytes());
+                line.clear();
+            }
+        });
+        let client = SyncRpcClient::to_the_shell();
+        let handed = take(Some(&app.into_raw_fd().to_string()));
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"app.act\",\"params\":{\"action\":\"reach_of\"}}\n";
+        let said = client.over_the_channel(&handed, line).expect("a channel was handed").unwrap();
+        assert!(said.contains("\"known\":true"), "{said}");
+        // Named but not a socket: a sentence, and `None` (dial) is never the answer.
+        let file = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
+        let broken = take(Some(&file.to_string()));
+        let err = client.over_the_channel(&broken, line).expect("a named channel never falls back to the dial").unwrap_err();
+        assert!(err.message.contains("not a socket"), "{}", err.message);
+        // Nothing handed: the dial, and the peer rule, as before.
+        assert!(client.over_the_channel(&Handed::Nothing, line).is_none());
+        assert!(client.peer_rule.is_some(), "without a channel the shell's peer is still checked");
     }
 
     #[test]

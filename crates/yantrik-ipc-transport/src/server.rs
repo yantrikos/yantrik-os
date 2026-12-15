@@ -377,6 +377,41 @@ impl RpcServer {
     }
 }
 
+/// Serve one already-connected stream as a connection to `handler`, on a thread of its own, with
+/// `peer` as who is on the other end. For the channel the shell hands an app it spawned
+/// ([`crate::shell_channel`]): the shell made the pair, so it says who holds the other end, which
+/// is a stronger name than the kernel's credentials give across a pid namespace. Ends when the
+/// app closes its end.
+#[cfg(unix)]
+pub fn serve_stream(stream: std::os::unix::net::UnixStream, handler: Arc<dyn ServiceHandler>, peer: PeerCred) -> std::io::Result<()> {
+    use std::io::{BufRead, Write};
+    let mut writer = stream.try_clone()?;
+    std::thread::Builder::new().name("shell-channel".into()).spawn(move || {
+        let mut lines = std::io::BufReader::new(stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if lines.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            let text = line.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let response = match serde_json::from_str::<RpcRequest>(text) {
+                Ok(req) => dispatch(&handler, req, Some(peer)),
+                Err(e) => RpcResponse::error(serde_json::Value::Null, RPC_PARSE_ERROR, format!("Parse error: {e}")),
+            };
+            let mut out = serde_json::to_string(&response).unwrap_or_default();
+            out.push('\n');
+            if writer.write_all(out.as_bytes()).is_err() {
+                return;
+            }
+        }
+    })?;
+    Ok(())
+}
+
 async fn handle_connection<R, W>(
     reader: BufReader<R>,
     mut writer: W,

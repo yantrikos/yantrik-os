@@ -886,6 +886,8 @@ impl App {
     /// the default profile, `<id>-<profile>` for another, so a second profile is a second
     /// instance with a surface of its own (design §2.2 step 3).
     pub fn serve_as(mut self, instance: &str) -> Rc<Registry> {
+        #[cfg(unix)]
+        yantrik_ipc_transport::shell_channel::adopt();
         // Every surface answers `present`, so a second launch can ask the copy that holds the
         // single-instance slot to show its window (`present`). An app that declared its own keeps
         // it. Not the desktop's own surface: nothing launches the shell a second time, and it has
@@ -912,6 +914,23 @@ impl App {
     }
 }
 
+/// The shell's own handler, kept so the channel it hands an app at spawn is answered by the same
+/// code `app-shell` is (`serve_channel`). Only the desktop's surface sets it.
+static SHELL_HANDLER: std::sync::Mutex<Option<Arc<ControlRpc>>> = std::sync::Mutex::new(None);
+
+/// Answer `stream`, the shell's end of the pair it made for the app it started as process `pid`,
+/// exactly as `app-shell` answers: the same surface, told the caller is that app. The shell made
+/// the pair, so which app is on the other end is not read from the kernel. Refused (with a
+/// sentence) before the shell's surface is served.
+#[cfg(unix)]
+pub fn serve_channel(stream: std::os::unix::net::UnixStream, pid: u32) -> Result<(), String> {
+    let handler = SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("the shell's surface is not served yet")?;
+    // SAFETY: getuid/getgid read this process's own ids.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let peer = PeerCred { pid: pid as i32, uid, gid, the_mind: false };
+    yantrik_ipc_transport::server::serve_stream(stream, handler, peer).map_err(|e| e.to_string())
+}
+
 /// Bind the socket and answer on it, on a thread of its own.
 ///
 /// Split out of [`App::serve`] so the test below can put the registry on a stand-in UI thread
@@ -928,6 +947,10 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
         // is reached by its own name only.
         if instance == app_id {
             link_other_names(&app_id);
+        }
+        let handler = Arc::new(ControlRpc { service_id: service_id.clone(), app_id: app_id.clone(), grant_app });
+        if app_id == "shell" {
+            *SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handler.clone());
         }
         std::thread::Builder::new()
             .name(format!("{service_id}-rpc"))
@@ -954,7 +977,7 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
                     );
                     made::at_start(&app_id);
                     if let Err(e) = RpcServer::new(&address)
-                        .serve(Arc::new(ControlRpc { service_id: service_id.clone(), app_id, grant_app }))
+                        .serve(handler)
                         .await
                     {
                         tracing::warn!(error = %e, "Control surface stopped");

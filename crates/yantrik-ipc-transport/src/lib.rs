@@ -38,6 +38,8 @@ mod private_owner_tests;
 pub mod reach;
 pub mod service;
 pub mod sync_client;
+#[cfg(unix)]
+pub mod shell_channel;
 
 pub use protocol::{RpcRequest, RpcResponse, RpcError, RPC_PARSE_ERROR, RPC_METHOD_NOT_FOUND, RPC_INTERNAL_ERROR};
 pub use server::{PeerCred, RpcServer, ServiceHandler};

@@ -81,6 +81,10 @@ pub fn start_refusal<A: App>(boot: &Boot<A::Settings>) -> Option<String> {
 /// Runs the app to its end. The exit code says how it ended: 0 for a close, a display that went
 /// away or a launch handed to a running copy, 1 for a failure, with a problem record.
 pub fn run<A: App>() -> ExitCode {
+    // First thing, before anything this app starts could inherit the line to the shell the shell
+    // handed down at spawn (`shell_channel`): it is kept close-on-exec and its number is closed.
+    #[cfg(unix)]
+    yantrik_ipc_transport::shell_channel::adopt();
     boot::init_tracing_for(A::ID, Some(boot::crate_of::<A>()));
     boot::choose_backend();
     let paths = Paths::for_app(A::ID);

@@ -94,11 +94,10 @@ pub fn record(r: &Record<'_>) -> Result<(), String> {
 
 #[cfg(unix)]
 fn ask_the_shell(r: &Record<'_>) -> Result<(), String> {
-    let reply = crate::SyncRpcClient::for_service("app-shell")
+    let reply = crate::SyncRpcClient::to_the_shell()
         .with_timeout(ROUNDTRIP)
         // Its timeout must not open the breaker the app's other calls to the shell share.
         .apart_from_breaker()
-        .expecting_peer(crate::owner::must_be_the_shell)
         .call("app.act", request_params(r))
         .map_err(|e| format!("the shell did not answer ({})", e.message))?;
     recorded_in_reply(&reply)

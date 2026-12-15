@@ -16,9 +16,7 @@ pub struct Shell {
 impl Shell {
     pub fn connect() -> Shell {
         Shell {
-            rpc: SyncRpcClient::for_service("app-shell")
-                .with_timeout(Duration::from_secs(10))
-                .expecting_peer(yantrik_ipc_transport::owner::must_be_the_shell),
+            rpc: SyncRpcClient::to_the_shell().with_timeout(Duration::from_secs(10)),
         }
     }
 

@@ -175,9 +175,8 @@ pub fn standing_of(token: &str, pid: Option<u32>) -> Result<bool, String> {
 
 #[cfg(unix)]
 fn ask_the_shell_standing(token: &str) -> Result<bool, String> {
-    let reply = crate::SyncRpcClient::for_service("app-shell")
+    let reply = crate::SyncRpcClient::to_the_shell()
         .with_timeout(REACH_ROUNDTRIP)
-        .expecting_peer(crate::owner::must_be_the_shell)
         .call("app.act", serde_json::json!({ "action": "reach_of", "args": { "token_sha256": token_digest(token) } }))
         .map_err(|e| format!("the shell did not say whether this agent token is live ({})", e.message))?;
     known_in_reply(&reply)
@@ -259,9 +258,8 @@ pub fn held_of(token: Option<&str>) -> Result<Held, String> {
 /// sent to anything but the process it was issued by.
 #[cfg(unix)]
 fn ask_the_shell(token: &str) -> Result<(Option<String>, Option<Reach>), String> {
-    let reply = crate::SyncRpcClient::for_service("app-shell")
+    let reply = crate::SyncRpcClient::to_the_shell()
         .with_timeout(REACH_ROUNDTRIP)
-        .expecting_peer(crate::owner::must_be_the_shell)
         .call("app.act", serde_json::json!({ "action": "reach_of", "args": { "token_sha256": token_digest(token) } }))
         .map_err(|e| format!("the shell did not say what this agent token may reach ({})", e.message))?;
     let reach = reach_in_reply(&reply)?;
