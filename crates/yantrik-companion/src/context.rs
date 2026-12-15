@@ -171,7 +171,7 @@ fn build_system_prompt(
     config: &CompanionConfig,
     state: &CompanionState,
     memories: &[yantrikdb_core::types::RecallResult],
-    urges: &[Urge],
+    _urges: &[Urge], // never drawn into a reply prompt (#1757)
     patterns: &[serde_json::Value],
     personality: Option<&PersonalityProfile>,
     signals: Option<&ContextSignals>,
@@ -212,12 +212,6 @@ fn build_system_prompt(
                 .join("; ")
         };
 
-        let urge_hint = if urges.is_empty() {
-            "none".to_string()
-        } else {
-            sanitize::escape_for_prompt(&urges[0].reason)
-        };
-
         let mut prompt = String::with_capacity(600);
         prompt.push_str("/no_think\n");
         prompt.push_str(&format!(
@@ -232,8 +226,7 @@ fn build_system_prompt(
              State:\n\
              - Time: {time_str}\n\
              - Tone: {bond_tag}\n\
-             - Preferences (may be stale): {top_memories}\n\
-             - Hint: {urge_hint}\n"
+             - Preferences (may be stale): {top_memories}\n"
         ));
 
         // The machine's shared memory (#31), in the compact template too: the default models
@@ -382,13 +375,9 @@ fn build_system_prompt(
     }
 
     // ── 6. Urges ──
-    if !over_budget(&prompt) && !urges.is_empty() {
-        prompt.push_str("On your mind:\n");
-        for urge in urges.iter().take(2) {
-            prompt.push_str(&format!("- {}\n", sanitize::escape_for_prompt(&urge.reason)));
-        }
-        prompt.push('\n');
-    }
+    // Deliberately absent. The companion's own pending urges are not put in a reply
+    // prompt: a reply to a request must not carry the companion's agenda (#1757).
+    // Urges reach the person only through their own delivery path, at idle.
 
     // ── 7. Self-narrative (truncated to budget) ──
     if let Some(s) = signals {
@@ -515,7 +504,7 @@ fn bond_instructions(level: BondLevel, name: &str, user: &str, model_tier: &Mode
             match level {
                 BondLevel::Stranger => format!(
                     "You are polite and professional. Keep responses helpful and measured.\n\
-             No humor yet. No opinions. Ask thoughtful questions to learn about {user}.\n\
+             No humor yet. No opinions. Answer what is asked; do not quiz {user}.\n\
              You remember things {user} tells you. Never say you are an AI without memories.\n"
                 ),
                 BondLevel::Acquaintance => format!(
@@ -737,4 +726,105 @@ fn format_memories(memories: &[yantrikdb_core::types::RecallResult], max_chars: 
 
 fn estimate_tokens(text: &str) -> usize {
     text.len() / 4
+}
+
+#[cfg(test)]
+mod restraint_tests {
+    use super::*;
+
+    const LEVELS: [BondLevel; 5] = [
+        BondLevel::Stranger,
+        BondLevel::Acquaintance,
+        BondLevel::Friend,
+        BondLevel::Confidant,
+        BondLevel::PartnerInCrime,
+    ];
+    const TIERS: [ModelTier; 4] = [ModelTier::Tiny, ModelTier::Small, ModelTier::Medium, ModelTier::Large];
+
+    fn state(level: BondLevel, tier: ModelTier) -> CompanionState {
+        CompanionState {
+            last_interaction_ts: 1.0,
+            current_ts: 2.0,
+            session_active: true,
+            conversation_turn_count: 1,
+            recent_valence_avg: None,
+            pending_triggers: vec![],
+            active_patterns: vec![],
+            open_conflicts_count: 0,
+            memory_count: 0,
+            config_user_name: "Sam".into(),
+            bond_level: level,
+            bond_score: 0.0,
+            formality: 0.5,
+            opinions_count: 0,
+            shared_references_count: 0,
+            bond_level_changed: false,
+            current_hour: 12,
+            current_day_of_week: 2,
+            idle_seconds: 0.0,
+            interactions_last_hour: 0,
+            workflow_hints: vec![],
+            maintenance_report: vec![],
+            recent_events: vec![],
+            avg_user_msg_length: 0.0,
+            daily_proactive_count: 0,
+            recent_sent_messages: vec![],
+            suppressed_urges: vec![],
+            user_interests: vec![],
+            user_location: String::new(),
+            open_loops_count: 0,
+            overdue_commitment_count: 0,
+            pending_attention_count: 0,
+            model_tier: tier,
+        }
+    }
+
+    fn urge(reason: &str) -> Urge {
+        Urge {
+            urge_id: "u1".into(),
+            instinct_name: "Test".into(),
+            reason: reason.into(),
+            urgency: 0.9,
+            suggested_message: String::new(),
+            action: None,
+            context: serde_json::json!({}),
+            cooldown_key: "k".into(),
+            status: "pending".into(),
+            created_at: 0.0,
+            delivered_at: None,
+            expires_at: None,
+            boost_count: 0,
+        }
+    }
+
+    #[test]
+    fn a_reply_prompt_built_with_pending_urges_contains_none_of_them() {
+        let urges = [urge("ZEBRA-AGENDA ask about their weekend"), urge("QUOKKA-AGENDA how is their mother")];
+        let config = CompanionConfig::default();
+        for level in LEVELS {
+            for tier in TIERS {
+                let p = build_system_prompt(&config, &state(level, tier), &[], &urges, &[], None, None, false);
+                assert!(!p.contains("ZEBRA-AGENDA") && !p.contains("QUOKKA-AGENDA"), "{level:?}/{tier:?}: {p}");
+                assert!(!p.contains("On your mind"), "{level:?}/{tier:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_bond_level_tells_the_model_to_ask_questions() {
+        let config = CompanionConfig::default();
+        for level in LEVELS {
+            for tier in TIERS {
+                let mut texts = vec![bond_instructions(level, "Yantrik", "Sam", &tier)];
+                texts.push(response_instructions(level, "Yantrik", "Sam"));
+                texts.push(build_system_prompt(&config, &state(level, tier), &[], &[], &[], None, None, false));
+                for t in texts {
+                    let l = t.to_lowercase();
+                    assert!(!l.contains("ask thoughtful"), "{level:?}/{tier:?}: {t}");
+                    assert!(!l.contains("to learn about"), "{level:?}/{tier:?}: {t}");
+                    assert!(!l.contains("ask sam"), "{level:?}/{tier:?}: {t}");
+                }
+            }
+        }
+    }
 }

@@ -415,7 +415,7 @@ pub struct SourceSilenceStats {
     pub dismissal_rate: f64,
 }
 
-fn now_ts() -> f64 {
+pub(crate) fn now_ts() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

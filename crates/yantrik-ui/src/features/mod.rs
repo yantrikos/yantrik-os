@@ -127,6 +127,12 @@ pub trait ProactiveFeature: Send {
     /// Periodic tick (called every poll cycle). For time-based logic.
     fn on_tick(&mut self, ctx: &FeatureContext) -> Vec<Urge>;
 
+    /// How interruptible this feature thinks the person is (0.0 = deep work), if it has a view.
+    /// The registry takes the lowest of them; the scorer and the proactive gates read that.
+    fn interruptibility(&self) -> Option<f32> {
+        None
+    }
+
     /// Feedback: the user interacted with an urge this feature produced.
     fn on_feedback(&mut self, _urge_id: &str, _outcome: Outcome) {
         // Default: ignore feedback. Features can override to adapt.
@@ -145,6 +151,12 @@ impl FeatureRegistry {
         Self {
             features: Vec::new(),
         }
+    }
+
+    /// The lowest interruptibility any feature reports, or 1.0 when none has a view. FocusFlow's
+    /// deep-work value reaches the gates through here (#1757): it was computed and never read.
+    pub fn interruptibility(&self) -> f32 {
+        self.features.iter().filter_map(|f| f.interruptibility()).fold(1.0, f32::min)
     }
 
     /// Register a new feature.

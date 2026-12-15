@@ -1282,6 +1282,13 @@ fn worker_loop(
     let mut delivered_cooldowns: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     const DELIVERED_COOLDOWN_SECS: f64 = 7200.0; // 2 hours between same proactive key
 
+    // What the person dismissed, by family, and the line last delivered (#1757). A dismissal the
+    // UI counts is attributed to that line, recorded as a dismissal, and holds its family back.
+    let mut dismissals = yantrik_companion::urge_gate::DismissalLedger::load(&companion.db.conn(), {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()
+    });
+    let mut last_delivered: Option<(String, f64)> = None;
+
     // "Suppressing EXECUTE urges — LLM offline" is logged once per outage, not once per
     // think cycle: a backend that was down all day filled the log with these (#30).
     // Reset whenever the LLM answers again.
@@ -2042,6 +2049,17 @@ fn worker_loop(
                 yantrik_companion::meeting_brief::press(&companion.db.conn(), &id, press, crate::wire::meeting_brief_press::now());
             }
             Ok(CompanionCommand::Think { interruptibility, window_title, process_name, idle_seconds }) => {
+                // Dismissals the UI counted since the last think: each is a dismissal of the line
+                // delivered last, if that was within the two hours it could still be on screen.
+                for _ in 0..crate::wire::notifications::take_companion_dismissals() {
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+                    if let Some((key, at)) = last_delivered.clone().filter(|(_, at)| t - at < 7200.0) {
+                        let _ = at;
+                        tracing::info!(key = %key, "A proactive line was dismissed");
+                        companion.record_proactive_dismissal(&key, t);
+                        dismissals.record(&key, t);
+                    }
+                }
                 // Update Context Cortex focus from system signals
                 if let Some(ref mut cortex) = companion.cortex {
                     cortex.update_focus(&companion.db.conn(), &window_title, &process_name, idle_seconds);
@@ -2443,6 +2461,10 @@ fn worker_loop(
                             );
                             continue;
                         }
+                        if dismissals.holds(&spec.cooldown_key, now_ts) {
+                            companion.record_suppressed_urge(&spec.cooldown_key, "family dismissed");
+                            continue;
+                        }
                         execute_urges.push(spec.clone());
                     } else {
                         companion.urge_queue.push(&companion.db.conn(), spec);
@@ -2463,6 +2485,31 @@ fn worker_loop(
                         execute_suppression_logged = true;
                     }
                     execute_urges.clear();
+                }
+
+                // The same gate a template urge passes, asked BEFORE the selector spends any
+                // quota and before any model call is made (#1757). A closed gate: no call.
+                if !execute_urges.is_empty() {
+                    let quiet_hours = crate::notice_desk::initiative_known()
+                        .and_then(|i| i.quiet_hours)
+                        .is_some_and(|q| {
+                            use chrono::Timelike;
+                            q.contains(chrono::Local::now().hour())
+                        });
+                    let gate = yantrik_companion::urge_gate::GateInputs {
+                        interruptibility,
+                        quiet_hours,
+                        over_budget,
+                        conversation_active: crate::wire::notifications::conversation_active(),
+                        idle_seconds: crate::wire::notifications::seconds_since_user_message().unwrap_or(f64::MAX),
+                    };
+                    if let Some(why) = yantrik_companion::urge_gate::closed_reason(&gate) {
+                        tracing::info!(reason = why, count = execute_urges.len(), "EXECUTE urges held by the gate; no model call");
+                        for u in &execute_urges {
+                            companion.record_suppressed_urge(&u.cooldown_key, why);
+                        }
+                        execute_urges.clear();
+                    }
                 }
 
                 if !execute_urges.is_empty() && !yantrik_ml::asked::skip_self_started("an urge from the think timer") {
@@ -2555,7 +2602,7 @@ fn worker_loop(
                     let jittered_delivery_cd = yantrik_companion::synthesis_gate::jitter_cooldown(DELIVERED_COOLDOWN_SECS);
                     let on_cooldown = if !delivery_key.is_empty() {
                         let last = delivered_cooldowns.get(&delivery_key).copied().unwrap_or(0.0);
-                        now_ts - last < jittered_delivery_cd
+                        now_ts - last < jittered_delivery_cd || dismissals.holds(&delivery_key, now_ts)
                     } else { false };
 
                     // Synthesis Gate: check similarity, budget, conversation state.
@@ -2776,6 +2823,7 @@ fn worker_loop(
                         // which keeps this map from growing without limit.
                         if !delivery_key.is_empty() {
                             delivered_cooldowns.retain(|_, ts| now_ts - *ts < 2.0 * DELIVERED_COOLDOWN_SECS);
+                            last_delivered = Some((delivery_key.clone(), now_ts));
                             delivered_cooldowns.insert(delivery_key, now_ts);
                         }
                     }

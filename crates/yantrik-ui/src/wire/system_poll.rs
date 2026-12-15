@@ -51,7 +51,11 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         crate::timer_census::tick(concat!(file!(), ":", line!()));
         // 0. Sync interruptibility with focus mode state
         if let Some(ui) = ui_weak.upgrade() {
-            let target = if ui.get_focus_mode() { 0.1 } else { 1.0 };
+            // The person's Focus switch, or the deep work FocusFlow detected from how they
+            // use the machine — whichever is lower. FocusFlow's value used to be computed
+            // and never read, so detected deep work did not gate anything (#1757).
+            let focus = if ui.get_focus_mode() { 0.1 } else { 1.0 };
+            let target = focus.min(registry.borrow().interruptibility());
             scorer.borrow_mut().set_interruptibility(target);
         }
 
