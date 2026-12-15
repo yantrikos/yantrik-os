@@ -532,7 +532,7 @@ mod tests {
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         let none = |_: u32| false;
-        assert_eq!(plan("agent:a", "tok-1", root, own_none, none), Plan::Start(2));
+        assert_eq!(plan("agent:a", "tok-1", root, |_, _| false, none), Plan::Start(2));
         assert_eq!(plan("agent:a", "tok-1", root, |n, _| n == 2, |n| n == 2), Plan::Reuse(2));
         // The same agent id, re-attached with another token: the window admits by the old token
         // and would refuse it, so it gets a new window.
