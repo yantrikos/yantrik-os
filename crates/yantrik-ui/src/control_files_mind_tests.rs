@@ -425,33 +425,33 @@ fn a_notice_or_operation_that_names_a_secret_is_blanked_whatever_the_listing() {
     assert_eq!((plain["notice"].as_str(), plain["operation"].as_str()), (Some("Copied notes.md"), Some("Copying \u{b7} 1 of 1 \u{b7} notes.md")));
 }
 
-/// Round 6 (VM 541): the gate refused `open_app terminal` to every Mind before `open_for_mind`
-/// could run. A Mind may launch only its own `terminal#N`; the person's `terminal` stays refused.
+/// Round 7 (L1): the gate lets a Mind through to no `terminal` name. `open_for_mind` does not go
+/// through it, so a `terminal#N` here is refused like the person's `terminal`.
 #[test]
-fn a_mind_may_launch_its_own_terminal_window_and_never_the_persons() {
+fn the_gate_refuses_every_terminal_name_to_a_mind() {
     let installed: Vec<crate::apps::DesktopEntry> = Vec::new();
-    assert!(launch_verdict(true, "terminal#2", &installed).is_ok());
-    assert!(launch_verdict(true, " terminal#17 ", &installed).is_ok());
-    // Not the Mind's own window: never let through by this rule (the person's is `terminal`/#1;
-    // the others name nothing a launch can resolve, so `check_launchable` stops them).
-    for not in ["terminal", "terminal#1", "terminal#x", "terminal.i2", "notes#2"] {
-        assert!(!is_minds_own_terminal(not), "{not}");
-    }
     for not in ["terminal", "Terminal", "notes", "calendar", "image-viewer"] {
         let err = launch_verdict(true, not, &installed).expect_err(not);
         assert!(!err.contains("os_describe terminal"), "{not}: {err}");
+    }
+    // A `terminal#N` name is no longer a pass: it gets the verdict any other unknown name gets
+    // (nothing resolves it; `check_launchable` refuses it before the gate), spelled any way.
+    for name in ["terminal#2", "terminal#02", "terminal#002", "terminal#+2", " terminal#17 "] {
+        assert_eq!(launch_verdict(true, name, &installed), launch_verdict(true, "notes#2", &installed), "{name}");
     }
     let said = launch_verdict(true, "terminal", &installed).unwrap_err();
     assert!(said.contains("open_app terminal") && said.contains("terminal#N"), "{said}");
     assert!(launch_verdict(false, "terminal", &installed).is_ok(), "the person");
 }
 
-/// `open_app` asks `open_for_mind` before the gate that refuses the person's terminal to a Mind.
+/// In `open_app`: the card hold, then `open_for_mind`, then the launch gate.
 #[test]
-fn open_app_reaches_open_for_mind_before_the_launch_gate() {
+fn open_app_holds_for_a_card_then_opens_for_a_mind_then_gates() {
     let src = include_str!("control.rs");
     let body = &src[src.find("\"open_app\",").unwrap()..];
     let for_mind = body.find("terminal_windows::open_for_mind").unwrap();
+    let hold = body.find("card_watch::hold_windows(\"open_app\")").unwrap();
     let gate = body.find("control_files_mind::may_launch").unwrap();
+    assert!(hold < for_mind, "hold_windows must come before open_for_mind");
     assert!(for_mind < gate, "open_for_mind must come before may_launch");
 }

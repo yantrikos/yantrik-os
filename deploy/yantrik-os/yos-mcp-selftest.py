@@ -77,6 +77,7 @@ What it is actually checking, in one line each:
     anyway says what it is and where to look.
 """
 
+import subprocess
 import hashlib
 import importlib.util
 import io
@@ -552,6 +553,8 @@ if argv[:1] == ["act"]:
         # A socket file with no listener: every candidate refused the connection (`yos request`).
         die("%s is not open. If it is an app, open it first: act shell open_app name=%s — then "
             "describe it again. (`yos ls` shows what is open and what can be opened.)" % (target, target))
+    if target.startswith("terminal#") and state.get("window_dropped") and "--for-act" not in argv:
+        die("%s closed the connection without answering" % target)
     # What the app's own dispatch does now (issue #116): a `--grant` is spent — bound to the
     # app, the action and the exact arguments — before anything runs, and the call is refused
     # in the shell's words if it does not hold. `--no-ask` is the bridge telling yos not to
@@ -2876,11 +2879,22 @@ with tempfile.TemporaryDirectory() as d:
     check("a rule for the person's terminal is not honoured by window 2: a card is raised and the window "
           "refuses an uncovered act with no grant (the stand-in can fail)",
           not is_error and len(s.get("requests", [])) == 1 and s["acted"][-1]["grant"] is not None, (text, s))
-    # What the stand-in window refuses really is refused: the same act, sent bare, is turned away.
-    bare = subprocess.run([sys.executable, str(tmp / "token-window-gate" / "yos"), "act", "terminal#2", "run", "command=ls"],
-                          capture_output=True, text=True) if (tmp / "token-window-gate" / "yos").exists() else None
-    check("(the stand-in refuses an ungranted, uncovered terminal#2 run)",
-          bare is None or bare.returncode != 0, bare and (bare.stdout, bare.stderr))
+    # What the stand-in window refuses really is refused: the same act, sent bare through the real
+    # stand-in with this case's state, is turned away in the gate's words. Fails if the gate goes.
+    bare = subprocess.run([sys.executable, str(tmp / "yos"), "act", "terminal#2", "run", "command=ls"],
+                          capture_output=True, text=True, env=dict(os.environ, FAKE_YOS_STATE=str(state)))
+    check("the stand-in refuses an ungranted, uncovered terminal#2 run with the GRANT text",
+          bare.returncode != 0 and "GRANT:" in (bare.stdout + bare.stderr)
+          and "no session rule covers it" in (bare.stdout + bare.stderr), (bare.returncode, bare.stdout, bare.stderr))
+    s = read(state)
+    check("and that bare act ran nothing", not any(a.get("grant") is None and a["app"] == "terminal#2" for a in s.get("acted", [])[1:]), s.get("acted"))
+
+    # L3 (round 7): a connection dropped after the act was sent is not "nothing was done".
+    module, state = case(tmp, "token-window-dropped", mode="ask", answer="granted", ceiling=None, token=TOKEN,
+                         terminal_open=True, window_n=2, window_dropped=True)
+    text, is_error = act(module, "terminal#2", "run", {"command": "ls"})
+    check("a window that closed before it answered: an error that says the act may or may not have run",
+          is_error and "may or may not have run" in text and "nothing was done" not in text, text)
 
     # L1 (round 5): a socket file with no listener is a closed window too, never the "open it" answer.
     for how in ("window_stale", "window_closed"):

@@ -1227,8 +1227,14 @@ pub fn publish(
                 // and so made this branch unreachable for one (VM 541, round 6). A caller this
                 // does not answer for (`None`) falls through to the gate below and is refused.
                 if crate::wire::dock::launcher_id_in(&name, &catalogue) == crate::terminal_windows::APP {
+                    // A Mind's new window waits for a card like every other `open_app` (round 7, M1).
+                    crate::card_watch::hold_windows("open_app")?;
                     if let Some(answer) = crate::terminal_windows::open_for_mind(&catalogue)? {
                         return Ok(answer);
+                    }
+                    // A Mind with no token the shell believed gets no window of its own (L2).
+                    if crate::control_files_mind::a_mind_is_calling() {
+                        return Err(crate::terminal_windows::NO_TOKEN_REFUSAL.into());
                     }
                 }
                 // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).

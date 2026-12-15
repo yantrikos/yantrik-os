@@ -1133,6 +1133,9 @@ WINDOW_NAME_REFUSED = ("Only a Terminal window of your own has a number: `termin
 NO_TERMINAL_WINDOW = ("You have no Terminal window of your own open, so nothing was done. `new_tab` or `open_directory` "
                       "opens one, and so does `open_app terminal` (it answers with the window's name, `terminal#N`: "
                       "name it in `act terminal#N <action>`). The person's own Terminal is never acted on by an agent.")
+# An act whose window dropped the connection after it was sent: it may or may not have run.
+WINDOW_CLOSED_MID_ACT = ("The Terminal window closed before it answered, so the act may or may not have run. Check with "
+                         "`os_describe` on the window if it is still open, or `open_app terminal` for a new one.")
 # The window this bridge last learned of: from any `open_app terminal` answer that passes through
 # it, whoever asked for the open. A hint, never an authority: the window's own `admits` decides.
 _TERMINAL_WINDOW = {"name": None}
@@ -1141,6 +1144,8 @@ _WINDOW_ONLY = re.compile(r"^terminal#([2-9]|[1-9][0-9]{1,3})$")
 # What `yos` says of a window that is not there: no socket, a socket file nothing listens on (said
 # as "is not open" or "is not running yet" once every candidate refused the connection), a shut
 # window, a connection dropped unanswered.
+_WINDOW_NOT_THERE = re.compile(r"no socket for|is not open|is closed|not running yet|connection refused|refused the connection", re.I)
+_WINDOW_DROPPED = re.compile(r"closed the connection", re.I)
 _WINDOW_GONE = re.compile(r"no socket for|is not open|is closed|not running yet|connection refused|refused the connection|closed the connection", re.I)
 
 
@@ -3756,6 +3761,9 @@ def run_tool_once(tool, args, present=None):
         # nothing was done.
         if _TERMINAL_WINDOW["name"] == app:
             _TERMINAL_WINDOW["name"] = None
+        if _WINDOW_DROPPED.search(err) and not _WINDOW_NOT_THERE.search(err):
+            # Dropped after the act was sent: the window may have run it before it went.
+            return WINDOW_CLOSED_MID_ACT, True
         return NO_TERMINAL_WINDOW, True
     if p.returncode != 0 and app and "no socket for" in err and tool["name"] in ("os_describe", "os_act"):
         # The second live drive: told the app was not running ("no socket for 'notes'"), the

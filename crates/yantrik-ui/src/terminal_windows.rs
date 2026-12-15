@@ -18,6 +18,9 @@ use std::sync::Mutex;
 /// The app a Mind gets its own window of.
 pub const APP: &str = "terminal";
 
+/// The refusal for a Mind that asks for its own window without a token the shell believed.
+pub const NO_TOKEN_REFUSAL: &str = "A Terminal window of your own needs an agent token; this call carried none that the shell believed. The person's Terminal is theirs and is not yours to open or drive.";
+
 /// The first number a Mind's window has: 1 is the person's.
 pub const FIRST: u32 = 2;
 
@@ -33,7 +36,12 @@ pub fn name(n: u32) -> String {
 
 /// The number in `terminal#2`, or `None` for anything else (`terminal`, `terminal#1`, `terminal#x`).
 pub fn parse(name: &str) -> Option<u32> {
-    let n: u32 = name.trim().strip_prefix(APP)?.strip_prefix('#')?.parse().ok()?;
+    let digits = name.trim().strip_prefix(APP)?.strip_prefix('#')?;
+    // ASCII digits only, no leading zero, no sign: the one rule everywhere a window is named.
+    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
     (FIRST..=9999).contains(&n).then_some(n)
 }
 
@@ -341,7 +349,7 @@ mod tests {
         assert_eq!(app_id(2), "terminal.i2");
         assert_eq!(parse("terminal#2"), Some(2));
         assert_eq!(parse(" terminal#17 "), Some(17));
-        for not in ["terminal", "terminal#1", "terminal#0", "terminal#x", "terminal#", "notes#2", "terminal#2#3", "terminal#-2"] {
+        for not in ["terminal", "terminal#1", "terminal#0", "terminal#x", "terminal#", "notes#2", "terminal#2#3", "terminal#-2", "terminal#02", "terminal#002", "terminal#+2", "terminal#12345"] {
             assert_eq!(parse(not), None, "{not}");
         }
         assert_eq!(number_of("terminal.i3"), Some(3));
