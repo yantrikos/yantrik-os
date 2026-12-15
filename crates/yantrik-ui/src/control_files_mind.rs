@@ -85,10 +85,21 @@ pub fn agent_verdict(
 
 /// Refuse a mind launching the app `name` unless it is one of Yantrik's own.
 pub fn may_launch(name: &str, installed: &[crate::apps::DesktopEntry]) -> Result<(), String> {
-    if !a_mind_is_calling() {
+    launch_verdict(a_mind_is_calling(), name, installed)
+}
+
+/// [`may_launch`] with the caller given, so a test can be a Mind.
+pub(crate) fn launch_verdict(mind_calling: bool, name: &str, installed: &[crate::apps::DesktopEntry]) -> Result<(), String> {
+    if !mind_calling || is_minds_own_terminal(name) {
         return Ok(());
     }
     yantrik_shell_core::agent_open::may_launch(name, installed)
+}
+
+/// `terminal#N`, N a number the shell hands a Mind: the one Terminal launch a Mind may make. The
+/// person's `terminal` (and `terminal#1`) is not it, and stays refused.
+pub fn is_minds_own_terminal(name: &str) -> bool {
+    crate::terminal_windows::parse(name).is_some()
 }
 
 /// Refuse a mind making `name` in the folder Files is showing - a new folder, a new file, or a

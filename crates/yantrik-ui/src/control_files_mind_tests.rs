@@ -424,3 +424,29 @@ fn a_notice_or_operation_that_names_a_secret_is_blanked_whatever_the_listing() {
     let plain = hide_protected(files("Copied notes.md", "Copying \u{b7} 1 of 1 \u{b7} notes.md"), "~/Documents", &home);
     assert_eq!((plain["notice"].as_str(), plain["operation"].as_str()), (Some("Copied notes.md"), Some("Copying \u{b7} 1 of 1 \u{b7} notes.md")));
 }
+
+/// Round 6 (VM 541): the gate refused `open_app terminal` to every Mind before `open_for_mind`
+/// could run. A Mind may launch only its own `terminal#N`; the person's `terminal` stays refused.
+#[test]
+fn a_mind_may_launch_its_own_terminal_window_and_never_the_persons() {
+    let installed: Vec<crate::apps::DesktopEntry> = Vec::new();
+    assert!(launch_verdict(true, "terminal#2", &installed).is_ok());
+    assert!(launch_verdict(true, " terminal#17 ", &installed).is_ok());
+    for not in ["terminal", "terminal#1", "terminal#x", "Terminal", "terminal.i2", "notes", "notes#2", "calendar", "image-viewer"] {
+        let err = launch_verdict(true, not, &installed).expect_err(not);
+        assert!(!err.contains("os_describe terminal"), "{not}: {err}");
+    }
+    let said = launch_verdict(true, "terminal", &installed).unwrap_err();
+    assert!(said.contains("open_app terminal") && said.contains("terminal#N"), "{said}");
+    assert!(launch_verdict(false, "terminal", &installed).is_ok(), "the person");
+}
+
+/// `open_app` asks `open_for_mind` before the gate that refuses the person's terminal to a Mind.
+#[test]
+fn open_app_reaches_open_for_mind_before_the_launch_gate() {
+    let src = include_str!("control.rs");
+    let body = &src[src.find("\"open_app\",").unwrap()..];
+    let for_mind = body.find("terminal_windows::open_for_mind").unwrap();
+    let gate = body.find("control_files_mind::may_launch").unwrap();
+    assert!(for_mind < gate, "open_for_mind must come before may_launch");
+}

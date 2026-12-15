@@ -1221,15 +1221,18 @@ pub fn publish(
                 if let Some((screen, _)) = switches_the_shell(&name) {
                     crate::shell_view::refuse_for_mind(screen)?;
                 }
-                // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
-                crate::control_files_mind::may_launch(&name, &catalogue)?;
                 // A Mind that opens the Terminal gets a Terminal window of its own, and never the
                 // person's (#1742): a second instance, named `terminal#N`, that only it acts on.
+                // Asked BEFORE `may_launch`, which refuses the person's `terminal` to every Mind
+                // and so made this branch unreachable for one (VM 541, round 6). A caller this
+                // does not answer for (`None`) falls through to the gate below and is refused.
                 if crate::wire::dock::launcher_id_in(&name, &catalogue) == crate::terminal_windows::APP {
                     if let Some(answer) = crate::terminal_windows::open_for_mind(&catalogue)? {
                         return Ok(answer);
                     }
                 }
+                // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
+                crate::control_files_mind::may_launch(&name, &catalogue)?;
                 // The launcher is drawn by the shell itself and settles on return, so it is
                 // answered with what is observed — open, on which screen, raised or not —
                 // rather than with "launching" and an empty screen. See `open_launcher`.
