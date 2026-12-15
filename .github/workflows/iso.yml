@@ -157,7 +157,7 @@ jobs:
 
   # Yantrik Mind, built beside the OS and carried as a bundle (#1759, epic #1756). It is a choice
   # the person can make, not the default (crates/yantrik-ui/src/wire/settings.rs DEFAULT_MIND).
-  # It runs in parallel with the OS build, so it adds a runner, not much wall time. The revision
+  # `iso` needs it, so it runs first and the OS build waits for its bundle. The revision
   # is the one line of deploy/yantrik-os/mind-rev; the companion revision comes from the Mind.
   mind:
     name: build Yantrik Mind

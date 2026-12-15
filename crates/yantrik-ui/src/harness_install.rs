@@ -181,6 +181,13 @@ pub fn start(manifest: &Manifest) -> Result<String, String> {
             manifest.id
         ));
     }
+    if manifest.system {
+        // A system service (the Mind): root's updater enables and starts it, and it is what keeps
+        // it enabled at boot for as long as it is the chosen mind.
+        let command = system_unit_command("start", &manifest.id);
+        spawn(&manifest.id, JobKind::Start, &format!("starting {}", manifest.unit), command.clone(), None)?;
+        return Ok(command);
+    }
     let staged = manifest.dir.join(&manifest.unit);
     let known = unit_known(&manifest.unit);
     let mut steps: Vec<String> = Vec::new();
@@ -205,6 +212,52 @@ pub fn start(manifest: &Manifest) -> Result<String, String> {
     let command = steps.join(" && ");
     spawn(&manifest.id, JobKind::Start, &format!("starting {}", manifest.unit), command.clone(), None)?;
     Ok(command)
+}
+
+/// The command that starts or stops a system-service harness: root's updater, through the person's
+/// sudo rule for it.
+pub fn system_unit_command(verb: &str, id: &str) -> String {
+    format!("sudo -n /opt/yantrik/bin/yantrik-update harness {verb} {}", shell_quote(id))
+}
+
+/// What choosing a mind does to Yantrik Mind's service (#1759). The image carries the Mind but does
+/// not start it: choosing it starts it, and choosing another mind stops it. `None` when the choice
+/// does not change whether the Mind is the chosen one.
+pub fn mind_unit_change(previous: &str, now: &str) -> Option<&'static str> {
+    const MIND: &str = crate::memory_grants::FIRST_PARTY_MIND;
+    match (previous == MIND, now == MIND) {
+        (false, true) => Some("start"),
+        (true, false) => Some("stop"),
+        _ => None,
+    }
+}
+
+/// Apply [`mind_unit_change`]: start goes through the harness's own start (a job its row shows),
+/// stop is a quiet one-off.
+pub fn apply_mind_unit_change(verb: &str) {
+    let id = crate::memory_grants::FIRST_PARTY_MIND;
+    match verb {
+        "start" => {
+            let outcome = crate::harness_catalogue::manifests()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "this image has no Yantrik Mind manifest".to_string())
+                .and_then(|m| start(&m));
+            if let Err(e) = outcome {
+                tracing::warn!(harness = id, error = %e, "choosing the Mind did not start it");
+            }
+        }
+        "stop" => {
+            let command = system_unit_command("stop", id);
+            std::thread::spawn(move || {
+                let ok = Command::new("sh").arg("-c").arg(&command).status().map(|s| s.success()).unwrap_or(false);
+                if !ok {
+                    tracing::warn!(harness = id, "un-choosing the Mind did not stop it");
+                }
+            });
+        }
+        _ => {}
+    }
 }
 
 /// Whether systemd can already see a unit by this name.
@@ -484,6 +537,27 @@ mod tests {
         let refused = install(&bare).unwrap_err();
         assert!(refused.contains("no install command"), "{refused}");
         assert!(views().get("openclaw").is_none(), "a refusal must not leave a job on the board");
+    }
+
+    #[test]
+    fn choosing_the_mind_starts_it_and_choosing_another_stops_it() {
+        assert_eq!(mind_unit_change("", "mind"), Some("start"));
+        assert_eq!(mind_unit_change("hermes", "mind"), Some("start"));
+        assert_eq!(mind_unit_change("mind", "hermes"), Some("stop"));
+        assert_eq!(mind_unit_change("mind", ""), Some("stop"));
+        assert_eq!(mind_unit_change("hermes", "companion"), None, "no Mind either side: its service is not touched");
+        assert_eq!(mind_unit_change("mind", "mind"), None);
+        assert_eq!(system_unit_command("start", "mind"), "sudo -n /opt/yantrik/bin/yantrik-update harness start mind");
+    }
+
+    #[test]
+    fn the_minds_manifest_starts_it_through_the_updater_and_not_the_user_manager() {
+        let manifests = crate::harness_catalogue::read_manifests(&[
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses"),
+        ]);
+        let mind = manifests.get("mind").expect("harnesses/mind/harness.yaml");
+        assert_eq!(mind.unit, "yantrik-mind.service");
+        assert!(mind.system, "it is a system service, started by root's updater");
     }
 
     #[test]

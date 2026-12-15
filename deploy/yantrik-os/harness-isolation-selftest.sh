@@ -214,6 +214,33 @@ printf 'code2' >> "$t/.hermes/hermes-agent/run.py"
 d3="$(python3 -I -c "$HI_PY_TREE" digest "$t" .hermes "$(hi_code_dirs hermes)" "$(hi_person_extra hermes)")"
 is "... and a change in the code does not" "$d2" "$d3"
 
+echo "== A. Yantrik Mind: installed, started only for a person who chose it (#1759)"
+mind_run() { # mind_run <chosen|unchosen> <installed|missing> <settle | start mind | stop mind>: what was asked of systemd
+  local c="$1" i="$2"; shift 2
+  ( log="$work/mind-systemctl"; : > "$log"
+    systemctl() { printf '%s\n' "$*" >> "$log"; }
+    hi_mind_present() { [ "$i" = installed ]; }
+    hi_mind_chosen() { [ "$c" = chosen ] && printf yes || printf no; }
+    id() { if [ "${1:-}" = -u ]; then printf 0; else command id "$@"; fi; }
+    if [ "$1" = settle ]; then hi_mind_settle; else hi_mind_apply "$1" "$2"; fi ) >/dev/null 2>&1
+  cat "$work/mind-systemctl"
+}
+is "unchosen: the account is set up and nothing is enabled or started" "disable --now yantrik-mind.service" "$(mind_run unchosen installed settle)"
+lacks "... no enable and no start was asked of systemd" "enable" "$(mind_run unchosen installed settle; echo asked)"
+is "an updated machine whose saved choice is the Mind keeps it running (enabled and started)" "enable --now yantrik-mind.service" "$(mind_run chosen installed settle)"
+is "choosing it starts it" "enable --now yantrik-mind.service" "$(mind_run unchosen installed start mind)"
+is "un-choosing it stops it, and it will not start at boot" "disable --now yantrik-mind.service" "$(mind_run chosen installed stop mind)"
+is "no Mind on the machine: nothing is asked of systemd" "" "$(mind_run chosen missing settle)"
+is "start refuses a Mind that is not installed and set up" "" "$(mind_run unchosen missing start mind)"
+no "start takes only the Mind" bash -c "$(declare -f fail hi_mind_apply); HI_MIND_UNIT=x; fail() { exit 1; }; id() { printf 0; }; hi_mind_apply start hermes"
+has "migrate-minds settles the Mind and never enables it itself" "hi_mind_settle" "$(sed -n '/^cmd_migrate_minds()/,/^}/p' "$up")"
+lacks "... no unconditional enable of the Mind's unit in it" "systemctl enable --now yantrik-mind" "$(sed -n '/^cmd_migrate_minds()/,/^}/p' "$up")"
+iso="$repo/deploy/yantrik-os/build-debian-iso.sh"
+lacks "the image never enables the Mind" "systemctl --global enable yantrik-mind" "$(cat "$iso")"
+has "... and checks it is installed and not enabled" "is enabled in the image" "$(cat "$iso")"
+has "the Mind's manifest names its unit as a system service" "system: true" "$(cat "$repo/harnesses/mind/harness.yaml")"
+has "... and the sudo'd updater takes start and stop for it" "start/stop hermes/mind" "$(cat "$here/yantrik-update-args")"
+
 echo "== B. real accounts"
 if [ "$(id -u)" != 0 ] || ! command -v useradd >/dev/null 2>&1 || ! command -v setpriv >/dev/null 2>&1; then
   echo "  skipped: needs root, useradd and setpriv (CI runs this with sudo)"

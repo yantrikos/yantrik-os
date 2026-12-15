@@ -29,7 +29,7 @@ migrate-minds||
 install-mind||BUNDLE SHA256
 mind-egress||apply
 migrate-ownership||
-harness|--version|install/restart/reload/model/run/status hermes model/status/apply/revert?
+harness|--version|install/restart/reload/model/run/status/start/stop hermes/mind model/status/apply/revert?
 migrate-harnesses||
 selftest||
 TABLE

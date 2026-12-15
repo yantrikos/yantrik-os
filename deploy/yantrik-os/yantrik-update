@@ -5671,13 +5671,9 @@ cmd_migrate_minds() {
   # own on, if the mind is installed.
   systemctl --user -M "$owner@" disable yantrik-mind.service >/dev/null 2>&1 || true
   systemctl --global disable yantrik-mind.service >/dev/null 2>&1 || true
-  if [ -x /opt/yantrik-mind/bin/yantrik-mind ] && [ -f /etc/systemd/system/yantrik-mind.service ]; then
-    systemctl enable --now yantrik-mind.service >/dev/null 2>&1 \
-      && info "Yantrik Mind runs as yantrik-mind now" \
-      || warn "the mind's unit did not start; see: sudo -n /usr/lib/yantrik/yantrik-mind-log"
-  else
-    info "Yantrik Mind is not installed here; its memory (if any) waits in $dst"
-  fi
+  # Set up, not started: it runs only for a person who chose it (#1759), as the saved choice says.
+  if type hi_mind_settle >/dev/null 2>&1; then hi_mind_settle
+  else warn "harness-isolation.sh is not beside the updater: the Mind's unit was left as it is"; fi
 }
 
 cmd_reconcile() {

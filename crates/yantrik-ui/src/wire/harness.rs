@@ -260,6 +260,20 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                     crate::wire::settings::set_preferred_mind(&id);
                     ui.set_harness_error("".into());
                 }
+                // The Mind is installed but not running until somebody chooses it (#1759), so it
+                // has not attached and `choose` cannot succeed yet. Choosing it is what starts it:
+                // the choice is remembered, which starts its service, and it answers once attached
+                // (the host's choice is restored from the saved one).
+                Err(_) if manifest(&id).is_ok_and(|m| m.system) && !crate::harness_install::running(&id) => {
+                    if crate::wire::settings::chosen_mind() == id.as_str() {
+                        // Chosen before, but its service is down (stopped by hand, or never came up).
+                        crate::harness_install::apply_mind_unit_change("start");
+                    } else {
+                        crate::wire::settings::set_preferred_mind(&id);
+                    }
+                    tracing::info!(harness = %id, "Chosen; starting it");
+                    ui.set_harness_error("".into());
+                }
                 // Shown rather than logged: the person just clicked something and is owed an
                 // answer about whether it worked.
                 Err(e) => ui.set_harness_error(e.into()),

@@ -313,6 +313,7 @@ pub fn preference(chosen: &str) -> &str {
 /// undone by the next `persist`, which writes the whole struct from memory and would know
 /// nothing about this field having changed on disk.
 pub fn set_preferred_mind(id: &str) {
+    let previous = chosen_mind();
     if let Some(shared) = LIVE.get() {
         if let Ok(mut settings) = shared.lock() {
             if settings.preferred_mind == id {
@@ -321,14 +322,19 @@ pub fn set_preferred_mind(id: &str) {
             settings.preferred_mind = id.to_string();
         }
         persist(shared);
-        return;
+    } else {
+        let mut settings = load();
+        if settings.preferred_mind == id {
+            return;
+        }
+        settings.preferred_mind = id.to_string();
+        save(&settings);
     }
-    let mut settings = load();
-    if settings.preferred_mind == id {
-        return;
+    // The image carries Yantrik Mind but never starts it (#1759): choosing it starts its service,
+    // and choosing another mind stops it.
+    if let Some(verb) = crate::harness_install::mind_unit_change(&previous, id) {
+        crate::harness_install::apply_mind_unit_change(verb);
     }
-    settings.preferred_mind = id.to_string();
-    save(&settings);
 }
 
 /// What a mind on the socket may do without being asked. Empty means the file predates modes.
