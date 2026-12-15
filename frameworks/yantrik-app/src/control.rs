@@ -322,7 +322,7 @@ thread_local! {
 // them has to change. A handler that cares reads `control::caller()`; every other one never
 // learns this exists.
 pub use yantrik_surface::{
-    agent_token, answer_later, caller, AgentTokenScope, Caller, CallerScope,
+    agent_token, answer_later, caller, over_channel, AgentTokenScope, Caller, CallerScope, ChannelScope,
 };
 
 /// Whether the call being dispatched on this thread is an agent's rather than the person's: the
@@ -566,8 +566,10 @@ where
     F: FnOnce(&Registry) -> T + Send + 'static,
 {
     let (tx, rx) = mpsc::sync_channel::<(Result<T, String>, Option<Later>)>(1);
+    let channel = over_channel();
     post_to_ui(Box::new(move || {
         let _scope = CallerScope::enter(who);
+        let _channel = ChannelScope::enter(channel);
         let later = LaterScope::enter();
         let answer = REGISTRY.with(|cell| match cell.borrow().as_ref() {
             Some(reg) => Ok(job(reg)),
@@ -596,6 +598,9 @@ fn unanswered(message: String) -> ServiceError {
 // ── The RPC surface ─────────────────────────────────────────────────
 
 struct ControlRpc {
+    /// Whether this handler answers a channel the shell made and serves (`serve_channel`), not a
+    /// socket anyone dials. Fixed when the handler is built; never read from a request.
+    channel: bool,
     service_id: String,
     /// The id the registry publishes under — what a grant is bound to, which is not the
     /// socket's `app-` name.
@@ -644,6 +649,7 @@ impl ServiceHandler for ControlRpc {
         peer: Option<PeerCred>,
     ) -> Result<serde_json::Value, ServiceError> {
         let who = peer.map(Caller::from);
+        let _channel = ChannelScope::enter(self.channel);
         // The agent the call arrived as, kept for the view read again after deferred work: that
         // read is a describe of the app's state, and a state that tells an agent less than the
         // person (the shell's, #475) has to know it is an agent reading, token and all.
@@ -924,7 +930,9 @@ static SHELL_HANDLER: std::sync::Mutex<Option<Arc<ControlRpc>>> = std::sync::Mut
 /// sentence) before the shell's surface is served.
 #[cfg(unix)]
 pub fn serve_channel(stream: std::os::unix::net::UnixStream, pid: u32) -> Result<(), String> {
-    let handler = SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("the shell's surface is not served yet")?;
+    let shell = SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("the shell's surface is not served yet")?;
+    // The same surface, marked as the shell's own line to that app: what separates it from a dial.
+    let handler = Arc::new(ControlRpc { channel: true, service_id: shell.service_id.clone(), app_id: shell.app_id.clone(), grant_app: shell.grant_app.clone() });
     // SAFETY: getuid/getgid read this process's own ids.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let peer = PeerCred { pid: pid as i32, uid, gid, the_mind: false };
@@ -948,7 +956,7 @@ fn serve_rpc(app_id: &str, instance: &str, action_count: usize) {
         if instance == app_id {
             link_other_names(&app_id);
         }
-        let handler = Arc::new(ControlRpc { service_id: service_id.clone(), app_id: app_id.clone(), grant_app });
+        let handler = Arc::new(ControlRpc { channel: false, service_id: service_id.clone(), app_id: app_id.clone(), grant_app });
         if app_id == "shell" {
             *SHELL_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handler.clone());
         }

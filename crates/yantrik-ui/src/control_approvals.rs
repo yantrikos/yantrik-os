@@ -1295,7 +1295,7 @@ fn spending_agent(args: &serde_json::Value) -> Option<Result<crate::agents::Agen
 /// [`spending_agent`] with the forwarder question already answered. Split out because a test
 /// binary is never a forwarder, so only this way can a test reach the branch that believes
 /// `caller_pid` — the one every agent spend through a Rust app takes.
-fn spending_agent_with(
+pub(crate) fn spending_agent_with(
     args: &serde_json::Value,
     forwarder: bool,
 ) -> Option<Result<crate::agents::AgentId, String>> {
@@ -1304,7 +1304,15 @@ fn spending_agent_with(
     } else {
         None
     };
-    match forwarded {
+    // A Mind's window forwards no pid: it is pid 0 to the shell inside its own pid namespace. Over
+    // its own channel, while the shell is carrying that Mind's call to it, the shell vouches from
+    // its own record of the carry (never from anything in this request).
+    let vouched = || {
+        let token = yantrik_app_runtime::control::agent_token()?;
+        let peer = yantrik_app_runtime::control::caller().map(|c| c.pid);
+        crate::terminal_windows::pid_for_spend(yantrik_app_runtime::control::over_channel(), peer, &token)
+    };
+    match forwarded.or_else(|| vouched()) {
         Some(pid) => crate::control_agent_terminal::calling_agent_at(Some(pid)),
         None => crate::control_agent_terminal::calling_agent(),
     }

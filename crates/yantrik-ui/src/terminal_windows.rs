@@ -459,11 +459,68 @@ pub fn carry_for_mind(window: &str, method: &'static str, params: serde_json::Va
     let (Some(mind), Some(token)) = (crate::mind_view::mind_id_now(), yantrik_app_runtime::control::agent_token()) else {
         return Err(not_open_for_you(window));
     };
+    // The shell believes the Mind here, where the call's real caller is known (the shell is in the
+    // host namespace), before it connects to anything: a token not believed carries nothing.
+    let pid = match (crate::control_agent_terminal::calling_agent(), yantrik_app_runtime::control::caller()) {
+        (Some(Ok(_)), Some(who)) if who.pid > 0 => who.pid as u32,
+        _ => return Err(not_open_for_you(window)),
+    };
     let n = owned_by(window, &mind, &token, |n| own_child_alive(n))?;
-    let work = move || carry(n, method, params, &token, std::time::Duration::from_secs(40)).map(|reply| serde_json::json!({ "window": name(n), "reply": reply }));
+    // The window cannot verify this Mind itself (it sees the shell as pid 0), so for as long as the
+    // carry is in flight the shell vouches for it from this record. Removed when the work ends, or
+    // is dropped unrun, whatever the outcome.
+    let flight = begin_carry(n, &token, pid);
+    let work = move || {
+        let _flight = flight;
+        carry(n, method, params, &token, std::time::Duration::from_secs(40)).map(|reply| serde_json::json!({ "window": name(n), "reply": reply }))
+    };
     yantrik_app_runtime::control::answer_later(work)
         .map(|()| serde_json::json!({ "answering": "off the UI thread" }))
         .or_else(|work| work())
+}
+
+/// One carry in flight to a window: whose Mind it is for, by the digest of its token, and the
+/// caller pid the shell itself established for it.
+struct Flight {
+    id: u64,
+    n: u32,
+    digest: String,
+    pid: u32,
+}
+
+static FLIGHTS: Mutex<Vec<Flight>> = Mutex::new(Vec::new());
+
+/// Holds a carry's record for as long as it lives; dropping it removes the record.
+pub struct InFlight(u64);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f.id != self.0);
+    }
+}
+
+/// Record a carry of `token`'s call to window `n`, made by process `pid` as the shell's own
+/// dispatch saw it.
+pub fn begin_carry(n: u32, token: &str, pid: u32) -> InFlight {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).push(Flight { id, n, digest: fingerprint(token), pid });
+    InFlight(id)
+}
+
+/// The caller pid to check `token` against for a spend that arrived with none to forward: only
+/// when it came over window N's own channel (`over_channel`, set by the serving side), from window
+/// N's pinned child (`peer`), while a carry to N of this very token is in flight. The pid is the
+/// shell's own record of that carry's caller; nothing the window sent names it. `None` otherwise.
+pub fn pid_for_spend(over_channel: bool, peer: Option<i32>, token: &str) -> Option<u32> {
+    if !over_channel {
+        return None;
+    }
+    let peer = u32::try_from(peer?).ok().filter(|p| *p > 0)?;
+    let n = with(|w| w.started.iter().find(|s| s.pid == Some(peer)).map(|s| s.n))?;
+    let digest = fingerprint(token);
+    FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|f| f.n == n && f.digest == digest).map(|f| f.pid)
 }
 
 /// Whether the shell's own child for window `n` is alive and is what answers on its socket.
@@ -969,6 +1026,81 @@ mod tests {
 
     /// The shell connects (host namespace, where `check_peer` works); the Mind never does. The
     /// handlers hold no socket of the window's and no peer check of their own.
+    // Round 15: the shell vouches for its own in-flight carry.
+
+    fn window_at(n: u32, token: &str, pid: u32) {
+        started(n, "agent:a", token);
+        pin(n, pid);
+    }
+
+    #[test]
+    fn a_spend_over_the_windows_channel_during_its_carry_meets_the_recorded_pid() {
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        window_at(3, "tok-a", 5003);
+        let _flight = begin_carry(3, "tok-a", 777);
+        assert_eq!(pid_for_spend(true, Some(5003), "tok-a"), Some(777));
+    }
+
+    #[test]
+    fn every_other_spend_gets_no_vouching() {
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        window_at(3, "tok-a", 5003);
+        window_at(4, "tok-b", 5004);
+        let flight = begin_carry(3, "tok-a", 777);
+        assert_eq!(pid_for_spend(true, Some(5003), "tok-other"), None, "another token");
+        assert_eq!(pid_for_spend(true, Some(5004), "tok-a"), None, "another window's channel");
+        assert_eq!(pid_for_spend(true, Some(4999), "tok-a"), None, "a peer that is no window's child");
+        assert_eq!(pid_for_spend(true, None, "tok-a"), None, "no peer");
+        assert_eq!(pid_for_spend(false, Some(5003), "tok-a"), None, "a dial");
+        drop(flight);
+        assert_eq!(pid_for_spend(true, Some(5003), "tok-a"), None, "after the carry ended");
+    }
+
+    #[test]
+    fn the_record_goes_when_the_window_does_not_answer() {
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        window_at(3, "tok-a", 5003);
+        let flight = begin_carry(3, "tok-a", 777);
+        // No socket for window 3: the carry fails at once, as a window that never answers does at the deadline.
+        let result = { let _f = flight; carry(3, "app.act", serde_json::json!({}), "tok-a", std::time::Duration::from_millis(200)) };
+        assert!(result.is_err());
+        assert_eq!(pid_for_spend(true, Some(5003), "tok-a"), None);
+    }
+
+    /// The spend end to end through the shell's own rule: believed once during the carry, refused
+    /// after it, with another token, off the channel.
+    #[test]
+    fn a_grant_spend_during_the_carry_is_believed_and_otherwise_refused() {
+        use crate::control_agent_terminal::{install_resolver, RESOLVER_TESTS};
+        use std::sync::Arc;
+        use yantrik_agent_terminal::TokenTable;
+        use yantrik_app_runtime::control::{AgentTokenScope, Caller, CallerScope, ChannelScope};
+        let _held = RESOLVER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _t = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        window_at(3, "tok-a", 5003);
+        let table = Arc::new(TokenTable::new());
+        table.issue("tok-a", crate::agents::AgentId::new("pi", "c-15"), Some(999_996));
+        table.issue("tok-b", crate::agents::AgentId::new("pi", "c-16"), Some(999_995));
+        install_resolver(table);
+        let spend = |token: &str, channel: bool, peer: i32| {
+            let _who = CallerScope::enter(Some(Caller { pid: peer, uid: 0, gid: 0, the_mind: false }));
+            let _tok = AgentTokenScope::enter(Some(token.into()));
+            let _ch = ChannelScope::enter(channel);
+            crate::control_approvals::spending_agent_with(&serde_json::json!({}), true).expect("a token came")
+        };
+        assert!(spend("tok-a", true, 5003).is_err(), "no carry in flight");
+        let flight = begin_carry(3, "tok-a", 999_996);
+        assert_eq!(spend("tok-a", true, 5003).map(|a| a.0), Ok("pi:c-15".to_string()));
+        assert!(spend("tok-b", true, 5003).is_err(), "another token");
+        assert!(spend("tok-a", false, 5003).is_err(), "a dial");
+        drop(flight);
+        assert!(spend("tok-a", true, 5003).is_err(), "after the carry");
+    }
+
     #[test]
     fn the_bridge_runs_the_peer_check_on_the_host_side_only() {
         let src = include_str!("terminal_windows.rs");
