@@ -96,20 +96,21 @@ pub fn fingerprint(token: &str) -> String {
 }
 
 /// Which window `mind` gets: the one it has if the shell's own child for it is still alive
-/// (`own(n)`) and it was started with this very token, else a new one. A window is the process the
+/// (`own(n, pinned_pid)`, given the pid pinned under the lock `plan` already holds, so `own` must
+/// never take `WINDOWS`) and it was started with this very token, else a new one. A window is the process the
 /// shell started, never whatever holds its number: a socket file at an old number, or a process
 /// the shell did not start, is never `Reuse`. A new number skips every number that is `taken`
 /// (a socket file, or any process answering: after a restart of the shell the numbers start again
 /// and an old window may still answer on its number) as well as every one `own` says is alive.
 /// Decided and recorded together, so two calls in one instant are two numbers.
-pub fn plan(mind: &str, token: &str, root: &Path, own: impl Fn(u32) -> bool, taken: impl Fn(u32) -> bool) -> Plan {
+pub fn plan(mind: &str, token: &str, root: &Path, own: impl Fn(u32, Option<u32>) -> bool, taken: impl Fn(u32) -> bool) -> Plan {
     let digest = fingerprint(token);
     with(|w| {
-        if let Some(s) = w.started.iter().find(|s| s.mind == mind && s.token == digest && own(s.n)) {
+        if let Some(s) = w.started.iter().find(|s| s.mind == mind && s.token == digest && own(s.n, s.pid)) {
             return Plan::Reuse(s.n);
         }
         let mut n = w.last.max(FIRST - 1) + 1;
-        while n <= MOST && (own(n) || taken(n)) {
+        while n <= MOST && (own(n, w.started.iter().find(|s| s.n == n).and_then(|s| s.pid)) || taken(n)) {
             n += 1;
         }
         if n > MOST {
@@ -289,7 +290,20 @@ pub fn unpin(n: u32) {
 /// and `alive` says it lives. Anything else is "not up".
 pub fn pinned_up(n: u32, registry_pid: impl Fn(&str) -> Option<u32>, alive: impl Fn(u32) -> bool) -> Option<u32> {
     let pinned = with(|w| w.started.iter().find(|s| s.n == n).and_then(|s| s.pid))?;
+    up_given(n, Some(pinned), registry_pid, alive)
+}
+
+/// [`pinned_up`] for a pinned pid the caller already has: takes no lock, so `plan` can use it
+/// while it holds `WINDOWS`.
+pub fn up_given(n: u32, pinned: Option<u32>, registry_pid: impl Fn(&str) -> Option<u32>, alive: impl Fn(u32) -> bool) -> Option<u32> {
+    let pinned = pinned?;
     (registry_pid(&app_id(n)) == Some(pinned) && alive(pinned)).then_some(pinned)
+}
+
+/// The real, lock-free (of `WINDOWS`) check `plan` is given: the registry's live pid for window
+/// `n` is the pinned pid and `/proc/<pid>` exists.
+pub fn own_child_alive_given(n: u32, pinned: Option<u32>) -> bool {
+    up_given(n, pinned, crate::running::live_pid_of, |p| std::path::Path::new(&format!("/proc/{p}")).exists()).is_some()
 }
 
 /// The pid of the process the shell started for window `n`, while it is alive: the pid pinned at
@@ -406,7 +420,7 @@ pub fn open_for_mind(catalogue: &[crate::apps::DesktopEntry]) -> Result<Option<s
         return Ok(None);
     };
     let root = root()?;
-    let n = match plan(&mind, &token, &root, own_child_alive, |n| answers(n)) {
+    let n = match plan(&mind, &token, &root, own_child_alive_given, |n| answers(n)) {
         Plan::Reuse(n) => {
             return Ok(Some(serde_json::json!({
                 "launching": APP, "describe_as": name(n), "window": "appeared", "instance": name(n), "note": note(n, true),
@@ -504,10 +518,12 @@ mod tests {
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         let up = |_: u32| true;
         let none = |_: u32| false;
-        assert_eq!(plan("agent:a", "tok-a", root, none, none), Plan::Start(2), "the person's is 1 whether open or not");
-        assert_eq!(plan("agent:a", "tok-a", root, up, up), Plan::Reuse(2), "still open: that one");
-        assert_eq!(plan("agent:b", "tok-b", root, none, none), Plan::Start(3), "another Mind, another window");
-        assert_eq!(plan("agent:a", "tok-a", root, none, none), Plan::Start(4), "closed: a new one, and 2 is not given again");
+        let own_up = |_: u32, _: Option<u32>| true;
+        let own_none = |_: u32, _: Option<u32>| false;
+        assert_eq!(plan("agent:a", "tok-a", root, own_none, none), Plan::Start(2), "the person's is 1 whether open or not");
+        assert_eq!(plan("agent:a", "tok-a", root, own_up, up), Plan::Reuse(2), "still open: that one");
+        assert_eq!(plan("agent:b", "tok-b", root, own_none, none), Plan::Start(3), "another Mind, another window");
+        assert_eq!(plan("agent:a", "tok-a", root, own_none, none), Plan::Start(4), "closed: a new one, and 2 is not given again");
     }
 
     #[test]
@@ -516,12 +532,12 @@ mod tests {
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         let none = |_: u32| false;
-        assert_eq!(plan("agent:a", "tok-1", root, none, none), Plan::Start(2));
-        assert_eq!(plan("agent:a", "tok-1", root, |n| n == 2, |n| n == 2), Plan::Reuse(2));
+        assert_eq!(plan("agent:a", "tok-1", root, own_none, none), Plan::Start(2));
+        assert_eq!(plan("agent:a", "tok-1", root, |n, _| n == 2, |n| n == 2), Plan::Reuse(2));
         // The same agent id, re-attached with another token: the window admits by the old token
         // and would refuse it, so it gets a new window.
-        assert_eq!(plan("agent:a", "tok-2", root, |n| n == 2, |n| n == 2), Plan::Start(3));
-        assert_eq!(plan("agent:a", "tok-2", root, |n| n <= 3, |n| n <= 3), Plan::Reuse(3));
+        assert_eq!(plan("agent:a", "tok-2", root, |n, _| n == 2, |n| n == 2), Plan::Start(3));
+        assert_eq!(plan("agent:a", "tok-2", root, |n, _| n <= 3, |n| n <= 3), Plan::Reuse(3));
     }
 
     #[test]
@@ -529,8 +545,8 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        assert_eq!(plan("agent:a", "tok-a", root, |_| true, |_| true), Plan::Full);
-        assert_eq!(plan("agent:a", "tok-a", root, |n| n < 9999, |n| n < 9999), Plan::Start(9999));
+        assert_eq!(plan("agent:a", "tok-a", root, |_, _| true, |_| true), Plan::Full);
+        assert_eq!(plan("agent:a", "tok-a", root, |n, _| n < 9999, |n| n < 9999), Plan::Start(9999));
     }
 
     #[test]
@@ -552,7 +568,7 @@ mod tests {
         reset();
         let run = scratch("forget");
         let root = root_in(Some(run.clone()), me()).unwrap();
-        let Plan::Start(n) = plan("agent:a", "tok-a", &root, |_| false, |_| false) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", &root, |_, _| false, |_| false) else { panic!() };
         let home = prepare(&root, n, me()).unwrap();
         leave(&home, n, "tok-a").unwrap();
         assert!(window_file(&home).exists());
@@ -572,7 +588,7 @@ mod tests {
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
         // The shell restarted (the registry is empty) while the windows 2 and 3 of the last
         // session still answer: B is not told `terminal#2`.
-        assert_eq!(plan("agent:b", "tok-b", root, |_| false, |n| n == 2 || n == 3), Plan::Start(4));
+        assert_eq!(plan("agent:b", "tok-b", root, |_, _| false, |n| n == 2 || n == 3), Plan::Start(4));
         let env: HashMap<_, _> = env_for(&app_id(4)).into_iter().collect();
         assert_eq!(env["YANTRIK_PROFILE"], "i4");
     }
@@ -582,7 +598,7 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_, _| false, |_| false) else { panic!() };
         let env: HashMap<_, _> = env_for(&app_id(n)).into_iter().collect();
         assert_eq!(env["YANTRIK_PROFILE"], "i2");
         assert_eq!(env["YANTRIK_HOME"], "/run/user/1000/yantrik-mind-terminals/2");
@@ -706,15 +722,15 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        assert_eq!(plan("agent:a", "tok-a", root, |_| false, |_| false), Plan::Start(2));
+        assert_eq!(plan("agent:a", "tok-a", root, |_, _| false, |_| false), Plan::Start(2));
         // A's window closed; a squatter's socket file (or process) answers at 2. The shell's own
         // child for 2 is gone, so it is not `Reuse(2)`: a new window, and 2 is skipped for good.
-        assert_eq!(plan("agent:a", "tok-a", root, |_| false, |n| n == 2), Plan::Start(3));
+        assert_eq!(plan("agent:a", "tok-a", root, |_, _| false, |n| n == 2), Plan::Start(3));
         // Only the shell's own live child makes a window reusable.
-        assert_eq!(plan("agent:a", "tok-a", root, |n| n == 3, |n| n == 2 || n == 3), Plan::Reuse(3));
+        assert_eq!(plan("agent:a", "tok-a", root, |n, _| n == 3, |n| n == 2 || n == 3), Plan::Reuse(3));
         // And the squatter's number is skipped for a new window as well.
         reset();
-        assert_eq!(plan("agent:b", "tok-b", root, |_| false, |n| n == 2), Plan::Start(3));
+        assert_eq!(plan("agent:b", "tok-b", root, |_, _| false, |n| n == 2), Plan::Start(3));
     }
 
     #[test]
@@ -786,9 +802,9 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_, _| false, |_| false) else { panic!() };
         pin(n, 4242);
-        let own = |k: u32| pinned_up(k, |_| Some(4242), |_| true).is_some();
+        let own = |k: u32, p: Option<u32>| up_given(k, p, |_| Some(4242), |_| true).is_some();
         assert_eq!(plan("agent:a", "tok-a", root, own, |_| false), Plan::Reuse(n), "pinned and up is a Reuse, so the forget below is what the test pins");
         forget(n);
         assert_eq!(plan("agent:a", "tok-a", root, own, |_| false), Plan::Start(n + 1), "never Reuse after a failed start");
@@ -799,7 +815,7 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_, _| false, |_| false) else { panic!() };
         let id = app_id(n);
         assert_eq!(pinned_up(n, |_| Some(500), |_| true), None, "nothing pinned yet");
         pin(n, 500);
@@ -817,11 +833,32 @@ mod tests {
         let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         reset();
         let root = Path::new("/run/user/1000/yantrik-mind-terminals");
-        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_| false, |_| false) else { panic!() };
+        let Plan::Start(n) = plan("agent:a", "tok-a", root, |_, _| false, |_| false) else { panic!() };
         pin(n, 500);
         // The window exits: unpinned before the reap. The person's Terminal (pid 900) is alive.
         unpin(n);
-        let own = |k: u32| pinned_up(k, |_| Some(900), |_| true).is_some();
+        let own = |k: u32, p: Option<u32>| up_given(k, p, |_| Some(900), |_| true).is_some();
         assert_eq!(plan("agent:a", "tok-a", root, own, |_| false), Plan::Start(n + 1));
+    }
+
+    /// The real check on the real `WINDOWS` lock: a deadlock fails here instead of hanging CI
+    /// (on `0cb1e782` `plan` re-locked `WINDOWS` through `own_child_alive` and never returned).
+    #[test]
+    fn plan_with_the_real_own_check_does_not_deadlock() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let root = Path::new("/run/user/1000/yantrik-mind-terminals");
+            let first = plan("agent:a", "tok-a", root, own_child_alive_given, |_| false);
+            let second = plan("agent:b", "tok-b", root, own_child_alive_given, |_| false);
+            pin(2, std::process::id());
+            let third = plan("agent:a", "tok-a", root, own_child_alive_given, |_| false);
+            let _ = tx.send((first, second, third));
+        });
+        let (first, second, third) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("plan deadlocked on WINDOWS");
+        assert_eq!((first, second), (Plan::Start(2), Plan::Start(3)));
+        // Pinned to this process but not in the shell's registry: not up, so a new window.
+        assert_eq!(third, Plan::Start(4));
     }
 }
