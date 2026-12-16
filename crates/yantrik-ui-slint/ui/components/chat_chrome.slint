@@ -23,14 +23,14 @@ export component ChatHeader inherits Rectangle {
     callback close();
 
     height: Theme.chat-header-height;
-    background: Theme.chat-panel;
+    background: transparent;
 
     HorizontalLayout {
         padding-left: Theme.sp-4;
         padding-right: Theme.sp-2;
         spacing: Theme.sp-3;
 
-        // The mind's mark: a 28px ring in the mind's teal.
+        // The mind's mark: keep the verified logo inside the gold ring.
         VerticalLayout {
             alignment: center;
             Rectangle {
@@ -39,7 +39,7 @@ export component ChatHeader inherits Rectangle {
                 border-radius: 14px;
                 background: Theme.chat-raised;
                 border-width: 1.5px;
-                border-color: Theme.chat-mind;
+                border-color: Theme.role-y;
                 if root.mind-id == "" : Icon {
                     commands: Icons.companion;
                     size: 16px;

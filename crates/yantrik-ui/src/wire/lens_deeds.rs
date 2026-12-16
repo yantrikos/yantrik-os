@@ -39,9 +39,15 @@ fn clock(unix: u64) -> String {
     Local.timestamp_opt(unix as i64, 0).single().map_or_else(String::new, |t| t.format("%H:%M").to_string())
 }
 
+/// Read again on click. A late reversal or deletion retires the preview and its action.
+fn object_app(r: &Receipt) -> Option<&str> {
+    let object = r.object.as_ref()?;
+    (matches!(r.state, State::Done | State::Sent) && !object.id.trim().is_empty()).then_some(r.app.as_str())
+}
+
 /// Whether the app the record names has a window to bring forward.
 fn can_open(r: &Receipt) -> bool {
-    r.object.is_some() && matches!(r.app.as_str(), "email" | "notes" | "calendar")
+    matches!(object_app(r), Some("email" | "notes" | "calendar"))
 }
 
 /// One row, as plain words: what is read off the record, and what crosses to the UI thread.
@@ -54,6 +60,8 @@ pub struct Row {
     /// The second line: what was done in the OS's own words, then the app ("Drafted this mail · Email").
     /// The OS's words always frame a name a Mind chose.
     pub app: String,
+    /// Only an OS record naming an object can supply an illustration.
+    pub object_app: String,
     /// "done" | "sent" | "taken_back" | "gone"
     pub state: String,
     pub can_take_back: bool,
@@ -72,6 +80,7 @@ fn row_of(r: &Receipt, rec: &Record) -> Row {
         time: clock(r.unix),
         sentence,
         app: second,
+        object_app: object_app(r).unwrap_or_default().to_owned(),
         state: match rec.standing {
             Standing::Done => "done",
             Standing::Sent => "sent",
@@ -79,14 +88,14 @@ fn row_of(r: &Receipt, rec: &Record) -> Row {
         }
         .into(),
         can_take_back: rec.can_take_back,
-        can_open: can_open(r) && rec.standing != Standing::TakenBack,
+        can_open: can_open(r),
         taken_back_at: r.taken_back_unix.map(clock).unwrap_or_default(),
     }
 }
 
 /// The record is no longer there to read (gone, or from before today): the row stays and says so.
 fn gone(old: &Row) -> Row {
-    Row { state: "gone".into(), can_take_back: false, can_open: false, ..old.clone() }
+    Row { state: "gone".into(), object_app: String::new(), can_take_back: false, can_open: false, ..old.clone() }
 }
 
 fn block(row: &Row) -> ContentBlock {
@@ -97,6 +106,7 @@ fn block(row: &Row) -> ContentBlock {
             time: row.time.as_str().into(),
             sentence: row.sentence.as_str().into(),
             app: row.app.as_str().into(),
+            object_app: row.object_app.as_str().into(),
             state: row.state.as_str().into(),
             can_take_back: row.can_take_back,
             can_open: row.can_open,
@@ -113,6 +123,7 @@ fn row_from(b: &ContentBlock) -> Row {
         time: d.time.to_string(),
         sentence: d.sentence.to_string(),
         app: d.app.to_string(),
+        object_app: d.object_app.to_string(),
         state: d.state.to_string(),
         can_take_back: d.can_take_back,
         can_open: d.can_open,
@@ -272,8 +283,35 @@ fn refresh_rows(ui: &App, all: &[Receipt]) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_current_object_supplies_a_preview_and_open_action() {
+        let mut r = Receipt::for_test("receipt-42", "notes", "new_note", State::Done);
+        assert!(!can_open(&r));
+        assert_eq!(object_app(&r), None);
+        r.object = Some(receipts::Object { kind: "note".into(), id: "note-3".into(), label: "Meeting".into() });
+        let note = row_of(&r, &record(&r).unwrap());
+        assert!(note.can_open);
+        assert_eq!(note.object_app, "notes");
+        assert_eq!(note.id, "receipt-42");
+        assert_eq!(gone(&note).object_app, "");
+        for state in [State::TakenBack, State::Gone] {
+            r.state = state;
+            assert!(!can_open(&r));
+            assert_eq!(object_app(&r), None);
+        }
+    }
+
+    #[test]
+    fn object_illustration_survives_a_refresh_without_changing_the_action_target() {
+        let mut note = row("receipt-42", "done");
+        assert_eq!(row_from(&block(&note)), note);
+        note.object_app.clear();
+        assert_eq!(row_from(&block(&note)), note);
+        assert_eq!(row_from(&block(&gone(&note))), gone(&note));
+    }
+
     fn row(id: &str, state: &str) -> Row {
-        Row { id: id.into(), time: "09:00".into(), sentence: format!("name of {id}"), app: "Wrote this note \u{b7} Notes".into(), state: state.into(), can_take_back: state == "done", can_open: true, taken_back_at: String::new() }
+        Row { id: id.into(), time: "09:00".into(), sentence: format!("name of {id}"), app: "Wrote this note \u{b7} Notes".into(), object_app: "notes".into(), state: state.into(), can_take_back: state == "done", can_open: true, taken_back_at: String::new() }
     }
 
     /// Two deeds in a conversation, the first one's record gone: the second keeps its own id, its own words and

@@ -527,12 +527,9 @@ fn hand_over(host: &Host, chosen: &str, default_proven: bool) -> Option<Handover
     }
 }
 
-/// What the person calls the assistant now: the active attached Mind's name (the panel header's),
-/// else the name in settings, else "Yantrik". One place for the chip, quick settings and the
-/// lapse notice.
+/// The person's name for the assistant survives switching providers.
 pub fn assistant_name() -> String {
-    let attached = host().and_then(|h| h.list().into_iter().find(|e| e.active && !e.builtin)).map(|e| e.name);
-    crate::assistant_words::assistant_name(attached.as_deref(), &super::settings::load().companion_name)
+    crate::assistant_words::assistant_name(&super::settings::load().companion_name)
 }
 
 /// Put the current list of minds in front of the person.

@@ -651,7 +651,7 @@ export component DesktopScreen inherits Rectangle {
         chat-mode: root.lens-chat-mode;
         // So the conversation header says who is answering — the same name the status bar
         // chip and the machine rail carry, rather than a generic "Conversation".
-        mind-name: root.active-harness-name;
+        mind-name: root.assistant-name;
         can-open-in-agents: root.lens-can-open-in-agents;
         open-in-agents => { root.lens-open-in-agents(); }
         open-history => { root.lens-open-history(); }

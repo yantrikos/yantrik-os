@@ -25,6 +25,7 @@
 // written, changed or sent). The last line of the hand, what left this machine, is a fact of the
 // machine and has no edge: it is not drawn by this row.
 import { YBrandMark } from "y_brand_mark.slint";
+import { Icon, Icons } from "icon.slint";
 import { Theme } from "theme.slint";
 import { InkTokens } from "ink_tokens.slint";
 import { YButton } from "y_button.slint";
@@ -33,6 +34,9 @@ export component YReceiptRow inherits Rectangle {
     in property <string> time: "";
     in property <string> sentence: "";
     in property <string> app: "";
+    // Lens only. A verified object's app supplies a glyph, never a path from a reply.
+    in property <string> object-app: "";
+    property <bool> illustrated: root.object-app != "" && !root.quiet;
     // The verified id of the mind that did it, for its logo (#1744); "" draws none.
     in property <string> mind-id: "";
     in property <string> state: "done";
@@ -53,8 +57,11 @@ export component YReceiptRow inherits Rectangle {
         : "";
     property <string> second: root.app != "" && root.tail != "" ? root.app + " · " + root.tail : root.app + root.tail;
 
-    min-height: 52px;
-    preferred-height: 52px;
+    property <length> preview-height: root.illustrated ? max(68px, Theme.fs-title-2 + Theme.fs-caption + 36px) : 0px;
+    min-height: 52px + root.preview-height;
+    preferred-height: 52px + root.preview-height;
+    background: root.illustrated ? Theme.surface-structural-active : transparent;
+    border-radius: root.illustrated ? Theme.r-lg : 0px;
     accessible-role: text;
     accessible-label: root.time + " " + root.sentence + ", " + root.second;
 
@@ -63,7 +70,51 @@ export component YReceiptRow inherits Rectangle {
         background: Theme.presence;
     }
 
+    if root.illustrated : HorizontalLayout {
+        y: 0px;
+        height: root.preview-height;
+        padding: Theme.sp-3;
+        spacing: Theme.sp-3;
+        Rectangle {
+            width: 48px;
+            background: Theme.paper;
+            border-radius: Theme.r-md;
+            Icon {
+                commands: Icons.app-or-window(root.object-app);
+                size: 28px;
+                tint: root.object-app == "notes" ? Theme.paper-role-y : Theme.paper-role-system;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: Theme.sp-1;
+            horizontal-stretch: 1;
+            Text {
+                text: root.sentence;
+                font-size: Theme.fs-title-2;
+                font-weight: 600;
+                color: Theme.text-primary;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: Theme.sp-1;
+                if root.mind-id != "" : YBrandMark { kind: "mind"; id: root.mind-id; size: 16px; }
+                Text {
+                    text: root.app;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-caption;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+    }
+
     HorizontalLayout {
+        y: root.preview-height;
+        height: root.height - root.preview-height;
         padding-left: InkTokens.edge-held + InkTokens.gap;
         padding-right: Theme.sp-3;
         padding-top: Theme.sp-2;
@@ -79,7 +130,15 @@ export component YReceiptRow inherits Rectangle {
             vertical-alignment: center;
             horizontal-stretch: 0;
         }
-        VerticalLayout {
+        if root.illustrated : Text {
+            text: root.tail;
+            color: Theme.text-secondary;
+            font-size: Theme.fs-caption;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+        if !root.illustrated : VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
             Text {
@@ -111,6 +170,7 @@ export component YReceiptRow inherits Rectangle {
         }
         if root.state == "done" && root.can-take-back : YButton {
             label: "Take back";
+            variant: root.illustrated && root.can-open ? 1 : 0;
             size: 0;
             // Only the person takes something back: nothing sent over the accessibility bus
             // presses this (a mind's `window_action` would reach the take-back without the check
