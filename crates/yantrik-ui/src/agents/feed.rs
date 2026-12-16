@@ -485,11 +485,11 @@ mod tests {
         let _serial = crate::turn_now::serial();
         let agent = main_agent("feed-aside");
         let (work_tx, work) = mpsc::channel();
-        let work = lens_turn("feed-aside", "build the town model", work);
+        let work = lens_turn("feed-aside", "build the town model", work, true);
         work_tx.send(Chunk::Text("Starting on the roads.".into())).unwrap();
 
         let (status_tx, status) = mpsc::channel();
-        let status = lens_turn("feed-aside", "what's the status?", status);
+        let status = lens_turn("feed-aside", "what's the status?", status, true);
         status_tx.send(Chunk::Text("Hermes is still working.".into())).unwrap();
         drop(status_tx);
         drain(status);
@@ -513,9 +513,9 @@ mod tests {
         let _serial = crate::turn_now::serial();
         let agent = main_agent("feed-queued");
         let (work_tx, work) = mpsc::channel();
-        let work = lens_turn("feed-queued", "tidy the photos", work);
+        let work = lens_turn("feed-queued", "tidy the photos", work, true);
         let (next_tx, next) = mpsc::channel();
-        let next = lens_turn("feed-queued", "and then the music", next);
+        let next = lens_turn("feed-queued", "and then the music", next, true);
 
         work_tx.send(Chunk::Text("Tidied.".into())).unwrap();
         drop(work_tx);
