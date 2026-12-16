@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(mind_unit_change("mind", ""), Some("stop"));
         assert_eq!(mind_unit_change("hermes", "companion"), None, "no Mind either side: its service is not touched");
         assert_eq!(mind_unit_change("mind", "mind"), None);
-        assert_eq!(system_unit_command("start", "mind"), "sudo -n /opt/yantrik/bin/yantrik-update harness start mind");
+        assert_eq!(system_unit_command("start", "mind"), "sudo -n /opt/yantrik/bin/yantrik-update harness start 'mind'");
     }
 
     #[test]
