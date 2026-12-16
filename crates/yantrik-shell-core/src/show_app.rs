@@ -3,7 +3,7 @@
 //!
 //! A Mind gets no window of an app (#978): it drives apps through their actions and `os_describe`.
 //! That stays. But when the person typed or said "open Notes" in the Lens, it is the person who
-//! wants to see Notes, and the Mind has no way to say so. `show_app` is that way, and nothing
+//! wants to see Notes, and the Mind has no way to say so. `shell.show_to_person` is that way, and nothing
 //! more: it does what pressing the app's dock icon does (launch, or raise the existing window),
 //! on the person's own display, for the person's own instance. The Mind is handed no window
 //! handle and no screen.
@@ -21,7 +21,7 @@ use crate::apps::DesktopEntry;
 /// How many apps one person-started turn may show. "Open Notes and Calendar" is two.
 pub const MAX_PER_TURN: u32 = 3;
 
-/// Who is calling the shell's `show_app`, as the shell itself placed them.
+/// Who is calling the shell's `show_to_person`, as the shell itself placed them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller {
     /// The person's own `yos`.
@@ -69,7 +69,7 @@ pub fn receipt_line(name: &str) -> String {
 }
 
 /// The refusal for a call outside a turn the person started.
-pub const NO_PERSONS_TURN: &str = "show_app opens an app on the person's own screen, and only for something they just asked for in their own turn. \
+pub const NO_PERSONS_TURN: &str = "show_to_person opens an app on the person's own screen, and only for something they just asked for in their own turn. \
 Nobody asked for this one (it is unprompted, scheduled or another agent's hand-off), so nothing was opened.";
 
 /// Find the installed app the person means by `name`: its id, surface or alias, in any spelling.
@@ -89,7 +89,7 @@ fn find<'a>(name: &str, installed: &'a [DesktopEntry]) -> Option<&'a DesktopEntr
     })
 }
 
-/// Whether `show_app` may open `name` now. `Err` is a sentence a Mind relays to the person.
+/// Whether `show_to_person` may open `name` now. `Err` is a sentence a Mind relays to the person.
 pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     // The checks run from the one that needs no input of the caller's to the ones that do.
     if s.locked {
@@ -118,7 +118,7 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
 /// What `open_app` adds to its refusal for a Mind when the turn is the person's: the next step
 /// that does give them the app.
 pub fn open_app_hint(name: &str) -> String {
-    format!("To show {name} to the person, who asked for it in their own turn, use `show_app`.")
+    format!("To show {name} to the person, who asked for it in their own turn, use `show_to_person`.")
 }
 
 #[cfg(test)]

@@ -596,7 +596,7 @@ TOOLS = [
                        "name, action name and argument names it lists — never guessed ones; an "
                        "action the app does not list is refused. To open an app: app 'shell', "
                        "action 'open_app', args {\"name\": \"notes\"}. When the person asks you to open, show or "
-                       "bring up an app, use app 'shell', action 'show_app', args {\"name\": \"notes\"} "
+                       "bring up an app, use app 'shell', action 'show_to_person', args {\"name\": \"notes\"} "
                        "first: it puts the app in front of them. "
                        "Yantrik's own apps cannot be opened in "
                        "your view: act on them directly, and they start on their own, with no window; "
@@ -3120,7 +3120,7 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
 REFUSED_FOR_AGENTS = {
     "present": ("present is the desktop's own handover between two launches of an app; an agent drives the app "
                 "through its other actions and does not bring its window forward. Nothing was run and the "
-                "person was not asked. If the person asked to see the app, use app 'shell', action 'show_app'."),
+                "person was not asked. If the person asked to see the app, use app 'shell', action 'show_to_person'."),
 }
 
 

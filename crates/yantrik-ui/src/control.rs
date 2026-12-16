@@ -76,6 +76,33 @@ fn shelved_refusal(
     )
 }
 
+/// `show_to_person`: decided by `yantrik_shell_core::show_app`, then the dock's own launch. This is
+/// the one place a Mind's call moves the person's view, on purpose, so `shell_view`'s mover test
+/// names it (#1774).
+fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::DesktopEntry]) -> Result<serde_json::Value, String> {
+    use yantrik_shell_core::show_app::{decide, Caller, Situation};
+    let caller = match crate::mind_view::requester_now() {
+        crate::mind_view::Requester::Person => Caller::Person,
+        crate::mind_view::Requester::Mind(who) if who == "the companion" => Caller::Companion,
+        crate::mind_view::Requester::Mind(_) => Caller::OtherMind,
+    };
+    let situation = Situation {
+        caller,
+        persons_turn: crate::turn_source::a_persons_turn_is_running(),
+        shown_this_turn: crate::turn_source::shown_this_turn(),
+        locked: locked_screen(ui.get_current_screen()),
+        private: crate::private_mode::is_on(),
+        installed: catalogue,
+    };
+    let shown = decide(name, &situation)?;
+    check_launchable(name, catalogue)?;
+    crate::card_watch::hold_windows("show_to_person")?;
+    crate::turn_source::note_shown();
+    tracing::info!(app = %shown.app_id, "{}", shown.receipt);
+    ui.invoke_launch_app(name.into());
+    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
+}
+
 /// Open the Apps launcher where a person can see it, and answer with what is observed.
 ///
 /// The launcher is an overlay on the desktop screen, not a screen of its own, and the dock's
@@ -1388,8 +1415,9 @@ pub fn publish(
             // what pressing the dock icon does, on the person's display, for the person's own
             // instance. It gives the Mind no window handle and no screen (`open_app` is unchanged),
             // and the shell decides from its own record of the turn, never from the caller.
+            // (`show_app`, below, is the bridge's own raise and is refused to every Mind.)
             Action::new(
-                "show_app",
+                "show_to_person",
                 "Show an app to the person: opens it on their own screen, or brings it forward if it is already open, exactly as pressing its dock icon does. Use it first for \"open / show / bring up X\". Works only in a turn the person started (words they typed or said), at most three per turn; you get no window and keep driving the app through its actions.",
             )
             .arg(Param::text("name").describe("App id, e.g. notes, email, files"))
@@ -1397,29 +1425,7 @@ pub fn publish(
             move |args| {
                 let ui = show_ui()?;
                 let name = args["name"].as_str().unwrap_or_default().trim().to_string();
-                let catalogue = show_catalogue.get();
-                let caller = match crate::mind_view::requester_now() {
-                    crate::mind_view::Requester::Person => yantrik_shell_core::show_app::Caller::Person,
-                    crate::mind_view::Requester::Mind(who) if who == "the companion" => {
-                        yantrik_shell_core::show_app::Caller::Companion
-                    }
-                    crate::mind_view::Requester::Mind(_) => yantrik_shell_core::show_app::Caller::OtherMind,
-                };
-                let situation = yantrik_shell_core::show_app::Situation {
-                    caller,
-                    persons_turn: crate::turn_source::a_persons_turn_is_running(),
-                    shown_this_turn: crate::turn_source::shown_this_turn(),
-                    locked: locked_screen(ui.get_current_screen()),
-                    private: crate::private_mode::is_on(),
-                    installed: &catalogue,
-                };
-                let shown = yantrik_shell_core::show_app::decide(&name, &situation)?;
-                check_launchable(&name, &catalogue)?;
-                crate::card_watch::hold_windows("show_app")?;
-                crate::turn_source::note_shown();
-                tracing::info!(app = %shown.app_id, "{}", shown.receipt);
-                ui.invoke_launch_app(name.clone().into());
-                Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
+                show_to_person(&ui, &name, &show_catalogue.get())
             },
         )
         .action(

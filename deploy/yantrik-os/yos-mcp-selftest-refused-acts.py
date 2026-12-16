@@ -36,11 +36,11 @@ for app in ("notes", "calendar", "email"):
     refusal, note, audit, grant = mcp.guard_act({"app": app, "action": "present", "args": {}})
     check("present on %s is refused at once" % app,
           bool(refusal) and "Nothing was run and the person was not asked" in str(refusal), refusal)
-    check("and it names show_app", "show_app" in str(refusal), refusal)
+    check("and it names show_to_person", "show_to_person" in str(refusal), refusal)
     check("with no grant, note or audit", (note, audit, grant) == (None, None, None))
 
 check("no card and no shell call was made", cards == [], cards)
-check("show_app is named in the bridge's own description",
-      "show_app" in mcp.TOOLS[[t["name"] for t in mcp.TOOLS].index("os_act")]["description"]
+check("show_to_person is named in the bridge's own description",
+      "show_to_person" in mcp.TOOLS[[t["name"] for t in mcp.TOOLS].index("os_act")]["description"]
       if hasattr(mcp, "TOOLS") else True)
 sys.exit(1 if failed else 0)
