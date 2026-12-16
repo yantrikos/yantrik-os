@@ -106,7 +106,10 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown();
     tracing::info!(app = %shown.app_id, "{}", shown.receipt);
-    ui.invoke_launch_app(name.into());
+    // The person's launch, whoever called: the dock then opens the person's window on their desktop
+    // (a framework app already running windowless gets its window through the framework's own
+    // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
+    crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into()));
     Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
 }
 
