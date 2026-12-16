@@ -342,7 +342,7 @@ const rise=(el,d=0)=>mv(el,[{opacity:0,transform:'translateY(22px)'},{opacity:1,
 function toast(msg){clearTimeout(toastTimer);$('#toast').textContent=msg;rise($('#toast'));toastTimer=setTimeout(()=>$('#toast').textContent='',3200)}
 function tile(a,i,t,cl=''){return btn(a,i,cl,'id="d-'+a+'" data-tip="'+t+'" aria-label="'+t+'"')}
 desk.innerHTML='<div id="bar" class="top"></div><section id="handover"></section><div id="arc"></div>'+
- '<button id="ask" data-do="lens">'+ymark(24)+'<span class="grow">Ask Yantrik…</span><kbd>Ctrl K</kbd></button>'+
+ '<button id="ask" data-do="lens">'+ymark(24)+'<span class="grow">Ask Yantrik…</span><kbd>Super+K</kbd></button>'+
  '<div id="stage"></div><div id="dock">'+tile('overview',icon('home',24),'Overview · O')+'<i class="sep"></i>'+
  apps.map(a=>tile(a,icon(a,28),names[a],'tile '+a)).join('')+'<i class="sep"></i>'+
  tile('switch',icon('switch',27),'Switch windows · Alt + Tab')+'<button id="y" data-tip="Click for Changes · Hold to reveal" aria-label="Y · Changes, hold to reveal">'+ymark(34)+'</button></div>'+
@@ -366,7 +366,7 @@ function renderDesk(){
  let pending=S.request==='pending',review=!S.edited&&!S.later;
  $('#bar').innerHTML='<div class="row">'+btn('home',brand,'','aria-label="Yantrik desk"')+'<i class="sep"></i>'+(decisions()?btn(pending?'approval':'review',icon('dot',17)+decisions()+(decisions()===1?' decision':' decisions'),'ember'):'')+'</div><div class="date">Sunday 13 December &nbsp; · &nbsp; 08:42</div><div class="row">'+btn('system',icon('shield',17)+(F.private?'Private':S.session?'Ask · 1 permission':'Ask'),'')+tool('map','orbit','Mind View')+tool('inbox','inbox','Notifications')+tool('settings','tune','Settings')+status+tool('lock','lock','Lock desk')+'</div>';
  $('#handover').innerHTML='<div id="return"><div class="row">'+ymark(21)+'<span style="font-size:19px">Good morning, Ravi.</span></div><h1>'+
- (pending?'Pi needs permission<br>to run a command.':review?'Your garden review<br>is ready.':S.edited?'Garden review updated.':'Pick up where you left off.')+'</h1><p>'+
+ (pending?'Yantrik needs permission<br>to run a command.':review?'Your garden review<br>is ready.':S.edited?'Garden review updated.':'Pick up where you left off.')+'</h1><p>'+
  (pending?'Check the command before it runs.':review?'6 sources checked &nbsp; · &nbsp; 1 figure needs your answer':S.edited?'Your correction to 1,200 L is saved.':'Garden review &nbsp; · &nbsp; 1 figure still needs your answer')+'</p><div class="row">'+
  btn(pending?'approval':'review',(pending?'Review request':review?'Review':'Open note')+icon('arrow'),'btn primary')+(review&&!pending?btn('later','Later','btn later'):'')+'</div></div>'+
  (review&&!pending?btn('review','<div class="paper back"></div><div class="paper back2"></div><div class="paper"><img src="'+garden+'" alt="Community garden"><strong>Community garden review</strong><span>North beds &nbsp; / &nbsp; Irrigation and access<br>Tank capacity &nbsp; <b>1,800 L</b></span></div>','','id="preview" aria-label="Review garden note"'):'');
@@ -636,33 +636,33 @@ function sources(){
 }
 function help(){
  show('help',heading('Explore the desktop','Yantrik OS &nbsp; / &nbsp; Interactive concept')+
- [['overview','Open the app overview','O'],['map','Follow the garden in Mind View','M'],['inbox','Read the inbox','I'],['settings','Privacy and settings','S'],['review','Review the garden note','R'],['lens','Ask Yantrik for the garden materials','Ctrl K'],['check','Check the system with Pi','P'],['changes','Click Y for Changes · Hold Y to reveal','Y'],['switch','Switch windows','Alt Tab  /  W'],['home','Minimise all windows','D'],['lock','Return to lock','L']].map(([a,t,k])=>'<div class="record">'+btn(a,t+icon('arrow',16),'grow')+'<kbd>'+k+'</kbd></div>').join('')+
+ [['overview','Open the app overview','O'],['map','Follow the garden in Mind View','M'],['inbox','Read the inbox','I'],['settings','Privacy and settings','S'],['review','Review the garden note','R'],['lens','Ask Yantrik for the garden materials','Super+K'],['check','Check the system with Yantrik','P'],['changes','Click Y for Changes · Hold Y to reveal','Y'],['switch','Switch windows','Alt Tab  /  W'],['home','Minimise all windows','D'],['lock','Return to lock','L']].map(([a,t,k])=>'<div class="record">'+btn(a,t+icon('arrow',16),'grow')+'<kbd>'+k+'</kbd></div>').join('')+
  '<div class="row space" style="margin-top:17px"><small>Sample data · No commands or mail leave this page.</small>'+btn('reset','Start again')+'</div>')
 }
 function permissions(){
- show('system',heading('Ask','Permission mode')+'<p>Asks before sensitive actions and before changes, sends and deletions in Calendar, Email and Notes.</p><small>This computer allows up to Sensitive.</small><div class="record" style="margin-top:16px">'+(S.session?'<div class="grow">Pi · pi:c-3bf431<br><small>Run commands for this session</small></div>'+btn('revoke','Remove permission'):'No session permissions.')+'</div>'+btn('check','Check system with Pi '+icon('arrow',16)))
+ show('system',heading('Ask','Permission mode')+'<p>Asks before sensitive actions and before changes, sends and deletions in Calendar, Email and Notes.</p><small>This computer allows up to Sensitive.</small><div class="record" style="margin-top:16px">'+(S.session?'<div class="grow">Yantrik · pi:c-3bf431<br><small>Run commands for this session</small></div>'+btn('revoke','Remove permission'):'No session permissions.')+'</div>'+btn('check','Check system with Yantrik '+icon('arrow',16)))
 }
-const suggestions=()=>btn('gardenAsk','<span>What’s ready for the garden review?</span>'+icon('arrow'),'query')+btn('check','<span>Check the system version with Pi</span>'+icon('command'),'query');
+const suggestions=()=>btn('gardenAsk','<span>What’s ready for the garden review?</span>'+icon('arrow'),'query')+btn('check','<span>Check the system version with Yantrik</span>'+icon('command'),'query');
 function pictures(q){
  const obj=(a,face,title,detail)=>btn(a,face+'<b>'+title+'</b><small>'+detail+'</small>','object');
  return '<p>'+(S.edited?'The review now uses the installed tank’s capacity.':'The quote lists two sizes. The installed tank reads 1,200 L.')+'</p><div class="cards">'+
  obj('review','<img alt="" src="'+garden+'">','Garden review',S.edited?'Edited by you':'1 figure to check')+
  obj('tank','<img alt="" src="'+tank+'">','Tank label','IMG_2041 · 11 Dec')+
- obj('note1','<div class="face">1,200 L</div>','Pump quote','Compact · 1,200 L')+'</div><div class="row space" style="margin-top:20px">'+btn('sources','All 6 sources','link')+(!S.taken?btn('mail','Open unsent draft','link'):'')+btn('check','Check system with Pi '+icon('arrow',15),'link')+'</div>';
+ obj('note1','<div class="face">1,200 L</div>','Pump quote','Compact · 1,200 L')+'</div><div class="row space" style="margin-top:20px">'+btn('sources','All 6 sources','link')+(!S.taken?btn('mail','Open unsent draft','link'):'')+btn('check','Check system with Yantrik '+icon('arrow',15),'link')+'</div>';
 
 }
 </script>
 <script>
 let guard,expiry,armed,arming,requestId=0,deadline=0;
 function checkSystem(){
- if(F.private){show('local',heading('Private mode is on','On this computer')+'<p>Pi is paused. Your files and local tools are still available.</p>'+btn('settings','Open Settings')+btn('dismiss','Done'));return}
+ if(F.private){show('local',heading('Private mode is on','On this computer')+'<p>Yantrik is paused. Your files and local tools are still available.</p>'+btn('settings','Open Settings')+btn('dismiss','Done'));return}
  if(S.session){finish('session');return}
  S.request='pending';requestId++;deadline=performance.now()+120000;renderDesk();
  show('approval','<div class="row space heading"><span class="ember row cap">'+icon('shield',22)+' Permission needed</span><small id="remaining"></small></div>'+
- '<h2>Run a command for Pi?</h2><div class="row small">Pi &nbsp; · &nbsp; pi:c-3bf431 &nbsp; / &nbsp; '+safe(names[stack.at(-1)]||'Desk')+' window</div><pre>uname -a</pre>'+
+ '<h2>Run a command for Yantrik?</h2><div class="row small">Yantrik &nbsp; · &nbsp; pi:c-3bf431 &nbsp; / &nbsp; '+safe(names[stack.at(-1)]||'Desk')+' window</div><pre>uname -a</pre>'+
  '<p>This reads the system version and machine name with your account’s permissions.</p>'+
- '<div class="facts"><span class="sub">Confirmed program</span><span>node · PID 840632</span><span class="sub">Reported name</span><span>“Pi 1.0” · Unverified</span></div>'+
- '<details><summary>Details and source</summary>Requested from Lens · Run commands · Local sample<br>The output returns to Pi. No real command runs in this demo.</details>'+
+ '<div class="facts"><span class="sub">Confirmed program</span><span>node · PID 840632</span><span class="sub">Reported name</span><span>“Yantrik 1.0” · Unverified</span></div>'+
+ '<details><summary>Details and source</summary>Requested from Lens · Run commands · Local sample<br>The output returns to Yantrik. No real command runs in this demo.</details>'+
  '<button id="session" disabled><b>Hold to allow commands for this session</b><small>Only pi:c-3bf431 can run other commands through this action without asking. Ends at desktop restart or a stricter mode.</small></button>'+
  '<div class="row">'+btn('decline','Decline','btn grow')+'<button id="once" class="btn primary grow" disabled>Allow once</button></div>'+
  '<small style="display:block;margin-top:12px">Use the pointer to grant permission. Tab to Decline or inspect details.</small>');
@@ -700,8 +700,8 @@ function finish(kind){
  S.request=kind;if(kind==='session')S.session=true;
  dismiss(false);renderDesk();
  let yes=kind==='once'||kind==='session';
- show('result',heading(yes?'System version':kind==='expired'?'Request expired':'Request declined','Pi &nbsp; / &nbsp; '+(yes?'Sample result':'No command ran'))+
- (yes?'<div class="record">'+icon('command',32)+'<div>Linux yantrik-f15 · 6.12.10<br><small>Debian · x86_64 · GNU/Linux</small></div></div><p>'+(S.session?'Pi has permission to run commands for this session.':'Allowed once. No session permission was added.')+'</p>':'<p>Pi did not receive system information.</p>')+
+ show('result',heading(yes?'System version':kind==='expired'?'Request expired':'Request declined','Yantrik &nbsp; / &nbsp; '+(yes?'Sample result':'No command ran'))+
+ (yes?'<div class="record">'+icon('command',32)+'<div>Linux yantrik-f15 · 6.12.10<br><small>Debian · x86_64 · GNU/Linux</small></div></div><p>'+(S.session?'Yantrik has permission to run commands for this session.':'Allowed once. No session permission was added.')+'</p>':'<p>Yantrik did not receive system information.</p>')+
  '<div class="row">'+btn('dismiss','Done','btn primary')+(S.session?btn('system','Manage permission'):btn('check','Ask again'))+'</div>')
 }
 // Reveal keeps the app geometry, scroll offsets and input focus intact.
@@ -798,7 +798,7 @@ function overview(){
  const row=(action,g,title,desc)=>btn(action,icon(g,24)+'<span>'+title+'</span><small>'+desc+'</small>','surface');
  show('overview','<div class="row space"><div class="row">'+ymark()+' <span class="threadline">Sunday · 08:42</span></div>'+tool('dismiss','close','Close overview')+'</div><div class="row space"><h2 class="newtitle">Your day in Aster Valley</h2>'+btn('switch',icon('switch')+running.length+' windows')+'</div>'+
  '<div class="gridapps">'+apps.map(a=>btn(a,'<span class="tile '+a+'">'+icon(a,29)+'</span>'+names[a],'')).join('')+'</div>'+
- '<div class="surfaces">'+row('map','orbit','Mind View','Follow the garden project')+row('inbox','inbox','Inbox',(8-F.read.size)+' unread')+row('lens','search','Lens','Ask or revisit an answer')+row('changes','changes','Changes','Review and take back')+row('settings','tune','Settings','Privacy, alerts and motion')+row('check','shield','System check','Review a request from Pi')+'</div><div class="footer row space">'+btn('wizard','First visit · Set up','link')+btn('help','Keyboard guide','link')+btn('lock',icon('lock')+'Lock desk')+'</div>')
+ '<div class="surfaces">'+row('map','orbit','Mind View','Follow the garden project')+row('inbox','inbox','Inbox',(8-F.read.size)+' unread')+row('lens','search','Lens','Ask or revisit an answer')+row('changes','changes','Changes','Review and take back')+row('settings','tune','Settings','Privacy, alerts and motion')+row('check','shield','System check','Review a request from Yantrik')+'</div><div class="footer row space">'+btn('wizard','First visit · Set up','link')+btn('help','Keyboard guide','link')+btn('lock',icon('lock')+'Lock desk')+'</div>')
 }
 function filesView(){
  const folder=(action,title,meta,art)=>btn(action,(art.startsWith('data:')?'<img alt="" src="'+art+'">':'<div class="face">'+art+'</div>')+'<b>'+title+'</b><small>'+meta+'</small>','file');
@@ -834,9 +834,9 @@ function settings(page=F.settings){
  const row=(title,description,action,label,active)=>'<div class="row space setting"><div>'+title+'<small>'+description+'</small></div>'+btn(action,label,'btn toggle '+(active?'primary':''))+'</div>';
  const toggle=(a,title,desc)=>row(title,desc,a,F[a]?'On':'Off',F[a]);
  let privacy=page==='Privacy',alerts=page==='Notifications';
- let body=privacy?toggle('private','Private mode','Pause Pi and keep Lens on this computer.')+row('Permission mode','Review sensitive changes before they happen.','permissions','View')+row('What left this computer','Nothing in this preview. All six sources are local.','receipts','Receipts'):
+ let body=privacy?toggle('private','Private mode','Pause Yantrik and keep Lens on this computer.')+row('Permission mode','Review sensitive changes before they happen.','permissions','View')+row('What left this computer','Nothing in this preview. All six sources are local.','receipts','Receipts'):
  alerts?toggle('quiet','Quiet notifications','Keep notices in the inbox without a badge.')+row('Inbox',8-F.read.size+' unread notices','inbox','Open'):
- toggle('still','Reduce motion','Keep the valley still and switch windows instantly.')+row('First visit','Replay setup without changing any files.','wizard','Set up')+row('Computer','Yantrik OS · Aster Valley','check','Check with Pi');
+ toggle('still','Reduce motion','Keep the valley still and switch windows instantly.')+row('First visit','Replay setup without changing any files.','wizard','Set up')+row('Computer','Yantrik OS · Aster Valley','check','Check with Yantrik');
  show('settings','<div style="display:flex"><aside class="side"><span class="cap">Settings</span>'+['General','Privacy','Notifications'].map((name,i)=>btn('pref'+i,icon(['tune','lock','inbox'][i])+name,'item '+(name===page?'sel':''))).join('')+'</aside><div class="sheet"><div class="row space"><h2 class="newtitle">'+page+'</h2>'+tool('dismiss','close','Close settings')+'</div>'+body+'</div></div>')
 }
 function wizard(){
@@ -847,12 +847,12 @@ function wizard(){
  }
  let i=F.step;
  let labels=['Welcome to Aster Valley','Where should your work stay?','Meet your desk'];
- let body=['Start with one project. Your note, the tank photo and the quote will stay connected as you move between apps.','You can keep this example entirely local. Private mode also pauses requests to Pi. Change this any time in Settings.','Use the four squares for Overview. Hold Y to see what Yantrik contributed, then tap Y to review or take back a change.'];
+ let body=['Start with one project. Your note, the tank photo and the quote will stay connected as you move between apps.','You can keep this example entirely local. Private mode also pauses requests to Yantrik. Change this any time in Settings.','Use the four squares for Overview. Hold Y to see what Yantrik contributed, then tap Y to review or take back a change.'];
  show('wizard','<div class="art">'+brand+'<div>First light &nbsp; · &nbsp; Aster Valley</div></div><div class="sheet"><div class="row space"><span class="threadline">Set up &nbsp; / &nbsp; '+(i+1)+' of 3</span>'+tool('dismiss','close','Skip setup')+'</div><h2 class="newtitle">'+labels[i]+'</h2><div class="grow"><p>'+body[i]+'</p>'+(i===1?btn('choosePrivate',icon('shield')+'Private mode · '+(F.private?'On':'Off')):'')+'</div><div class="row space">'+btn(i?'stepBack':'dismiss',i?'Back':'Skip','link')+btn('stepNext',(i===2?'Open desk':'Continue')+icon('arrow'),'btn primary')+'</div></div>')
 }
 function receipts(){
  show('receipts',heading('What left this computer','Activity receipts')+'<p>No files or messages left this computer.</p><div class="record">'+icon('lock')+'<div>Garden review<br><small>Six local sources · No uploads</small></div></div>'+
- F.log.map(item=>'<div class="record">'+icon('shield')+'<div>System check · Pi<br><small>'+({once:'Allowed once',session:'Allowed for this session',declined:'Declined',expired:'Expired'}[item]||'Cancelled')+' · Local preview</small></div></div>').join('')+
+ F.log.map(item=>'<div class="record">'+icon('shield')+'<div>System check · Yantrik<br><small>'+({once:'Allowed once',session:'Allowed for this session',declined:'Declined',expired:'Expired'}[item]||'Cancelled')+' · Local preview</small></div></div>').join('')+
  '<div class="row">'+btn('changes','Changes and Take back')+btn('settings','Privacy settings','link')+'</div>')
 }
 function answer(q){
@@ -955,7 +955,7 @@ onkeydown=e=>{
  if(down)return;
  if(e.target.closest('input,textarea,[contenteditable]'))return;
  if(k==='tab'&&e.altKey){e.preventDefault();switcher(true);return}
- if(k==='k'&&(e.ctrlKey||e.metaKey)||k==='/'){e.preventDefault();lens();return}
+ if(k==='k'&&e.metaKey||k==='/'){e.preventDefault();lens();return}
  if(e.altKey||e.metaKey||e.ctrlKey||e.repeat)return;
  if(k==='y'){e.preventDefault();beginY();return}
  const d={o:'overview',i:'inbox',m:'map',s:'settings',d:'home',p:'check',r:'review',l:'lock',w:'switch','?':'help'}[k];if(d){e.preventDefault();act(d)}
