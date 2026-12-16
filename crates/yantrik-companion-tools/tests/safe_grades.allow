@@ -53,7 +53,6 @@ crates/yantrik-ui/src/control.rs :: lock
 crates/yantrik-ui/src/control.rs :: memory_validate
 crates/yantrik-ui/src/control.rs :: open_lens
 crates/yantrik-ui/src/control.rs :: show_app
-crates/yantrik-ui/src/control.rs :: show_app
 crates/yantrik-ui/src/control.rs :: reach_of
 crates/yantrik-ui/src/control.rs :: read_message
 crates/yantrik-ui/src/control.rs :: show_desktop
