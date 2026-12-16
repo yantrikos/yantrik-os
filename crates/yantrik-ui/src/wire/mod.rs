@@ -71,6 +71,7 @@ pub mod dock_bar;
 pub mod dock_live;
 pub mod open_screens;
 pub mod harness;
+mod harness_choice;
 mod first_party_claim;
 pub mod i18n;
 mod lens;
