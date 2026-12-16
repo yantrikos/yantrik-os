@@ -11,6 +11,7 @@ use crate::ai_accounts::account::accounts;
 use crate::ai_accounts::consent::Consent;
 use crate::ai_accounts::models::build;
 use crate::ai_accounts::store::Catalogue;
+use crate::harness_catalogue::State;
 use crate::wire::provider_models::ListedModel;
 use crate::wire::settings::ProviderStoreEntry;
 
@@ -68,7 +69,7 @@ fn the_mind_menu_puts_the_answering_mind_first_and_says_what_the_others_need() {
     minds[0].active = false;
     minds[2].attached = false;
     minds[2].active = false;
-    minds[2].state = "Not installed".into();
+    minds[2].state = State::NotInstalled.key().into();
     let rows = mind_rows(&minds);
     assert_eq!(rows[0].id, "mind");
     assert!(rows[0].current && rows[0].words.contains("its own models"));
@@ -386,11 +387,25 @@ fn an_installed_stopped_mind_says_it_starts_when_chosen_and_is_selectable() {
     let mut m = mind("mind", false, true);
     m.attached = false;
     m.active = false;
-    m.state = "ready to start".into();
-    let rows = mind_rows(&[m]);
-    assert_eq!(rows[0].words, "starts when you choose it");
-    assert!(rows[0].selectable);
-    assert!(super::picker_choice_goes_to_choose_for_test("mind", false, "ready to start"));
-    assert!(!super::picker_choice_goes_to_choose_for_test("mind", false, "not installed"));
-    assert!(!super::picker_choice_goes_to_choose_for_test("hermes", false, "ready to start"));
+    m.state = State::Ready.key().into();
+    let rows = mind_rows(&[mind("hermes", false, true), m]);
+    assert!(rows[0].current && rows[0].id == "hermes");
+    assert_eq!(rows[1].words, "starts when you choose it");
+    assert!(rows[1].selectable);
+    assert!(super::picker_choice_goes_to_choose("mind", false, State::Ready.key()));
+}
+
+#[test]
+fn minds_that_need_settings_do_not_offer_to_start() {
+    for (id, state) in [
+        ("mind", State::NotInstalled),
+        ("mind", State::Installing),
+        ("mind", State::NeedsSetup),
+        ("hermes", State::Ready),
+    ] {
+        let m = MindSeen { attached: false, active: false, state: state.key().into(), ..mind(id, false, true) };
+        let rows = mind_rows(&[m]);
+        assert!(!rows[0].selectable && rows[0].words.contains("Settings"));
+        assert!(!super::picker_choice_goes_to_choose(id, false, state.key()));
+    }
 }

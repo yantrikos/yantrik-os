@@ -6,6 +6,7 @@
 use yantrik_harness::Host;
 
 use super::harness::{catalogue_within, choose};
+use crate::harness_catalogue::State;
 
 /// What choosing a mind did.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub fn choose_mind(host: &Host, id: &str) -> Result<Chosen, String> {
     )
 }
 
-/// The Harnesses row's words for `id` when it is not attached, "" otherwise.
+/// The catalogue state key for an unattached mind, empty otherwise.
 fn unattached_state(host: &Host, id: &str) -> String {
     if host.list().iter().any(|e| e.id == id) {
         return String::new();
@@ -42,8 +43,9 @@ fn unattached_state(host: &Host, id: &str) -> String {
         .into_iter()
         .flatten()
         .find(|r| r["id"].as_str() == Some(id))
-        .and_then(|r| r["state"].as_str().map(|s| s.replace(['_', '-'], " ")))
+        .and_then(|r| r["state"].as_str())
         .unwrap_or_default()
+        .to_owned()
 }
 
 /// [`choose_mind`]'s decision, apart from the machine it acts on.
@@ -65,7 +67,7 @@ fn decide_choice(
         Err(_) if crate::picker::menu::starts_when_chosen(id, state) => {
             if chosen == id {
                 // Chosen before, but its service is down: remembering again changes nothing, so start it.
-                if state != "starting up" {
+                if state != State::Starting.key() {
                     start();
                 }
             } else {
@@ -91,23 +93,34 @@ mod tests {
 
     #[test]
     fn a_stopped_installed_mind_chosen_is_remembered_which_starts_it() {
-        let (out, remembered, started) = stopped_choice("mind", "ready to start", "hermes");
+        let (out, remembered, started) = stopped_choice("mind", State::Ready.key(), "hermes");
         assert_eq!(out, Ok(Chosen::Starting));
         assert_eq!(remembered, ["mind"]);
+        assert_eq!(crate::harness_install::mind_unit_change("hermes", &remembered[0]), Some("start"));
         assert_eq!(started, 0);
     }
 
     #[test]
     fn a_mind_chosen_before_but_stopped_is_started_directly() {
-        let (out, remembered, started) = stopped_choice("mind", "would not start", "mind");
+        for state in [State::Ready, State::Failed] {
+            let (out, remembered, started) = stopped_choice("mind", state.key(), "mind");
+            assert_eq!(out, Ok(Chosen::Starting));
+            assert!(remembered.is_empty());
+            assert_eq!(started, 1);
+        }
+    }
+
+    #[test]
+    fn choosing_the_same_mind_while_it_is_starting_does_not_start_it_twice() {
+        let (out, remembered, started) = stopped_choice("mind", State::Starting.key(), "mind");
         assert_eq!(out, Ok(Chosen::Starting));
         assert!(remembered.is_empty());
-        assert_eq!(started, 1);
+        assert_eq!(started, 0);
     }
 
     #[test]
     fn a_mind_not_installed_or_another_harness_is_refused_not_started() {
-        for (id, state) in [("mind", "not installed"), ("hermes", "ready to start")] {
+        for (id, state) in [("mind", State::NotInstalled.key()), ("hermes", State::Ready.key())] {
             let (out, remembered, started) = stopped_choice(id, state, "");
             assert!(out.is_err());
             assert!(remembered.is_empty() && started == 0);
