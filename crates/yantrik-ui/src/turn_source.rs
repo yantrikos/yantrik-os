@@ -23,6 +23,20 @@ use crate::mind_view::{requester_now, Requester};
 /// it would add a secret to the socket protocol for a window of one turn.
 static PERSONS_TURNS: AtomicUsize = AtomicUsize::new(0);
 
+/// How many apps `show_app` has opened in the turn the person started that is running now (#1774).
+/// Reset when the outermost such turn begins, so it is the shell's own count and not the caller's.
+static SHOWN_THIS_TURN: AtomicUsize = AtomicUsize::new(0);
+
+/// Apps shown so far in this turn.
+pub fn shown_this_turn() -> u32 {
+    SHOWN_THIS_TURN.load(Ordering::SeqCst) as u32
+}
+
+/// One more app shown in this turn.
+pub fn note_shown() {
+    SHOWN_THIS_TURN.fetch_add(1, Ordering::SeqCst);
+}
+
 thread_local! {
     /// Turns of the person's own words this thread is answering: what it does inside one (learning
     /// from the exchange, the narrative) is the turn's own tail, not work started beside it.
@@ -78,7 +92,9 @@ pub fn in_the_persons_turn() -> bool {
 /// (class and scheduling are unchanged) but it must not hold off the idle auto-lock: only a turn asked at the
 /// desk says the person is still there (#1430).
 pub fn the_persons_turn_begins(remote: bool) -> PersonsTurn {
-    PERSONS_TURNS.fetch_add(1, Ordering::SeqCst);
+    if PERSONS_TURNS.fetch_add(1, Ordering::SeqCst) == 0 {
+        SHOWN_THIS_TURN.store(0, Ordering::SeqCst);
+    }
     IN_PERSONS_TURN.with(|c| c.set(c.get() + 1));
     // The companion's own turn is an open turn for the gateway's "now" too (#1407).
     // A local one holds off the idle auto-lock like any turn the person started; a remote one never does (#1430).
