@@ -201,9 +201,37 @@ pub fn classify(facts: &CallerFacts, own_pid: u32) -> Requester {
     }
 }
 
+thread_local! {
+    /// Set only by [`as_persons_launch`], on this thread, for the length of one closure.
+    static PERSONS_LAUNCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` as the person's own launch, whoever's call is on this thread: inside it
+/// [`requester_now`] is the person, so [`route_now`] sends the launch to the person's desktop and
+/// the app opens a window there, exactly as after a dock click (an agent's launch would go to Mind
+/// View, where a framework app's windowed copy is refused and no window reaches the person).
+/// A scope in the shell's code, not a flag on any action or argument, so no agent can ask for it;
+/// its one caller is `control::show_to_person`, after the shell has decided to show (#1774).
+pub fn as_persons_launch<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PERSONS_LAUNCH.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(PERSONS_LAUNCH.with(|flag| flag.replace(true)));
+    f()
+}
+
 /// Who the call being dispatched on this thread is for. Read on the UI thread, inside the
 /// handler that asked for the launch — nowhere else has the caller in scope.
 pub fn requester_now() -> Requester {
+    if PERSONS_LAUNCH.with(|flag| flag.get()) {
+        return Requester::Person;
+    }
+    if PERSONS_LAUNCH.with(|f| f.get()) {
+        return Requester::Person;
+    }
     let caller = yantrik_app_runtime::control::caller();
     let pid = caller.as_ref().and_then(|c| u32::try_from(c.pid).ok()).filter(|p| *p > 0);
     let agent = crate::control_agent_terminal::calling_agent().map(|r| r.is_ok());
@@ -752,6 +780,35 @@ mod seat_tests;
 
 #[cfg(test)]
 mod tests {
+
+    /// #1774 round 3: show_to_person's launch is the person's: inside the scope the requester is
+    /// the person and the route is the desktop's, a window process and no Mind View copy; outside
+    /// it nothing changes, and the scope is restored when nested.
+    #[test]
+    fn a_persons_launch_scope_routes_to_the_desktop_and_ends_with_the_closure() {
+        assert!(!PERSONS_LAUNCH.with(|f| f.get()));
+        as_persons_launch(|| {
+            assert_eq!(requester_now(), Requester::Person);
+            let route = route_now("notes");
+            assert!(route.mind_view.is_none() && route.spawn && route.raise_on_handover, "{route:?}");
+            as_persons_launch(|| assert_eq!(requester_now(), Requester::Person));
+            assert!(PERSONS_LAUNCH.with(|f| f.get()), "the inner scope must not end the outer one");
+        });
+        assert!(!PERSONS_LAUNCH.with(|f| f.get()));
+        // An agent's own launch is still a mind's: Mind View, never the person's desk.
+        let agent = route("an agent".into(), None, false);
+        assert!(agent.mind_view.is_some() && !agent.raise_on_handover);
+    }
+
+    /// The one launch `show_to_person` makes runs inside the scope, and nothing an agent passes can set it.
+    #[test]
+    fn show_to_person_launches_inside_the_persons_scope() {
+        let src = include_str!("control.rs");
+        let f = &src[src.find("fn show_to_person(").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        assert!(f.contains("as_persons_launch(|| ui.invoke_launch_app("), "{f}");
+        assert_eq!(src.matches("as_persons_launch(").count(), 1, "only show_to_person may open the scope");
+    }
     use super::*;
 
     const SHELL: u32 = 4242;

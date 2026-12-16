@@ -454,7 +454,7 @@ mod tests {
         let held: [(&str, &[&str]); 5] = [
             (
                 "control.rs",
-                &["focus_window", "show_app", "open_app", "minimise_window", "maximise_window", "configure_harness", "show_desktop"],
+                &["focus_window", "show_app", "open_app", "show_to_person", "minimise_window", "maximise_window", "configure_harness", "show_desktop"],
             ),
             ("control_files.rs", &["files_open"]),
             ("control_approvals.rs", &["show_mind_audit"]),

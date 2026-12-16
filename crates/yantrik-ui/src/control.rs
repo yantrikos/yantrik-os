@@ -76,6 +76,43 @@ fn shelved_refusal(
     )
 }
 
+/// `show_to_person`: decided by `yantrik_shell_core::show_app`, then the dock's own launch. This is
+/// the one place a Mind's call moves the person's view, on purpose, so `shell_view`'s mover test
+/// names it (#1774).
+fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::DesktopEntry]) -> Result<serde_json::Value, String> {
+    use yantrik_shell_core::show_app::{decide, Caller, Situation};
+    // An attached mind (Yantrik Mind, Hermes, Pi) is admitted only by the shell's own record: the agent
+    // token it carries is believed, and it is the one issued for the person's turn in flight now.
+    let attached = crate::turn_source::calling_attached_mind_in_persons_turn();
+    let caller = match crate::mind_view::requester_now() {
+        crate::mind_view::Requester::Person => Caller::Person,
+        crate::mind_view::Requester::Mind(who) if who == "the companion" => Caller::Companion,
+        crate::mind_view::Requester::Mind(_) if attached.is_some() => Caller::AttachedMind,
+        crate::mind_view::Requester::Mind(_) => Caller::OtherMind,
+    };
+    let situation = Situation {
+        caller,
+        persons_turn: match caller {
+            Caller::AttachedMind => attached.is_some(),
+            _ => crate::turn_source::a_persons_turn_is_running(),
+        },
+        shown_this_turn: crate::turn_source::shown_this_turn(),
+        locked: locked_screen(ui.get_current_screen()),
+        private: crate::private_mode::is_on(),
+        installed: catalogue,
+    };
+    let shown = decide(name, &situation)?;
+    check_launchable(name, catalogue)?;
+    crate::card_watch::hold_windows("show_to_person")?;
+    crate::turn_source::note_shown();
+    tracing::info!(app = %shown.app_id, "{}", shown.receipt);
+    // The person's launch, whoever called: the dock then opens the person's window on their desktop
+    // (a framework app already running windowless gets its window through the framework's own
+    // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
+    crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into()));
+    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
+}
+
 /// Open the Apps launcher where a person can see it, and answer with what is observed.
 ///
 /// The launcher is an overlay on the desktop screen, not a screen of its own, and the dock's
@@ -1118,6 +1155,8 @@ pub fn publish(
     let ui_for = move || weak.upgrade().ok_or_else(|| "the shell is gone".to_string());
 
     let open_ui = ui_for.clone();
+    let show_ui = ui_for.clone();
+    let show_catalogue = ctx.installed_apps.clone();
     let report_ui = ui_for.clone();
     let screen_ui = ui_for.clone();
     let focus_ui = ui_for.clone();
@@ -1297,7 +1336,14 @@ pub fn publish(
                     }
                 }
                 // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
-                crate::control_files_mind::may_launch(&name, &catalogue)?;
+                // In a turn the person started, the refusal also names the way to show them the app (#1774).
+                crate::control_files_mind::may_launch(&name, &catalogue).map_err(|why| {
+                    if crate::turn_source::a_persons_turn_is_running_for_caller() && why.contains("cannot open in your view") {
+                        format!("{why} {}", yantrik_shell_core::show_app::open_app_hint(&name))
+                    } else {
+                        why
+                    }
+                })?;
                 // The launcher is drawn by the shell itself and settles on return, so it is
                 // answered with what is observed — open, on which screen, raised or not —
                 // rather than with "launching" and an empty screen. See `open_launcher`.
@@ -1372,6 +1418,24 @@ pub fn publish(
                         .or_else(|wait| wait());
                 }
                 Ok(answer)
+            },
+        )
+        .action(
+            // A person-asked show (#1774). The one way a Mind gets an app in front of the person:
+            // what pressing the dock icon does, on the person's display, for the person's own
+            // instance. It gives the Mind no window handle and no screen (`open_app` is unchanged),
+            // and the shell decides from its own record of the turn, never from the caller.
+            // (`show_app`, below, is the bridge's own raise and is refused to every Mind.)
+            Action::new(
+                "show_to_person",
+                "Show an app to the person: opens it on their own screen, or brings it forward if it is already open, exactly as pressing its dock icon does. Use it first for \"open / show / bring up X\". Works only in a turn the person started (words they typed or said), at most three per turn; you get no window and keep driving the app through its actions.",
+            )
+            .arg(Param::text("name").describe("App id, e.g. notes, email, files"))
+            .risk("safe"),
+            move |args| {
+                let ui = show_ui()?;
+                let name = args["name"].as_str().unwrap_or_default().trim().to_string();
+                show_to_person(&ui, &name, &show_catalogue.get())
             },
         )
         .action(

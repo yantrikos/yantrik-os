@@ -89,6 +89,7 @@ mod tests {
             ("control_mind_desk.rs", "raise_shell(", "fn open_agents", "the Mind desk's own button: refused unless the caller is the desk process and Mind View is in front (Raises::allow)"),
             ("control_mind_desk.rs", "invoke_show_section(", "fn open_agents", "the Mind desk's own button, as above"),
             ("control_switcher.rs", "set_alt_tab_open(true", "fn publish", "draws the card `open` has already asked for; the person's keys call it too"),
+            ("control.rs", "invoke_launch_app(", "fn show_to_person", "a person-asked show (#1774): allowed only in a turn the person started, decided by shell-core's show_app; the Mind gets no window"),
             ("control_files.rs", "set_current_screen(", "", "ensure_files_screen itself; every handler intercepts first (files_actions_all_intercept)"),
             ("control_files.rs", "ensure_files_screen(", "", "the handlers intercept first (files_actions_all_intercept)"),
             ("control_approvals.rs", "raise_shell(", "", "the approval card is the person's own decision surface"),

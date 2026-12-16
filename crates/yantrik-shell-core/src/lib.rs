@@ -13,4 +13,5 @@ pub mod screens;
 pub mod search;
 pub mod seats;
 pub mod service_manager;
+pub mod show_app;
 pub mod window_stack;

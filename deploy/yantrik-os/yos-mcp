@@ -595,7 +595,10 @@ TOOLS = [
         "description": "Perform an action an app lists in os_describe, using exactly the app "
                        "name, action name and argument names it lists — never guessed ones; an "
                        "action the app does not list is refused. To open an app: app 'shell', "
-                       "action 'open_app', args {\"name\": \"notes\"}. Yantrik's own apps cannot be opened in "
+                       "action 'open_app', args {\"name\": \"notes\"}. When the person asks you to open, show or "
+                       "bring up an app, use app 'shell', action 'show_to_person', args {\"name\": \"notes\"} "
+                       "first: it puts the app in front of them. "
+                       "Yantrik's own apps cannot be opened in "
                        "your view: act on them directly, and they start on their own, with no window; "
                        "an act that finds one still starting does nothing and says so, and you send it "
                        "again. Returns whether the "
@@ -3111,6 +3114,16 @@ def ask_the_person(app, action, grade, purpose, args, requester, must_ask=False)
         % (app, action, APPROVAL_WAIT)), None
 
 
+# Actions a target refuses to every agent whatever the person answers. The gate says so before it
+# raises a card, so the person is never asked to allow what cannot run (#1774). Add an act here
+# only when the target refuses it for every agent caller; the test beside the selftest holds each.
+REFUSED_FOR_AGENTS = {
+    "present": ("present is the desktop's own handover between two launches of an app; an agent drives the app "
+                "through its other actions and does not bring its window forward. Nothing was run and the "
+                "person was not asked. If the person asked to see the app, use app 'shell', action 'show_to_person'."),
+}
+
+
 def guard_act(args, wire=None):
     """Decide whether this action runs, asking the person when the desktop's mode says to.
 
@@ -3134,6 +3147,11 @@ def guard_act(args, wire=None):
         # An app's own gate writes the shell's record of what ran unasked, over its own socket. A
         # mind that could do it here could forge lines in it (#1357); the shell refuses a Mind too.
         return ("shell.record_gate_decision is for an app's own gate, not a mind, so it was not run."), None, None, None
+
+    # An act its target refuses to every agent whatever the answer is refused here, at once, with
+    # the reason: a card for it could only end in the target's refusal (#1774).
+    if action in REFUSED_FOR_AGENTS:
+        return REFUSED_FOR_AGENTS[action], None, None, None
 
     _LOCAL.started = None
     level, purpose = action_detail(wire, action)

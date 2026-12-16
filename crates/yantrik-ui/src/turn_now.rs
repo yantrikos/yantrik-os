@@ -18,6 +18,10 @@ pub const MAX_OPEN: Duration = Duration::from_secs(15 * 60);
 
 static OPEN: Mutex<Option<HashMap<String, (Turn, Instant)>>> = Mutex::new(None);
 
+/// The agents whose open turn (in [`OPEN`]) is one the person typed: the Lens's own words, not a program
+/// on the control socket driving the same callback (#1774). Read only together with [`OPEN`].
+static PERSON_STARTED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
 /// When the person's last turn ended (or was given up at [`MAX_OPEN`]): the idle lock counts from here.
 static LAST_END: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -31,6 +35,10 @@ pub fn begin(agent: &str, harness: &str) {
 }
 
 fn begin_at(agent: &str, harness: &str, at: Instant) {
+    // A new turn is not the person's until the shell marks it so ([`mark_person_started`]).
+    if let Some(set) = PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        set.remove(agent);
+    }
     let expired: Vec<Turn> = {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         let map = open.get_or_insert_with(HashMap::new);
@@ -44,8 +52,28 @@ fn begin_at(agent: &str, harness: &str, at: Instant) {
     drop(expired);
 }
 
+/// The turn just begun for `agent` was started by the person's own words: the shell says so where it
+/// dispatches the Lens's turn (`agents::feed::lens_turn`, told `typed()`), never the caller.
+pub fn mark_person_started(agent: &str) {
+    PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(agent.to_string());
+}
+
+/// Whether `agent` has, right now, a turn open that the person started: begun, not ended, not past
+/// [`MAX_OPEN`]. Another agent's, an earlier turn's (ended), or a program's `send_message` is not.
+pub fn persons_turn_open_for(agent: &str) -> bool {
+    persons_turn_open_for_at(agent, Instant::now())
+}
+
+fn persons_turn_open_for_at(agent: &str, now: Instant) -> bool {
+    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(agent)).is_some_and(|(_, since)| now.saturating_duration_since(*since) < MAX_OPEN);
+    open && PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(agent))
+}
+
 /// The turn of `agent` ended (answered, stopped, or the agent was removed).
 pub fn end(agent: &str) {
+    if let Some(set) = PERSON_STARTED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        set.remove(agent);
+    }
     let ended = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(agent));
     if ended.is_some() {
         *LAST_END.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());

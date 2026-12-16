@@ -23,6 +23,20 @@ use crate::mind_view::{requester_now, Requester};
 /// it would add a secret to the socket protocol for a window of one turn.
 static PERSONS_TURNS: AtomicUsize = AtomicUsize::new(0);
 
+/// How many apps `show_app` has opened in the turn the person started that is running now (#1774).
+/// Reset when the outermost such turn begins, so it is the shell's own count and not the caller's.
+static SHOWN_THIS_TURN: AtomicUsize = AtomicUsize::new(0);
+
+/// Apps shown so far in this turn.
+pub fn shown_this_turn() -> u32 {
+    SHOWN_THIS_TURN.load(Ordering::SeqCst) as u32
+}
+
+/// One more app shown in this turn.
+pub fn note_shown() {
+    SHOWN_THIS_TURN.fetch_add(1, Ordering::SeqCst);
+}
+
 thread_local! {
     /// Turns of the person's own words this thread is answering: what it does inside one (learning
     /// from the exchange, the narrative) is the turn's own tail, not work started beside it.
@@ -78,7 +92,9 @@ pub fn in_the_persons_turn() -> bool {
 /// (class and scheduling are unchanged) but it must not hold off the idle auto-lock: only a turn asked at the
 /// desk says the person is still there (#1430).
 pub fn the_persons_turn_begins(remote: bool) -> PersonsTurn {
-    PERSONS_TURNS.fetch_add(1, Ordering::SeqCst);
+    if PERSONS_TURNS.fetch_add(1, Ordering::SeqCst) == 0 {
+        SHOWN_THIS_TURN.store(0, Ordering::SeqCst);
+    }
     IN_PERSONS_TURN.with(|c| c.set(c.get() + 1));
     // The companion's own turn is an open turn for the gateway's "now" too (#1407).
     // A local one holds off the idle auto-lock like any turn the person started; a remote one never does (#1430).
@@ -99,6 +115,36 @@ impl Drop for PersonsTurn {
 /// dispatched it. Never anything the companion says about itself.
 pub fn a_persons_turn_is_running() -> bool {
     PERSONS_TURNS.load(Ordering::SeqCst) > 0
+}
+
+/// Whether the caller of the control call being dispatched is the attached mind answering the person's
+/// current turn, from the shell's own records (#1774):
+///
+/// - the call carries an agent token the shell believes (`calling_agent`: the token is known and the caller
+///   descends from the harness that attached) and it names `agent`;
+/// - the shell dispatched a turn the person typed to that very agent and it is still open
+///   (`turn_now::persons_turn_open_for`, set where the Lens's turn is sent), so a token from a turn that
+///   ended, another agent's token, a program's `send_message` and a scheduled turn all fail here;
+/// - the agent's open turn in the store is the chat's (`TurnOrigin::Chat`), not a hand-off another agent
+///   put to the same conversation.
+pub fn attached_persons_turn(agent: &crate::agents::AgentId) -> bool {
+    crate::turn_now::persons_turn_open_for(&agent.0)
+        && crate::agents::store().read(|s| {
+            s.agent(agent).and_then(|a| a.open_turn()).is_some_and(|t| t.origin == crate::agents::model::TurnOrigin::Chat)
+        })
+}
+
+/// The mind calling now and the turn it answers, as the shell recorded them: the agent whose token the
+/// shell believes, when the person's turn dispatched to it is the one in flight.
+pub fn calling_attached_mind_in_persons_turn() -> Option<crate::agents::AgentId> {
+    let agent = crate::control_agent_terminal::calling_agent()?.ok()?;
+    attached_persons_turn(&agent).then_some(agent)
+}
+
+/// A turn the person started is being answered, by the built-in companion or by the attached mind that is
+/// calling now. (`a_persons_turn_is_running` alone is the companion's worker.)
+pub fn a_persons_turn_is_running_for_caller() -> bool {
+    a_persons_turn_is_running() || calling_attached_mind_in_persons_turn().is_some()
 }
 
 /// Refused when the caller is the companion (this process) and no turn the person started is being answered:
@@ -194,5 +240,59 @@ mod tests {
         assert_eq!(production.matches("delegating_caller()?").count(), 3, "new_agent, send_to_agent, hand_off");
         let send = production.split("\"send_to_agent\",").nth(1).unwrap().split("Action::new(").next().unwrap();
         assert!(send.contains(".risk(\"sensitive\")"), "send_to_agent is graded sensitive");
+    }
+
+    fn mind(name: &str) -> crate::agents::AgentId {
+        crate::agents::AgentId::new(name, crate::agents::AgentId::MAIN)
+    }
+
+    #[test]
+    fn an_attached_mind_is_in_the_persons_turn_only_for_the_turn_the_shell_dispatched_to_it() {
+        let _serial = crate::turn_now::serial();
+        let (mind_a, other) = (mind("mind-1774-a"), mind("mind-1774-b"));
+        // No turn at all: refused.
+        assert!(!attached_persons_turn(&mind_a));
+        // The Lens turn the person typed, dispatched to `mind_a`.
+        crate::agents::store().upsert_agent(crate::agents::AgentMeta::new(mind_a.clone(), "mind"));
+        crate::agents::store().open_chat_turn(&mind_a, "open the Notes app");
+        crate::turn_now::mark_person_started(&mind_a.0);
+        assert!(attached_persons_turn(&mind_a), "the mind answering the person's current turn");
+        assert!(!attached_persons_turn(&other), "another agent's token inside the person's turn");
+        // Once the turn ends, the same mind's token is stale.
+        crate::agents::store().close_turn(&mind_a, true);
+        assert!(!attached_persons_turn(&mind_a), "a token from an earlier turn");
+        // A program's send_message to the mind is a turn, but not typed.
+        crate::agents::store().open_chat_turn(&mind_a, "scheduled");
+        assert!(!attached_persons_turn(&mind_a), "not marked as the person's");
+        crate::agents::store().close_turn(&mind_a, true);
+        // A hand-off put to the same conversation by another agent is not the person's turn.
+        crate::agents::store().open_turn(&mind_a, "hand-off");
+        crate::turn_now::begin(&mind_a.0, mind_a.harness());
+        crate::turn_now::mark_person_started(&mind_a.0);
+        assert!(!attached_persons_turn(&mind_a), "an agent-origin turn is a hand-off");
+        crate::agents::store().close_turn(&mind_a, true);
+        assert!(!attached_persons_turn(&mind_a));
+    }
+
+    #[test]
+    fn a_new_turn_for_the_same_mind_is_not_the_persons_until_the_shell_says_so() {
+        let _serial = crate::turn_now::serial();
+        let id = mind("mind-1774-c");
+        crate::agents::store().upsert_agent(crate::agents::AgentMeta::new(id.clone(), "mind"));
+        crate::agents::store().open_chat_turn(&id, "typed");
+        crate::turn_now::mark_person_started(&id.0);
+        assert!(attached_persons_turn(&id));
+        crate::agents::store().open_chat_turn(&id, "from a program");
+        assert!(!attached_persons_turn(&id), "begin clears the mark of the turn it replaces");
+        crate::agents::store().close_turn(&id, true);
+    }
+
+    #[test]
+    fn the_show_reads_the_shells_record_and_the_lens_marks_only_typed_turns() {
+        let control = include_str!("control.rs");
+        assert!(control.contains("calling_attached_mind_in_persons_turn()"));
+        let feed = include_str!("agents/feed.rs");
+        assert_eq!(feed.matches("if typed {").count(), 2, "both places a Lens turn opens mark it only when typed");
+        assert!(include_str!("wire/chat.rs").contains("lens_turn(&host.active_id(), text, answer, typed)"));
     }
 }
