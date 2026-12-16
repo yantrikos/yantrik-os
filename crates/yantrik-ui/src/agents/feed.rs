@@ -255,12 +255,15 @@ pub fn meta_for(agent: &AgentId) -> AgentMeta {
 /// thing the mind says back. If the working turn has ended by then, as it has for a harness that
 /// queues the word behind it, the word is the next turn. If it is still open, the mind answered
 /// beside its work, and the exchange is kept as a note inside the working turn.
-pub fn lens_turn(harness: &str, prompt: &str, answer: Answer) -> Answer {
+pub fn lens_turn(harness: &str, prompt: &str, answer: Answer, typed: bool) -> Answer {
     let agent = main_agent(harness);
     super::store().upsert_agent(meta_for(&agent));
     let working = working(&agent);
     if !working {
         super::store().open_chat_turn(&agent, prompt);
+        if typed {
+            crate::turn_now::mark_person_started(&agent.0);
+        }
         if let Some(told) = crate::briefing::take_sent() {
             super::store().note(&agent, &told); // Mind View's "Told: what's going on", openable (#1416)
         }
@@ -279,6 +282,9 @@ pub fn lens_turn(harness: &str, prompt: &str, answer: Answer) -> Answer {
                     *aside = Some(String::new());
                 } else {
                     super::store().open_chat_turn(&agent, &prompt);
+                    if typed {
+                        crate::turn_now::mark_person_started(&agent.0);
+                    }
                 }
             }
         };

@@ -279,7 +279,7 @@ fn dispatch(
     crate::picker::files_sent(ui_weak);
     let answer = host.send(turn);
     // The same turn, recorded as this mind's agent on the Agents screen; the answer passes through.
-    let answer = crate::agents::feed::lens_turn(&host.active_id(), text, answer);
+    let answer = crate::agents::feed::lens_turn(&host.active_id(), text, answer, typed);
     let run_of = crate::agents::feed::main_agent(&host.active_id());
     let (tx, rx) = crossbeam_channel::unbounded::<String>();
     let bridge = bridge.clone();

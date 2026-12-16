@@ -81,14 +81,21 @@ fn shelved_refusal(
 /// names it (#1774).
 fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::DesktopEntry]) -> Result<serde_json::Value, String> {
     use yantrik_shell_core::show_app::{decide, Caller, Situation};
+    // An attached mind (Yantrik Mind, Hermes, Pi) is admitted only by the shell's own record: the agent
+    // token it carries is believed, and it is the one issued for the person's turn in flight now.
+    let attached = crate::turn_source::calling_attached_mind_in_persons_turn();
     let caller = match crate::mind_view::requester_now() {
         crate::mind_view::Requester::Person => Caller::Person,
         crate::mind_view::Requester::Mind(who) if who == "the companion" => Caller::Companion,
+        crate::mind_view::Requester::Mind(_) if attached.is_some() => Caller::AttachedMind,
         crate::mind_view::Requester::Mind(_) => Caller::OtherMind,
     };
     let situation = Situation {
         caller,
-        persons_turn: crate::turn_source::a_persons_turn_is_running(),
+        persons_turn: match caller {
+            Caller::AttachedMind => attached.is_some(),
+            _ => crate::turn_source::a_persons_turn_is_running(),
+        },
         shown_this_turn: crate::turn_source::shown_this_turn(),
         locked: locked_screen(ui.get_current_screen()),
         private: crate::private_mode::is_on(),
@@ -1328,7 +1335,7 @@ pub fn publish(
                 // A mind launches Yantrik's own apps only; LibreOffice by name is closed (#942, #953).
                 // In a turn the person started, the refusal also names the way to show them the app (#1774).
                 crate::control_files_mind::may_launch(&name, &catalogue).map_err(|why| {
-                    if crate::turn_source::a_persons_turn_is_running() && why.contains("cannot open in your view") {
+                    if crate::turn_source::a_persons_turn_is_running_for_caller() && why.contains("cannot open in your view") {
                         format!("{why} {}", yantrik_shell_core::show_app::open_app_hint(&name))
                     } else {
                         why

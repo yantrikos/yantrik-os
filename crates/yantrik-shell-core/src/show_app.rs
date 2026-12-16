@@ -28,6 +28,9 @@ pub enum Caller {
     Person,
     /// The built-in Mind, which answers the person's Lens turns.
     Companion,
+    /// An attached mind (Yantrik Mind, Hermes, Pi) whose agent token the shell believes and is the one
+    /// issued for the person's turn in flight; `persons_turn` is then that turn, not the companion's.
+    AttachedMind,
     /// An agent, a recipe, a scheduled job or any other program the shell classes as a Mind.
     OtherMind,
 }
@@ -100,7 +103,7 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     }
     match s.caller {
         Caller::Person => {}
-        Caller::Companion if s.persons_turn => {}
+        Caller::Companion | Caller::AttachedMind if s.persons_turn => {}
         _ => return Err(NO_PERSONS_TURN.into()),
     }
     if s.shown_this_turn >= MAX_PER_TURN {
@@ -146,13 +149,24 @@ mod tests {
     #[test]
     fn it_is_refused_without_a_turn_the_person_started() {
         let apps = [entry("yantrik-notes", "Notes")];
-        for caller in [Caller::Companion, Caller::OtherMind] {
+        for caller in [Caller::Companion, Caller::AttachedMind, Caller::OtherMind] {
             let s = Situation { caller, persons_turn: false, ..base(&apps) };
             assert!(decide("notes", &s).unwrap_err().contains("Nobody asked"));
         }
         // Another agent inside the person's turn is a hand-off, not the person's ask.
         let s = Situation { caller: Caller::OtherMind, persons_turn: true, ..base(&apps) };
         assert!(decide("notes", &s).is_err());
+    }
+
+    #[test]
+    fn an_attached_mind_in_the_persons_turn_is_shown_and_outside_it_is_not() {
+        let apps = [entry("yantrik-notes", "Notes")];
+        let inside = Situation { caller: Caller::AttachedMind, persons_turn: true, ..base(&apps) };
+        assert_eq!(decide("notes", &inside).unwrap().receipt, "Opened Notes for you");
+        let outside = Situation { persons_turn: false, ..inside };
+        assert!(decide("notes", &outside).unwrap_err().contains("Nobody asked"));
+        assert!(decide("notes", &Situation { locked: true, ..inside }).is_err());
+        assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN, ..inside }).is_err());
     }
 
     #[test]
