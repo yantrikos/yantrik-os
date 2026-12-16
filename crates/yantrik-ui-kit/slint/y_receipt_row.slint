@@ -80,7 +80,7 @@ export component YReceiptRow inherits Rectangle {
             background: Theme.paper;
             border-radius: Theme.r-md;
             Icon {
-                commands: Icons.app(root.object-app) == "" ? Icons.file : Icons.app(root.object-app);
+                commands: Icons.app-or-window(root.object-app);
                 size: 28px;
                 tint: root.object-app == "notes" ? Theme.paper-role-y : Theme.paper-role-system;
                 x: (parent.width - self.width) / 2;
