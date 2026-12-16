@@ -11,7 +11,7 @@ import { YButton, YIconButton } from "components/y_button.slint";
 import { ModelTierBadge } from "components/model_tier_badge.slint";
 import { YInput } from "components/y_input.slint";
 import { YNavRow } from "y_nav_row.slint";
-import { ListView } from "std-widgets.slint";
+import { SettingsFlickable, PageNavigation } from "components/settings_flickable.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { DecisionModelCard, DecisionPreset, DecisionUse } from "components/decision_model.slint";
 import { ProviderPresetGroup } from "provider_presets.slint";
@@ -626,10 +626,21 @@ export component SettingsScreen inherits Rectangle {
     callback settings-search(string);
 
     public function focus-search(){settings-search-field.focus();}
+    private property <PageNavigation> page-navigation;
     keys:=FocusScope {width:root.width;height:root.height;
     key-pressed(e)=>{
         if(e.modifiers.control&&e.text=="f"){settings-search-field.focus();return accept;}
         if(e.text==Key.Escape&&root.search-query!=""){root.search-query="";root.settings-search("");return accept;}
+        // Let editors, sliders and dialogs handle their own navigation first.
+        if (!root.handoff-card-open && !root.provider-panel-open
+            && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta && !e.modifiers.shift
+            && (e.text == Key.PageDown || e.text == Key.PageUp || e.text == Key.Home || e.text == Key.End)) {
+            // A control scrolled out of view no longer receives keys. Keep the
+            // next page command on the screen's focus scope.
+            keys.focus();
+            root.page-navigation = { key: e.text, sequence: root.page-navigation.sequence + 1 };
+            return accept;
+        }
         return reject;
     }
     VerticalLayout {
@@ -668,7 +679,8 @@ export component SettingsScreen inherits Rectangle {
                     background: Theme.seam;
                 }
 
-                Flickable {
+                SettingsFlickable {
+                    manual-scroll => { keys.focus(); }
                     width: 100%; height: 100%; viewport-width: self.width;
                     viewport-height: category-list.preferred-height;
                     category-list := VerticalLayout {
@@ -723,7 +735,9 @@ export component SettingsScreen inherits Rectangle {
                 background: transparent;
 
                 // ===== CATEGORY 0: APPEARANCE =====
-                if root.active-category == 0 : Flickable {
+                if root.active-category == 0 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width: 100%; height: 100%; viewport-width: self.width;
                     viewport-height: appearance-body.preferred-height;
 
@@ -994,7 +1008,9 @@ export component SettingsScreen inherits Rectangle {
                     property <int> form-preset: -1;
                     property <bool> show-model-picker: false;
 
-                    Flickable {
+                    SettingsFlickable {
+                        navigation: root.page-navigation;
+                        manual-scroll => { keys.focus(); }
                         width: 100%;
                         height: 100%;
                         viewport-width: self.width;
@@ -2339,7 +2355,9 @@ export component SettingsScreen inherits Rectangle {
                 }
 
                 // ===== CATEGORY 2: DESKTOP =====
-                if root.active-category == 2 : Flickable {
+                if root.active-category == 2 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page2.preferred-height;
                     page2:=VerticalLayout {padding:28px;spacing:18px;alignment:start;
                         Text{text:"Desktop";color:Theme.text-primary;font-size:28px;font-weight:600;}
@@ -2355,7 +2373,9 @@ SettingRow{label:"Clear search";description:"Return to the complete settings lis
                 }
 
                 // ===== CATEGORY 3: NETWORK =====
-                if root.active-category == 3 : Flickable {
+                if root.active-category == 3 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page3.preferred-height;
                     page3:=VerticalLayout {padding:28px;spacing:18px;alignment:start;
                         Text{text:"Network";color:Theme.text-primary;font-size:28px;font-weight:600;}
@@ -2371,7 +2391,9 @@ SettingRow{label:"Network manager";description:"Open the native app to inspect a
                 }
 
                 // ===== CATEGORY 5: PRIVACY & SECURITY =====
-                if root.active-category == 5 : Flickable {
+                if root.active-category == 5 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page5.preferred-height;
                     page5:=VerticalLayout {padding:28px;spacing:18px;alignment:start;
                         Text{text:"Privacy & security";color:Theme.text-primary;font-size:28px;font-weight:600;}
@@ -2387,7 +2409,9 @@ SettingRow{label:"Permissions";description:"Review the shell's tool permissions 
                 }
 
                 // ===== CATEGORY 6: SYSTEM =====
-                if root.active-category == 6 : Flickable {
+                if root.active-category == 6 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page6.preferred-height;
                     page6:=VerticalLayout {padding:28px;spacing:18px;alignment:start;
                         Text{text:"System";color:Theme.text-primary;font-size:28px;font-weight:600;}
@@ -2404,7 +2428,9 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                 }
 
                 // ===== CATEGORY 4: ACCOUNTS & SERVICES =====
-                if root.active-category == 4 : Flickable {
+                if root.active-category == 4 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width:100%;height:100%;viewport-width:self.width;viewport-height:page4.preferred-height;
                     page4:=VerticalLayout {padding:28px;spacing:18px;alignment:start;
                         // Read again each time the page opens: a sign-in finished in a terminal
@@ -2478,11 +2504,14 @@ SettingRow{label:"About this device";description:"Detailed information about thi
 
                 // ===== CATEGORY 7: SKILLS =====
                 // ── Harnesses (category 8) ──
-                if root.active-category == 8 : Flickable {
+                if root.active-category == 8 : SettingsFlickable {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width: 100%;
                     height: 100%;
+                    viewport-height: minds-body.preferred-height;
 
-                    VerticalLayout {
+                    minds-body := VerticalLayout {
                         padding: Theme.sp-6;
                         spacing: Theme.sp-4;
                         alignment: start;
@@ -2831,6 +2860,8 @@ SettingRow{label:"About this device";description:"Detailed information about thi
                 }
 
                 if root.active-category == 7 : SkillStore {
+                    navigation: root.page-navigation;
+                    manual-scroll => { keys.focus(); }
                     width: 100%;
                     height: 100%;
                     skills: root.skills;
