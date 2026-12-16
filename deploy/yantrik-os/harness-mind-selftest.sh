@@ -1,0 +1,58 @@
+#!/bin/bash
+# Checks for the Mind's start-on-choice wiring in harness-isolation.sh (#1759):
+#   bash deploy/yantrik-os/harness-mind-selftest.sh
+#
+# The Mind is installed with its unit present and not enabled; it starts when the person chooses
+# it. systemd is a recorder here and no root is needed. This was part A of
+# harness-isolation-selftest.sh until that file passed its 600-line cap.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+. "$here/selftest-lib.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+up="$repo/deploy/yantrik-os/yantrik-update"
+
+PREFIX="$work/opt"; BIN_DIR="$PREFIX/bin"
+say() { :; }; info() { printf '%s\n' "$*" >> "$work/said"; }; warn() { printf '%s\n' "$*" >> "$work/said"; }
+fail() { printf '%s\n' "FAIL: $*" >> "$work/said"; exit 1; }
+tree_is_roots() { return 0; }
+desktop_owner() { printf 'nobody'; }
+migrate_if_needed() { :; }
+elevate() { :; }
+reconcile_minds() { :; }; reconcile_mind_egress_units() { :; }; reconcile_mind_units() { :; }
+reconcile_egress() { :; }; reconcile_mind_egress() { :; }
+export YANTRIK_SELFTEST=1 HI_HEADROOM_KB=0 HI_RESERVE_KB=0 HI_HOLD=0 HI_UNIT_DIR="$work/units" HI_DOOR="$work/door" HI_BASE="$work/mind/harness" HI_USER=nobody HI_GROUP=nogroup HI_STATE="$work/state" HI_LOCK="$work/lock" HI_PROC="$work/proc"
+# shellcheck source=deploy/yantrik-os/harness-isolation.sh
+. "$here/harness-isolation.sh"
+
+echo "== A. Yantrik Mind: installed, started only for a person who chose it (#1759)"
+mind_run() { # mind_run <chosen|unchosen> <installed|missing> <settle | start mind | stop mind>: what was asked of systemd
+  local c="$1" i="$2"; shift 2
+  ( log="$work/mind-systemctl"; : > "$log"
+    systemctl() { printf '%s\n' "$*" >> "$log"; }
+    hi_mind_present() { [ "$i" = installed ]; }
+    hi_mind_chosen() { [ "$c" = chosen ] && printf yes || printf no; }
+    id() { if [ "${1:-}" = -u ]; then printf 0; else command id "$@"; fi; }
+    if [ "$1" = settle ]; then hi_mind_settle; else hi_mind_apply "$1" "$2"; fi ) >/dev/null 2>&1
+  cat "$work/mind-systemctl"
+}
+is "unchosen: the account is set up and nothing is enabled or started" "disable --now yantrik-mind.service" "$(mind_run unchosen installed settle)"
+lacks "... no enable and no start was asked of systemd" "enable" "$(mind_run unchosen installed settle; echo asked)"
+is "an updated machine whose saved choice is the Mind keeps it running (enabled and started)" "enable --now yantrik-mind.service" "$(mind_run chosen installed settle)"
+is "choosing it starts it" "enable --now yantrik-mind.service" "$(mind_run unchosen installed start mind)"
+is "un-choosing it stops it, and it will not start at boot" "disable --now yantrik-mind.service" "$(mind_run chosen installed stop mind)"
+is "no Mind on the machine: nothing is asked of systemd" "" "$(mind_run chosen missing settle)"
+is "start refuses a Mind that is not installed and set up" "" "$(mind_run unchosen missing start mind)"
+no "start takes only the Mind" bash -c "$(declare -f fail hi_mind_apply); HI_MIND_UNIT=x; fail() { exit 1; }; id() { printf 0; }; hi_mind_apply start hermes"
+has "migrate-minds settles the Mind and never enables it itself" "hi_mind_settle" "$(sed -n '/^cmd_migrate_minds()/,/^}/p' "$up")"
+lacks "... no unconditional enable of the Mind's unit in it" "systemctl enable --now yantrik-mind" "$(sed -n '/^cmd_migrate_minds()/,/^}/p' "$up")"
+iso="$repo/deploy/yantrik-os/build-debian-iso.sh"
+lacks "the image never enables the Mind" "systemctl --global enable yantrik-mind" "$(cat "$iso")"
+has "... and checks it is installed and not enabled" "is enabled in the image" "$(cat "$iso")"
+has "the Mind's manifest names its unit as a system service" "system: true" "$(cat "$repo/harnesses/mind/harness.yaml")"
+has "... and the sudo'd updater takes start and stop for it" "start/stop hermes/mind" "$(cat "$here/yantrik-update-args")"
+
+echo
+if [ "$fails" = 0 ]; then echo "all selftest checks passed"; exit 0; fi
+echo "$fails selftest check(s) failed"; exit 1
