@@ -4,6 +4,7 @@
 use yantrik_ml::model_caps::ModelCaps;
 
 use crate::ai_accounts::{account::Account, consent::Consent, store::Catalogue};
+use crate::harness_catalogue::State;
 
 /// A mind in the Mind menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,7 +23,7 @@ pub struct MindSeen {
     pub name: String,
     pub attached: bool,
     pub active: bool,
-    /// The Harnesses row's state words when not attached: "not installed", "ready to start".
+    /// The catalogue key (e.g. "not_installed" or "ready") when unattached.
     pub state: String,
     /// Pointed at the gateway (Use Yantrik models).
     pub on_gateway: bool,
@@ -50,11 +51,11 @@ impl MindSeen {
     }
 }
 
-/// Whether choosing this unattached mind starts it: the installed Yantrik Mind whose unit is
-/// stopped (#1759). `state` is the Harnesses row's words. A mind not installed, or still being
-/// installed or set up, is not this: its row goes to Settings.
+/// The picker and the start decision both receive State::key() from the catalogue.
+/// Only an installed Yantrik Mind can be chosen before it attaches.
 pub fn starts_when_chosen(id: &str, state: &str) -> bool {
-    id == crate::memory_grants::FIRST_PARTY_MIND && matches!(state, "ready to start" | "would not start" | "starting up")
+    id == crate::memory_grants::FIRST_PARTY_MIND
+        && [State::Ready.key(), State::Failed.key(), State::Starting.key()].contains(&state)
 }
 
 pub fn mind_rows(minds: &[MindSeen]) -> Vec<MindRow> {
@@ -66,10 +67,10 @@ pub fn mind_rows(minds: &[MindSeen]) -> Vec<MindRow> {
             words: match (m.active, m.attached) {
                 (true, _) => format!("answering · {}", m.runs_on_words()),
                 (false, true) => format!("ready · {}", m.runs_on_words()),
-                (false, false) if starts_when_chosen(&m.id, &m.state.to_lowercase()) => "starts when you choose it".to_string(),
-                (false, false) => format!("{} · set it up in Settings", m.state.to_lowercase()),
+                (false, false) if starts_when_chosen(&m.id, &m.state) => "starts when you choose it".to_string(),
+                (false, false) => format!("{} · set it up in Settings", m.state.replace('_', " ")),
             },
-            selectable: m.attached || starts_when_chosen(&m.id, &m.state.to_lowercase()),
+            selectable: m.attached || starts_when_chosen(&m.id, &m.state),
             current: m.active,
         })
         .collect();

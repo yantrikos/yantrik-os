@@ -167,15 +167,10 @@ fn minds_seen_within(units_age: Duration) -> Vec<MindSeen> {
         if id.is_empty() || out.iter().any(|m| m.id == id) {
             continue;
         }
-        let state = row["state"].as_str().unwrap_or("not installed").replace(['_', '-'], " ");
+        let state = row["state"].as_str().unwrap_or(crate::harness_catalogue::State::NotInstalled.key()).to_owned();
         out.push(seen(id, row["name"].as_str().unwrap_or(id), false, false, state, false));
     }
     out
-}
-
-#[cfg(test)]
-pub(crate) fn picker_choice_goes_to_choose_for_test(id: &str, attached: bool, state: &str) -> bool {
-    picker_choice_goes_to_choose(id, attached, state)
 }
 
 /// Whether a press on a mind's row is a choice (attached, or an installed Mind that starts when
