@@ -3016,12 +3016,14 @@ mod mind_mode_tests {
         assert!(!one.contains(" 1 "), "one is a word here, not a digit: {one}");
         assert!(!one.contains("1 things"), "{one}");
 
-        let many = bypass_ended_body(&BypassEnded { back_to: Mode::Auto, unasked: 7 }, "Pi");
+        let legacy = bypass_ended_body(&BypassEnded { back_to: Mode::Auto, unasked: 7 }, "Pi");
+        assert!(legacy.starts_with("Yantrik is back to "), "{legacy}");
+        let many = bypass_ended_body(&BypassEnded { back_to: Mode::Auto, unasked: 7 }, "Robin");
         assert!(many.contains("It did 7 things without asking"), "{many}");
         // The mode's own published sentence, so the notification and the menu can never
         // describe `auto` differently.
         assert!(many.contains(Mode::Auto.meaning()), "{many}");
-        assert!(many.starts_with("Pi is back to \u{201c}Auto\u{201d}."), "{many}");
+        assert!(many.starts_with("Robin is back to \u{201c}Auto\u{201d}."), "{many}");
 
         for count in [0usize, 1, 2, 50] {
             let body = bypass_ended_body(&BypassEnded { back_to: Mode::Plan, unasked: count }, "");

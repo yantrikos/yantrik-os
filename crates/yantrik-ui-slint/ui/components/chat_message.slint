@@ -35,8 +35,11 @@ export component ChatMessage inherits Rectangle {
     in property <string> mind-id;
     // True when the previous message was from someone else (or there was none).
     in property <bool> group-start: true;
-    // The model behind a reply is a detail, not part of its name: shown only once asked for.
+    // The provider is the one recorded on the reply, even after a switch (#673).
+    // Old messages without a speaker fall back to the assistant's name.
+    property <string> speaker: root.data.mind != "" ? root.data.mind : root.mind-name;
     property <bool> show-details: false;
+    property <bool> has-details: root.data.model != "" || root.speaker == "Pi";
     // This reply's timeline while it arrives (wire/lens_timeline.rs), above the words. Empty for
     // every other message; a reply that has ended carries its own, folded, in its blocks.
     in property <[ContentBlock]> live: [];
@@ -161,12 +164,11 @@ export component ChatMessage inherits Rectangle {
                 horizontal-stretch: 1;
                 spacing: 0;
 
-                // Keep the recorded provider alongside the assistant when they differ.
-                // The legacy Pi placeholder is not a name for the assistant.
+                // Keep the legacy provider identifier in Details, separate from the assistant name.
                 if root.group-start : Text {
                     text: root.is-desktop ? "From the desktop"
                         : root.mind-name
-                          + (root.data.mind != "" && root.data.mind != root.mind-name && root.data.mind != "Pi" ? " · " + root.data.mind : "")
+                          + (root.speaker != root.mind-name && (root.speaker != "Pi" || root.show-details) ? " · " + root.speaker : "")
                           + (root.show-details && root.data.model != "" ? " · " + root.data.model : "");
                     color: root.is-desktop ? Theme.chat-text-2 : Theme.role-y;
                     font-size: Theme.fs-body;
@@ -174,7 +176,7 @@ export component ChatMessage inherits Rectangle {
                     wrap: word-wrap;
                     // Under the name, before the first line of the reply.
                 }
-                if root.group-start && !root.is-desktop && root.data.model != "" : Text {
+                if root.group-start && !root.is-desktop && root.has-details : Text {
                     text: root.show-details ? "Hide details" : "Details";
                     color: Theme.text-secondary;
                     font-size: Theme.fs-caption;
