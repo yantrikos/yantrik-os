@@ -122,7 +122,7 @@ export component NoticeCard inherits Rectangle {
                 label: root.summary ? "Details" : "Less";
                 accessible-label: self.label + " · " + root.data.title;
                 variant: 1;
-                size: 0;
+                size: 1;
                 clicked => { InboxState.detail-id = root.summary ? root.data.id : ""; }
             }
         }
