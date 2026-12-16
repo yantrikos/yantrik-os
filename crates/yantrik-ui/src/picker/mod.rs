@@ -173,6 +173,17 @@ fn minds_seen_within(units_age: Duration) -> Vec<MindSeen> {
     out
 }
 
+#[cfg(test)]
+pub(crate) fn picker_choice_goes_to_choose_for_test(id: &str, attached: bool, state: &str) -> bool {
+    picker_choice_goes_to_choose(id, attached, state)
+}
+
+/// Whether a press on a mind's row is a choice (attached, or an installed Mind that starts when
+/// chosen) rather than a trip to Settings.
+fn picker_choice_goes_to_choose(id: &str, attached: bool, state: &str) -> bool {
+    attached || menu::starts_when_chosen(id, state)
+}
+
 /// `id` as the menu sees it (`set_harness_llm` applies the picker's own rule to it).
 pub fn mind_seen(id: &str) -> Option<MindSeen> {
     minds_seen().into_iter().find(|m| m.id == id)
@@ -553,11 +564,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     g.on_choose_mind(move |id| {
         let Some(ui) = w.upgrade() else { return };
         let attached = crate::wire::harness::host().is_some_and(|h| h.list().iter().any(|e| e.id == id.as_str()));
-        if attached {
-            // The same path every other place that chooses a mind takes: remembered, published.
+        if picker_choice_goes_to_choose(&id, attached, mind_seen(&id).map(|m| m.state).as_deref().unwrap_or("")) {
+            // The one function every entry point calls (`wire::harness::choose_mind`), through the
+            // shell's callback: remembered, started when it must be, published.
             ui.invoke_use_harness(id);
         } else {
-            // Not here yet: the row that installs or starts it is the one press that helps.
+            // Not installed: the row that installs it is the one press that helps.
             open_settings(&ui, HARNESSES_SECTION);
         }
         render(&ui, &b);

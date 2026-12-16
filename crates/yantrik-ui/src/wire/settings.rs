@@ -313,6 +313,7 @@ pub fn preference(chosen: &str) -> &str {
 /// undone by the next `persist`, which writes the whole struct from memory and would know
 /// nothing about this field having changed on disk.
 pub fn set_preferred_mind(id: &str) {
+    let previous = chosen_mind();
     if let Some(shared) = LIVE.get() {
         if let Ok(mut settings) = shared.lock() {
             if settings.preferred_mind == id {
@@ -321,14 +322,19 @@ pub fn set_preferred_mind(id: &str) {
             settings.preferred_mind = id.to_string();
         }
         persist(shared);
-        return;
+    } else {
+        let mut settings = load();
+        if settings.preferred_mind == id {
+            return;
+        }
+        settings.preferred_mind = id.to_string();
+        save(&settings);
     }
-    let mut settings = load();
-    if settings.preferred_mind == id {
-        return;
+    // The image carries Yantrik Mind but never starts it (#1759): choosing it starts its service,
+    // and choosing another mind stops it.
+    if let Some(verb) = crate::harness_install::mind_unit_change(&previous, id) {
+        crate::harness_install::apply_mind_unit_change(verb);
     }
-    settings.preferred_mind = id.to_string();
-    save(&settings);
 }
 
 /// What a mind on the socket may do without being asked. Empty means the file predates modes.
@@ -1541,6 +1547,16 @@ mod tests {
         assert_eq!(shown_address(""), "");
         let code = include_str!("settings.rs");
         assert_eq!(code.matches("base_url: e.base_url.clone().into()").count(), 1, "only this line, in this test, names it");
+    }
+
+    /// #1759: the nightly image carries Yantrik Mind, and carrying it is not choosing it. The one
+    /// switch is `DEFAULT_MIND`; while it names something else, a Mind that is installed and
+    /// attached answers only for a person who picked it.
+    #[test]
+    fn yantrik_mind_on_the_image_is_not_the_default() {
+        assert_ne!(DEFAULT_MIND, crate::memory_grants::FIRST_PARTY_MIND);
+        assert_ne!(preference(""), crate::memory_grants::FIRST_PARTY_MIND);
+        assert_eq!(preference("mind"), "mind", "a person who chose it still gets it");
     }
 
     #[test]

@@ -85,6 +85,11 @@ pub struct Manifest {
     /// starts — Hermes is a plugin inside its own gateway.
     #[serde(default)]
     pub unit: String,
+    /// The unit is a system service under its own account, not one of the person's user units
+    /// (Yantrik Mind, #411). It is read from the system manager, and started and stopped by root's
+    /// updater (`yantrik-update harness start|stop <id>`), never by `systemctl --user`.
+    #[serde(default)]
+    pub system: bool,
     /// Must all be there before the unit can do anything at all.
     #[serde(default)]
     pub requires: Vec<Need>,
@@ -551,7 +556,7 @@ fn from_manifest(machine: &Machine, manifest: &Manifest, attached: Option<&Entry
             } else {
                 // The unit file was never put where systemd looks. Worth saying, because
                 // "enable --now" is about to fail with a sentence about a unit not found.
-                format!("{} is not installed as a user unit yet", manifest.unit)
+                format!("{} is not installed as a {} yet", manifest.unit, if manifest.system { "service" } else { "user unit" })
             }
         }
         State::Failed => format!("{} started and gave up", manifest.unit),
@@ -981,12 +986,20 @@ pub fn shell_quote(value: &str) -> String {
 /// read on a timer while the page is open, and four process spawns every couple of seconds on an
 /// idle desktop is exactly the kind of thing that turns up later as a battery complaint.
 pub fn read_units(units: &[String]) -> HashMap<String, Unit> {
+    read_units_in(true, units)
+}
+
+/// [`read_units`] for the person's user manager (`user`) or for the system's.
+pub fn read_units_in(user: bool, units: &[String]) -> HashMap<String, Unit> {
     let mut out: HashMap<String, Unit> = HashMap::new();
     if units.is_empty() {
         return out;
     }
-    let output = std::process::Command::new("systemctl")
-        .arg("--user")
+    let mut command = std::process::Command::new("systemctl");
+    if user {
+        command.arg("--user");
+    }
+    let output = command
         .arg("show")
         .args(units)
         .arg("--property=Id,LoadState,ActiveState,SubState,UnitFileState")
@@ -1012,7 +1025,7 @@ pub fn read_units(units: &[String]) -> HashMap<String, Unit> {
             active: matches!(active, "active" | "activating" | "reloading"),
             failed: active == "failed",
             enabled: fields.get("UnitFileState").copied().unwrap_or("") == "enabled",
-            log: if active == "failed" { journal(id) } else { String::new() },
+            log: if active == "failed" { journal(id, user) } else { String::new() },
         };
         out.insert(id.to_string(), unit);
     }
@@ -1020,9 +1033,13 @@ pub fn read_units(units: &[String]) -> HashMap<String, Unit> {
 }
 
 /// The last lines of a unit's journal, for a row that has to say why it gave up.
-fn journal(unit: &str) -> String {
-    let output = std::process::Command::new("journalctl")
-        .args(["--user", "-u", unit, "-n"])
+fn journal(unit: &str, user: bool) -> String {
+    let mut command = std::process::Command::new("journalctl");
+    if user {
+        command.arg("--user");
+    }
+    let output = command
+        .args(["-u", unit, "-n"])
         .arg(LOG_LINES.to_string())
         .args(["--no-pager", "-o", "cat"])
         .output();
@@ -1075,9 +1092,10 @@ pub fn machine_within(jobs: HashMap<String, JobView>, max_age: std::time::Durati
 fn gather() -> Machine {
     let home = home();
     let manifests = manifests();
-    let units: Vec<String> = {
+    let names_of = |system: bool| -> Vec<String> {
         let mut names: Vec<String> = manifests
             .values()
+            .filter(|m| m.system == system)
             .map(|m| m.unit.clone())
             .filter(|u| !u.is_empty())
             .collect();
@@ -1085,11 +1103,13 @@ fn gather() -> Machine {
         names.dedup();
         names
     };
+    let mut units = read_units_in(true, &names_of(false));
+    units.extend(read_units_in(false, &names_of(true)));
     Machine {
         config_dir: home.join(".config/yantrik"),
         home,
         path_dirs: path_dirs(),
-        units: read_units(&units),
+        units,
         manifests,
         jobs: HashMap::new(),
         mind_installed: Path::new(MIND_PROGRAM).exists(),

@@ -14,6 +14,7 @@ use yantrik_harness::{Answer, Capabilities, Chunk, Harness, Health, Host, Turn};
 use crate::app_context::AppContext;
 use crate::bridge::CompanionBridge;
 use crate::harness_catalogue::{self, Manifest};
+pub use super::harness_choice::{choose_mind, Chosen};
 use crate::{App, HarnessData, HarnessRowData};
 
 /// How often the list is refreshed.
@@ -249,15 +250,13 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let host = host.clone();
         ui.on_use_harness(move |id| {
             let Some(ui) = weak.upgrade() else { return };
-            match choose(&host, &id) {
-                Ok(()) => {
+            match choose_mind(&host, &id) {
+                Ok(Chosen::Answering) => {
                     tracing::info!(harness = %id, "Now answering");
-                    // Remembered, because choosing a mind is a decision about the machine and
-                    // not about this run of the shell. It was not: the id lived in the host and
-                    // the host lives with the process, so every update, crash or reboot handed
-                    // the conversation back to the built-in without saying so — and the picker
-                    // still showed the right name until you looked.
-                    crate::wire::settings::set_preferred_mind(&id);
+                    ui.set_harness_error("".into());
+                }
+                Ok(Chosen::Starting) => {
+                    tracing::info!(harness = %id, "Chosen; starting it");
                     ui.set_harness_error("".into());
                 }
                 // Shown rather than logged: the person just clicked something and is owed an

@@ -916,10 +916,8 @@ ok "YantrikDB at /opt/yantrik/memory ($(sudo du -sh "$ROOTFS/opt/yantrik/memory"
 
 # ── The mind, beside the OS ──
 #
-# Installed and enabled, never configured: the OS holds no model, endpoint or key for
-# it. Its user unit reads the mind's own settings file, and with no model in it the mind
-# asks for one in the desktop chat. Enabled globally (/etc/systemd/user), so it runs for
-# whichever user the installer creates, not only for `yantrik`.
+# Installed and not enabled, never configured: the OS holds no model, endpoint or key for
+# it. It is not started until a person chooses it (#1759); see the unit install below.
 if [ "${YANTRIK_ISO_WITHOUT_MIND:-0}" = "1" ]; then
     warn "Building WITHOUT a mind (YANTRIK_ISO_WITHOUT_MIND=1) — the desktop will have only its builtin companion"
 else
@@ -956,20 +954,26 @@ else
     sudo chown -R root:root "$ROOTFS/opt/yantrik-mind"
     sudo chown root:root "$ROOTFS/etc/systemd/user/yantrik-mind.service" "$ROOTFS/etc/systemd/user/yantrik-memory.service"
     sudo chmod 644 "$ROOTFS/etc/systemd/user/yantrik-mind.service" "$ROOTFS/etc/systemd/user/yantrik-memory.service"
-    sudo chroot "$ROOTFS" systemctl --global enable yantrik-mind.service \
-        || fail "could not enable yantrik-mind.service for users"
+    # Installed, NOT enabled (#1759): the unit is present and nothing starts it. A Mind nobody
+    # chose would run agent code under its own account and token and, once any model is set, spend
+    # quota nobody asked for. Choosing it (Settings or the picker) starts it, via
+    # `yantrik-update harness start mind`; choosing another stops it.
 
     for required in yantrik-mind yantrik-memory; do
         [ -x "$ROOTFS/opt/yantrik-mind/bin/$required" ] \
             || fail "$required missing from the image — the ISO would boot without its mind"
     done
-    [ -L "$ROOTFS/etc/systemd/user/default.target.wants/yantrik-mind.service" ] \
-        || fail "yantrik-mind.service is not enabled in the image"
+    [ -f "$ROOTFS/etc/systemd/user/yantrik-mind.service" ] \
+        || fail "yantrik-mind.service is not installed in the image"
+    # -L as well as -e (the links are absolute): no enable link for the Mind anywhere, user or system.
+    for link in "$ROOTFS"/etc/systemd/user/*.wants/yantrik-mind.service "$ROOTFS"/etc/systemd/system/*.wants/yantrik-mind.service; do
+        { [ -e "$link" ] || [ -L "$link" ]; } && fail "yantrik-mind.service is enabled in the image ($link) — it would run for a person who never chose it"
+    done
     # -L as well as -e: the enable link is absolute, so from the host -e alone never sees it.
     { [ ! -e "$ROOTFS/etc/systemd/user/default.target.wants/yantrik-memory.service" ] \
         && [ ! -L "$ROOTFS/etc/systemd/user/default.target.wants/yantrik-memory.service" ]; } \
         || fail "yantrik-memory.service is enabled — it would fight the mind for the memory file"
-    ok "Yantrik Mind $(sed -n 's/^commit=//p' "$ROOTFS/opt/yantrik-mind/BUILD" 2>/dev/null) installed beside the OS, enabled for every user"
+    ok "Yantrik Mind $(sed -n 's/^commit=//p' "$ROOTFS/opt/yantrik-mind/BUILD" 2>/dev/null) installed beside the OS and not enabled (it starts only when a person chooses it)"
 fi
 
 # ═══════════════════════════════════════════════════════════════

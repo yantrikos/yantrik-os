@@ -495,15 +495,63 @@ hi_run() { # <name> <args...>
   return "$rc"
 }
 
+# ── Yantrik Mind: installed for everyone, started only for a person who chose it (#1759) ──
+#
+# The image carries the Mind with its unit present and NOT enabled. A Mind nobody chose would run
+# agent code under its own account and token in the background and, once any model is configured,
+# spend quota nobody asked for (the epic's guardrail: no new unattended model calls). So it starts
+# the way a harness starts here: the desktop asks root's updater (`harness start mind`) when the
+# person chooses it, and `harness stop mind` when they choose another.
+HI_MIND_UNIT=yantrik-mind.service
+hi_mind_present() { [ -x /opt/yantrik-mind/bin/yantrik-mind ] && [ -f "/etc/systemd/system/$HI_MIND_UNIT" ]; }
+# Whether the desktop's person chose the Mind: their saved choice (preferred_mind in their
+# settings.yaml), read as them. Root never opens a file in a person's home. Prints yes or no.
+hi_mind_chosen() {
+  local owner home v
+  owner="$(desktop_owner)" || { printf no; return; }
+  case "$owner" in ''|root|*[!a-zA-Z0-9_-]*) printf no; return ;; esac
+  home="$(getent passwd "$owner" | cut -d: -f6)"
+  v="$(runuser -u "$owner" -- sed -n 's/^preferred_mind:[[:space:]]*//p' "$home/.config/yantrik/settings.yaml" 2>/dev/null | head -1 | tr -d "\"' \r")"
+  [ "$v" = mind ] && printf yes || printf no
+}
+# start|stop mind, as root.
+hi_mind_apply() { # <start|stop> <mind>
+  [ "$2" = mind ] || fail "usage: yantrik-update harness $1 mind"
+  [ "$(id -u)" = 0 ] || fail "run as root"
+  case "$1" in
+    start)
+      hi_mind_present || fail "Yantrik Mind is not installed and set up here (run: sudo yantrik-update migrate-minds); nothing was started"
+      systemctl enable --now "$HI_MIND_UNIT" >/dev/null 2>&1 || fail "$HI_MIND_UNIT would not start (journalctl -u $HI_MIND_UNIT)"
+      info "Yantrik Mind started, and will start at boot while it is the chosen mind" ;;
+    stop)
+      systemctl disable --now "$HI_MIND_UNIT" >/dev/null 2>&1 || true
+      info "Yantrik Mind stopped, and will not start at boot" ;;
+  esac
+}
+# After the Mind's account is set up (migrate-minds): running only if chosen, and otherwise not
+# enabled and not started.
+hi_mind_settle() {
+  hi_mind_present || { info "Yantrik Mind is not installed here; its memory (if any) waits in /var/lib/yantrik-mind"; return 0; }
+  if [ "$(hi_mind_chosen)" = yes ]; then
+    systemctl enable --now "$HI_MIND_UNIT" >/dev/null 2>&1 \
+      && info "Yantrik Mind runs as yantrik-mind now (it is the chosen mind)" \
+      || warn "the mind's unit did not start; see: sudo -n /usr/lib/yantrik/yantrik-mind-log"
+  else
+    systemctl disable --now "$HI_MIND_UNIT" >/dev/null 2>&1 || true
+    info "Yantrik Mind is set up under its own account and not started: it has not been chosen"
+  fi
+}
+
 cmd_harness() {
   local sub="${1:-}"; shift || true
   case "$sub" in
-    install|restart|reload|model|run|status) ;;
-    *) fail "usage: yantrik-update harness install|restart|reload|model|run|status hermes" ;;
+    install|restart|reload|model|run|status|start|stop) ;;
+    *) fail "usage: yantrik-update harness install|restart|reload|model|run|status|start|stop hermes|mind" ;;
   esac
   migrate_if_needed
   elevate "$sub" "$@"
   case "$sub" in
+    start|stop) hi_mind_apply "$sub" "${1:-}" ;;
     install) hi_install "${1:-}" ;;
     restart) hi_restart "${1:-}" ;;
     reload) hi_reload "${1:-}" ;;

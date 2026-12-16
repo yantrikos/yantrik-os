@@ -6,10 +6,12 @@ name: Yantrik Mind
 detail: The flagship mind, with this machine's own YantrikDB memory
 docs: README.md
 
-# No `unit`: the Mind runs under its own account as a system service (yantrik-mind.service, set up
-# on the first boot by yantrik-update migrate-minds, #713 / PR #749), not as one of the person's
-# user units, so the row never offers to start it from here. Once it attaches it is offered for
-# Use like any other mind.
+# The Mind is a system service under its own account (yantrik-mind.service, #411), not one of the
+# person's user units, so `system: true`: Start and Install ask root's updater (`yantrik-update
+# harness start mind`), the same path every harness's start goes through. The image installs it
+# NOT enabled (#1759): it starts when a person chooses it and stops when they choose another.
+unit: yantrik-mind.service
+system: true
 
 requires:
   - file: /opt/yantrik-mind/bin/yantrik-mind
@@ -18,7 +20,7 @@ requires:
     why: written by Install once the Mind has attached to this desktop
 
 install:
-  # Nothing to fetch and nothing to configure: the Mind's own first-boot setup (#749) installs and
-  # starts its service. This checks it is running and attached, and says what to do if not.
+  # Nothing to fetch and nothing to configure: this starts the service (the image does not) and
+  # checks it attached, and says what to do if not.
   command: sh {dir}/../lib/install/mind.sh
-  doing: checking that Yantrik Mind is running and attached
+  doing: starting Yantrik Mind and checking that it attached
