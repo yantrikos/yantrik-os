@@ -5,4 +5,4 @@
 # To bump the Mind: replace the sha below with the new commit (git ls-remote
 # https://github.com/yantrikos/yantrik-mind os-shared-memory) and open a one-line PR. The ISO
 # workflow's boot test is the check; a bundle that fails mind-capabilities.sh stops the build.
-a8f2fdb6be2c1adb7be7d51a4245b78c9d60721c
+29167132e994566b307001fc869833b149e52279
