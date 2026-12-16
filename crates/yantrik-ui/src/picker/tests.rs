@@ -380,3 +380,17 @@ fn a_withdrawn_tier_the_gateway_refused_is_never_connected_and_says_why() {
         assert!(!s.words.contains("not set up"), "{code}: {}", s.words);
     }
 }
+
+#[test]
+fn an_installed_stopped_mind_says_it_starts_when_chosen_and_is_selectable() {
+    let mut m = mind("mind", false, true);
+    m.attached = false;
+    m.active = false;
+    m.state = "ready to start".into();
+    let rows = mind_rows(&[m]);
+    assert_eq!(rows[0].words, "starts when you choose it");
+    assert!(rows[0].selectable);
+    assert!(super::picker_choice_goes_to_choose_for_test("mind", false, "ready to start"));
+    assert!(!super::picker_choice_goes_to_choose_for_test("mind", false, "not installed"));
+    assert!(!super::picker_choice_goes_to_choose_for_test("hermes", false, "ready to start"));
+}

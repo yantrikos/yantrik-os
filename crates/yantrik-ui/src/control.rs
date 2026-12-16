@@ -1739,14 +1739,13 @@ pub fn publish(
                 }
                 let host = crate::wire::harness::host()
                     .ok_or_else(|| "the harness host is not running".to_string())?;
-                // The same refusal the Settings page's *Use this* gets: a mind whose process
-                // is gone has already left `harnesses`, and choosing it anyway is answered
-                // with what is attached rather than a quiet success (#67).
-                crate::wire::harness::choose(host, &id)?;
-                // The same memory the Settings screen writes. A choice made here is a choice
-                // about the machine, and an agent that switches minds should not have its
-                // decision quietly undone by the next restart any more than a person should.
-                crate::wire::settings::set_preferred_mind(&id);
+                // The one function the Lens picker and Settings' *Use this* call too: it chooses
+                // an attached mind, remembers the choice, and starts an installed Mind that is
+                // stopped (#1759).
+                let outcome = crate::wire::harness::choose_mind(host, &id)?;
+                if outcome == crate::wire::harness::Chosen::Starting {
+                    return Ok(serde_json::json!({ "chosen": id, "starting": true }));
+                }
                 Ok(serde_json::json!({
                     "answering": id,
                     "tools": host.list().iter().find(|e| e.id == id).map(|e| e.capabilities.tools),

@@ -50,6 +50,13 @@ impl MindSeen {
     }
 }
 
+/// Whether choosing this unattached mind starts it: the installed Yantrik Mind whose unit is
+/// stopped (#1759). `state` is the Harnesses row's words. A mind not installed, or still being
+/// installed or set up, is not this: its row goes to Settings.
+pub fn starts_when_chosen(id: &str, state: &str) -> bool {
+    id == crate::memory_grants::FIRST_PARTY_MIND && matches!(state, "ready to start" | "would not start" | "starting up")
+}
+
 pub fn mind_rows(minds: &[MindSeen]) -> Vec<MindRow> {
     let mut rows: Vec<MindRow> = minds
         .iter()
@@ -59,9 +66,10 @@ pub fn mind_rows(minds: &[MindSeen]) -> Vec<MindRow> {
             words: match (m.active, m.attached) {
                 (true, _) => format!("answering · {}", m.runs_on_words()),
                 (false, true) => format!("ready · {}", m.runs_on_words()),
+                (false, false) if starts_when_chosen(&m.id, &m.state.to_lowercase()) => "starts when you choose it".to_string(),
                 (false, false) => format!("{} · set it up in Settings", m.state.to_lowercase()),
             },
-            selectable: m.attached,
+            selectable: m.attached || starts_when_chosen(&m.id, &m.state.to_lowercase()),
             current: m.active,
         })
         .collect();
