@@ -23,6 +23,7 @@
 import { Theme, ThemeMode } from "theme.slint";
 import { ParticleField } from "components/particle_field.slint";
 import { DesktopHome } from "components/desktop_home.slint";
+import { FirstLightDesk } from "components/first_light_desk.slint";
 import { DockButton } from "components/grounded_dock.slint";
 import { StatusBar } from "components/status_bar.slint";
 import { DockItem } from "components/app_dock.slint";
@@ -244,7 +245,17 @@ export component DesktopScreen inherits Rectangle {
         : (root.width - root.home-inset + min(760px, root.width - root.home-inset - 48px)) / 2;
     // Where the Bench starts: under the home, which ends where its content ends. A test that draws
     // this screen finds the icons by it (tests/ui-preview/src/bench_tests.rs).
-    out property <length> bench-top: home.y + home.content-height + 8px;
+    // The Bench needs a positive initial area to publish its icons. Leave whole rows
+    // for them, independent of the handover's text and the width of the Lens.
+    property <int> icon-columns: max(1, floor((root.width - 2 * BenchState.pad-x) / BenchState.cell-w));
+    property <int> icon-rows: BenchState.show-icons ? ceil(BenchState.items.length / root.icon-columns) : 0;
+    // Once icons span several rows, leave a four-row working area for placement and dragging.
+    property <length> desk-height: max(200px, self.height - Theme.status-bar-height - Theme.taskbar-height - Theme.sp-6
+        - (root.icon-rows > 1 ? max(4, root.icon-rows) : root.icon-rows) * BenchState.cell-h - 2 * BenchState.pad-y);
+    property <bool> day-desk: !root.agent-mode && !root.bridge
+        && root.width - root.home-inset >= (root.desk-height >= 340px ? 740px : 1080px);
+    out property <length> bench-top: root.day-desk ? root.desk-height
+        : min(home.y + home.content-height + Theme.sp-2, root.desk-height);
     out property <length> lens-left-edge: root.width - lens.panel-width - Theme.chat-panel-gap;
     property <length> content-left: root.show-work-rail ? 316px : max(24px, (root.width - root.right-inset - 860px) / 2);
     property <length> content-right: root.right-inset + (root.show-work-rail ? 4px : root.content-left);
@@ -319,10 +330,6 @@ export component DesktopScreen inherits Rectangle {
             }
         }
 
-        // The one desktop home. Everyday and agent mode are the same component with a flag: they
-        // used to be two designs (a different search field, different pin tiles, different
-        // spacing; the agent one lived here, 380 lines of it). Agent mode only adds what the mind
-        // proposes and the day-one card, and sits in the centre column the work rail leaves.
         if root.bridge && !root.focus-mode : DeskBridge {
             width: 100%;
             height: 100%;
@@ -335,8 +342,23 @@ export component DesktopScreen inherits Rectangle {
             minds-peek-opened => { root.minds-peek-opened(); }
         }
 
+        if root.day-desk && !root.focus-mode : FirstLightDesk {
+            x: 0px; y: 0px;
+            date: root.date-text;
+            width: parent.width - root.home-inset;
+            height: root.desk-height;
+            greeting: root.greeting-text;
+            clock: root.clock-text;
+            assistant: root.assistant-name;
+            online: root.companion-online;
+            ask => { root.lens-open = true; root.open-lens(); }
+            calendar => { root.launch-app("calendar"); }
+            connect => { root.active-mind-clicked(); }
+        }
+
+        // Agent mode and narrow spaces beside an open panel keep the compact home.
         home := DesktopHome {
-            visible: !root.focus-mode && !root.bridge;
+            visible: !root.focus-mode && !root.bridge && !root.day-desk;
             // Centred in what the mind panel, or the open chat, leaves, not under it: with the
             // chat open over its right side the home card's "Open companion" was cut to "Open
             // companio" (13 Oct).
@@ -347,7 +369,7 @@ export component DesktopScreen inherits Rectangle {
             width: root.agent-mode ? max(0px, parent.width - root.content-left - root.content-right)
                                    : max(0px, min(720px, parent.width - root.home-inset - self.x - 24px));
             height: root.agent-mode ? max(0px, parent.height - self.y - Theme.taskbar-height - 24px)
-                                    : min(self.content-height, max(0px, parent.height - self.y - Theme.taskbar-height - 24px));
+                                    : max(0px, root.bench-top - self.y - Theme.sp-2);
             agent-mode: root.agent-mode;
             clock: root.clock-text;
             date: root.date-text;

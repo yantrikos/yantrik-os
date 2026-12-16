@@ -260,9 +260,10 @@ export component DesktopHome inherits Rectangle {
     // Declared after the Flickable on purpose: a later sibling is hit first, so the buttons get
     // their clicks and the full-size Flickable does not take the press.
     line := OneTrueLine {
-        x: 0; y: 0;
+        x: 0; y: flick.viewport-y;
         width: root.width;
         clock: root.clock;
+        show-clock: root.agent-mode;
         date: root.date;
         // The rows start 32 px under the block (the flow's padding, spacer and spacing); the scrim reaches 40 px past them so the lowest row is as well covered as the sentence.
         below: root.next-h > 0px ? 72px + root.next-h : 0px;

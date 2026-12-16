@@ -1,8 +1,6 @@
-// The desk's fixed scenes (S18), drawn by src/desk_scenes.rs: the bar as on the bare desktop
-// (`airy`, its centre clock hidden because the desk has its own) over the photograph, and the
-// production DesktopHome. What it shows comes from the globals the scene sets.
+// Desktop fixtures use the same handover and clock as the everyday desk.
 import { Theme } from "theme.slint";
-import { DesktopHome } from "components/desktop_home.slint";
+import { FirstLightDesk } from "components/first_light_desk.slint";
 import { StatusBar } from "components/status_bar.slint";
 
 export { OneLineState } from "components/one_true_line.slint";
@@ -14,15 +12,15 @@ export component DeskProbe inherits Window {
     default-font-family: Theme.font-ui;
     // `desk-bright`: the brightest kind of picture, a flat light sand ground, for the rows' contrast.
     in property <bool> bright: false;
-    Image { width: 100%; height: 100%; source: @image-url("../../crates/yantrik-ui-slint/ui/wallpapers/serenity.png"); image-fit: cover; }
+    Image { width: 100%; height: 100%; source: @image-url("../../crates/yantrik-ui-slint/ui/wallpapers/first-light/first-light-1280x800.png"); image-fit: cover; }
     if root.bright : Rectangle { background: Colors.rgb(205, 185, 165); }
-    StatusBar { y: 0px; clock-text: "10:24"; date-text: "Wed 9 Dec"; network-online: true; airy: true; }
-    DesktopHome {
-        x: 96px; y: 52px;
-        width: 720px; height: parent.height - 120px;
-        clock: "10:24";
-        date: "WEDNESDAY, 9 DECEMBER";
-        mind-name: "Yantrik Mind"; online: true;
-        pins: [];
+    FirstLightDesk {
+        x: 0px; y: Theme.status-bar-height;
+        width: parent.width;
+        height: parent.height - Theme.status-bar-height - Theme.taskbar-height - Theme.sp-8 - Theme.sp-2;
+        greeting: "Good morning, Ravi";
+        clock: "09:51"; date: "Wednesday 9 December";
+        assistant: "Yantrik"; online: true;
     }
+    StatusBar { y: 0px; clock-text: "09:51"; date-text: "Wed 9 Dec"; network-online: true; airy: true; clock-on-desk: true; }
 }

@@ -14,6 +14,8 @@ export struct DeskNextRow {
     title: string,
     // "09:30", or "All day".
     when: string,
+    // Local wall-clock time for the day arc, independent of the display text.
+    minute: int,
     // Not today's: the row wears a small "Tomorrow".
     tomorrow: bool,
     // A prepared folder exists for it: the gold line.
@@ -21,6 +23,7 @@ export struct DeskNextRow {
 }
 
 export global DeskNextState {
+    in property <int> now-minute;
     in property <[DeskNextRow]> rows: [];
 }
 

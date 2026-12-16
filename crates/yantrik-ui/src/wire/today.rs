@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use yantrik_ipc_contracts::calendar::{method, month_grid, CalendarEvent, EventsParams, WeekStart};
 
@@ -168,6 +168,7 @@ const DESK_ROWS: usize = 3;
 pub(crate) struct DeskRow {
     pub title: String,
     pub when: String,
+    pub minute: i32,
     pub tomorrow: bool,
     /// A prepared folder exists for it: the gold line.
     pub prepared: bool,
@@ -200,6 +201,7 @@ pub(crate) fn desk_rows(events: &[CalendarEvent], now: NaiveDateTime, subject_ev
         .map(|(t, e)| DeskRow {
             title: e.title.clone(),
             when: t.format("%H:%M").to_string(),
+            minute: super::bridge::minute_of_day(t.hour(), t.minute()),
             tomorrow: t.date() != today,
             prepared: prepared.contains(&yantrik_ipc_contracts::notifications::prepared::card_item_id(&e.id)),
         })
@@ -212,6 +214,9 @@ pub(super) fn parse_start(iso: &str) -> Option<NaiveDateTime> {
 
 /// Read today's events through a week on, off the UI thread, then draw. At most one read at a time.
 pub(super) fn refresh_desk(ui: &App) {
+    // The clock tick moves the marker even if the previous calendar read is still in flight.
+    let now = Local::now();
+    ui.global::<DeskNextState>().set_now_minute(super::bridge::minute_of_day(now.hour(), now.minute()));
     if DESK_READING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -279,7 +284,7 @@ pub(super) fn repaint_desk(ui: &App) {
     }
     ui.global::<DeskNextState>().set_rows(ModelRc::new(VecModel::from(
         rows.iter()
-            .map(|r| DeskNextRow { title: r.title.as_str().into(), when: r.when.as_str().into(), tomorrow: r.tomorrow, prepared: r.prepared })
+            .map(|r| DeskNextRow { title: r.title.as_str().into(), when: r.when.as_str().into(), minute: r.minute, tomorrow: r.tomorrow, prepared: r.prepared })
             .collect::<Vec<_>>(),
     )));
     *drawn = rows;
@@ -420,6 +425,8 @@ mod tests {
     fn the_sentences_subject_is_not_a_row() {
         let by_id = desk_rows(&day_events(), at(9, 0), "Stand-up", "", &HashSet::new());
         assert_eq!(by_id[0].title, "Design review");
+        assert_eq!(by_id.iter().map(|r| r.minute).collect::<Vec<_>>(), [660, 960, 540]);
+        assert!(by_id[2].tomorrow);
         let by_name = desk_rows(&day_events(), at(9, 0), "", "Design review", &HashSet::new());
         assert_eq!(by_name.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Stand-up", "Dentist", "Planning"]);
     }
@@ -458,7 +465,7 @@ mod tests {
     }
 
     fn row(title: &str) -> DeskRow {
-        DeskRow { title: title.into(), when: "09:00".into(), tomorrow: false, prepared: false }
+        DeskRow { title: title.into(), when: "09:00".into(), minute: 540, tomorrow: false, prepared: false }
     }
 
     /// A mind gets the judged form of a title that names a secret; the person's own `yos` the words.
