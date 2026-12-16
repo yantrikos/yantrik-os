@@ -47,11 +47,13 @@ apps/text-editor/src/intents/documents.rs :: read
 # crates/yantrik-ui/src/caller_class.rs: reads or shows; changes nothing the person keeps
 crates/yantrik-ui/src/caller_class.rs :: caller_class
 
-# crates/yantrik-ui/src/control.rs: opens, closes or reads one of the shell's own views; `lock` locks the screen
+# crates/yantrik-ui/src/control.rs: opens, closes or reads one of the shell's own views; `lock` locks the screen; `show_app` opens or raises the person's own app window, only in a turn the person started (#1774)
 crates/yantrik-ui/src/control.rs :: close_lens
 crates/yantrik-ui/src/control.rs :: lock
 crates/yantrik-ui/src/control.rs :: memory_validate
 crates/yantrik-ui/src/control.rs :: open_lens
+crates/yantrik-ui/src/control.rs :: show_app
+crates/yantrik-ui/src/control.rs :: show_app
 crates/yantrik-ui/src/control.rs :: reach_of
 crates/yantrik-ui/src/control.rs :: read_message
 crates/yantrik-ui/src/control.rs :: show_desktop
