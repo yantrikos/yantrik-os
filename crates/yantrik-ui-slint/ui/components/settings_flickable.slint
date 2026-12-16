@@ -1,0 +1,82 @@
+import { Theme } from "theme.slint";
+
+// The Settings focus scope receives unhandled keys even while focus is on
+// the sidebar. A sequence number lets repeated Page Down presses land.
+export struct PageNavigation {
+    key: string,
+    sequence: int,
+}
+
+export component SettingsFlickable inherits Rectangle {
+    // A wheel or thumb drag can hide the focused control. Keep subsequent
+    // page keys on the persistent Settings scope, even across page changes.
+    callback manual-scroll();
+    in property <PageNavigation> navigation;
+    in property <length> viewport-width: self.width;
+    in property <length> viewport-height;
+    in-out property <length> viewport-y <=> flick.viewport-y;
+    private property <length> limit: max(0px, root.viewport-height - root.height);
+    private property <length> step: max(root.height / 2, root.height - Theme.h-prominent);
+
+    function scroll-to(offset: length) {
+        root.viewport-y = clamp(offset, -root.limit, 0px);
+    }
+
+    changed limit => { root.scroll-to(root.viewport-y); }
+    changed navigation => {
+        if (root.navigation.key == Key.PageDown) { root.scroll-to(root.viewport-y - root.step); }
+        if (root.navigation.key == Key.PageUp) { root.scroll-to(root.viewport-y + root.step); }
+        if (root.navigation.key == Key.Home) { root.scroll-to(0px); }
+        if (root.navigation.key == Key.End) { root.scroll-to(-root.limit); }
+    }
+
+    // Keep the controls inside the native Flickable so tabbing to one
+    // outside the visible area still brings it into view.
+    flick := Flickable {
+        width: root.width;
+        height: root.height;
+        viewport-width: root.viewport-width;
+        viewport-height: root.viewport-height;
+        flicked => { root.manual-scroll(); }
+        @children
+    }
+
+    if root.limit > 0px : rail := TouchArea {
+        width: Theme.sp-3;
+        height: root.height;
+        x: root.width - self.width;
+        property <length> travel: self.height - thumb.height;
+        property <length> grab;
+        property <bool> dragging: false;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.manual-scroll();
+                if (self.mouse-y < thumb.y) { root.scroll-to(root.viewport-y + root.step); }
+                else if (self.mouse-y > thumb.y + thumb.height) { root.scroll-to(root.viewport-y - root.step); }
+                else {
+                    self.grab = self.mouse-y - thumb.y;
+                    self.dragging = true;
+                }
+            }
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { self.dragging = false; }
+        }
+        moved => {
+            if (self.dragging && self.travel > 0px) {
+                root.scroll-to(-(self.mouse-y - self.grab) / self.travel * root.limit);
+            }
+        }
+        scroll-event(e) => {
+            root.manual-scroll();
+            root.scroll-to(root.viewport-y + e.delta-y);
+            return accept;
+        }
+        thumb := Rectangle {
+            width: rail.has-hover || rail.dragging ? Theme.sp-2 : Theme.sp-1;
+            x: (rail.width - self.width) / 2;
+            height: min(rail.height, max(Theme.h-regular, rail.height * rail.height / max(1px, root.viewport-height)));
+            y: clamp(-root.viewport-y / max(1px, root.limit), 0, 1) * rail.travel;
+            border-radius: self.width / 2;
+            background: rail.dragging ? Theme.accent : Theme.text-dim;
+        }
+    }
+}

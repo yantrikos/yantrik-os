@@ -5,6 +5,7 @@ import { Theme } from "theme.slint";
 import { Icon, Icons } from "components/icon.slint";
 import { YEmptyState } from "components/y_empty_state.slint";
 import { YSwitch } from "components/y_switch.slint";
+import { SettingsFlickable, PageNavigation } from "components/settings_flickable.slint";
 
 export struct SkillData {
     id: string,
@@ -17,6 +18,8 @@ export struct SkillData {
 }
 
 export component SkillStore inherits Rectangle {
+    in property <PageNavigation> navigation;
+    callback manual-scroll();
     // Model data populated from Rust
     in property <[SkillData]> skills;
     in property <[string]> categories: ["All"];
@@ -36,10 +39,10 @@ export component SkillStore inherits Rectangle {
     VerticalLayout {
         padding: 20px;
         spacing: 16px;
-        alignment: start;
 
         // ── Header ──
         HorizontalLayout {
+            vertical-stretch: 0;
             spacing: 8px;
             // The accent marker and secondary text of the other Settings headers. Teal is the
             // minds' colour (colour system), and a skill list is not a mind.
@@ -66,6 +69,7 @@ export component SkillStore inherits Rectangle {
         }
 
         Text {
+            vertical-stretch: 0;
             text: "Enable or disable capabilities. Toggle skills based on what you use.";
             color: Theme.text-dim;
             font-size: Theme.font-small;
@@ -171,11 +175,16 @@ export component SkillStore inherits Rectangle {
         }
 
         // ── Skill Cards ──
-        Flickable {
+        SettingsFlickable {
+            navigation: root.navigation;
+            manual-scroll => { root.manual-scroll(); }
+            min-height: 0px;
             horizontal-stretch: 1;
             vertical-stretch: 1;
+            viewport-height: skill-list.preferred-height;
 
-            VerticalLayout {
+            skill-list := VerticalLayout {
+                padding-right: Theme.sp-3;
                 spacing: 8px;
                 alignment: start;
 
