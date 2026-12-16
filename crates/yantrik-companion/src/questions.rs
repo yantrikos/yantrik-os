@@ -452,6 +452,47 @@ impl QuestionBook {
         })
     }
 
+    /// The question a card id names.
+    pub fn get(&self, card_id: &str) -> Option<&Question> {
+        let id: u64 = card_id.strip_prefix(CARD_ID_PREFIX)?.parse().ok()?;
+        self.questions.iter().find(|q| q.id == id)
+    }
+
+    /// The last day the question may still be asked (the card is useful until its end).
+    pub fn asks_until(q: &Question) -> NaiveDate { q.window().1 }
+
+    /// Whether this card is the one on screen now.
+    pub fn is_showing(&self, card_id: &str) -> bool {
+        self.showing.is_some_and(|id| format!("{CARD_ID_PREFIX}{id}") == card_id)
+    }
+
+    /// The table the book lives in: one row, the whole book as JSON. Local only.
+    pub fn ensure_table(conn: &rusqlite::Connection) {
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS question_book (
+                id   INTEGER PRIMARY KEY CHECK (id = 1),
+                json TEXT NOT NULL
+            );",
+        );
+    }
+
+    /// Write the book to the companion's database.
+    pub fn save_db(&self, conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+        Self::ensure_table(conn);
+        let json = serde_json::to_string(self).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        conn.execute("INSERT INTO question_book (id, json) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET json = excluded.json", [json])?;
+        Ok(())
+    }
+
+    /// Read the book back; an empty one when there is none yet or it cannot be read.
+    pub fn load_db(conn: &rusqlite::Connection) -> Self {
+        Self::ensure_table(conn);
+        conn.query_row("SELECT json FROM question_book WHERE id = 1", [], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
     /// Stored locally only, as JSON.
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         std::fs::write(path, serde_json::to_vec(self).map_err(std::io::Error::other)?)
@@ -589,6 +630,25 @@ mod tests {
         assert_eq!(b.describe()["questions"]["dont_ask"]["interview"], 1);
         b.allow_again(Kind::Interview);
         assert!(b.note("I have an interview on Saturday", Source::PersonTyped, today()).is_some());
+    }
+
+    #[test]
+    fn the_book_survives_a_restart_in_the_database() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        assert!(QuestionBook::load_db(&conn).questions.is_empty(), "nothing yet");
+        let (mut b, id) = book_with_interview();
+        b.note("my exam is on Friday", Source::PersonTyped, today()).unwrap();
+        b.deliver(&id, after_event());
+        b.never(&id);
+        b.save_db(&conn).unwrap();
+        b.save_db(&conn).unwrap();
+        let back = QuestionBook::load_db(&conn);
+        assert_eq!(back.questions.len(), 2);
+        assert_eq!(back.never_kinds, vec![Kind::Interview]);
+        assert_eq!(back.measures.delivered, 1);
+        assert!(back.due(after_event() + Duration::days(1), &idle()).is_some(), "the exam is still to be asked");
+        assert!(back.due(after_event(), &idle()).is_none(), "and today's one is spent");
+        assert_eq!(back.get(&id).map(|q| q.outcome), Some(Outcome::Skipped));
     }
 
     #[test]

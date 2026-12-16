@@ -15,7 +15,7 @@ use yantrik_ipc_contracts::notifications::notice::{Family, HarnessBinding, Initi
 use yantrik_ipc_contracts::notifications::{INITIATIVE_SET, NOTICE_UNBIND};
 use yantrik_ipc_transport::SyncRpcClient;
 
-use crate::{App, BindingRowData, FamilyRowData, InitiativeState};
+use crate::{App, BindingRowData, FamilyRowData, InitiativeState, QuestionOffRowData};
 
 /// The quiet hours Settings cycles through, `None` first: off.
 pub const QUIET_HOURS: &[Option<QuietHours>] = &[
@@ -43,6 +43,12 @@ thread_local! {
     /// What the screen last drew, so a second that changed nothing rebuilds nothing.
     static DRAWN: RefCell<Option<Initiative>> = const { RefCell::new(None) };
     static DRAWN_BINDINGS: RefCell<Option<BTreeMap<String, HarnessBinding>>> = const { RefCell::new(None) };
+    static DRAWN_QUESTIONS_OFF: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
+/// The rows for the kinds of question the person said not to ask about.
+pub fn question_rows(off: &[(String, String)]) -> Vec<QuestionOffRowData> {
+    off.iter().map(|(kind, label)| QuestionOffRowData { kind: kind.as_str().into(), label: label.as_str().into() }).collect()
 }
 
 /// The rows for the harness ids and what each belongs to.
@@ -98,6 +104,13 @@ pub fn wire(ui: &App) {
     });
     let weak = ui.as_weak();
     state.on_forget(move |id| forget(&weak, id.to_string()));
+    let weak = ui.as_weak();
+    state.on_allow_question(move |kind| {
+        crate::question_desk::allow_again(kind.as_str());
+        if let Some(ui) = weak.upgrade() {
+            refresh(&ui);
+        }
+    });
     refresh(ui);
 }
 
@@ -108,6 +121,11 @@ pub fn refresh(ui: &App) {
     if DRAWN_BINDINGS.with(|d| d.borrow().as_ref() != Some(&bindings)) {
         ui.global::<InitiativeState>().set_bindings(ModelRc::new(VecModel::from(binding_rows(&bindings))));
         DRAWN_BINDINGS.with(|d| *d.borrow_mut() = Some(bindings));
+    }
+    let off = crate::question_desk::kinds_off();
+    if DRAWN_QUESTIONS_OFF.with(|d| d.borrow().as_ref() != Some(&off)) {
+        ui.global::<InitiativeState>().set_questions_off(ModelRc::new(VecModel::from(question_rows(&off))));
+        DRAWN_QUESTIONS_OFF.with(|d| *d.borrow_mut() = Some(off));
     }
     let settings = crate::notice_desk::initiative();
     let unchanged = DRAWN.with(|d| d.borrow().as_ref() == Some(&settings));
@@ -199,6 +217,14 @@ mod tests {
             assert!(!row.description.is_empty(), "{}", row.family);
         }
         assert_eq!(rows.iter().find(|r| r.family == "discovery").unwrap().setting, "off");
+    }
+
+    #[test]
+    fn a_kind_switched_off_has_a_row_with_its_word_and_its_label() {
+        let rows = question_rows(&[("interview".to_string(), "interviews".to_string())]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].kind.as_str(), rows[0].label.as_str()), ("interview", "interviews"));
+        assert!(question_rows(&[]).is_empty());
     }
 
     #[test]

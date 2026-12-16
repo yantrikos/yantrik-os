@@ -114,6 +114,7 @@ pub(crate) fn for_you_cards(active: &str, lens_open: bool) -> Vec<crate::NoticeC
             interrupt: false,
             unread: true,
             note: "".into(),
+            ..Default::default()
         });
     }
     out

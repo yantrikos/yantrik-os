@@ -283,6 +283,9 @@ pub const ROW_NOT_NOW: &str = "notice:not_now";
 pub const ROW_WHY: &str = "notice:why";
 pub const ROW_FOLDER: &str = "notice:open_folder";
 pub const ROW_DISCARD: &str = "notice:discard";
+/// A Questions card's buttons on its row: this, then `answer:<n>`, `skip` or `never`.
+pub const ROW_QUESTION: &str = "notice:question:";
+const ROW_ANSWERS: [&str; 3] = ["notice:question:answer:0", "notice:question:answer:1", "notice:question:answer:2"];
 
 /// The buttons a mind's notice shows wherever it is listed: its action, its ask (words for the
 /// Lens), "Not now" and "Why you got this", as `(id, label)`. A notice with no card has none.
@@ -294,6 +297,13 @@ pub fn row_actions(n: &Notification) -> Vec<(&'static str, String)> {
     }
     if let Some(a) = &card.ask {
         out.push((ROW_ASK, button_label(a)));
+    }
+    if let Some(q) = &card.question {
+        for (i, choice) in q.choices.iter().take(ROW_ANSWERS.len()).enumerate() {
+            out.push((ROW_ANSWERS[i], crate::notification_sender::one_line(choice)));
+        }
+        out.push(("notice:question:skip", "Skip".to_string()));
+        out.push(("notice:question:never", crate::notification_sender::one_line(&q.never)));
     }
     for a in &card.more {
         match a.kind {
@@ -351,6 +361,7 @@ mod tests {
                 action: None,
                 ask: None,
                 more: vec![],
+                question: None,
                 harness: NoticeHarness { id: "mind".into(), ..Default::default() },
                 granted,
                 grant_reason: GrantReason::Granted,

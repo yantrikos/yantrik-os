@@ -331,6 +331,38 @@ impl HarnessBinding {
     }
 }
 
+/// What a Questions card offers beside "Skip": two or three answers, and the words of its
+/// "Don't ask about this kind" button. Drawn as plain text; a press is carried out by the shell
+/// against its own question book, never by anything the words say.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuestionCard {
+    pub choices: Vec<String>,
+    pub never: String,
+}
+
+/// The most answers a Questions card offers.
+pub const MAX_CHOICES: usize = 3;
+/// The longest one answer or the "Don't ask" button.
+pub const MAX_CHOICE_CHARS: usize = 40;
+
+impl QuestionCard {
+    /// Read the `question` a notice carries, cut to what a card may offer. `None` when it is
+    /// absent or offers no answer.
+    pub fn read(raw: &serde_json::Value) -> Option<QuestionCard> {
+        let q = raw.get("question")?;
+        let choices: Vec<String> = q["choices"]
+            .as_array()?
+            .iter()
+            .filter_map(|c| c.as_str())
+            .map(|c| one_line(c, MAX_CHOICE_CHARS).0)
+            .filter(|c| !c.is_empty())
+            .take(MAX_CHOICES)
+            .collect();
+        let never = one_line(q["never"].as_str().unwrap_or_default(), MAX_CHOICE_CHARS).0;
+        (!choices.is_empty() && !never.is_empty()).then_some(QuestionCard { choices, never })
+    }
+}
+
 /// One response to a card, as the store keeps it and as the sending harness reads it on its poll.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feedback {
@@ -370,6 +402,10 @@ pub struct Notice {
     /// [`MAX_MORE`]: the "Prepared for …" card's Open folder and Discard.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<NoticeAction>,
+    /// The OS's own question card (#1761): the answers it offers and the "Don't ask" words. Only
+    /// the desktop's own notice carries it; the store drops it from a mind's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<QuestionCard>,
     pub harness: NoticeHarness,
     /// What the OS decided, once, when it stored the card.
     pub granted: Attention,

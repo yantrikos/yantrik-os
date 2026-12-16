@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 pub mod notice;
 pub mod opt_in;
 pub mod prepared;
+pub mod question;
 
 // ── Methods ─────────────────────────────────────────────────────────────────────────────────
 
@@ -76,6 +77,9 @@ pub const NOTICE_PREPARE: &str = "notifications.notice_prepare";
 /// per item, with Open summary (when `summary` is true), Open folder and Discard, and answers as a notice post does. Nothing
 /// is posted when Prepare for me is off. Desktop only.
 pub const NOTICE_PREPARED: &str = "notifications.notice_prepared";
+/// The shell asks the store to post a Questions card ("How did the interview go?", #1761). Only
+/// the desktop may call it.
+pub const NOTICE_QUESTION: &str = "notifications.notice_question";
 
 // ── Bounds ──────────────────────────────────────────────────────────────────────────────────
 
@@ -461,6 +465,7 @@ mod tests {
             action: Some(NoticeAction { label: "Open note".into(), kind: ActionKind::OpenNote, reference: "n-7f3a".into() }),
             ask: None,
             more: vec![],
+            question: None,
             harness: NoticeHarness { id: "mind".into(), uid: Some(998), verified: "yantrik-mind (pid 77)".into(), name: "Yantrik Mind".into(), program: "yantrik-mind".into() },
             granted: Attention::Interrupt,
             grant_reason: GrantReason::Granted,

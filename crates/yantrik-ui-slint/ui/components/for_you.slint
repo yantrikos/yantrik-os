@@ -34,6 +34,14 @@ export struct NoticeCardData {
     // The "Prepared for …" card's two more buttons: "Open folder" and "Discard".
     folder-label: string,
     discard-label: string,
+    // A Questions card's answers ("Went well", "Not great"), its Skip and its "Don't ask about
+    // interviews". Empty first answer: the card is not a question.
+    // (three fields, not a model: the shell compares what it drew with what it would draw.)
+    answer-0: string,
+    answer-1: string,
+    answer-2: string,
+    skip-label: string,
+    never-label: string,
     // The OS granted it an interrupt.
     interrupt: bool,
     unread: bool,
@@ -56,6 +64,8 @@ export global InboxState {
     // (card id, "open_folder" | "discard_prepared")
     callback more-action(string, string);
     callback feedback(string, string);  // card id, feedback kind
+    // A Questions card's button: (card id, "answer:<n>" | "skip" | "never").
+    callback question-press(string, string);
     callback open-centre();
 }
 
@@ -148,21 +158,60 @@ export component NoticeCard inherits Rectangle {
                 clicked => { InboxState.more-action(root.data.id, "discard_prepared"); }
             }
         }
+        if root.data.answer-0 != "" : HorizontalLayout {
+            alignment: start;
+            spacing: Theme.sp-1;
+            YButton {
+                label: root.data.answer-0;
+                variant: 1;
+                size: 1;
+                clicked => { InboxState.question-press(root.data.id, "answer:0"); }
+            }
+            if root.data.answer-1 != "" : YButton {
+                label: root.data.answer-1;
+                variant: 1;
+                size: 1;
+                clicked => { InboxState.question-press(root.data.id, "answer:1"); }
+            }
+            if root.data.answer-2 != "" : YButton {
+                label: root.data.answer-2;
+                variant: 1;
+                size: 1;
+                clicked => { InboxState.question-press(root.data.id, "answer:2"); }
+            }
+        }
+        if root.data.answer-0 != "" : HorizontalLayout {
+            alignment: start;
+            spacing: Theme.sp-1;
+            YButton {
+                label: root.data.skip-label;
+                variant: 1;
+                size: 1;
+                clicked => { InboxState.question-press(root.data.id, "skip"); }
+            }
+            YButton {
+                label: root.data.never-label;
+                variant: 1;
+                size: 1;
+                clicked => { InboxState.question-press(root.data.id, "never"); }
+            }
+        }
         if root.data.note != "" : Text {
             text: root.data.note;
             color: Theme.color-warning;
             font-size: Theme.fs-body;
             wrap: word-wrap;
         }
-        // Two rows of three, so the row fits the Lens at its narrowest.
-        HorizontalLayout {
+        // Two rows of three, so the row fits the Lens at its narrowest. A question's own
+        // buttons are above; "Skip" and "Don't ask" are its feedback.
+        if root.data.answer-0 == "" : HorizontalLayout {
             spacing: Theme.sp-1;
             alignment: start;
             FeedbackButton { card: root.data.id; kind: "useful"; label: "Useful"; }
             FeedbackButton { card: root.data.id; kind: "not_useful"; label: "Not useful"; }
             FeedbackButton { card: root.data.id; kind: "not_now"; label: "Not now"; }
         }
-        HorizontalLayout {
+        if root.data.answer-0 == "" : HorizontalLayout {
             spacing: Theme.sp-1;
             alignment: start;
             FeedbackButton { card: root.data.id; kind: "never_family"; label: "Never this kind"; }

@@ -78,6 +78,24 @@ pub enum AskError {
     Failed(String),
 }
 
+/// What the urge gate is asked about the person right now: the one question every unprompted
+/// thing (an EXECUTE urge, a question about something they mentioned) asks before it speaks.
+fn urge_gate_inputs(interruptibility: f32, over_budget: bool) -> yantrik_companion::urge_gate::GateInputs {
+    let quiet_hours = crate::notice_desk::initiative_known()
+        .and_then(|i| i.quiet_hours)
+        .is_some_and(|q| {
+            use chrono::Timelike;
+            q.contains(chrono::Local::now().hour())
+        });
+    yantrik_companion::urge_gate::GateInputs {
+        interruptibility,
+        quiet_hours,
+        over_budget,
+        conversation_active: crate::wire::notifications::conversation_active(),
+        idle_seconds: crate::wire::notifications::seconds_since_user_message().unwrap_or(f64::MAX),
+    }
+}
+
 /// Commands from the UI thread to the companion worker.
 pub enum CompanionCommand {
     /// Send a message and receive streaming tokens.
@@ -1288,6 +1306,9 @@ fn worker_loop(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()
     });
     let mut last_delivered: Option<(String, f64)> = None;
+    // The questions the person's own words made worth asking about (#1761): the book comes back
+    // from the database here, and is written back from the top of the loop when it changed.
+    crate::question_desk::load(&companion.db.conn());
 
     // "Suppressing EXECUTE urges — LLM offline" is logged once per outage, not once per
     // think cycle: a backend that was down all day filled the log with these (#30).
@@ -1344,6 +1365,7 @@ fn worker_loop(
     let mut recipe_clock = std::time::Instant::now();
 
     loop {
+        crate::question_desk::save_if_dirty(&companion.db.conn());
         // The recipes, read here because this thread owns the store's connection (a second one
         // from this process is what the engine refuses to write beside), and before the wait, so
         // what is shown is the state the last command left. The Recipes screen, `describe shell`
@@ -2490,19 +2512,7 @@ fn worker_loop(
                 // The same gate a template urge passes, asked BEFORE the selector spends any
                 // quota and before any model call is made (#1757). A closed gate: no call.
                 if !execute_urges.is_empty() {
-                    let quiet_hours = crate::notice_desk::initiative_known()
-                        .and_then(|i| i.quiet_hours)
-                        .is_some_and(|q| {
-                            use chrono::Timelike;
-                            q.contains(chrono::Local::now().hour())
-                        });
-                    let gate = yantrik_companion::urge_gate::GateInputs {
-                        interruptibility,
-                        quiet_hours,
-                        over_budget,
-                        conversation_active: crate::wire::notifications::conversation_active(),
-                        idle_seconds: crate::wire::notifications::seconds_since_user_message().unwrap_or(f64::MAX),
-                    };
+                    let gate = urge_gate_inputs(interruptibility, over_budget);
                     if let Some(why) = yantrik_companion::urge_gate::closed_reason(&gate) {
                         tracing::info!(reason = why, count = execute_urges.len(), "EXECUTE urges held by the gate; no model call");
                         for u in &execute_urges {
@@ -2510,6 +2520,14 @@ fn worker_loop(
                         }
                         execute_urges.clear();
                     }
+                }
+
+                // The day-after question about something the person said they had coming (#1761).
+                // The book asks the same gate, then wants ten quiet minutes since the OS last
+                // spoke and five since the person last touched the machine.
+                {
+                    let quiet_secs = last_delivered.as_ref().map_or(f64::MAX, |(_, at)| (now_ts - at).max(0.0));
+                    crate::question_desk::think(urge_gate_inputs(interruptibility, over_budget), quiet_secs, idle_seconds as f64);
                 }
 
                 if !execute_urges.is_empty() && !yantrik_ml::asked::skip_self_started("an urge from the think timer") {
