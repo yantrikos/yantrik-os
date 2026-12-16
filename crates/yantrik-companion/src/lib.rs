@@ -24,6 +24,7 @@ pub mod brain_loop;
 pub mod chat_bridge;
 pub mod prepare;
 pub mod bond;
+pub mod questions;
 pub mod companion;
 pub mod unattended;
 #[cfg(test)]

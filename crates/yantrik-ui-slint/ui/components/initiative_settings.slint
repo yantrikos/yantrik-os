@@ -27,6 +27,14 @@ export struct BindingRowData {
     holder: string,
 }
 
+// A kind of question the person told the OS not to ask about ("Don't ask about interviews").
+export struct QuestionOffRowData {
+    // The kind's word, handed back to allow it again.
+    kind: string,
+    // What Settings calls it: "interviews".
+    label: string,
+}
+
 export global InitiativeState {
     in property <bool> quiet: false;
     in property <[FamilyRowData]> families: [];
@@ -59,6 +67,9 @@ export global InitiativeState {
     // Harness ids and the account and program each belongs to (the first to post under it).
     in property <[BindingRowData]> bindings: [];
     callback forget(string);
+    // The kinds of question switched off by "Don't ask about ...", each with an undo.
+    in property <[QuestionOffRowData]> questions-off: [];
+    callback allow-question(string);
 }
 
 // One choice of three, drawn as a button that shows whether it is the current one.
@@ -256,6 +267,35 @@ export component InitiativeSettings inherits VerticalLayout {
                     Choice { family: row.family; value: "on"; current: row.setting; label: "On"; }
                     Choice { family: row.family; value: "inbox_only"; current: row.setting; label: "Inbox only"; }
                     if row.can-be-off : Choice { family: row.family; value: "off"; current: row.setting; label: "Off"; }
+                }
+            }
+
+            if InitiativeState.questions-off.length > 0 : VerticalLayout {
+                spacing: Theme.sp-1;
+                Text { text: "Questions you switched off"; color: Theme.text-primary; font-size: Theme.fs-body; font-weight: 600; }
+                Text {
+                    text: "You pressed \"Don't ask\" on these. Nothing is asked about them, and nothing about them is remembered for asking, until you allow them again.";
+                    color: Theme.text-dim;
+                    font-size: Theme.fs-caption;
+                    wrap: word-wrap;
+                }
+                for row in InitiativeState.questions-off : HorizontalLayout {
+                    spacing: Theme.sp-3;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Not asking about " + row.label;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    YButton {
+                        label: "Ask again";
+                        variant: 1;
+                        size: 0;
+                        tooltip: "Allow questions about " + row.label + " again";
+                        clicked => { InitiativeState.allow-question(row.kind); }
+                    }
                 }
             }
 

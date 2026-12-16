@@ -262,6 +262,11 @@ impl Store {
             }
             .to_string();
         }
+        // A Questions card's answers are the OS's own, like `more`: a mind's are dropped.
+        let question = if os { notice::QuestionCard::read(&post.notice) } else { None };
+        if !os && post.notice.get("question").is_some() {
+            checked.clamped.push("question".into());
+        }
         if let Some(action) = &checked.action {
             let gone = match action.kind {
                 ActionKind::OpenFile => notice::file_under(&action.reference, home).is_none(),
@@ -420,7 +425,7 @@ impl Store {
                 useful_until: checked.useful_until,
                 subject: checked.subject,
                 supersedes: checked.supersedes,
-                action: checked.action, ask: checked.ask, more: checked.more,
+                action: checked.action, ask: checked.ask, more: checked.more, question,
                 harness,
                 granted: decision.granted,
                 grant_reason: decision.reason,

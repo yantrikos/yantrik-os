@@ -62,6 +62,13 @@ pub fn wire(ui: &App) {
     });
 
     let weak = ui.as_weak();
+    state.on_question_press(move |id, which| {
+        if let Some(ui) = weak.upgrade() {
+            question_press(&ui, id.as_str(), which.as_str());
+        }
+    });
+
+    let weak = ui.as_weak();
     state.on_feedback(move |id, kind| {
         let Some(ui) = weak.upgrade() else { return };
         let Some(kind) = FeedbackKind::parse(kind.as_str()).filter(|k| FeedbackKind::BUTTONS.contains(k)) else {
@@ -112,6 +119,12 @@ pub fn wire(ui: &App) {
 /// The person's answer to a card, from the Lens's card or a Notifications row's "Not now".
 pub(crate) fn give_feedback(ui: &App, id: &str, kind: FeedbackKind) {
     let id = id.to_string();
+    // "Not now" and the like on a question card take it away: for the book that is a skip.
+    if kind.takes_the_card_away() {
+        if let Some(card) = with_mirror(|m| m.get(&id).and_then(|n| n.notice.as_ref()).map(|c| c.notice_id.clone())).flatten().filter(|c| crate::question_desk::is_card(c)) {
+            crate::question_desk::withdrawn(&card);
+        }
+    }
     if kind.takes_the_card_away() {
         report_press(&id, Outcome::Dismissed);
     }
@@ -136,6 +149,40 @@ pub(crate) fn give_feedback(ui: &App, id: &str, kind: FeedbackKind) {
     tick(ui);
 }
 
+/// A press on a Questions card (or its row): the answer, Skip or "Don't ask about ..." goes into
+/// the question book, the card is taken away, and a line says what was done. `which` is
+/// `answer:<n>`, `skip` or `never`.
+pub(crate) fn question_press(ui: &App, id: &str, which: &str) {
+    let Some(press) = crate::question_desk::Press::parse(which) else { return };
+    let Some(card) = with_mirror(|m| m.get(id).and_then(|n| n.notice.as_ref()).map(|c| c.notice_id.clone())).flatten().filter(|c| crate::question_desk::is_card(c)) else {
+        return;
+    };
+    let said = crate::question_desk::press(&card, press).map(|p| p.said);
+    // The card goes whether or not the book took the press: a card the book no longer waits on
+    // has nothing left to ask.
+    act("notifications.dismiss", serde_json::json!({ "id": id }));
+    with_mirror(|m| m.dismiss_locally(id));
+    crate::wire::toast::remove(ui, id);
+    if let Some(said) = said {
+        NOTES.with(|n| n.borrow_mut().insert(id.to_string(), said));
+    }
+    resync(ui);
+    tick(ui);
+}
+
+/// A card the book withdrew (a new request in the Lens, "Don't ask", a kind switched off): off the
+/// screen, by its notice id. Not a feedback press: nothing is said to a mind, there is none.
+pub(crate) fn withdraw_card(ui: &App, notice_id: &str) {
+    let found = with_mirror(|m| m.all().find(|n| !n.dismissed && n.notice.as_ref().is_some_and(|c| c.notice_id == notice_id)).map(|n| n.id.clone())).flatten();
+    if let Some(id) = found {
+        act("notifications.dismiss", serde_json::json!({ "id": id }));
+        with_mirror(|m| m.dismiss_locally(&id));
+        crate::wire::toast::remove(ui, &id);
+        resync(ui);
+        tick(ui);
+    }
+}
+
 /// A press on a mind's notice row in Notifications (`notice_inbox::row_actions`): the same
 /// handlers as the card in the Lens, so the notice acts the same wherever it is listed.
 pub(crate) fn row_press(ui: &App, id: &str, action: &str) {
@@ -145,6 +192,7 @@ pub(crate) fn row_press(ui: &App, id: &str, action: &str) {
         notice_inbox::ROW_FOLDER => more_action(ui, id, "open_folder"),
         notice_inbox::ROW_DISCARD => more_action(ui, id, "discard_prepared"),
         notice_inbox::ROW_NOT_NOW => give_feedback(ui, id, FeedbackKind::NotNow),
+        other if other.starts_with(notice_inbox::ROW_QUESTION) => question_press(ui, id, &other[notice_inbox::ROW_QUESTION.len()..]),
         notice_inbox::ROW_WHY => {
             WHY_OPEN.with(|w| {
                 let mut w = w.borrow_mut();
@@ -188,6 +236,18 @@ pub fn tick(ui: &App) {
         (shown, more, due)
     })
     .unwrap_or_default();
+
+    // A question card the person no longer has (dismissed in Notifications, past its day) is a
+    // skip in the book, so the book never waits on a card nobody can see.
+    if let Some(live) = with_mirror(|m| {
+        notice_inbox::cards(m.all(), now)
+            .iter()
+            .filter_map(|n| n.notice.as_ref().map(|c| c.notice_id.clone()))
+            .filter(|c| crate::question_desk::is_card(c))
+            .collect::<Vec<String>>()
+    }) {
+        crate::question_desk::reconcile(&live);
+    }
 
     for n in &due {
         // The meeting's toast is the first of its cards shown. A second one is not toasted, and
@@ -291,6 +351,11 @@ fn card(n: &Notification) -> NoticeCardData {
         why: notice_inbox::why_line(n).into(),
         sender: crate::notifications::sender_line(n).into(),
         family: notice.family.label().to_string().into(),
+        answer_0: answer_at(notice, 0).into(),
+        answer_1: answer_at(notice, 1).into(),
+        answer_2: answer_at(notice, 2).into(),
+        skip_label: if notice.question.is_some() { "Skip".into() } else { Default::default() },
+        never_label: notice.question.as_ref().map(|q| crate::notification_sender::one_line(&q.never)).unwrap_or_default().into(),
         action_label: notice.action.as_ref().map(notice_inbox::button_label).unwrap_or_default().into(),
         ask_label: notice.ask.as_ref().map(notice_inbox::button_label).unwrap_or_default().into(),
         folder_label: more_of(notice, ActionKind::OpenFolder).map(notice_inbox::button_label).unwrap_or_default().into(),
@@ -299,6 +364,11 @@ fn card(n: &Notification) -> NoticeCardData {
         unread: !n.read,
         note: NOTES.with(|notes| notes.borrow().get(&n.id).cloned()).unwrap_or_default().into(),
     }
+}
+
+/// The nth answer a Questions card offers, as plain text; empty when it offers fewer.
+fn answer_at(notice: &notice::Notice, n: usize) -> String {
+    notice.question.as_ref().and_then(|q| q.choices.get(n)).map(|c| crate::notification_sender::one_line(c)).unwrap_or_default()
 }
 
 /// A card's extra button of this kind.
@@ -541,6 +611,9 @@ pub fn describe(ahead_drawn: usize) -> serde_json::Value {
     // The desk's next rows, as drawn: what a check reads instead of a picture.
     if let Some(o) = inbox.as_object_mut() {
         o.insert("desk".into(), super::today::describe_desk(mind, ahead_drawn));
+        // What the question book has done, as counts: delivered, answered, skipped, expired and
+        // the kinds switched off. Never a word the person typed.
+        o.insert("questions".into(), crate::question_desk::describe());
     }
     inbox
 }

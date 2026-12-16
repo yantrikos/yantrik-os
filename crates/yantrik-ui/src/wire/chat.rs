@@ -189,6 +189,20 @@ fn dispatch(
     // This is the one join every typed message passes through, so this is where the clock goes.
     super::notifications::note_user_message();
     super::onboarding::first_chat_asked(ui_weak, text);
+    // The question book (#1761). A new request withdraws a question card that is showing, and
+    // what is typed is never its answer. Only words the person typed are read for an event they
+    // have coming (`typed`: not the shell's `send_message` from a program on the socket), and
+    // nothing is read in Private mode. Mail, web, tool output and a mind's replies never come here.
+    if !crate::private_mode::is_on() {
+        if let Some(card) = crate::question_desk::lens_request() {
+            if let Some(ui) = ui_weak.upgrade() {
+                super::for_you::withdraw_card(&ui, &card);
+            }
+        }
+        if typed {
+            crate::question_desk::person_said(text);
+        }
+    }
 
     // A word to a recipe — the answer to its question, or "pause the digest" — goes where the
     // Recipes screen's presses go, whichever mind is answering: the worker's `recipe_view::apply`.

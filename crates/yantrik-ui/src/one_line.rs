@@ -304,6 +304,7 @@ mod tests {
                 action: None,
                 ask: None,
                 more: vec![],
+                question: None,
                 harness: NoticeHarness { id: if notice_id == "ask-1" { "mind".into() } else { notice::OS_HARNESS.into() }, ..Default::default() },
                 granted: Attention::Interrupt,
                 grant_reason: GrantReason::Granted,
