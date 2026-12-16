@@ -221,10 +221,50 @@ export component NoticeCard inherits Rectangle {
     }
 }
 
+component NoticeList inherits VerticalLayout {
+    in-out property <length> scroll-y;
+    // Keep the first visible card at the same offset across a model replacement,
+    // even if the new first card is taller or another card fell off the end.
+    private property <string> anchor-id;
+    private property <length> anchor-offset;
+    spacing: Theme.sp-2;
+    for card in InboxState.cards : NoticeCard {
+        data: card;
+        property <length> scroll: root.scroll-y;
+        changed scroll => {
+            if (self.scroll >= 0px) {
+                root.anchor-id = "";
+            } else if (self.y + self.scroll <= 0px && self.y + self.height + Theme.sp-2 + self.scroll > 0px) {
+                root.anchor-id = card.id;
+                root.anchor-offset = self.y + self.scroll;
+            }
+        }
+        property <string> notice-id: card.id;
+        function restore() {
+            if (root.anchor-id != "" && root.anchor-id == self.notice-id) {
+                root.scroll-y = min(0px, root.anchor-offset - self.y);
+            }
+        }
+        init => { self.restore(); }
+        changed notice-id => { self.restore(); }
+        changed y => { self.restore(); }
+    }
+    if InboxState.more > 0 : HorizontalLayout {
+        alignment: start;
+        YButton {
+            label: InboxState.more + " more in Notifications";
+            variant: 1;
+            size: 1;
+            clicked => { InboxState.open-centre(); }
+        }
+    }
+}
+
 // The section: a header, the cards, and how many more there are.
 export component ForYouSection inherits VerticalLayout {
     // In the conversation the section can fold to its header; on the Lens's own page it cannot.
     in property <bool> foldable: false;
+    in property <length> list-limit;
     spacing: Theme.sp-2;
     padding-left: Theme.sp-2;
     padding-right: Theme.sp-2;
@@ -255,17 +295,32 @@ export component ForYouSection inherits VerticalLayout {
             clicked => { InboxState.expanded = !InboxState.expanded; }
         }
     }
-    if InboxState.cards.length > 0 && (!root.foldable || InboxState.expanded) : VerticalLayout {
-        spacing: Theme.sp-2;
-        for card in InboxState.cards : NoticeCard { data: card; }
-        if InboxState.more > 0 : HorizontalLayout {
-            alignment: start;
-            YButton {
-                label: InboxState.more + " more in Notifications";
-                variant: 1;
-                size: 1;
-                clicked => { InboxState.open-centre(); }
+    // The stand-alone Lens already scrolls. In a conversation, pin the header
+    // and let just the list shrink when other controls need the space.
+    if InboxState.cards.length > 0 && !root.foldable : NoticeList { }
+    if InboxState.cards.length > 0 && root.foldable && InboxState.expanded : Rectangle {
+        min-height: 0px;
+        preferred-height: min(list.preferred-height, root.list-limit);
+        max-height: self.preferred-height;
+        clip: true;
+        flick := Flickable {
+            width: parent.width;
+            height: parent.height;
+            viewport-width: self.width;
+            viewport-height: list.preferred-height;
+            list := NoticeList {
+                x: 0px;
+                width: flick.viewport-width - Theme.sp-2;
+                scroll-y <=> flick.viewport-y;
             }
+        }
+        if flick.viewport-height > flick.height : Rectangle {
+            width: Theme.sp-1;
+            x: parent.width - self.width;
+            height: min(parent.height, max(Theme.sp-4, flick.height * flick.height / flick.viewport-height));
+            y: clamp(-flick.viewport-y / (flick.viewport-height - flick.height), 0, 1) * (parent.height - self.height);
+            border-radius: Theme.sp-half;
+            background: Theme.text-dim;
         }
     }
 }
