@@ -133,8 +133,61 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     assert_eq!(shown.get(), 2, "the strip is the corner's whole height, not just its last pixel");
     save(&draw(), &output.replace(".png", "-chat.png"), width, height)?;
 
+    // #1777: the six default pins at 1280×800, then a real press over Files.
+    // Deliver motion to the shell before pressing, as a single pointer would.
+    use slint::platform::{PointerEventButton, WindowEvent};
+    ui.set_lens_open(false);
+    let pins = |opened| {
+        let buttons = ["files", "browser", "terminal", "notes", "email", "calendar"].into_iter().map(|id| {
+            let active = opened && id == "files";
+            DockButton {
+                app_id: id.into(), icon_id: id.into(), label: id.into(), title: id.into(),
+                running: active, focused: active, windows: i32::from(active), pinned: true,
+                ..Default::default()
+            }
+        }).collect::<Vec<_>>();
+        ui.set_dock_buttons(slint::ModelRc::new(slint::VecModel::from(buttons)));
+    };
+    pins(false);
+    let shell = ui.as_weak();
+    ui.on_launch_app(move |id| {
+        assert_eq!(id, "files");
+        shell.unwrap().set_current_screen(8);
+    });
+    ui.on_taskbar_window_clicked(|_| panic!("a hold on Y reached an app tile"));
+    let edges = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = edges.clone();
+    ui.on_y_held(move |on| events.borrow_mut().push(on));
+    draw();
+    click(w, 498., 768.);
+    pins(true);
+    let files = draw();
+    assert_eq!(ui.get_current_screen(), 8);
+    let position = slint::LogicalPosition::new(840., 768.);
+    let button = PointerEventButton::Left;
+    for pass in 0..2 {
+        w.dispatch_event(WindowEvent::PointerMoved { position });
+        w.dispatch_event(WindowEvent::PointerPressed { position, button });
+        draw();
+        std::thread::sleep(std::time::Duration::from_millis(320));
+        let held = draw();
+        assert_eq!(edges.take(), [true]);
+        let changed = (100..600).flat_map(|y| (100..1100).map(move |x| y * width as usize + x))
+            .filter(|&i| files.as_slice()[i] != held.as_slice()[i]).count();
+        assert!(changed > 200_000, "Files dimmed during Hold Y");
+        if pass == 0 {
+            save(&held, &output.replace(".png", "-files-hold.png"), width, height)?;
+        }
+        w.dispatch_event(WindowEvent::PointerReleased { position, button });
+        draw();
+        assert_eq!(edges.take(), [false]);
+        assert_eq!(ui.get_current_screen(), 8, "Files stayed in front");
+        assert!(!ui.get_changes_open() && !ui.get_lens_open());
+        assert_eq!(shown.get(), 2, "neither hold invoked Show desktop");
+    }
+
     println!(
-        "PASS: the Apps button opens the launcher from the desktop and closes it again; from Files, Notifications, Recipes and Settings it goes to the desktop, puts the Lens away and the launcher is drawn; Y opens Changes and Ask reaches the Lens from Files, Settings and Recipes; Show desktop is the bottom-right corner"
+        "PASS: the Apps button opens the launcher from the desktop and closes it again; from Files, Notifications, Recipes and Settings it goes to the desktop, puts the Lens away and the launcher is drawn; Y opens Changes and Ask reaches the Lens from Files, Settings and Recipes; Show desktop is the bottom-right corner and two holds on Y leave Files in front"
     );
     Ok(())
 }

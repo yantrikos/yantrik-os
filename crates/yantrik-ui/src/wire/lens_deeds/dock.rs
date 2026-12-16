@@ -10,6 +10,12 @@ use std::sync::Arc;
 const UNAVAILABLE: &str = "Couldn’t read today’s changes.";
 
 fn change(r: &Receipt) -> Option<Row> {
+    // A spent grant or an unasked attempt is recorded before the app replies.
+    // Even a refusal can therefore have state Done. The app attaches the object
+    // later, sometimes to that same grant. Keep sends and reversals as history.
+    if r.state == State::Done && super::object_app(r).is_none() {
+        return None;
+    }
     let mut row = row_of(r, &record(r)?);
     // A send has its own wording. Do not expose its recipients or suggest it can be recalled.
     if r.state == State::Sent || receipts::is_send(&r.app, &r.action) {
@@ -45,6 +51,17 @@ fn in_ink(row: &Row) -> bool {
     row.state == "done" && !row.object_app.is_empty()
 }
 
+/// Hold shows only live objects. Account for the rest of Changes before truncating
+/// the fan, including a day consisting entirely of sends and reversals.
+fn hold_summary(total: usize, made: usize) -> String {
+    match (total, made) {
+        (0, _) => "No changes today".into(),
+        (1, 0) => "1 change today · None active".into(),
+        (n, active) if n != active => format!("{n} changes today · {active} active"),
+        _ => String::new(), // The usual “Made today” label and count.
+    }
+}
+
 pub(super) fn wire(ui: &App) {
     let weak = ui.as_weak();
     let generation = Arc::new(AtomicU64::new(0));
@@ -76,6 +93,11 @@ pub(super) fn wire(ui: &App) {
                     Checked::Unreadable => (Vec::new(), UNAVAILABLE),
                 };
                 let made = rows.iter().filter(|r| in_ink(r)).count();
+                let status = if !panel && status.is_empty() {
+                    hold_summary(rows.len(), made)
+                } else {
+                    status.to_owned()
+                };
                 if !panel {
                     rows.retain(in_ink);
                     rows.truncate(3);
@@ -138,12 +160,45 @@ mod tests {
         );
         assert_eq!(
             rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-            ["unknown", "back", "here"]
+            ["back", "here"]
         );
         assert_eq!(rows.iter().filter(|r| in_ink(r)).count(), 1);
-        assert!(in_ink(&rows[2]) && rows[2].can_open && rows[2].can_take_back);
-        assert!(!rows[1].can_open && !rows[1].can_take_back && !rows[1].taken_back_at.is_empty());
-        assert!(!rows[0].can_open && !rows[0].can_take_back);
+        assert!(in_ink(&rows[1]) && rows[1].can_open && rows[1].can_take_back);
+        assert!(!rows[0].can_open && !rows[0].can_take_back && !rows[0].taken_back_at.is_empty());
+    }
+
+    #[test]
+    fn a_grant_and_a_refused_present_make_nothing_on_either_surface() {
+        let mut approval = Receipt::for_test("a", "shell", "use_harness", State::Done);
+        approval.source = "grant".into();
+        let mut refused = Receipt::for_test("b", "notes", "present", State::Done);
+        refused.source = "grant".into();
+        let rows = today(vec![approval, refused], 300);
+        assert!(rows.is_empty());
+        assert_eq!(hold_summary(rows.len(), 0), "No changes today");
+    }
+
+    #[test]
+    fn a_grant_becomes_a_change_only_when_the_app_attaches_the_object() {
+        let mut r = note("joined", State::Done);
+        r.source = "grant".into();
+        r.object.as_mut().unwrap().id = " ".into();
+        assert!(change(&r).is_none());
+        r.object.as_mut().unwrap().id = "n1".into();
+        let row = change(&r).unwrap();
+        assert!(in_ink(&row) && row.can_take_back);
+    }
+
+    #[test]
+    fn history_is_counted_even_when_there_is_nothing_to_highlight() {
+        let sent = Receipt::for_test("mail", "shell", "send_mail", State::Sent);
+        let rows = today(vec![sent, note("undone", State::TakenBack)], 300);
+        assert_eq!(rows.len(), 2);
+        let made = rows.iter().filter(|r| in_ink(r)).count();
+        assert_eq!(hold_summary(rows.len(), made), "2 changes today · 0 active");
+        assert_eq!(hold_summary(1, 0), "1 change today · None active");
+        assert_eq!(hold_summary(3, 1), "3 changes today · 1 active");
+        assert!(hold_summary(4, 4).is_empty());
     }
 
     #[test]
