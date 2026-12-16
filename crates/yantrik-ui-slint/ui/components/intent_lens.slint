@@ -1406,7 +1406,7 @@ export component IntentLens inherits Rectangle {
         // a surface holding paragraphs and a decision should be. The search rows keep their
         // 10% glass, as a solid fill: the panel is rounded now, and a rounded element with a
         // gradient fill draws square corners under the software renderer (#172).
-        background: root.chat-mode ? Theme.chat-panel : Theme.bg-deep.transparentize(10%);
+        background: root.chat-mode ? Theme.surface-structural : Theme.bg-deep.transparentize(10%);
         border-width: root.chat-mode ? 1px : 0px;
         border-color: Theme.chat-border;
 
@@ -1428,7 +1428,7 @@ export component IntentLens inherits Rectangle {
         TouchArea { width: 100%; height: 100%; }
 
         lens-content := VerticalLayout {
-            padding: 0;
+            padding: root.chat-mode ? 1px : 0px;
 
             // ── Header (chat mode) ──
             //
@@ -1441,7 +1441,7 @@ export component IntentLens inherits Rectangle {
             if root.chat-mode : ChatHeader {
                 mind-name: root.mind-name;
                 mind-id: PickerState.mind-id;
-                identity: root.identity;
+                identity: root.identity != "" ? root.identity + " · Super+K" : "Lens · Super+K";
                 can-new-chat: root.messages.length > 0;
                 can-open-in-agents: root.can-open-in-agents;
                 mind-clicked => { root.mind-clicked(); }

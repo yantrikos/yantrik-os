@@ -1,8 +1,8 @@
 // One message in the conversation, as the Chat v2 panel draws it.
 //
 // A person's words are a right-aligned bubble, at most 85% of the column, with 12/14 padding and a
-// 16px radius. A mind's reply has no bubble: a 6px teal dot in a 16px gutter, the mind's name at the
-// start of a run of its replies, and 16px text. Teal marks a mind and nothing else; the desktop
+// 16px radius. A mind's reply has no bubble: a 6px gold dot in a 16px gutter, the mind's name at the
+// start of a run of its replies, and 16px text. The desktop
 // speaking for itself gets a neutral dot and its own label so it is never read as the mind's.
 //
 // The mind's work is not the reply's words. It is the reply's timeline (TimelineLine), above the
@@ -76,7 +76,7 @@ export component ChatMessage inherits Rectangle {
                 width: parent.bubble-w;
                 height: parent.height;
                 border-radius: Theme.chat-radius;
-                background: root.is-queued ? transparent : Theme.chat-user-bubble;
+                background: root.is-queued ? transparent : Theme.role-person;
                 border-width: root.is-queued ? 1px : 0px;
                 border-color: Theme.chat-border;
 
@@ -153,7 +153,7 @@ export component ChatMessage inherits Rectangle {
                     width: 6px;
                     height: 6px;
                     border-radius: 3px;
-                    background: root.is-desktop ? Theme.chat-text-2 : Theme.chat-mind;
+                    background: root.is-desktop ? Theme.chat-text-2 : Theme.role-y;
                 }
             }
 
@@ -161,15 +161,17 @@ export component ChatMessage inherits Rectangle {
                 horizontal-stretch: 1;
                 spacing: 0;
 
-                // The mind that said it, kept on the message: switching mind never relabels the
-                // past (#673). A message from before minds were kept on it reads as the mind now.
+                // Keep the recorded provider alongside the assistant when they differ.
+                // The legacy Pi placeholder is not a name for the assistant.
                 if root.group-start : Text {
                     text: root.is-desktop ? "From the desktop"
-                        : (root.data.mind != "" ? root.data.mind : root.mind-name)
+                        : root.mind-name
+                          + (root.data.mind != "" && root.data.mind != root.mind-name && root.data.mind != "Pi" ? " · " + root.data.mind : "")
                           + (root.show-details && root.data.model != "" ? " · " + root.data.model : "");
-                    color: Theme.chat-text-2;
+                    color: root.is-desktop ? Theme.chat-text-2 : Theme.role-y;
                     font-size: Theme.fs-body;
                     font-weight: 600;
+                    wrap: word-wrap;
                     // Under the name, before the first line of the reply.
                 }
                 if root.group-start && !root.is-desktop && root.data.model != "" : Text {
@@ -261,6 +263,7 @@ export component ChatMessage inherits Rectangle {
                         time: block.deed.time;
                         sentence: block.deed.sentence;
                         app: block.deed.app;
+                        object-app: block.deed.object-app;
                         mind-id: root.data.mind == "" ? root.mind-id : "";
                         state: block.deed.state;
                         can-take-back: block.deed.can-take-back;

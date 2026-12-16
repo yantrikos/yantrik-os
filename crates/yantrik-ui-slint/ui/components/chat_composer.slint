@@ -77,7 +77,7 @@ export component ChatComposer inherits Rectangle {
     out property <string> draft: input.text;
 
     height: root.bar-height;
-    background: Theme.chat-bar;
+    background: transparent;
 
     Rectangle {
         y: 0;
@@ -85,17 +85,16 @@ export component ChatComposer inherits Rectangle {
         background: Theme.chat-border;
     }
 
-    // The box itself: a raised inset with a keyline that goes white on focus (never teal: teal is
-    // for minds).
+    // The gold keyline shows where typing will go.
     Rectangle {
         x: Theme.sp-3;
         y: Theme.sp-3;
         width: parent.width - 2 * Theme.sp-3;
         height: parent.height - 2 * Theme.sp-3;
         border-radius: Theme.chat-radius;
-        background: Theme.chat-panel;
+        background: Theme.surface-structural-active;
         border-width: 1px;
-        border-color: input.has-focus ? Theme.chat-text : Theme.chat-border;
+        border-color: input.has-focus ? Theme.role-y : Theme.chat-border;
         forward-focus: input;
         clip: true;
 
@@ -174,6 +173,7 @@ export component ChatComposer inherits Rectangle {
                 // Send, Queue and Answer) fits, so the room never waits on the row's own layout.
                 BoundPicker {
                     lean: true;
+                    mind-label: PickerState.mind-label == "Pi" ? root.mind-name : PickerState.mind-label;
                     room: root.width - 2 * Theme.sp-3 - 2 * Theme.sp-2 - Theme.sp-2 - 84px
                         - (root.turn != "" ? 112px + Theme.sp-2 : 0px);
                 }

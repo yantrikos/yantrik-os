@@ -29,7 +29,7 @@ export struct NoticeCardData {
     family: string,
     // The one button's words, empty when the card has none.
     action-label: string,
-    // The second button's words ("Ask Pi for a shot list"): it fills the ask bar and sends nothing.
+    // The second button's words ("Ask Yantrik for a shot list"): it fills the ask bar and sends nothing.
     ask-label: string,
     // The "Prepared for …" card's two more buttons: "Open folder" and "Discard".
     folder-label: string,
@@ -59,6 +59,8 @@ export global InboxState {
     // In the conversation the section starts folded to its header ("FOR YOU 2 · Show"), because
     // the transcript needs the room; the Lens's own page always shows the cards.
     in-out property <bool> expanded: false;
+    // Remember the notice by id when a new item arrives at the top.
+    in-out property <string> detail-id: "";
     callback open-action(string);
     callback ask-action(string);
     // (card id, "open_folder" | "discard_prepared")
@@ -79,10 +81,15 @@ component FeedbackButton inherits YButton {
 
 export component NoticeCard inherits Rectangle {
     in property <NoticeCardData> data;
-    background: Theme.bg-card;
+    // Keep questions, interrupts and action results fully visible. A summary
+    // offers only disclosure. The sender and reason precede every action.
+    property <bool> can-fold: InboxState.expanded && !root.data.interrupt
+        && root.data.answer-0 == "" && root.data.note == "" && root.data.id != "";
+    property <bool> summary: root.can-fold && InboxState.detail-id != root.data.id;
+    background: Theme.surface-structural-active;
     border-radius: Theme.r-lg;
     border-width: 1px;
-    border-color: root.data.interrupt && root.data.unread ? Theme.accent : Theme.border-subtle;
+    border-color: root.data.interrupt && root.data.unread ? Theme.role-needs-you : Theme.border-subtle;
     height: body.preferred-height;
     accessible-role: groupbox;
     accessible-label: root.data.title;
@@ -98,7 +105,9 @@ export component NoticeCard inherits Rectangle {
                 color: Theme.text-primary;
                 font-size: Theme.fs-body;
                 font-weight: root.data.unread ? 700 : 600;
-                wrap: word-wrap;
+                vertical-alignment: center;
+                wrap: root.summary ? no-wrap : word-wrap;
+                overflow: elide;
                 horizontal-stretch: 1;
             }
             Text {
@@ -106,27 +115,37 @@ export component NoticeCard inherits Rectangle {
                 color: Theme.text-secondary;
                 font-size: Theme.fs-body;
                 horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.can-fold : YButton {
+                label: root.summary ? "Details" : "Less";
+                accessible-label: self.label + " · " + root.data.title;
+                variant: 1;
+                size: 0;
+                clicked => { InboxState.detail-id = root.summary ? root.data.id : ""; }
             }
         }
         if root.data.body != "" : Text {
             text: root.data.body;
             color: Theme.text-secondary;
             font-size: Theme.fs-body;
-            wrap: word-wrap;
+            wrap: root.summary ? no-wrap : word-wrap;
+            overflow: elide;
         }
-        Text {
+        if !root.summary : Text {
             text: root.data.sender;
             color: Theme.text-secondary;
             font-size: Theme.fs-body;
             wrap: word-wrap;
         }
-        Text {
+        if !root.summary : Text {
             text: "Why you got this: " + root.data.why;
             color: Theme.text-secondary;
             font-size: Theme.fs-body;
             wrap: word-wrap;
         }
-        if root.data.action-label != "" : HorizontalLayout {
+        if !root.summary && root.data.action-label != "" : HorizontalLayout {
             alignment: start;
             spacing: Theme.sp-1;
             YButton {
@@ -142,7 +161,7 @@ export component NoticeCard inherits Rectangle {
                 clicked => { InboxState.ask-action(root.data.id); }
             }
         }
-        if root.data.folder-label != "" : HorizontalLayout {
+        if !root.summary && root.data.folder-label != "" : HorizontalLayout {
             alignment: start;
             spacing: Theme.sp-1;
             YButton {
@@ -204,14 +223,14 @@ export component NoticeCard inherits Rectangle {
         }
         // Two rows of three, so the row fits the Lens at its narrowest. A question's own
         // buttons are above; "Skip" and "Don't ask" are its feedback.
-        if root.data.answer-0 == "" : HorizontalLayout {
+        if !root.summary && root.data.answer-0 == "" : HorizontalLayout {
             spacing: Theme.sp-1;
             alignment: start;
             FeedbackButton { card: root.data.id; kind: "useful"; label: "Useful"; }
             FeedbackButton { card: root.data.id; kind: "not_useful"; label: "Not useful"; }
             FeedbackButton { card: root.data.id; kind: "not_now"; label: "Not now"; }
         }
-        if root.data.answer-0 == "" : HorizontalLayout {
+        if !root.summary && root.data.answer-0 == "" : HorizontalLayout {
             spacing: Theme.sp-1;
             alignment: start;
             FeedbackButton { card: root.data.id; kind: "never_family"; label: "Never this kind"; }
@@ -235,7 +254,7 @@ export component ForYouSection inherits VerticalLayout {
         padding-left: Theme.sp-2;
         Text {
             text: "FOR YOU";
-            color: Theme.accent;
+            color: Theme.role-y;
             font-size: Theme.fs-body;
             font-weight: 700;
             letter-spacing: 2px;
