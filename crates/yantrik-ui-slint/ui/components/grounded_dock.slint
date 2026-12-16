@@ -15,7 +15,7 @@
 //                tile, never on it)
 //   focused      a neutral raised fill
 //   2+ windows   a small neutral numeral
-//   a mind needs the person    a 6px amber dot on the mind button; amber means nothing else
+//   a mind needs the person    an Ember diamond at the top-right of the Y tile
 // No bounce, no magnification, no hover animation: this is looked at hundreds of times a day.
 //
 // Overflow never shrinks an icon. Past min(880px, window - 32px) the middle pages, with 32px
@@ -40,6 +40,7 @@ import { AppTile } from "app_tile.slint";
 import { AppLabel } from "app_label.slint";
 import { YWheelArea } from "y_wheel.slint";
 import { YDiamond } from "y_diamond.slint";
+import { DockChanges, DockInk, DockRecord } from "dock_changes.slint";
 import { YHold } from "y_hold.slint";
 import { DockButton, DockWindow } from "dock_types.slint";
 export { DockButton, DockWindow }
@@ -121,10 +122,12 @@ component DockBtn inherits Rectangle {
     // A mind needs the person: the Ember diamond (YDiamond), a badge on the tile's top-right corner,
     // fully on screen; the tile's tooltip carries the words.
     if root.needs-you : YDiamond {
-        x: (parent.width + Theme.dock-icon) / 2 - self.width + 2px;
-        y: (parent.height - Theme.dock-icon) / 2 - 2px;
-        width: 14px;
-        size: 10px;
+        // YDiamond centres the mark vertically in its box. Bound both dimensions
+        // so it stays on the corner and the ring leaves a legible Ember centre.
+        x: parent.width - self.width + Theme.sp-1;
+        y: -Theme.sp-1;
+        width: 20px; height: self.width;
+        size: 16px;
         ring: Theme.dock-bar;
     }
 
@@ -208,6 +211,14 @@ export component GroundedDock inherits Rectangle {
     callback launch-app(string);
     callback activate-window(string);
     callback open-companion();
+    in-out property <bool> changes-open;
+    in property <bool> private-mode;
+    property <bool> holding;
+    property <bool> showing: !root.private-mode && (root.holding || root.changes-open);
+    changed showing => { DockRecord.read(root.showing); }
+    changed private-mode => {
+        if (root.private-mode && root.holding) { root.y-held(false); }
+    }
     // The gold Y held (true) and let go (false): the reveal.
     callback y-held(bool);
     callback show-desktop();
@@ -472,7 +483,7 @@ export component GroundedDock inherits Rectangle {
                     icon: b.icon;
                     hovered: parent.attended;
                     x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+                    y: (parent.height - self.height) / 2 - (parent.attended ? Theme.sp-1 : 0px);
                 }
             }
                 }
@@ -521,16 +532,20 @@ export component GroundedDock inherits Rectangle {
             // One presence: the gold Y tile, last in the dock after the divider. The Y is the
             // brand mark (brand/yantrik-mark.svg), in `Theme.presence`; there is no ring. Its
             // label is the assistant's one name (`assistant-display-name`), shown on hover. The
-            // Ember needs-you dot is DockBtn's, unchanged. A mind that cannot be reached dims
+            // Ember diamond belongs to DockBtn. A mind that cannot be reached dims
             // the tile rather than a gold that lies. Same 48px footprint as an app tile.
-            DockBtn {
+            presence := DockBtn {
                 name: root.cards-waiting > 0 ? root.mind-label + ", " + root.cards-waiting + " waiting for you" : root.mind-label;
                 needs-you: root.cards-waiting > 0;
-                clicked => { root.close-list(); root.open-companion(); }
+                clicked => { root.close-list(); root.changes-open = true; }
                 holdable: true;
-                held(on) => { root.y-held(on); }
+                held(on) => {
+                    root.close-list();
+                    root.holding = on;
+                    root.y-held(on && !root.private-mode);
+                }
                 wheel(n) => { root.page-by(n); }
-                attention(on) => { root.attend(on, "presence", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label, 0, self.anchor-x); }
+                attention(on) => { root.attend(on, "presence", root.cards-waiting > 0 ? root.mind-label + " — " + root.cards-waiting + " waiting for you" : root.mind-label + " · Tap for Changes, hold to see what was made", 0, self.anchor-x); }
                 Rectangle {
                     width: Theme.dock-icon;
                     height: Theme.dock-icon;
@@ -568,8 +583,8 @@ export component GroundedDock inherits Rectangle {
     // Small, opaque, 8px above the dock. Not for an app whose window list is up: the list names it.
     // The name is the AppLabel every tile has, on whole pixels: the pill is centred on the
     // button, and the name in the pill, by rounded offsets.
-    if root.label-shown && !root.list-shown && root.over-name != "" : Rectangle {
-        width: Math.ceil(lbl.preferred-width / 1px) * 1px + 2 * Theme.sp-3;
+    if !root.holding && !root.changes-open && root.label-shown && !root.list-shown && root.over-name != "" : Rectangle {
+        width: min(root.width - 2 * Theme.sp-2, Math.ceil(lbl.preferred-width / 1px) * 1px + 2 * Theme.sp-3);
         height: Theme.dock-label-h;
         x: Math.round(max(8px, min(root.over-x - self.width / 2, root.width - self.width - 8px)) / 1px) * 1px;
         y: bar.y - Theme.dock-label-gap - self.height;
@@ -697,5 +712,17 @@ export component GroundedDock inherits Rectangle {
                 }
             }
         }
+    }
+
+    if root.holding : DockInk {
+        x: 0px; y: 0px; width: root.width; height: bar.y;
+        anchor: presence.anchor-x; private-mode: root.private-mode;
+    }
+    if root.changes-open : DockChanges {
+        width: root.width; height: root.height;
+        anchor: presence.anchor-x; private-mode: root.private-mode;
+        mind-label: root.mind-label;
+        dismiss => { root.changes-open = false; }
+        ask => { root.open-companion(); }
     }
 }

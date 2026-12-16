@@ -1,0 +1,190 @@
+// A tap opens the record. A hold is a momentary view of the objects that still exist.
+// Neither the wallpaper nor the text of a calendar entry is evidence of who made it.
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { YShadow } from "y_shadow.slint";
+import { YButton } from "y_button.slint";
+import { YReceiptRow } from "y_receipt_row.slint";
+import { DeedData, ReplyActions } from "message_bubble.slint";
+import { InkTokens } from "../../../yantrik-design-tokens/slint/ink_tokens.slint";
+
+export global DockRecord {
+    in property <[DeedData]> rows;
+    in property <[DeedData]> recent;
+    in property <int> made;
+    in property <string> status;
+    in property <bool> busy;
+    callback read(bool);
+}
+
+// The gold lines end at actual names from today's receipts. Limit the fan to three,
+// or one on a small screen. Tap still reaches the whole record.
+export component DockInk inherits Rectangle {
+    in property <length> anchor;
+    in property <bool> private-mode;
+    property <int> count: root.private-mode ? 0 : min(DockRecord.recent.length, max(1, floor(root.width / 260px)));
+    property <length> span: min(root.width - 2 * Theme.sp-4, max(380px, root.count * 316px));
+    property <length> left: (root.width - root.span) / 2;
+    property <length> stem: min(56px, root.height * 0.12);
+    property <length> end: root.height - (root.count == 0 ? root.stem + Theme.sp-6 : root.stem);
+    background: Theme.scrim;
+
+    for i in root.count : Path {
+        // Slint fits the viewbox inside the stroke. Keep the curve endpoints
+        // directly under their labels even on a wide, shallow fan.
+        x: -InkTokens.edge / 2; y: root.end - InkTokens.edge / 2;
+        width: root.width + InkTokens.edge; height: root.stem + InkTokens.edge;
+        viewbox-width: root.width / 1px; viewbox-height: root.stem / 1px;
+        stroke: Theme.role-y;
+        stroke-width: InkTokens.edge;
+        MoveTo { x: root.anchor / 1px; y: root.stem / 1px; }
+        CubicTo {
+            control-1-x: root.anchor / 1px; control-1-y: root.stem * 0.55 / 1px;
+            control-2-x: (root.left + (i + 0.5) * root.span / root.count) / 1px;
+            control-2-y: root.stem * 0.55 / 1px;
+            x: (root.left + (i + 0.5) * root.span / root.count) / 1px; y: 0;
+        }
+    }
+    strip := Rectangle {
+        x: root.left; width: root.span;
+        height: labels.preferred-height;
+        y: root.end - self.height;
+        border-radius: Theme.r-xl;
+        background: Theme.surface-floating;
+        border-width: Theme.hairline;
+        border-color: Theme.role-y;
+        labels := VerticalLayout {
+            padding-top: Theme.sp-3; padding-bottom: Theme.sp-3; spacing: Theme.sp-3;
+            HorizontalLayout {
+                padding-left: Theme.sp-4; padding-right: Theme.sp-4; spacing: Theme.sp-3;
+                Text {
+                    text: root.private-mode ? "Private mode" : DockRecord.status != "" ? DockRecord.status
+                        : root.count == 0 ? "No items made today" : "Made today  ·  " + DockRecord.made;
+                    color: Theme.role-y; font-size: Theme.fs-body; font-weight: 600;
+                    horizontal-stretch: 1; overflow: elide;
+                }
+                if !root.private-mode : Text {
+                    text: "Tap Y for Changes"; color: Theme.text-secondary; font-size: Theme.fs-caption;
+                    vertical-alignment: center;
+                }
+            }
+            if root.count > 0 : HorizontalLayout {
+                for i in root.count : cell := HorizontalLayout {
+                    padding-left: Theme.sp-4; padding-right: Theme.sp-4; spacing: Theme.sp-3;
+                    property <DeedData> item: DockRecord.recent[i];
+                    width: root.span / root.count;
+                    Rectangle {
+                        width: 32px;
+                        Icon {
+                            size: 28px; tint: Theme.role-y;
+                            commands: Icons.app-or-window(cell.item.object-app);
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: Theme.sp-1;
+                        Text {
+                            text: cell.item.sentence;
+                            font-size: Theme.fs-title-2; color: Theme.text-primary; font-weight: 600; overflow: elide;
+                        }
+                        Text {
+                            text: cell.item.time + "  ·  " + (cell.item.object-app == "notes" ? "Notes" : cell.item.object-app == "calendar" ? "Calendar" : cell.item.object-app == "email" ? "Mail" : cell.item.app);
+                            font-size: Theme.fs-caption; color: Theme.text-secondary; overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in root.count : Rectangle {
+        width: Theme.sp-2; height: self.width; border-radius: self.width / 2;
+        x: root.left + (i + 0.5) * root.span / root.count - self.width / 2;
+        y: root.end - self.height / 2; background: Theme.role-y;
+    }
+}
+
+export component DockChanges inherits Rectangle {
+    in property <length> anchor;
+    in property <bool> private-mode;
+    in property <string> mind-label;
+    callback dismiss();
+    callback ask();
+
+    background: Theme.scrim;
+    TouchArea { clicked => { root.dismiss(); } }
+    YShadow { x: panel.x; y: panel.y; width: panel.width; height: panel.height; }
+    panel := Rectangle {
+        width: min(500px, root.width - 2 * Theme.sp-3);
+        height: min(root.height - Theme.status-bar-height - Theme.taskbar-height - 2 * Theme.sp-3,
+            header.height + footer.height + min(500px, max(88px, entries.preferred-height)));
+        x: max(Theme.sp-3, min(root.anchor + Theme.dock-button / 2 - self.width, root.width - self.width - Theme.sp-3));
+        y: root.height - Theme.taskbar-height - Theme.sp-3 - self.height;
+        border-radius: Theme.r-xl;
+        background: Theme.surface-floating;
+        border-width: Theme.hairline; border-color: Theme.border-floating;
+        TouchArea {}
+        header := HorizontalLayout {
+            y: 0px; height: self.preferred-height;
+            padding: Theme.sp-4; spacing: Theme.sp-3;
+            Text {
+                text: "Changes"; font-size: Theme.fs-title-1; font-weight: 600;
+                color: Theme.text-primary; vertical-alignment: center;
+            }
+            Text {
+                text: root.private-mode ? "Private" : "Today";
+                font-size: Theme.fs-body; color: Theme.role-y; vertical-alignment: center;
+                horizontal-stretch: 1; overflow: elide;
+            }
+            YButton { label: "Close"; variant: 1; size: 0; clicked => { root.dismiss(); } }
+        }
+        list := Flickable {
+            x: Theme.sp-3; y: header.height; width: panel.width - 2 * Theme.sp-3;
+            height: panel.height - header.height - footer.height;
+            viewport-width: self.width; viewport-height: max(entries.preferred-height, self.height);
+            changed viewport-height => {
+                self.viewport-y = clamp(self.viewport-y, min(0px, self.height - self.viewport-height), 0px);
+            }
+            entries := VerticalLayout {
+                width: list.width; height: self.preferred-height; spacing: Theme.sp-2;
+                if root.private-mode || DockRecord.rows.length == 0 : Text {
+                    height: 88px;
+                    text: root.private-mode ? "Changes are hidden in Private mode."
+                        : DockRecord.status != "" ? DockRecord.status : "No changes recorded today.";
+                    font-size: Theme.fs-body; color: Theme.text-secondary;
+                    horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+                }
+                if !root.private-mode : VerticalLayout {
+                    spacing: Theme.sp-2;
+                    for row in DockRecord.rows : YReceiptRow {
+                        time: row.time; sentence: row.sentence; app: row.app;
+                        object-app: row.object-app; state: row.state;
+                        can-open: row.can-open; can-take-back: row.can-take-back;
+                        taken-back-at: row.taken-back-at;
+                        open => { ReplyActions.open-deed(row.id); root.dismiss(); }
+                        take-back => { if !DockRecord.busy { ReplyActions.take-back-deed(row.id); } }
+                    }
+                }
+            }
+        }
+        if list.viewport-height > list.height : Rectangle {
+            width: Theme.sp-1; x: panel.width - self.width - Theme.sp-1;
+            height: list.height * list.height / list.viewport-height;
+            y: list.y - list.viewport-y * list.height / list.viewport-height;
+            background: Theme.text-secondary; border-radius: self.width / 2;
+        }
+        footer := HorizontalLayout {
+            y: parent.height - self.height; height: self.preferred-height;
+            padding: Theme.sp-4; spacing: Theme.sp-3;
+            Text {
+                text: root.private-mode ? "" : DockRecord.busy ? "Taking back…"
+                    : "Take back removes the item. Its record stays here.";
+                font-size: Theme.fs-caption; color: Theme.text-secondary;
+                horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap;
+            }
+            YButton {
+                label: "Ask " + root.mind-label;
+                max-width: panel.width * 0.45;
+                clicked => { root.dismiss(); root.ask(); }
+            }
+        }
+    }
+}

@@ -355,8 +355,7 @@ fn start_clean() {
     tracing::info!(answered = reached.iter().filter(|r| r.windows.is_ok()).count(), "reveal: every open app of ours told off at start");
 }
 
-/// How a press on the dock's Y ended up: a click opens the companion, with the shell in front as it
-/// always has; a hold dims the windows, which must stay where the person can see them.
+/// How a press on the dock's Y ended up: a click opens Changes in front of the apps; a hold dims the windows, which must stay where the person can see them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
     Click,

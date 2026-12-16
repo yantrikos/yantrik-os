@@ -4,7 +4,7 @@
 //!   dock-five.png       5 apps, one in front, one with 3 windows; grounded, centred, as wide as its buttons
 //!   dock-paged.png      20 apps: icons keep their size, the dock stops at 880px and pages with "› +8"
 //!   dock-list.png       the window list over the app with 3 windows, and a click on a row activates it
-//!   dock-needs-you.png  a mind is waiting: the one Ember dot under the gold Y tile
+//!   dock-needs-you.png  a mind is waiting: the one Ember diamond at the corner of the gold Y tile
 //!
 //! Then the proof that it costs nothing at rest: no redraw is requested over 1.2s, with the window
 //! list left open.
@@ -338,24 +338,37 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     let zone = (presence - 30, presence + 30, DOCK_TOP, H);
     // The tile is the gold Y mark (Theme.presence) and has no teal ring (#1517).
     let mark = (presence - 17, presence + 17, BTN_TOP + 9, BTN_TOP + 43);
-    assert!(count_within(&calm, mark, PRESENCE, 24) > 150, "the dock ends with the gold Y");
+    // The current mark has a hollow stem and two thin gold arms. Check the
+    // shape rather than the filled area of the retired monogram.
+    let mid = BTN_TOP + BUTTON / 2;
+    for (region, part) in [
+        ((presence - 16, presence - 2, mid - 15, mid - 3), "left arm"),
+        ((presence + 2, presence + 16, mid - 15, mid - 3), "right arm"),
+        ((presence - 4, presence + 4, mid, mid + 14), "stem"),
+    ] {
+        assert!(count_within(&calm, region, PRESENCE, 24) >= 16, "the gold Y has its {part}");
+    }
+    assert_eq!(count_within(&calm, (presence - 3, presence + 3, mid - 14, mid - 10), PRESENCE, 24), 0, "the arms are separate");
     assert_eq!(count_within(&calm, zone, TEAL, 24), 0, "no teal ring in the dock");
-    // The needs-you dot is Ember, 6px, centred under the tile in the indicator slot (the dock's
-    // lower 10px), and never on the tile: the tile is the 48px square centred in the button.
-    let tile = (presence - 24, presence + 24, BTN_TOP + 2, BTN_TOP + 50);
-    let slot = (presence - 3, presence + 3, BTN_TOP + 51, BTN_TOP + 57);
-    assert_eq!(count_within(&calm, (presence - 30, presence + 30, BTN_TOP, H), EMBER, 24), 0, "no Ember while nothing is waiting");
-    ui.set_cards_pending(2);
+    // The current YDiamond is a 16px Ember diamond in a 20px box, top right.
+    let slot = (presence + 10, presence + 30, BTN_TOP - 4, BTN_TOP + 16);
+    assert_eq!(count_within(&calm, zone, EMBER, 24), 0, "no Ember while nothing is waiting");
+    ui.global::<AttentionState>().set_count(2);
     let needs = draw();
-    let dot = count_within(&needs, slot, EMBER, 24);
-    assert!((24..=40).contains(&dot), "one 6px Ember dot under the gold Y tile: {dot} pixels");
-    assert_eq!(count_within(&needs, tile, EMBER, 24), 0, "no Ember inside the tile");
-    assert!(count_within(&needs, mark, PRESENCE, 24) > 150, "the gold Y is untouched by the dot");
-    let ember_all = |p: &Pixels| count_within(p, (0, W, DOCK_TOP, H), EMBER, 24);
-    assert_eq!(ember_all(&needs), dot, "and nothing else in the dock turned Ember");
     save(&needs, &out("dock-needs-you.png"))?;
-    ui.set_cards_pending(0);
-    assert_eq!(count_within(&draw(), slot, EMBER, 24), 0, "answered: the dot goes");
+    let diamond = count_within(&needs, slot, EMBER, 24);
+    assert!((38..=68).contains(&diamond), "one Ember diamond on the corner: {diamond} pixels");
+    for y in mark.2..mark.3 {
+        for x in mark.0..mark.1 {
+            if count_within(&calm, (x, x + 1, y, y + 1), PRESENCE, 24) == 1 {
+                assert_eq!(px(&needs, x, y), px(&calm, x, y), "the diamond leaves the gold Y untouched");
+            }
+        }
+    }
+    let ember_all = |p: &Pixels| count_within(p, (0, W, DOCK_TOP, H), EMBER, 24);
+    assert_eq!(ember_all(&needs), diamond, "and nothing else in the dock turned Ember");
+    ui.global::<AttentionState>().set_count(0);
+    assert_eq!(count_within(&draw(), slot, EMBER, 24), 0, "answered: the diamond goes");
 
     // And at rest again, nothing hovered, no list: still no frames.
     let mut redraws = 0;
@@ -370,6 +383,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 
     ui.hide()?;
     assert!(soft.is_empty(), "failed: {soft:?}");
-    println!("PASS: the dock is grounded, centred and as wide as its buttons (405px for 5 apps, capped at 880px with 12 of 20 and a page button); the running marker is in the bar's padding under the tile, which is unchanged; focus is a raised fill; a closed app launches, one window activates, several open the list; the hover label and window list open after 500ms and 250ms and a click on a row activates; the wheel and reveal turn pages; the gold Y tile ends the dock, with no teal ring; one Ember dot under it, and 0 redraws at rest");
+    println!("PASS: the dock is grounded, centred and as wide as its buttons (405px for 5 apps, capped at 880px with 12 of 20 and a page button); the running marker is in the bar's padding under the tile, which is unchanged; focus is a raised fill; a closed app launches, one window activates, several open the list; the hover label and window list open after 500ms and 250ms and a click on a row activates; the wheel and reveal turn pages; the gold Y tile ends the dock, with no teal ring; one Ember diamond at its corner, and 0 redraws at rest");
     Ok(())
 }

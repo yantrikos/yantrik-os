@@ -70,9 +70,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         }
     }
 
-    // Chat, from anywhere (#241): the mind button at the right end of the dock, found by pressing
-    // leftward across the dock until the Lens opens. From Files and Settings it goes to the
-    // desktop, where the Lens is drawn, and puts the launcher away.
+    // Tapping Y shows Changes on the current screen. Ask still reaches the Lens
+    // from anywhere (#241). Find Y from the right, as for Apps above.
     let shown: Rc<std::cell::Cell<u32>> = Rc::default();
     {
         let shown = shown.clone();
@@ -87,14 +86,26 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     for x in (556..720).rev().step_by(4).map(|x| x as f32) {
         click(w, x, taskbar_y);
         draw();
-        if ui.get_lens_open() {
+        if ui.get_changes_open() {
             chat_x = Some(x);
             break;
         }
     }
-    let chat_x = chat_x.expect("the Chat button opens the Lens");
-    assert_eq!(ui.get_current_screen(), 1, "from Files, Chat goes to the desktop, where the Lens is drawn");
-    assert_eq!(shown.get(), 0, "finding Chat did not press Show desktop");
+    let chat_x = chat_x.expect("the Y button opens Changes");
+    assert_eq!(ui.get_current_screen(), 8, "Changes stays over Files");
+    assert!(!ui.get_lens_open());
+    assert_eq!(shown.get(), 0, "finding Y did not press Show desktop");
+    key(w, slint::platform::Key::Escape.into());
+    draw();
+    assert!(!ui.get_changes_open() && !ui.get_lens_open(), "Escape dismisses Changes");
+    click(w, chat_x, taskbar_y);
+    draw();
+    // The empty dock is centred and the footer sits just above it.
+    let ask = || click(w, width as f32 / 2.0 - 10.0, height as f32 - 110.0);
+    ask();
+    draw();
+    assert!(ui.get_lens_open() && !ui.get_changes_open());
+    assert_eq!(ui.get_current_screen(), 1, "Ask reaches the desktop from Files");
     for (screen, name) in [(7, "Settings"), (35, "Recipes")] {
         ui.set_lens_open(false);
         ui.set_app_grid_open(true);
@@ -102,7 +113,10 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         draw();
         click(w, chat_x, taskbar_y);
         draw();
-        assert!(ui.get_lens_open(), "Chat opens the Lens from {name}");
+        assert!(ui.get_changes_open() && !ui.get_lens_open());
+        ask();
+        draw();
+        assert!(ui.get_lens_open() && !ui.get_changes_open(), "Ask opens the Lens from {name}");
         assert_eq!(ui.get_current_screen(), 1, "from {name}, on the desktop");
         assert!(!ui.get_app_grid_open(), "and from {name} it puts the launcher away");
     }
@@ -120,7 +134,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     save(&draw(), &output.replace(".png", "-chat.png"), width, height)?;
 
     println!(
-        "PASS: the Apps button opens the launcher from the desktop and closes it again; from Files, Notifications, Recipes and Settings it goes to the desktop, puts the Lens away and the launcher is drawn; Chat opens the Lens on the desktop from Files, Settings and Recipes; Show desktop is the bottom-right corner"
+        "PASS: the Apps button opens the launcher from the desktop and closes it again; from Files, Notifications, Recipes and Settings it goes to the desktop, puts the Lens away and the launcher is drawn; Y opens Changes and Ask reaches the Lens from Files, Settings and Recipes; Show desktop is the bottom-right corner"
     );
     Ok(())
 }
