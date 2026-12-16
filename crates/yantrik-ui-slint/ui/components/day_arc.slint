@@ -1,0 +1,139 @@
+// A day runs from midnight to midnight. Only the marker changes with the clock.
+// Tomorrow's rows sit at the right without a pin on today's scale.
+import { Theme } from "theme.slint";
+import { DeskNextState } from "desk_next.slint";
+
+export component DayArc inherits Rectangle {
+    in property <string> clock;
+    callback calendar();
+    private property <length> pad: root.width * 0.05;
+    private property <length> span: root.width - 2 * root.pad;
+    private property <length> rise: max(16px, (root.height - 90px) * 0.70);
+    private property <length> rim: root.height - Theme.sp-7;
+    private property <color> ink: Theme.label-on-wallpaper;
+    private property <int> count: min(3, DeskNextState.rows.length);
+    private property <length> item-w: min(218px, (root.span - Theme.sp-7) / max(1, root.count));
+    private property <length> pitch: root.item-w + Theme.sp-3;
+
+    pure function tx(m: int) -> length { root.pad + root.span * m / 1440 }
+    pure function ty(x: length) -> length {
+        root.rim - root.rise * 4 * (x / root.width) * (1 - x / root.width)
+    }
+    // Keep labels in order even for simultaneous meetings. Their pins retain the exact time.
+    pure function desired(i: int) -> length {
+        let row = DeskNextState.rows[i];
+        let right = root.width - root.pad - root.item-w - (root.count - 1 - i) * root.pitch;
+        return clamp(row.tomorrow ? right : tx(row.minute) - Theme.sp-6, root.pad, right);
+    }
+    pure function left(i: int) -> length {
+        if i == 0 { return desired(0); }
+        let second = max(desired(1), desired(0) + root.pitch);
+        return i == 1 ? second : max(desired(2), second + root.pitch);
+    }
+
+    for weight[i] in [6px, 1.5px] : Path {
+        width: root.width; height: root.height;
+        viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        stroke: root.ink.with-alpha(i == 0 ? 0.12 : 0.91);
+        stroke-width: weight;
+        commands: "M 0 " + (root.rim / 1px) + " Q " + (root.width / 2px) + " "
+            + ((root.rim - root.rise * 2) / 1px) + " " + (root.width / 1px) + " " + (root.rim / 1px);
+    }
+    for t in 97 : Rectangle {
+        x: root.tx(t * 15);
+        y: root.ty(self.x);
+        width: 1px;
+        height: mod(t, 4) == 0 ? 9px : 4px;
+        background: root.ink.with-alpha(mod(t, 4) == 0 ? 0.94 : 0.52);
+    }
+    for hour[i] in ["00:00", "06:00", "12:00", "18:00", "24:00"] : Rectangle {
+        width: 48px; height: 18px;
+        background: Theme.label-plate.with-alpha(0.58);
+        border-radius: Theme.r-md;
+        visible: abs(root.tx(i * 360) - now.x) > 64px;
+        x: root.tx(i * 360) - self.width / 2;
+        y: root.ty(root.tx(i * 360)) + Theme.sp-3;
+        Text {
+            text: hour; color: root.ink;
+            horizontal-alignment: center; vertical-alignment: center;
+            font-family: Theme.font-mono; font-size: Theme.fs-micro; font-weight: 600;
+        }
+    }
+    now := Rectangle {
+        x: root.tx(DeskNextState.now-minute);
+        y: root.ty(self.x);
+        width: 0px; height: 0px;
+        Rectangle {
+            width: 22px; height: self.width; x: -self.width / 2; y: self.x;
+            border-radius: self.width / 2;
+            background: Theme.label-plate;
+            border-width: 2px; border-color: root.ink;
+            Rectangle {
+                width: 10px; height: self.width; x: 6px; y: 6px;
+                border-radius: self.width / 2; background: root.ink;
+            }
+        }
+        Rectangle {
+            x: -self.width / 2; y: Theme.sp-3;
+            width: 56px; height: 21px;
+            background: Theme.label-plate; border-radius: Theme.r-md;
+            Text {
+                text: root.clock; color: root.ink;
+                horizontal-alignment: center; vertical-alignment: center;
+                font-family: Theme.font-mono; font-size: Theme.fs-body; font-weight: 700;
+            }
+        }
+    }
+
+    for row[i] in DeskNextState.rows : event := Rectangle {
+        property <length> pin: root.tx(row.minute);
+        property <length> end: root.ty(self.pin);
+        property <color> line: row.prepared ? Theme.role-y : root.ink;
+        property <length> start: clamp(self.pin, label.x + Theme.sp-4, label.x + label.width - Theme.sp-4);
+        if !row.tomorrow : Path {
+            width: root.width; height: root.height;
+            viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+            stroke: event.line; stroke-width: 1.5px;
+            commands: "M " + (event.start / 1px) + " " + ((label.y + label.height) / 1px)
+                + " L " + (event.pin / 1px) + " " + (event.end / 1px);
+        }
+        if !row.tomorrow : Path {
+            x: event.pin - 4px; y: event.end - 4px;
+            width: 8px; height: 8px; fill: event.line;
+            commands: "M 4 0 L 8 4 L 4 8 L 0 4 Z";
+        }
+        label := Rectangle {
+            x: root.left(i);
+            y: mod(i, 2) == 1 ? Theme.sp-3 : 0px;
+            height: Theme.h-prominent;
+            width: min(root.item-w, caption.preferred-width);
+            background: touch.has-hover ? Theme.bg-elevated : Theme.bg-card;
+            border-radius: Theme.r-lg;
+            border-width: keys.has-focus ? Theme.focus-ring-width : 1px;
+            border-color: keys.has-focus ? Theme.focus-ring : event.line.with-alpha(0.42);
+            accessible-role: button;
+            accessible-label: (row.tomorrow ? "Tomorrow " : "") + row.when + " " + row.title
+                + (row.prepared ? ", prepared" : "") + ", open Calendar";
+            accessible-action-default => { root.calendar(); }
+            caption := HorizontalLayout {
+                padding-left: Theme.sp-3; padding-right: Theme.sp-3; spacing: Theme.sp-2;
+                Text {
+                    text: row.tomorrow ? "Tomorrow\n" + row.when : row.when;
+                    color: row.prepared ? Theme.role-y : Theme.role-system; font-size: Theme.fs-caption; font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: row.title; color: Theme.text-primary; font-size: Theme.fs-body;
+                    vertical-alignment: center; overflow: elide; horizontal-stretch: 1;
+                }
+            }
+            keys := FocusScope {
+                key-pressed(e) => {
+                    if (e.text == Key.Return || e.text == " ") && !e.repeat { root.calendar(); return accept; }
+                    reject
+                }
+            }
+            touch := TouchArea { mouse-cursor: pointer; clicked => { root.calendar(); } }
+        }
+    }
+}

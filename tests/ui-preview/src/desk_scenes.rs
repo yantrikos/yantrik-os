@@ -1,5 +1,5 @@
 //! The desk's fixed scenes (S18, design/living/plan.md), drawn from fixture data through the real
-//! DesktopHome and StatusBar: `desk-today`, `desk-tomorrow`, `desk-brief`, `desk-nocal`,
+//! FirstLightDesk and StatusBar: `desk-today`, `desk-tomorrow`, `desk-brief`, `desk-nocal`,
 //! `desk-offline`, `desk-bright` (rows over a flat light ground). Each states what it asserts about the picture as well as drawing it: the rows
 //! are read back from the global, so a scene that stops showing them fails here and not only to an
 //! eye.
@@ -9,7 +9,9 @@ use super::*;
 use slint::{Model, ModelRc, VecModel};
 
 fn row(title: &str, when: &str, tomorrow: bool, prepared: bool) -> DeskNextRow {
-    DeskNextRow { title: title.into(), when: when.into(), tomorrow, prepared }
+    let (hour, minute) = when.split_once(':').unwrap();
+    let minute = hour.parse::<i32>().unwrap() * 60 + minute.parse::<i32>().unwrap();
+    DeskNextRow { title: title.into(), when: when.into(), minute, tomorrow, prepared }
 }
 
 fn brief() -> MeetingBriefData {
@@ -48,6 +50,7 @@ pub fn run(window: &MinimalSoftwareWindow, output: &str, width: u32, height: u32
     // The sentence is about the 10:00 review; it is never one of the rows.
     let line = ui.global::<OneLineState>();
     line.set_id("n1".into());
+    line.set_thing("Design review".into());
     line.set_first("Design review is at 10,".into());
     line.set_second("and I can get it ready.".into());
     line.set_show_label("Show me the note".into());
@@ -59,6 +62,7 @@ pub fn run(window: &MinimalSoftwareWindow, output: &str, width: u32, height: u32
         _ => vec![],
     };
     let shown = rows.len();
+    ui.global::<DeskNextState>().set_now_minute(9 * 60 + 51);
     ui.global::<DeskNextState>().set_rows(ModelRc::new(VecModel::from(rows)));
     if scene == "desk-brief" {
         ui.global::<MeetingBriefState>().set_cards(ModelRc::new(VecModel::from(vec![brief()])));

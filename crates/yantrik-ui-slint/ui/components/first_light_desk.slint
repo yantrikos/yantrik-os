@@ -1,0 +1,269 @@
+// First light. Keep the decision, its exact wording and its destination together.
+// No private document is opened to draw the paper. Its cover is the valley plate.
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icon.slint";
+import { YButton } from "y_button.slint";
+import { YKeycap } from "y_keycap.slint";
+import { YShadow } from "y_shadow.slint";
+import { YantrikMark } from "yantrik_mark.slint";
+import { OneLineState, AttentionState } from "one_true_line.slint";
+import { BenchState } from "bench_state.slint";
+import { MeetingBriefStack, MeetingBriefState } from "meeting_brief_panel.slint";
+import { DayArc } from "day_arc.slint";
+
+component PaperNote inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> action;
+    callback open();
+    accessible-role: button;
+    accessible-label: root.action + " " + root.title + " " + root.detail;
+    accessible-action-default => { root.open(); }
+    YShadow { width: parent.width; height: parent.height; }
+    Rectangle {
+        x: -Theme.sp-3; y: Theme.sp-3;
+        width: parent.width; height: parent.height - Theme.sp-4;
+        border-radius: Theme.r-xl;
+        background: Theme.paper.darker(0.24);
+    }
+    Rectangle {
+        x: Theme.sp-3; y: -Theme.sp-2;
+        width: parent.width; height: parent.height - Theme.sp-4;
+        border-radius: Theme.r-xl;
+        background: Theme.paper.darker(0.12);
+    }
+    Rectangle {
+        border-radius: Theme.r-xl; background: Theme.paper;
+        border-width: keys.has-focus || touch.has-hover ? Theme.focus-ring-width : 0px;
+        border-color: Theme.paper-link;
+        VerticalLayout {
+            padding: root.height < 180px ? Theme.sp-3 : Theme.sp-4; spacing: root.height < 180px ? Theme.sp-1 : Theme.sp-2;
+            Rectangle {
+                clip: true;
+                border-radius: Theme.r-md;
+                vertical-stretch: 1;
+                Image {
+                    source: @image-url("../wallpapers/first-light/first-light-1280x800.png");
+                    image-fit: cover;
+                }
+            }
+            Text {
+                text: root.title; color: Theme.paper-ink;
+                font-family: Theme.font-display; font-size: root.width < 336px ? Theme.fs-display : Theme.fs-page; font-weight: 600;
+                overflow: elide;
+            }
+            if root.detail != "" && root.height >= 216px : Text {
+                text: root.detail; color: Theme.paper-ink-secondary;
+                font-size: Theme.fs-body; overflow: elide;
+            }
+            Rectangle { height: 1px; background: Theme.paper-keyline; }
+            HorizontalLayout {
+                height: Theme.sp-6;
+                Text {
+                    text: root.action; color: Theme.paper-link; font-size: Theme.fs-body;
+                    vertical-alignment: center; font-weight: 600; horizontal-stretch: 1; overflow: elide;
+                }
+                Icon { commands: Icons.arrow-right; size: Theme.sp-4; tint: Theme.paper-link; y: Theme.sp-1; }
+            }
+        }
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") && !e.repeat { root.open(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+}
+
+export component FirstLightDesk inherits Rectangle {
+    in property <string> greeting;
+    in property <string> clock;
+    in property <string> date;
+    in property <string> assistant;
+    in property <bool> online;
+    callback ask();
+    callback connect();
+    callback calendar();
+
+    // With several rows of icons, put the timeline and Ask beside the handover.
+    private property <bool> dense: root.height < 340px;
+    private property <bool> short: root.height < 548px;
+    private property <bool> compact: root.handover-h < 235px;
+    private property <bool> tight: root.short || root.width < 950px;
+    private property <length> gutter: root.width * (root.tight ? 0.05 : 0.075);
+    private property <bool> has-line: OneLineState.id != "";
+    private property <bool> actionable: root.has-line && OneLineState.show-label != "";
+    private property <bool> quiet: !root.has-line && !root.resume && AttentionState.known;
+    private property <bool> resume: BenchState.has-continue && BenchState.continue-title != "";
+    private property <bool> brief: MeetingBriefState.cards.length > 0;
+    private property <bool> paper: !root.dense && !root.brief && !OneLineState.decision
+        && ((root.actionable && OneLineState.thing != "") || root.resume);
+    private property <bool> on-paper: root.paper && root.actionable && OneLineState.thing != "";
+    private property <length> side-w: root.brief ? 360px : min(350px, root.width * 0.31);
+    private property <length> side-x: root.width - root.gutter - root.side-w - (root.width > 1120px ? Theme.sp-8 : 0px);
+    private property <length> handover-h: root.dense ? root.height : arc.y - Theme.sp-3;
+    private property <color> white: Theme.label-on-wallpaper;
+    private property <string> ask-label: "Ask " + (root.assistant == "" ? "Yantrik" : root.assistant) + "…";
+
+    function show() { OneLineState.show-me(OneLineState.id, OneLineState.show); }
+
+    // This fade is local to the words. A light photograph still needs contrast.
+    Rectangle {
+        x: 0px; y: (root.handover-h - self.height) / 2;
+        width: min(840px, handover.width + root.gutter * 2);
+        height: self.width;
+        background: @radial-gradient(circle, Theme.label-plate 0%, Theme.label-plate.with-alpha(0.55) 40%, Theme.label-plate.with-alpha(0) 70%);
+    }
+
+    // Only a very long message or a large text scale needs to scroll.
+    handover := Flickable {
+        x: root.gutter; y: 0px;
+        width: root.dense ? root.width / 2 - self.x - Theme.sp-4 : (root.paper || root.brief ? root.side-x - Theme.sp-8 : root.width - root.gutter) - self.x;
+        height: root.handover-h;
+        viewport-width: self.width;
+        viewport-height: max(self.height, column.preferred-height);
+        column := VerticalLayout {
+            width: parent.width; height: self.preferred-height;
+            y: max(0px, (handover.height - self.height) / 2);
+            alignment: start;
+            spacing: root.compact ? Theme.sp-1 : root.short ? Theme.sp-2 : Theme.sp-4;
+            padding-top: Theme.sp-2;
+            padding-bottom: Theme.sp-2;
+            if !root.compact || root.quiet : HorizontalLayout {
+                alignment: start; spacing: Theme.sp-2;
+                height: Theme.sp-6;
+                YantrikMark { mark-size: Theme.sp-6; }
+                Text {
+                    text: root.quiet ? root.date : root.greeting; color: root.white;
+                    font-size: Theme.fs-title-1; vertical-alignment: center; overflow: elide;
+                }
+            }
+            Text {
+                text: root.quiet ? root.greeting : !root.has-line && root.resume && AttentionState.known
+                    ? "Pick up where you left off." : OneLineState.first
+                    + (OneLineState.second == "" ? "" : (root.tight ? " " : "\n") + OneLineState.second);
+                color: root.white; font-family: Theme.font-display;
+                font-size: root.compact ? Theme.fs-display : root.tight ? Theme.fs-page : Theme.fs-hero;
+                font-weight: 600; wrap: word-wrap;
+            }
+            if OneLineState.did != "" || (!root.has-line && (root.resume || root.quiet)) : Text {
+                text: root.has-line ? OneLineState.did : OneLineState.first;
+                color: root.white; font-size: root.compact ? Theme.fs-body : Theme.fs-reading; wrap: word-wrap;
+            }
+            if root.has-line || (root.resume && root.paper) : HorizontalLayout {
+                alignment: start;
+                spacing: Theme.sp-2;
+                height: root.compact ? Theme.h-compact : Theme.h-prominent;
+                if root.actionable : YButton {
+                    label: OneLineState.show-label; size: root.compact ? 0 : 2;
+                    icon-path: Icons.arrow-right; icon-trailing: true;
+                    clicked => { root.show(); }
+                }
+                if root.has-line && !OneLineState.decision : YButton {
+                    label: "Not now"; variant: 1; size: root.compact ? 0 : 2;
+                    clicked => { OneLineState.not-now(OneLineState.id); }
+                }
+                if root.has-line && OneLineState.more > 0 && handover.width >= 470px : YButton {
+                    label: OneLineState.more + " more waiting"; variant: 1; size: root.compact ? 0 : 2;
+                    clicked => { OneLineState.open-list(); }
+                }
+                if !root.has-line && root.resume && root.paper : YButton {
+                    label: "Continue"; size: root.compact ? 0 : 2; icon-path: Icons.arrow-right; icon-trailing: true;
+                    clicked => { BenchState.continue-open(); }
+                }
+            }
+            if root.has-line && OneLineState.more > 0 && handover.width < 470px : HorizontalLayout {
+                alignment: start;
+                YButton {
+                    label: OneLineState.more + " more waiting"; variant: 1;
+                    clicked => { OneLineState.open-list(); }
+                }
+            }
+            if root.resume && (!root.paper || root.on-paper) : HorizontalLayout {
+                spacing: Theme.sp-3;
+                YButton {
+                    label: "Continue"; variant: 1; icon-path: Icons.clock;
+                    tooltip: BenchState.continue-title;
+                    clicked => { BenchState.continue-open(); }
+                }
+                Text {
+                    text: BenchState.continue-title; overflow: elide; color: root.white;
+                    vertical-alignment: center; font-size: Theme.fs-body; horizontal-stretch: 1;
+                }
+            }
+            if !root.online : HorizontalLayout {
+                alignment: start; spacing: Theme.sp-3;
+                Text {
+                    text: "No mind is connected yet."; color: root.white;
+                    font-size: Theme.fs-body; vertical-alignment: center;
+                }
+                YButton { label: "Connect a mind"; variant: 1; clicked => { root.connect(); } }
+            }
+        }
+    }
+
+    if root.brief : MeetingBriefStack {
+        x: root.side-x; width: root.side-w;
+        height: root.dense ? ask-bar.y - Theme.sp-2 : min(240px, root.handover-h - Theme.sp-4);
+        y: root.dense ? 0px : (root.handover-h - self.height) / 2;
+    }
+    if root.paper : PaperNote {
+        x: root.side-x; width: root.side-w;
+        height: min(248px, root.handover-h - Theme.sp-6);
+        y: (root.handover-h - self.height) / 2;
+        title: root.on-paper ? OneLineState.thing : BenchState.continue-title;
+        detail: root.on-paper ? root.date : BenchState.continue-subtitle;
+        action: root.on-paper ? OneLineState.show-label : "Continue";
+        open => {
+            if root.on-paper { root.show(); }
+            else { BenchState.continue-open(); }
+        }
+    }
+
+    arc := DayArc {
+        visible: !root.dense || !root.brief;
+        x: root.dense ? root.width / 2 : 0px;
+        y: ask-bar.y - self.height - Theme.sp-2;
+        width: root.width - self.x;
+        height: clamp(root.height * 0.28, 118px, 182px);
+        clock: root.clock;
+        calendar => { root.calendar(); }
+    }
+
+    ask-bar := Rectangle {
+        x: arc.x + (arc.width - self.width) / 2;
+        y: root.height - self.height - (root.short ? Theme.sp-2 : Theme.sp-6);
+        width: min(468px, root.width - Theme.sp-9);
+        height: root.short ? Theme.sp-9 : 56px;
+        accessible-role: button;
+        accessible-label: root.ask-label + " Super+K";
+        accessible-action-default => { root.ask(); }
+        YShadow { width: parent.width; height: parent.height; }
+        Rectangle {
+            background: search.has-hover ? Theme.bg-elevated : Theme.bg-card;
+            border-radius: self.height / 2;
+            border-width: focus.has-focus ? Theme.focus-ring-width : 1px;
+            border-color: focus.has-focus ? Theme.focus-ring : Theme.border-floating;
+            HorizontalLayout {
+                padding-left: Theme.sp-5; padding-right: Theme.sp-4; spacing: Theme.sp-3;
+                YantrikMark { mark-size: Theme.sp-6; y: (parent.height - self.height) / 2; }
+                Text {
+                    text: root.ask-label; color: Theme.text-primary; font-size: Theme.fs-reading;
+                    horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout { spacing: Theme.sp-1; YKeycap { key: "Super"; } YKeycap { key: "K"; } }
+                }
+            }
+        }
+        focus := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.Return || e.text == " ") && !e.repeat { root.ask(); return accept; }
+                reject
+            }
+        }
+        search := TouchArea { mouse-cursor: pointer; clicked => { root.ask(); } }
+    }
+}
