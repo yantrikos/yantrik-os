@@ -148,7 +148,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
         let tx = tx.clone();
         ui.on_minds_use_account(move |id| send(&tx, Job::Use(id.to_string())));
     }
-    ui.global::<crate::PressEvidence>().on_pointer_down(crate::cli_attach::note_pointer_down);
+    ui.global::<crate::PressEvidence>().on_pointer_down(|target| crate::cli_attach::note_pointer_down(target.as_str()));
     {
         let tx = tx.clone();
         let weak = ui.as_weak();
@@ -157,7 +157,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // from the button just before it (`PressEvidence`) and no program on the control socket,
             // read here on the UI thread where `typed()` can tell the two apart.
             if id.starts_with("give:") || id.starts_with("back:") {
-                if let Err(why) = crate::cli_attach::admit_press() {
+                if let Err(why) = crate::cli_attach::admit_press(id.as_str()) {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_minds_status(why.into());
                     }

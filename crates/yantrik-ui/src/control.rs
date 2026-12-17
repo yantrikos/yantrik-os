@@ -1763,13 +1763,16 @@ pub fn publish(
                 if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
                     return Err("`token_sha256` is the token's SHA-256, 64 hex characters".into());
                 }
-                let known = crate::wire::harness::host().is_some_and(|h| {
-                    h.knows_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
-                });
+                let known = crate::cli_attach::identity_of_digest(digest).is_some()
+                    || crate::wire::harness::host().is_some_and(|h| {
+                        h.knows_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
+                    });
                 // The agent too, whenever the token is live, a desk agent's included: a door keys a
                 // session rule by it (#1687), and a token with no role has no reach to say it.
-                let agent = crate::wire::harness::host().and_then(|h| {
-                    h.agent_for_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
+                let agent = crate::cli_attach::identity_of_digest(digest).map(yantrik_agent_terminal::AgentId).or_else(|| {
+                    crate::wire::harness::host().and_then(|h| {
+                        h.agent_for_token_digest(&digest.to_ascii_lowercase(), yantrik_ipc_transport::reach::token_digest)
+                    })
                 });
                 Ok(serde_json::json!({
                     "reach": crate::agents::reaches::lookup_digest(digest),

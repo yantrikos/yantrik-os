@@ -20,9 +20,9 @@ import { Icon, Icons } from "icon.slint";
 // Positive evidence that a pointer went down on "Give <agent> the desktop's tools" / "Take back"
 // (#1791). The shell's press handler refuses the press unless this fired just before it, so a bare
 // callback invocation with no pointer behind it opens nothing. Written by the button's
-// `pointer-event` only; Rust (`cli_attach::note_pointer_down`) reads it.
+// `pointer-event` only, naming the control and the operation (`give:<account>` / `back:<account>`); Rust (`cli_attach::note_pointer_down`) reads it.
 export global PressEvidence {
-    callback pointer-down();
+    callback pointer-down(string);
 }
 
 // One meter of one account: a plan window (`Session`, `Weekly`) or a count (`Today`).
@@ -191,7 +191,7 @@ component AccountBlock inherits Rectangle {
                 mouse-cursor: pointer;
                 pointer-event(e) => {
                     if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
-                        PressEvidence.pointer-down();
+                        PressEvidence.pointer-down((root.account.cli == "give" ? "give:" : "back:") + root.account.id);
                     }
                 }
                 clicked => { root.sign-in((root.account.cli == "give" ? "give:" : "back:") + root.account.id); }

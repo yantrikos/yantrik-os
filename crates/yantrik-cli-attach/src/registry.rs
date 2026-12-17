@@ -158,6 +158,7 @@ impl Registry {
 
     /// The agent a token names, or `None` (never granted, replaced, or taken back).
     pub fn resolve(&self, token: &str) -> Option<Agent> {
+        let token = token.trim();
         if token.is_empty() {
             return None;
         }
@@ -172,6 +173,38 @@ impl Registry {
         }
         found
     }
+
+    /// The unique identity of the attachment a token belongs to (see [`attachment_name`]), or
+    /// `None` for a token that is not a live attachment's. One resolution for every path.
+    pub fn identity(&self, token: &str) -> Option<String> {
+        // Trimmed as the doors outside the shell digest it (`reach::token_digest`).
+        let token = token.trim();
+        if token.is_empty() {
+            return None;
+        }
+        self.identity_by_digest(&digest(token))
+    }
+
+    /// The same, asked by the token's SHA-256 (hex), as the doors outside the shell ask.
+    pub fn identity_by_digest(&self, hex: &str) -> Option<String> {
+        let want = hex.to_ascii_lowercase();
+        let live = self.lock();
+        let mut found = None;
+        for (id, d) in live.iter() {
+            if same(d, &want) {
+                found = Agent::from_id(id).map(|a| attachment_name(a, d));
+            }
+        }
+        found
+    }
+}
+
+/// The name an attachment's acts carry inside the shell: `codex:cli-<8 hex of the token's
+/// digest>`. A fresh grant mints a fresh token, so the name changes with every attachment: an
+/// approval, a grant or a session rule recorded for one attachment cannot be spent by the next,
+/// even for the same agent, app and arguments. (The person-facing name stays [`Agent::name`].)
+pub fn attachment_name(agent: Agent, digest: &str) -> String {
+    format!("{}:cli-{}", agent.id(), &digest[..digest.len().min(8)])
 }
 
 #[cfg(test)]
@@ -212,6 +245,39 @@ mod tests {
             Some(Agent::Codex),
             "the on-disk record is the failure the error reports"
         );
+    }
+
+    #[test]
+    fn each_attachment_has_its_own_identity_by_token_and_by_digest() {
+        let reg = Registry::memory();
+        reg.grant(Agent::Codex, "first").unwrap();
+        let one = reg.identity("first").unwrap();
+        assert!(one.starts_with("codex:cli-"));
+        assert_eq!(
+            reg.identity_by_digest(&digest("first")),
+            Some(one.clone()),
+            "both paths agree"
+        );
+        assert_eq!(
+            reg.identity_by_digest(&digest("first").to_ascii_uppercase()),
+            Some(one.clone())
+        );
+        reg.revoke(Agent::Codex).unwrap();
+        assert_eq!(
+            reg.identity("first"),
+            None,
+            "the old token is nobody after Take back"
+        );
+        assert_eq!(reg.identity_by_digest(&digest("first")), None);
+        reg.grant(Agent::Codex, "second").unwrap();
+        let two = reg.identity("second").unwrap();
+        assert_ne!(
+            one, two,
+            "a reattachment is a new identity for the same agent"
+        );
+        assert_eq!(reg.identity("first"), None);
+        assert_eq!(reg.identity("nope"), None);
+        assert_eq!(reg.identity(""), None);
     }
 
     #[test]
