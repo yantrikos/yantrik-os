@@ -41,6 +41,7 @@ yantrik-nested-labwc = { workspace = true }
 # The shell publishes its own app.describe / app.act, like every app under apps/.
 yantrik-app-runtime = { workspace = true }
 yantrik-shell-core = { workspace = true }
+yantrik-cli-attach = { workspace = true }
 # What is running here, resolved in one place: About, the boot screen, Settings and the
 # /etc/os-release the installer writes all say the same string.
 yantrik-version = { workspace = true }

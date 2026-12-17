@@ -84,7 +84,12 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     // An attached mind (Yantrik Mind, Hermes, Pi) is admitted only by the shell's own record: the agent
     // token it carries is believed, and it is the one issued for the person's turn in flight now.
     let attached = crate::turn_source::calling_attached_mind_in_persons_turn();
+    // A CLI agent the person attached (#1791): its turn is in its own window, which the shell
+    // cannot see, so there is no turn to check. The card (or Bypass) is the person's say-so, and
+    // the bridge raises it before the call is made (`guard_act`, `show_to_person` from a token file).
+    let cli = crate::cli_attach::calling();
     let caller = match crate::mind_view::requester_now() {
+        _ if cli.is_some() => Caller::AttachedCli,
         crate::mind_view::Requester::Person => Caller::Person,
         crate::mind_view::Requester::Mind(who) if who == "the companion" => Caller::Companion,
         crate::mind_view::Requester::Mind(_) if attached.is_some() => Caller::AttachedMind,
@@ -94,9 +99,10 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
         caller,
         persons_turn: match caller {
             Caller::AttachedMind => attached.is_some(),
+            Caller::AttachedCli => false,
             _ => crate::turn_source::a_persons_turn_is_running(),
         },
-        shown_this_turn: crate::turn_source::shown_this_turn(),
+        shown_this_turn: if caller == Caller::AttachedCli { 0 } else { crate::turn_source::shown_this_turn() },
         locked: locked_screen(ui.get_current_screen()),
         private: crate::private_mode::is_on(),
         installed: catalogue,
@@ -105,12 +111,17 @@ fn show_to_person(ui: &crate::App, name: &str, catalogue: &[crate::apps::Desktop
     check_launchable(name, catalogue)?;
     crate::card_watch::hold_windows("show_to_person")?;
     crate::turn_source::note_shown();
-    tracing::info!(app = %shown.app_id, "{}", shown.receipt);
+    // An attached CLI agent's receipt names it, so "What left this machine" and Mind View say who.
+    let receipt = match cli {
+        Some(agent) => format!("{} · by {}", shown.receipt, agent.name()),
+        None => shown.receipt.clone(),
+    };
+    tracing::info!(app = %shown.app_id, "{}", receipt);
     // The person's launch, whoever called: the dock then opens the person's window on their desktop
     // (a framework app already running windowless gets its window through the framework's own
     // person's-launch hand-over, `yantrik_app::service`), never an agent's Mind View copy (#1774).
     crate::mind_view::as_persons_launch(|| ui.invoke_launch_app(name.into()));
-    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": shown.receipt }))
+    Ok(serde_json::json!({ "shown": shown.app_id, "receipt": receipt }))
 }
 
 /// Open the Apps launcher where a person can see it, and answer with what is observed.

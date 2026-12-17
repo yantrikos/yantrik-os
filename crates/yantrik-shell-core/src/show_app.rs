@@ -31,6 +31,10 @@ pub enum Caller {
     /// An attached mind (Yantrik Mind, Hermes, Pi) whose agent token the shell believes and is the one
     /// issued for the person's turn in flight; `persons_turn` is then that turn, not the companion's.
     AttachedMind,
+    /// A CLI coding agent the person attached with "Give it the desktop's tools" (Codex, Claude
+    /// Code, Gemini; #1791). The person's turn happens in that agent's own window, which the OS
+    /// cannot see, so there is no `persons_turn` to check: [`ask_first`] puts a card in its place.
+    AttachedCli,
     /// An agent, a recipe, a scheduled job or any other program the shell classes as a Mind.
     OtherMind,
 }
@@ -104,6 +108,8 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     match s.caller {
         Caller::Person => {}
         Caller::Companion | Caller::AttachedMind if s.persons_turn => {}
+        // Admitted here; the card (or Bypass) is decided by `ask_first`, which the caller runs.
+        Caller::AttachedCli => {}
         _ => return Err(NO_PERSONS_TURN.into()),
     }
     if s.shown_this_turn >= MAX_PER_TURN {
@@ -116,6 +122,18 @@ pub fn decide(name: &str, s: &Situation) -> Result<Shown, String> {
     };
     let shown = if entry.name.is_empty() { entry.app_id.clone() } else { entry.name.clone() };
     Ok(Shown { app_id: entry.app_id.clone(), receipt: receipt_line(&shown), name: shown })
+}
+
+/// Whether the person's own say-so is needed before `decide`'s answer is acted on: an attached
+/// CLI agent's show waits for a pointer-only Allow, unless the owner's Bypass is on, which applies
+/// to it as to other minds. Everyone else is already gated by the person's turn.
+pub fn ask_first(caller: Caller, bypass: bool) -> bool {
+    caller == Caller::AttachedCli && !bypass
+}
+
+/// The card's one line: who asks, and for what.
+pub fn card_line(who: &str, app_name: &str) -> String {
+    format!("{who} wants to show {app_name} on your desktop")
 }
 
 /// What `open_app` adds to its refusal for a Mind when the turn is the person's: the next step
@@ -167,6 +185,23 @@ mod tests {
         assert!(decide("notes", &outside).unwrap_err().contains("Nobody asked"));
         assert!(decide("notes", &Situation { locked: true, ..inside }).is_err());
         assert!(decide("notes", &Situation { shown_this_turn: MAX_PER_TURN, ..inside }).is_err());
+    }
+
+    #[test]
+    fn an_attached_cli_agent_needs_no_turn_but_asks_first_unless_bypass() {
+        let apps = [entry("yantrik-sysmon", "System Monitor")];
+        let s = Situation { caller: Caller::AttachedCli, persons_turn: false, ..base(&apps) };
+        let shown = decide("system monitor", &s).unwrap();
+        assert_eq!(card_line("Codex", &shown.name), "Codex wants to show System Monitor on your desktop");
+        assert!(ask_first(Caller::AttachedCli, false), "a card in Ask mode");
+        assert!(!ask_first(Caller::AttachedCli, true), "shown without a card under Bypass");
+        for other in [Caller::Person, Caller::Companion, Caller::AttachedMind, Caller::OtherMind] {
+            assert!(!ask_first(other, false));
+        }
+        // Lock and Private still refuse, Bypass or not.
+        assert!(decide("system monitor", &Situation { locked: true, ..s }).is_err());
+        assert!(decide("system monitor", &Situation { private: true, ..s }).is_err());
+        assert!(decide("nothing", &s).is_err());
     }
 
     #[test]

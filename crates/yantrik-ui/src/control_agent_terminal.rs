@@ -92,7 +92,7 @@ pub fn jobs() -> &'static Jobs {
 /// believed only as the host issued it and only from under the harness it was issued to, and a
 /// command that finishes after its call returned is noted into its agent's next turn.
 pub fn serve_host(host: &yantrik_harness::Host) {
-    install_resolver(Arc::new(HostTokens::new(host.clone())));
+    install_resolver(Arc::new(crate::cli_attach::WithCli(Arc::new(HostTokens::new(host.clone())))));
     let host = host.clone();
     report_late_finishes(move |agent, note| host.note_for(agent, note));
 }
@@ -107,7 +107,8 @@ fn resolver() -> Arc<dyn AgentResolver> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .unwrap_or_else(|| Arc::new(NoAgents))
+        // A CLI agent the person attached (#1791) is believed even before the harness host is made.
+        .unwrap_or_else(|| Arc::new(crate::cli_attach::WithCli(Arc::new(NoAgents))))
 }
 
 /// Kill every agent command, as the shell closes.

@@ -1,0 +1,13 @@
+[package]
+name = "yantrik-cli-attach"
+version = "0.1.0"
+edition = "2021"
+description = "Give the desktop's tools to a CLI coding agent the person runs (Codex, Claude Code, Gemini): MCP registration, a minted identity, Take back (#1791)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+getrandom = "0.2"
+# Comment- and order-preserving TOML, for ~/.codex/config.toml (already in the lock via `toml`).
+toml_edit = "0.22"
