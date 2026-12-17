@@ -127,10 +127,10 @@ index 0000000..0a9ef8c
 +#endif /* LABWC_LAUNCH_ORIGIN_H */
 diff --git a/include/motion-core.h b/include/motion-core.h
 new file mode 100644
-index 0000000..56c71c3
+index 0000000..9ff2776
 --- /dev/null
 +++ b/include/motion-core.h
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,375 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_MOTION_CORE_H
 +#define LABWC_MOTION_CORE_H
@@ -259,7 +259,7 @@ index 0000000..56c71c3
 +struct motion_anim {
 +	enum motion_kind kind;
 +	struct motion_pose from, to;
-+	int64_t start_ms;
++	int64_t start_ms, last_ms, wait_ms, max_gap_ms;
 +	int duration_ms;
 +};
 +
@@ -267,6 +267,9 @@ index 0000000..56c71c3
 + * that is moving takes over from the current box and opacity. */
 +void motion_anim_start(struct motion_anim *anim, enum motion_kind kind,
 +	struct motion_pose from, struct motion_pose to, int64_t now_ms);
++
++/* Record presentation cadence before sampling. Only pixman minimise waits for frame one. */
++void motion_anim_frame(struct motion_anim *anim, bool gpu, int64_t now_ms);
 +
 +/* The pose at `now_ms`; `*done` is set once the end is reached. */
 +struct motion_pose motion_anim_sample(const struct motion_anim *anim, int64_t now_ms, bool *done);
@@ -437,14 +440,18 @@ index 0000000..56c71c3
 +/* The tier a machine starts at, from its renderer, before anything is learned. */
 +enum motion_tier motion_start_tier(bool gpu);
 +
-+/* "<tier> <os version>\n" */
++/* The shell can change without a new VERSION_ID on staged installs. */
++#define MOTION_KEY_SIZE 384
++void motion_build_key(char key[MOTION_KEY_SIZE], const char *os, const char *shell);
++
++/* "<tier> <build key>\n" */
 +int motion_saved_format(char *buf, unsigned size, enum motion_tier tier, const char *os_version);
 +/* False for anything that is not that (a file from before the version was stored included). */
 +bool motion_saved_parse(const char *text, enum motion_tier *tier, char *os_version, unsigned size);
 +
 +/*
 + * The tier to start at: the renderer's, lowered by a saved step-down, but only one saved on this
-+ * OS version. After an OS update the machine tries again from the renderer's tier.
++ * OS and shell install. A different build starts again at the renderer's tier.
 + */
 +enum motion_tier motion_tier_at_start(enum motion_tier start, bool have_saved, enum motion_tier saved,
 +	const char *saved_os, const char *os_now);
@@ -501,7 +508,7 @@ index 0000000..56c71c3
 +#endif /* LABWC_MOTION_CORE_H */
 diff --git a/include/motion.h b/include/motion.h
 new file mode 100644
-index 0000000..4785f78
+index 0000000..aed6106
 --- /dev/null
 +++ b/include/motion.h
 @@ -0,0 +1,117 @@
@@ -563,7 +570,7 @@ index 0000000..4785f78
 +	int pending_enters;            /* views waiting for their first picture (rule 4: no walk at rest) */
 +	int64_t started_ms;            /* the session's age is measured from here */
 +	int64_t baseline_us;           /* the usual output commit with no transition */
-+	char *os_version;              /* /etc/os-release VERSION_ID; a saved step-down is for this one */
++	char *os_version;              /* VERSION_ID plus the installed shell identity */
 +	struct motion_setting setting; /* what rc.xml and the reduced file said at the last look */
 +	struct wl_listener session_active;
 +	bool session_listening;
@@ -1294,10 +1301,10 @@ index 39fa0e8..0b7647c 100644
    'debug.c',
 diff --git a/src/motion-core.c b/src/motion-core.c
 new file mode 100644
-index 0000000..fe57b3a
+index 0000000..f0707a3
 --- /dev/null
 +++ b/src/motion-core.c
-@@ -0,0 +1,743 @@
+@@ -0,0 +1,776 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _GNU_SOURCE
 +#include <ctype.h>
@@ -1538,7 +1545,25 @@ index 0000000..fe57b3a
 +	anim->from = from;
 +	anim->to = to;
 +	anim->start_ms = now_ms;
++	anim->last_ms = -1;
++	anim->wait_ms = anim->max_gap_ms = 0;
 +	anim->duration_ms = motion_duration_ms(kind);
++}
++
++void
++motion_anim_frame(struct motion_anim *anim, bool gpu, int64_t now_ms)
++{
++	if (anim->last_ms < 0) {
++		anim->wait_ms = now_ms - anim->start_ms;
++		/* Unmap can precede the next output frame by most of the travel time.
++		 * Start here once. Later stalls still advance on the real clock. */
++		if (!gpu && anim->kind == MOTION_MINIMIZE) {
++			anim->start_ms = now_ms;
++		}
++	} else if (now_ms - anim->last_ms > anim->max_gap_ms) {
++		anim->max_gap_ms = now_ms - anim->last_ms;
++	}
++	anim->last_ms = now_ms;
 +}
 +
 +struct motion_pose
@@ -1681,6 +1706,21 @@ index 0000000..fe57b3a
 +	return gpu ? MOTION_FULL : MOTION_PLAIN;
 +}
 +
++void
++motion_build_key(char key[MOTION_KEY_SIZE], const char *os, const char *shell)
++{
++	/* No binary read on the login path. A replacement changes the inode, an
++	 * in-place install changes ctime even when it preserves size and mtime. */
++	struct stat st;
++	if (stat(shell, &st) == 0 && S_ISREG(st.st_mode)) {
++		snprintf(key, MOTION_KEY_SIZE, "%s@%llx-%llx-%lx", os,
++			(unsigned long long)st.st_ino, (unsigned long long)st.st_ctim.tv_sec,
++			(unsigned long)st.st_ctim.tv_nsec);
++	} else {
++		snprintf(key, MOTION_KEY_SIZE, "%s", os);
++	}
++}
++
 +int
 +motion_saved_format(char *buf, unsigned size, enum motion_tier tier, const char *os_version)
 +{
@@ -1691,8 +1731,8 @@ index 0000000..fe57b3a
 +bool
 +motion_saved_parse(const char *text, enum motion_tier *tier, char *os_version, unsigned size)
 +{
-+	char word[16], os[64];
-+	if (!text || sscanf(text, "%15s %63s", word, os) != 2) {
++	char word[16], os[MOTION_KEY_SIZE];
++	if (!text || sscanf(text, "%15s %383s", word, os) != 2) {
 +		return false;
 +	}
 +	bool automatic;
@@ -2043,10 +2083,10 @@ index 0000000..fe57b3a
 +}
 diff --git a/src/motion.c b/src/motion.c
 new file mode 100644
-index 0000000..4f23ff5
+index 0000000..a562ff9
 --- /dev/null
 +++ b/src/motion.c
-@@ -0,0 +1,1187 @@
+@@ -0,0 +1,1223 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Yantrik OS: windows come from the dock (#1597; design/motion-and-light-2026-12-10.md rules 2-7).
@@ -2120,7 +2160,7 @@ index 0000000..4f23ff5
 +	bool travelling;                 /* sits where the real window is not (a launch origin, a focus):
 +	                                  * the person's first press or key ends it */
 +	int frames;
-+	int64_t worst_us;
++	int64_t worst_us, capture_us;
 +};
 +
 +static int64_t
@@ -2185,7 +2225,10 @@ index 0000000..4f23ff5
 +	if (f) {
 +		fclose(f);
 +	}
-+	return found ? found : xstrdup("unknown");
++	char key[MOTION_KEY_SIZE];
++	motion_build_key(key, found ? found : "unknown", "/opt/yantrik/bin/yantrik-ui");
++	free(found);
++	return xstrdup(key);
 +}
 +
 +static bool
@@ -2195,7 +2238,7 @@ index 0000000..4f23ff5
 +	if (!f) {
 +		return false;
 +	}
-+	char text[128] = { 0 };
++	char text[MOTION_KEY_SIZE + 16] = { 0 };
 +	size_t n = fread(text, 1, sizeof(text) - 1, f);
 +	fclose(f);
 +	text[n] = '\0';
@@ -2238,7 +2281,7 @@ index 0000000..4f23ff5
 +		wlr_log(WLR_INFO, "motion: cannot save tier to %s: %s", path, strerror(errno));
 +		return;
 +	}
-+	char line[128];
++	char line[MOTION_KEY_SIZE + 16];
 +	motion_saved_format(line, sizeof(line), tier, os);
 +	fputs(line, f);
 +	fclose(f);
@@ -2246,6 +2289,7 @@ index 0000000..4f23ff5
 +
 +static void cut_all_for_session(struct wl_listener *listener, void *data);
 +static void log_counters(struct server *server);
++static bool reduced_now(struct server *server);
 +
 +void
 +motion_init(struct server *server)
@@ -2258,13 +2302,16 @@ index 0000000..4f23ff5
 +	m->os_version = os_version();
 +	m->state_file = state_file_path();
 +	enum motion_tier saved = MOTION_FULL;
-+	char saved_os[64] = { 0 };
++	char saved_os[MOTION_KEY_SIZE] = { 0 };
 +	bool have = read_saved_tier(m->state_file, &saved, saved_os, sizeof(saved_os));
-+	/* Never steps up by itself; but a step saved on another OS version is not carried over */
++	if (have && strcmp(saved_os, m->os_version) != 0) {
++		forget_saved_tier(m->state_file);
++		wlr_log(WLR_INFO, "motion: discarded tier learned on another build");
++	}
 +	m->gov.tier = motion_tier_at_start(motion_start_tier(m->gpu), have, saved, saved_os,
 +		m->os_version);
 +	m->setting = (struct motion_setting){ rc.yantrik_motion.automatic, rc.yantrik_motion.tier,
-+		rc.yantrik_motion.reduced };
++		reduced_now(server) };
 +	/* A session that goes inactive stops drawing: no transition may be left half way */
 +	if (server->session) {
 +		m->session_active.notify = cut_all_for_session;
@@ -2579,9 +2626,11 @@ index 0000000..4f23ff5
 +	struct server *server = g->server;
 +	struct motion_server *m = &server->motion;
 +	set_real_visible(g, true);
-+	wlr_log(WLR_DEBUG, "motion: kind=%s tier=%s frames=%d worst_us=%lld",
++	wlr_log(WLR_DEBUG, "motion: kind=%s tier=%s frames=%d worst_us=%lld"
++		" capture_us=%lld wait_ms=%lld max_gap_ms=%lld elapsed_ms=%lld",
 +		motion_kind_name(g->anim.kind), motion_tier_name(g->tier), g->frames,
-+		(long long)g->worst_us);
++		(long long)g->worst_us, (long long)g->capture_us, (long long)g->anim.wait_ms,
++		(long long)g->anim.max_gap_ms, (long long)(g->anim.last_ms - g->anim.start_ms));
 +	/* Only a transition that ran to its end, not taken over, once the session has settled */
 +	if (rc.yantrik_motion.automatic && g->frames > 0
 +			&& motion_governor_counts(now_ms() - m->started_ms, g->interrupted, true)) {
@@ -2651,7 +2700,7 @@ index 0000000..4f23ff5
 +	g->output = view->output ? view->output->wlr_output : NULL;
 +	g->tier = tier;
 +	g->frames = 0;
-+	g->worst_us = 0;
++	g->worst_us = g->capture_us = 0;
 +	motion_anim_start(&g->anim, kind, from, to, now_ms());
 +	wlr_scene_node_raise_to_top(&g->scene_buffer->node);
 +	ghost_place(g, &from);
@@ -2846,12 +2895,15 @@ index 0000000..4f23ff5
 +	struct wlr_box box;
 +	struct wlr_buffer *picture = NULL;
 +	struct motion_pose from;
++	int64_t capture_us = 0;
 +	if (view->motion.ghost) {
 +		/* An open or box change in flight: reverse from where it is */
 +		from = view->motion.ghost->pose;
 +		box = (struct wlr_box){ from.box.x, from.box.y, from.box.w, from.box.h };
 +	} else {
++		int64_t begin = now_us();
 +		picture = snapshot(view, &box);
++		capture_us = now_us() - begin;
 +		if (!picture) {
 +			/* no picture: the window goes as a cut */
 +			view_clear(view, MOTION_CLEAR_CAPTURE);
@@ -2868,6 +2920,12 @@ index 0000000..4f23ff5
 +		set_real_visible(view->motion.ghost, true);
 +	}
 +	ghost_begin(view, kind, tier, picture, from, to);
++	if (view->motion.ghost) {
++		/* This snapshot precedes motion_frame_begin. Report it separately,
++		 * and count it towards the budget even if the next commit is cheap. */
++		view->motion.ghost->capture_us = capture_us;
++		view->motion.ghost->worst_us = capture_us;
++	}
 +}
 +
 +/* A box change (maximize, snap, fullscreen, restore size) is about to be asked: keep how it
@@ -3028,10 +3086,15 @@ index 0000000..4f23ff5
 +	m->files.checked_ms = 0;
 +	struct motion_setting now = { rc.yantrik_motion.automatic, rc.yantrik_motion.tier,
 +		reduced_now(server) };
-+	if (motion_setting_changed(&m->setting, &now)) {
++	char *build = os_version();
++	bool installed = strcmp(build, m->os_version) != 0;
++	free(m->os_version);
++	m->os_version = build;
++	if (installed || motion_setting_changed(&m->setting, &now)) {
 +		m->gov = (struct motion_governor){ motion_start_tier(m->gpu), 0 };
 +		forget_saved_tier(m->state_file);
-+		wlr_log(WLR_INFO, "motion: setting changed, tier starts again at %s",
++		wlr_log(WLR_INFO, "motion: %s changed, tier starts again at %s",
++			installed ? "build" : "setting",
 +			motion_tier_name(m->gov.tier));
 +	}
 +	m->setting = now;
@@ -3093,6 +3156,18 @@ index 0000000..4f23ff5
 +	set_pending(view, false);
 +	enum motion_tier tier = motion_tier_now(view->server);
 +	enum motion_kind kind = m->enter_kind;
++	/* Focus has already transferred. On pixman avoid capturing and blending
++	 * a second whole window behind the one going to the dock. A launch
++	 * origin is an OPEN and ordinary focus on other outputs still settles. */
++	if (kind == MOTION_FOCUS && !view->server->motion.gpu && view->output) {
++		struct motion_ghost *g;
++		wl_list_for_each(g, &view->server->motion.ghosts, link) {
++			if (g->output == view->output->wlr_output && g->anim.kind == MOTION_MINIMIZE) {
++				wlr_log(WLR_DEBUG, "motion: focus already revealed by minimise");
++				return;
++			}
++		}
++	}
 +	bool from_origin = kind == MOTION_OPEN && m->has_origin;
 +	if (!motion_tier_runs(tier, kind) || view->server->grabbed_view == view) {
 +		forget_origin(view);
@@ -3162,6 +3237,7 @@ index 0000000..4f23ff5
 +		if (g->view && g->anim.kind != MOTION_CLOSE && g->anim.kind != MOTION_MINIMIZE) {
 +			g->anim.to.box = to_box(view_full_box(g->view));
 +		}
++		motion_anim_frame(&g->anim, m->gpu, t);
 +		struct motion_pose pose = motion_anim_sample(&g->anim, t, &done);
 +		g->ticked = true;
 +		if (done) {
@@ -3537,10 +3613,10 @@ index eb997fe..6bf40f5 100644
      'test_@0@'.format(t),
 diff --git a/t/motion.c b/t/motion.c
 new file mode 100644
-index 0000000..7a63d23
+index 0000000..e52c40d
 --- /dev/null
 +++ b/t/motion.c
-@@ -0,0 +1,772 @@
+@@ -0,0 +1,834 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <math.h>
 +#include <stdio.h>
@@ -3555,6 +3631,66 @@ index 0000000..7a63d23
 +#include <sys/stat.h>
 +#include <unistd.h>
 +#include "motion-core.h"
++
++static void
++test_minimise_uses_first_pixman_frame(void **state)
++{
++	struct motion_pose from = { { 0, 0, 100, 100 }, 1.0 }, to = { { 200, 0, 100, 100 }, 0.0 };
++	struct motion_anim a;
++	bool done;
++	motion_anim_start(&a, MOTION_MINIMIZE, from, to, 1000);
++	motion_anim_frame(&a, false, 1210);
++	assert_true(motion_anim_sample(&a, 1210, &done).opacity == 1.0);
++	assert_false(done);
++	assert_int_equal(a.wait_ms, 210);
++	motion_anim_frame(&a, false, 1226);
++	motion_anim_frame(&a, false, 1469);
++	motion_anim_sample(&a, 1469, &done);
++	assert_false(done);
++	assert_int_equal(a.max_gap_ms, 243);
++	motion_anim_frame(&a, false, 1470);
++	motion_anim_sample(&a, 1470, &done);
++	assert_true(done);
++
++	/* GPU travel and other transitions retain their original start. */
++	motion_anim_start(&a, MOTION_MINIMIZE, from, to, 2000);
++	motion_anim_frame(&a, true, 2100);
++	assert_int_equal(a.start_ms, 2000);
++	assert_int_equal(a.max_gap_ms, 0);
++	motion_anim_start(&a, MOTION_RESTORE, from, to, 3000);
++	motion_anim_frame(&a, false, 3100);
++	assert_int_equal(a.start_ms, 3000);
++}
++
++static void
++test_step_tracks_shell_install(void **state)
++{
++	char path[] = "/tmp/labwc-shell-XXXXXX";
++	int fd = mkstemp(path);
++	assert_true(fd >= 0);
++	char key[MOTION_KEY_SIZE], other[MOTION_KEY_SIZE], saved[MOTION_KEY_SIZE];
++	char line[MOTION_KEY_SIZE + 16];
++	enum motion_tier tier;
++	const char *os = "v0.1.0-2768-g39f6e8af";
++	motion_build_key(key, os, path);
++	assert_string_not_equal(key, os);
++	assert_int_equal(motion_tier_at_start(MOTION_PLAIN, true, MOTION_OFF, os, key), MOTION_PLAIN);
++	motion_saved_format(line, sizeof(line), MOTION_OFF, key);
++	assert_true(motion_saved_parse(line, &tier, saved, sizeof(saved)));
++	motion_build_key(other, os, path);
++	assert_int_equal(motion_tier_at_start(MOTION_PLAIN, true, tier, saved, other), MOTION_OFF);
++	/* Keep the old inode open so replacement cannot reuse it. */
++	assert_int_equal(unlink(path), 0);
++	int next = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
++	assert_true(next >= 0);
++	motion_build_key(other, os, path);
++	assert_int_equal(motion_tier_at_start(MOTION_PLAIN, true, tier, saved, other), MOTION_PLAIN);
++	close(fd);
++	close(next);
++	unlink(path);
++	motion_build_key(other, os, path);
++	assert_string_equal(other, os);
++}
 +
 +static void
 +test_curve_endpoints_and_range(void **state)
@@ -4278,6 +4414,8 @@ index 0000000..7a63d23
 +main(void)
 +{
 +	const struct CMUnitTest tests[] = {
++		cmocka_unit_test(test_minimise_uses_first_pixman_frame),
++		cmocka_unit_test(test_step_tracks_shell_install),
 +		cmocka_unit_test(test_curve_endpoints_and_range),
 +		cmocka_unit_test(test_curve_is_ease_out),
 +		cmocka_unit_test(test_durations),
