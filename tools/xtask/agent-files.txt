@@ -39,6 +39,7 @@ apps/snippet-manager/src/intents.rs import path - held by #940's agent import (`
 apps/spreadsheet/src/intents.rs open path frameworks/yantrik-app/src/documents/files/agent.rs
 apps/spreadsheet/src/intents.rs save path frameworks/yantrik-app/src/documents/files/agent.rs
 apps/spreadsheet/src/intents.rs save_over path frameworks/yantrik-app/src/documents/files/agent.rs
+apps/spreadsheet/src/intents.rs export_csv path frameworks/yantrik-app/src/documents/files/agent.rs
 apps/studio/src/intents.rs upscale path apps/studio/src/agent_rule.rs
 apps/studio/src/intents.rs open path apps/studio/src/agent_rule.rs
 apps/studio/src/intents.rs variations of apps/studio/src/agent_rule.rs
