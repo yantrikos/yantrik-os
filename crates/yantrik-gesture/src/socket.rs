@@ -89,12 +89,9 @@ impl Hub {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(path);
-        // A file made under a private umask, so there is no instant at which it is open to others.
-        // SAFETY: umask only changes this process's mask.
-        let old = unsafe { libc::umask(0o177) };
+        // The directory is already 0700 and ours, so nobody else can reach the socket in the
+        // instant before it is chmod'ed (no process-wide umask is touched: that races other threads).
         let l = UnixListener::bind(path);
-        // SAFETY: restoring the previous mask.
-        unsafe { libc::umask(old) };
         let listener = l.map_err(|e| format!("{}: {e}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;

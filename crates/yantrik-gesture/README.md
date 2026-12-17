@@ -16,7 +16,7 @@ is on**, finds hands with on-device models, and says **named gestures** over a p
 | Off until the person turns it on | the service does nothing until a client sends `{"mode":"on"}` on the socket; no client can be a mind (the socket is `0600`, same-user only) |
 | Camera only while on, zero at rest | `service.rs`: one worker thread exists only while on; `off` stops, joins and drops the camera. `tests/zero_at_rest.rs` counts threads and opens/closes. The service's own thread blocks in `poll(2)` with no timeout. The last client disconnecting turns the camera off |
 | No frames, no landmarks leave the process | the socket's only writer is `Hub::send(&Gesture)` (`socket.rs`); `Gesture` is a name, a point and a time. `tests/socket.rs::the_wire_carries_gestures_and_nothing_else` reads every byte a client receives and checks keys and line length. Frames are dropped inside `Tracker::track`; nothing writes them to disk |
-| Socket is the person's | directory `0700`, socket `0600`, created under a private umask, peer checked with `SO_PEERCRED`. `another_user_cannot_connect` forks to `nobody` (when run as root) and fails to connect |
+| Socket is the person's | directory `0700`, socket `0600`, peer checked with `SO_PEERCRED`. `another_user_cannot_connect` forks to `nobody` (when run as root) and fails to connect |
 | A gesture is a pointer, not a key | the vocabulary has positions and names only. Whether an approval card can be pressed by one is the shell's rule (step 3): it must treat these as non-pointer-device events for approval cards |
 
 ## Build
