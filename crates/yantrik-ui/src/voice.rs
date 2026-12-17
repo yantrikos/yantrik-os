@@ -12,6 +12,7 @@ use yantrik_companion::config::VoiceConfig;
 use yantrik_companion::voice::{Utterance, VADEvent};
 use yantrik_ml::WhisperEngine;
 
+use crate::wire::shell_overlays::{Overlay, OverlayCoordinator};
 use crate::App;
 use input::Input;
 
@@ -81,6 +82,9 @@ impl Voice {
             return;
         }
         if ui.get_current_screen() != 1 || crate::session_lock::is_locked() {
+            return;
+        }
+        if !OverlayCoordinator::make_room(ui, Overlay::Lens) {
             return;
         }
         let weak = ui.as_weak();
