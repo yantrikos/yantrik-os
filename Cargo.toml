@@ -68,6 +68,7 @@ members = [
     # can be chosen, the plan, and the re-check before anything is written.
     "crates/yantrik-install-target",
     "apps/notes",
+    "apps/files",
     "apps/arcade",
     "apps/container-manager",
     "apps/download-manager",

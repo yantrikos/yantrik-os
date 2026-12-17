@@ -20,6 +20,7 @@ pub const ERR_NO_MODEL: i32 = -32002;
 pub mod child_lifetime;
 pub mod credentials;
 pub mod email;
+pub mod files_window;
 pub mod calendar;
 pub mod weather;
 // Whether an IP-based location lookup may be made at all: off until the person says so.

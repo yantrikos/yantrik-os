@@ -11,7 +11,7 @@ hex 1 crates/yantrik-ui-slint/ui/boot.slint
 hex 1 crates/yantrik-ui-slint/ui/desktop.slint
 hex 1 crates/yantrik-ui-slint/ui/document_editor.slint
 hex 4 crates/yantrik-ui-slint/ui/email.slint
-hex 1 crates/yantrik-ui-slint/ui/file_browser.slint
+hex 1 apps/files/ui/file_browser.slint
 hex 12 crates/yantrik-ui-slint/ui/settings.slint
 hex 6 crates/yantrik-ui-slint/ui/terminal_workbench.slint
 hex 1 crates/yantrik-y/ui/y.slint
@@ -45,7 +45,7 @@ private-control 1 crates/yantrik-ui-slint/ui/components/question_card.slint
 private-control 1 crates/yantrik-ui-slint/ui/components/quick_settings_parts.slint
 private-control 1 crates/yantrik-ui-slint/ui/components/whisper_card.slint
 private-control 4 crates/yantrik-ui-slint/ui/device_dashboard.slint
-private-control 1 crates/yantrik-ui-slint/ui/file_browser.slint
+private-control 1 apps/files/ui/file_browser.slint
 private-control 1 crates/yantrik-ui-slint/ui/installer.slint
 private-control 1 crates/yantrik-ui-slint/ui/onboarding.slint
 private-control 2 crates/yantrik-ui-slint/ui/onboarding_first_run.slint
@@ -61,7 +61,7 @@ px-font 3 crates/yantrik-switcher/ui/switcher.slint
 px-font 1 crates/yantrik-ui-kit/slint/line_chart.slint
 px-font 1 crates/yantrik-ui-slint/ui/desktop.slint
 px-font 2 crates/yantrik-ui-slint/ui/document_editor.slint
-px-font 20 crates/yantrik-ui-slint/ui/file_browser.slint
+px-font 20 apps/files/ui/file_browser.slint
 px-font 1 crates/yantrik-ui-slint/ui/lock.slint
 px-font 1 crates/yantrik-ui-slint/ui/login.slint
 px-font 5 crates/yantrik-ui-slint/ui/notes_editor.slint
@@ -72,7 +72,7 @@ px-font 5 crates/yantrik-y/ui/y.slint
 raw-motion 1 apps/image-viewer/ui/image_viewer.slint
 raw-motion 1 apps/network-manager/ui/network_manager.slint
 raw-motion 3 apps/system-monitor/ui/system_monitor.slint
-raw-motion 14 crates/yantrik-ui-slint/ui/app.slint
+raw-motion 13 crates/yantrik-ui-slint/ui/app.slint
 raw-motion 6 crates/yantrik-ui-slint/ui/boot.slint
 raw-motion 7 crates/yantrik-ui-slint/ui/components/intent_lens.slint
 raw-motion 3 crates/yantrik-ui-slint/ui/components/morning_brief.slint

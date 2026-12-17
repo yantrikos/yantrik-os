@@ -331,8 +331,7 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
             lens::LensAction::OpenFileBrowser => {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_lens_open(false);
-                    ui.set_current_screen(8);
-                    ui.invoke_navigate(8);
+                    super::files_window::show(&ui);
                 }
             }
             lens::LensAction::CopyToClipboard(text) => {
@@ -365,7 +364,7 @@ fn wire_result_selected(ui: &App, ctx: &AppContext) {
                         "email" => 17,
                         "calendar" => 18,
                         "notes" => 15,
-                        "files" => 8,
+                        "files" => return super::files_window::show(&ui),
                         "spreadsheet" => 29,
                         "document" => 30,
                         "presentation" => 31,

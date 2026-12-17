@@ -140,6 +140,10 @@ pub fn run<A: App>() -> ExitCode {
     // twice has lost the launch, and the person hears so rather than nothing.
     let unanswered = std::cell::RefCell::new(None::<String>);
     let claimed = instance::claim_or_hand_over(&instance, |_| {
+        if !A::PUBLISH_SURFACE {
+            // Its controller already owns activation. No app socket to hand over to.
+            return Held::HandedOver;
+        }
         if service {
             // The shell started this copy on demand and another copy is running already: it is
             // the instance, and nothing is asked of it from here (no window is raised).
@@ -245,9 +249,11 @@ pub fn run<A: App>() -> ExitCode {
         Rc::new(move || {
             let Some((table, instance)) = once.borrow_mut().take() else { return };
             let core = &serve_core;
-            let registry = intents::registry(core, table);
-            let registry = crate::control::App::from_registry(registry).serve_as(&instance);
-            core.attach_registry(registry);
+            if A::PUBLISH_SURFACE {
+                let registry = intents::registry(core, table);
+                let registry = crate::control::App::from_registry(registry).serve_as(&instance);
+                core.attach_registry(registry);
+            }
 
             // A second launch's `present` goes through the core, which knows which windows are open.
             let presenting = Rc::downgrade(core);

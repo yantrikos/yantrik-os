@@ -35,6 +35,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 
     ui.on_navigate(move |screen| {
         tracing::debug!(screen, "Navigate to screen");
+        super::files_window::describe_files(false);
         // Leaving the notification centre is when what it showed counts as read.
         super::notifications::navigated(&ui_weak, screen);
 
@@ -161,7 +162,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             // searched (VM 520 sweep, 4 October). An empty query is that request.
             6 => { if let Some(ui) = ui_weak.upgrade() { ui.invoke_search_memories("".into()); } }
             // Directory I/O is owned by the asynchronous Files controller.
-            8 => { if let Some(ui)=ui_weak.upgrade() { ui.invoke_file_refresh(); } }
+            // Compatibility for old navigation shortcuts. Files no longer has
+            // a screen in the root window.
+            8 => if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_current_screen() == 8 { ui.set_current_screen(1); }
+                super::files_window::show(&ui);
+            },
             // Notification Center — draw the mirror at once. What it shows is marked read when
             // the person leaves it (`notifications::navigated`, above), not before they have
             // seen which cards are new: leaving the badge at eleven after somebody has looked at

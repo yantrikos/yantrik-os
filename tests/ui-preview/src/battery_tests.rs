@@ -82,8 +82,8 @@ impl Look<'_> {
             self.ui.set_quick_settings_open(false);
             self.ui.set_power_menu_open(false);
             self.ui.set_clip_panel_open(false);
-            if self.ui.get_current_screen() != 8 {
-                self.ui.set_current_screen(8);
+            if self.ui.get_current_screen() != 16 {
+                self.ui.set_current_screen(16);
             }
             x -= 3.0;
         }
@@ -93,9 +93,8 @@ impl Look<'_> {
 
 pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::error::Error>> {
     let ui = App::new()?;
-    // Files, not the desktop: the desktop has its own moving parts and this scene's idle check
-    // wants a shell that is still.
-    ui.set_current_screen(8);
+    // About stays still while the bar is measured.
+    ui.set_current_screen(16);
     ui.show()?;
     w.set_size(slint::PhysicalSize::new(W, H));
     let look = Look { ui: &ui, w };
@@ -117,7 +116,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         ui.set_quick_settings_open(false);
         ui.set_power_menu_open(false);
         ui.set_clip_panel_open(false);
-        if ui.get_current_screen() != 8 { ui.set_current_screen(8); }
+        if ui.get_current_screen() != 16 { ui.set_current_screen(16); }
         x -= 3.0;
     }
     look.park();

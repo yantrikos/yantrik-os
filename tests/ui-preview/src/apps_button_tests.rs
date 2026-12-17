@@ -1,6 +1,6 @@
 //! The taskbar's Apps button, pressed on the screens it did nothing on (#219): the whole shell,
 //! app.slint's App, with a real pointer press on the button. The launcher is drawn on the desktop
-//! screen, so from Files, Notifications, Recipes or Settings the press flipped a property nothing
+//! screen, so from About, Notifications, Recipes or Settings the press flipped a property nothing
 //! drew. Now it goes to the desktop, puts the Lens away, and the launcher is on screen.
 use super::*;
 
@@ -47,8 +47,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     draw();
     assert!(!ui.get_app_grid_open(), "a second press closes it again");
 
-    // Files, Notifications, Recipes, Settings: the screens the live tour pressed it on.
-    for (screen, name) in [(8, "Files"), (9, "Notifications"), (35, "Recipes"), (7, "Settings")] {
+    // Exercise the launcher over screens the shell still hosts.
+    for (screen, name) in [(16, "About"), (9, "Notifications"), (35, "Recipes"), (7, "Settings")] {
         ui.set_app_grid_open(false);
         ui.set_current_screen(screen);
         ui.set_lens_open(true);
@@ -65,7 +65,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
             .filter(|&i| before.as_slice()[i] != after.as_slice()[i])
             .count();
         assert!(changed > 20_000, "from {name}, the launcher is drawn: only {changed} pixels changed");
-        if screen == 8 {
+        if screen == 16 {
             save(&after, output, width, height)?;
         }
     }
@@ -80,7 +80,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ui.set_active_harness_name("Hermes".into());
     ui.set_app_grid_open(false);
     ui.set_lens_open(false);
-    ui.set_current_screen(8);
+    ui.set_current_screen(16);
     draw();
     let mut chat_x = None;
     for x in (556..720).rev().step_by(4).map(|x| x as f32) {
@@ -92,7 +92,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         }
     }
     let chat_x = chat_x.expect("the Y button opens Changes");
-    assert_eq!(ui.get_current_screen(), 8, "Changes stays over Files");
+    assert_eq!(ui.get_current_screen(), 16, "Changes stays over About");
     assert!(!ui.get_lens_open());
     assert_eq!(shown.get(), 0, "finding Y did not press Show desktop");
     key(w, slint::platform::Key::Escape.into());
@@ -105,7 +105,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ask();
     draw();
     assert!(ui.get_lens_open() && !ui.get_changes_open());
-    assert_eq!(ui.get_current_screen(), 1, "Ask reaches the desktop from Files");
+    assert_eq!(ui.get_current_screen(), 1, "Ask reaches the desktop from About");
     for (screen, name) in [(7, "Settings"), (35, "Recipes")] {
         ui.set_lens_open(false);
         ui.set_app_grid_open(true);
@@ -133,7 +133,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     assert_eq!(shown.get(), 2, "the strip is the corner's whole height, not just its last pixel");
     save(&draw(), &output.replace(".png", "-chat.png"), width, height)?;
 
-    // #1777: the six default pins at 1280×800, then a real press over Files.
+    // Files launches outside the shell. Check the launch without a screen
+    // change, then exercise Hold Y over a real shell screen (#1777).
     // Deliver motion to the shell before pressing, as a single pointer would.
     use slint::platform::{PointerEventButton, WindowEvent};
     ui.set_lens_open(false);
@@ -149,20 +150,25 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         ui.set_dock_buttons(slint::ModelRc::new(slint::VecModel::from(buttons)));
     };
     pins(false);
-    let shell = ui.as_weak();
+    let launched = Rc::new(std::cell::Cell::new(false));
+    let seen = launched.clone();
     ui.on_launch_app(move |id| {
         assert_eq!(id, "files");
-        shell.unwrap().set_current_screen(8);
+        seen.set(true);
     });
     ui.on_taskbar_window_clicked(|_, _| panic!("a hold on Y reached an app tile"));
     let edges = Rc::new(std::cell::RefCell::new(Vec::new()));
     let events = edges.clone();
     ui.on_y_held(move |on| events.borrow_mut().push(on));
     draw();
+    let before = ui.get_current_screen();
     click(w, 498., 768.);
+    assert!(launched.get());
+    assert_eq!(ui.get_current_screen(), before);
     pins(true);
-    let files = draw();
-    assert_eq!(ui.get_current_screen(), 8);
+    ui.set_current_screen(16);
+    let about = draw();
+    assert_eq!(ui.get_current_screen(), 16);
     let position = slint::LogicalPosition::new(840., 768.);
     let button = PointerEventButton::Left;
     for pass in 0..2 {
@@ -173,21 +179,21 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         let held = draw();
         assert_eq!(edges.take(), [true]);
         let changed = (100..600).flat_map(|y| (100..1100).map(move |x| y * width as usize + x))
-            .filter(|&i| files.as_slice()[i] != held.as_slice()[i]).count();
-        assert!(changed > 200_000, "Files dimmed during Hold Y");
+            .filter(|&i| about.as_slice()[i] != held.as_slice()[i]).count();
+        assert!(changed > 200_000, "About dimmed during Hold Y");
         if pass == 0 {
-            save(&held, &output.replace(".png", "-files-hold.png"), width, height)?;
+            save(&held, &output.replace(".png", "-about-hold.png"), width, height)?;
         }
         w.dispatch_event(WindowEvent::PointerReleased { position, button });
         draw();
         assert_eq!(edges.take(), [false]);
-        assert_eq!(ui.get_current_screen(), 8, "Files stayed in front");
+        assert_eq!(ui.get_current_screen(), 16, "About stayed in front");
         assert!(!ui.get_changes_open() && !ui.get_lens_open());
         assert_eq!(shown.get(), 2, "neither hold invoked Show desktop");
     }
 
     println!(
-        "PASS: the Apps button opens the launcher from the desktop and closes it again; from Files, Notifications, Recipes and Settings it goes to the desktop, puts the Lens away and the launcher is drawn; Y opens Changes and Ask reaches the Lens from Files, Settings and Recipes; Show desktop is the bottom-right corner and two holds on Y leave Files in front"
+        "PASS: the Apps button opens the launcher from the desktop and closes it again; from About, Notifications, Recipes and Settings it goes to the desktop, puts the Lens away and the launcher is drawn; Y opens Changes and Ask reaches the Lens from About, Settings and Recipes; Show desktop is the bottom-right corner and two holds on Y leave About in front"
     );
     Ok(())
 }

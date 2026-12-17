@@ -1,7 +1,7 @@
 //! The mind panel, drawn by the whole shell — app.slint's `App`, not a copy of its layout — from
 //! fixture data, with real pointer events: an agent's row opens that agent in the Agents screen,
 //! the strip is there over another screen and opens the panel, the chevron folds it, and it is on
-//! the Files screen too — where, open, the maximized Files window stops short of it. Renders the
+//! the About screen too — where, open, the maximized About window stops short of it. Renders the
 //! desktop (dark, light, agent mode) and the other screens with the strip and with the panel open
 //! beside them.
 use super::*;
@@ -154,7 +154,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ui.set_mind_menu_open(true);
     draw();
     save(&settle(), &path("mode-menu"), width, height)?;
-    ui.set_current_screen(8);
+    ui.set_current_screen(16);
     draw();
     assert!(!ui.get_mind_menu_open() && !ui.get_mind_menu_audit_open(), "a screen change puts the mode menu away");
     ui.set_current_screen(1);
@@ -217,22 +217,22 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     }
     assert!(log.borrow()[before..].contains(&"expand:elsewhere:false".to_string()), "the chevron folds it: {:?}", log.borrow());
 
-    // And it is on Files: furniture, not a desktop widget.
-    ui.set_current_screen(8);
+    // And it is on About: furniture, not a desktop widget.
+    ui.set_current_screen(16);
     draw();
-    save(&settle(), &path("files-strip"), width, height)?;
+    save(&settle(), &path("about-strip"), width, height)?;
     let before = log.borrow().len();
     click(w, 1258., 460.);
     draw();
-    assert!(log.borrow()[before..].contains(&"expand:elsewhere:true".to_string()), "the strip is on Files too: {:?}", log.borrow());
-    // Open beside Files: the maximized Files window stops short of the card instead of running
+    assert!(log.borrow()[before..].contains(&"expand:elsewhere:true".to_string()), "the strip is on About too: {:?}", log.borrow());
+    // Open beside About: the maximized About window stops short of the card instead of running
     // under it. Its × is the last thing in its title bar, so it must now sit left of the card.
-    save(&settle(), &path("files-open"), width, height)?;
+    save(&settle(), &path("about-open"), width, height)?;
     for x in [1244., 1250., 1256.] {
         click(w, x, 50.);
         draw();
     }
-    assert_eq!(ui.get_current_screen(), 8, "the far right of the title-bar row is the panel's room, not Files' ×");
+    assert_eq!(ui.get_current_screen(), 16, "the far right of the title-bar row is the panel's room, not About' ×");
     ui.global::<MindPanelState>().set_elsewhere_expanded(false);
 
     // The desktop in the light theme, and in agent mode (where the machine's load and services live).
@@ -265,6 +265,6 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     draw();
     save(&settle(), &path("unknown"), width, height)?;
     ui.hide()?;
-    println!("PASS: panel open on the desktop; an agent row opens it in Agents (its run opened); a recipe row opens it in Recipes; the strip is on Agents and Files and opens the panel; the chevron folds it; light, agent-mode and unknown states rendered");
+    println!("PASS: panel open on the desktop; an agent row opens it in Agents (its run opened); a recipe row opens it in Recipes; the strip is on Agents and About and opens the panel; the chevron folds it; light, agent-mode and unknown states rendered");
     Ok(())
 }

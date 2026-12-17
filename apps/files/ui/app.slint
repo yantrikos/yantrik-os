@@ -1,0 +1,103 @@
+import { AppWindow } from "app_window.slint";
+export { WindowChrome, Reveal } from "app_window.slint";
+export { ThemeMode, AccentPreset } from "theme.slint";
+import { FileBrowser, FileEntry, FilePlaceData, FileRecentData, OpenWithItem, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem } from "file_browser.slint";
+export { FileEntry, FilePlaceData, FileRecentData, OpenWithItem, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem }
+
+export component FilesApp inherits AppWindow {
+    title: "Files";
+    app-id: "files";
+    show-bar: false;
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 640px;
+    min-height: 400px;
+
+    callback grid-changed(bool);
+    callback details-changed(bool);
+    in property <string> file-notice <=> browser.notice;
+    in property <string> file-notice-created <=> browser.notice-created;
+    in property <bool> file-notice-created-dir <=> browser.notice-created-dir;
+    in property <bool> file-operation-busy <=> browser.operation-busy;
+    in property <string> file-operation-text <=> browser.operation-text;
+    in property <float> file-operation-progress <=> browser.operation-progress;
+    in property <bool> file-can-undo <=> browser.can-undo;
+    in property <[OpenWithItem]> file-open-with-apps <=> browser.open-with-apps;
+    in property <string> file-browser-path <=> browser.current-path;
+    in property <[FileEntry]> file-browser-entries <=> browser.entries;
+    in property <bool> file-browser-loading <=> browser.is-loading;
+    in property <[BreadcrumbSegment]> file-breadcrumbs <=> browser.breadcrumbs;
+    in property <bool> file-has-clipboard <=> browser.has-clipboard;
+    in-out property <bool> file-show-hidden <=> browser.show-hidden;
+    in-out property <bool> file-grid-view <=> browser.grid-view;
+    in property <[FilePlaceData]> file-places <=> browser.places;
+    in property <[FileRecentData]> file-recent <=> browser.recent;
+    in property <FileDetailData> file-detail-data <=> browser.file-details;
+    in property <string> file-free-space-text <=> browser.free-space-text;
+    in property <bool> file-can-go-back <=> browser.can-go-back;
+    in property <bool> file-can-go-forward <=> browser.can-go-forward;
+    in property <string> file-ai-summary <=> browser.ai-summary;
+    in property <bool> file-is-summarizing <=> browser.is-summarizing;
+    in property <string> file-dir-type-badge <=> browser.dir-type-badge;
+    in-out property <int> file-selection-count <=> browser.selection-count;
+    in property <string> file-selection-size-text <=> browser.selection-size-text;
+    in-out property <bool> file-detail-panel-visible <=> browser.detail-panel-visible;
+    in-out property <int> file-selected-index <=> browser.selected-index;
+    in property <[FileTabData]> file-tabs <=> browser.file-tabs;
+    in property <int> file-active-tab <=> browser.file-active-tab;
+    in-out property <bool> file-quick-look-open <=> browser.file-quick-look-open;
+    in property <string> file-quick-look-content <=> browser.file-quick-look-content;
+    in property <string> file-quick-look-name <=> browser.file-quick-look-name;
+    in-out property <bool> file-trash-mode <=> browser.file-trash-mode;
+    in property <int> file-trash-count <=> browser.file-trash-count;
+
+    changed file-grid-view => { root.grid-changed(root.file-grid-view); }
+    changed file-detail-panel-visible => { root.details-changed(root.file-detail-panel-visible); }
+
+    callback file-refresh <=> browser.refresh;
+    callback file-cancel-operation <=> browser.cancel-operation;
+    callback file-undo-trash <=> browser.undo-trash;
+    callback file-open-with <=> browser.open-with;
+    callback file-open-with-always <=> browser.open-with-always;
+    callback file-open-with-requested <=> browser.open-with-requested;
+    callback file-dismiss-notice <=> browser.dismiss-notice;
+    callback file-navigate-dir <=> browser.navigate-dir;
+    callback file-open <=> browser.open-file;
+    callback file-go-up <=> browser.go-up;
+    callback file-navigate-to-path <=> browser.navigate-to-path;
+    callback file-toggle-hidden <=> browser.toggle-hidden;
+    callback file-delete <=> browser.file-delete;
+    callback file-rename <=> browser.file-rename;
+    callback file-copy <=> browser.file-copy;
+    callback file-cut <=> browser.file-cut;
+    callback file-paste <=> browser.file-paste;
+    callback file-create-folder <=> browser.create-folder;
+    callback file-selection-changed <=> browser.file-selection-changed;
+    callback file-go-back <=> browser.go-back;
+    callback file-go-forward <=> browser.go-forward;
+    callback file-sort-changed <=> browser.file-sort-changed;
+    callback file-filter-changed <=> browser.file-filter-changed;
+    callback file-request-summarize <=> browser.request-summarize;
+    callback file-request-ask-ai <=> browser.request-ask-ai;
+    callback file-create-file <=> browser.create-file;
+    callback file-multi-select-clicked <=> browser.multi-select-clicked;
+    callback file-select-all <=> browser.select-all;
+    callback file-clear-selection <=> browser.clear-selection;
+    callback file-delete-selected <=> browser.delete-selected;
+    callback file-copy-selected <=> browser.copy-selected;
+    callback file-cut-selected <=> browser.cut-selected;
+    callback file-context-copy-path <=> browser.context-copy-path;
+    callback file-send-to-desktop <=> browser.send-to-desktop;
+    callback file-context-open-terminal <=> browser.context-open-terminal;
+    callback file-context-compress <=> browser.context-compress;
+    callback file-new-tab <=> browser.file-new-tab;
+    callback file-close-tab <=> browser.file-close-tab;
+    callback file-switch-tab <=> browser.file-switch-tab;
+    callback file-quick-look <=> browser.file-quick-look;
+    callback file-close-quick-look <=> browser.file-close-quick-look;
+    callback file-toggle-trash <=> browser.file-toggle-trash;
+    callback file-empty-trash <=> browser.file-empty-trash;
+    callback file-restore-from-trash <=> browser.file-restore-from-trash;
+
+    browser := FileBrowser { window-bar: true; }
+}

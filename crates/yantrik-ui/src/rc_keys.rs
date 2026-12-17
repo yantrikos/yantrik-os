@@ -164,6 +164,7 @@ fn every_shortcut_a_screen_names_is_bound_in_rc_xml_or_handled_in_its_window() {
     let mut files = Vec::new();
     slint_files(&root.join("crates/yantrik-ui-slint/ui"), &mut files);
     slint_files(&root.join("crates/yantrik-ui-kit/slint"), &mut files);
+    slint_files(&root.join("apps/files/ui"), &mut files);
     assert!(files.len() > 20, "found only {} .slint files; the scan is looking in the wrong place", files.len());
 
     let mut unbound = Vec::new();

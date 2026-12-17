@@ -1,14 +1,6 @@
-//! The file browser, operable as data.
-//!
-//! The shell already *describes* the Files screen — path, entries, selection, free space — so an
-//! agent can see what a directory holds without a screenshot. What it could not do was move: open
-//! a folder, go up, make a directory, delete a file. Those are the other half of "operate the OS
-//! as data", and the callbacks the file-browser UI drives are right there to reuse, so an agent
-//! and a person navigate through exactly the same code.
-//!
-//! Every action here runs on the Files screen. If the shell is showing something else, the action
-//! switches to it first, because operating the file browser *is* being on it, and a describe of
-//! the result would report the wrong screen otherwise.
+//! The public Files actions stay on the shell. A person's actions and the
+//! standalone window use one controller. A Mind's calls are intercepted before
+//! opening that window and operate on its private cursor.
 
 use slint::ComponentHandle;
 use yantrik_app_runtime::control::{Action, App as ControlSurface, Param};
@@ -18,16 +10,9 @@ use crate::control_files_make::make_here;
 use crate::control_files_mind as mind;
 use crate::App;
 
-/// The Files screen id.
-const FILES_SCREEN: i32 = 8;
-
-/// Put the shell on the Files screen if it is not already, so the browser state is live and a
-/// following describe reports the directory rather than whatever else was up.
+/// Files has a desktop window, while the actions still belong to the shell.
 pub(crate) fn ensure_files_screen(ui: &App) {
-    if ui.get_current_screen() != FILES_SCREEN {
-        ui.set_current_screen(FILES_SCREEN);
-        ui.invoke_navigate(FILES_SCREEN);
-    }
+    crate::wire::files_window::show(ui);
 }
 
 /// The directory and how much it holds, after an action — enough for a caller to know where it
@@ -231,7 +216,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
                 let for_mind = matches!(crate::mind_view::requester_now(), crate::mind_view::Requester::Mind(_));
                 crate::running::clear_launch_failure(&app);
                 ui.invoke_file_open(name.clone().into());
-                let answer = serde_json::json!({ "opened": name, "app": app, "screen": crate::control::screen_name(ui.get_current_screen()) });
+                let answer = serde_json::json!({ "opened": name, "app": app, "screen": crate::control::screen_name(crate::wire::files_window::described_screen(&ui)) });
                 if !for_mind {
                     return Ok(answer);
                 }
@@ -402,6 +387,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
             };
             ensure_files_screen(&ui);
             ui.set_file_grid_view(grid);
+            crate::wire::files_window::changed(&ui);
             Ok(where_now(&ui))
         },
     );
@@ -542,7 +528,7 @@ pub fn actions(surface: ControlSurface, ui: &App) -> ControlSurface {
     surface
 }
 fn ready(ui: &App) -> Result<(), String> {
-    if ui.get_current_screen() != FILES_SCREEN {
+    if !crate::wire::files_window::is_open() {
         return Err("Open Files first".into());
     }
     if ui.get_file_browser_loading() {

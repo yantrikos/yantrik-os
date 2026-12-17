@@ -14,6 +14,7 @@ fn main() {
             design,
             kit,
             root.join("crates/yantrik-ui-slint/ui"),
+            root.join("apps/files/ui"),
             root.join("apps/weather/ui"),
             root.join("apps/system-monitor/ui"),
         ])

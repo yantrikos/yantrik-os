@@ -475,14 +475,9 @@ pub(crate) fn more_action(ui: &App, id: &str, kind: &str) {
     match action.kind {
         ActionKind::OpenFolder => match crate::prepare_work::folder_to_open(&action.reference) {
             Ok(folder) => {
-                ui.set_current_screen(8);
-                ui.invoke_navigate(8);
-                ui.invoke_file_navigate_to_path(folder.to_string_lossy().to_string().into());
-                report_press(id, Outcome::Opened);
-                act(NOTICE_SHOWN, serde_json::json!({ "id": id, "opened": true }));
-                with_mirror(|m| m.mark_read_locally(id));
-                resync(ui);
-                tick(ui);
+                if let Err(why) = super::files_window::reveal(ui, id, &folder) {
+                    say_on_card(ui, id, &why);
+                }
             }
             Err(why) => say_on_card(ui, id, &format!("Not opened: {why}.")),
         },
@@ -495,6 +490,19 @@ pub(crate) fn more_action(ui: &App, id: &str, kind: &str) {
         },
         _ => {}
     }
+}
+
+/// Only mark the notice opened once Files has displayed the requested folder.
+pub(super) fn folder_displayed(ui: &App, id: &str, shown: bool) {
+    if !shown {
+        say_on_card(ui, id, "Files could not show that folder.");
+        return;
+    }
+    report_press(id, Outcome::Opened);
+    act(NOTICE_SHOWN, serde_json::json!({ "id": id, "opened": true }));
+    with_mirror(|m| m.mark_read_locally(id));
+    resync(ui);
+    tick(ui);
 }
 
 /// Tell the agenda what the person did with a "prepare" card (`prepare_moment`); any other card

@@ -1,0 +1,16 @@
+[package]
+name = "yantrik-files"
+version = "0.1.0"
+edition = "2021"
+description = "Yantrik Files window"
+
+[dependencies]
+yantrik-app = { workspace = true }
+yantrik-ipc-contracts = { workspace = true }
+yantrik-design-tokens = { workspace = true }
+yantrik-ui-kit = { workspace = true }
+slint = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+yantrik-app-build = { workspace = true }

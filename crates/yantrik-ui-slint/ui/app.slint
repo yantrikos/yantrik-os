@@ -37,7 +37,7 @@ import { LoginScreen } from "login.slint";
 import { SettingsScreen, SettingsCategoryItem, AIProviderData, AIModelData, AIStatusData, HarnessData, HarnessRowData, DecisionPreset, DecisionUse, RunsOnRow, InUseRow, ThemeCardData } from "settings.slint";
 import { SkillData } from "skill_store.slint";
 import { MemoryBrowser, MemoryItem } from "memory_browser.slint";
-import { FileBrowser, FileEntry, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem, FilePlaceData, FileRecentData, OpenWithItem } from "file_browser.slint";
+import { FileEntry, BreadcrumbSegment, FileDetailData, FileTabData, FileOpItem, FilePlaceData, FileRecentData, OpenWithItem } from "file_types.slint";
 import { NotificationCenter, NotificationData, NotifActionData } from "notification_center.slint";
 import { SystemDashboard, ProcessData } from "system_dashboard.slint";
 import { VoiceOverlay } from "voice_overlay.slint";
@@ -114,7 +114,7 @@ export component App inherits Window {
 
 
     // Screen state: 0=boot, 1=desktop, 2=onboarding, 3=lock, 4=bond, 5=personality,
-    //   6=memory, 7=settings, 8=files, 9=notifications, 10=system, 21=package_manager
+    //   6=memory, 7=settings, 9=notifications, 10=system, 21=package_manager
     in-out property <int> current-screen: 0;
 
     // Window chrome state (shared across all windowed screens)
@@ -2318,130 +2318,6 @@ export component App inherits Window {
         }
 
         // File browser
-        if current-screen == 8 : WindowFrame {
-            content-has-controls: true;
-            x: root.window-maximized ? 0px : root.window-x;
-            y: root.window-maximized ? Theme.status-bar-height : root.window-y;
-            width: root.window-maximized ? parent.width - root.mind-panel-reserve : root.window-w;
-            height: root.window-maximized ? parent.height - Theme.taskbar-height - Theme.status-bar-height : root.window-h;
-            is-maximized <=> root.window-maximized;
-            win-x <=> root.window-x;
-            win-y <=> root.window-y;
-            win-w <=> root.window-w;
-            win-h <=> root.window-h;
-            icon-path: Icons.files;
-            icon-color: AppColor.for-app("files");
-            title: Tr.title-files;
-            close => {
-                root.screen-closed(8);
-                root.current-screen = 1; root.navigate(1);
-            }
-            minimize => {
-                root.current-screen = 1; root.navigate(1);
-            }
-            animate x, y, width, height { duration: 200ms; easing: ease-out; }
-
-            FileBrowser {
-                show-window-controls: true;
-                maximized: root.window-maximized;
-                minimize => {
-                    root.current-screen = 1; root.navigate(1);
-                }
-                toggle-maximize => { root.window-maximized = !root.window-maximized; }
-                close-window => {
-                    root.screen-closed(8);
-                    root.current-screen = 1; root.navigate(1);
-                }
-                width: 100%; height: 100%;
-                notice: root.file-notice;
-                notice-created: root.file-notice-created;
-                notice-created-dir: root.file-notice-created-dir;
-                operation-busy: root.file-operation-busy;
-                operation-text: root.file-operation-text;
-                operation-progress: root.file-operation-progress;
-                can-undo: root.file-can-undo;
-                refresh => { root.file-refresh(); }
-                cancel-operation => { root.file-cancel-operation(); }
-                undo-trash => { root.file-undo-trash(); }
-                open-with(app) => { root.file-open-with(app); }
-                open-with-apps: root.file-open-with-apps;
-                open-with-always(id, name) => { root.file-open-with-always(id, name); }
-                open-with-requested() => { root.file-open-with-requested(); }
-                dismiss-notice => { root.file-dismiss-notice(); }
-                current-path: root.file-browser-path;
-                entries: root.file-browser-entries;
-                is-loading: root.file-browser-loading;
-                breadcrumbs: root.file-breadcrumbs;
-                has-clipboard: root.file-has-clipboard;
-                show-hidden <=> root.file-show-hidden;
-                grid-view <=> root.file-grid-view;
-                file-details: root.file-detail-data;
-                free-space-text: root.file-free-space-text;
-                can-go-back: root.file-can-go-back;
-                can-go-forward: root.file-can-go-forward;
-                navigate-dir(name) => { root.file-navigate-dir(name); }
-                open-file(name) => { root.file-open(name); }
-                go-up => { root.file-go-up(); }
-                go-back => { root.file-go-back(); }
-                go-forward => { root.file-go-forward(); }
-                navigate-to-path(p) => { root.file-navigate-to-path(p); }
-                toggle-hidden => { root.file-toggle-hidden(); }
-                file-delete(name) => { root.file-delete(name); }
-                file-rename(old, new) => { root.file-rename(old, new); }
-                file-copy(name) => { root.file-copy(name); }
-                file-cut(name) => { root.file-cut(name); }
-                file-paste => { root.file-paste(); }
-                create-folder(name) => { root.file-create-folder(name); }
-                file-selection-changed(name) => { root.file-selection-changed(name); }
-                file-sort-changed(field, ascending) => { root.file-sort-changed(field, ascending); }
-                file-filter-changed(text) => { root.file-filter-changed(text); }
-                ai-summary: root.file-ai-summary;
-                is-summarizing: root.file-is-summarizing;
-                dir-type-badge: root.file-dir-type-badge;
-                request-summarize => { root.file-request-summarize(); }
-                request-ask-ai => { root.file-request-ask-ai(); }
-                create-file(name) => { root.file-create-file(name); }
-                multi-select-clicked(idx, ctrl, shift) => { root.file-multi-select-clicked(idx, ctrl, shift); }
-                select-all => { root.file-select-all(); }
-                clear-selection => { root.file-clear-selection(); }
-                delete-selected => { root.file-delete-selected(); }
-                copy-selected => { root.file-copy-selected(); }
-                cut-selected => { root.file-cut-selected(); }
-                context-copy-path(name) => { root.file-context-copy-path(name); }
-                send-to-desktop(how) => { root.file-send-to-desktop(how); }
-                context-open-terminal => { root.file-context-open-terminal(); }
-                context-compress(name) => { root.file-context-compress(name); }
-                selection-count: root.file-selection-count;
-                selection-size-text: root.file-selection-size-text;
-                detail-panel-visible <=> root.file-detail-panel-visible;
-                selected-index <=> root.file-selected-index;
-                // V44 — tabs, ops queue, batch rename, quick look, trash
-                file-tabs: root.file-tabs;
-                file-active-tab: root.file-active-tab;
-                file-new-tab => { root.file-new-tab(); }
-                file-close-tab(idx) => { root.file-close-tab(idx); }
-                file-switch-tab(idx) => { root.file-switch-tab(idx); }
-                file-op-queue: root.file-op-queue;
-                file-op-queue-visible <=> root.file-op-queue-visible;
-                file-batch-rename-open <=> root.file-batch-rename-open;
-                file-batch-rename-pattern <=> root.file-batch-rename-pattern;
-                file-batch-rename-replace <=> root.file-batch-rename-replace;
-                file-batch-rename-execute => { root.file-batch-rename-execute(); }
-                file-quick-look-open <=> root.file-quick-look-open;
-                file-quick-look-content: root.file-quick-look-content;
-                file-quick-look-name: root.file-quick-look-name;
-                file-quick-look(idx) => { root.file-quick-look(idx); }
-                file-close-quick-look => { root.file-close-quick-look(); }
-                file-trash-mode <=> root.file-trash-mode;
-                file-trash-count: root.file-trash-count;
-                file-toggle-trash => { root.file-toggle-trash(); }
-                file-empty-trash => { root.file-empty-trash(); }
-                file-restore-from-trash(idx) => { root.file-restore-from-trash(idx); }
-                places: root.file-places;
-                recent: root.file-recent;
-            }
-        }
-
         // Notification Center
         if current-screen == 9 : WindowFrame {
             content-has-controls: true;

@@ -1,5 +1,5 @@
 //! The bar's panels over screens that are not the desktop (story 0.1). Quick Settings, the power
-//! menu and the clipboard panel stood inside DesktopScreen, so from Files, Settings or Agents the
+//! menu and the clipboard panel stood inside DesktopScreen, so from About, Settings or Agents the
 //! bar's buttons set a flag that drew nothing. They are the shell's now (`ShellOverlays` in
 //! app.slint), and this draws the whole shell on each of those three screens and checks that
 //! each panel appears and that closing it brings back exactly the frame that was there before.
@@ -10,8 +10,8 @@
 use super::*;
 use std::cell::Cell;
 
-/// The screens the bug was seen on: Settings, Files and the Agents workspace.
-const SCREENS: [(&str, i32); 3] = [("settings", 7), ("files", 8), ("agents", 34)];
+/// Exercise overlays over three screens that still live in the shell.
+const SCREENS: [(&str, i32); 3] = [("settings", 7), ("about", 16), ("agents", 34)];
 
 fn save(pixels: &slint::SharedPixelBuffer<slint::Rgb8Pixel>, path: &str, width: u32, height: u32) -> Result<(), Box<dyn std::error::Error>> {
     let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
@@ -152,7 +152,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     ui.set_power_menu_open(false);
 
     // And once everything is shut and settled, the shell is still: nothing here is a timer.
-    ui.set_current_screen(8);
+    ui.set_current_screen(16);
     draw();
     std::thread::sleep(std::time::Duration::from_millis(400));
     let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
@@ -169,8 +169,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(redraws, 0, "a settled shell with every panel shut repaints nothing");
-    println!("settled shell on Files: {redraws} redraws over one second");
+    println!("settled shell on About: {redraws} redraws over one second");
     save(&pixels, output, width, height)?;
-    println!("PASS: Quick Settings, the power menu and the clipboard draw over Settings, Files and Agents, and closing restores the frame");
+    println!("PASS: Quick Settings, the power menu and the clipboard draw over Settings, About and Agents, and closing restores the frame");
     Ok(())
 }

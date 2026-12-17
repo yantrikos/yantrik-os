@@ -51,6 +51,7 @@ mod app_header_is_mandatory {
         ("document-editor", "document_editor.slint"),
         ("download-manager", "download_manager.slint"),
         ("email", "email.slint"),
+        ("files", "file_browser.slint"),
         ("image-viewer", "image_viewer.slint"),
         ("music-player", "music_player.slint"),
         ("network-manager", "network_manager.slint"),
@@ -1095,7 +1096,7 @@ mod consent_buttons_are_pointer_only {
         assert!(!src.contains("variant == 2"), "variant 2 is not a kind");
         for rel in [
             "tests/ui-preview/preview.slint",
-            "crates/yantrik-ui-slint/ui/file_browser.slint",
+            "apps/files/ui/file_browser.slint",
             "crates/yantrik-ui-slint/ui/email.slint",
         ] {
             assert!(
@@ -1108,7 +1109,7 @@ mod consent_buttons_are_pointer_only {
     /// Empty Trash cannot be undone, so it is the destructive kind (the dialog stays, too).
     #[test]
     fn empty_trash_is_destructive() {
-        let src = read("crates/yantrik-ui-slint/ui/file_browser.slint");
+        let src = read("apps/files/ui/file_browser.slint");
         let at = src
             .find("label: \"Empty Trash\"; size: 0;")
             .expect("the toolbar button");
