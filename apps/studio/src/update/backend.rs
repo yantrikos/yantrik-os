@@ -32,13 +32,19 @@ type Fx = Effects<Studio>;
 const FOLLOWS_THE_BACKEND: [&str; 2] = ["generate", "variations"];
 
 /// Publish the grade the configuration deserves. Called on the thread that owns the window, which
-/// is where the registry lives. Not fatal when it cannot be: the app keeps working, and the log
-/// says the grade on the approval card may be the one from before.
+/// is where the registry lives. Nothing may leave under a stale local grade.
 pub fn publish_grade(m: &mut Model) {
     let grade = m.grade();
     for action in FOLLOWS_THE_BACKEND {
         if let Err(problem) = control::regrade(action, grade) {
-            tracing::error!("the grade of `{action}` could not follow the backend ({grade}): {problem}");
+            // TestApp owns an unserved registry and has no process-global
+            // control surface. Its grade is observed on the model instead.
+            if cfg!(test) && control::published_grade(action).is_none() {
+                continue;
+            }
+            tracing::error!("could not publish {grade} for {action}: {problem}");
+            m.graded = false;
+            return;
         }
     }
     m.published_grade = grade;

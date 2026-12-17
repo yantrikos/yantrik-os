@@ -44,13 +44,13 @@ pub const PROMPT_DRAFT: &str = "prompt";
 /// is served: the first thing this app does after publishing.
 pub const REGRADE: TimerId = TimerId("studio.regrade");
 
-/// The first effects: the poll, and the grade.
 #[cfg(test)]
 pub use crate::intents::AGENT_REFUSED;
 
 pub fn first(fx: &mut Fx) {
-    fx.every(POLL, POLL_EVERY, Command::Poll);
-    fx.after(REGRADE, Duration::ZERO, Command::Regrade);
+    // In service mode the runner publishes the registry on its own first
+    // zero-delay timer. Let that turn run before asking for a grade.
+    fx.after(REGRADE, Duration::from_millis(1), Command::Regrade);
 }
 
 pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refused> {
@@ -65,6 +65,7 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
         refuse(m, fx, refused.sentence);
         return Ok(());
     }
+    let publishing = matches!(command, Command::Regrade | Command::BackendSet(_));
     match command {
         Command::Edit(field, text) => {
             let prompt = field == Field::Prompt;
@@ -121,6 +122,11 @@ pub fn update(m: &mut Model, command: Command, fx: &mut Fx) -> Result<(), Refuse
             fx.exit();
         }
         Command::Regrade => backend::regrade(m),
+    }
+    // The registry can still be starting. Keep prompt actions closed until
+    // both grades have landed. One timer id coalesces concurrent retries.
+    if publishing && !m.graded {
+        fx.after(REGRADE, Duration::from_millis(250), Command::Regrade);
     }
     Ok(())
 }

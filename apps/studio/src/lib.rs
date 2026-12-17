@@ -111,8 +111,14 @@ impl App for Studio {
         view::wire(cx);
     }
 
-    fn start(_: &Model, fx: &mut Effects<Self>) {
+    // An on-demand service has no window. Its prompt permissions must still
+    // follow the configured backend before the first request can be sent.
+    fn start_service(_: &Model, fx: &mut Effects<Self>) {
         update::first(fx);
+    }
+
+    fn start(_: &Model, fx: &mut Effects<Self>) {
+        fx.every(update::POLL, update::POLL_EVERY, Command::Poll);
     }
 
     fn update(m: &mut Model, command: Command, fx: &mut Effects<Self>) -> Result<(), Refused> {
