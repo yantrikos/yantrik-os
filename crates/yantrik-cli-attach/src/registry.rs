@@ -127,8 +127,14 @@ impl Registry {
     /// Record `token` as `agent`'s, replacing any earlier one (which stops working).
     pub fn grant(&self, agent: Agent, token: &str) -> Result<(), String> {
         let mut live = self.lock();
-        live.insert(agent.id().to_string(), digest(token));
-        self.save(&live)
+        let old = live.insert(agent.id().to_string(), digest(token));
+        self.save(&live).inspect_err(|_| {
+            // Not recorded on disk, so not believed in memory either.
+            match old {
+                Some(d) => live.insert(agent.id().to_string(), d),
+                None => live.remove(agent.id()),
+            };
+        })
     }
 
     /// Drop `agent`'s token. `Ok(true)` when one was held.
