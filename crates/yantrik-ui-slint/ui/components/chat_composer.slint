@@ -55,12 +55,17 @@ export component ChatComposer inherits Rectangle {
     property <length> destination-h: 20px;
     // The files handed over, as chips above the words; no room when there are none.
     property <length> files-h: PickerState.files.length > 0 ? 32px : 0px;
-    // The bar's own height, which the panel's arithmetic subtracts.
-    out property <length> bar-height: max(112px, min(200px, input.content-height + 14px) + 72px) + root.destination-h + root.files-h;
+    // While deciding, the field scrolls at its usual minimum. Neither the destination
+    // nor attachments disappear, and typing cannot displace the card.
+    in property <bool> compact: false;
+    property <length> compact-body: 112px;
+    out property <length> bar-height: (root.compact ? root.compact-body
+        : max(root.compact-body, min(200px, input.content-height + 14px) + 72px)) + root.destination-h + root.files-h;
     // The tallest `bar-height` gets: the field's 200px cap plus the 72px around it, and the
     // destination line. The approval card's height limit reads this and not `bar-height`, so
     // typing cannot resize the card.
     out property <length> bar-height-max: 272px + root.destination-h + 32px;
+    out property <length> compact-height-max: root.compact-body + root.destination-h + 32px;
 
     callback send(string);
     callback mic();

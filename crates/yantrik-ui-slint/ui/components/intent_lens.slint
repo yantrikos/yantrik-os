@@ -84,6 +84,8 @@ export struct ApprovalRequest {
     // kind of thing: a reason to stop reading the name and start reading the lines under it.
     // A list, so a third of these later costs no markup and no new height arithmetic.
     discrepancies: [string],
+    // Which window the grant targets, if the binding identifies one.
+    window-label: string,
     app: string,
     action: string,
     // The action's own first sentence — one person-facing line (#218). The paragraph below is
@@ -210,31 +212,9 @@ export component ApprovalCard inherits Rectangle {
 
     // ── The card fits the panel it is drawn in, or it does not answer (#218) ──
     //
-    // The Lens card for `shell.run_recipe` — the app's paragraph of a description, an agent
-    // row, two arguments, the session row — came out taller than the Lens panel at 1280×800.
-    // The card sets its own height and a layout cannot shrink it below that, so the panel's
-    // VerticalLayout simply ran out of room at the bottom: the reply box went off the edge and
-    // the Deny/Allow row showed as a 3px sliver above it. Scrolling could not help — the Lens
-    // was already at its bottom — and a person could not answer the card at all.
-    //
-    // So whoever draws the card says how tall it may be, and the card keeps that promise by
-    // making ONE part of itself yield: the middle — the whole sentence and the whole of the app's
-    // word about this call when their pinned lines were cut, the exact name, the agent, Details
-    // and source — which scrolls. Above it a floor is pinned, each line elided rather than
-    // scrolled away: who is asking (the fact and the claim), any discrepancy, and the action's
-    // sentence. Below it are pinned what changes — with every argument the grant binds, in full,
-    // whenever the one-line summary of them cannot carry it — the first line of the app's word
-    // about the call, the undo line, the warning and the buttons (review of #639; on main the
-    // pinned identity rows alone outgrew the Lens's 240px and pushed the buttons out of the
-    // card, over the transcript). The card is never taller than this limit and the buttons are
-    // always inside it: when even the pinned lines do not fit, everything above the buttons
-    // scrolls as one and Allow waits until its end has been in view (fourth review of #639; see
-    // `allow-ready`). Every host passes a limit: the Lens its panel's arithmetic, the top-right
-    // corner the screen between the bars (about 684px at 1280×800, 484px at 800×600), an
-    // agent's pane the visible height of its own scroller (agents.slint, `card-limit`). The
-    // out-of-reach default is for a host that has none of these.
-    // Not called `max-height`: that name belongs to the Rectangle this inherits from, where it
-    // is a layout constraint, and Slint refuses to let a component shadow a built-in property.
+    // Every host budgets a height. Keep the grade, command and decisions in reach.
+    // Details yield first. When the required facts would crowd them out, the body
+    // scrolls as one and both grants wait for its end (#218, #639).
     in property <length> height-limit: 10000px;
 
     // Details and source: closed by default for a sensitive request, open for a dangerous one
@@ -363,11 +343,13 @@ export component ApprovalCard inherits Rectangle {
         // grant binds is on screen). Even the pinned lines do not fit: all of it scrolls as one and
         // Allow stays disabled until that scroll has reached its end (`allow-ready`). Decline is
         // always live.
-        property <length> above-room: max(0px, root.height-limit - decide.preferred-height
-            - 2 * Theme.sp-2 - Theme.sp-2 - (root.data.open-ended ? root.cmd-height + Theme.sp-2 : 0px));
-        // Measured on the pinned lines alone (the middle yields), not on how tall the middle is drawn.
+        property <length> body-room: max(0px, root.height-limit - decide.preferred-height
+            - heading.preferred-height - 4 * Theme.sp-2);
+        property <length> above-room: max(0px, self.body-room
+            - (root.data.open-ended ? root.cmd-height + Theme.sp-2 : 0px));
+        // Leave at least a usable strip of the middle for Details, or scroll as one.
         property <bool> overflowing: pinned-floor.preferred-height + changes.preferred-height
-            + 2 * Theme.sp-2 > self.above-room + 0.5px;
+            + 2 * Theme.sp-2 + min(mid.preferred-height, Theme.h-regular) > self.above-room + 0.5px;
         // What the gate checks, and all it checks: the section above the buttons has been at its end
         // at least once for this request id (a fling reaches it as surely as reading: every line was
         // put in view, not read). Only a click on this card's own Allow reaches `allow()`, the one
@@ -377,7 +359,11 @@ export component ApprovalCard inherits Rectangle {
             && (!root.data.open-ended || root.cmd-ready-id == root.data.id);
         // A new request in this card starts at its top, however far the last one was scrolled.
         property <string> card-id: root.data.id;
-        changed card-id => { above-flick.viewport-y = 0px; }
+        changed card-id => {
+            root.read-id = "";
+            above-flick.viewport-y = 0px;
+            details-flick.viewport-y = 0px;
+        }
         height: card-body.preferred-height;
 
         card-body := VerticalLayout {
@@ -387,11 +373,39 @@ export component ApprovalCard inherits Rectangle {
             padding-bottom: Theme.sp-2;
             spacing: Theme.sp-2;
 
+            heading := HorizontalLayout {
+                spacing: Theme.sp-2;
+                Icon {
+                    commands: Icons.shield;
+                    size: Theme.fs-title-1;
+                    tint: root.grade-label == "" ? Theme.role-needs-you : root.grade-ink;
+                    y: (parent.height - self.height) / 2;
+                }
+                Text {
+                    text: "Permission needed" + (root.grade-label == "" ? "" : " · " + root.grade-label);
+                    color: root.grade-ink;
+                    font-size: Theme.fs-caption;
+                    font-weight: Theme.fw-body-strong;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.data.age-text;
+                    color: Theme.text-secondary;
+                    font-size: Theme.fs-micro;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+
             // A command, whole, in its own box outside Details and the scroll (#1357); Allow waits
             // for its end (`ready-changed`, `sized`: the card runs nothing at creation).
             if root.data.open-ended : CommandBox {
                 id: root.data.id;
                 command: root.data.command;
+                height-limit: max(Theme.h-regular, (card.body-room - Theme.sp-2) / 2);
                 ready-changed(ready) => { root.cmd-ready-id = ready; }
                 sized(height) => { root.cmd-height = height; }
             }
@@ -403,6 +417,7 @@ export component ApprovalCard inherits Rectangle {
                 clip: true;
 
                 above-flick := Flickable {
+                    width: parent.width - Theme.sp-2;
                     viewport-width: self.width;
                     viewport-height: above-content.preferred-height;
                     changed viewport-y => {
@@ -414,153 +429,85 @@ export component ApprovalCard inherits Rectangle {
                     above-content := VerticalLayout {
                         spacing: Theme.sp-2;
 
-            // ── The floor: who is asking and what the action is ──
-            //
-            // Each one line, cut at the card's edge when it must be — never scrolled away while the
-            // pinned lines fit (review of #639, S1). The labels that say what kind of line each is
-            // ("not verified") are their own Texts beside the cut one, so the cut can
-            // only ever eat the caller's words or the program's name, never the label.
+            // The target comes from the binding, never the focused window or a caller's name.
+            // A surface without a window number stays a surface. Keep the exact grant in view.
             pinned-floor := VerticalLayout {
-                spacing: Theme.sp-1;
-
-                HorizontalLayout {
-                    spacing: Theme.sp-2;
-                    Text {
-                        text: "Approval needed";
-                        color: root.grade-ink;
-                        font-size: Theme.fs-body-strong;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        wrap: no-wrap;
-                    }
-                    if root.grade-label != "" : Text {
-                        text: "\u{00b7} " + root.grade-label;
-                        color: root.grade-ink;
-                        font-size: Theme.fs-body-strong;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        wrap: no-wrap;
-                    }
-                    // How long it waits, in whole minutes, and what happens then (sign-off item 5).
-                    Text {
-                        text: root.data.age-text;
-                        color: Theme.text-secondary;
-                        font-size: Theme.fs-caption;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        wrap: no-wrap;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                }
-
-                // Who is asking — the fact first, the claim under it (sign-off item 2). The first
-                // line is what this MACHINE established: the kernel stamps the peer's pid on the
-                // socket at connect (SO_PEERCRED — the caller cannot write it) and
-                // `caller_identity.rs` walks /proc up from there; the words come from that walk's
-                // fields, never from the caller's argv. The second is whatever the caller called
-                // itself, in amber and marked unverified: anything that can open the shell's socket
-                // can put any string there.
-                HorizontalLayout {
-                    spacing: Theme.sp-1;
-                    // The agent's logo, only for a caller the shell explicitly confirmed
-                    // (`caller-confirmed`, set in control_approvals.rs, not read off an empty tag) and
-                    // only when the agent's attach key matches an installed harness (kind "agent").
-                    // Anything else: no mark, and the "not verified" wording below is unchanged.
-                    if root.data.caller-confirmed && root.data.agent != "" : YBrandMark {
-                        kind: "agent";
-                        id: root.data.agent;
-                        size: 16px;
-                        y: 1px;
-                    }
-                    Text {
-                        text: root.data.identity;
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-body;
-                        font-weight: 600;
-                        wrap: no-wrap;
-                        overflow: elide;
-                        // Shrinks, eliding, when the row is short of room; never grows past its
-                        // words, so the tag sits right after them.
-                        horizontal-stretch: 1;
-                        max-width: self.preferred-width;
-                    }
-                    // Only when there is one: a confirmed caller's line says so itself.
-                    if root.data.identity-tag != "" : Text {
-                        text: "\u{00b7} " + root.data.identity-tag;
-                        color: Theme.text-primary;
-                        font-size: Theme.fs-body;
-                        font-weight: 600;
-                        wrap: no-wrap;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                HorizontalLayout {
-                    spacing: Theme.sp-1;
-                    Text {
-                        text: root.data.claim;
-                        color: Theme.chat-needs-you;
-                        font-size: Theme.fs-caption;
-                        wrap: no-wrap;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        max-width: self.preferred-width;
-                    }
-                    Text {
-                        text: "\u{00b7} not verified";
-                        color: Theme.chat-needs-you;
-                        font-size: Theme.fs-caption;
-                        wrap: no-wrap;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-
-                // What the caller said and what the machine found do not agree — the kind of
-                // disagreement a person cannot catch by reading, because the claim will look exactly
-                // right. Same red bar as the warning; one line each, bounded where they are made.
-                for said in root.data.discrepancies : HorizontalLayout {
-                    spacing: Theme.sp-2;
-                    Rectangle {
-                        width: 3px;
-                        background: Theme.color-danger;
-                    }
-                    Text {
-                        text: said;
-                        color: Theme.color-danger;
-                        font-size: Theme.fs-caption;
-                        vertical-alignment: center;
-                        wrap: no-wrap;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                }
-
-                // The action in words, at 18px (sign-off item 3): the app's own first sentence,
-                // picked out of its published description in approvals.rs (`summary_of`) — never
-                // the caller's words. One line here; when it is cut, the whole sentence is the first
-                // thing in the section below.
-                sentence-line := Text {
+                spacing: Theme.sp-2;
+                Text {
                     text: root.data.summary != "" ? root.data.summary
                         : "The app publishes no description of this action.";
                     color: Theme.text-primary;
                     font-size: Theme.fs-title-1;
                     font-weight: Theme.fw-body-strong;
-                    wrap: no-wrap;
-                    overflow: elide;
+                    wrap: word-wrap;
+                }
+                if root.data.agent != "" : Rectangle {
+                    height: agent-text.preferred-height;
+                    if root.data.caller-confirmed && root.data.agent != "" : YBrandMark {
+                        kind: "agent";
+                        id: root.data.agent;
+                        size: Theme.fs-body;
+                        x: 0px;
+                        y: 0px;
+                    }
+                    agent-text := Text {
+                        x: root.data.caller-confirmed ? Theme.fs-body + Theme.sp-1 : 0px;
+                        width: parent.width - self.x;
+                        text: "Agent  " + (root.data.on-behalf == "" ? "" : root.data.on-behalf + " · ") + root.data.agent;
+                        font-size: Theme.fs-body;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    Text {
+                        text: (root.data.window-label == "" ? "Target" : root.data.window-label) + "  ·";
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.data.app + "." + root.data.action;
+                        color: Theme.text-secondary;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.chat-border; }
+                VerticalLayout {
+                    spacing: Theme.sp-1;
+                    Text {
+                        text: root.data.identity + (root.data.identity-tag == "" ? "" : " · " + root.data.identity-tag);
+                        color: Theme.text-primary;
+                        font-size: Theme.fs-caption;
+                        font-weight: Theme.fw-body-strong;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.data.claim + " · not verified";
+                        color: Theme.role-needs-you;
+                        font-size: Theme.fs-caption;
+                        wrap: word-wrap;
+                    }
+                    // Measure against the space beside the rule. Measuring the full
+                    // width can lose the wrapped final word, including the grade.
+                    for said in root.data.discrepancies : Rectangle {
+                        height: discrepancy.preferred-height;
+                        Rectangle { x: 0px; width: 3px; background: Theme.color-danger; }
+                        discrepancy := Text {
+                            x: 3px + Theme.sp-2;
+                            width: parent.width - 3px - Theme.sp-2;
+                            text: said;
+                            color: Theme.color-danger;
+                            font-size: Theme.fs-caption;
+                            wrap: word-wrap;
+                        }
+                    }
                 }
             }
 
-            // ── The middle: everything that may yield ──
-            //
-            // The part that gives way first: its height is what is left of `above-room` once the
-            // floor and what changes are subtracted, with the two gaps between them, and it
-            // scrolls on its own. Where the card has room it is precisely as tall as its content
-            // and nothing scrolls. When even the pinned lines do not fit, the whole section above
-            // the buttons scrolls as one instead (see `overflowing`), and then the middle takes its
-            // natural height inside it — the exact name, the agent, the whole sentence, the app's
-            // word about the call and Details stay reachable by that one scroll, rather than
-            // shrunk to nothing (fifth review of #639). Its own scroll is off then, so the wheel
-            // over it moves the section the gate is watching.
             Rectangle {
                 height: card.overflowing ? mid.preferred-height
                     : min(mid.preferred-height,
@@ -572,42 +519,13 @@ export component ApprovalCard inherits Rectangle {
                 // around it and the layout inside is what gets measured. Its viewport width is
                 // said so that wrapping text measures its height from the card's width (left to
                 // its default, width into height into width is a binding loop Slint rejects).
-                Flickable {
+                details-flick := Flickable {
                     viewport-width: self.width;
                     viewport-height: mid.preferred-height;
                     interactive: !card.overflowing;
 
                     mid := VerticalLayout {
                         spacing: Theme.sp-2;
-
-            // The whole sentence, when the pinned line above had to cut it.
-            if sentence-line.preferred-width > sentence-line.width : Text {
-                width: parent.width;
-                text: sentence-line.text;
-                color: Theme.text-primary;
-                font-size: Theme.fs-body;
-                wrap: word-wrap;
-            }
-
-            // The exact name: every other surface on this machine uses it, and a friendly
-            // rewording would be a third. And which agent, from the token the shell issued it.
-            VerticalLayout {
-                spacing: 0px;
-                Text {
-                    text: root.data.app + "." + root.data.action;
-                    color: Theme.text-secondary;
-                    font-size: Theme.fs-caption;
-                    wrap: no-wrap;
-                    overflow: elide;
-                }
-                if root.data.agent != "" : Text {
-                    text: "agent " + (root.data.on-behalf == "" ? "" : root.data.on-behalf + " · ") + root.data.agent;
-                    color: Theme.text-secondary;
-                    font-size: Theme.fs-caption;
-                    wrap: no-wrap;
-                    overflow: elide;
-                }
-            }
 
             // The whole of what the app says about THIS call (#137), when its pinned first line
             // below had to cut it.
@@ -651,7 +569,7 @@ export component ApprovalCard inherits Rectangle {
                 // The provenance labels the rows above used to carry, each beside what it says.
                 Text {
                     width: parent.width;
-                    text: "Who is asking: the first line is what the kernel and this machine's own records said about the caller, not what the caller said; the name under it is the caller's own, and nothing on this machine checked it."
+                    text: "The desktop identifies the caller from the kernel and its own records. The caller supplies the reported name. This computer has not verified that name."
                         + (root.data.agent != "" ? " The agent is named by the token the desktop gave it, and it is also asked in its pane." : "");
                     color: Theme.text-secondary;
                     font-size: root.details-type;
@@ -897,6 +815,14 @@ export component ApprovalCard inherits Rectangle {
 
                     }   // above-content
                 }   // above-flick
+                if card.overflowing : Rectangle {
+                    width: 3px;
+                    x: parent.width - self.width;
+                    height: max(Theme.sp-2, above-flick.height * (above-flick.height / above-flick.viewport-height));
+                    y: clamp(-above-flick.viewport-y / max(1px, above-flick.viewport-height - above-flick.height), 0, 1)
+                        * (parent.height - self.height);
+                    background: Theme.text-secondary;
+                }
             }   // everything above the buttons
 
             // Pinned bottom: the answer.
@@ -912,6 +838,7 @@ export component ApprovalCard inherits Rectangle {
             // Enter or Space can never press either. A click is the only way to answer. The press
             // guard in card_watch.rs and the tests in control_approvals.rs still apply.
             if root.data.can-session && root.data.open-ended : SessionAllowRow {
+                request-id: root.data.id;
                 app: root.data.app; action: root.data.action; ready: card.allow-ready; prominent: true; conversation: root.data.conversation; covers: root.data.session-covers;
                 pressed => { root.allow-session(); }
             }
@@ -951,6 +878,7 @@ export component ApprovalCard inherits Rectangle {
             }
 
             if root.data.can-session && !root.data.open-ended : SessionAllowRow {
+                request-id: root.data.id;
                 app: root.data.app; action: root.data.action; ready: card.allow-ready; covers: root.data.session-covers;
                 pressed => { root.allow-session(); }
             }
@@ -1274,12 +1202,11 @@ export component IntentLens inherits Rectangle {
     in-out property <string> input-text: "";
     in-out property <int> selected-index: 0;   // keyboard-navigable cursor
 
-    // The least the conversation transcript keeps in chat mode. While a card is waiting the
-    // transcript gives up most of its floor and the card gets the room instead: the card is the
-    // thing the panel is waiting on, and its buttons have to fit (#218). One number, used twice
-    // — as the ListView's floor and in the card's own height-limit arithmetic below — so the two
-    // cannot drift apart and leave either an overlap or a gap.
-    property <length> transcript-min: root.approvals.length > 0
+    // cards_for_screen puts records first and at most one pending request last.
+    // Keep the transcript in the remaining space. Its usual minimum would push
+    // the composer below the bottom of a 600px screen while deciding.
+    property <bool> deciding: root.approvals.length > 0 && root.approvals[root.approvals.length - 1].decision == "";
+    property <length> transcript-min: root.deciding ? 0px : root.approvals.length > 0
         || (InboxState.expanded && InboxState.cards.length > 0) ? 96px : 200px;
 
     /// Move the highlight through the result feed, stepping over divider rows.
@@ -2290,8 +2217,9 @@ export component IntentLens inherits Rectangle {
                         // whether or not they are drawn now: a limit that read their current
                         // heights would resize the card, and move its buttons, when either changed.
                         height-limit: max(240px, root.panel-height - Theme.chat-header-height
-                            - composer.bar-height-max - Theme.chat-strip-height
-                            - root.transcript-min - 40px - 32px * root.approvals.length);
+                            - (root.deciding ? composer.compact-height-max : composer.bar-height-max)
+                            - Theme.chat-strip-height - root.transcript-min - 40px
+                            - 32px * (root.approvals.length - 1));
                         allow => { root.approval-allow(item.id); }
                         allow-session => { root.approval-allow-session(item.id); }
                         deny => { root.approval-deny(item.id); }
@@ -2326,7 +2254,7 @@ export component IntentLens inherits Rectangle {
                     min-height: root.transcript-min;
                     clip: true;
 
-                    if root.messages.length == 0 : ChatEmpty {
+                    if root.messages.length == 0 && !root.deciding : ChatEmpty {
                         mind-name: root.mind-name;
                         first-run: root.first-run;
                         starter(words) => { composer.fill(words); }
@@ -2493,6 +2421,7 @@ export component IntentLens inherits Rectangle {
                 }
 
                 composer := ChatComposer {
+                    compact: root.deciding;
                     mind-name: root.mind-name;
                     mode-label: root.mode-label;
                     destination: root.destination;

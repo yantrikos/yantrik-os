@@ -95,6 +95,8 @@ pub(crate) fn delete_card() -> ApprovalRequest {
         identity: "Caller process confirmed: sshd-session \u{b7} PID 2290461 \u{b7} from a terminal".into(),
         identity_tag: "".into(),
         claim: "Claimed name: \u{201c}design-sweep\u{201d}".into(),
+        caller_confirmed: true,
+        window_label: Default::default(),
         confirm_label: "Delete event".into(),
         decline_label: "".into(),
         destructive: true,

@@ -1,79 +1,104 @@
 import { Theme } from "theme.slint";
 
-// "Allow for this session": the standing yes on an approval card (#1353 moved it here, out of
-// intent_lens.slint, so the card can draw it either side of its buttons).
-//
-// "Stop asking me about this one" — the third choice, and deliberately the least
-// inviting thing on the card.
-//
-// It exists because approval fatigue is the failure this design is most afraid of,
-// and forty identical cards for one long job is how it arrives. A person who can say
-// "yes to file moves, keep asking about everything else" never has to reach for
-// bypass, which is the blunt instrument this is trying to make unnecessary.
-//
-// Below the button row (above it for a command) rather than beside it, at caption size, in dim text with a
-// subtle border: Deny is still the secondary button beside the primary, and
-// the standing yes costs the most deliberate aim of the three. Not drawn at all for
-// `dangerous`, or for an action the app says cannot be undone — see `can-session`.
-//
-// The line under the button is there because "for this session" alone could be read as wider or
-// narrower than it is. The rule it mints is the asking agent's own (#1687): an (app, action, agent)
-// triple in the mode file, matched against the agent the shell verified for the call. So the line
-// names that agent, in words the shell writes (`approvals::session_covers`): "covers only Pi
-// (pi:c-151ffa), until restart or the mode is lowered to ask or plan". One fixed single-line
-// row, like every caption above, so the card's height stays arithmetic (#218).
-//
-// For an action that runs whatever it is given — a command — the card draws it FIRST, above
-// Allow once, with `prominent` set: a mind runs many of them, and one press covers the rest of
-// the session. Every other card keeps it below the buttons, the least inviting of the three.
+// #1764. Owner opt-in only. Neither a request nor an agent setting can choose this gesture.
+export global ApprovalPolicy {
+    in property <bool> hold-for-session: false;
+}
+
+// The grant covers the bound app, action and verified agent (#1687). Bypass has a
+// different lifetime and keeps its own button and explanation on the card (#1521).
 export component SessionAllowRow inherits VerticalLayout {
+    in property <string> request-id;
     in property <string> app;
     in property <string> action;
-    // False while Allow is held back until the whole request has been in view.
     in property <bool> ready;
     in property <bool> prominent;
-    // Whose calls the rule covers, in the shell's words (`approvals::session_covers`).
     in property <string> covers;
-    // A tainted command's card in plain Bypass (#1521): the press answers for the rest of the
-    // conversation, and the card says so in these words (`conversation_allow::BUTTON`, `COVERS`).
     in property <bool> conversation;
     callback pressed();
     spacing: Theme.sp-1;
 
+    property <bool> require-hold: ApprovalPolicy.hold-for-session && !root.conversation;
+    property <string> started: "";
+    property <bool> armed: false;
+    property <bool> active: root.started != "" && root.started == root.request-id && root.ready;
+    function reset() {
+        root.started = "";
+        root.armed = false;
+    }
+    changed request-id => { root.reset(); }
+    changed ready => { root.reset(); }
+    changed require-hold => { root.reset(); }
+
+    // A single dwell threshold, independent of animation settings. It only changes
+    // feedback. Only a completed primary click on the same request may grant.
+    Timer {
+        interval: 450ms;
+        running: root.require-hold && root.active && session-ta.pressed && !root.armed;
+        triggered => { if (root.active && session-ta.pressed) { root.armed = true; } }
+    }
+
     Rectangle {
-        height: 30px;
+        height: max(Theme.h-regular, caption.preferred-height + 2 * Theme.sp-1);
         border-radius: Theme.r-md;
-        background: session-ta.has-hover && root.ready ? Theme.hover-fill : transparent;
+        background: root.armed ? Theme.role-needs-you.transparentize(0.86)
+            : session-ta.has-hover && root.ready ? Theme.hover-fill : transparent;
         border-width: 1px;
-        border-color: Theme.border-subtle;
+        border-color: root.active && root.require-hold ? Theme.role-needs-you : Theme.chat-border;
         opacity: root.ready ? 1.0 : 0.45;
 
-        // A standing yes is a yes: held back with Allow until the whole request has
-        // been in view.
         session-ta := TouchArea {
             enabled: root.ready;
             mouse-cursor: root.ready ? pointer : default;
-            clicked => { root.pressed(); }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.cancel || event.button != PointerEventButton.left) {
+                    root.reset();
+                } else if (event.kind == PointerEventKind.down) {
+                    root.reset();
+                    if (root.ready) { root.started = root.request-id; }
+                }
+            }
+            // A release outside may deliver no click. Clear the visual state too.
+            changed pressed => { if (!self.pressed) { root.reset(); } }
+            moved => {
+                if (self.mouse-x < 0px || self.mouse-x >= self.width
+                    || self.mouse-y < 0px || self.mouse-y >= self.height) { root.reset(); }
+            }
+            clicked => {
+                if (root.active && (!root.require-hold || root.armed)) {
+                    root.reset();
+                    root.pressed();
+                } else { root.reset(); }
+            }
         }
-        Text {
-            text: root.conversation ? "Allow commands for the rest of this conversation" : "Allow " + root.app + "." + root.action + " for this session";
-            color: root.prominent ? Theme.text-primary : Theme.text-dim;
+        caption := Text {
+            x: Theme.sp-1;
+            width: parent.width - 2 * Theme.sp-1;
+            text: root.conversation ? "Allow commands for the rest of this conversation"
+                : (root.require-hold ? "Hold to allow " : "Allow ")
+                    + root.app + "." + root.action + " for this session";
+            visible: !root.require-hold || !root.active;
+            color: root.prominent ? Theme.text-primary : Theme.text-secondary;
             font-size: Theme.fs-caption;
+            font-weight: Theme.fw-body-strong;
             horizontal-alignment: center;
             vertical-alignment: center;
-            wrap: no-wrap;
-            overflow: elide;
+            wrap: word-wrap;
+        }
+        if root.require-hold && root.active : Text {
+            text: root.armed ? "Release to allow for this session" : "Keep holding…";
+            color: Theme.text-primary;
+            font-size: Theme.fs-caption;
+            font-weight: Theme.fw-body-strong;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
-    // The conversation card's sentence is not here: the card draws it UNDER its buttons, wrapped
-    // (`intent_lens.slint`, `conversation_allow::COVERS`).
     if !root.conversation : Text {
         text: root.covers;
-        color: Theme.text-dim;
+        color: Theme.text-secondary;
         font-size: Theme.fs-micro;
         horizontal-alignment: center;
-        vertical-alignment: center;
-        wrap: no-wrap;
-        overflow: elide;
+        wrap: word-wrap;
     }
 }

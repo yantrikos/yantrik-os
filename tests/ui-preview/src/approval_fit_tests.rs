@@ -72,7 +72,7 @@ pub(crate) fn largest() -> ApprovalRequest {
             "Its agent token was not issued to it; no agent's pane shows this.",
         ]),
         explained: "After this, every command this terminal is given runs as you, with your files and your keys.".into(),
-        warning: open_ended_warning(),
+        warning: open_ended_warning().into(),
         can_session: true, session_covers: session_covers(),
         ..card(RUN_RECIPE_SUMMARY)
     }

@@ -54,6 +54,8 @@ pub(crate) fn card(summary: &str) -> ApprovalRequest {
         identity: "Caller process confirmed: node \u{b7} PID 4242 \u{b7} the attached mind pi".into(),
         identity_tag: "".into(),
         claim: "Claimed name: “pi 0.87”".into(),
+        caller_confirmed: true,
+        window_label: "Desktop shell".into(),
         confirm_label: "Allow once".into(),
         decline_label: "".into(),
         destructive: false,
@@ -185,10 +187,9 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     let (width, height) = (1280u32, 800u32);
     // The Lens panel's box at 1280×800 (theme.slint): y = 36 + 12 = 48 to 800 - 64 - 12 = 724, right-docked, between the two bars, and
     // clipped — a button under its bottom edge is a button that cannot be pressed.
-    let (panel_left, panel_top, panel_bottom) = (900.0f32, STATUS_BAR + PANEL_GAP, 800.0 - DOCK_H - PANEL_GAP);
-    // The reply box at the panel's foot is at least this tall (the chat bar's own
-    // `max(48px, …)`); a button reaching under its top edge is a button the reply box covers.
-    let reply_top = panel_bottom - 48.0;
+    let (panel_left, panel_top, panel_bottom) = (width as f32 - 440.0 - PANEL_GAP, STATUS_BAR + PANEL_GAP, 800.0 - DOCK_H - PANEL_GAP);
+    // The compact field keeps its destination row. Decisions must end above it.
+    let reply_top = panel_bottom - 112.0 - 20.0;
 
     let ui = ApprovalLensProbe::new()?;
     ui.set_messages(ModelRc::new(VecModel::from(vec![
@@ -252,7 +253,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 
     // ── Sign-off item 6, and review of #639 S1: what the card shows at rest ──
     //
-    // The Lens gives a card 240px at 1280×800. Each line is checked to be drawn whole, inside the
+    // The Lens caps the card at 1280×800. Each line is checked to be drawn whole, inside the
     // panel and above the top of the button band, by changing its words for others of the same
     // length and finding where the frame changed: a clipped line changes a sliver, a line out of
     // view changes nothing. Each card starts fresh (the list is emptied first), at its top.
@@ -319,7 +320,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     );
 
     // Eight arguments at their longest, the session row under the buttons, a discrepancy and the
-    // app's word about the call: more than the Lens's 240px holds beside the buttons. At rest the
+    // app's word about the call: more than the Lens holds beside the buttons. At rest the
     // card shows who is asking and what the action is, from its top; the arguments are reached by
     // scrolling, and Allow waits until they have all been in view.
     // The last one ends "wv", so its tail can be changed to "vw" — the same glyphs, the same
@@ -341,16 +342,31 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     let claim = row_drawn_above(crowded.clone(), &|c: &mut ApprovalRequest| c.claim = "Claimed name: \u{201c}pi 0.88\u{201d}".into(), "the claim, eight long arguments");
     let doubt = row_drawn_above(
         crowded.clone(),
-        &|c: &mut ApprovalRequest| c.discrepancies = lines(&["The caller called this `standard`; the app publishes `dangerous`."]),
+        // Probe the first line at rest, even if the end of the warning wraps.
+        &|c: &mut ApprovalRequest| c.discrepancies = lines(&["The client called this `standard`; the app publishes `sensitive`."]),
         "the discrepancy, eight long arguments",
     );
     let said = row_drawn_above(
         crowded.clone(),
-        // Its first word: the line is cut at the card's edge, so its end is not on screen.
+        // Change the first word without changing the line count.
         &|c: &mut ApprovalRequest| c.summary = "Begin a recipe with its inputs: a built-in one by its name or id, or one a mind made.".into(),
         "the action's sentence, eight long arguments",
     );
-    assert!(who.1 < claim.0 && claim.1 < doubt.0 && doubt.1 < said.0, "fact, claim, discrepancy, then the sentence: {who:?} {claim:?} {doubt:?} {said:?}");
+    assert!(said.1 < who.0 && who.1 < claim.0 && claim.1 < doubt.0, "action, fact, claim, discrepancy: {said:?} {who:?} {claim:?} {doubt:?}");
+    // The grade at the end of the discrepancy can wrap below that first line.
+    // Scroll it fully into view and verify that the published grade is there too.
+    let (_, btn) = fresh(&crowded, "the published grade");
+    w.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(read_at.0, read_at.1),
+        delta_x: 0.0,
+        delta_y: -80.0,
+    });
+    let before_grade = settle(w, width, height);
+    let mut changed = crowded.clone();
+    changed.discrepancies = lines(&["The caller called this `standard`; the app publishes `dangerous`."]);
+    ui.get_approvals().set_row_data(0, changed);
+    let after_grade = settle(w, width, height);
+    check(before_grade.as_slice(), after_grade.as_slice(), btn, "the published grade");
     // Every argument the grant binds is in view before Allow can be pressed — the last one's last
     // character included.
     let mut last = long.clone();
@@ -433,6 +449,13 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         settle(w, 440, 900);
         natural.get_card_h()
     };
+    // A role and agent share the line with a mark. Make sure the verified id
+    // still has room to wrap on a narrow card.
+    let mut agent = roomy_card("");
+    agent.agent = "research-assistant:c-7f3a91b2".into();
+    let short = measure(agent.clone());
+    agent.on_behalf = "Research Assistant Prime -> Research Assistant Prime".into();
+    assert!(measure(agent) > short, "the agent row grows with a long role");
     let without = measure(roomy_card(""));
     let with = measure(roomy_card(sentence));
     println!("#137 line: the sensitive card is {without}px without the sentence and {with}px with it");
@@ -475,7 +498,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
 pub fn run_pointer_only(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::error::Error>> {
     use slint::platform::Key;
     let (width, height) = (1280u32, 800u32);
-    let (panel_left, panel_top, panel_bottom) = (900.0f32, STATUS_BAR + PANEL_GAP, 800.0 - DOCK_H - PANEL_GAP);
+    let (panel_left, panel_top, panel_bottom) = (width as f32 - 440.0 - PANEL_GAP, STATUS_BAR + PANEL_GAP, 800.0 - DOCK_H - PANEL_GAP);
     let ui = ApprovalLensProbe::new()?;
     ui.set_messages(ModelRc::new(VecModel::from(vec![message("user", "Start the Council.")])));
     ui.set_approvals(ModelRc::new(VecModel::from(vec![card(RUN_RECIPE_SUMMARY)])));

@@ -1839,10 +1839,7 @@ fn sync(ui: &App) {
 }
 
 pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
-    // The sign-off's wording (approval_wording.rs): worked out here, from the app's published
-    // action and the machine's own finding, and handed to the card as finished lines. The label
-    // is given the action id and the app's description only — a `Published`, which nothing but
-    // the card's app-published field can make — never the caller's words.
+    // Only the app's Published description may supply the action label, never the caller.
     let published = approval_wording::Published::of(&card);
     let destructive = approval_wording::destructive(&card.grade, &card.said);
     let confirm = approval_wording::confirm_label(destructive, &card.action, published);
@@ -1854,14 +1851,10 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
     // A request that brought words of its own (`approvals::Wording`) has them drawn; the rest of
     // the card, and everything the caller says, is exactly what it was.
     let who = approval_wording::identity_for(&card.verified, &card.wording.asker);
-    // The caller's process was confirmed by this machine, and no line of the request's own stands
-    // in for that fact: the one case in which the card may show an agent's logo (#1745).
+    // Only a machine-confirmed process can wear the agent logo (#1745).
     let caller_confirmed = who.tag.is_empty() && card.wording.asker.is_empty() && !card.verified.raised_by_desktop && card.verified.pid > 0;
     let confirm = if card.wording.confirm.is_empty() { confirm } else { approval_wording::visible(&card.wording.confirm) };
-    // Every argument and the target drawn with its control, bidi and format characters as
-    // visible escapes: none can start a line of the card's own or reorder the rest (review of
-    // #639, B1). The app's one-line sentence too, which is pinned to one elided line.
-    // Each then cut, after escaping, to the row bound the request was checked against.
+    // Escape control, bidi and format characters before applying the checked row bounds (#639).
     let open_ended = card.open_ended;
     let draw = |a: &String| -> slint::SharedString { crate::approval_bounds::clip_row_for(open_ended, &if crate::approval_whole::is_question(&card.app, &card.action) { approval_wording::visible_row(a) } else { approval_wording::visible_row_raw(a) }).into() };
     let args: Vec<slint::SharedString> = others.iter().map(draw).collect();
@@ -1900,10 +1893,7 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         } else {
             card.verified.line.into()
         },
-        // One model entry per sentence, one single-line `Text` per entry, for the same reason
-        // the arguments are a list: the card's height has to be arithmetic.
-        // Escaped like the arguments: `grade_note` quotes the caller's own grade string, and a
-        // newline in it must not draw a line in the pinned red row (review of #639).
+        // Escape even the caller's own grade string in a discrepancy (#639).
         discrepancies: ModelRc::new(VecModel::from(
             card.verified
                 .discrepancies
@@ -1911,6 +1901,13 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
                 .map(|d| slint::SharedString::from(approval_wording::visible(d)))
                 .collect::<Vec<_>>(),
         )),
+        // Only name a window the grant actually binds. A service need not have one.
+        window_label: match window_instance(&card.app) {
+            Some(n) => format!("Mind Terminal window #{n}"),
+            None if card.app == "terminal" => "Your Terminal window".into(),
+            None if card.app == "shell" => "Desktop shell".into(),
+            None => String::new(),
+        }.into(),
         app: card.app.into(),
         action: card.action.into(),
         grade: card.grade.into(),
@@ -1923,22 +1920,11 @@ pub(crate) fn row_for(card: Card) -> crate::ApprovalRequest {
         },
         // The caller's words, apart from the app's and labelled as the caller's (#504).
         caller_says: card.caller_says.into(),
-        // The first sentence of that description, and the line the card leads with (#218):
-        // the whole paragraph is for the person who wants it, under "show more", not the first
-        // thing everybody has to read. Empty when the app publishes nothing — the card hides
-        // the row and the purpose block above says so instead.
+        // The published first sentence leads. Details holds the full description.
         summary: summary.into(),
-        // One model entry per argument, one single-line `Text` per entry on the card. A
-        // newline-joined string was the first shape of this and it is what made the card's
-        // height something the layout had to discover by measuring wrapped text.
         args: ModelRc::new(VecModel::from(args)),
-        // One elided line beside the box, or nothing: the card hides the row when an app
-        // publishes no naming index (#54), so this is a pass-through, not a second fallback.
         target: target.into(),
-        // The app's sentence about this one call (#137), drawn under the argument box — or
-        // empty, and the card hides the block and is exactly what it was. A pass-through like
-        // the naming line: the sanitising happened in `explained_in` and the bounding and the
-        // cutting in `approvals`, where the card's height arithmetic lives.
+        // The app's optional description of this call, bounded by the store.
         explained: explained.into(),
         // Less what the undo row already says (approval_wording::warning_beside).
         warning: warning.into(),
@@ -2286,6 +2272,18 @@ fn kind_of(value: &serde_json::Value) -> &'static str {
 
 #[cfg(test)]
 mod control_approvals_tests {
+    #[test]
+    fn the_card_names_only_the_bound_window() {
+        for (app, label) in [("terminal#2", "Mind Terminal window #2"), ("terminal", "Your Terminal window"), ("shell", "Desktop shell"), ("notes", "")] {
+            let mut c = card("window", crate::approvals::Status::Pending, "codex:c-2");
+            c.app = app.into();
+            c.requester = "Mind Terminal window #3".into();
+            let row = super::row_for(c);
+            assert_eq!(row.window_label.as_str(), label);
+            assert_eq!(row.app.as_str(), app);
+        }
+    }
+
     #[test]
     fn a_minds_window_is_named_one_way_and_only_in_its_own_range() {
         for (name, n) in [("terminal#2", 2), ("Terminal#2", 2), (" terminal#9999 ", 9999), ("terminal#10", 10)] {

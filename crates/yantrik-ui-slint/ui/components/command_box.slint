@@ -14,6 +14,7 @@ import { Theme } from "theme.slint";
 export component CommandBox inherits Rectangle {
     in property <string> id;
     in property <string> command;
+    in property <length> height-limit: 180px;
     out property <string> ready-id: (root.top-seen == root.id && (flick.viewport-height <= root.height + 0.5px || root.reached == root.id)) ? root.id : "";
     // Said to the card that draws this: when the command has been in view, and how tall the box is.
     callback ready-changed(string);
@@ -35,7 +36,7 @@ export component CommandBox inherits Rectangle {
 
     border-radius: Theme.r-sm;
     background: Theme.bg-input;
-    height: min(body.preferred-height, 180px);
+    height: min(body.preferred-height, 180px, root.height-limit);
     clip: true;
 
     flick := Flickable {
@@ -61,5 +62,13 @@ export component CommandBox inherits Rectangle {
                 overflow: clip;
             }
         }
+    }
+    if flick.viewport-height > flick.height : Rectangle {
+        width: 3px;
+        x: parent.width - self.width;
+        height: max(Theme.sp-2, flick.height * (flick.height / flick.viewport-height));
+        y: clamp(-flick.viewport-y / max(1px, flick.viewport-height - flick.height), 0, 1)
+            * (parent.height - self.height);
+        background: Theme.text-secondary;
     }
 }
