@@ -16,11 +16,16 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+// Under the runtime directory (tmpfs, per login), not under a config/data/state/cache root, so
+// it is not an entry of frameworks/yantrik-app's paths table.
+const RUNTIME_SUBDIR: &str = "yantrik";
+const SOCKET_NAME: &str = "gesture.sock";
+
 /// `$XDG_RUNTIME_DIR/yantrik/gesture.sock`
 pub fn default_path() -> Result<PathBuf, String> {
     let rt = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or("no XDG_RUNTIME_DIR: there is no private place for the socket")?;
-    Ok(Path::new(&rt).join("yantrik").join("gesture.sock"))
+    Ok(Path::new(&rt).join(RUNTIME_SUBDIR).join(SOCKET_NAME))
 }
 
 /// May a peer with this user id talk to a service run by `me`?
