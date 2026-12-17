@@ -8,7 +8,7 @@ This is a silent, scripted walkthrough. Buttons stand in for speech. The ribbon,
 
 1. Choose **Enable wake word**. The quiet blue indicator means only the detector is armed. Choose a mind and click **“Yantrik, open my notes.”** Watch the light turn green, the words arrive, then the narration and the reply as Notes opens.
 2. During the reply, choose **Interrupt and speak** and ask **“What’s next today?”** Or wait for the 15-second follow-up window. Let it expire to return to the prior mode.
-3. Try **“Yantrik”** on its own. Press Escape to end the turn. Choose **Disarm** to keep push-to-talk only. The preview accepts Space when a control does not have focus. The desktop shortcut is Super + Space.
+3. Try **“Yantrik”** on its own. Press Escape to end the turn. Choose **Disarm** to keep push-to-talk only. The preview accepts Space when a control does not have focus. The desktop shortcut is Super + Shift + Space.
 4. During a request, try Private mode, Lock, or **Microphone off** in settings. Each stops the turn and clears the wake setting. Leaving the mode never re-arms it. Use **Simulate** to try a missing microphone or speech model.
 5. Choose **What left this machine** to inspect the simulated last delivery. Reload the page to reset the entire session.
 
