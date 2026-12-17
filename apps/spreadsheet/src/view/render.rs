@@ -146,6 +146,7 @@ fn whole(ui: &SpreadsheetApp, m: &Model) {
 fn dialog_kind(m: &Model) -> SheetDialog {
     match m.dialog {
         Dialog::OpenPath => SheetDialog::OpenPath,
+        Dialog::ExportPath => SheetDialog::ExportPath,
         Dialog::SavePath => SheetDialog::SavePath,
         Dialog::None if m.asking() => SheetDialog::Unsaved,
         Dialog::None => SheetDialog::None,

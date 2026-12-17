@@ -18,6 +18,7 @@ fn every_action_is_graded_and_replacing_a_file_is_sensitive() {
     assert_eq!(grade("get_range").unwrap(), "safe");
     assert_eq!(grade("set_cell").unwrap(), "standard");
     assert_eq!(grade("open").unwrap(), "standard");
+    assert_eq!(grade("export_csv").unwrap(), "standard");
     assert_eq!(grade("save").unwrap(), "standard");
     assert_eq!(grade("save_over").unwrap(), "sensitive");
 }

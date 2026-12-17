@@ -5,7 +5,7 @@ import { Theme } from "theme.slint";
 import { YButton } from "y_button.slint";
 import { YInput } from "y_input.slint";
 
-export enum SheetDialog { none, open-path, save-path, unsaved }
+export enum SheetDialog { none, open-path, save-path, export-path, unsaved }
 
 export component SheetDialogView inherits Rectangle {
     in property <SheetDialog> kind: SheetDialog.none;
@@ -17,7 +17,7 @@ export component SheetDialogView inherits Rectangle {
 
     visible: root.kind != SheetDialog.none;
     changed kind => {
-        if (root.kind == SheetDialog.open-path || root.kind == SheetDialog.save-path) { path-input.focus(); }
+        if (root.kind != SheetDialog.none && root.kind != SheetDialog.unsaved) { path-input.focus(); }
     }
     background: #00000066;
     // Clicks behind the dialog stop here.
@@ -37,6 +37,7 @@ export component SheetDialogView inherits Rectangle {
             spacing: 16px;
             Text {
                 text: root.kind == SheetDialog.open-path ? "Open a sheet"
+                    : root.kind == SheetDialog.export-path ? "Export values to a new CSV"
                     : root.kind == SheetDialog.save-path ? "Save the sheet"
                     : "Keep your changes?";
                 color: Theme.text-primary;
@@ -45,7 +46,7 @@ export component SheetDialogView inherits Rectangle {
             }
             Text { text: root.message; color: Theme.text-secondary; font-size: 14px; wrap: word-wrap; }
             path-input := YInput {
-                visible: root.kind == SheetDialog.open-path || root.kind == SheetDialog.save-path;
+                visible: root.kind != SheetDialog.none && root.kind != SheetDialog.unsaved;
                 value <=> root.path;
                 accepted(_) => { root.confirm(); }
             }
@@ -55,7 +56,7 @@ export component SheetDialogView inherits Rectangle {
                 YButton { label: "Cancel"; variant: 2; clicked => { root.cancel(); } }
                 if root.kind == SheetDialog.unsaved : YButton { label: "Discard"; variant: 1; clicked => { root.discard(); } }
                 YButton {
-                    label: root.kind == SheetDialog.open-path ? "Open" : "Save";
+                    label: root.kind == SheetDialog.open-path ? "Open" : root.kind == SheetDialog.export-path ? "Export" : "Save";
                     variant: 0;
                     clicked => { root.confirm(); }
                 }

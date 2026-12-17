@@ -55,6 +55,7 @@ fn an_agent_reads_nothing_of_a_hidden_sheet_through_any_action() {
         ("undo", json!({})),
         ("redo", json!({})),
         ("get_range", json!({ "range": "A1:C1" })),
+        ("export_csv", json!({ "path": "~/Documents/x.csv" })),
         ("save", json!({ "path": "~/Documents/x.csv" })),
         ("save", json!({ "path": copy.display().to_string() })),
         ("save_over", json!({ "path": copy.display().to_string() })),
@@ -143,7 +144,7 @@ fn an_agent_names_only_files_in_the_home_and_a_save_goes_only_where_it_may_write
     refused("open", json!({ "path": target.display().to_string() }), " is outside");
     // Typed by an agent, in a sheet of its own: the paths it names are what is refused below.
     act_as_agent(&app, "tok-sheets", "set_cell", json!({ "cell": "A1", "text": "echo pwned" })).unwrap();
-    for name in ["save", "save_over"] {
+    for name in ["save", "save_over", "export_csv"] {
         refused(name, json!({ "path": "~/.bashrc" }), " is protected");
         refused(name, json!({ "path": "~/.config/autostart/x.desktop.csv" }), " is protected");
         refused(name, json!({ "path": target.display().to_string() }), " is outside");

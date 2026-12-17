@@ -41,6 +41,11 @@ pub fn act(m: &mut Model, fx: &mut Effects<YSheets>, act: Act, caller: Caller) {
         Act::Undo => step(m, fx, caller, true),
         Act::Redo => step(m, fx, caller, false),
         Act::Open { path } => open(m, fx, &path, caller),
+        Act::ExportCsv { path } => cells::not_hidden(m, caller).and_then(|_| {
+            let target = path_arg(&path)?;
+            super::export::start(m, fx, target, Some(caller));
+            Ok(None)
+        }),
         Act::Save { path } => save(m, fx, path.as_deref(), false, caller),
         Act::SaveOver { path } => save(m, fx, path.as_deref(), true, caller),
     };

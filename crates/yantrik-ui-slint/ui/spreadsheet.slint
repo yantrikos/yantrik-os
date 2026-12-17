@@ -94,7 +94,7 @@ export component SpreadsheetScreen inherits Rectangle {
     callback formula-submitted(string, string);
     // Escape: put the formula bar back to what the cell holds.
     callback formula-cancelled();
-    // A header command: "open", "save", "save-as", "undo", "redo".
+    // A header command: "open", "save", "save-as", "export-csv", "undo", "redo".
     callback command(string);
 
     // Put the typing cursor in the formula bar with its text selected, so typing replaces it.
@@ -116,6 +116,7 @@ export component SpreadsheetScreen inherits Rectangle {
                 { id: "open", icon: Icons.folder, label: "Open", tooltip: "Open a CSV file (Ctrl+O)" },
                 { id: "save", icon: Icons.save, label: "Save", emphasis: 2, tooltip: "Save (Ctrl+S)" },
                 { id: "save-as", label: "Save as", tooltip: "Save to another CSV file (Ctrl+Shift+S)" },
+                { id: "export-csv", label: "Export values", tooltip: "Write calculated values to a new CSV and keep this sheet open" },
                 { id: "undo", icon: Icons.rotate-ccw, disabled: !root.can-undo, tooltip: root.can-undo ? "Undo (Ctrl+Z)" : "Nothing to undo" },
                 { id: "redo", icon: Icons.rotate-cw, disabled: !root.can-redo, tooltip: root.can-redo ? "Redo (Ctrl+Y)" : "Nothing to redo" },
             ];

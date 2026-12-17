@@ -7,6 +7,22 @@ use yantrik_app::documents::disk::Step;
 use super::{act, failing, file, header, listing, modified, notice, raw, settle, shown, started, state, with_file};
 
 #[test]
+fn export_writes_values_without_replacing_files_or_marking_edits_saved() {
+    let (app, path) = with_file("export", "2,3\r\n");
+    let copy = path.with_file_name("values.csv");
+    act(&app, "set_cell", json!({"cell": "A2", "text": "=SUM(A1:B1)"})).unwrap();
+    act(&app, "set_cell", json!({"cell": "B2", "text": "one,two"})).unwrap();
+    let reply = act(&app, "export_csv", json!({"path": copy})).unwrap();
+    assert_eq!(reply["dirty"], true);
+    assert_eq!(file(&copy), "2,3\r\n5,\"one,two\"\r\n");
+    assert!(act(&app, "export_csv", json!({"path": path})).is_err());
+    assert_eq!(file(&path), "2,3\r\n");
+    assert!(modified(&app));
+    header(&app, "save");
+    assert_eq!(file(&path), "2,3\r\n=SUM(A1:B1),\"one,two\"\r\n");
+}
+
+#[test]
 fn the_windows_save_writes_the_sheets_own_file_and_the_sheet_is_saved() {
     let (app, path) = with_file("window-save", "1\r\n");
     super::enter(&app, "changed");

@@ -17,6 +17,7 @@ use crate::{Model, YSheets};
 mod cells;
 pub mod closing;
 pub mod drafts;
+mod export;
 mod opening;
 mod outside;
 mod picking;
@@ -88,7 +89,8 @@ fn dispatch(m: &mut Model, fx: &mut Effects<YSheets>, command: Command) {
         Command::DraftEncoded { name, seq, bytes } => drafts::encoded(m, fx, name, seq, bytes),
         Command::FileChanged { key, seen } => outside::seen(m, fx, &key, seen),
         Command::Opened { then, result } => opening::landed(m, fx, then, result),
-        Command::Picked { saving, choice, suggested } => picking::picked(m, fx, saving, choice, suggested),
+        Command::Picked { purpose, choice, suggested } => picking::picked(m, fx, purpose, choice, suggested),
+        Command::Exported { surface, result } => export::landed(m, fx, surface, result),
         Command::SaveLanded { write, then, result } => saving::landed(m, fx, *write, then, result),
         Command::Solved { solved, changed, then } => solved::landed(m, fx, *solved, changed, then),
         Command::SolveLost { rev, then } => solved::lost(m, fx, rev, then),

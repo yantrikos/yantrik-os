@@ -130,7 +130,7 @@ fn every_edit_and_file_button_in_a_mind_view_window_is_refused_before_anything_c
     let app = start_for_mind(kept());
     let dir = scratch("mind-files");
     let before = app.model(|m| (m.sheet().used_rows(), m.book().history.can_undo()));
-    for id in ["undo", "redo", "open", "save", "save-as"] {
+    for id in ["undo", "redo", "open", "save", "save-as", "export-csv"] {
         app.ui(move |ui| ui.invoke_command(id.into()));
         settle(&app);
         assert_eq!(app.last_refusal().unwrap().sentence, READ_ONLY, "{id}");

@@ -88,6 +88,29 @@ fn a_typed_path_that_cannot_be_written_stays_in_the_dialog_with_the_reason() {
 }
 
 #[test]
+fn export_uses_the_picker_or_a_typed_path_and_leaves_the_sheet_unsaved() {
+    let app = started();
+    enter(&app, "=1+2");
+    let target = scratch("export-picker").join("copy.csv");
+    let chosen = target.clone();
+    picker_says(&app, move |saving, _| {
+        assert!(saving);
+        Choice::Chosen(chosen.clone())
+    });
+    header(&app, "export-csv");
+    assert_eq!(file(&target), "3\r\n");
+    assert!(modified(&app));
+    assert_eq!(path_of(&app), None);
+    no_portal(&app);
+    header(&app, "export-csv");
+    assert_eq!(dialog(&app), SheetDialog::ExportPath);
+    let other = target.with_file_name("typed.csv");
+    confirm(&app, other.to_str().unwrap());
+    assert_eq!(file(&other), "3\r\n");
+    assert!(modified(&app));
+}
+
+#[test]
 fn a_save_through_the_picker_goes_straight_to_the_file_it_chose() {
     let app = started();
     enter(&app, "picked");
@@ -317,6 +340,7 @@ fn agrees(app: &yantrik_testing::TestApp<crate::YSheets>) {
     let (asking, dialog_now) = app.model(|m| (m.asking(), m.dialog));
     let want = match (dialog_now, asking) {
         (crate::model::Dialog::OpenPath, _) => SheetDialog::OpenPath,
+        (crate::model::Dialog::ExportPath, _) => SheetDialog::ExportPath,
         (crate::model::Dialog::SavePath, _) => SheetDialog::SavePath,
         (crate::model::Dialog::None, true) => SheetDialog::Unsaved,
         (crate::model::Dialog::None, false) => SheetDialog::None,

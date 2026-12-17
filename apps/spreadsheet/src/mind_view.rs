@@ -33,7 +33,7 @@ pub fn refuses(m: &Model, command: &Command) -> bool {
         Command::Launch(_) | Command::Confirm { .. } => true,
         Command::Cell { typed: text, .. } | Command::Formula { typed: text, .. } => typed(text),
         Command::Header { id, typed: text } => {
-            matches!(id.as_str(), "open" | "save" | "save-as" | "undo" | "redo") || typed(text)
+            matches!(id.as_str(), "open" | "save" | "save-as" | "export-csv" | "undo" | "redo") || typed(text)
         }
         _ => false,
     }
