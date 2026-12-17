@@ -27,7 +27,7 @@ fn an_expected_checksum_is_checked_when_the_file_finishes() {
     let good = f.act("add", json!({ "url": f.server.url("/a.bin"), "sha256": sha256_of(&data).to_uppercase() })).unwrap()["id"].as_i64().unwrap();
     let bad = f.act("add", json!({ "url": f.server.url("/b.bin"), "sha256": "00".repeat(32) })).unwrap()["id"].as_i64().unwrap();
     f.until("both finish and are checked", |f| f.row(good)["checksum"] == "pass" && f.row(bad)["checksum"] == "fail");
-    assert_eq!(f.summary(), "Downloads \u{2014} b.bin downloaded but its checksum does not match");
+    assert_eq!(f.summary(), "Downloads \u{2014} b.bin downloaded but its checksum does not match, 2 finished");
 }
 
 #[test]

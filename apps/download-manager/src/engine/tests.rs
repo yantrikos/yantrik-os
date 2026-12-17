@@ -230,6 +230,23 @@ fn row(id: i32, filename: &str, status: Status, total: Option<u64>) -> Download 
     }
 }
 
+#[test]
+fn a_mixed_queue_reports_completed_files_even_beyond_the_listing_cap() {
+    for (status, lead) in [
+        (Status::Downloading, "1 active"),
+        (Status::Failed, "1 failed"),
+        (Status::Missing, "1 finished download is no longer on disk"),
+        (Status::Paused, "1 paused"),
+    ] {
+        let mut items: Vec<_> = (0..21).map(|id| row(id, "done.bin", Status::Completed, Some(2))).collect();
+        items.push(row(21, "other.bin", status, Some(5)));
+        let text = crate::describe::summary(&items, Totals::of(&items));
+        assert!(text.starts_with(&format!("Downloads \u{2014} {lead}")), "{text}");
+        assert!(text.ends_with(", 21 finished"), "{text}");
+        assert_eq!(text.matches("21 finished").count(), 1);
+    }
+}
+
 fn names(rows: &[Download]) -> Vec<&str> {
     rows.iter().map(|d| d.filename.as_str()).collect()
 }
