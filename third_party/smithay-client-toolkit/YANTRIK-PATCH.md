@@ -43,6 +43,14 @@ index a8bfd8224..30437321f 100644
 +            compositor: None,
              parent_surface,
              inner: Default::default(),
+diff --git a/third_party/smithay-client-toolkit/src/lib.rs b/third_party/smithay-client-toolkit/src/lib.rs
+index 2e02d0904..1134e1006 100644
+--- a/third_party/smithay-client-toolkit/src/lib.rs
++++ b/third_party/smithay-client-toolkit/src/lib.rs
+@@ -1,2 +1,3 @@
++// smithay-client-toolkit 0.19.2, vendored from crates.io. See ../YANTRIK-PATCH.md for the Wayland changes.
+ #![cfg_attr(docsrs, feature(doc_auto_cfg))]
+ #![warn(
 diff --git a/third_party/smithay-client-toolkit/src/shell/xdg/window/inner.rs b/third_party/smithay-client-toolkit/src/shell/xdg/window/inner.rs
 index ed2f4d13f..7b76aac28 100644
 --- a/third_party/smithay-client-toolkit/src/shell/xdg/window/inner.rs

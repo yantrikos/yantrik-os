@@ -1,3 +1,4 @@
+// softbuffer 0.4.8, vendored from crates.io. See ../YANTRIK-PATCH.md for the Wayland changes.
 #![doc = include_str!("../README.md")]
 #![allow(clippy::needless_doctest_main)]
 #![deny(unsafe_op_in_unsafe_fn)]

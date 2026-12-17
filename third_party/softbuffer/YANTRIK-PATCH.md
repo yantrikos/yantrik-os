@@ -46,10 +46,14 @@ index 49e641f67..c7d3eb315 100644
                  &self.qh,
                  self.released.clone(),
 diff --git a/third_party/softbuffer/src/lib.rs b/third_party/softbuffer/src/lib.rs
-index 7923c3e2c..4d1b2f8e5 100644
+index 7923c3e2c..2ce5c054b 100644
 --- a/third_party/softbuffer/src/lib.rs
 +++ b/third_party/softbuffer/src/lib.rs
-@@ -15,4 +15,17 @@ mod error;
+@@ -1,2 +1,3 @@
++// softbuffer 0.4.8, vendored from crates.io. See ../YANTRIK-PATCH.md for the Wayland changes.
+ #![doc = include_str!("../README.md")]
+ #![allow(clippy::needless_doctest_main)]
+@@ -15,4 +16,17 @@ mod error;
  mod util;
 
 +// Slint's software renderer supplies premultiplied ARGB. Other users still
