@@ -1,0 +1,88 @@
+Subject: [PATCH] Keep the trusted startup desktop visible on every minimize path (#1790)
+
+--- a/include/launch-origin.h
++++ b/include/launch-origin.h
+@@ -35,3 +35,6 @@
+ 	const struct wl_global *global);
+
++/* The same startup connection owns the desktop surface. */
++bool launch_origin_is_shell(struct server *server, const struct wl_client *client);
++
+ #endif /* LABWC_LAUNCH_ORIGIN_H */
+--- a/src/launch-origin.c
++++ b/src/launch-origin.c
+@@ -202,4 +202,10 @@
+ }
+
++bool
++launch_origin_is_shell(struct server *server, const struct wl_client *client)
++{
++	return client_trusted(server->launch_origin, client);
++}
++
+ void
+ launch_origin_init(struct server *server)
+--- a/include/view.h
++++ b/include/view.h
+@@ -304,4 +304,5 @@
+ 	enum view_axis maximized;
+ 	enum three_state iconified;
++	enum three_state can_iconify;
+ 	enum three_state focused;
+ 	enum three_state omnipresent;
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -447,4 +447,6 @@
+ 	} else if (!strcasecmp(nodename, "iconified")) {
+ 		state->current_view_query->iconified = parse_three_state(content);
++	} else if (!strcasecmp(nodename, "canIconify")) {
++		state->current_view_query->can_iconify = parse_three_state(content);
+ 	} else if (!strcasecmp(nodename, "focused")) {
+ 		state->current_view_query->focused = parse_three_state(content);
+--- a/src/view.c
++++ b/src/view.c
+@@ -14,4 +14,5 @@
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "launch-origin.h"
+ #include "motion.h"
+ #include "menu/menu.h"
+@@ -115,7 +116,28 @@
+ }
+
++/* #1790: Iconify applies to the whole tree. An xdg child can ask to minimize
++ * its parent. Identify the root by the startup client that owns its surface,
++ * never by the title, app id, workspace or fullscreen state. */
++static bool
++can_iconify(struct view *root)
++{
++	if (root->surface && root->surface->resource
++			&& launch_origin_is_shell(root->server,
++				wl_resource_get_client(root->surface->resource))) {
++		wlr_log(WLR_INFO, "shell: refused minimize of trusted startup view");
++		return false;
++	}
++	return true;
++}
++
+ bool
+ view_matches_query(struct view *view, struct view_query *query)
+ {
++	if (query->can_iconify != LAB_STATE_UNSPECIFIED
++			&& !query_tristate_match(query->can_iconify,
++				can_iconify(view_get_root(view)))) {
++		return false;
++	}
++
+ 	if (!query_str_match(query->identifier, view_get_string_prop(view, "app_id"))) {
+ 		return false;
+@@ -819,4 +841,9 @@
+ 	 */
+ 	struct view *root = view_get_root(view);
++	/* Covers Iconify, xdg_toplevel.set_minimized and foreign-toplevel.
++	 * Refuse before changing the root or any child. Restores always pass. */
++	if (minimized && !can_iconify(root)) {
++		return;
++	}
+ 	_minimize(root, minimized);
+ 	minimize_sub_views(root, minimized);
