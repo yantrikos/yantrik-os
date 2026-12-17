@@ -604,6 +604,8 @@ impl SoftwareRenderer {
             factor,
             window_inner,
             RenderToBuffer {
+                corners: Vec::new(),
+                saved: Vec::new(),
                 buffer,
                 dirty_range_cache: Vec::new(),
                 dirty_region: Default::default(),
@@ -1532,6 +1534,10 @@ fn prepare_scene(
 }
 
 trait ProcessScene {
+    // The full-buffer renderer can preserve what was under a rounded clip.
+    fn save_corners(&mut self, _depth: usize, _rect: PhysicalRect, _radius: f32) {}
+    fn restore_corners(&mut self, _depth: usize) {}
+
     fn process_scene_texture(&mut self, geometry: PhysicalRect, texture: SceneTexture<'static>);
     fn process_target_texture(
         &mut self,
@@ -1789,7 +1795,10 @@ fn process_rectangle_impl(
     }
 }
 
-struct RenderToBuffer<'a, TargetPixelBuffer> {
+struct RenderToBuffer<'a, TargetPixelBuffer: target_pixel_buffer::TargetPixelBuffer> {
+    // State depth, first pixel, and index into the shared scratch buffer.
+    corners: Vec<(usize, PhysicalPoint, usize)>,
+    saved: Vec<TargetPixelBuffer::TargetPixel>,
     buffer: &'a mut TargetPixelBuffer,
     dirty_range_cache: Vec<core::ops::Range<i16>>,
     dirty_region: PhysicalRegion,
@@ -1856,6 +1865,49 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
 }
 
 impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<'_, B> {
+    // #1785: preserve the pixels outside the arc while drawing the children.
+    // Only touch damaged spans. This works both over a transparent Wayland
+    // surface and over content already painted by the shell, including paths.
+    fn save_corners(&mut self, depth: usize, rect: PhysicalRect, radius: f32) {
+        let r = radius.min(rect.width().min(rect.height()) as f32 * 0.5);
+        for y in 0..r as i16 {
+            let dy = r - (y as f32 + 0.5);
+            let n = (r - (r * r - dy * dy).sqrt()).round() as i16;
+            if n == 0 {
+                break;
+            }
+            for row in [rect.min_y() + y, rect.max_y() - 1 - y] {
+                region_line_ranges(&self.dirty_region, row, &mut self.dirty_range_cache);
+                for range in &self.dirty_range_cache {
+                    for x in [rect.min_x(), rect.max_x() - n] {
+                        let start = x.max(range.start);
+                        let end = (x + n).min(range.end);
+                        if start < end {
+                            let pos = PhysicalPoint::new(start, row);
+                            self.corners.push((depth, pos, self.saved.len()));
+                            let line = self.buffer.line_slice(row as usize);
+                            self.saved.extend_from_slice(&line[start as usize..end as usize]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn restore_corners(&mut self, depth: usize) {
+        while let Some(&(level, pos, offset)) = self.corners.last() {
+            if level != depth {
+                break;
+            }
+            let pixels = &self.saved[offset..];
+            let x = pos.x as usize;
+            self.buffer.line_slice(pos.y as usize)[x..x + pixels.len()].copy_from_slice(pixels);
+            self.saved.truncate(offset);
+            self.corners.pop();
+        }
+    }
+
+
     fn process_scene_texture(&mut self, geometry: PhysicalRect, texture: SceneTexture<'static>) {
         self.process_texture_impl(geometry, texture);
     }
@@ -3103,12 +3155,19 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
     fn combine_clip(
         &mut self,
         other: LogicalRect,
-        _radius: LogicalBorderRadius,
+        radius: LogicalBorderRadius,
         _border_width: LogicalLength,
     ) -> bool {
         match self.current_state.clip.intersection(&other) {
             Some(r) => {
                 self.current_state.clip = r;
+                if let Some(radius) = (radius.cast() * self.scale_factor).as_uniform() {
+                    if radius > 0. {
+                        let rect = (other.translate(self.current_state.offset.to_vector()).cast()
+                            * self.scale_factor).round().cast().transformed(self.rotation);
+                        self.processor.save_corners(self.state_stack.len(), rect, radius);
+                    }
+                }
                 true
             }
             None => {
@@ -3116,7 +3175,7 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
                 false
             }
         }
-        // TODO: handle radius and border
+        // TODO: non-uniform radii and borders
     }
 
     fn get_current_clip(&self) -> LogicalRect {
@@ -3150,6 +3209,7 @@ impl<T: ProcessScene> i_slint_core::item_rendering::ItemRenderer for SceneBuilde
     }
 
     fn restore_state(&mut self) {
+        self.processor.restore_corners(self.state_stack.len());
         self.current_state = self.state_stack.pop().unwrap();
     }
 

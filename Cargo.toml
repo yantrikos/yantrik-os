@@ -310,6 +310,9 @@ opt-level = 2
 [patch."https://github.com/yantrikos/yantrik-ml.git"]
 yantrik-ml = { path = "crates/yantrik-ml" }
 
-# Slint's software renderer, one change (#1664): see third_party/i-slint-renderer-software/YANTRIK-PATCH.md.
+# Slint's software renderer (#1664, #1785): see third_party/i-slint-renderer-software/YANTRIK-PATCH.md.
 [patch.crates-io]
+# Wayland frame support (#1785). See each crate's YANTRIK-PATCH.md.
+smithay-client-toolkit = { path = "third_party/smithay-client-toolkit" }
+softbuffer = { path = "third_party/softbuffer" }
 i-slint-renderer-software = { path = "third_party/i-slint-renderer-software" }

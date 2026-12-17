@@ -12,6 +12,9 @@
 
 use slint::winit_030::WinitWindowAccessor;
 
+#[doc(hidden)]
+pub mod frame;
+
 /// Hand the move to the compositor: it follows the pointer until the button is let go.
 ///
 /// Called while the button that pressed on the bar is still down; the compositor needs that
@@ -233,14 +236,21 @@ macro_rules! window_chrome {
             // The window is gone: this listener is dropped, and cannot reach a later window.
             None => false,
         });
-        // The compositor maximises and restores too, and every one of those changes the size.
         let weak = ui.as_weak();
+        let mut frame = $crate::chrome::frame::Frame::new();
         chrome.on_resized(move || {
             if let Some(ui) = weak.upgrade() {
-                // winit's answer when there is one: the compositor's last configure, which is
-                // what the toggle reads too (`toggle_maximize`).
-                let maximized = $crate::chrome::is_maximized(ui.window());
-                ui.global::<WindowChrome>().set_maximized(maximized);
+                let chrome = ui.global::<WindowChrome>();
+                let state = frame.sync(ui.window(), chrome.get_frame_radius());
+                if state.maximized != chrome.get_maximized() {
+                    chrome.set_maximized(state.maximized);
+                }
+                if state.fullscreen != chrome.get_fullscreen() {
+                    chrome.set_fullscreen(state.fullscreen);
+                }
+                if state.tiled != chrome.get_tiled() {
+                    chrome.set_tiled(state.tiled);
+                }
             }
         });
     }};

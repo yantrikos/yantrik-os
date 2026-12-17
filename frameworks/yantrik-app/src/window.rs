@@ -23,6 +23,8 @@ pub trait Window: slint::ComponentHandle + Sized + 'static {
     fn apply_theme(&self, theme: &ThemeSettings);
     /// The title bar's drag, minimize, maximize and close, wired to the compositor.
     fn connect_chrome(&self);
+    /// A compositor configure can change the state without changing the size.
+    fn sync_frame(&self) {}
     /// Hold Y: the window's `Reveal` global set (`on`, how many are Y's, and which). A window that
     /// does not export the global ignores it.
     fn apply_reveal(&self, _on: bool, _ids: &[String]) {}
@@ -53,6 +55,10 @@ macro_rules! window {
             }
             fn connect_chrome(&self) {
                 $crate::window_chrome!(self);
+            }
+            fn sync_frame(&self) {
+                use $crate::slint::ComponentHandle as _;
+                self.global::<WindowChrome>().invoke_resized();
             }
             fn apply_see_through(&self, view: &$crate::see_through::View) {
                 use $crate::slint::ComponentHandle as _;

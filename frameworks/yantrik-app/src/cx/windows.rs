@@ -233,7 +233,11 @@ impl<A: App> Core<A> {
                 crate::runner::drain_on_ui_thread();
             }
         };
+        let frame = ui.as_weak();
         let drawn = move || {
+            if let Some(ui) = frame.upgrade() {
+                ui.sync_frame();
+            }
             if let Some(core) = drew.upgrade() {
                 core.frame_drawn();
             }
