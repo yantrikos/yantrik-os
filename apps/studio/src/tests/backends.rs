@@ -10,6 +10,30 @@ use crate::gallery::Sidecar;
 use crate::plan::Plan;
 
 #[test]
+fn a_windowless_service_grades_prompts_and_can_generate_without_a_launch() {
+    for (name, text, grade) in [
+        ("service-local", r#"{"backend":{"kind":"fake"}}"#, "standard"),
+        ("service-hosted", r#"{"backend":{"kind":"openai-images","model":"gpt-image-1","api_key_env":"STUDIO_ABSENT_KEY"}}"#, "sensitive"),
+    ] {
+        let config = Config::parse(text).unwrap();
+        let world = super::world::make(name, config.clone());
+        super::world::register(&world.paths, config, world.places.clone());
+        let app = yantrik_testing::TestApp::<crate::Studio>::start_service_at(world.paths.clone());
+        let f = super::Fixture { app, world };
+        assert!(!f.app.has_primary_window());
+        assert!(!f.app.model(|m| m.graded));
+        f.until("service permissions", |f| f.app.model(|m| m.graded));
+        assert_eq!(f.app.model(|m| m.published_grade), grade);
+        if grade == "standard" {
+            f.act("generate", json!({"prompt": "a lighthouse", "width": 64, "height": 64})).unwrap();
+            f.settled();
+            assert!(f.app.model(|m| !m.gallery.is_empty()));
+        }
+        assert!(!f.app.has_primary_window());
+    }
+}
+
+#[test]
 fn set_backend_moves_where_prompts_go_and_what_that_is_graded() {
     let f = super::started("backend", r#"{"backend":{"kind":"fake"},"output_folder":"~/Pictures/Studio"}"#);
     let grade = |f: &super::Fixture| f.app.model(|m| (m.grade(), m.published_grade));
