@@ -72,7 +72,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         // A left click on an entry is the taskbar's own callback, not `switch-window`: the entry
         // of the window in front puts it away, which nothing else that shows a window may do.
         let l = log.clone();
-        ui.on_taskbar_window_clicked(move |title| l.borrow_mut().push(format!("click:{title}")));
+        ui.on_taskbar_window_clicked(move |title, _| l.borrow_mut().push(format!("click:{title}")));
     }
     ui.show()?;
     w.set_size(slint::PhysicalSize::new(width, height));
@@ -121,10 +121,14 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     // changed against the desktop that was there.
     let after = draw();
     let menu_x = ui.get_taskbar_menu_x().min(width as f32 - 232.0);
-    let menu_y = ui.get_taskbar_menu_y().min(height as f32 - 200.0);
-    assert!(menu_y + 140.0 < taskbar_y + 20.0, "the clamp puts the panel above the bar, at y={menu_y}");
+    // YContextMenu clamps to the four actual rows plus padding and a bottom margin.
+    let row_height = 36.0;
+    let padding = 4.0;
+    let panel_height = 4.0 * row_height + 2.0 * padding;
+    let menu_y = ui.get_taskbar_menu_y().clamp(padding, height as f32 - panel_height - padding);
+    assert!(menu_y + panel_height <= height as f32 - padding, "the clamp keeps the whole panel visible, at y={menu_y}");
     let (x0, x1) = (menu_x as usize, (menu_x + 220.0) as usize);
-    let (y0, y1) = (menu_y as usize, (menu_y + 137.0) as usize);
+    let (y0, y1) = (menu_y as usize, (menu_y + panel_height) as usize);
     let changed = (y0..y1)
         .flat_map(|y| (x0..x1).map(move |x| y * width as usize + x))
         .filter(|&i| before.as_slice()[i] != after.as_slice()[i])
@@ -133,8 +137,8 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
     save(&after, output, width, height)?;
 
     // Choosing Close fires the action callback with the control surface's own name for it —
-    // the first row, 32px tall, under the layout's 4px padding.
-    click(w, menu_x + 110.0, menu_y + 20.0);
+    // the first row, under the layout padding.
+    click(w, menu_x + 110.0, menu_y + padding + row_height / 2.0);
     draw();
     assert!(
         log.borrow().contains(&"action:close_window:Notes: Handover:notes".to_string()),

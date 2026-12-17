@@ -154,7 +154,7 @@ pub fn run(w: &MinimalSoftwareWindow, output: &str) -> Result<(), Box<dyn std::e
         assert_eq!(id, "files");
         shell.unwrap().set_current_screen(8);
     });
-    ui.on_taskbar_window_clicked(|_| panic!("a hold on Y reached an app tile"));
+    ui.on_taskbar_window_clicked(|_, _| panic!("a hold on Y reached an app tile"));
     let edges = Rc::new(std::cell::RefCell::new(Vec::new()));
     let events = edges.clone();
     ui.on_y_held(move |on| events.borrow_mut().push(on));

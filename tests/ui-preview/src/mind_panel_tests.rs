@@ -58,6 +58,7 @@ fn fill(ui: &App) {
         minds: "3 can answer · 2 remember".into(),
         running: 2,
         needs_you: 1,
+        needs_note: Default::default(),
         more_agents: 0,
         recipes_known: true,
         services: "2 running · 1 stopped".into(),

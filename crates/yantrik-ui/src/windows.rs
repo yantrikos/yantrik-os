@@ -468,12 +468,35 @@ pub fn present(title: &str) -> bool {
     // overlay a moment later, and that close must not put the old front window back over it.
     crate::window_stack_live::chose_window(title);
     let specs = matchspecs(title, &shell_windows());
+    focus_specs(title, &specs)
+}
+
+/// Fallback for a session without the live stream. Use only compositor
+/// records. The registry can have an invented title before the first map.
+pub fn present_dock_entry(app: &str, label: &str) -> bool {
+    let listed: Vec<_> = wlrctl_windows().into_iter().enumerate().map(|(index, w)| {
+        crate::toplevel_watch::TopWindow { id: index as u64, app_id: w.wayland_app_id, title: w.title }
+    }).collect();
+    let launched = crate::running::running();
+    let binary = launched.iter().find(|a| a.app_id == app).map(|a| a.binary.as_str());
+    let Some(w) = crate::live_windows::dock_target(&listed, app, label, binary) else { return false };
+    let spec = if !w.app_id.is_empty() && listed.iter().filter(|x| x.app_id == w.app_id).count() == 1 {
+        format!("app_id:{}", w.app_id)
+    } else if !w.title.is_empty() && listed.iter().filter(|x| x.title == w.title).count() == 1 {
+        format!("title:{}", w.title)
+    } else {
+        return false;
+    };
+    focus_specs(&w.title, &[spec])
+}
+
+fn focus_specs(title: &str, specs: &[String]) -> bool {
     // Focus first: labwc un-minimizes and keeps the size; `maximize` came back maximized (#1419).
-    let focused = run_first_matching(&commands_for("focus", &specs));
+    let focused = run_first_matching(&commands_for("focus", specs));
     let minimized = specs.iter().any(|s| run_first_matching(&[crate::window_ids::minimized_probe(s)]).is_ok());
     if crate::window_ids::restore_plan(minimized) == crate::window_ids::RestoreStep::Maximize {
         let _ = run_first_matching(&specs.iter().map(|s| restore_command(s)).collect::<Vec<_>>());
-        return run_first_matching(&commands_for("focus", &specs)).is_ok();
+        return run_first_matching(&commands_for("focus", specs)).is_ok();
     }
     focused.inspect_err(|why| tracing::warn!(window = %title, reason = %why, "could not bring a window forward")).is_ok()
 }

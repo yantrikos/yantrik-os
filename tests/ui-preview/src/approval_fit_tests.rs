@@ -73,7 +73,7 @@ pub(crate) fn largest() -> ApprovalRequest {
         ]),
         explained: "After this, every command this terminal is given runs as you, with your files and your keys.".into(),
         warning: open_ended_warning().into(),
-        can_session: true, session_covers: session_covers(),
+        can_session: true, session_covers: session_covers().into(),
         ..card(RUN_RECIPE_SUMMARY)
     }
 }

@@ -1,4 +1,4 @@
-//! Which window had the keyboard, in the order the compositor says it moved — not as a poll last
+//! Which window had the keyboard, in the order the compositor says it moved â€” not as a poll last
 //! saw it.
 //!
 //! # Why a poll cannot answer this
@@ -6,7 +6,7 @@
 //! Clicking the taskbar entry of the window in front should put that window away, the way every
 //! other desktop's taskbar does. The question "was it in front?" cannot be asked at the moment of
 //! the click. The taskbar is drawn inside the shell's own window, and labwc gives focus to
-//! whatever is clicked, so by the time the click reaches us the shell is the activated toplevel —
+//! whatever is clicked, so by the time the click reaches us the shell is the activated toplevel â€”
 //! every time, whichever window was in front a moment earlier. The reading `windows` keeps is up
 //! to nine seconds old (`COMPOSITOR_TTL`), which is long enough to have missed the person clicking
 //! another window, or the desktop.
@@ -43,7 +43,7 @@ use crate::windows::SHELL_WINDOW_TITLE;
 ///
 /// The focus moves when the button goes down and the entry's `clicked` runs when it comes up, so
 /// for a click the two are a few hundred milliseconds apart at most. Longer than this and the
-/// shell was already in front — the person was looking at the desktop — and the window the log
+/// shell was already in front â€” the person was looking at the desktop â€” and the window the log
 /// remembers from before is behind it, which is a window to bring forward, not to put away. A
 /// press held longer than this falls on that side too, and costs only that: the window is brought
 /// forward, which is where it already was.
@@ -120,7 +120,7 @@ pub fn front_title() -> Option<String> {
 }
 
 /// One window as the compositor's stream describes it. `id` is the toplevel's protocol id: it
-/// names this window and no other for as long as it exists, which a title does not — two
+/// names this window and no other for as long as it exists, which a title does not â€” two
 /// terminals can wear the same one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopWindow {
@@ -246,12 +246,22 @@ pub fn recency() -> Vec<String> {
     LOG.lock().map(|log| log.recent.iter().map(|(_, t)| t.clone()).collect()).unwrap_or_default()
 }
 
-/// Whether the window called `title` was the one in front when the person pressed its taskbar
-/// entry. `false` whenever that is not known, because the cost of a wrong `true` is a window put
-/// away that the person asked to see.
-pub fn was_in_front(title: &str) -> bool {
+/// A taskbar click can move focus to the desktop before the callback runs.
+/// Compare protocol ids, even when two different apps have the same title.
+pub fn was_in_front(id: u64) -> bool {
     LIVE.load(Ordering::Relaxed)
-        && LOG.lock().is_ok_and(|log| log.was_in_front(title, SHELL_WINDOW_TITLE, Instant::now()))
+        && LOG.lock().is_ok_and(|log| {
+            log.before_click(SHELL_WINDOW_TITLE, Instant::now()).is_some_and(|(key, _)| id_of(key) == id)
+        })
+}
+
+pub fn minimize(id: u64) -> bool {
+    let Some(conn) = CONN.lock().ok().and_then(|c| c.clone()) else { return false };
+    let Some(handle) = HANDLES.lock().ok().and_then(|h| h.iter().find(|(k, _)| *k == id).map(|(_, h)| h.clone())) else {
+        return false;
+    };
+    handle.set_minimized();
+    conn.flush().is_ok()
 }
 
 /// Whether the shell's own window was in front before the click being handled (see
@@ -334,15 +344,21 @@ impl<K: PartialEq + Clone> FocusLog<K> {
         !(just_now && self.previous.as_ref().is_some_and(|(_, t)| t != shell))
     }
 
-    fn was_in_front(&self, title: &str, shell: &str, now: Instant) -> bool {
-        let Some((_, current)) = &self.current else { return false };
-        if current != shell {
-            // The click did not move focus to the shell (or the compositor has not said so yet):
-            // whatever is activated now is what was in front.
-            return current == title;
+    fn before_click(&self, shell: &str, now: Instant) -> Option<&(K, String)> {
+        let current = self.current.as_ref()?;
+        if current.1 != shell {
+            return Some(current);
         }
-        let just_now = self.since.is_some_and(|at| now.saturating_duration_since(at) <= CLICK_TOOK_FOCUS);
-        just_now && self.previous.as_ref().is_some_and(|(_, t)| t == title)
+        let at = self.since?;
+        if now.saturating_duration_since(at) > CLICK_TOOK_FOCUS {
+            return None;
+        }
+        self.previous.as_ref()
+    }
+
+    #[cfg(test)]
+    fn was_in_front(&self, title: &str, shell: &str, now: Instant) -> bool {
+        self.before_click(shell, now).is_some_and(|(_, t)| t == title)
     }
 }
 

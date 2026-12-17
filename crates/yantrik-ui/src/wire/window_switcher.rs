@@ -1,4 +1,4 @@
-//! Window switcher — focus a window by title via wlrctl, or put away the one in front — and the
+//! Window switcher â€” focus a window by title via wlrctl, or put away the one in front â€” and the
 //! taskbar entry's own menu.
 
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -15,7 +15,7 @@ use crate::{App, YMenuAction};
 /// key "is assumed to be an app_id". Our Slint windows set a title and no wayland app_id at all,
 /// so every click on a taskbar entry asked the compositor to focus an app_id that did not exist,
 /// matched nothing, and returned success. Clicking the taskbar did nothing, quietly, for every
-/// window — the result was discarded with `let _` so nothing was even logged.
+/// window â€” the result was discarded with `let _` so nothing was even logged.
 ///
 /// The key is now given explicitly. `wlrctl` is also waited on rather than spawned and forgotten,
 /// so a failure can be reported instead of vanishing.
@@ -29,12 +29,12 @@ pub fn wire(ui: &App, ctx: &AppContext) {
     // only the compositor's order of events can say (`toplevel_watch`). Anything else is the
     // same switch as above.
     let shell = ui.as_weak();
-    ui.on_taskbar_window_clicked(move |title| {
-        // A screen of the shell (Files, Settings …): in front, the click puts it away; otherwise it
+    ui.on_taskbar_window_clicked(move |title, app_id| {
+        // A screen of the shell (Files, Settings â€¦): in front, the click puts it away; otherwise it
         // shows it (#1591). Not a toplevel, so the compositor knows nothing of it.
         if let Some(ui) = shell.upgrade() {
-            if let Some(screen) = screen_of_entry(&ui, &title) {
-                // From the one stack (#1653): in front → put away; anything else → bring to the top.
+            if let Some(screen) = screen_of_entry(&ui, &title, Some(&app_id)) {
+                // From the one stack (#1653): in front â†’ put away; anything else â†’ bring to the top.
                 use yantrik_shell_core::window_stack::Click as Rule;
                 // Minimised only when the compositor agrees the shell is what the person sees: a
                 // window drawn over the screen is not something to "put away" (#1653).
@@ -68,39 +68,38 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                 return;
             }
         }
-        // An app window: the stack says whether the person can see it (#1653). A window that is
-        // minimised or covered is brought to the top, never "minimised" again. The compositor's
-        // own order of events is the fallback while the stack has not seen the window.
-        let by_stack = crate::window_stack_live::app_id_of_title(&title).and_then(crate::window_stack_live::click_app);
-        let put_away = match by_stack {
-            Some(rule) => {
-                let agreed = crate::window_stack_live::click_agreed(
-                    rule,
-                    crate::toplevel_watch::followed(),
-                    crate::toplevel_watch::was_in_front(&title),
-                );
-                agreed == yantrik_shell_core::window_stack::Click::Minimise
-            }
-            None => crate::toplevel_watch::was_in_front(&title),
-        };
-        if !put_away {
-            // The person asked for this window: it is the top, and the shell stops covering.
-            if let Some(id) = crate::window_stack_live::app_id_of_title(&title) {
-                crate::window_stack_live::app_brought_forward(id);
-            }
-        }
-        if put_away {
-            tracing::info!(title = %title, "Putting away the window in front");
-            if let Err(why) = crate::windows::minimise(&title) {
-                tracing::warn!(title = %title, %why, "could not put away the window in front");
+        let Some(listed) = crate::toplevel_watch::windows() else {
+            // No live protocol. Use a fresh compositor reading, not a launch placeholder.
+            if !crate::windows::present_dock_entry(&app_id, &title) {
+                tracing::warn!(app = %app_id, "no compositor window for dock entry");
             }
             return;
+        };
+        let apps = crate::running::running();
+        let binary = apps.iter().find(|a| a.app_id == app_id.as_str()).map(|a| a.binary.as_str());
+        let Some(w) = crate::live_windows::dock_target(&listed, &app_id, &title, binary) else {
+            tracing::warn!(app = %app_id, "dock entry no longer identifies a live window");
+            return;
+        };
+        let front = crate::toplevel_watch::was_in_front(w.id);
+        let put_away = crate::window_stack_live::click_app(w.id).map_or(front, |rule| {
+            crate::window_stack_live::click_agreed(rule, true, front)
+                == yantrik_shell_core::window_stack::Click::Minimise
+        });
+        if put_away {
+            if !crate::toplevel_watch::minimize(w.id) {
+                tracing::warn!(window = w.id, "could not put away the selected window");
+            }
+        } else {
+            crate::window_stack_live::app_brought_forward(w.id);
+            if !crate::toplevel_watch::activate(w.id) {
+                tracing::warn!(window = w.id, "could not activate the selected window");
+            }
         }
-        switch_to(&shell, &title);
     });
 
     // The entry's right-click menu (#232). The rows are built here rather than in the .slint
-    // because one of them — the pin — depends on state only Rust can read, and because every id
+    // because one of them â€” the pin â€” depends on state only Rust can read, and because every id
     // is a `shell` control action's name, which is what keeps the menu from being a second path.
     {
         let weak = ui.as_weak();
@@ -116,7 +115,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let pinned = if !id.is_empty() && pins::is_pinnable(id) {
                 let is = pins::is_pinned(id);
                 // Offered only where a pin could mean something: one already there, so it can
-                // be taken off, or an app that can actually launch — a pin for something that
+                // be taken off, or an app that can actually launch â€” a pin for something that
                 // cannot open is a START tile that does nothing, which `publish` filters out
                 // and `pin_app` refuses for the same reason.
                 if is || dock::is_launchable(&pins::pin_id(id), &installed) {
@@ -143,7 +142,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
             let Some(ui) = weak.upgrade() else { return };
             // The same resolution the control surface's own window verbs run. The title the
             // taskbar showed came from a snapshot up to nine seconds old, so it is resolved
-            // against what is open now exactly like anything a caller types — and `close` keeps
+            // against what is open now exactly like anything a caller types â€” and `close` keeps
             // `window_to_close`'s refusals: no coin toss on an ambiguous name, never the shell.
             let result = match id.as_str() {
                 // A screen of the shell closed from the dock's menu leaves the open list (#1591);
@@ -155,7 +154,7 @@ pub fn wire(ui: &App, ctx: &AppContext) {
                             super::open_screens::close(screen);
                             if ui.get_current_screen() == screen {
                                 // Leave the closed screen's frame: the screen first, then the
-                                // handler, as the × does.
+                                // handler, as the Ã— does.
                                 ui.set_current_screen(1);
                                 ui.invoke_navigate(1);
                             }
@@ -195,17 +194,17 @@ pub fn wire(ui: &App, ctx: &AppContext) {
 /// The menu's rows. `pinned` is `None` when no pin row belongs on this menu at all; otherwise it
 /// says which way the row reads.
 ///
-/// Every id is the name of a `shell` control action — `close_window`, `minimise_window`,
-/// `maximise_window`, `pin_app` — so what a pointer can choose and what a mind can ask for are
+/// Every id is the name of a `shell` control action â€” `close_window`, `minimise_window`,
+/// `maximise_window`, `pin_app` â€” so what a pointer can choose and what a mind can ask for are
 /// the same verbs, graded the same way and ending in the same functions.
 /// Bring the window called `title` forward, or the shell for one of its own screens' entries.
 fn switch_to(shell: &slint::Weak<App>, title: &str) {
     tracing::info!(title = %title, "Switching to window");
 
-    // The entry for one of the shell's own screens (Files, Settings …) is the shell itself:
+    // The entry for one of the shell's own screens (Files, Settings â€¦) is the shell itself:
     // there is no toplevel by that title to focus, so bring the shell forward instead.
     // One path for showing a screen: `open_screens::show`, which switches to it and raises the shell.
-    if let Some(screen) = shell.upgrade().and_then(|ui| screen_of_entry(&ui, title)) {
+    if let Some(screen) = shell.upgrade().and_then(|ui| screen_of_entry(&ui, title, None)) {
         if !super::open_screens::show(screen) {
             tracing::warn!(title = %title, "could not show the screen for its dock entry");
         }
@@ -223,12 +222,15 @@ fn switch_to(shell: &slint::Weak<App>, title: &str) {
 }
 
 /// The screen id of the taskbar entry titled `title`, when it is one of the shell's own screens.
-fn screen_of_entry(ui: &App, title: &str) -> Option<i32> {
+fn screen_of_entry(ui: &App, title: &str, app: Option<&str>) -> Option<i32> {
     use slint::Model;
     let entry = ui
         .get_window_list()
         .iter()
-        .find(|w| w.title == title && w.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX))?;
+        .find(|w| {
+            w.title == title && w.app_id.starts_with(crate::control::SCREEN_ENTRY_PREFIX)
+                && app.is_none_or(|id| crate::dock_model::dock_id(&w.app_id) == id)
+        })?;
     crate::control::screen_id_of(entry.app_id.trim_start_matches(crate::control::SCREEN_ENTRY_PREFIX))
 }
 
@@ -240,7 +242,7 @@ fn menu_rows(pinned: Option<bool>) -> Vec<YMenuAction> {
     };
     let mut rows = vec![
         // The one verb here that can cost work, wearing the colour the kit gives it. Closing is
-        // still a request — an app with unsaved work may answer with its own dialog and stay —
+        // still a request â€” an app with unsaved work may answer with its own dialog and stay â€”
         // but it is the row that reads as dangerous, so it looks like it.
         YMenuAction { is_danger: true, ..row("close_window", "Close window") },
         // "Minimise", not "Minimise / Restore": restoring is clicking the entry itself, which
@@ -252,7 +254,7 @@ fn menu_rows(pinned: Option<bool>) -> Vec<YMenuAction> {
     ];
     if let Some(pinned) = pinned {
         // The divider exists to separate the pin from the window verbs, so it is only drawn
-        // when a pin is — a separator with nothing under it is a line at the bottom of a menu.
+        // when a pin is â€” a separator with nothing under it is a line at the bottom of a menu.
         if let Some(last) = rows.last_mut() {
             last.separator_after = true;
         }
@@ -267,7 +269,7 @@ mod tests {
 
     /// The menu is a view of the control surface, not a second path beside it (#232): every
     /// row's id is an action `yos act shell` can run. An id nothing on the surface answers would
-    /// be a verb only a pointer could use — the divergence the menu must not add.
+    /// be a verb only a pointer could use â€” the divergence the menu must not add.
     #[test]
     fn every_row_is_a_shell_action_name() {
         let known = ["close_window", "minimise_window", "maximise_window", "pin_app"];
