@@ -44,11 +44,16 @@ pub fn summary(items: &[Download], totals: Totals) -> String {
     if items.is_empty() {
         return "Downloads \u{2014} nothing queued".to_string();
     }
+    // Keep the urgent news first without losing completed transfers in a mixed queue.
+    let finished = match totals.completed {
+        0 => String::new(),
+        n => format!(", {n} finished"),
+    };
     // Trouble leads, the same way a failed service leads the shell's summary.
     if let Some(failed) = items.iter().rev().find(|d| d.status == Status::Failed) {
         let reason = if failed.error.is_empty() { "failed".into() } else { failed.error.clone() };
         return format!(
-            "Downloads \u{2014} {} failed ({}: {}), {} active",
+            "Downloads \u{2014} {} failed ({}: {}), {} active{finished}",
             totals.failed, failed.filename, reason, totals.active
         );
     }
@@ -57,14 +62,14 @@ pub fn summary(items: &[Download], totals: Totals) -> String {
     if totals.missing > 0 {
         let gone = items.iter().find(|d| d.status == Status::Missing);
         return format!(
-            "Downloads \u{2014} {} finished {} no longer on disk{}",
+            "Downloads \u{2014} {} finished {} no longer on disk{}{finished}",
             totals.missing,
             engine::plural(totals.missing, "download is", "downloads are"),
             gone.map(|d| format!(" ({})", d.filename)).unwrap_or_default()
         );
     }
     if let Some(mismatch) = items.iter().find(|d| d.checksum_status == "fail") {
-        return format!("Downloads \u{2014} {} downloaded but its checksum does not match", mismatch.filename);
+        return format!("Downloads \u{2014} {} downloaded but its checksum does not match{finished}", mismatch.filename);
     }
     if totals.active > 0 {
         let leader = items
@@ -79,7 +84,7 @@ pub fn summary(items: &[Download], totals: Totals) -> String {
             })
             .unwrap_or_default();
         return format!(
-            "Downloads \u{2014} {} active at {}/s{leader}",
+            "Downloads \u{2014} {} active at {}/s{leader}{finished}",
             totals.active,
             engine::format_bytes(totals.speed_bps as u64)
         );
